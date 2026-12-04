@@ -1,0 +1,54 @@
+# Photon on iOS and tvOS: the shared app model and screens (`photon::model`, `photon::screens`) in a
+# GPUI window hosted by a Swift app through gpui-ios's foreign-parent mode. A staticlib; `xcode/` is
+# the Swift host.
+#
+# A member of the `shells/photon` workspace so it shares that `Cargo.lock`: every path to `gpui`
+# (here, the kit, and gpui-ios) uses the identical no-`rev` spec, and the lock pins one commit.
+[package]
+name = "photon-apple-mobile"
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/accreleus/photon"
+description = "Photon's GPUI app model and screens as an iOS/tvOS staticlib for a Swift host."
+publish = false
+
+[lib]
+name = "photon_mobile"
+crate-type = ["staticlib"]
+
+[lints.clippy]
+all = "warn"
+# Log through `log_line!` (core's `logging`): `eprintln!` / `println!` panic when the stream cannot
+# be written, which aborts a GUI app. A binary or test that means to print allows these locally.
+print_stderr = "warn"
+print_stdout = "warn"
+
+[features]
+# The debug `--seed`: the model over `photon`'s fixture capabilities (a canned control plane where
+# any password signs in, a table-driven review, an in-memory vault). `build.sh` turns it on for
+# debug builds only, and a release build with it does not compile, so none of it is in a release
+# staticlib.
+seed = ["photon/fixtures"]
+# Core's GStreamer engine over the official GStreamer XCFramework (`photon`'s
+# `media-gstreamer-apple-mobile`): sessions start and play. `build.sh` turns it on when
+# `build/tvos-deps/GStreamer.xcframework` exists, sets up the pkg-config shims the GStreamer sys
+# crates read, and links `libGStreamer.a` into the app.
+media = ["photon/media-gstreamer-apple-mobile"]
+# tvOS with `media`: Photon's patched `applemedia` instead of the framework's stock plugin.
+tvos-patched-applemedia = ["media", "photon/tvos-patched-applemedia"]
+# Debug builds only (`photon` refuses it otherwise): every player is built with core's fake engine,
+# so a Launch goes loader -> session with synthetic frames and no network (`build.sh --fake-engine`,
+# with the `launch` seed).
+fake-engine = ["photon/fake-engine"]
+
+[target.'cfg(any(target_os = "ios", target_os = "tvos"))'.dependencies]
+photon = { path = "..", default-features = false }
+# Core as `photon` links it on these targets: the capability report's types (the engine, when
+# linked, comes through `photon`'s `media-gstreamer-apple-mobile`).
+quasar-client-core = { path = "../../../core", default-features = false, features = ["http-client"] }
+gpui = { package = "sotf-gpui-toolkit-gpui", git = "https://github.com/pierreaubert/sotf-3rdparties", default-features = false }
+# The iOS/tvOS backend: UIKit view, wgpu (Metal) renderer, touch and Siri Remote input. Same rev as
+# the kit.
+gpui-ios = { git = "https://github.com/pierreaubert/gpui-toolkit", rev = "eb292cf5b114b190cd0bd053203d8fa9b44e75c6" }
+gpui-ui-kit = { git = "https://github.com/pierreaubert/gpui-toolkit", rev = "eb292cf5b114b190cd0bd053203d8fa9b44e75c6", default-features = false }

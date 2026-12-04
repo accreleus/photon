@@ -1,0 +1,44 @@
+{
+  "shells/macos/Sources/QuasarClient/Views/HomeView.swift": {
+    "color-literal": 1
+  },
+  "shells/macos/Sources/QuasarClient/Views/Hud/GameTile.swift": {
+    "font-size-literal": 2
+  },
+  "shells/macos/Sources/QuasarClient/Views/Library/HeroPalette.swift": {
+    "color-literal": 1
+  },
+  "shells/macos/Sources/QuasarClient/Views/Library/LibraryTile.swift": {
+    "font-size-literal": 3
+  },
+  "shells/macos/Sources/QuasarClient/Views/Library/LibraryTokens.swift": {
+    "color-literal": 4
+  },
+  "shells/macos/Sources/QuasarClient/Views/LibraryView.swift": {
+    "font-size-literal": 2
+  },
+  "shells/macos/Sources/QuasarClient/Views/LoginView.swift": {
+    "color-literal": 8
+  },
+  "shells/macos/Sources/QuasarClient/Views/NativeToolbarStyle.swift": {
+    "color-literal": 1
+  },
+  "shells/macos/Sources/QuasarClient/Views/QuickLauncherView.swift": {
+    "font-size-literal": 1
+  },
+  "shells/macos/Sources/QuasarClient/Views/SearchPillField.swift": {
+    "font-size-literal": 1
+  },
+  "shells/macos/Sources/QuasarClient/Views/SessionOverlays.swift": {
+    "font-size-literal": 1
+  },
+  "shells/macos/Sources/QuasarClient/Views/SessionShelf.swift": {
+    "font-size-literal": 6
+  },
+  "shells/macos/Sources/QuasarClient/Views/Shell/QuasarMarkView.swift": {
+    "color-literal": 6
+  },
+  "shells/macos/Sources/QuasarClient/Views/Shell/TopBar.swift": {
+    "font-size-literal": 2
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "agent_not_connected",
+    "message": "The session's host agent is reconnecting. Try again shortly."
+  }
+}

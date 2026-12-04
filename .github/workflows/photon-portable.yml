@@ -1,0 +1,51 @@
+name: photon-portable
+
+# The GPUI shell (shells/photon) on Linux, with the platform layer's stub backend (opt-in through
+# the `platform-stub` feature, which wins over Linux's own backend, `platform::linux`): the shared
+# model, views and the stub compile for the real Linux target, and the library's tests run there
+# (README "Platform layer"). The local gate checks the same code with the stub on a Mac
+# (scripts/check/check-photon-portable.sh); this job proves it on Linux itself.
+#
+# Manual-only while the repository is private (see ci.yml): start it from the Actions tab.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: 1.96.0
+
+jobs:
+  photon-linux-check:
+    name: photon GPUI shell (stub platform, Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: shells/photon
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          # fake-quasar (a member of this workspace) reads protocol/openapi.yaml.
+          submodules: recursive
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable branch, pinned 2026-07-15
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: clippy
+      - name: System libraries (core's TLS, fonts)
+        working-directory: .
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev \
+            libfontconfig1-dev libfreetype-dev libxkbcommon-dev
+      - name: cargo check (stub platform)
+        run: cargo check --locked --no-default-features --features platform-stub --lib --bins
+      - name: cargo check (stub platform, fixtures and automation)
+        run: cargo check --locked --no-default-features --features platform-stub,fixtures,automation --lib --bins
+      - name: clippy (stub platform)
+        run: cargo clippy --locked --no-default-features --features platform-stub,fixtures,automation --lib --bins -- -D warnings
+      - name: library tests (stub platform)
+        run: cargo test --locked --no-default-features --features platform-stub,fixtures --lib

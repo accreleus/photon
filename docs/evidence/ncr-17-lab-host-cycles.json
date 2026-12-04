@@ -1,0 +1,1081 @@
+{
+  "schema_version": 2,
+  "criterion": "a cycle succeeds when a first frame arrived (the attach milestone, not the metric) and the candidate reported a clean stop",
+  "summary": {
+    "attempted": 100,
+    "succeeded": 100,
+    "failed": 0,
+    "first_frame_ms": {
+      "count": 98,
+      "min": 5.0,
+      "p50": 6.0,
+      "p95": 15.149999999999991,
+      "p99": 25.230000000000047,
+      "max": 65.0
+    },
+    "stop_ms": {
+      "count": 100,
+      "min": 44.657834,
+      "p50": 62.2106455,
+      "p95": 82.21711695,
+      "p99": 87.89095283000012,
+      "max": 109.043375
+    },
+    "first_frame_unmeasured": 2,
+    "failures": []
+  },
+  "records": [
+    {
+      "cycle": 1,
+      "session_id": "a40458b2-49b3-4908-aea8-ed540c9d2a5d",
+      "first_frame_ms": 65.0,
+      "first_frame_seen": true,
+      "stop_ms": 65.504,
+      "failure": null
+    },
+    {
+      "cycle": 2,
+      "session_id": "78457ae2-71d8-4641-a529-f3643644c984",
+      "first_frame_ms": 5.0,
+      "first_frame_seen": true,
+      "stop_ms": 58.444625,
+      "failure": null
+    },
+    {
+      "cycle": 3,
+      "session_id": "6fff1722-5f4a-4ade-8fb6-0949d5a53909",
+      "first_frame_ms": 9.0,
+      "first_frame_seen": true,
+      "stop_ms": 69.380708,
+      "failure": null
+    },
+    {
+      "cycle": 4,
+      "session_id": "42539bf4-5914-48f2-81e4-18fecb6d53ce",
+      "first_frame_ms": 24.0,
+      "first_frame_seen": true,
+      "stop_ms": 80.64720799999999,
+      "failure": null
+    },
+    {
+      "cycle": 5,
+      "session_id": "1b06ea5d-7c00-46bf-b80c-02921b28912f",
+      "first_frame_ms": 8.0,
+      "first_frame_seen": true,
+      "stop_ms": 60.670500000000004,
+      "failure": null
+    },
+    {
+      "cycle": 6,
+      "session_id": "54d61ea0-94ee-4240-81e7-3d5953ed3b8a",
+      "first_frame_ms": 5.0,
+      "first_frame_seen": true,
+      "stop_ms": 64.21558300000001,
+      "failure": null
+    },
+    {
+      "cycle": 7,
+      "session_id": "a6852ac3-c04c-4a6a-b492-5f8ba3393ad4",
+      "first_frame_ms": 6.0,
+      "first_frame_seen": true,
+      "stop_ms": 48.416582999999996,
+      "failure": null
+    },
+    {
+      "cycle": 8,
+      "session_id": "b942bf9c-7187-4df5-b8b4-8838ffce7e50",
+      "first_frame_ms": 6.0,
+      "first_frame_seen": true,
+      "stop_ms": 49.29575,
+      "failure": null
+    },
+    {
+      "cycle": 9,
+      "session_id": "973c2c86-0030-4796-8f8a-969dd33c1f4d",
+      "first_frame_ms": 6.0,
+      "first_frame_seen": true,
+      "stop_ms": 61.076875,
+      "failure": null
+    },
+    {
+      "cycle": 10,
+      "session_id": "27ddb365-0c84-4df5-a092-3d0cc06cefac",
+      "first_frame_ms": 6.0,
+      "first_frame_seen": true,
+      "stop_ms": 50.088874999999994,
+      "failure": null
+    },
+    {
+      "cycle": 11,
+      "session_id": "b0431c36-c9e0-4817-ab95-182b10d7aedd",
+      "first_frame_ms": 6.0,
+      "first_frame_seen": true,
+      "stop_ms": 49.797374999999995,
+      "failure": null
+    },
+    {
+      "cycle": 12,
+      "session_id": "7b120777-fac4-4f05-899b-715dd721cd39",
+      "first_frame_ms": 6.0,
+      "first_frame_seen": true,
+      "stop_ms": 58.003667,
+      "failure": null
+    },
+    {
+      "cycle": 13,
+      "session_id": "ef8f092d-4eae-4d99-b123-3c9fee625e32",
+      "first_frame_ms": 6.0,
+      "first_frame_seen": true,
+      "stop_ms": 59.279084000000005,
+      "failure": null
+    },
+    {
+      "cycle": 14,
+      "session_id": "b0bdc416-1e94-4b41-b201-5491884a6195",
+      "first_frame_ms": 6.0,
+      "first_frame_seen": true,
+      "stop_ms": 61.775084,
+      "failure": null
+    },
+    {
+      "cycle": 15,
+      "session_id": "5eb0b53b-6912-4082-9ee2-99690b193bbc",
+      "first_frame_ms": 6.0,
+      "first_frame_seen": true,
+      "stop_ms": 50.327708,
+      "failure": null
+    },
+    {
+      "cycle": 16,
+      "session_id": "f8a9cfd8-e21c-488f-b603-0a0af273d82a",
+      "first_frame_ms": 8.0,
+      "first_frame_seen": true,
+      "stop_ms": 62.546333,
+      "failure": null
+    },
+    {
+      "cycle": 17,
+      "session_id": "740b7c47-c9df-440d-ad1e-f976c82be6ba",
+      "first_frame_ms": 7.0,
+      "first_frame_seen": true,
+      "stop_ms": 59.317042,
+      "failure": null
+    },
+    {
+      "cycle": 18,
+      "session_id": "c26be4d0-c0a4-4a08-aa2c-197831ca36fc",
+      "first_frame_ms": 6.0,
+      "first_frame_seen": true,
+      "stop_ms": 49.52225,
+      "failure": null
+    },
+    {
+      "cycle": 19,
+      "session_id": "c6c5abcf-6ff7-4b98-96eb-72ebe84aecfb",
+      "first_frame_ms": 9.0,
+      "first_frame_seen": true,
+      "stop_ms": 47.801333,
+      "failure": null
+    },
+    {
+      "cycle": 20,
+      "session_id": "34b97e21-061c-46b0-bbce-b77fb35d0724",
+      "first_frame_ms": 6.0,
+      "first_frame_seen": true,
+      "stop_ms": 54.210209,
+      "failure": null
+    },
+    {
+      "cycle": 21,
+      "session_id": "aa76927f-3908-45f1-a22d-d97413fefd2d",
+      "first_frame_ms": 6.0,
+      "first_frame_seen": true,
+      "stop_ms": 56.52375,
+      "failure": null
+    },
+    {
+      "cycle": 22,
+      "session_id": "eebf9697-27af-4639-9cac-40f25893409a",
+      "first_frame_ms": 6.0,
+      "first_frame_seen": true,
+      "stop_ms": 54.522708,
+      "failure": null
+    },
+    {
+      "cycle": 23,
+      "session_id": "a0d846ab-8048-40d7-a3c4-accf26b13612",
+      "first_frame_ms": 6.0,
+      "first_frame_seen": true,
+      "stop_ms": 57.438250000000004,
+      "failure": null
+    },
+    {
+      "cycle": 24,
+      "session_id": "d79cdbda-e9c5-4278-a473-54d280accdcd",
+      "first_frame_ms": 6.0,
+      "first_frame_seen": true,
+      "stop_ms": 63.647167,
+      "failure": null
+    },
+    {
+      "cycle": 25,
+      "session_id": "1cadd9c0-6293-4b2f-851c-100d489b5991",
+      "first_frame_ms": 6.0,
+      "first_frame_seen": true,
+      "stop_ms": 56.242625,
+      "failure": null
+    },
+    {
+      "cycle": 26,
+      "session_id": "22a8bab3-370c-4643-bdbf-c2cde2ccf6e2",
+      "first_frame_ms": 5.0,
+      "first_frame_seen": true,
+      "stop_ms": 59.377541,
+      "failure": null
+    },
+    {
+      "cycle": 27,
+      "session_id": "2bf516c9-2fdd-4b59-b2c3-703118129112",
+      "first_frame_ms": 6.0,
+      "first_frame_seen": true,
+      "stop_ms": 66.427041,
+      "failure": null
+    },
+    {
+      "cycle": 28,
+      "session_id": "27daaf04-7278-40fa-af5a-0e6c216a542c",
+      "first_frame_ms": 7.0,
+      "first_frame_seen": true,
+      "stop_ms": 53.594292,
+      "failure": null
+    },
+    {
+      "cycle": 29,
+      "session_id": "d559ecac-be5d-42fc-947c-6c33d6c3f280",
+      "first_frame_ms": 10.0,
+      "first_frame_seen": true,
+      "stop_ms": 73.503,
+      "failure": null
+    },
+    {
+      "cycle": 30,
+      "session_id": "9fb66943-efeb-4bee-a040-6dcba2008f5b",
+      "first_frame_ms": 9.0,
+      "first_frame_seen": true,
+      "stop_ms": 61.947207999999996,
+      "failure": null
+    },
+    {
+      "cycle": 31,
+      "session_id": "26ed0185-a8e5-4840-bce5-82c72e591759",
+      "first_frame_ms": 7.0,
+      "first_frame_seen": true,
+      "stop_ms": 68.539917,
+      "failure": null
+    },
+    {
+      "cycle": 32,
+      "session_id": "bed02950-b7b3-4b0e-8856-2e8f351ff50c",
+      "first_frame_ms": 5.0,
+      "first_frame_seen": true,
+      "stop_ms": 57.037375000000004,
+      "failure": null
+    },
+    {
+      "cycle": 33,
+      "session_id": "b6139f2f-9357-4d1d-9fb7-05a0181b17ae",
+      "first_frame_ms": 6.0,
+      "first_frame_seen": true,
+      "stop_ms": 63.19412500000001,
+      "failure": null
+    },
+    {
+      "cycle": 34,
+      "session_id": "fe3035ba-f0bc-42f6-a319-7ca85889f171",
+      "first_frame_ms": 10.0,
+      "first_frame_seen": true,
+      "stop_ms": 57.415792,
+      "failure": null
+    },
+    {
+      "cycle": 35,
+      "session_id": "39d907d0-a9a3-4a86-88c4-d9d3d87e0616",
+      "first_frame_ms": 9.0,
+      "first_frame_seen": true,
+      "stop_ms": 71.330208,
+      "failure": null
+    },
+    {
+      "cycle": 36,
+      "session_id": "1d55198a-d085-4d14-9f5c-3519e1603998",
+      "first_frame_ms": 5.0,
+      "first_frame_seen": true,
+      "stop_ms": 67.623334,
+      "failure": null
+    },
+    {
+      "cycle": 37,
+      "session_id": "74743e37-6060-4f12-a8b4-e72b242f6289",
+      "first_frame_ms": null,
+      "first_frame_seen": true,
+      "stop_ms": 60.354375000000005,
+      "failure": null,
+      "diagnosis": {
+        "reached": [
+          "session_running @1030ms",
+          "attach_issued @1030ms",
+          "video trickle ICE @1182ms",
+          "audio trickle ICE @1764ms",
+          "video peer @2126ms",
+          "audio peer @2126ms",
+          "video track @2228ms",
+          "audio track @2477ms",
+          "reliable ordered input @2477ms",
+          "hardware decoder @2477ms",
+          "first frame @2477ms",
+          "hold_complete @3065ms"
+        ],
+        "missing": [],
+        "events": [
+          "Diagnostic { message: \"presentation surface: Headless 1920x1080 generation 0\" }",
+          "SdpObserved { peer: Video, role: HostOffer, signature: SdpSignature { bundle: [\"video0\", \"application1\"], media: [MediaSignature { kind: \"video\", protocol: \"UDP/TLS/RTP/SAVPF\", formats: [\"96\", \"97\"], mid: Some(\"video0\"), direction: Some(SendRecv), codecs: {96: CodecSignature { name: \"H265\", clock_rate: 90000, channels: None, fmtp: {\"level-id\": \"123\", \"profile-id\": \"1\", \"sprop-pps\": \"RAHg98DMkA==\", \"sprop-sps\": \"QgEBAWAAAAMAkAAAAwAAAwB7oAPAgBEHy7LkkKVp/8AAQABAQAAAAwBAAAAPAg==\", \"sprop-vps\": \"QAEMAf//AWAAAAMAkAAAAwAAAwB7LAk=\", \"tier-flag\": \"0\"}, rtcp_feedback: {\"ccm fir\", \"nack\", \"nack pli\", \"transport-cc\"} }, 97: CodecSignature { name: \"RTX\", clock_rate: 90000, channels: None, fmtp: {\"apt\": \"96\", \"rtx-time\": \"125\"}, rtcp_feedback: {} }}, extensions: {\"http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01\", \"http://www.webrtc.org/experiments/rtp-hdrext/abs-capture-time\"}, attributes: {\"rtcp-mux\", \"rtcp-rsize\"}, sctp_port: None, max_message_size: None }, MediaSignature { kind: \"application\", protocol: \"UDP/DTLS/SCTP\", formats: [\"webrtc-datachannel\"], mid: Some(\"application1\"), direction: Some(SendRecv), codecs: {}, extensions: {}, attributes: {}, sctp_port: Some(5000), max_message_size: None }] } }",
+          "SdpObserved { peer: Video, role: ClientAnswer, signature: SdpSignature { bundle: [\"video0\", \"application1\"], media: [MediaSignature { kind: \"video\", protocol: \"UDP/TLS/RTP/SAVPF\", formats: [\"96\", \"97\"], mid: Some(\"video0\"), direction: Some(RecvOnly), codecs: {96: CodecSignature { name: \"H265\", clock_rate: 90000, channels: None, fmtp: {\"level-id\": \"123\", \"profile-id\": \"1\", \"sprop-pps\": \"RAHg98DMkA==\", \"sprop-sps\": \"QgEBAWAAAAMAkAAAAwAAAwB7oAPAgBEHy7LkkKVp/8AAQABAQAAAAwBAAAAPAg==\", \"sprop-vps\": \"QAEMAf//AWAAAAMAkAAAAwAAAwB7LAk=\", \"tier-flag\": \"0\"}, rtcp_feedback: {\"ccm fir\", \"nack\", \"nack pli\", \"transport-cc\"} }, 97: CodecSignature { name: \"RTX\", clock_rate: 90000, channels: None, fmtp: {\"apt\": \"96\"}, rtcp_feedback: {} }}, extensions: {}, attributes: {\"rtcp-mux\"}, sctp_port: None, max_message_size: None }, MediaSignature { kind: \"application\", protocol: \"UDP/DTLS/SCTP\", formats: [\"webrtc-datachannel\"], mid: Some(\"application1\"), direction: Some(SendRecv), codecs: {}, extensions: {}, attributes: {}, sctp_port: Some(5000), max_message_size: None }] } }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "SdpObserved { peer: Audio, role: HostOffer, signature: SdpSignature { bundle: [\"audio0\"], media: [MediaSignature { kind: \"audio\", protocol: \"UDP/TLS/RTP/SAVPF\", formats: [\"111\"], mid: Some(\"audio0\"), direction: Some(SendRecv), codecs: {111: CodecSignature { name: \"OPUS\", clock_rate: 48000, channels: None, fmtp: {}, rtcp_feedback: {\"transport-cc\"} }}, extensions: {}, attributes: {\"rtcp-mux\", \"rtcp-rsize\"}, sctp_port: None, max_message_size: None }] } }",
+          "SdpObserved { peer: Audio, role: ClientAnswer, signature: SdpSignature { bundle: [\"audio0\"], media: [MediaSignature { kind: \"audio\", protocol: \"UDP/TLS/RTP/SAVPF\", formats: [\"111\"], mid: Some(\"audio0\"), direction: Some(RecvOnly), codecs: {111: CodecSignature { name: \"OPUS\", clock_rate: 48000, channels: None, fmtp: {}, rtcp_feedback: {\"transport-cc\"} }}, extensions: {}, attributes: {\"rtcp-mux\"}, sctp_port: None, max_message_size: None }] } }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "PeerConnected { peer: Audio }",
+          "PeerConnected { peer: Video }",
+          "InputChannelReady { ordered: true, reliable: true }",
+          "TrackReady { track: Video }",
+          "DecoderObserved { factory: \"vtdec_hw\", hardware: true }",
+          "Diagnostic { message: \"abs-capture-time RTP header extension observed (extmap-6); GlassToGlassMs is derived from it, subject to sender/receiver clock offset\" }",
+          "FirstFrame",
+          "TrackReady { track: Audio }",
+          "Diagnostic { message: \"presentation path: 0 frame(s) took the software CPU-copy fallback (0 means every presented frame took VideoToolbox IOSurface -> Metal with no full-frame CPU map, readback or upload)\" }",
+          "Stopped"
+        ]
+      }
+    },
+    {
+      "cycle": 38,
+      "session_id": "c03732ab-2a57-4712-83ea-c1313c9adf58",
+      "first_frame_ms": null,
+      "first_frame_seen": true,
+      "stop_ms": 72.907167,
+      "failure": null,
+      "diagnosis": {
+        "reached": [
+          "session_running @1017ms",
+          "attach_issued @1018ms",
+          "video trickle ICE @1169ms",
+          "audio trickle ICE @1869ms",
+          "video peer @2130ms",
+          "audio peer @2333ms",
+          "video track @2333ms",
+          "audio track @2420ms",
+          "reliable ordered input @2420ms",
+          "hardware decoder @2420ms",
+          "first frame @2420ms",
+          "hold_complete @2940ms"
+        ],
+        "missing": [],
+        "events": [
+          "Diagnostic { message: \"presentation surface: Headless 1920x1080 generation 0\" }",
+          "SdpObserved { peer: Video, role: HostOffer, signature: SdpSignature { bundle: [\"video0\", \"application1\"], media: [MediaSignature { kind: \"video\", protocol: \"UDP/TLS/RTP/SAVPF\", formats: [\"96\", \"97\"], mid: Some(\"video0\"), direction: Some(SendRecv), codecs: {96: CodecSignature { name: \"H265\", clock_rate: 90000, channels: None, fmtp: {\"level-id\": \"123\", \"profile-id\": \"1\", \"sprop-pps\": \"RAHg98DMkA==\", \"sprop-sps\": \"QgEBAWAAAAMAkAAAAwAAAwB7oAPAgBEHy7LkkKVp/8AAQABAQAAAAwBAAAAPAg==\", \"sprop-vps\": \"QAEMAf//AWAAAAMAkAAAAwAAAwB7LAk=\", \"tier-flag\": \"0\"}, rtcp_feedback: {\"ccm fir\", \"nack\", \"nack pli\", \"transport-cc\"} }, 97: CodecSignature { name: \"RTX\", clock_rate: 90000, channels: None, fmtp: {\"apt\": \"96\", \"rtx-time\": \"125\"}, rtcp_feedback: {} }}, extensions: {\"http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01\", \"http://www.webrtc.org/experiments/rtp-hdrext/abs-capture-time\"}, attributes: {\"rtcp-mux\", \"rtcp-rsize\"}, sctp_port: None, max_message_size: None }, MediaSignature { kind: \"application\", protocol: \"UDP/DTLS/SCTP\", formats: [\"webrtc-datachannel\"], mid: Some(\"application1\"), direction: Some(SendRecv), codecs: {}, extensions: {}, attributes: {}, sctp_port: Some(5000), max_message_size: None }] } }",
+          "SdpObserved { peer: Video, role: ClientAnswer, signature: SdpSignature { bundle: [\"video0\", \"application1\"], media: [MediaSignature { kind: \"video\", protocol: \"UDP/TLS/RTP/SAVPF\", formats: [\"96\", \"97\"], mid: Some(\"video0\"), direction: Some(RecvOnly), codecs: {96: CodecSignature { name: \"H265\", clock_rate: 90000, channels: None, fmtp: {\"level-id\": \"123\", \"profile-id\": \"1\", \"sprop-pps\": \"RAHg98DMkA==\", \"sprop-sps\": \"QgEBAWAAAAMAkAAAAwAAAwB7oAPAgBEHy7LkkKVp/8AAQABAQAAAAwBAAAAPAg==\", \"sprop-vps\": \"QAEMAf//AWAAAAMAkAAAAwAAAwB7LAk=\", \"tier-flag\": \"0\"}, rtcp_feedback: {\"ccm fir\", \"nack\", \"nack pli\", \"transport-cc\"} }, 97: CodecSignature { name: \"RTX\", clock_rate: 90000, channels: None, fmtp: {\"apt\": \"96\"}, rtcp_feedback: {} }}, extensions: {}, attributes: {\"rtcp-mux\"}, sctp_port: None, max_message_size: None }, MediaSignature { kind: \"application\", protocol: \"UDP/DTLS/SCTP\", formats: [\"webrtc-datachannel\"], mid: Some(\"application1\"), direction: Some(SendRecv), codecs: {}, extensions: {}, attributes: {}, sctp_port: Some(5000), max_message_size: None }] } }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "TrickleIce { peer: Video }",
+          "SdpObserved { peer: Audio, role: HostOffer, signature: SdpSignature { bundle: [\"audio0\"], media: [MediaSignature { kind: \"audio\", protocol: \"UDP/TLS/RTP/SAVPF\", formats: [\"111\"], mid: Some(\"audio0\"), direction: Some(SendRecv), codecs: {111: CodecSignature { name: \"OPUS\", clock_rate: 48000, channels: None, fmtp: {}, rtcp_feedback: {\"transport-cc\"} }}, extensions: {}, attributes: {\"rtcp-mux\", \"rtcp-rsize\"}, sctp_port: None, max_message_size: None }] } }",
+          "SdpObserved { peer: Audio, role: ClientAnswer, signature: SdpSignature { bundle: [\"audio0\"], media: [MediaSignature { kind: \"audio\", protocol: \"UDP/TLS/RTP/SAVPF\", formats: [\"111\"], mid: Some(\"audio0\"), direction: Some(RecvOnly), codecs: {111: CodecSignature { name: \"OPUS\", clock_rate: 48000, channels: None, fmtp: {}, rtcp_feedback: {\"transport-cc\"} }}, extensions: {}, attributes: {\"rtcp-mux\"}, sctp_port: None, max_message_size: None }] } }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "TrickleIce { peer: Audio }",
+          "PeerConnected { peer: Video }",
+          "InputChannelReady { ordered: true, reliable: true }",
+          "TrackReady { track: Video }",
+          "DecoderObserved { factory: \"vtdec_hw\", hardware: true }",
+          "Diagnostic { message: \"abs-capture-time RTP header extension observed (extmap-6); GlassToGlassMs is derived from it, subject to sender/receiver clock offset\" }",
+          "FirstFrame",
+          "PeerConnected { peer: Audio }",
+          "TrackReady { track: Audio }",
+          "Diagnostic { message: \"presentation path: 0 frame(s) took the software CPU-copy fallback (0 means every presented frame took VideoToolbox IOSurface -> Metal with no full-frame CPU map, readback or upload)\" }",
+          "Stopped"
+        ]
+      }
+    },
+    {
+      "cycle": 39,
+      "session_id": "aed1bd3f-87d4-4dd0-a77a-035ad5a82c8b",
+      "first_frame_ms": 8.0,
+      "first_frame_seen": true,
+      "stop_ms": 61.245541,
+      "failure": null
+    },
+    {
+      "cycle": 40,
+      "session_id": "6bfaa7a6-ecff-4f3d-914d-6d6b81b235d4",
+      "first_frame_ms": 5.0,
+      "first_frame_seen": true,
+      "stop_ms": 68.38425,
+      "failure": null
+    },
+    {
+      "cycle": 41,
+      "session_id": "73e3158b-3b75-4192-b3b6-f1f36a5ccf84",
+      "first_frame_ms": 6.0,
+      "first_frame_seen": true,
+      "stop_ms": 68.87154199999999,
+      "failure": null
+    },
+    {
+      "cycle": 42,
+      "session_id": "5f265b75-a4ff-4b16-bc6b-ff12a9e2bc9e",
+      "first_frame_ms": 7.0,
+      "first_frame_seen": true,
+      "stop_ms": 56.896665999999996,
+      "failure": null
+    },
+    {
+      "cycle": 43,
+      "session_id": "6aa3c148-74e2-459e-8c4b-46306e14d79a",
+      "first_frame_ms": 7.0,
+      "first_frame_seen": true,
+      "stop_ms": 68.04579199999999,
+      "failure": null
+    },
+    {
+      "cycle": 44,
+      "session_id": "e73e2786-cd14-4882-bcf8-f66304c4286c",
+      "first_frame_ms": 6.0,
+      "first_frame_seen": true,
+      "stop_ms": 69.92804199999999,
+      "failure": null
+    },
+    {
+      "cycle": 45,
+      "session_id": "aac3161d-3f9c-43a7-b214-fdd0a5fa2b7a",
+      "first_frame_ms": 5.0,
+      "first_frame_seen": true,
+      "stop_ms": 53.041290999999994,
+      "failure": null
+    },
+    {
+      "cycle": 46,
+      "session_id": "e2e386c4-d93e-4047-b102-85e4b468003d",
+      "first_frame_ms": 5.0,
+      "first_frame_seen": true,
+      "stop_ms": 53.458084,
+      "failure": null
+    },
+    {
+      "cycle": 47,
+      "session_id": "cc89f19c-3f36-4ea2-b9d7-4e6a9b7be76e",
+      "first_frame_ms": 5.0,
+      "first_frame_seen": true,
+      "stop_ms": 44.657834,
+      "failure": null
+    },
+    {
+      "cycle": 48,
+      "session_id": "2b984e3d-dd7f-40ed-9fd6-fc3272bdbf17",
+      "first_frame_ms": 5.0,
+      "first_frame_seen": true,
+      "stop_ms": 45.240207999999996,
+      "failure": null
+    },
+    {
+      "cycle": 49,
+      "session_id": "eea8983d-85b8-4724-8274-21a55741f2d4",
+      "first_frame_ms": 18.0,
+      "first_frame_seen": true,
+      "stop_ms": 75.876667,
+      "failure": null
+    },
+    {
+      "cycle": 50,
+      "session_id": "834630da-79a2-4fe5-8226-275469154bdb",
+      "first_frame_ms": 6.0,
+      "first_frame_seen": true,
+      "stop_ms": 72.63354199999999,
+      "failure": null
+    },
+    {
+      "cycle": 51,
+      "session_id": "763436eb-574a-4cdc-b408-c9be834ec97c",
+      "first_frame_ms": 5.0,
+      "first_frame_seen": true,
+      "stop_ms": 47.579249999999995,
+      "failure": null
+    },
+    {
+      "cycle": 52,
+      "session_id": "809dd003-b2db-41e5-bddf-a24214f2259c",
+      "first_frame_ms": 5.0,
+      "first_frame_seen": true,
+      "stop_ms": 53.44025,
+      "failure": null
+    },
+    {
+      "cycle": 53,
+      "session_id": "faba1636-6b84-4cb7-b68d-a384f403a454",
+      "first_frame_ms": 5.0,
+      "first_frame_seen": true,
+      "stop_ms": 51.441833,
+      "failure": null
+    },
+    {
+      "cycle": 54,
+      "session_id": "8bf3f212-2408-4847-a740-a8425d09cf49",
+      "first_frame_ms": 16.0,
+      "first_frame_seen": true,
+      "stop_ms": 87.67729200000001,
+      "failure": null
+    },
+    {
+      "cycle": 55,
+      "session_id": "0f8eeaf1-b161-447a-bca8-a6b1f3ae8b69",
+      "first_frame_ms": 8.0,
+      "first_frame_seen": true,
+      "stop_ms": 47.693041,
+      "failure": null
+    },
+    {
+      "cycle": 56,
+      "session_id": "cc1f7d2a-3bc4-498b-847b-220f0288aa5e",
+      "first_frame_ms": 10.0,
+      "first_frame_seen": true,
+      "stop_ms": 78.585584,
+      "failure": null
+    },
+    {
+      "cycle": 57,
+      "session_id": "3febb1d5-7198-431c-aade-a03fddd9565e",
+      "first_frame_ms": 10.0,
+      "first_frame_seen": true,
+      "stop_ms": 65.183667,
+      "failure": null
+    },
+    {
+      "cycle": 58,
+      "session_id": "82110128-5d74-406d-80ed-b959353c6afa",
+      "first_frame_ms": 7.0,
+      "first_frame_seen": true,
+      "stop_ms": 71.747333,
+      "failure": null
+    },
+    {
+      "cycle": 59,
+      "session_id": "8e23292f-e784-460a-8fe9-c9ea85868621",
+      "first_frame_ms": 10.0,
+      "first_frame_seen": true,
+      "stop_ms": 73.601709,
+      "failure": null
+    },
+    {
+      "cycle": 60,
+      "session_id": "d564af77-84fc-425f-ad97-db3c0b4d23ab",
+      "first_frame_ms": 15.0,
+      "first_frame_seen": true,
+      "stop_ms": 87.28233300000001,
+      "failure": null
+    },
+    {
+      "cycle": 61,
+      "session_id": "a96717b7-61e9-4eb7-a2f0-4af0609fc8e5",
+      "first_frame_ms": 9.0,
+      "first_frame_seen": true,
+      "stop_ms": 79.386125,
+      "failure": null
+    },
+    {
+      "cycle": 62,
+      "session_id": "5fb823f5-18c9-4dfc-a77a-18b51bbe690f",
+      "first_frame_ms": 5.0,
+      "first_frame_seen": true,
+      "stop_ms": 53.960959,
+      "failure": null
+    },
+    {
+      "cycle": 63,
+      "session_id": "3d11bf07-8737-4906-88d9-c3f7c1431aa9",
+      "first_frame_ms": 7.0,
+      "first_frame_seen": true,
+      "stop_ms": 68.371583,
+      "failure": null
+    },
+    {
+      "cycle": 64,
+      "session_id": "f56fe8ba-1390-4e7b-a12d-8efaae8b4da5",
+      "first_frame_ms": 9.0,
+      "first_frame_seen": true,
+      "stop_ms": 67.75875,
+      "failure": null
+    },
+    {
+      "cycle": 65,
+      "session_id": "7c0a9a7f-4858-48b7-a7eb-cc0af226a84b",
+      "first_frame_ms": 7.0,
+      "first_frame_seen": true,
+      "stop_ms": 76.32875,
+      "failure": null
+    },
+    {
+      "cycle": 66,
+      "session_id": "515d17e8-7005-4618-bd58-c3c49304b316",
+      "first_frame_ms": 8.0,
+      "first_frame_seen": true,
+      "stop_ms": 71.44912500000001,
+      "failure": null
+    },
+    {
+      "cycle": 67,
+      "session_id": "259657ec-7bbe-45af-b2ec-ee61e624dd60",
+      "first_frame_ms": 10.0,
+      "first_frame_seen": true,
+      "stop_ms": 69.342042,
+      "failure": null
+    },
+    {
+      "cycle": 68,
+      "session_id": "e839ac1b-26d1-4e78-8fa6-28d1fbd0c732",
+      "first_frame_ms": 10.0,
+      "first_frame_seen": true,
+      "stop_ms": 65.108667,
+      "failure": null
+    },
+    {
+      "cycle": 69,
+      "session_id": "a921d197-d7f3-4b4b-a64a-4ad3dc1a66cd",
+      "first_frame_ms": 6.0,
+      "first_frame_seen": true,
+      "stop_ms": 109.043375,
+      "failure": null
+    },
+    {
+      "cycle": 70,
+      "session_id": "3af5ecee-e1cb-4b35-8e13-48d333a1eda1",
+      "first_frame_ms": 8.0,
+      "first_frame_seen": true,
+      "stop_ms": 57.905959,
+      "failure": null
+    },
+    {
+      "cycle": 71,
+      "session_id": "999a5a20-d9c6-4124-a55d-111ea7e83369",
+      "first_frame_ms": 6.0,
+      "first_frame_seen": true,
+      "stop_ms": 63.951542,
+      "failure": null
+    },
+    {
+      "cycle": 72,
+      "session_id": "dc3a0cfa-2f51-44fb-a82c-7b7e1137e26f",
+      "first_frame_ms": 8.0,
+      "first_frame_seen": true,
+      "stop_ms": 63.712624999999996,
+      "failure": null
+    },
+    {
+      "cycle": 73,
+      "session_id": "22b4c803-3f71-457d-aa96-c7ca8774e67e",
+      "first_frame_ms": 8.0,
+      "first_frame_seen": true,
+      "stop_ms": 53.215083,
+      "failure": null
+    },
+    {
+      "cycle": 74,
+      "session_id": "eaeb50fe-0a2e-4d80-b870-07792a016ae9",
+      "first_frame_ms": 16.0,
+      "first_frame_seen": true,
+      "stop_ms": 61.034209,
+      "failure": null
+    },
+    {
+      "cycle": 75,
+      "session_id": "913f9f62-ea35-48a3-a52d-52f4ff970225",
+      "first_frame_ms": 10.0,
+      "first_frame_seen": true,
+      "stop_ms": 65.902041,
+      "failure": null
+    },
+    {
+      "cycle": 76,
+      "session_id": "c8865526-32d0-40d7-a7b2-714fe27dcc42",
+      "first_frame_ms": 8.0,
+      "first_frame_seen": true,
+      "stop_ms": 71.400167,
+      "failure": null
+    },
+    {
+      "cycle": 77,
+      "session_id": "766fecc0-4240-439b-8c6d-64feb9775e7c",
+      "first_frame_ms": 9.0,
+      "first_frame_seen": true,
+      "stop_ms": 72.159583,
+      "failure": null
+    },
+    {
+      "cycle": 78,
+      "session_id": "625dc682-6470-4ce3-ab66-7569343a8efc",
+      "first_frame_ms": 5.0,
+      "first_frame_seen": true,
+      "stop_ms": 76.640875,
+      "failure": null
+    },
+    {
+      "cycle": 79,
+      "session_id": "779cd3fc-cda6-45bc-b132-aad7028fb3a9",
+      "first_frame_ms": 7.0,
+      "first_frame_seen": true,
+      "stop_ms": 82.420416,
+      "failure": null
+    },
+    {
+      "cycle": 80,
+      "session_id": "b5cd8eea-c7bc-4824-9715-ce6ab19657cb",
+      "first_frame_ms": 10.0,
+      "first_frame_seen": true,
+      "stop_ms": 54.602625,
+      "failure": null
+    },
+    {
+      "cycle": 81,
+      "session_id": "7a93a849-5a75-4805-99a8-325cd5f6f279",
+      "first_frame_ms": 5.0,
+      "first_frame_seen": true,
+      "stop_ms": 57.81325,
+      "failure": null
+    },
+    {
+      "cycle": 82,
+      "session_id": "d9e52817-666b-4493-a083-33586bc00e26",
+      "first_frame_ms": 9.0,
+      "first_frame_seen": true,
+      "stop_ms": 82.206417,
+      "failure": null
+    },
+    {
+      "cycle": 83,
+      "session_id": "c5c2e6ab-21cc-4ffc-8c5d-d9b2295fe692",
+      "first_frame_ms": 8.0,
+      "first_frame_seen": true,
+      "stop_ms": 71.63979099999999,
+      "failure": null
+    },
+    {
+      "cycle": 84,
+      "session_id": "dcd6913b-e9a6-4e88-8b63-b070aee70c2f",
+      "first_frame_ms": 9.0,
+      "first_frame_seen": true,
+      "stop_ms": 71.2185,
+      "failure": null
+    },
+    {
+      "cycle": 85,
+      "session_id": "fbd3b6d3-7c13-495e-a126-e84749f81741",
+      "first_frame_ms": 6.0,
+      "first_frame_seen": true,
+      "stop_ms": 73.679958,
+      "failure": null
+    },
+    {
+      "cycle": 86,
+      "session_id": "27ba321e-ff47-4df8-ac33-75e2906982a4",
+      "first_frame_ms": 10.0,
+      "first_frame_seen": true,
+      "stop_ms": 51.885083,
+      "failure": null
+    },
+    {
+      "cycle": 87,
+      "session_id": "4bfc08cd-b13a-4432-9f88-1de6de870412",
+      "first_frame_ms": 5.0,
+      "first_frame_seen": true,
+      "stop_ms": 47.72925,
+      "failure": null
+    },
+    {
+      "cycle": 88,
+      "session_id": "89925a4f-7466-4358-b23f-98bdeb8f2812",
+      "first_frame_ms": 5.0,
+      "first_frame_seen": true,
+      "stop_ms": 46.719667,
+      "failure": null
+    },
+    {
+      "cycle": 89,
+      "session_id": "25226ecf-44df-4439-8f25-9909f4e3b283",
+      "first_frame_ms": 9.0,
+      "first_frame_seen": true,
+      "stop_ms": 84.478542,
+      "failure": null
+    },
+    {
+      "cycle": 90,
+      "session_id": "768aed7e-e6a8-4398-84c0-e10078bd2756",
+      "first_frame_ms": 6.0,
+      "first_frame_seen": true,
+      "stop_ms": 71.667625,
+      "failure": null
+    },
+    {
+      "cycle": 91,
+      "session_id": "4e4e936e-7194-42ce-9381-b8865eb07439",
+      "first_frame_ms": 6.0,
+      "first_frame_seen": true,
+      "stop_ms": 59.920125,
+      "failure": null
+    },
+    {
+      "cycle": 92,
+      "session_id": "d7fdf786-0654-4a62-bbb4-2f906cca3b6b",
+      "first_frame_ms": 6.0,
+      "first_frame_seen": true,
+      "stop_ms": 62.474083,
+      "failure": null
+    },
+    {
+      "cycle": 93,
+      "session_id": "903881ca-e622-404c-8796-7983d29bbe8e",
+      "first_frame_ms": 5.0,
+      "first_frame_seen": true,
+      "stop_ms": 50.194167,
+      "failure": null
+    },
+    {
+      "cycle": 94,
+      "session_id": "85bf29f9-31d9-4cfe-a616-db2c461b6513",
+      "first_frame_ms": 6.0,
+      "first_frame_seen": true,
+      "stop_ms": 44.98775,
+      "failure": null
+    },
+    {
+      "cycle": 95,
+      "session_id": "5d35ad93-8d6b-4f85-8f25-fd639c07d2bd",
+      "first_frame_ms": 6.0,
+      "first_frame_seen": true,
+      "stop_ms": 60.256249999999994,
+      "failure": null
+    },
+    {
+      "cycle": 96,
+      "session_id": "19ecd38e-8363-46c6-ac38-f5d5658d856e",
+      "first_frame_ms": 6.0,
+      "first_frame_seen": true,
+      "stop_ms": 54.933292,
+      "failure": null
+    },
+    {
+      "cycle": 97,
+      "session_id": "ba66dfeb-04b0-46e1-9568-22aee98323b6",
+      "first_frame_ms": 6.0,
+      "first_frame_seen": true,
+      "stop_ms": 66.737042,
+      "failure": null
+    },
+    {
+      "cycle": 98,
+      "session_id": "92f158de-9b2d-44f7-ad8c-9fd9979876e0",
+      "first_frame_ms": 6.0,
+      "first_frame_seen": true,
+      "stop_ms": 80.232917,
+      "failure": null
+    },
+    {
+      "cycle": 99,
+      "session_id": "3d7b795a-e744-4751-a868-425aed0c1bc6",
+      "first_frame_ms": 5.0,
+      "first_frame_seen": true,
+      "stop_ms": 57.273291,
+      "failure": null
+    },
+    {
+      "cycle": 100,
+      "session_id": "fe382a84-465d-4be1-9609-88b1540768fb",
+      "first_frame_ms": 8.0,
+      "first_frame_seen": true,
+      "stop_ms": 68.87975,
+      "failure": null
+    }
+  ]
+}

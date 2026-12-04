@@ -1,0 +1,92 @@
+# Photon, the GPUI app (`shells/photon`), as a Flatpak on the freedesktop 26.08 runtime.
+#
+# Build, install, run and bundle with the script beside this file (from anywhere):
+#   packaging/flatpak/photon-flatpak.sh build | install | run | bundle
+#
+# GPUI needs no GTK, so the plain freedesktop runtime is enough: 26.08 carries GStreamer 1.28.6
+# with webrtcbin, nice, dtls, srtp, sctp, opus, pulse, pipewire and va (vah264dec, vah265dec).
+# Hardware decode comes from the runtime's GL and VAAPI extensions (Mesa and Intel's iHD, installed
+# automatically to match the host), and nvcodec from GL.nvidia-* when the host has the NVIDIA
+# driver. The GPUI shell's Wayland present tail takes only VA, on the compositor's GPU (core's
+# `media_gstreamer::linux::choose_decoder_with`).
+#
+# Not yet for a published build: the photon module fetches crates and the GPUI fork from git at
+# build time (`--share=network` in its build-args). Flathub needs vendored sources
+# (flatpak-cargo-generator) instead.
+app-id: com.accreleus.Photon
+runtime: org.freedesktop.Platform
+runtime-version: "26.08"
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: photon
+
+finish-args:
+  # The control plane (HTTPS), signaling and WebRTC media (ICE, DTLS, SRTP over UDP).
+  - --share=network
+  # GPUI's window and the session's video subsurface (the decoder's dmabufs through
+  # zwp_linux_dmabuf_v1). Wayland only: the X11 video path is not built yet.
+  - --socket=wayland
+  # Session audio and the microphone (the PulseAudio API, served by PipeWire on current desktops).
+  - --socket=pulseaudio
+  # The GPU: GPUI's renderer and the VA-API (and NVIDIA) decoders, through /dev/dri render nodes.
+  - --device=dri
+  # Gamepads: gilrs reads the evdev nodes under /dev/input (Flatpak >= 1.15.6; older versions need
+  # --device=all instead).
+  - --device=input
+  # gilrs finds controllers and their hot-plug through libudev, which reads udev's database here.
+  - --filesystem=/run/udev:ro
+  # The sign-in vault needs no permission: in the sandbox oo7 asks the Secret portal for this
+  # app's key and keeps its tokens in an encrypted file under ~/.var/app (the vault's docs,
+  # shells/photon/src/platform/linux/vault.rs). No --talk-name=org.freedesktop.secrets: that
+  # would let the sandbox read every app's secrets.
+  # Keeps the display awake while a stream plays (ScreenSaver.Inhibit; the portal's idle inhibit
+  # is the fallback and needs no permission).
+  - --talk-name=org.freedesktop.ScreenSaver
+
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+
+modules:
+  - name: photon
+    buildsystem: simple
+    build-options:
+      build-args:
+        - --share=network
+      env:
+        # Outside the source tree: with CARGO_HOME under /run/build/photon, cargo 1.98 found no
+        # `sotf-wgpu` in the GPUI fork's fresh git checkout (the same checkout resolves from
+        # outside the tree).
+        CARGO_HOME: /tmp/photon-cargo
+        # A laptop with the desktop running ran out of memory at full parallelism (rustc killed,
+        # exit 137).
+        CARGO_BUILD_JOBS: "4"
+    build-commands:
+      - cargo build --release --locked --manifest-path shells/photon/Cargo.toml
+      - install -Dm755 shells/photon/target/release/photon /app/bin/photon
+      # The bundled faces (theme::font_dir finds them beside bin/photon).
+      - install -Dm644 -t /app/share/photon/fonts shells/photon/resources/fonts/*.ttf
+      - install -Dm644 packaging/flatpak/com.accreleus.Photon.desktop
+        /app/share/applications/com.accreleus.Photon.desktop
+      - install -Dm644 packaging/flatpak/com.accreleus.Photon.metainfo.xml
+        /app/share/metainfo/com.accreleus.Photon.metainfo.xml
+      - install -Dm644 assets/branding/photon-icon/svg/favicon.svg
+        /app/share/icons/hicolor/scalable/apps/com.accreleus.Photon.svg
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - .git
+          - .env
+          - target
+          - docs
+          - spike
+          - harness
+          - graft
+          - shells/photon/target
+          - shells/linux
+          - shells/macos
+          - shells/ios
+          - shells/tvos
+          - shells/apple-shared
+          - third_party/build

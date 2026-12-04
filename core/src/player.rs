@@ -1,0 +1,10271 @@
+//! Deterministic shared player policy.
+//!
+//! Native shells dispatch semantic [`PlayerAction`] values and render immutable [`PlayerState`]
+//! snapshots. They never order HTTP calls, signaling retries, media recovery, or teardown. The
+//! platform runtime supplies the two justified adapters: a Quasar [`ControlPlane`] and a
+//! replaceable [`MediaCandidate`]. Neither adapter moves decoded frames, PCM, native surfaces, nor
+//! OS event objects through this interface.
+//!
+//! ## One phase authority
+//! [`next_playback_phase`] is the *only* writer of [`ActiveSession::phase`]. Every input — a
+//! server `state`, a media event, a close code, a user action — is projected into a
+//! [`PlaybackEvent`] and run through that table. The previous design had a second, independent
+//! mapping that overwrote the table's result at the end of nearly every dispatch, which made
+//! `Reconnecting` literally unobservable and turned the table's own tests into decoration
+//! (POL-01).
+//!
+//! ## One media seam
+//! Policy drives [`MediaCandidate`] directly. It is the seam the shipping GStreamer engine and the
+//! conformance harness already implement, and the only one wide enough to express ICE restart,
+//! microphone, app swap, reattach, and close codes — every recovery behaviour the spec asks for
+//! (POL-10). Engines observe; they do not decide.
+//!
+//! ## Two kinds of drop
+//! A transient ICE blip keeps the PeerConnection, so it is recovered in place with
+//! [`CandidateCommand::RestartIce`]: no new token, no new session, and the cheap path stays cheap.
+//! A full drop spends the signaling token, so it needs a freshly minted one and a
+//! [`CandidateCommand::Reattach`]. Collapsing the two either wastes a teardown or hangs forever
+//! (POL-25).
+//!
+//! ## Input is not an action
+//! [`Player::send_input`] is a separate entry point that returns no snapshot, clones nothing,
+//! and does not bump `revision`. At a 1000 Hz mouse, routing input through `dispatch` cloned the
+//! whole library a thousand times a second and published a problem for every sample that arrived
+//! before playback started (POL-04).
+
+use crate::api::{
+    BrowserMetrics, Codec as ApiCodec, StatsRequestSamplesItem,
+    StatsRequestSamplesItemClientHealth, Transport as ApiTransport,
+};
+use crate::capability::{Capabilities, ProfileCertification};
+use crate::control::{
+    ApiError, Client as ControlClient, HttpTransport, LaunchError, LaunchRequest,
+    SessionState as ApiSessionState, SignalingCoords, StatsRequest, MAX_STATS_SAMPLES_PER_REQUEST,
+};
+use crate::diagnostics::{
+    DiagnosticBundle, DiagnosticsRecorder, LogLevel, PhaseTransition, RecoveryRecord,
+};
+use crate::health::{classify, ClientHealth, HealthInputs};
+use crate::input::InputEvent;
+use crate::input_capture::{
+    CaptureEvent, CaptureOutcome, CapturePolicy, CaptureState, HeldInput, InputFlow,
+};
+use crate::launch_outcome::{
+    launch_outcome, HomeInUseReason, LaunchOutcome, LaunchOutcomeKind, LaunchRefusal, LaunchRetry,
+    CLOSING_WAIT, RETRY_AFTER_MAX,
+};
+use crate::media_candidate::{
+    CandidateCommand, CandidateEvent, CandidateFailure, CandidateOutput, CandidateRuntime,
+    FailureKind, MediaCandidate, PeerConnection, ReattachMode, SdpRole,
+};
+use crate::signaling::CloseCode;
+use crate::stream_health::{StreamHealth, StreamHealthAggregator};
+use crate::wire::SignalingErrorCode;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+mod account;
+mod shell_rules;
+pub use account::PasswordChangeError;
+pub use account::{
+    profile_preferences_patch, region_input_patch, ui_preferences_patch, AccountAction,
+    AccountResource, AccountState, AccountStatus, DeviceRecord, DisplayUpdate, FieldUpdate,
+    InputSettings, KeyboardLayout, MatchCursor, PasswordChange, PasswordChangeFailure,
+    PasswordChangeState, PlayHistoryEntry, ProfilePreferences, ProfilePreferencesPatch,
+    RegionInput, RegionInputPatch, RegionSettings, SessionDisplay, SessionHistory,
+    SessionOverlayPreferences, SessionVerdict, SteamDialogs, StorageItem, StripAutoHide,
+    StripItems, StripPosition, StripPreset, UiPreferences, UiPreferencesEdit, UserProfile,
+    VerdictFalsifier,
+};
+pub use shell_rules::{
+    can_start_sessions, AfterSignIn, HostHold, PacingArm, PacingKey, PlayerScreen, PresentPacing,
+    SignInEdge, FALLBACK_PRESENT_FPS,
+};
+
+/// How many times recovery re-attaches before the stream is declared failed.
+const MAX_REATTACH_ATTEMPTS: u8 = 5;
+/// First reattach delay; each further attempt doubles it.
+const REATTACH_BASE_BACKOFF_MS: u64 = 500;
+/// Ceiling on the exponential backoff, so a long outage still retries at a sane cadence.
+const MAX_REATTACH_BACKOFF_MS: u64 = 8_000;
+/// How many separate signaling outages a session re-attaches through in place before giving up
+/// (P06-013). Each successful re-attach resets the per-episode retry budget, so without this a
+/// control plane that accepts each attach and drops it again would have the client mint tokens
+/// forever. The web client's bound: `MAX_SIGNALING_EPISODES` in quasar
+/// `web/src/pages/app/sessionRuntime.ts`.
+const MAX_SIGNALING_EPISODES: u8 = 12;
+/// How long signaling has to stay up after a re-attach before the episode count is forgiven. The
+/// web client's `SIGNALING_STABLE_RESET_MS`.
+const SIGNALING_STABLE_RESET_MS: u64 = 60_000;
+/// How long one in-place re-attach episode keeps retrying before the session is ended.
+///
+/// `control-api.md` §`POST /v1/sessions/{id}/signaling-token`: during a control-plane restart the
+/// mint answers `503 agent_not_connected` until the host agent reconnects, and "a client's retry
+/// budget should outlast it (`QUASAR_SESSION_GRACE_SECS`, 90 s by default)"; past that window the
+/// mint answers `409`, which ends the episode at once. 120 s is the web client's
+/// `MINT_RETRY_BUDGET_MS` (quasar `web/src/pages/app/sessionRuntime.ts`), which clears the 90 s
+/// grace with room for one capped backoff.
+const SIGNALING_REATTACH_BUDGET_MS: u64 = 120_000;
+/// How long a client waits after `takeover_rate_limited` before it offers the host a new peer
+/// again. The host's bound is amendment 27's "6 in 60 s" per PeerConnection (`signaling.md`,
+/// amendment 42), so a full window guarantees the next answer is counted against a fresh one.
+const TAKEOVER_RATE_LIMIT_BACKOFF_MS: u64 = 60_000;
+/// How many times a failing teardown is retried before the engine instance is abandoned.
+const MAX_CLEANUP_ATTEMPTS: u8 = 3;
+/// How long [`Player::attach_if_possible`] waits for a shell to call [`Player::attach_surface`]
+/// before attaching anyway against the headless placeholder [`CandidateRuntime`] is built with.
+///
+/// Only armed for a `Player` built with [`Player::expect_shell_surface`] — a shell that mounts a
+/// real presentation surface asynchronously after `dispatch(Launch)` returns (every native shell
+/// today: `PlayView`/`MetalLayerView` only exist once the session this same `Launch` call
+/// publishes flips the shell's route, so the surface cannot possibly be attached before that call
+/// returns). Without this gate, `attach_if_possible` ran synchronously inside `Launch` and could
+/// issue `Attach` against the constructor's literal `NativeSurface::headless(1, 1)` before the
+/// shell had any chance to hand over its real layer — the engine then built a null presentation
+/// sink for the life of the session (decode and audio kept working; nothing ever reached the
+/// screen), and the shell's real surface, arriving moments later, had no effect because
+/// `attach_if_possible` short-circuits once `media_attached` is already true. 3 s is generous next
+/// to a real shell's surface-mount latency (one SwiftUI layout pass) and short next to a user
+/// noticing a black screen.
+const SURFACE_ATTACH_GRACE_MS: u64 = 3_000;
+
+/// How often a shell's runtime dispatches [`PlayerAction::Synchronize`] while there is no session.
+/// Polling a server nobody is watching faster than this is just load.
+pub const IDLE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
+
+/// How often a shell's runtime dispatches [`PlayerAction::Synchronize`] while a session exists, in
+/// any phase: launch, recovery and teardown need prompt lifecycle transitions.
+pub const SESSION_HEARTBEAT_INTERVAL: Duration = Duration::from_millis(500);
+/// How many times the server slot's `DELETE` is retried before the client gives up and says so.
+///
+/// Bounded because the alternative is worse in both directions: retrying forever pins the session
+/// in `Stopping` and the user in an "Ending session…" spinner that never resolves, while giving up
+/// silently leaks an encode reservation and the user's quota until the server's reaper notices.
+const MAX_STOP_ATTEMPTS: u8 = 10;
+/// The least a release request on a deadline ([`Player::release_within`]) is given when the budget
+/// is already spent: long enough for one `DELETE` on a working network to answer.
+const MIN_BOUNDED_RELEASE: Duration = Duration::from_millis(100);
+/// First `DELETE` retry delay; each further attempt doubles it up to [`STOP_BACKOFF_CEILING_MS`].
+/// The ten attempts span roughly 28 s in total.
+const STOP_BACKOFF_MS: u64 = 250;
+/// Longest gap between `DELETE` retries.
+const STOP_BACKOFF_CEILING_MS: u64 = 4_000;
+
+/// How long a host `bye` waits for the session record to leave `running` before the client
+/// releases the session itself (ACC-144).
+///
+/// The host closes signaling before the server records the end: `agent-api.md` has the old
+/// viewer's `bye` go out ahead of the agent's `stopped` report, so a read made at the close can
+/// still say `running`. The client's own `DELETE` must wait too: it moves the row to `stopping`
+/// (`control-api.md`), after which the server drops every `session_metrics` sample
+/// (`agent-api.md`), the only source of `app_launch_state`. Sent first, it would freeze the record
+/// before a `game_exited` sample still in flight could land. Short, because the shell sits in
+/// "Ending session…" meanwhile; at the deadline the `DELETE` goes out regardless.
+const END_REASON_WAIT_MS: u64 = 2_000;
+/// Gap between those reads; the shells' heartbeat is 500 ms.
+const END_REASON_READ_INTERVAL_MS: u64 = 500;
+/// Most reads one wait makes, the one at the close included.
+const END_REASON_MAX_READS: u8 = 4;
+
+/// A host `bye` arrived and the client is reading the record before it releases the session
+/// (ACC-144). Media is torn down at the close; the `DELETE` and the move to `Stopped` wait until
+/// the record leaves `running` or the wait runs out, so the reason arrives with the end rather
+/// than after the shell has already shown the ended card.
+#[derive(Debug, Clone, Copy)]
+struct EndReasonWait {
+    /// No read is made at or after this monotonic time.
+    deadline_ms: u64,
+    /// The next read is not made before this monotonic time.
+    next_read_at_ms: u64,
+    reads: u8,
+    /// The reads are over. The wait stays armed until the session is `Stopped` so the release's
+    /// `202` body can still supply the reason: a host-ended session takes it from there too.
+    settled: bool,
+}
+
+/// Whether the session may finish now or is still waiting on [`EndReasonWait`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EndReason {
+    Settled,
+    Pending,
+}
+
+/// Delay before stop attempt `attempt` (1-based): 250 ms, 500 ms, 1 s, 2 s, then 4 s.
+fn stop_backoff_delay_ms(attempt: u8) -> u64 {
+    let shift = u32::from(attempt.saturating_sub(1)).min(16);
+    STOP_BACKOFF_MS
+        .saturating_mul(1_u64 << shift)
+        .min(STOP_BACKOFF_CEILING_MS)
+}
+
+/// What one attempt at releasing the server slot left behind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ServerRelease {
+    /// The server no longer holds the session — either it accepted the `DELETE` or it had already
+    /// forgotten it.
+    Released,
+    /// Not yet. The caller must leave the session where it is and try again on a later heartbeat.
+    Retrying,
+    /// The budget is spent. The session is finished locally with a problem that says the server
+    /// may still be holding it.
+    GaveUp,
+    /// The version gate (a 426) refused the `DELETE`. Not a leak report: no retry will be
+    /// accepted by this build, and the user is told to update instead. `raised_problem` says
+    /// whether this very attempt published the update-required problem (the slot was free), as
+    /// opposed to leaving a standing one in place.
+    GaveUpGated { raised_problem: bool },
+}
+
+/// What a `configure` attempt left behind, which decides who owns the pending signaling token.
+///
+/// A bool cannot say this: "not configured" covers both "try again with the same token" and "the
+/// session is already over, and putting the token back would restart the failure on every
+/// heartbeat".
+enum MediaConfigured {
+    Ready,
+    /// Configuration failed but could succeed later. The caller keeps the token.
+    Retryable,
+    /// Configuration can never succeed; the stream has already been failed and torn down. The
+    /// token is spent and must not be restored.
+    Terminal,
+}
+/// Token lifetime remaining at which the shell is told to re-authenticate. There is no refresh
+/// endpoint, so this window is the entire mitigation for a mid-stream expiry.
+const TOKEN_EXPIRY_WARNING_MS: i64 = 5 * 60 * 1_000;
+
+/// Authentication data safe for a shell to render. The bearer token remains inside the control
+/// adapter and is intentionally absent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Account {
+    pub id: Uuid,
+    pub email: String,
+    pub username: String,
+}
+
+/// Presentation-only library classification (`AppKind` on the wire — UI-P1). Nothing in
+/// scheduling, admission, or profile/codec resolution reads it; it exists so a shell can group or
+/// filter tiles the way the web client's Library route does (by kind) without inventing its own
+/// keyword heuristic.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LibraryItemKind {
+    Game,
+    Desktop,
+    Launcher,
+    /// A `kind` this build does not recognize (POL-07). An additive server release must not make
+    /// a tile undecodable; the original string is kept so a shell can still show *something*
+    /// rather than silently dropping the app.
+    Unknown(String),
+}
+
+impl From<crate::api::AppKind> for LibraryItemKind {
+    fn from(kind: crate::api::AppKind) -> Self {
+        match kind {
+            crate::api::AppKind::Game => LibraryItemKind::Game,
+            crate::api::AppKind::Desktop => LibraryItemKind::Desktop,
+            crate::api::AppKind::Launcher => LibraryItemKind::Launcher,
+            crate::api::AppKind::Unknown(other) => LibraryItemKind::Unknown(other),
+        }
+    }
+}
+
+/// A player-facing library item. Generated transport models are projected at the policy boundary
+/// so additive server fields do not churn every native shell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryItem {
+    pub id: Uuid,
+    pub name: String,
+    pub description: String,
+    pub cover_url: Option<String>,
+    pub hero_url: Option<String>,
+    /// The game's logo (`logo_url`), drawn over a hero instead of the name when present; `None`
+    /// when the catalogue has none.
+    pub logo_url: Option<String>,
+    /// The stream the library advertises for this app — the launch profile's top rung, or the
+    /// app's defaults when no profile resolves. Advertised, not resolved: a launch may land on a
+    /// lower rung, and the session's own stream is the truth. Carried so a shell can label a tile
+    /// without asking the control plane a second question.
+    pub advertised_stream: Option<StreamDescription>,
+    /// Whether the caller has favourited this app (UI-P1). Resolved per bearer identity
+    /// server-side; toggled through [`PlayerAction::SetFavourite`].
+    pub favourite: bool,
+    /// Presentation-only classification (`AppKind` on the wire).
+    pub kind: LibraryItemKind,
+    /// The app's genres, as the catalogue names them (`genres`; empty when it has none). The
+    /// library's genre filter and the search results' line read them.
+    pub genres: Vec<String>,
+    /// When the app joined the catalogue (`added_at`), Unix ms; `None` when the server does not
+    /// say. The library's "Recently added" sort reads it.
+    pub added_at_unix_ms: Option<i64>,
+    /// The provider the app was discovered through (`external_source`, `""` for none; the wire
+    /// vocabulary is `"steam"` today). The library groups by it.
+    pub external_source: String,
+    /// The app this tile was derived from (`parent_app_id`), `None` for a normal app. The library
+    /// names a provider group after it when it can.
+    pub parent_app_id: Option<Uuid>,
+    /// The game page's facts: credits and the app's launch-profile pin.
+    pub details: AppDetails,
+}
+
+/// What a game page says about an app beyond its tile (amendment 38's store facts, and the app's
+/// launch-profile policy). Every text is the server's, verbatim; `None` when it does not know.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AppDetails {
+    /// The store's developers (`developer`, already joined with ", ").
+    pub developer: Option<String>,
+    /// The store's publishers (`publisher`).
+    pub publisher: Option<String>,
+    /// The store's release-date text as given (`release_date`, e.g. "9 Jul, 2013"): for display,
+    /// not a parseable date.
+    pub release_date: Option<String>,
+    /// `controller_support`: `"full"`, `"partial"`, or another value the store gave.
+    pub controller_support: Option<String>,
+    /// The launch profile a launch with no profile starts first: the app's `default_profile_id`
+    /// when its `profile_policy` is not `inherit` (the server's `ResolveDefaultProfile`).
+    pub profile_pin: Option<String>,
+    /// `profile_policy` is `force`: the server refuses any other profile.
+    pub profile_forced: bool,
+}
+
+/// One app's launch menu (`GET /v1/me/profiles?app_id=`: its allow-list intersected with this
+/// device's eligibility), kept per app for the life of the sign-in: the game page's cache. A
+/// refetch keeps the last good answer on show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppProfiles {
+    /// `Loading` while a read is out, `Ready` after a good one, `Failed` after a failed one.
+    pub status: AccountStatus,
+    /// The last good answer, eligibility resolved against this device's decoders.
+    pub profiles: Option<Vec<ProfileOption>>,
+    /// When the last read was asked for (the caller's clock), so a shell can throttle refetches.
+    pub requested_at_unix_ms: i64,
+    /// The last good answer's `confidence`: `Some(true)` when the server measured this device's
+    /// network (`high`), `Some(false)` when it did not (`low`, the estimates are conservative),
+    /// `None` when the adapter does not say.
+    pub network_measured: Option<bool>,
+}
+
+/// One app's launch menu as an adapter read it: the profiles, and whether the server measured the
+/// network they were rated against (`ProfilesResponse.confidence`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileMenu {
+    pub profiles: Vec<ProfileOption>,
+    /// `Some(true)` for `confidence: high`, `Some(false)` for `low`, `None` when not known.
+    pub network_measured: Option<bool>,
+}
+
+/// A launch profile's advertised size and rate (`nominal` on the wire): what the profile is called
+/// for in a picker before a rung is chosen (its top rung's, as the server reports it).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ProfileNominal {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub bitrate_kbps: u32,
+}
+
+/// One rung of a launch profile's ordered chain (`ProfileEvaluation` on the wire) — a single real
+/// (codec, resolution, fps) combination with its own eligibility verdict. A shell derives a
+/// 3-axis (codec / frame rate / resolution) launch-options picker by walking every profile's
+/// rungs the way the web client's `launchOptions.ts`/`launchOptionRules.ts` do; the server does
+/// not pre-compute the three axes; it only returns rungs grouped by profile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileRung {
+    /// Preference order within the profile, 1 = tried first.
+    pub position: u64,
+    /// `None` for a codec this build does not recognize (POL-07).
+    pub codec: Option<PlayerCodec>,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub bitrate_kbps: u32,
+    pub eligible: bool,
+    /// `true` when the server flags this specific rung as risky rather than cleanly eligible.
+    pub risky: bool,
+    pub reasons: Vec<String>,
+    /// Each reason's stable code (`bandwidth_too_low`, …), index for index with `reasons`: a
+    /// shell words a reason from its code and falls back to the server's message.
+    pub reason_codes: Vec<String>,
+}
+
+/// One selectable stream profile with the server's eligibility verdict.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileOption {
+    pub id: String,
+    pub name: String,
+    /// `false` when the server says this device cannot sustain the profile. A shell shows it
+    /// disabled with `reasons` rather than hiding it, so the user learns why.
+    ///
+    /// For a [`risky`](Self::risky) profile this is the policy's resolution, not the server's
+    /// word: `true` only while at least one rung is cleanly eligible and in a codec this device
+    /// has confirmed it decodes (ACC-141).
+    pub eligible: bool,
+    /// `true` when the server rated the profile as a whole `risky` rather than `eligible` or
+    /// `ineligible`. Quasar rates a profile by its top rung, so an AV1-first ladder is `risky` on a
+    /// device without AV1 even when its HEVC and H.264 rungs are clean; the player then derives
+    /// [`eligible`](Self::eligible) from the rungs and the device's decoders instead.
+    pub risky: bool,
+    pub reasons: Vec<String>,
+    /// Each reason's stable code, index for index with `reasons`.
+    pub reason_codes: Vec<String>,
+    /// The profile's advertised size, rate and bitrate (`nominal`).
+    pub nominal: ProfileNominal,
+    /// The server's recommendation for this device.
+    pub recommended: bool,
+    /// This profile's ordered rung chain, each with its own per-combination eligibility — the raw
+    /// material for a 3-axis launch-options UI (NEEDS CORE #4).
+    pub rungs: Vec<ProfileRung>,
+    /// What the Launch options Codec list's Ultra-low latency (PyroWave) entry says for this
+    /// profile (`GET /v1/me/profiles` amendment 58). `None` from a server without it.
+    pub pyrowave: Option<ProfilePyroWave>,
+}
+
+/// A launch profile's PyroWave entry (`control-api.md` §Launch options, amendment 58): advisory,
+/// computed before placement; the launch decides (`Session.pyrowave`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfilePyroWave {
+    /// `off`, `allow` or `prefer`.
+    pub mode: String,
+    /// Whether the entry is enabled.
+    pub available: bool,
+    /// The first failing check when not: `profile_disallows`, `host_no_pyrowave`,
+    /// `device_no_webgpu`, `device_no_webtransport`, or an open string.
+    pub reason: Option<String>,
+    /// Whether an Auto launch would pick it, and why not.
+    pub auto: bool,
+    pub auto_reason: Option<String>,
+}
+
+/// How close the bearer token is to expiring. There is no refresh endpoint on the server, so
+/// expiry is a hard cliff: the only safe handling is to see it coming (POL-27).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenExpiry {
+    /// Comfortably valid, or the server declared no expiry.
+    Fresh,
+    /// Inside [`TOKEN_EXPIRY_WARNING_MS`] of the deadline — re-authenticate before launching.
+    Expiring,
+    /// Past the deadline. Every authenticated call will now fail.
+    Expired,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthenticationState {
+    SignedOut,
+    SigningIn,
+    SignedIn {
+        account: Account,
+        /// `LoginResponse.expires_at` in UNIX ms, when the server supplied it.
+        expires_at_unix_ms: Option<i64>,
+        /// Recomputed on every [`PlayerAction::Synchronize`] from the wall clock the caller
+        /// supplies.
+        expiry: TokenExpiry,
+    },
+    Failed,
+}
+
+impl AuthenticationState {
+    /// The signed-in account, if any.
+    pub fn account(&self) -> Option<&Account> {
+        match self {
+            AuthenticationState::SignedIn { account, .. } => Some(account),
+            _ => None,
+        }
+    }
+
+    fn is_signed_in(&self) -> bool {
+        matches!(self, AuthenticationState::SignedIn { .. })
+    }
+}
+
+fn expiry_at(expires_at_unix_ms: Option<i64>, now_unix_ms: i64) -> TokenExpiry {
+    let Some(deadline) = expires_at_unix_ms else {
+        return TokenExpiry::Fresh;
+    };
+    let remaining = deadline.saturating_sub(now_unix_ms);
+    if remaining <= 0 {
+        TokenExpiry::Expired
+    } else if remaining <= TOKEN_EXPIRY_WARNING_MS {
+        TokenExpiry::Expiring
+    } else {
+        TokenExpiry::Fresh
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LibraryState {
+    Unloaded,
+    Loading,
+    Ready {
+        items: Vec<LibraryItem>,
+        /// Wall-clock time the library finished loading, from the caller-supplied clock on
+        /// the `LoadLibrary` action — lets a shell show a "last refreshed Nm ago" staleness
+        /// badge without inventing its own notion of freshness.
+        loaded_at_unix_ms: i64,
+    },
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProfilesState {
+    Unloaded,
+    Loading,
+    Ready(Vec<ProfileOption>),
+    Failed,
+}
+
+/// WHY an app is on the featured rail (UI-Home, `GET /v1/me/highlights`). The server ranks and
+/// labels; a shell renders the kicker this implies and never re-derives the reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HighlightReason {
+    /// A session for this app is live right now.
+    Live,
+    MostPlayed,
+    /// Resume where the caller left off.
+    Resume,
+    RecentlyAdded,
+    /// A reason this build does not recognize (POL-07). A shell must fall through to a neutral
+    /// kicker rather than dropping the item.
+    Unknown(String),
+}
+
+impl From<crate::api::HighlightReason> for HighlightReason {
+    fn from(reason: crate::api::HighlightReason) -> Self {
+        match reason {
+            crate::api::HighlightReason::Live => HighlightReason::Live,
+            crate::api::HighlightReason::MostPlayed => HighlightReason::MostPlayed,
+            crate::api::HighlightReason::Resume => HighlightReason::Resume,
+            crate::api::HighlightReason::RecentlyAdded => HighlightReason::RecentlyAdded,
+            crate::api::HighlightReason::Unknown(other) => HighlightReason::Unknown(other),
+        }
+    }
+}
+
+/// One entry on the server-ranked featured rail. `app_id` joins against
+/// [`LibraryState::Ready`]'s items — name, art and `kind` are deliberately not duplicated here,
+/// so there is exactly one source of truth for presentation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HighlightItem {
+    pub app_id: Uuid,
+    pub reason: HighlightReason,
+    /// The live session, when `reason` is [`HighlightReason::Live`]; `None` otherwise.
+    pub session_id: Option<Uuid>,
+    /// When the live session started, UNIX ms, so a shell can render an elapsed clock without
+    /// polling. `None` unless `reason` is [`HighlightReason::Live`].
+    pub session_started_at_unix_ms: Option<i64>,
+    /// Total play time in the server's requested window, seconds. `0` when not applicable to
+    /// `reason`.
+    pub play_seconds: i64,
+    /// UNIX ms of the most recent completed session, or `None` if this app has never been played
+    /// to completion.
+    pub last_played_at_unix_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HighlightsState {
+    Unloaded,
+    Loading,
+    Ready {
+        items: Vec<HighlightItem>,
+        /// Wall-clock time the rail finished loading, from the caller-supplied clock on the
+        /// `LoadHighlights` action — mirrors [`LibraryState::Ready::loaded_at_unix_ms`].
+        loaded_at_unix_ms: i64,
+    },
+    Failed,
+}
+
+/// Quasar's authoritative session state, retained beside the richer player phase.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServerSessionState {
+    Pending,
+    Assigned,
+    Starting,
+    Running,
+    Stopping,
+    Stopped,
+    Failed,
+    /// A `state` this build does not recognize (POL-07). An additive server release must not kill
+    /// the session, so the unmodelled value is carried verbatim and policy treats it as "still
+    /// settling" — the same handling as `Pending`.
+    Unknown(String),
+}
+
+impl ServerSessionState {
+    fn is_resumable(&self) -> bool {
+        matches!(
+            self,
+            ServerSessionState::Pending
+                | ServerSessionState::Assigned
+                | ServerSessionState::Starting
+                | ServerSessionState::Running
+        )
+    }
+
+    fn is_terminal(&self) -> bool {
+        matches!(
+            self,
+            ServerSessionState::Stopped | ServerSessionState::Failed
+        )
+    }
+
+    /// A short, stable label for a message a user reads — never `Debug`, which is not a format
+    /// this crate promises to keep stable for anything outside it.
+    fn label(&self) -> &str {
+        match self {
+            ServerSessionState::Pending => "pending",
+            ServerSessionState::Assigned => "assigned",
+            ServerSessionState::Starting => "starting",
+            ServerSessionState::Running => "running",
+            ServerSessionState::Stopping => "stopping",
+            ServerSessionState::Stopped => "stopped",
+            ServerSessionState::Failed => "failed",
+            ServerSessionState::Unknown(other) => other,
+        }
+    }
+}
+
+/// Declare a fieldless lifecycle enum together with the index map the exhaustive sweeps need.
+///
+/// **The variant list is written once.** `ALL`, `COUNT`, `ordinal` and `from_ordinal` are all
+/// generated from it, so a new variant reaches every one of them or none — there is no second
+/// list to forget. That matters because the transition tests sweep `PlaybackPhase::ALL ×
+/// PlaybackEvent::ALL` and call themselves exhaustive: hand-written arrays make that claim only
+/// as true as the last person to add a variant remembered to make it.
+///
+/// `ordinal` is `self as usize` rather than a generated match: for a fieldless enum with default
+/// discriminants that *is* the declaration index, so there is nothing to keep in step. The
+/// generated enum therefore must not carry explicit discriminants; the round-trip test pins the
+/// correspondence in case one is ever added.
+macro_rules! lifecycle_enum {
+    (
+        $(#[$enum_meta:meta])*
+        $vis:vis enum $name:ident {
+            $(
+                $(#[$variant_meta:meta])*
+                $variant:ident
+            ),+ $(,)?
+        }
+    ) => {
+        $(#[$enum_meta])*
+        $vis enum $name {
+            $(
+                $(#[$variant_meta])*
+                $variant,
+            )+
+        }
+
+        impl $name {
+            /// Every variant, in declaration order. Generated, so it cannot omit one.
+            pub const ALL: [$name; Self::COUNT] = [$($name::$variant,)+];
+
+            /// How many variants there are. Derived from [`Self::ALL`], never restated.
+            pub const COUNT: usize = [$(stringify!($variant),)+].len();
+
+            /// This variant's index in [`Self::ALL`].
+            pub const fn ordinal(self) -> usize {
+                self as usize
+            }
+
+            /// The variant at `index`, inverse of [`Self::ordinal`].
+            pub const fn from_ordinal(index: usize) -> Option<Self> {
+                if index < Self::COUNT {
+                    Some(Self::ALL[index])
+                } else {
+                    None
+                }
+            }
+
+            /// The variant's own name, for a log line or a diagnostic bundle (NCR-15).
+            ///
+            /// Generated from the same list, so it cannot name a variant something the source does
+            /// not call it — and a `Debug` format, the alternative, is not a thing a document
+            /// consumed outside this crate should be pinned to.
+            pub const fn name(self) -> &'static str {
+                const NAMES: [&str; $name::COUNT] = [$(stringify!($variant),)+];
+                NAMES[self.ordinal()]
+            }
+        }
+    };
+}
+
+lifecycle_enum! {
+    /// User-visible stream lifecycle. Terminal phases absorb every subsequent action.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum PlaybackPhase {
+        Launching,
+        Queued,
+        Assigned,
+        Starting,
+        /// The engine has been attached and is bringing the signaling transport up. Nothing has been
+        /// negotiated yet.
+        Connecting,
+        /// Offer/answer is in flight. Entered on the first SDP either peer connection observes, so it
+        /// separates "the WebSocket is up" from "the session is actually negotiating" — a launch that
+        /// stalls here is a signaling failure, not a slow host (NCR-11).
+        Signaling,
+        /// Both peer connections are up and the tracks are ready; the only thing left is a frame.
+        /// Distinct from [`Self::Signaling`] because the watchdog blames a different stage for each.
+        WaitingForFirstFrame,
+        /// Media is flowing. This is the "running" state of the NCR-11 ladder.
+        Playing,
+        /// A transient ICE drop, recovering **over the existing PeerConnection**. No new token is
+        /// minted and no server session is touched.
+        Reconnecting,
+        /// A full transport drop. The old signaling token is spent, so recovery mints a new one and
+        /// re-attaches; the server session survives.
+        Reattaching,
+        /// The host went away (`host_lost`, or `4500 relay unavailable`). Not recoverable over the
+        /// existing session — it needs failover or a re-launch.
+        HostLost,
+        /// The scheduler is moving the session to another host; it resolves back through
+        /// `Assigned → Starting → Playing`.
+        Failover,
+        /// An app swap is in flight. Media is continuous throughout — no renegotiation.
+        Swapping,
+        Stopping,
+        Stopped,
+        Failed,
+        /// The server refused the launch — no host, quota, an incompatible client, or the home
+        /// already in use. Terminal and distinct from [`Self::Failed`]: nothing broke, the answer was
+        /// no, and the affordance a shell offers differs accordingly (NCR-11).
+        Rejected,
+        TakenOver,
+    }
+}
+
+impl PlaybackPhase {
+    pub fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Stopped | Self::Failed | Self::Rejected | Self::TakenOver
+        )
+    }
+
+    /// The launch ladder, in order, up to and including [`Self::Playing`]. A phase not on it is
+    /// either mid-session recovery or terminal.
+    pub fn is_launching(self) -> bool {
+        matches!(
+            self,
+            Self::Launching
+                | Self::Queued
+                | Self::Assigned
+                | Self::Starting
+                | Self::Connecting
+                | Self::Signaling
+                | Self::WaitingForFirstFrame
+        )
+    }
+
+    /// `true` while media is expected to be flowing or recovering, i.e. the phases in which a
+    /// server session exists and should be kept alive.
+    pub fn is_live(self) -> bool {
+        !self.is_terminal() && self != Self::Stopping
+    }
+}
+
+lifecycle_enum! {
+    /// The one vocabulary of things that can move the lifecycle. Every input the policy accepts is
+    /// projected into one of these before it can touch a phase.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum PlaybackEvent {
+        Queued,
+        Assigned,
+        Starting,
+        Connecting,
+        /// The first SDP crossed either peer connection.
+        SignalingStarted,
+        /// Both peer connections are up and their tracks are ready; only a frame is missing.
+        AwaitingFirstFrame,
+        Ready,
+        /// Transient ICE loss; the PeerConnection is alive.
+        Interrupted,
+        /// The transport is gone and the signaling token is spent.
+        FullDrop,
+        HostLost,
+        FailoverStarted,
+        SwapStarted,
+        SwapCompleted,
+        StopRequested,
+        Stopped,
+        Failed,
+        /// The server refused admission.
+        Rejected,
+        TakenOver,
+    }
+}
+
+/// Whether a control failure is the server *declining* the launch rather than something going
+/// wrong.
+///
+/// The distinction is the user's next move, not the severity: a declined launch has a specific
+/// remedy (wait, free a session, upgrade the client, try later), while a transport error has
+/// none beyond retrying. `Authentication` is deliberately a failure, not a rejection — it is a
+/// client-state problem that sign-in fixes, and routing it to a "no host available" style card
+/// would be actively misleading.
+fn is_admission_rejection(error: &ControlFailure) -> bool {
+    match error {
+        ControlFailure::NoHost { .. }
+        | ControlFailure::QuotaExceeded
+        | ControlFailure::SessionInUse { .. }
+        | ControlFailure::Incompatible { .. } => true,
+        // A retryable failure carrying the server's own `Retry-After` is a capacity refusal —
+        // `503 capacity_exhausted` reaching us through the generic arm rather than as a typed
+        // `LaunchError`, which happens whenever the 503 is raised outside the launch endpoint.
+        // "Full right now, come back in N seconds" is the server declining with a remedy, and it
+        // belongs on the capacity card, not the "something went wrong" one.
+        //
+        // The `Retry-After` is what makes it a refusal rather than an outage: a transport error
+        // or a bare gateway 503 carries no hint and stays a failure.
+        ControlFailure::Other {
+            retryable: true,
+            retry_after_secs: Some(_),
+            ..
+        } => true,
+        // A session the server has already forgotten is not an admission refusal; it is a
+        // stale handle, and on the launch path it is an ordinary failure.
+        ControlFailure::SessionGone
+        | ControlFailure::SessionNotReconnectable
+        | ControlFailure::Other { .. }
+        | ControlFailure::NoDeviceKey
+        | ControlFailure::HttpsRequired { .. }
+        | ControlFailure::Authentication => false,
+    }
+}
+
+/// The single lifecycle table. One dispatch may perform several transitions, but no adapter,
+/// server state, or close code can invent a path outside it.
+pub fn next_playback_phase(current: PlaybackPhase, event: PlaybackEvent) -> PlaybackPhase {
+    use PlaybackEvent as E;
+    use PlaybackPhase as P;
+
+    if current.is_terminal() {
+        return current;
+    }
+    // Teardown is committed: only the outcomes of teardown itself still apply. Otherwise a late
+    // server poll could pull a stopping session back into Playing.
+    if current == P::Stopping {
+        return match event {
+            E::Stopped => P::Stopped,
+            E::Failed => P::Failed,
+            E::Rejected => P::Rejected,
+            E::TakenOver => P::TakenOver,
+            _ => current,
+        };
+    }
+    match event {
+        E::StopRequested => return P::Stopping,
+        E::Stopped => return P::Stopped,
+        E::Failed => return P::Failed,
+        E::Rejected => return P::Rejected,
+        E::TakenOver => return P::TakenOver,
+        E::HostLost => return P::HostLost,
+        E::FailoverStarted => return P::Failover,
+        _ => {}
+    }
+    match (current, event) {
+        (P::Launching, E::Queued) => P::Queued,
+        (P::Launching | P::Queued, E::Assigned) => P::Assigned,
+        (P::Launching | P::Queued | P::Assigned, E::Starting) => P::Starting,
+        (
+            P::Launching
+            | P::Queued
+            | P::Assigned
+            | P::Starting
+            | P::Reattaching
+            | P::HostLost
+            | P::Failover,
+            E::Connecting,
+        ) => P::Connecting,
+        // Negotiation can begin from any rung the engine may be attached on, including a
+        // recovery phase re-negotiating over a fresh token.
+        (
+            P::Launching
+            | P::Queued
+            | P::Assigned
+            | P::Starting
+            | P::Connecting
+            | P::Reattaching
+            | P::HostLost
+            | P::Failover,
+            E::SignalingStarted,
+        ) => P::Signaling,
+        // Only forward, and only from a rung where negotiation actually happened: a stray
+        // `TrackReady` must never pull a queued session into a first-frame wait.
+        (P::Connecting | P::Signaling, E::AwaitingFirstFrame) => P::WaitingForFirstFrame,
+        (
+            P::Starting
+            | P::Connecting
+            | P::Signaling
+            | P::WaitingForFirstFrame
+            | P::Reconnecting
+            | P::Reattaching
+            | P::Swapping,
+            E::Ready,
+        ) => P::Playing,
+        (P::Connecting | P::Signaling | P::WaitingForFirstFrame | P::Playing, E::Interrupted) => {
+            P::Reconnecting
+        }
+        (
+            P::Connecting
+            | P::Signaling
+            | P::WaitingForFirstFrame
+            | P::Playing
+            | P::Reconnecting
+            | P::Failover,
+            E::FullDrop,
+        ) => P::Reattaching,
+        (P::Playing, E::SwapStarted) => P::Swapping,
+        (P::Swapping, E::SwapCompleted) => P::Playing,
+        _ => current,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlayerCodec {
+    H264,
+    H265,
+    Av1,
+}
+
+/// Who currently owns the live external (encoded/streamed) size — the wire's `external_owner`
+/// (`Stream.external_owner`, present only while the external size differs from the launch size).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExternalOwner {
+    /// The host's ABR resolution ladder.
+    Auto,
+    /// A `PATCH /v1/sessions/{id}/display` pinned the size, suspending the ladder.
+    Pinned,
+    /// A value this build does not know (POL-07).
+    Unknown(String),
+}
+
+impl From<crate::api::StreamExternalOwner> for ExternalOwner {
+    fn from(owner: crate::api::StreamExternalOwner) -> Self {
+        match owner {
+            crate::api::StreamExternalOwner::Auto => ExternalOwner::Auto,
+            crate::api::StreamExternalOwner::Pinned => ExternalOwner::Pinned,
+            crate::api::StreamExternalOwner::Unknown(other) => ExternalOwner::Unknown(other),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamDescription {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub bitrate_kbps: u32,
+    pub codec: Option<PlayerCodec>,
+    pub microphone_granted: bool,
+    /// The fixed table of `(width, height)` pairs `stream_width`/`stream_height` may be set to
+    /// via `PATCH /v1/sessions/{id}/display` (session-display-stream amendment). Always present
+    /// on a running session's own stream; empty on an app's advertised (pre-launch) stream, which
+    /// carries no rung table.
+    pub rungs: Vec<(u32, u32)>,
+    /// `false` when the assigned host's encoder cannot live-resize the stream at all. `None`
+    /// means unknown (a pre-amendment agent, or no report yet) — never assume `true`.
+    pub external_resize_supported: Option<bool>,
+    /// Current external (encoded) width, when the control plane has seen one — present even when
+    /// it equals the launch width. `None` means unknown, not "at launch size".
+    pub external_width: Option<u32>,
+    /// Pairs with `external_width`.
+    pub external_height: Option<u32>,
+    /// Who owns the live external size, present only while it differs from the launch size.
+    pub external_owner: Option<ExternalOwner>,
+    /// The session's current render size (the app-facing mode in the compositor), from the
+    /// control plane's cache (amendment 84). Present whenever it is known, including at the
+    /// pinned stream size; `None` means unknown, so a client keeps its own last-acked value.
+    pub render_width: Option<u32>,
+    /// Pairs with `render_width`.
+    pub render_height: Option<u32>,
+    /// The session's current UI scale (amendment 84); `None` means unknown, not `1.0`.
+    pub ui_scale: Option<UiScale>,
+}
+
+/// A UI scale, held to the thousandth so a [`StreamDescription`] stays `Eq`: the wire's scales
+/// are short decimals (`1.0`, `1.25`, `1.5`, `2.0`), and nothing reads a finer step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct UiScale(u32);
+
+impl UiScale {
+    /// `None` for a scale that is not a finite positive number.
+    pub fn from_f64(scale: f64) -> Option<Self> {
+        (scale.is_finite() && scale > 0.0 && scale < 1000.0)
+            .then(|| UiScale((scale * 1000.0).round() as u32))
+            .filter(|scale| scale.0 > 0)
+    }
+
+    pub fn get(self) -> f64 {
+        f64::from(self.0) / 1000.0
+    }
+}
+
+/// No `Eq`: the stream summary carries measured floats.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActiveSession {
+    /// The MIME type of the video the engine is decoding (`video/H264`, `video/pyrowave`, …),
+    /// once it says so; the HUD shows PyroWave from it (OF2-P).
+    pub decoded_codec: Option<String>,
+    /// The engine left WebTransport for WebRTC in this session (`CandidateEvent::TransportFallback`):
+    /// the contract's reason (`connect_failed`, `connect_timeout`, `decode_error`, …). A shell
+    /// says so, without stopping the stream (OF2-P §9).
+    pub transport_fallback: Option<String>,
+    pub id: Option<Uuid>,
+    pub app_id: Uuid,
+    pub phase: PlaybackPhase,
+    pub server_state: Option<ServerSessionState>,
+    pub stream: Option<StreamDescription>,
+    pub state_detail: Option<String>,
+    /// How many recovery attempts have been spent on this session.
+    pub reconnect_attempt: u8,
+    /// Monotonic-clock deadline (same clock `synchronize`'s `now_monotonic_ms` reads) for the
+    /// next scheduled reattach, when recovery is backing off (NCR-12: reconnect/reattach progress
+    /// -- a shell renders "retrying in Ns" by subtracting its own current `now_monotonic_ms` from
+    /// this). Mirrors `Player::next_attempt_at_ms`, which stays the source of truth `advance_recovery`
+    /// itself reads; this field exists only so the shell can see it too.
+    pub next_attempt_at_ms: Option<u64>,
+    /// `true` while the microphone is negotiated and unmuted.
+    pub microphone: bool,
+    /// How the stream is behaving over the last [`crate::stream_health::WINDOW_MS`], reduced from
+    /// the engine's metric samples (#101).
+    ///
+    /// Session-scoped rather than player-scoped on purpose: cadence belongs to the stream that
+    /// produced it, so a new session starts from nothing instead of inheriting the last one's
+    /// percentiles.
+    pub stream_health: StreamHealth,
+    /// Signaling-only recovery while newly presented frames remain fresh.
+    pub background_media_active: bool,
+    /// UID of the audio output device the engine reports rendering to; `None` is the system
+    /// default (NCR-14 story 30).
+    ///
+    /// Engine-reported, not policy-chosen: an output device being unplugged forces a fallback
+    /// that nobody asked for, and a shell showing its own last request would then be wrong. This
+    /// is what it actually renders to.
+    pub audio_output: Option<String>,
+    /// Whether the currently-selected microphone device is present and usable (NCR-14 mic
+    /// removal handling). `true` at session start; set `false` by `CandidateEvent::
+    /// MicrophoneDeviceRemoved` (an unprompted, unplugged-mid-session signal from the engine --
+    /// see [`microphone_still_present`]), which also forces `microphone` itself to `false` so
+    /// the shell never shows a mic branch as "on" with nothing capturing. Re-armed back to
+    /// `true` by `CandidateEvent::MicrophoneDeviceAvailable` on replug -- re-arming does not
+    /// itself resume capture, which stays an explicit `SetMicrophone` like any other enable.
+    pub microphone_available: bool,
+    /// How far the launch has come, signal by signal, for a shell's loader (U7).
+    pub progress: LaunchProgress,
+}
+
+/// What a launch has reached on its way to the first frame, from real signals only: the engine's
+/// events and the server's own session record. A shell's loader reads it; nothing in policy
+/// decides on it. Each flag is set once per session and never cleared, so a loader reading it can
+/// never walk backwards.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LaunchProgress {
+    /// The engine's signaling socket opened (`SignalingOpened`).
+    pub signaling_open: bool,
+    /// The video peer connection reached `connected` (`PeerConnected { Video }`).
+    pub peer_connected: bool,
+    /// The engine presented its first decoded frame (`FirstFrame`, accepted).
+    pub first_frame: bool,
+    /// The input data channel opened (`InputChannelReady`).
+    pub input_open: bool,
+    /// A host owns the session: the record names a `host_id`, or its state is `starting` or
+    /// later. Sticky once seen.
+    pub host_assigned: bool,
+    /// The server's state is `running`. Sticky once seen.
+    pub server_running: bool,
+    /// The app is launched but has not presented (`app_launch_state: starting`, or a `running`
+    /// record whose `state_detail` is `app booting`). From the latest record.
+    pub app_booting: bool,
+    /// Steam's shader progress while the app boots (amendment 39), 0-100. Only while booting and
+    /// only for the one step the contract defines (`shaders`).
+    pub shader_percent: Option<u8>,
+    /// A refused launch the player is retrying on its own clock (`capacity_exhausted` and the
+    /// other paced refusals): what was refused and when the next attempt goes.
+    pub retry: Option<LaunchWait>,
+    /// Which of this player's launches (and resumes, `ReattachTo`) the session is (1 for the
+    /// first): two launches that end the same way still tell apart.
+    pub launch: u64,
+    /// How many times the engine has been attached for this session (`Attach`, then each
+    /// recovery `Reattach`), 0 before the first. A shell re-arms what the engine may have lost
+    /// on a reattach (present pacing, `PacingKey`) even when the phase reads the same.
+    pub attaches: u64,
+}
+
+/// A launch waiting out a refusal before it is sent again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LaunchWait {
+    pub kind: LaunchOutcomeKind,
+    /// The wait, as decided when the refusal came back: the server's `Retry-After` when it sent
+    /// one, else the backoff.
+    pub delay_ms: u64,
+    /// When the next attempt goes, on the clock `Synchronize`'s `now_monotonic_ms` reads.
+    pub due_at_ms: u64,
+    /// How long until then as of this publish (`due_at_ms` less the player's latest
+    /// `now_monotonic_ms`), so a shell on another clock can count down to core's due time.
+    pub remaining_ms: u64,
+    /// Attempts refused so far in this launch.
+    pub attempt: u32,
+}
+
+/// Whether a previously-selected microphone device is still present in a fresh device
+/// enumeration -- the pure decision behind the unplugged/replugged transition
+/// (`CandidateEvent::MicrophoneDeviceRemoved`/`MicrophoneDeviceAvailable`).
+///
+/// `selected_device_id: None` means "the caller never resolved a specific device" -- in the real
+/// engine (`media_gstreamer::mod::MicrophoneBranch`) this is now only a bootstrap state before the
+/// branch has opened a device at all, because opening one -- even the system default -- resolves
+/// it to a concrete UID at that point (review #163 Critical: this function previously never fired
+/// for the common case of an unnamed/default microphone, since the engine passed `None` for the
+/// entire session and `None` always read as "present"). So `None` here is honest uncertainty, not
+/// "a default exists" -- and honest uncertainty against an **empty** list has nothing to be
+/// uncertain in favor of: `review #163` also asks that an empty available-device list itself count
+/// as removal, which this makes true unconditionally, including the `None` case.
+///
+/// Free function, not a method: it has no session state of its own to read, and keeping it that
+/// way is what makes it directly testable against a literal fake device list, independent of
+/// building a whole [`Player`]/candidate rig.
+pub fn microphone_still_present(
+    selected_device_id: Option<&str>,
+    available_device_ids: &[String],
+) -> bool {
+    if available_device_ids.is_empty() {
+        return false;
+    }
+    match selected_device_id {
+        None => true,
+        Some(id) => available_device_ids.iter().any(|available| available == id),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProblemKind {
+    InvalidAction,
+    Authentication,
+    Compatibility,
+    NoHost,
+    QuotaExceeded,
+    /// Another live session already holds the home; the problem carries the conflicting session
+    /// id when the server named it (POL-20).
+    SessionInUse,
+    Control,
+    Media,
+    /// The host serving this session went away.
+    HostLost,
+    /// The client's own state did not survive something — practically, a panic unwound mid-mutation
+    /// and the recovered player failed its own invariants (P92-11). Distinct from every other kind
+    /// because nothing the server or the network did caused it and nothing either can do fixes it.
+    ///
+    /// Last, matching `FfiProblemKind`: the two are projected one to the other and reading them
+    /// side by side is how that projection gets reviewed.
+    Internal,
+    /// Amendment 50: the server refused a credential route (sign-in, registration, password
+    /// change) because it arrived over plain HTTP. Distinct from [`ProblemKind::Authentication`]
+    /// so a shell sends the person to HTTPS instead of telling them their password is wrong.
+    HttpsRequired,
+    /// The server planned a transport this client cannot play (`webtransport`, or one it does not
+    /// know). The launch is refused and the session it created is deleted (ACC-41 / P06-015).
+    /// Appended after `Internal`, matching `FfiProblemKind`.
+    UnsupportedTransport,
+    /// Another client took this session over: a `4410` close, or a signaling `error` with
+    /// `code: "taken_over"` (amendment 54). Terminal, and never retried: reconnecting would take
+    /// the session back and start a takeover loop (ACC-40 / P06-014).
+    TakenOver,
+    /// The host refused this client's answer as a new peer's because that PeerConnection was
+    /// handed over too often (`takeover_rate_limited`, amendment 42: 6 in 60 s). The client backs
+    /// off and tries again; the session keeps running meanwhile.
+    TakeoverRateLimited,
+    /// The host could not use this client's answer on a replacement transport
+    /// (`takeover_abandoned`, amendment 42), which is what an answer from a device that cannot
+    /// decode the session's codec looks like. Not retried: the same device answers the same way.
+    TakeoverAbandoned,
+    /// The server ended the session for a reason the user must be told, and it is not an error:
+    /// today only `stop_reason: entitlement_revoked`. A shell shows this as an informational
+    /// notice, not an error card; [`PlayerState::session_end_reason`] says which end it was. A
+    /// game that exits raises no problem at all (ACC-129). Appended, matching `FfiProblemKind`.
+    SessionEnded,
+}
+
+/// Which rung of the launch ladder failed to complete in time.
+///
+/// The point of naming the stage is that each one indicts something different and offers the user
+/// a different next move: admission is the server's queue or capacity, signaling is the transport
+/// or the offer, decode is the device's decoder, presentation is the render path. A single
+/// "launch timed out" collapses four unrelated faults into one dead end (NCR-11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaunchStage {
+    /// Waiting for the server to admit the session and assign a host.
+    Admission,
+    /// Waiting for both peer connections to negotiate and connect.
+    Signaling,
+    /// Connected, but no frame has been decoded.
+    Decode,
+    /// Frames are decoding, but none has reached the screen.
+    Presentation,
+    /// There is no usable media engine on this build or device at all
+    /// ([`CandidateFailure::Unavailable`]).
+    ///
+    /// It sits with decode and presentation — it is the media half of the ladder failing, not
+    /// admission or signaling — but it is deliberately not folded into either: "the decoder
+    /// produced nothing" and "there is no decoder" want different words, and only one of them is
+    /// worth retrying.
+    Engine,
+}
+
+impl LaunchStage {
+    /// A stable identifier for logs and shells that would rather branch than parse prose.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LaunchStage::Admission => "admission",
+            LaunchStage::Signaling => "signaling",
+            LaunchStage::Decode => "decode",
+            LaunchStage::Presentation => "presentation",
+            LaunchStage::Engine => "engine",
+        }
+    }
+}
+
+/// A launch that did not complete, attributed to the stage that stalled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchFailure {
+    pub stage: LaunchStage,
+    /// What was observed, in the words of the stage that failed — never a bare duration.
+    pub detail: String,
+    /// The engine's own typed verdict, when the failure came from one (#119).
+    ///
+    /// [`LaunchStage`] says *which rung* stalled; this says *what went wrong there*, in terms a
+    /// shell can branch on. The two are not redundant: a decode-stage failure is a stalled
+    /// decoder on one build and an unplayable codec on another, and only the second can name the
+    /// codec and say that retrying is pointless. #119 typed the event so policy would not have to
+    /// read prose; carrying it this one hop further means a shell — and the diagnostic bundle —
+    /// do not have to either.
+    ///
+    /// `None` for the failures policy itself declares: a watchdog expiry, a missing engine. There
+    /// is no engine verdict behind those.
+    pub failure_kind: Option<FailureKind>,
+}
+
+/// How long each rung of the launch ladder gets before the watchdog blames it.
+///
+/// Policy owns these, not the engine: the engine's own `first_frame_timeout` decides when to ask
+/// the *host* to renegotiate, which is a mechanical retry. These decide when to stop waiting and
+/// tell the *user* which part of the system did not come up, which is a product decision.
+///
+/// Defaults are deliberately generous. A watchdog that fires early on a slow-but-working launch
+/// is worse than one that fires late: it turns a wait into a failure the user then retries,
+/// costing the server the admission it had already granted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LaunchPolicy {
+    /// Launch accepted → the server assigns a host.
+    ///
+    /// Extended two ways, because neither is under the client's control: by any `Retry-After` the
+    /// server sent, and by [`BOOT_GRACE`] once the server reports the session as `starting`.
+    pub admission: Duration,
+    /// Engine attached → both peer connections negotiated and connected.
+    ///
+    /// Extended by [`BOOT_GRACE`] while the server reports `starting`: the client attaches at
+    /// `assigned`, so this is the rung that actually waits out a cold host boot.
+    pub signaling: Duration,
+    /// Connected → the first frame is decoded.
+    pub decode: Duration,
+    /// First frame decoded → the first frame is presented. Short: once frames are decoding, the
+    /// render path is either working or it is not.
+    pub presentation: Duration,
+}
+
+impl Default for LaunchPolicy {
+    fn default() -> Self {
+        LaunchPolicy {
+            // Cold `starting` has been observed between 30 s and 90 s, so 90 s was the *observed
+            // ceiling* with no margin at all — a launch at the slow end of normal would have been
+            // failed for being normal. 150 s leaves room above it, and
+            // `ADMISSION_STARTING_GRACE` adds more once the server confirms the host is coming
+            // up. This bounds a *stuck* admission, not a busy one.
+            admission: Duration::from_secs(150),
+            // Generous next to the engine's 8 s ICE-restart budget, so the engine's own bounded
+            // recovery ladder gets to run before policy calls the whole stage lost.
+            signaling: Duration::from_secs(30),
+            // Longer than `CandidateConfig::first_frame_timeout` (12 s) for the same reason: the
+            // engine asks the host to renegotiate first, and that has to be allowed to work.
+            decode: Duration::from_secs(20),
+            presentation: Duration::from_secs(5),
+        }
+    }
+}
+
+/// The most admission budget a server's `Retry-After` can buy, however large the hint.
+///
+/// The grace exists so a server's own backoff is not turned into a client-side failure, but it is
+/// the *server* choosing how long this client waits — an absurd or hostile `Retry-After` (a
+/// misconfigured proxy sending seconds-since-epoch, say) would otherwise disable the admission
+/// watchdog entirely and leave the user in a spinner with no way out. Ten minutes is far beyond
+/// any real queue and still finite.
+const MAX_ADMISSION_GRACE_MS: u64 = 10 * 60 * 1_000;
+
+/// Native background telemetry cadence (issue #50): the Player samples `stream_health` into a
+/// queued [`HealthSample`] at most this often while [`PlaybackPhase::Playing`] -- faster would
+/// not add signal (the aggregator's own window is 10 s), slower would widen the gap between what
+/// happened and what the server's session dashboards can show.
+const HEALTH_SAMPLE_INTERVAL_MS: u64 = 1_000;
+/// Flush cadence: post whatever is queued at least this often even if the ≤64-sample cap
+/// (`MAX_STATS_SAMPLES_PER_REQUEST`) has not filled, so a batch never sits for the length of a
+/// whole session waiting to reach it.
+const HEALTH_FLUSH_INTERVAL_MS: u64 = 5_000;
+/// When [`Player::flush_trace_events`] is asked to post.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TraceFlush {
+    /// A heartbeat: post when the oldest event is due and no stats batch will carry them.
+    Due,
+    /// The stats were just posted: the events go on the same tick.
+    WithStats,
+    /// The session is ending: post whatever is queued.
+    Force,
+}
+
+/// The most automatic samples kept while the stats endpoint is backing off (two requests' worth);
+/// the oldest go first.
+const MAX_PENDING_HEALTH_SAMPLES: usize = 2 * MAX_STATS_SAMPLES_PER_REQUEST;
+/// Backoff ceiling after a stats POST failure. Telemetry is best-effort (#50): a failing or
+/// rate-limited stats endpoint must not be hammered every flush tick, but must also not be
+/// abandoned outright, so the retry interval doubles from `HEALTH_FLUSH_INTERVAL_MS` up to this
+/// cap rather than growing without bound.
+const HEALTH_FLUSH_BACKOFF_MAX_MS: u64 = 60_000;
+
+/// Extra budget granted while the server reports the session as `starting`.
+///
+/// `starting` means the host is actively booting — progress, not a stall, and the slowest leg of a
+/// cold launch at an observed 30-90 s.
+///
+/// It applies to **admission and signaling**, not admission alone, because of where the client
+/// actually waits: `attach_if_possible` attaches as soon as the server reports `assigned`, so by
+/// the time the state reads `starting` the client has usually already left the admission rung and
+/// is sitting in `Connecting`/`Signaling` waiting for an offer from a host that is still coming
+/// up. Granting this to admission only would have excused the rung that was never the one waiting.
+///
+/// Granted once (a `max`, not an accumulation), so a server wedged in `starting` still expires —
+/// it just gets the time a real cold start takes first.
+const BOOT_GRACE: Duration = Duration::from_secs(90);
+
+/// One peer waiting out the host's `takeover_rate_limited` window (amendment 42, ACC-40).
+#[derive(Debug, Clone, Copy)]
+struct TakeoverRetry {
+    /// Monotonic ms at which policy asks for the peer's offer again; `None` once it has asked.
+    due_at_ms: Option<u64>,
+    /// Refusals so far, bounded by [`MAX_REATTACH_ATTEMPTS`].
+    attempts: u8,
+}
+
+/// A refused launch that the client will resubmit on its own.
+#[derive(Debug, Clone)]
+struct PendingLaunchRetry {
+    intent: LaunchIntent,
+    /// The refusal being waited out. If the launch watchdog ends the wait, this is what the user
+    /// is told: the server never accepted the launch, so "did not assign a host" would be wrong.
+    refusal: ControlFailure,
+    /// Monotonic ms at which to resubmit.
+    due_at_ms: u64,
+}
+
+/// The watchdog's per-stage clock. One monotonic milestone per rung, set when the rung is entered
+/// and cleared when it completes, so a stage that never starts can never expire.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct LaunchWatchdog {
+    /// When the current stage started, on the policy heartbeat clock.
+    stage_started_ms: Option<u64>,
+    /// The stage that milestone belongs to.
+    stage: Option<LaunchStage>,
+    /// Extra time granted by the server's `Retry-After`, applied to admission only — it is a
+    /// backoff on *getting in*, so it says nothing about the rungs after that.
+    admission_grace_ms: u64,
+    /// Extra time granted while the server reports `starting`, applied to admission and signaling.
+    /// See [`BOOT_GRACE`].
+    boot_grace_ms: u64,
+    /// Set once the watchdog has fired, so a stalled launch reports one failure rather than one
+    /// per heartbeat.
+    fired: bool,
+    /// The last launch stage this session was on. Kept after the ladder is left so a recovery
+    /// ladder that gives up mid-launch can still name the rung it never got past.
+    last_stage: Option<LaunchStage>,
+    /// Whether this session ever reached [`PlaybackPhase::Playing`]. Once it has, a later failure
+    /// is a mid-session drop and must not be reported as a launch failure.
+    ever_played: bool,
+}
+
+/// A failure the user should see.
+///
+/// A problem is **sticky**: it survives until a [`PlayerAction::DismissProblem`] or a fresh
+/// attempt (sign-in, launch, reattach-to) supersedes it. Clearing it at the top of every dispatch
+/// meant the runtime heartbeat wiped every error one tick after it appeared, so a launch failure
+/// was never actually seen (POL-05).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayerProblem {
+    pub kind: ProblemKind,
+    pub message: String,
+    pub retryable: bool,
+    /// The conflicting session on a [`ProblemKind::SessionInUse`], when the server named it.
+    pub session_id: Option<Uuid>,
+    /// The server's requested backoff in whole seconds, when it sent a `Retry-After`.
+    pub retry_after_secs: Option<u64>,
+    /// On a [`ProblemKind::Compatibility`] problem, the server's advisory minimum client version
+    /// (from `ControlFailure::Incompatible`), so a shell can render both versions instead of
+    /// parsing them back out of `message` (NCR-09 story 8).
+    pub min_client_version: Option<String>,
+    /// On a [`ProblemKind::Compatibility`] problem, the server's advisory latest client version.
+    pub latest_client_version: Option<String>,
+    /// Set when a launch failed at a nameable stage, so a shell can say *what* did not come up
+    /// rather than "it timed out" (NCR-11).
+    pub launch_failure: Option<LaunchFailure>,
+    /// Which launch refusal this problem reports, when it is one (`NoHost`, `SessionInUse`,
+    /// `QuotaExceeded`), so a shell can word "Steam is restarting" without parsing `message`
+    /// (ACC-129). It is the final refusal: `PreviousSessionClosing` is a wait, never a problem.
+    pub launch_refusal: Option<LaunchOutcomeKind>,
+    /// On a session the server failed, what its record said beyond `error_message`: the
+    /// machine-readable `failure_code`, the app container's `app_log_tail`, and `state_detail`.
+    pub server_failure: Option<Box<ServerFailure>>,
+    /// On a `home_in_use` refusal, the server's `reason` (amendment 53), when it named one, so a
+    /// shell can say which Steam-family session holds the home without parsing `message`.
+    pub home_in_use_reason: Option<HomeInUseReason>,
+}
+
+/// What a `failed` session record carried for the person, besides its message.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServerFailure {
+    /// `failure_code` (`app_exited_early`, `app_never_presented`, ...); `None` when absent.
+    pub failure_code: Option<String>,
+    /// `app_log_tail`: the last lines the app container wrote. Server text, preformatted.
+    pub app_log_tail: Option<String>,
+    pub state_detail: Option<String>,
+}
+
+impl PlayerProblem {
+    fn new(kind: ProblemKind, message: impl Into<String>, retryable: bool) -> Self {
+        PlayerProblem {
+            kind,
+            message: message.into(),
+            retryable,
+            session_id: None,
+            retry_after_secs: None,
+            min_client_version: None,
+            latest_client_version: None,
+            launch_failure: None,
+            launch_refusal: None,
+            server_failure: None,
+            home_in_use_reason: None,
+        }
+    }
+}
+
+/// Complete immutable view consumed by Swift, GTK, Android, and later Windows shells.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayerState {
+    pub revision: u64,
+    pub authentication: AuthenticationState,
+    pub library: LibraryState,
+    pub profiles: ProfilesState,
+    /// Each app's own launch menu, by app id ([`PlayerAction::LoadAppProfiles`]): the game
+    /// page's cache. Cleared on sign-in and sign-out.
+    pub app_profiles: std::collections::BTreeMap<Uuid, AppProfiles>,
+    /// The server-ranked featured rail (UI-Home). Populated by
+    /// [`PlayerAction::LoadHighlights`], following the same load/ready/failed shape as
+    /// [`Self::library`].
+    pub highlights: HighlightsState,
+    /// Sessions this account already has running, offered as "continue playing". Populated by
+    /// [`PlayerAction::DiscoverSessions`]; policy fetches them itself rather than making the shell
+    /// order a protocol step (POL-11).
+    pub resumable_sessions: Vec<SessionRecord>,
+    pub session: Option<ActiveSession>,
+    pub problem: Option<PlayerProblem>,
+    pub compatibility_warning: Option<String>,
+    /// Most recent measured round-trip time over the input channel, for a latency HUD.
+    pub round_trip_ms: Option<f64>,
+    /// Why the server ended the current session, once it has (P06-016); `None` while it runs and
+    /// from the next launch on. Neither reason is an error: a shell returns to the library,
+    /// silently for `GameExited`, with the [`ProblemKind::SessionEnded`] notice for
+    /// `EntitlementRevoked` (ACC-129).
+    pub session_end_reason: Option<SessionEndReason>,
+    /// The account pages' and the HUD's synced resources (P06-097), driven by
+    /// [`PlayerAction::Account`]. Cleared on sign-in and sign-out.
+    pub account: AccountState,
+    /// The attached engine holds the host's sound silent ([`PlayerAction::HoldStreamAudio`]).
+    /// `false` with no engine attached.
+    pub stream_audio_held: bool,
+}
+
+impl Default for PlayerState {
+    fn default() -> Self {
+        Self {
+            revision: 0,
+            authentication: AuthenticationState::SignedOut,
+            library: LibraryState::Unloaded,
+            profiles: ProfilesState::Unloaded,
+            app_profiles: std::collections::BTreeMap::new(),
+            highlights: HighlightsState::Unloaded,
+            resumable_sessions: Vec::new(),
+            session: None,
+            problem: None,
+            compatibility_warning: None,
+            round_trip_ms: None,
+            session_end_reason: None,
+            account: AccountState::default(),
+            stream_audio_held: false,
+        }
+    }
+}
+
+impl PlayerState {
+    /// How long a shell's runtime waits before the next [`PlayerAction::Synchronize`]:
+    /// [`SESSION_HEARTBEAT_INTERVAL`] whenever a session exists, whatever its phase, otherwise
+    /// [`IDLE_HEARTBEAT_INTERVAL`]. The cadence the shared Apple runtime used
+    /// (`AppState.heartbeatInterval`), decided here so each shell stops choosing its own.
+    pub fn heartbeat_interval(&self) -> Duration {
+        if self.session.is_some() {
+            SESSION_HEARTBEAT_INTERVAL
+        } else {
+            IDLE_HEARTBEAT_INTERVAL
+        }
+    }
+}
+
+/// The only command vocabulary a player shell or its runtime coordinator needs.
+///
+/// Input is deliberately **not** here — see [`Player::send_input`].
+// `ReportHealth` carries the whole 0.6 telemetry block (cadence and audio-concealment keys), which
+// makes it the large variant. Actions are dispatched one at a time, never stored in bulk, so the
+// size costs nothing worth a `Box` on every shell's constructor.
+// Not `Clone`: `Account` can carry a password change, which the policy holds exactly once.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, PartialEq)]
+pub enum PlayerAction {
+    SignIn {
+        email: String,
+        password: String,
+    },
+    /// Sign in with a token minted in an earlier run and kept in the shell's credential store.
+    ///
+    /// The alternative — a shell that re-posts saved credentials on every launch — is both slower
+    /// and worse: it needs the password to still be stored, and it mints a second token while the
+    /// first is still live.
+    RestoreSession {
+        access_token: String,
+        expires_at_unix_ms: Option<i64>,
+    },
+    /// Revoke the token and drop every piece of account state. Refused while a stream is live, so
+    /// signing out can never orphan a server session.
+    SignOut,
+    /// Post this device's capability report. Native profile lift requires `client_type: "native"`
+    /// **and** a matching stored device probe, so a client that never posts one silently resolves
+    /// against a missing probe and gets floored (POL-21).
+    ReportCapabilities(Box<Capabilities>),
+    UseCachedCapabilities(Box<Capabilities>),
+    LoadLibrary {
+        now_unix_ms: i64,
+    },
+    /// Fetch the server-ranked featured rail (`GET /v1/me/highlights`, UI-Home).
+    LoadHighlights {
+        now_unix_ms: i64,
+    },
+    /// Toggle whether `app_id` is favourited (UI-P1). Applied optimistically to
+    /// [`PlayerState::library`] before the request is sent, and rolled back if the server call
+    /// fails — a shell must not wait a round trip to see the heart move.
+    SetFavourite {
+        app_id: Uuid,
+        favourite: bool,
+    },
+    /// Fetch the stream-profile eligibility verdicts for this device.
+    LoadProfiles,
+    /// Fetch one app's launch menu (`GET /v1/me/profiles?app_id=`) into
+    /// [`PlayerState::app_profiles`]: the game page's settings line. A failure is recorded there,
+    /// not as the player's problem (a refused token or the version gate still is).
+    LoadAppProfiles {
+        app_id: Uuid,
+        now_unix_ms: i64,
+    },
+    /// Ask the server which of this account's sessions are still resumable.
+    DiscoverSessions,
+    /// Resume one of the sessions from [`PlayerState::resumable_sessions`] without launching a
+    /// second one.
+    ReattachTo(Uuid),
+    /// [`Self::ReattachTo`] without its fallbacks, for a shell's own automatic rejoin (an app
+    /// back from the background picking up the session it detached from): a failure before the
+    /// session plays here lets go of it as [`Self::Detach`] does (no `DELETE`, no fresh launch of
+    /// the app) and publishes the problem, so the session stays running on the server for another
+    /// try or another device.
+    RejoinTo(Uuid),
+    Launch {
+        app_id: Uuid,
+        profile_id: Option<String>,
+        /// Whether to negotiate a microphone. The mic m-line rides the **first and only** audio
+        /// offer, so a session launched without it can never gain one later (POL-09).
+        microphone: bool,
+    },
+    /// Launch with Ultra-low latency (PyroWave) picked (amendment 58): `pyrowave: true` and no
+    /// codec. Whether the session gets it is the server's call (`Session.pyrowave`).
+    LaunchPyroWave {
+        app_id: Uuid,
+        profile_id: Option<String>,
+        microphone: bool,
+    },
+    /// Explicit codec choice, gated against fresh profile/rung eligibility and local decode.
+    LaunchWithCodec {
+        app_id: Uuid,
+        profile_id: String,
+        microphone: bool,
+        codec: PlayerCodec,
+    },
+    /// Explicit manual envelope from a fresh server rung; advisory eligibility is a warning.
+    LaunchManual {
+        app_id: Uuid,
+        profile_id: String,
+        microphone: bool,
+        codec: Option<PlayerCodec>,
+    },
+    /// Swap the running app without renegotiating: same PeerConnection, same tracks, same
+    /// DataChannel.
+    SwapApp {
+        app_id: Uuid,
+    },
+    /// Mute/unmute the negotiated microphone. Only meaningful when the session was launched with
+    /// `microphone: true`.
+    SetMicrophone {
+        enabled: bool,
+        device_id: Option<String>,
+    },
+    /// Route the host's audio to a specific output device, or to the system default when
+    /// `device_uid` is `None` (NCR-14 story 30).
+    ///
+    /// Takes a UID from `ffi_media::list_audio_output_devices`. Enumerating devices is a platform
+    /// query with no session in it and stays a free function; *choosing* one is a session
+    /// decision and comes through here, so policy owns the state and the shell learns the outcome
+    /// from `SessionState` rather than from a return value — the device can also change without
+    /// anyone asking, when the selected one is unplugged.
+    SetAudioOutput {
+        device_uid: Option<String>,
+    },
+    /// Hold the host's sound silent (`true`) or let it play (`false`): the web client's
+    /// `holdAudio` / `releaseAudio`. A shell holds it from Play until its launch loader hands over
+    /// to the picture, and under its quick-switch screen, so nothing the app plays while covered
+    /// (Steam's startup sound) is heard. Policy keeps the choice and applies it to every engine it
+    /// attaches; [`PlayerState::stream_audio_held`] says what the engine was told.
+    HoldStreamAudio {
+        held: bool,
+    },
+    /// Runtime heartbeat. This means "make progress"; its caller does not know whether that means
+    /// polling Quasar, processing media events, restarting ICE, minting a replacement token,
+    /// flushing telemetry, or teardown.
+    ///
+    /// It carries both clocks because policy needs both: the monotonic one for backoff (a wall
+    /// clock can jump), and the wall clock to compare against the token's `expires_at`.
+    Synchronize {
+        now_monotonic_ms: u64,
+        now_unix_ms: i64,
+    },
+    /// Queue one telemetry sample. Samples are batched and posted in the contract's ≤64-per-request
+    /// chunks rather than one synchronous request each (POL-24).
+    ReportHealth {
+        observed_at_unix_ms: i64,
+        inputs: HealthInputs,
+        telemetry: StreamTelemetry,
+    },
+    /// A measured input-channel round trip, for the latency HUD.
+    ObserveRoundTrip {
+        round_trip_ms: f64,
+    },
+    /// Where the video is shown, as only the shell knows it: hidden or not, and the display's
+    /// refresh rate. Telemetry only: the automatic stats sample's `is_hidden` and
+    /// `display_refresh_hz`, and a `client.visibility_changed` trace event when `hidden` changes
+    /// during a session. Send it on every change, in any state.
+    SetPresentationContext(PresentationContext),
+    /// Bench mode ([`crate::bench`]): the engine reads the bench app's marker out of every
+    /// decoded frame into this tap (`None`: off). The player keeps the tap's clock offset current
+    /// and posts each closed window as a `bench.window` trace event. The shell reads the tap's
+    /// report itself.
+    SetBenchTap(Option<crate::bench::BenchTap>),
+    /// The render surface lost focus. Every held key, button and pad is released, because a key
+    /// the host still believes is down keeps acting on the game after the user has walked away
+    /// (POL-13). With no host to send to (no engine attached: the library, a launch, a full-drop
+    /// recovery) it does nothing: shells send this on every focus change, in any state.
+    FocusLost,
+    /// Clear the current problem.
+    DismissProblem,
+    /// Assemble the redacted diagnostic bundle from what has been recorded so far (NCR-15).
+    ///
+    /// An action rather than a bare getter because building one is a *decision*: it walks every
+    /// ring, scrubs and serializes. The bundle itself is not returned through [`PlayerState`] —
+    /// a snapshot is cloned and published on every dispatch and every input tick, and a JSON
+    /// document in it would be re-delivered forever. It is read once, afterwards, through
+    /// [`Player::diagnostics`].
+    ///
+    /// Exporting is not here at all: writing the string to a file is the shell's, and only on the
+    /// user's explicit instruction.
+    BuildDiagnostics,
+    Cancel,
+    Stop,
+    /// Stop presenting the current session on this device and leave it running on the server:
+    /// media and input are torn down here, nothing is released (no `DELETE`), and the session is
+    /// no longer this player's. A shell's cancel of a resume (Continue playing) is this, never
+    /// [`PlayerAction::Stop`]: a stray Escape must not end a game that has been running for an
+    /// hour. Ending it stays an explicit `Stop`. Nothing to do for a terminal session or none.
+    Detach,
+    /// The account pages' and the HUD's resources: profile, password, devices, preferences,
+    /// play and session history, the Steam warm heartbeat and the live display (P06-097).
+    Account(AccountAction),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignInResult {
+    pub account: Account,
+    pub minimum_client_version: Option<String>,
+    pub latest_client_version: Option<String>,
+    /// `LoginResponse.expires_at` in UNIX ms.
+    pub expires_at_unix_ms: Option<i64>,
+}
+
+/// The bearer token a shell keeps in its platform credential store between runs.
+///
+/// This is the one secret that legitimately crosses the boundary, and only outward: a Keychain (or
+/// its equivalent) is a platform facility no shared policy can own, so the shell persists the token
+/// and hands it back through [`PlayerAction::RestoreSession`]. Everything *done* with it — attaching
+/// it to requests, watching it expire, dropping it on sign-out — stays in policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionToken {
+    pub access_token: String,
+    /// `LoginResponse.expires_at` in UNIX ms, when the server declared one.
+    pub expires_at_unix_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IceServerConfig {
+    pub urls: Vec<String>,
+    pub username: Option<String>,
+    pub credential: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignalingCoordinates {
+    pub url: String,
+    pub token: String,
+    pub ice_servers: Vec<IceServerConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionRecord {
+    /// Server-resolved rung; distinct from the requested launch chain.
+    pub stream_profile_id: Option<String>,
+    pub id: Uuid,
+    pub app_id: Uuid,
+    pub state: ServerSessionState,
+    pub state_detail: Option<String>,
+    pub stream: StreamDescription,
+    /// When this session actually started running, in UNIX ms (NCR-12 "Continue playing" card:
+    /// elapsed/started time). `None` for a session that has not reached `Running` yet -- the
+    /// server's own `started_at` is `None` until then too.
+    pub started_at_unix_ms: Option<i64>,
+    /// The host serving this session, as the server names it. There is no display name in the
+    /// API today, only the id -- a shell shows a shortened form of it rather than nothing.
+    pub host_id: Option<Uuid>,
+    /// Why the session ended, when the server said (P06-016). Meaningful only once `state` is
+    /// `stopping` or `stopped`; see [`SessionEndReason`].
+    pub end_reason: Option<SessionEndReason>,
+    /// The server's `error_message` for a session that failed (free-text prose).
+    pub error_message: Option<String>,
+    /// The transport the server chose for this session: `Some("webrtc")`, `Some("webtransport")`
+    /// or another value this build does not know. `None` is an older server that does not say,
+    /// which is `webrtc` by definition (amendment 54). Photon plays WebRTC only, so anything
+    /// else is refused at launch (ACC-41 / P06-015).
+    pub transport: Option<String>,
+    /// What the record says about the app's start and, once failed, why.
+    pub launch: RecordLaunch,
+}
+
+/// The launch-progress and failure fields of a session record a shell's loader shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecordLaunch {
+    /// `app_launch_state: starting`, or `running` with `state_detail: app booting`.
+    pub app_booting: bool,
+    /// `launch_progress` at step `shaders`, 0-100, only while the app boots.
+    pub shader_percent: Option<u8>,
+    pub failure_code: Option<String>,
+    pub app_log_tail: Option<String>,
+}
+
+/// Why the control plane ended a session, as far as the protocol says.
+///
+/// Neither value is a failure, so neither raises a problem: the player returns to the library as
+/// it does after any stop. The protocol keeps the two on different fields, and so does this type's
+/// derivation in `project_session`: `stop_reason` is a closed set holding only
+/// `entitlement_revoked` (amendment 24); a title that exits is `app_launch_state: game_exited` on
+/// a session that ends `stopped` (the 2026-08-02 game-exit amendment), not a `stop_reason`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionEndReason {
+    /// `app_launch_state: game_exited` — the game the user was playing quit. A normal end.
+    GameExited,
+    /// `stop_reason: entitlement_revoked` — the user lost access to the app mid-session.
+    EntitlementRevoked,
+}
+
+/// What a launch asks for. A struct rather than a parameter list so adding a launch knob does not
+/// change every adapter signature.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchIntent {
+    pub manual_dimensions: Option<(u32, u32, u32)>,
+    pub codec: Option<PlayerCodec>,
+    pub app_id: Uuid,
+    pub profile_id: Option<String>,
+    pub microphone: bool,
+    /// The user picked Ultra-low latency (PyroWave): the request says `pyrowave: true` and names
+    /// no codec, so the rung walk resolves the standard codec as for Auto (amendment 58).
+    pub pyrowave: bool,
+}
+
+impl LaunchIntent {
+    fn request(&self) -> LaunchRequest {
+        let mut request = match self.profile_id.as_deref() {
+            Some(profile) => LaunchRequest::native_with_profile(self.app_id, profile),
+            None => LaunchRequest::native(self.app_id),
+        };
+        // The mic m-line rides the first and only audio offer, so it has to be asked for here.
+        request.mic = self.microphone.then_some(true);
+        request.stream = self
+            .codec
+            .as_ref()
+            .map(|codec| crate::api::LaunchRequestStream {
+                codec: Some(match codec {
+                    PlayerCodec::H264 => crate::api::Codec::H264,
+                    PlayerCodec::H265 => crate::api::Codec::H265,
+                    PlayerCodec::Av1 => crate::api::Codec::Av1,
+                }),
+                ..Default::default()
+            });
+        if let Some((width, height, fps)) = self.manual_dimensions {
+            let stream = request.stream.get_or_insert_with(Default::default);
+            stream.width = Some(i64::from(width));
+            stream.height = Some(i64::from(height));
+            stream.fps = Some(i64::from(fps));
+        }
+        if self.pyrowave {
+            request.pyrowave = Some(true);
+        }
+        request
+    }
+}
+
+/// How long the server treats a posted device probe as current. A launch older than this re-posts.
+const CAPABILITY_REPORT_MAX_AGE_MS: u64 = 10 * 60 * 1000;
+
+/// How soon a capability POST that did not store is tried again before the launch options load.
+/// The server allows a burst of five a user, one more every ten seconds.
+const REPORT_RETRY_MS: u64 = 15_000;
+
+/// The longest the pre-load capability `POST` may take. It is advisory and runs ahead of the
+/// profiles `GET` on the same dispatch, so a server that never answers must not hold the launch
+/// options for the transport's whole timeout twice over.
+const REPORT_POST_LIMIT: Duration = Duration::from_secs(5);
+
+fn launch_height_for_codec(decode_heights: [u32; 3], codec: Option<PlayerCodec>) -> u32 {
+    match codec {
+        Some(PlayerCodec::H265) => decode_heights[1],
+        Some(PlayerCodec::Av1) => decode_heights[2],
+        Some(PlayerCodec::H264) | None => decode_heights[0],
+    }
+}
+
+#[cfg(test)]
+mod launch_request_tests {
+    use super::*;
+    #[test]
+    fn auto_and_codec_only_requests_keep_the_server_resolution_envelope() {
+        let mut intent = LaunchIntent {
+            manual_dimensions: None,
+            app_id: Uuid::nil(),
+            profile_id: None,
+            microphone: false,
+            codec: None,
+            pyrowave: false,
+        };
+        let auto = serde_json::to_value(intent.request()).unwrap();
+        assert_eq!(auto["client_type"], "native");
+        assert!(auto.get("stream").is_none());
+        assert!(auto.get("profile_id").is_none());
+        intent.profile_id = Some("server-profile".into());
+        intent.codec = Some(PlayerCodec::H265);
+        let explicit = serde_json::to_value(intent.request()).unwrap();
+        assert_eq!(explicit["profile_id"], "server-profile");
+        assert_eq!(explicit["stream"], serde_json::json!({"codec": "h265"}));
+        intent.manual_dimensions = Some((1920, 1080, 60));
+        assert_eq!(
+            serde_json::to_value(intent.request()).unwrap()["stream"],
+            serde_json::json!({"codec":"h265", "width":1920, "height":1080, "fps":60})
+        );
+        intent.codec = None;
+        assert_eq!(
+            serde_json::to_value(intent.request()).unwrap()["stream"],
+            serde_json::json!({"width":1920, "height":1080, "fps":60})
+        );
+    }
+
+    /// Amendment 58: a PyroWave pick sends `pyrowave: true` and no codec; `transport` is a
+    /// developer switch and is never sent.
+    #[test]
+    fn a_pyrowave_pick_asks_for_pyrowave_with_no_codec_and_no_transport() {
+        let intent = LaunchIntent {
+            manual_dimensions: None,
+            app_id: Uuid::nil(),
+            profile_id: Some("lan".into()),
+            microphone: false,
+            codec: None,
+            pyrowave: true,
+        };
+        let body = serde_json::to_value(intent.request()).unwrap();
+        assert_eq!(body["pyrowave"], true);
+        assert_eq!(body["profile_id"], "lan");
+        assert!(body.get("stream").is_none());
+        assert!(body.get("transport").is_none());
+        let plain = LaunchIntent {
+            pyrowave: false,
+            ..intent
+        };
+        assert!(serde_json::to_value(plain.request())
+            .unwrap()
+            .get("pyrowave")
+            .is_none());
+    }
+
+    #[test]
+    fn launch_height_uses_each_selected_codec_and_auto_uses_h264() {
+        assert_eq!(
+            launch_height_for_codec([1080, 2160, 1440], Some(PlayerCodec::H265)),
+            2160
+        );
+        assert_eq!(
+            launch_height_for_codec([2160, 1080, 1440], Some(PlayerCodec::H264)),
+            2160
+        );
+        assert_eq!(launch_height_for_codec([1080, 2160, 1440], None), 1080);
+        assert_eq!(
+            launch_height_for_codec([2160, 1080, 2160], Some(PlayerCodec::Av1)),
+            2160
+        );
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchResult {
+    pub session: SessionRecord,
+    pub signaling: SignalingCoordinates,
+    /// `transport_options.webtransport`, present when the server planned a WebTransport session.
+    pub webtransport: Option<WebTransportCoordinates>,
+}
+
+/// Where a WebTransport session's media connects (`control-api.md` §`POST /v1/sessions` —
+/// `transport`, `transport_options.webtransport`), for the engine (OF2-P). `signaling` stays the
+/// fallback. The URL is opaque; the token is single-use with a 60 s TTL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebTransportCoordinates {
+    pub url: String,
+    pub token: String,
+    /// `(algorithm, base64 value)` per `cert_hashes` entry; empty on an edge endpoint.
+    pub cert_hashes: Vec<(String, String)>,
+}
+
+/// Whether this build plays a session the server planned onto WebTransport: the same
+/// predicate as the capability claim ([`crate::capability::webtransport_ready`]), so a client
+/// that does not claim WebTransport is never planned onto it, and one that does plays it.
+pub fn webtransport_playable() -> bool {
+    crate::capability::webtransport_ready()
+}
+
+/// Cooperative cancellation for an in-flight control-plane call.
+///
+/// The control seam is synchronous and [`Player::dispatch`] takes `&mut self`, so a `Cancel`
+/// action can never be dispatched *while* a launch is running: "cancel a launch from any
+/// non-terminal state" was satisfied only vacuously. This token is the missing edge. A shell holds
+/// a clone (from [`Player::cancellation`]) and calls [`CancellationToken::cancel`] from its UI
+/// thread while the launch blocks; an adapter that can abort a request polls
+/// [`CancellationToken::is_cancelled`], and policy checks it when the call returns and abandons
+/// the result deterministically — tearing down anything the server created rather than leaving an
+/// orphan session behind.
+///
+/// It also carries the one-way **shutdown** state ([`CancellationToken::begin_shutdown`]): a
+/// shell that is closing the player trips it from its UI thread, and from then on the player
+/// runs nothing but its teardown (see [`Player::teardown`]). A plain cancel is cleared by the
+/// next launch; a shutdown is never cleared, so a launch that was queued behind it cannot reset
+/// it and run.
+#[derive(Debug, Clone, Default)]
+pub struct CancellationToken(Arc<AtomicU8>);
+
+/// [`CancellationToken`] states. One atomic, so a launch's reset can never race a shutdown back
+/// to "clear".
+const TOKEN_CLEAR: u8 = 0;
+const TOKEN_CANCELLED: u8 = 1;
+const TOKEN_SHUTTING_DOWN: u8 = 2;
+
+impl CancellationToken {
+    pub fn new() -> Self {
+        CancellationToken::default()
+    }
+
+    /// Request cancellation. Safe to call from any thread, including while a control call blocks.
+    pub fn cancel(&self) {
+        let _ = self.0.compare_exchange(
+            TOKEN_CLEAR,
+            TOKEN_CANCELLED,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        );
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst) != TOKEN_CLEAR
+    }
+
+    /// Cancel anything in flight and close the player for good: every later action except
+    /// `Stop`/`Cancel` is ignored, and no launch can clear it. Safe to call from any thread, while
+    /// a control call blocks, and more than once.
+    pub fn begin_shutdown(&self) {
+        self.0.store(TOKEN_SHUTTING_DOWN, Ordering::SeqCst);
+    }
+
+    /// Whether [`Self::begin_shutdown`] has been called.
+    pub fn is_shutting_down(&self) -> bool {
+        self.0.load(Ordering::SeqCst) == TOKEN_SHUTTING_DOWN
+    }
+
+    /// Clear a plain cancel. A shutdown stays.
+    fn reset(&self) {
+        let _ = self.0.compare_exchange(
+            TOKEN_CANCELLED,
+            TOKEN_CLEAR,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        );
+    }
+}
+
+/// How long [`Player::teardown`] keeps trying to release a session before it gives up and says
+/// so. A shell that will not exit is its own bug, so the teardown is bounded.
+pub const TEARDOWN_DEADLINE: Duration = Duration::from_secs(10);
+/// The pause between [`Player::teardown`]'s attempts.
+pub const TEARDOWN_RETRY_INTERVAL: Duration = Duration::from_millis(250);
+
+/// How a [`Player::teardown`] ended.
+#[derive(Debug, Clone)]
+pub struct Teardown {
+    /// The state after the last attempt.
+    pub state: PlayerState,
+    /// `true` when no session is left for the server to hold: none existed, or it ended and its
+    /// release was confirmed or given up on by the release budget. `false` when the deadline
+    /// passed first; the session may still be running on the host.
+    pub settled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ControlFailure {
+    Authentication,
+    /// `403 forbidden` on a credential route over plain HTTP (amendment 50). Carries the server's
+    /// own message, which tells the person how to reach it over HTTPS.
+    HttpsRequired {
+        message: String,
+    },
+    /// Version skew: either the login handshake or a `426 client_too_old` says this build is below
+    /// the operator's floor. Carries the server's advisory versions so the shell can say what to
+    /// upgrade to rather than "server error 426" (POL-08).
+    Incompatible {
+        message: String,
+        min_client_version: Option<String>,
+        latest_client_version: Option<String>,
+    },
+    /// `409 home_in_use` — another live session already holds the home. `session_id` names it when
+    /// the server could, which is the handle a "go to your running session" affordance needs
+    /// (POL-20). It is `None` when the conflict is known but the session is not; a shell must
+    /// branch on presence rather than link to nowhere.
+    SessionInUse {
+        session_id: Option<Uuid>,
+        message: String,
+        /// `error.reason` (amendment 53): which Steam-family session holds the home. `None` when
+        /// absent or not recognised — including when the holder is already `stopping`.
+        reason: Option<HomeInUseReason>,
+    },
+    /// A `503` launch refusal: `no_host_available`, `capacity_exhausted` or `host_not_ready`,
+    /// refined by `error.reason`. See [`crate::launch_outcome`] for the rule each one gets.
+    NoHost {
+        /// The server's `Retry-After` hint in whole seconds, when it sent one (POL-19).
+        retry_after_secs: Option<u64>,
+        /// Which refusal this was.
+        refusal: LaunchRefusal,
+        /// The server's own `error.message`, shown in preference to the client's wording.
+        message: Option<String>,
+    },
+    /// The server has no such session (`404`). Releasing a session it has already forgotten is
+    /// the outcome the release wanted, so this is success on the teardown path.
+    SessionGone,
+    /// `409 session_not_reconnectable`: the session has ended or is ending, so the server will
+    /// mint no new signaling token for it (`control-api.md` §signaling-token, "IS fatal"). A
+    /// re-attach stops here instead of retrying.
+    SessionNotReconnectable,
+    QuotaExceeded,
+    /// This device has no key to address a capability report with (the vault could not be read,
+    /// and ACC-127 forbids inventing one). Not a user-facing failure: the policy skips the
+    /// advisory report quietly and re-posts once a key exists (ACC-140).
+    NoDeviceKey,
+    Other {
+        message: String,
+        retryable: bool,
+        retry_after_secs: Option<u64>,
+    },
+}
+
+impl ControlFailure {
+    /// A generic retryable/non-retryable failure with no server backoff hint.
+    pub fn other(message: impl Into<String>, retryable: bool) -> ControlFailure {
+        ControlFailure::Other {
+            message: message.into(),
+            retryable,
+            retry_after_secs: None,
+        }
+    }
+
+    /// The server's requested backoff in whole seconds, when it supplied one.
+    pub fn retry_after_secs(&self) -> Option<u64> {
+        match self {
+            ControlFailure::NoHost {
+                retry_after_secs, ..
+            }
+            | ControlFailure::Other {
+                retry_after_secs, ..
+            } => *retry_after_secs,
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for ControlFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Authentication => f.write_str("authentication failed"),
+            Self::HttpsRequired { message }
+            | Self::Incompatible { message, .. }
+            | Self::SessionInUse { message, .. }
+            | Self::Other { message, .. } => f.write_str(message),
+            Self::NoHost {
+                message: Some(message),
+                ..
+            } => f.write_str(message),
+            Self::NoHost { .. } => f.write_str("no compatible Quasar host is available"),
+            Self::QuotaExceeded => f.write_str("session quota exceeded"),
+            Self::NoDeviceKey => f.write_str("no device key is available on this device"),
+            Self::SessionGone => f.write_str("the server has no such session"),
+            Self::SessionNotReconnectable => {
+                f.write_str("the session has ended and can no longer be reconnected")
+            }
+        }
+    }
+}
+
+/// Domain-oriented control port. The production adapter below wraps generated OpenAPI models;
+/// deterministic tests provide an in-memory implementation.
+pub trait ControlPlane: Send {
+    fn sign_in(&mut self, email: &str, password: &str) -> Result<SignInResult, ControlFailure>;
+    /// Adopt a token minted in an earlier run and confirm it against the server, returning the
+    /// same account facts a fresh sign-in would.
+    ///
+    /// A token that the server no longer accepts ([`ControlFailure::Authentication`]) must leave
+    /// the adapter without it, so the next call is not made with a credential already known to
+    /// be dead, and [`ControlPlane::session_token`] then returns `None`. Any other failure (no
+    /// answer, a server error) says nothing about the token: the adapter keeps it, so a shell
+    /// that persists `session_token` keeps it too. The player's state is `Failed` (not signed in)
+    /// either way.
+    fn restore_session(
+        &mut self,
+        access_token: &str,
+        expires_at_unix_ms: Option<i64>,
+    ) -> Result<SignInResult, ControlFailure>;
+    /// The token currently in use, for the shell to persist. `None` when signed out.
+    fn session_token(&self) -> Option<SessionToken>;
+    /// Revoke the held token on the server, then forget it. Afterwards the adapter holds no
+    /// token and [`ControlPlane::session_token`] returns `None`, whether or not the revoke was
+    /// delivered; the error only reports that the server may still accept it.
+    fn sign_out(&mut self) -> Result<(), ControlFailure>;
+    /// `POST /v1/me/devices` — the native capability probe native profile lift resolves against.
+    fn report_capabilities(&mut self, capabilities: &Capabilities) -> Result<(), ControlFailure>;
+    fn load_library(&mut self) -> Result<Vec<LibraryItem>, ControlFailure>;
+    /// `PUT`/`DELETE /v1/me/favourites/{app_id}` — set or clear the caller's favourite mark.
+    fn set_favourite(&mut self, app_id: Uuid, favourite: bool) -> Result<(), ControlFailure>;
+    /// `GET /v1/me/highlights` — the server-ranked featured rail.
+    fn load_highlights(&mut self) -> Result<Vec<HighlightItem>, ControlFailure>;
+    fn load_profiles(&mut self) -> Result<Vec<ProfileOption>, ControlFailure>;
+    /// `GET /v1/me/profiles?app_id=` — the profiles `app_id` offers, eligibility included. The
+    /// filter is a convenience, not the gate (`POST /v1/sessions` enforces the allow-list), so an
+    /// adapter that cannot narrow serves the whole list.
+    fn load_app_profiles(&mut self, app_id: Uuid) -> Result<Vec<ProfileOption>, ControlFailure> {
+        let _ = app_id;
+        self.load_profiles()
+    }
+    /// [`Self::load_app_profiles`] with the answer's `confidence`. An adapter that cannot say
+    /// leaves it `None`.
+    fn load_app_menu(&mut self, app_id: Uuid) -> Result<ProfileMenu, ControlFailure> {
+        self.load_app_profiles(app_id).map(|profiles| ProfileMenu {
+            profiles,
+            network_measured: None,
+        })
+    }
+    /// `GET /v1/sessions` — the account's own sessions, newest first.
+    fn list_sessions(&mut self) -> Result<Vec<SessionRecord>, ControlFailure>;
+    /// `POST /v1/sessions`. `cancel` is polled by adapters that can abort a request in flight; a
+    /// blocking adapter may ignore it, and policy still honours it once the call returns.
+    fn launch(
+        &mut self,
+        intent: &LaunchIntent,
+        cancel: &CancellationToken,
+    ) -> Result<LaunchResult, ControlFailure>;
+    fn session(&mut self, session_id: Uuid) -> Result<SessionRecord, ControlFailure>;
+    /// `POST /v1/sessions/{id}/swap` — change the running app with no renegotiation.
+    fn swap_app(&mut self, session_id: Uuid, app_id: Uuid) -> Result<(), ControlFailure>;
+    fn mint_signaling(&mut self, session_id: Uuid) -> Result<SignalingCoordinates, ControlFailure>;
+    /// Post a **batch** of telemetry samples. Chunking to the contract's per-request cap is the
+    /// adapter's job; batching at all is policy's (POL-24).
+    fn report_health(
+        &mut self,
+        session_id: Uuid,
+        samples: &[HealthSample],
+    ) -> Result<(), ControlFailure>;
+    /// `POST /v1/sessions/{id}/trace/clock` -- the client-to-host clock-offset estimate from the
+    /// input channel's ping/pong (ACC-45). Default: accepted and dropped, for adapters that do
+    /// not carry a trace endpoint.
+    fn report_clock_offset(
+        &mut self,
+        _session_id: Uuid,
+        _client_offset_ms: f64,
+        _uncertainty_ms: f64,
+    ) -> Result<(), ControlFailure> {
+        Ok(())
+    }
+    /// `POST /v1/sessions/{id}/trace/events` -- a batch of client trace events
+    /// ([`crate::trace_events`]). Chunking to the contract's bounds is the adapter's job. Default:
+    /// accepted and dropped, for adapters that do not carry a trace endpoint.
+    fn report_trace_events(
+        &mut self,
+        _session_id: Uuid,
+        _events: &[crate::trace_events::TraceEvent],
+    ) -> Result<(), ControlFailure> {
+        Ok(())
+    }
+    fn stop(&mut self, session_id: Uuid) -> Result<(), ControlFailure>;
+    /// Bound each request this adapter makes from now on to `limit`, or lift the bound with
+    /// `None`. A release made on a deadline ([`Player::release_within`]) sets it around its
+    /// `DELETE`, so one request cannot outlast the time left. Defaulted to "no bound", for an
+    /// adapter whose requests have no timeout to shorten.
+    fn set_request_limit(&mut self, _limit: Option<Duration>) {}
+    /// [`Self::stop`], also handing back the session the `DELETE`'s `202` body carries, when it
+    /// carried one (`control-api.md`: "`202` with the current session body"). Policy releases
+    /// through this one, so a host-ended session can take its end reason from that body
+    /// (ACC-144). Defaulted to "no body" so an adapter with nothing to decode need not care.
+    fn stop_returning_record(
+        &mut self,
+        session_id: Uuid,
+    ) -> Result<Option<SessionRecord>, ControlFailure> {
+        self.stop(session_id).map(|()| None)
+    }
+    /// Replace the decision on whether sign-in, registration and password change may be sent
+    /// (amendment 50, ACC-128), recomputed from the shell's stored server address.
+    ///
+    /// Required rather than defaulted: a default no-op would let an adapter keep a stale
+    /// decision after the shell changed it, which is the failure this method exists to close.
+    /// An adapter that sends no credential routes over a URL it does not own may ignore it.
+    fn set_credential_transport(&mut self, transport: crate::control::CredentialTransport);
+
+    // --- account, preferences and display (P06-097) -----------------------------------------
+    //
+    // Defaulted so an adapter that serves no account pages (a test double, a harness) need not
+    // spell them out; each default refuses with a non-retryable failure that names the route.
+
+    /// `GET /v1/me`.
+    fn load_account_profile(&mut self) -> Result<UserProfile, ControlFailure> {
+        Err(unsupported_route("GET /v1/me"))
+    }
+    /// `POST /v1/me/password`. On success every token is revoked and the adapter is signed out.
+    fn change_password(
+        &mut self,
+        _current_password: &str,
+        _new_password: &str,
+    ) -> Result<(), PasswordChangeError> {
+        Err(PasswordChangeError::Failed(unsupported_route(
+            "POST /v1/me/password",
+        )))
+    }
+    /// `GET /v1/me/devices`.
+    fn list_devices(&mut self) -> Result<Vec<DeviceRecord>, ControlFailure> {
+        Err(unsupported_route("GET /v1/me/devices"))
+    }
+    /// `PATCH /v1/me/devices/{id}` with a new name.
+    fn rename_device(
+        &mut self,
+        _device_id: Uuid,
+        _name: &str,
+    ) -> Result<DeviceRecord, ControlFailure> {
+        Err(unsupported_route("PATCH /v1/me/devices/{id}"))
+    }
+    /// `PATCH /v1/me/devices/{id}` with `trusted`.
+    fn set_device_trusted(
+        &mut self,
+        _device_id: Uuid,
+        _trusted: bool,
+    ) -> Result<DeviceRecord, ControlFailure> {
+        Err(unsupported_route("PATCH /v1/me/devices/{id}"))
+    }
+    /// `DELETE /v1/me/devices/{id}`.
+    fn revoke_device(&mut self, _device_id: Uuid) -> Result<(), ControlFailure> {
+        Err(unsupported_route("DELETE /v1/me/devices/{id}"))
+    }
+    /// `GET /v1/me/ui-preferences`.
+    fn load_ui_preferences(&mut self) -> Result<UiPreferences, ControlFailure> {
+        Err(unsupported_route("GET /v1/me/ui-preferences"))
+    }
+    /// `PATCH /v1/me/ui-preferences`; `patch` holds only the fields to send.
+    fn update_ui_preferences(
+        &mut self,
+        _patch: &UiPreferences,
+    ) -> Result<UiPreferences, ControlFailure> {
+        Err(unsupported_route("PATCH /v1/me/ui-preferences"))
+    }
+    /// `GET /v1/me/region-input`.
+    fn load_region_input(&mut self) -> Result<RegionInput, ControlFailure> {
+        Err(unsupported_route("GET /v1/me/region-input"))
+    }
+    /// `PATCH /v1/me/region-input`.
+    fn update_region_input(
+        &mut self,
+        _patch: &RegionInputPatch,
+    ) -> Result<RegionInput, ControlFailure> {
+        Err(unsupported_route("PATCH /v1/me/region-input"))
+    }
+    /// `GET /v1/me/profile-preferences`.
+    fn load_profile_preferences(&mut self) -> Result<ProfilePreferences, ControlFailure> {
+        Err(unsupported_route("GET /v1/me/profile-preferences"))
+    }
+    /// `PATCH /v1/me/profile-preferences`.
+    fn update_profile_preferences(
+        &mut self,
+        _patch: &ProfilePreferencesPatch,
+    ) -> Result<ProfilePreferences, ControlFailure> {
+        Err(unsupported_route("PATCH /v1/me/profile-preferences"))
+    }
+    /// `GET /v1/me/play-history`.
+    fn load_play_history(&mut self) -> Result<Vec<PlayHistoryEntry>, ControlFailure> {
+        Err(unsupported_route("GET /v1/me/play-history"))
+    }
+    /// `GET /v1/me/storage`.
+    fn load_storage(&mut self) -> Result<Vec<StorageItem>, ControlFailure> {
+        Err(unsupported_route("GET /v1/me/storage"))
+    }
+    /// One page of `GET /v1/sessions`, every state included; `cursor` is the previous page's.
+    fn session_history(&mut self, _cursor: Option<&str>) -> Result<SessionHistory, ControlFailure> {
+        Err(unsupported_route("GET /v1/sessions"))
+    }
+    /// `PUT /v1/me/steam-warm`.
+    fn keep_steam_warm(&mut self) -> Result<(), ControlFailure> {
+        Err(unsupported_route("PUT /v1/me/steam-warm"))
+    }
+    /// `PATCH /v1/sessions/{id}/display`; returns the session as the server now describes it.
+    fn update_session_display(
+        &mut self,
+        _session_id: Uuid,
+        _update: &DisplayUpdate,
+    ) -> Result<SessionRecord, ControlFailure> {
+        Err(unsupported_route("PATCH /v1/sessions/{id}/display"))
+    }
+    /// `GET /v1/sessions/{id}/verdict`, the owner's Verdict.
+    fn load_session_verdict(
+        &mut self,
+        _session_id: Uuid,
+    ) -> Result<SessionVerdict, ControlFailure> {
+        Err(unsupported_route("GET /v1/sessions/{id}/verdict"))
+    }
+}
+
+/// What a [`ControlPlane`] default answers for a route the adapter does not serve.
+fn unsupported_route(route: &str) -> ControlFailure {
+    ControlFailure::other(
+        format!("this control adapter does not serve {route}"),
+        false,
+    )
+}
+
+/// Stream telemetry beyond what the health classifier itself reads. Every field is optional: an
+/// engine reports what it can measure and omits the rest, and the server stores what arrives.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StreamTelemetry {
+    pub fps: Option<f64>,
+    pub rtt_ms: Option<f64>,
+    pub jitter_buffer_ms: Option<f64>,
+    pub packets_lost: Option<i64>,
+    pub frames_dropped: Option<i64>,
+    pub bitrate_kbps: Option<i64>,
+    pub present_interval_median_ms: Option<f64>,
+    pub codec_mime_type: Option<String>,
+    /// Present cadence beyond the median (`control-api.md` "Present cadence"): absent below five
+    /// intervals, never zero.
+    pub present_fps_median: Option<f64>,
+    pub present_interval_max_ms: Option<f64>,
+    pub present_beat_fraction: Option<f64>,
+    pub present_long_frames: Option<i64>,
+    pub present_n: Option<i64>,
+    /// Cumulative audio dropouts (`audio_concealed_samples`, `audio_concealment_events`).
+    pub audio_concealed_samples: Option<i64>,
+    pub audio_concealment_events: Option<i64>,
+    /// Freezes since the session began, for the `freeze_count` key. `None` falls back to the
+    /// count in the sample's [`HealthInputs`] (what a shell-reported sample carries).
+    pub freeze_count_total: Option<i64>,
+    /// Set by the automatic reporter: the sample's `HealthInputs` sd/p95 feed the classifier
+    /// only, and the wire's `present_interval_sd_ms` / `present_interval_p95_ms` come from the
+    /// two fields below (absent below five intervals). A shell-reported sample leaves this
+    /// `false` and its inputs are posted, unless `present_n` says fewer than five intervals.
+    pub classifier_only_present: bool,
+    pub present_interval_sd_ms: Option<f64>,
+    pub present_interval_p95_ms: Option<f64>,
+    /// The receive buffer's target the sample was measured under (`playout_target_ms`): a
+    /// setting, not a measurement.
+    pub playout_target_ms: Option<f64>,
+    /// The display's refresh rate, as the shell reported it (`display_refresh_hz`).
+    pub display_refresh_hz: Option<f64>,
+}
+
+/// What only the shell knows about where the video is shown, for telemetry: whether it is hidden
+/// (the window covered, minimized, on another Space, the display asleep) and the display's
+/// refresh rate. [`PlayerAction::SetPresentationContext`].
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PresentationContext {
+    pub hidden: bool,
+    pub display_refresh_hz: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HealthSample {
+    pub observed_at_unix_ms: i64,
+    pub inputs: HealthInputs,
+    pub telemetry: StreamTelemetry,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaSession {
+    pub session_id: Uuid,
+    pub signaling: SignalingCoordinates,
+    pub stream: StreamDescription,
+    /// Whether `signaling` is replacement coordinates minted for an already-launched session
+    /// (`POST /v1/sessions/{id}/signaling-token`, CONNECT-SPEC step 8) rather than the
+    /// coordinates a fresh launch's `POST /v1/sessions` response carried (step 7).
+    ///
+    /// This is provenance of the *coordinates*, not of the engine process: a cold-process resume
+    /// (`ReattachTo` on a process that never attached this session before) still mints
+    /// replacement coordinates and must still send the socket-open `restart_ice` hint step 8
+    /// requires, even though the engine has never attached and therefore issues
+    /// [`CandidateCommand::Attach`] rather than [`CandidateCommand::Reattach`]. Deriving this from
+    /// "has this process attached before" instead of from where the coordinates came from is
+    /// exactly the bug this field exists to prevent: it silently drops the open-time hint on a
+    /// cold-process resume, which the host never answers because it is not the replacement
+    /// signaling the server told it to expect a nudge for.
+    pub reattach: bool,
+    /// The session's WebTransport coordinates when it was planned onto WebTransport and this
+    /// build plays it (OF2-P). The engine connects there first and falls back to `signaling` on
+    /// its own (`control-api.md` §Transport fallback). `None`: WebRTC, as always.
+    pub webtransport: Option<WebTransportCoordinates>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaFailure(pub String);
+
+impl From<CandidateFailure> for MediaFailure {
+    fn from(failure: CandidateFailure) -> Self {
+        MediaFailure(failure.to_string())
+    }
+}
+
+/// The input hot path, deliberately **outside** the policy lock.
+///
+/// [`Player::dispatch`] holds `&mut Player` across control-plane calls, and those calls block on
+/// real HTTP. Routing input through the same lock meant every mouse sample queued behind an
+/// in-flight launch — a multi-second stall on the one path that must never stall (P92-1). The
+/// engine handle, the held-input set, and the "are we playing" flag therefore live behind their
+/// own locks, shared with the `Player` rather than owned by it. An input send waits at most for
+/// one `execute` call, never for a network round trip.
+///
+/// Lock order is always held, then capture, then media; nothing takes them the other way
+/// round. `flow` is a leaf: taken last, under either of the first two, and never held while
+/// another is taken.
+pub struct InputSink {
+    media: Arc<Mutex<Box<dyn MediaCandidate>>>,
+    held: Arc<Mutex<HeldInput>>,
+    playing: Arc<AtomicBool>,
+    /// Shared with [`CaptureSink`]. See [`InputSink::send`] for the gate this drives. Derived
+    /// from `capture`, and written only under its lock, so the hot path reads one atomic rather
+    /// than taking a mutex per sample.
+    capture_active: Arc<AtomicBool>,
+    /// The capture lifecycle (P06-040). See [`InputSink::capture`].
+    capture: Arc<Mutex<CapturePolicy>>,
+    /// A release burst that a capture event could not finish. The policy turns it into a
+    /// problem on its next dispatch: the capture path runs outside the policy lock and cannot
+    /// set one itself.
+    release_failure: Arc<Mutex<Option<MediaFailure>>>,
+    /// Core's input gate as a shell's router reads it ([`InputSink::flow`]). Written with
+    /// `playing`, under the capture lock; its release count under `held`.
+    flow: Arc<Mutex<InputFlow>>,
+}
+
+impl InputSink {
+    /// Send one input event.
+    ///
+    /// Input arriving outside playback is dropped silently: a mouse move before the stream is up
+    /// is normal, not an error.
+    ///
+    /// Keyboard and mouse events are **additionally** dropped whenever capture is not active
+    /// (`capture_active`, set by the shell through [`CaptureSink::set_active`] — mirrors
+    /// `InputCapture.isCaptured` on the macOS shell). This is the authoritative gate: the shell
+    /// stops installing its own event monitors on release too, but a stray shell code path that
+    /// still calls `send_input` cannot bypass it, because the drop happens here regardless of
+    /// what the caller believed. Gamepad events are exempt — pad forwarding follows its own
+    /// frontmost/visible policy, independent of pointer-lock capture (`GamepadCapture`'s doc
+    /// comment on the macOS shell). So is the release of a press the host still holds
+    /// ([`HeldInput::releases_a_held_press`]): a release burst that failed leaves the key down on
+    /// the host after capture has gone, and its physical key-up is then the one event that can
+    /// lift it. A release is sent if and only if the host holds the press.
+    ///
+    /// The gate check, the held-set update and the transmit all happen under the `held` lock.
+    /// [`InputSink::capture`] closes the gate and sends its release burst under the same lock, so
+    /// a key-down that raced a release either goes out before the burst (and is released by it)
+    /// or sees the closed gate and is dropped. It can never land on the host after its key-up.
+    ///
+    /// The record changes only once the event is on the wire, the same rule as the release burst
+    /// ([`InputSink::release_locked`]): a release that failed to go out leaves its press held, so
+    /// the next burst or key-up still lifts it; a press that failed is not recorded as held; a pad
+    /// state that failed does not become the state the host has.
+    pub fn send(&self, event: &InputEvent) -> Result<(), MediaFailure> {
+        let mut held = lock(&self.held);
+        if !self.playing.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let is_gamepad = matches!(event, InputEvent::Gamepad { .. });
+        if !is_gamepad
+            && !self.capture_active.load(Ordering::SeqCst)
+            && !held.releases_a_held_press(event)
+        {
+            return Ok(());
+        }
+        self.transmit(event)?;
+        held.observe(event);
+        Ok(())
+    }
+
+    fn transmit(&self, event: &InputEvent) -> Result<(), MediaFailure> {
+        let payload = serde_json::to_vec(event).map_err(|error| MediaFailure(error.to_string()))?;
+        lock(&self.media)
+            .execute(CandidateCommand::SendInput(payload))
+            .map_err(MediaFailure::from)
+    }
+
+    /// Apply one capture event and act on the outcome (P06-040).
+    ///
+    /// The forwarding gate follows the new state at once. When the outcome says so, and a
+    /// stream is live, everything the host still believes is held is released before this
+    /// returns: a key-up for every held key and button and a zeroed `gp` for each pad.
+    ///
+    /// Ordering against [`InputSink::send`] on another thread: when the event releases, the `held`
+    /// lock is taken first and kept across the gate flip and the burst, and `send` checks the gate
+    /// and transmits under the same lock. A racing key-down therefore lands entirely before the
+    /// burst or not at all. An event that releases nothing never takes `held` (see below).
+    /// `playing` is read under the capture lock, which is where [`Player`] ends playback too, so
+    /// an engage cannot reopen the gate after playback has ended.
+    ///
+    /// Outside playback nothing is sent: every exit from playback already released what was
+    /// held, and a second burst into a torn-down engine would only produce a spurious problem.
+    ///
+    /// Not through the policy lock, for the same reason as [`InputSink::send`]: a shell calls
+    /// this from its UI thread on a click or a keystroke, and it must not wait on a network
+    /// round trip.
+    pub fn capture(&self, event: CaptureEvent) -> CaptureOutcome {
+        // Fast path: an event that sends no release burst (an engage, an Escape the game keeps,
+        // a release chord while already released) flips the gate under the capture lock alone.
+        // It must not wait on `held`: a sender can hold that across a media call, which during a
+        // teardown can take seconds, and this runs on the UI thread for a click or a keystroke.
+        // Opening the gate needs no ordering against senders; only a release burst does.
+        {
+            let mut policy = lock(&self.capture);
+            let playing = self.playing.load(Ordering::SeqCst);
+            let mut next = policy.clone();
+            let outcome = next.handle(event, playing);
+            if !(outcome.release_held && playing) {
+                *policy = next;
+                self.capture_active.store(
+                    outcome.state.forwards_keyboard_and_mouse(),
+                    Ordering::SeqCst,
+                );
+                return outcome;
+            }
+        }
+        // Release path. Lock order: held, then capture, then media. Nothing takes them the other
+        // way round. The event is applied afresh here: the state may have moved since the peek.
+        let mut held = lock(&self.held);
+        let (outcome, playing) = {
+            let mut policy = lock(&self.capture);
+            let playing = self.playing.load(Ordering::SeqCst);
+            let outcome = policy.handle(event, playing);
+            self.capture_active.store(
+                outcome.state.forwards_keyboard_and_mouse(),
+                Ordering::SeqCst,
+            );
+            (outcome, playing)
+        };
+        if outcome.release_held && playing {
+            if let Err(failure) = self.release_locked(&mut held) {
+                *lock(&self.release_failure) = Some(failure);
+            }
+        }
+        outcome
+    }
+
+    /// The current capture state.
+    pub fn capture_state(&self) -> CaptureState {
+        lock(&self.capture).state()
+    }
+
+    /// Core's input gate: whether input is forwarded at all (playback, or a signaling-only
+    /// recovery while the picture keeps moving), for which session, and how many release bursts
+    /// have run. The one definition of "playback started" a shell's router uses.
+    pub fn flow(&self) -> InputFlow {
+        *lock(&self.flow)
+    }
+
+    /// Read the one record of what the host holds. Takes the `held` lock, like [`Self::send`].
+    ///
+    /// `read` runs **under** that lock, which is not reentrant: it must not call [`Self::send`],
+    /// [`Self::capture`], or anything else that takes `held`, or the thread deadlocks on itself.
+    /// Copy out what is needed and act after it returns.
+    pub fn with_held<R>(&self, read: impl FnOnce(&HeldInput) -> R) -> R {
+        read(&lock(&self.held))
+    }
+
+    /// Send an up event for everything the host still believes is held.
+    fn release_held(&self) -> Result<(), MediaFailure> {
+        let mut held = lock(&self.held);
+        self.release_locked(&mut held)
+    }
+
+    /// The release burst, sent under the caller's `held` lock.
+    ///
+    /// Each entry is forgotten only once its release is actually on the wire, so a burst that
+    /// fails part-way leaves the rest held and retryable rather than silently abandoning them.
+    ///
+    /// A failure is reported only when something **engaged** is still held afterwards: a key, a
+    /// button, or a pad whose last state was off rest. Zeroing an idle pad is a courtesy; when it
+    /// cannot be sent (an engine already detached on an exit path, say) nothing is stuck on the
+    /// host, and raising "held keys could not be released" for it would be untrue and would hold
+    /// the problem slot against the reason the session actually ended.
+    fn release_locked(&self, held: &mut HeldInput) -> Result<(), MediaFailure> {
+        if held.is_empty() {
+            return Ok(());
+        }
+        // Counted before the sends: from here the host's copy of every pad is, or is about to
+        // be, the zero state, and a router must wait for each pad to come back to rest.
+        lock(&self.flow).releases += 1;
+        for event in held.release_burst() {
+            if let Err(failure) = self.transmit(&event) {
+                return if held.held_count() > 0 {
+                    Err(failure)
+                } else {
+                    Ok(())
+                };
+            }
+            held.forget(&event);
+        }
+        Ok(())
+    }
+}
+
+/// Whether the host session a held record describes (`held`) can still be told anything by this
+/// process, given the current session.
+///
+/// - The current session itself, in any phase: live or recovering, it is the host input goes to;
+///   ended here, the server may still run it and a reattach to the same id keeps the record
+///   ([`HeldInput::begin_session`]), so its key-ups still reach it.
+/// - A launch still in flight with no id yet: it may learn `held`'s id, which keeps the record, or
+///   another, which drops it.
+/// - Nothing else: no session (signed out), a launch that ended without an id, or a different
+///   session.
+fn held_host_attachable(current: Option<&ActiveSession>, held: Option<Uuid>) -> bool {
+    current.is_some_and(|session| match session.id {
+        Some(id) => held == Some(id),
+        None => !session.phase.is_terminal(),
+    })
+}
+
+fn held_release_message(failure: &MediaFailure) -> String {
+    format!(
+        "some held keys could not be released on the host: {}",
+        failure.0
+    )
+}
+
+/// The shell's [`crate::input_capture::InputRouter`] sends through the same gates as every other
+/// input path.
+impl crate::input_capture::InputTarget for InputSink {
+    fn send(&self, event: &InputEvent) -> Result<(), String> {
+        InputSink::send(self, event).map_err(|failure| failure.0)
+    }
+
+    fn capture(&self, event: CaptureEvent) -> CaptureOutcome {
+        InputSink::capture(self, event)
+    }
+
+    fn capture_state(&self) -> CaptureState {
+        InputSink::capture_state(self)
+    }
+
+    fn flow(&self) -> InputFlow {
+        InputSink::flow(self)
+    }
+
+    fn with_held<R>(&self, read: impl FnOnce(&HeldInput) -> R) -> R {
+        InputSink::with_held(self, read)
+    }
+}
+
+/// The capture-state path, deliberately **outside** the policy lock (see [`Player::capture_sink`]).
+///
+/// Owns the capture lifecycle (P06-040): a shell reports [`CaptureEvent`]s through
+/// [`CaptureSink::handle`] and renders the [`CaptureOutcome`]. [`InputSink::send`] drops
+/// keyboard/mouse events whenever the state is [`CaptureState::Released`] — the authoritative
+/// gate against a stray shell path forwarding input the operator can no longer see or intend.
+/// Gamepad forwarding does not read the gate: it follows its own frontmost/visible policy, but
+/// each pad is zeroed whenever capture is released.
+pub struct CaptureSink {
+    input: InputSink,
+}
+
+impl CaptureSink {
+    /// Apply one capture event. See [`InputSink::capture`].
+    pub fn handle(&self, event: CaptureEvent) -> CaptureOutcome {
+        self.input.capture(event)
+    }
+
+    /// The current capture state.
+    pub fn state(&self) -> CaptureState {
+        self.input.capture_state()
+    }
+
+    /// The pre-P06-040 entry point: report a bare captured/released bit. Sets the state directly
+    /// and never releases anything held — that was `PlayerAction::FocusLost`'s job on this path.
+    /// Shells that report [`CaptureEvent`]s instead do not call this.
+    pub fn set_active(&self, active: bool) {
+        // No `held`: this path sends no release burst, so there is nothing to order a racing
+        // `send` against, and it must not wait behind a sender stuck on a media call.
+        let mut policy = lock(&self.input.capture);
+        policy.set_active(active);
+        self.input.capture_active.store(
+            policy.state().forwards_keyboard_and_mouse(),
+            Ordering::SeqCst,
+        );
+    }
+}
+
+/// The present-pacing path, deliberately **outside** the policy lock (see [`Player::present_sink`]).
+///
+/// It carries no state of its own: pacing is a property of the engine, and a tick means "the panel
+/// is about to scan out", which is true regardless of what policy is doing.
+pub struct PresentSink {
+    media: Arc<Mutex<Box<dyn MediaCandidate>>>,
+}
+
+impl PresentSink {
+    /// Turn display-synchronized presentation on or off. A shell enables it once its display link
+    /// is proven to be firing, and disables it before tearing the link down.
+    pub fn set_pacing(&self, enabled: bool) -> Result<(), MediaFailure> {
+        lock(&self.media)
+            .execute(CandidateCommand::SetPresentPacing(enabled))
+            .map_err(MediaFailure::from)
+    }
+
+    /// Deliver one display refresh.
+    pub fn tick(&self) -> Result<(), MediaFailure> {
+        lock(&self.media)
+            .execute(CandidateCommand::PresentTick)
+            .map_err(MediaFailure::from)
+    }
+
+    /// Tell the engine its presentation surface changed shape or identity (NCR-13): a fullscreen
+    /// toggle, a `viewDidChangeBackingProperties` (display change), or any other layer rebind.
+    /// Outside the policy lock for the same reason `set_pacing`/`tick` are — a shell rebinding its
+    /// layer must never be made to wait on a control-plane call in flight.
+    pub fn reconfigure_surface(
+        &self,
+        width_px: u32,
+        height_px: u32,
+        generation: u64,
+    ) -> Result<(), MediaFailure> {
+        lock(&self.media)
+            .execute(CandidateCommand::ReconfigureSurface {
+                width_px,
+                height_px,
+                generation,
+            })
+            .map_err(MediaFailure::from)
+    }
+}
+
+/// Take a lock without ever panicking on a poisoned one.
+///
+/// A poison here means some other call panicked mid-update. The state behind these locks is
+/// re-derived on the next dispatch (the phase flag) or is a set whose worst case is a redundant
+/// release event, so recovering the inner value is strictly better than turning one panic into a
+/// dead player.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The deep player module. Native shells own one instance, call [`Player::dispatch`] for semantic
+/// actions and [`Player::send_input`] on the input hot path.
+pub struct Player {
+    state: PlayerState,
+    control: Box<dyn ControlPlane>,
+    /// Shared with [`InputSink`] so the input path never waits on the policy lock (P92-1).
+    media: Arc<Mutex<Box<dyn MediaCandidate>>>,
+    runtime: CandidateRuntime,
+    cancel: CancellationToken,
+
+    /// `configure` has been accepted by the candidate.
+    media_configured: bool,
+    /// An `Attach` has been issued and not yet stopped — i.e. the engine holds resources.
+    media_started: bool,
+    /// The shell asked for the host's sound to be held ([`PlayerAction::HoldStreamAudio`]):
+    /// applied to every engine attached while it lasts.
+    hold_stream_audio: bool,
+    /// What the attached engine last accepted (`None`: nothing accepted since it attached, or a
+    /// refusal). Anything but the wanted value is applied again on the next heartbeat, so a
+    /// refused release can never leave the sound silent.
+    stream_audio_applied: Option<bool>,
+    /// The engine is attached to a live session (cleared by any drop).
+    media_attached: bool,
+    /// The engine has reported a presentable stream.
+    media_ready: bool,
+    decoded_codec_mime_type: Option<String>,
+    decoded_h264_profile: Option<String>,
+    current_stream_profile_id: Option<String>,
+    profile_certifications: BTreeMap<String, ProfileCertification>,
+    certifications_dirty: bool,
+    /// The skipped-report notice for a missing device key has been logged (ACC-140).
+    capability_skip_logged: bool,
+    /// The last capability report this device holds, and the monotonic reading when it was
+    /// posted (`None` when it came from the shell's cache, so its age is unknown). A launch
+    /// re-posts it once it is older than [`CAPABILITY_REPORT_MAX_AGE_MS`] (P06-018).
+    last_report: Option<(Capabilities, Option<u64>)>,
+    /// A report this run holds that the server has not stored from this run: its POST failed or
+    /// had no address, or it came from the shell's cache (posted by an earlier run, perhaps an
+    /// older build without the WebTransport claims). The server answers the launch options from
+    /// the stored report, so loading them posts this first ([`Self::ensure_report_stored`]).
+    unstored_report: Option<Capabilities>,
+    /// The monotonic reading of the last capability POST that did not store, so a failing
+    /// server is not asked again on every page.
+    report_failed_at_ms: Option<u64>,
+    /// The server has stored a report this run posted.
+    report_stored: bool,
+    /// The current recovery is an in-place signaling re-attach: the socket dropped while the peer
+    /// connections were still carrying media, so the replacement socket keeps them and asks the
+    /// host for nothing ([`ReattachMode::InPlace`]). Cleared by anything that says the media path
+    /// itself needs help, which makes the next replacement socket request offers instead.
+    signaling_only_recovery: bool,
+    /// The engine has reported ICE trouble (`Interrupted`, `RecoveryAttempt`) and not yet that the
+    /// media path recovered. Tracked apart from the phase because the session poll walks a
+    /// `Reconnecting` session back to `Playing` while the engine is still restarting ICE. A
+    /// socket lost now loses the restart requests with it, so its replacement must ask for offers
+    /// (`signaling.md`: a client with a media recovery in flight SHOULD send `restart_ice` on the
+    /// new socket). Per peer connection, so the replacement asks only for the peers still
+    /// recovering. Indexed by [`peer_slot`].
+    media_recovery_in_flight: [bool; 2],
+    /// In-place re-attach episodes since signaling was last stable for
+    /// [`SIGNALING_STABLE_RESET_MS`]; bounded by [`MAX_SIGNALING_EPISODES`].
+    signaling_episodes: u8,
+    /// An in-place episode has started and its replacement socket has not come up yet. A socket
+    /// loss while this is set is a retry inside the episode, not a new one.
+    signaling_episode_open: bool,
+    /// When the open in-place episode started. Its retries are bounded by
+    /// [`SIGNALING_REATTACH_BUDGET_MS`] from here, not by the attempt count.
+    signaling_episode_started_ms: Option<u64>,
+    /// When signaling was last seen to come back after an episode (in place or escalated); the
+    /// episode count is forgiven once it has stayed up for [`SIGNALING_STABLE_RESET_MS`].
+    signaling_stable_since_ms: Option<u64>,
+    last_presentation_ns: Option<u64>,
+    presentation_fresh_until_ms: u64,
+
+    pending_signaling: Option<SignalingCoordinates>,
+    /// Whether `pending_signaling` is replacement coordinates (CONNECT-SPEC step 8) rather than
+    /// a fresh launch's (step 7). Set alongside `pending_signaling` by [`Self::note_signaling`]
+    /// and read into [`MediaSession::reattach`] when an `Attach` is issued — kept as a plain
+    /// `bool`, not folded into the `Option`, because it must survive `pending_signaling.take()`
+    /// on the `MediaConfigured::Retryable` requeue path unchanged.
+    pending_signaling_reattach: bool,
+    /// The launch's WebTransport coordinates, for the first attach only (OF2-P).
+    pending_webtransport: Option<WebTransportCoordinates>,
+    stop_sent: bool,
+    server_cleanup_pending: bool,
+    cleanup_attempts: u8,
+
+    /// Monotonic milestone before which no further reattach is attempted.
+    next_attempt_at_ms: Option<u64>,
+    /// The most recent signaling close code observed, kept for the life of the session (not
+    /// cleared by [`Self::clear_recovery_budget`]).
+    ///
+    /// Recovery is silent while it is working -- a session that reconnects on the first attempt
+    /// never surfaces a code to anyone. But when the bounded ladder in
+    /// [`Self::schedule_next_attempt`] finally gives up, "media recovery exhausted its bounded
+    /// retry budget" says nothing about *why* the transport kept dropping. Carrying the last
+    /// code lets that failure name it (`... last close code 1006`), which is the one diagnostic
+    /// signal an operator has for telling a flaky proxy from a host that quietly stopped closing
+    /// cleanly.
+    last_close_code: Option<CloseCode>,
+    /// Armed by a host `bye` that arrives before the end reason is known (ACC-144).
+    end_reason_wait: Option<EndReasonWait>,
+    /// The most recent monotonic clock reading a caller supplied.
+    now_monotonic_ms: u64,
+
+    /// Shared with [`InputSink`]; see [`Player::input_sink`].
+    held: Arc<Mutex<HeldInput>>,
+    /// Mirrors `phase == Playing` so the input path can gate on it without the policy lock.
+    playing: Arc<AtomicBool>,
+    /// Shared with [`InputSink`]; see [`Player::capture_sink`]. `true` only while the shell's
+    /// pointer-lock-equivalent capture is actually engaged — set/cleared by the shell through
+    /// [`CaptureSink::set_active`], never by policy dispatch. Starts `false`: a shell that has not
+    /// yet reported capture must not have its keyboard/mouse forwarded (accreleus/photon capture-
+    /// release bug — Escape released capture but `InputCapture.handle` kept sending every event
+    /// regardless, so the stream kept eating local mouse/keyboard input after release).
+    capture_active: Arc<AtomicBool>,
+    /// Shared with [`InputSink`] and [`CaptureSink`]: the capture lifecycle (P06-040).
+    capture: Arc<Mutex<CapturePolicy>>,
+    /// Shared with [`InputSink`]: a capture-path release burst that failed, waiting to be
+    /// reported (see [`Player::report_capture_release_failure`]).
+    capture_release_failure: Arc<Mutex<Option<MediaFailure>>>,
+    /// Shared with [`InputSink`]: the input gate as a router reads it ([`InputSink::flow`]).
+    input_flow: Arc<Mutex<InputFlow>>,
+    pending_health: Vec<HealthSample>,
+    /// Wall clock as of the last [`PlayerAction::Synchronize`] -- health samples need it for
+    /// `ts_unix_ms`; `now_monotonic_ms` alone cannot produce a wall-clock timestamp.
+    now_unix_ms: i64,
+    /// Monotonic time of the last automatically-accumulated health sample (the 1 Hz throttle).
+    last_health_sample_at_ms: Option<u64>,
+    /// Monotonic time the *current* pending batch started accumulating -- `None` when
+    /// `pending_health` is empty, set on the first sample pushed into an empty batch, cleared
+    /// on every flush attempt (success or failure). Drives the 5 s flush cadence.
+    pending_health_started_at_ms: Option<u64>,
+    /// The last flush attempt. A batch that starts within [`HEALTH_FLUSH_INTERVAL_MS`] of it is
+    /// counted from it, so a playing session posts every 5 s (the web client's interval) rather
+    /// than 5 s after the first sample that followed the last post (about every 6 s).
+    last_health_flush_at_ms: Option<u64>,
+    /// When the clock offset last went to `trace/clock`, and what it was (ACC-45).
+    clock_post_gate: crate::clock_offset::ClockPostGate,
+    /// Current backoff after a stats POST failure; `0` when healthy. Doubles on failure up to
+    /// [`HEALTH_FLUSH_BACKOFF_MAX_MS`], resets to `0` on the next success.
+    health_flush_backoff_ms: u64,
+    /// Monotonic deadline before which a non-forced flush is skipped, set after a failure.
+    health_flush_retry_at_ms: Option<u64>,
+    /// The session's trace events not yet posted ([`crate::trace_events`]), and the detector
+    /// that turns engine events and health windows into them.
+    trace_queue: crate::trace_events::TraceQueue,
+    trace_detector: crate::trace_events::TraceDetector,
+    /// When the oldest queued trace event was queued: the same 5 s cadence as the stats.
+    trace_started_at_ms: Option<u64>,
+    /// Where the video is shown, as the shell last said ([`PlayerAction::SetPresentationContext`]).
+    presentation: PresentationContext,
+    /// Bench mode's meter, when it is on ([`PlayerAction::SetBenchTap`]).
+    bench: Option<crate::bench::BenchTap>,
+    /// The app a `SwapApp` is moving to; cleared when the engine confirms continuity.
+    swapping_to: Option<Uuid>,
+    /// The engine has been told the server finished the swap (`SourceSwapped`), once per swap
+    /// (again after a re-attach: the engine's watch did not survive it).
+    swap_announced: bool,
+    /// The app playing when the swap was asked for.
+    swap_from: Option<Uuid>,
+    /// A record has shown the server acting on the swap (`state_detail: swapping`).
+    swap_seen_swapping: bool,
+    /// The mic setting the current session was launched with.
+    launch_microphone: bool,
+    /// Set by `reattach_to` to the intent a fresh launch of the same app would use, cleared the
+    /// instant it is no longer valid to fall back to. Its presence is what tells
+    /// `schedule_next_attempt` a ladder exhaustion is a *stale resume* rather than an ordinary
+    /// launch failure: only `reattach_to` ever sets it, and `reset_media_runtime` (which every
+    /// fresh `launch`/`reattach_to` runs through first) always clears it, so a launch that was
+    /// never a resume can never read a stale one left over from the last session.
+    reattach_relaunch: Option<LaunchIntent>,
+    /// Set by `reattach_to` for a [`PlayerAction::RejoinTo`], cleared with `reattach_relaunch`
+    /// (`reset_media_runtime`): a launch failure before the first frame detaches, leaving the
+    /// server session running, instead of releasing it (`fail_launch_with_kind`).
+    rejoin_only: bool,
+    /// Reduces the engine's metric stream to what a HUD renders (#101). Fed on every drain; read
+    /// once per dispatch.
+    stream_health: StreamHealthAggregator,
+    /// Per-stage launch deadlines (NCR-11). Policy-owned, overridable by the embedder.
+    launch_policy: LaunchPolicy,
+    /// `DELETE` attempts spent releasing the server slot.
+    stop_attempts: u8,
+    /// While [`Player::release_within`] runs: when its budget ends. Each release request is then
+    /// bounded by what is left of it ([`ControlPlane::set_request_limit`]), so one `DELETE`
+    /// cannot hold the worker past the budget on the transport's own 30 s timeout.
+    release_budget_ends: Option<Instant>,
+    /// The version gate (a 426) refused the release `DELETE`. Every retry would get the same
+    /// answer, so cleanup is no longer pending and no further `DELETE` goes out (checked by the
+    /// invariants; no separate guard in `attempt_server_release` is reachable). Kept apart from `stop_attempts` so the attempt count
+    /// stays true for any note that quotes it.
+    release_gate_refused: bool,
+    /// `end_active_stream` appended the "release is still being retried" suffix to a media
+    /// problem. If the gate then refuses a retry, that suffix is false and the problem has nothing
+    /// else to say, so the update-required problem replaces it.
+    release_retry_note: bool,
+    /// Monotonic milestone before the next `DELETE` retry.
+    next_stop_attempt_at_ms: Option<u64>,
+    /// Which launch stage is being timed, and since when.
+    watchdog: LaunchWatchdog,
+    /// A refused launch waiting out its retry delay (P06-016). Cleared by anything that ends the
+    /// launch: the watchdog, a cancel, a terminal refusal.
+    launch_retry: Option<PendingLaunchRetry>,
+    /// Automatic retries made for the current launch; feeds the backoff.
+    launch_attempt: u32,
+    /// Launches this player has started, for [`LaunchProgress::launch`].
+    launches_started: u64,
+    /// When the previous session was first seen still closing, for the [`CLOSING_WAIT`] bound.
+    closing_since_ms: Option<u64>,
+    /// The typed outcome of the most recent refused launch.
+    last_launch_outcome: Option<LaunchOutcome>,
+    /// Seed for the plus or minus 20% jitter on client-chosen retry backoff. `None` (the default)
+    /// keeps delays exact, which is what deterministic callers and tests want.
+    retry_jitter_seed: Option<u64>,
+    /// The base URL this player's control transport sends every request to, when the builder
+    /// knew it ([`crate::server_player::build_player`]). What a shell's storage compares a
+    /// stored secret's origin with before handing the secret to this player.
+    server_base_url: Option<String>,
+    /// The control client was given a device key ([`crate::server_player::build_player`]). A
+    /// token minted without one is bound to no device, so Account > Devices cannot revoke it:
+    /// storage keeps such a sign-in for this run only.
+    has_device_key: bool,
+    /// Per peer (`[video, audio]`), a `takeover_rate_limited` window being waited out (ACC-40).
+    takeover_retry: [Option<TakeoverRetry>; 2],
+    /// The last video answer this client sent declined the video section (port 0 or
+    /// `a=inactive`). Amendment 42: what tells a codec this device cannot decode apart from an
+    /// answer the host could not apply.
+    video_answer_declined: bool,
+    /// The problem shown says the session goes on without something (audio, or a peer waiting
+    /// out a rate limit). It does not stand in the way of a server reason for the session ending,
+    /// the way a problem that ended the stream does.
+    problem_is_informational: bool,
+    /// Peer connections the engine has reported connected this attach. Both must be up before
+    /// the launch is waiting on a frame rather than on negotiation.
+    peers_connected: BTreeSet<PeerConnection>,
+    /// Video codecs this device told the server it can decode, retained from the capability
+    /// report so an offer naming something else can be refused loudly (NCR-11).
+    ///
+    /// `None` until capabilities are reported: an unknown decode surface is not grounds to reject
+    /// an offer, so the check simply does not run.
+    decodable: Option<crate::capability::CodecMap>,
+    decode_heights: [u32; 3],
+    /// Bounded history behind the diagnostic bundle (NCR-15). Recorded always, built on request:
+    /// a recorder that only starts collecting when someone asks has already missed the minute
+    /// they are asking about.
+    diagnostics: DiagnosticsRecorder,
+    /// The most recently built bundle, kept out of [`PlayerState`] so it is not re-cloned into
+    /// every snapshot.
+    latest_diagnostics: Option<DiagnosticBundle>,
+    /// The state as of the last time `revision` moved, for [`Self::settle_revision`].
+    ///
+    /// **This is a second resident copy of `PlayerState`**, so the library is held twice. That is
+    /// the cost of the revision gate and it is worth naming: a library is tens of items of a few
+    /// short strings each, so the duplicate is kilobytes, against a projection the FFI layer used
+    /// to rebuild on every heartbeat for the life of the session.
+    settled: PlayerState,
+    /// An observer fed the raw [`CandidateOutput`] of every drain, unfiltered by the
+    /// `session_is_live` gate [`Player::apply_media_event`] applies.
+    ///
+    /// Exists for callers that need to see the engine's own event/metric stream as it happens —
+    /// today, `quasar-harness trace` (CONNECT-SPEC Step 0), whose transition log is derived from
+    /// this rather than a second copy of the drain loop. Not part of [`PlayerState`]: a snapshot
+    /// is published once per dispatch, and an event stream does not fit a "current value"
+    /// projection. Behind the existing diagnostics/event surface, not a parallel one — the same
+    /// `CandidateOutput` [`Player::drain_media_events`] already computes.
+    event_observer: Option<EventObserver>,
+    /// Whether this `Player` was built with [`Self::expect_shell_surface`] — permanent for the
+    /// life of the `Player`, unlike [`Self::awaiting_shell_surface`] below, which is the per-
+    /// attempt working copy `reset_media_runtime` re-arms from this for every fresh launch.
+    shell_surface_expected: bool,
+    /// Whether `attach_if_possible` should currently defer `Attach`/`Reattach` while
+    /// `runtime.surface` is still `NativeSurfaceKind::Headless`, waiting up to
+    /// [`SURFACE_ATTACH_GRACE_MS`] for [`Self::attach_surface`] to bind the shell's real surface
+    /// first. Starts equal to [`Self::shell_surface_expected`]; cleared for the rest of *this*
+    /// attach attempt the first time either a real surface arrives or the grace period expires —
+    /// `reset_media_runtime` re-arms it from `shell_surface_expected` at the top of every fresh
+    /// `launch`, so a shell that was merely slow once still gets a full grace period on a retry.
+    awaiting_shell_surface: bool,
+    /// When the current attach attempt first found itself waiting on a real surface, on the
+    /// policy heartbeat clock. `None` until the first such wait; cleared whenever the wait ends
+    /// (surface arrives, grace expires, or `reset_media_runtime` starts a fresh attempt).
+    surface_wait_started_ms: Option<u64>,
+    /// Set when `attach_if_possible` gave up waiting and attached headless (the grace-expiry
+    /// branch). **One-shot**: the very next `attach_surface` call reads and clears it
+    /// unconditionally — whether or not the rebind it attempts actually succeeds — so only the
+    /// first `attach_surface` after a headless attach is treated as "the surface that was owed";
+    /// every one after that is the ordinary case (a fullscreen toggle, a display change) and must
+    /// not re-trigger a rebind. `reset_media_runtime` also clears it, for a fresh attempt.
+    ///
+    /// Deliberately **not** the same flag as `awaiting_shell_surface`: that one stops
+    /// `attach_if_possible` from re-entering the wait once it has given up, but `attach_surface`
+    /// needs its own, separately-scoped answer to "did *this* attach already go out headless" —
+    /// `awaiting_shell_surface` is cleared by the same grace-expiry branch that sets *this* field,
+    /// so reading it from `attach_surface` would always see `false` and never rebind at all.
+    headless_attach_awaiting_rebind: bool,
+}
+
+/// A callback fed the raw [`CandidateOutput`] of every drain. See the `event_observer` field doc.
+type EventObserver = Box<dyn FnMut(&CandidateOutput) + Send>;
+
+impl Player {
+    /// Build a player over a control adapter and a media candidate.
+    ///
+    /// `runtime` carries the shell's presentation surface and measurement clock; the candidate is
+    /// configured with it lazily, immediately before the first attach, so constructing a `Player`
+    /// never touches the GPU.
+    pub fn new(
+        control: Box<dyn ControlPlane>,
+        media: Box<dyn MediaCandidate>,
+        runtime: CandidateRuntime,
+    ) -> Self {
+        Self {
+            state: PlayerState::default(),
+            control,
+            media: Arc::new(Mutex::new(media)),
+            runtime,
+            cancel: CancellationToken::new(),
+            media_configured: false,
+            media_started: false,
+            hold_stream_audio: false,
+            stream_audio_applied: None,
+            media_attached: false,
+            media_ready: false,
+            decoded_codec_mime_type: None,
+            decoded_h264_profile: None,
+            current_stream_profile_id: None,
+            profile_certifications: BTreeMap::new(),
+            certifications_dirty: false,
+            capability_skip_logged: false,
+            last_report: None,
+            unstored_report: None,
+            report_failed_at_ms: None,
+            report_stored: false,
+            signaling_only_recovery: false,
+            media_recovery_in_flight: [false; 2],
+            signaling_episodes: 0,
+            signaling_episode_open: false,
+            signaling_episode_started_ms: None,
+            signaling_stable_since_ms: None,
+            last_presentation_ns: None,
+            presentation_fresh_until_ms: 0,
+            pending_signaling: None,
+            pending_signaling_reattach: false,
+            pending_webtransport: None,
+            stop_sent: false,
+            server_cleanup_pending: false,
+            cleanup_attempts: 0,
+            next_attempt_at_ms: None,
+            last_close_code: None,
+            end_reason_wait: None,
+            now_monotonic_ms: 0,
+            held: Arc::new(Mutex::new(HeldInput::default())),
+            playing: Arc::new(AtomicBool::new(false)),
+            capture_active: Arc::new(AtomicBool::new(false)),
+            capture: Arc::new(Mutex::new(CapturePolicy::new())),
+            capture_release_failure: Arc::new(Mutex::new(None)),
+            input_flow: Arc::new(Mutex::new(InputFlow::default())),
+            pending_health: Vec::new(),
+            now_unix_ms: 0,
+            last_health_sample_at_ms: None,
+            pending_health_started_at_ms: None,
+            last_health_flush_at_ms: None,
+            clock_post_gate: crate::clock_offset::ClockPostGate::new(),
+            health_flush_backoff_ms: 0,
+            health_flush_retry_at_ms: None,
+            trace_queue: crate::trace_events::TraceQueue::default(),
+            trace_detector: crate::trace_events::TraceDetector::default(),
+            trace_started_at_ms: None,
+            presentation: PresentationContext::default(),
+            bench: None,
+            swapping_to: None,
+            swap_announced: false,
+            swap_from: None,
+            swap_seen_swapping: false,
+            launch_microphone: false,
+            reattach_relaunch: None,
+            rejoin_only: false,
+            stream_health: StreamHealthAggregator::new(),
+            diagnostics: DiagnosticsRecorder::new(),
+            latest_diagnostics: None,
+            settled: PlayerState::default(),
+            launch_policy: LaunchPolicy::default(),
+            stop_attempts: 0,
+            release_budget_ends: None,
+            release_gate_refused: false,
+            release_retry_note: false,
+            next_stop_attempt_at_ms: None,
+            watchdog: LaunchWatchdog::default(),
+            launch_retry: None,
+            launch_attempt: 0,
+            launches_started: 0,
+            closing_since_ms: None,
+            last_launch_outcome: None,
+            retry_jitter_seed: None,
+            server_base_url: None,
+            has_device_key: false,
+            takeover_retry: [None; 2],
+            video_answer_declined: false,
+            problem_is_informational: false,
+            peers_connected: BTreeSet::new(),
+            decodable: None,
+            decode_heights: [0; 3],
+            event_observer: None,
+            shell_surface_expected: false,
+            awaiting_shell_surface: false,
+            surface_wait_started_ms: None,
+            headless_attach_awaiting_rebind: false,
+        }
+    }
+
+    /// Register a callback fed the raw [`CandidateOutput`] of every drain — see the field doc on
+    /// [`Player::event_observer`]. Replaces any previously registered observer. There is no
+    /// unregister: a caller that wants to stop observing drops the `Player` or overwrites the
+    /// closure with a no-op.
+    pub fn set_event_observer(&mut self, observer: impl FnMut(&CandidateOutput) + Send + 'static) {
+        self.event_observer = Some(Box::new(observer));
+    }
+
+    /// Override the per-stage launch deadlines. Intended for tests and for embedders with a
+    /// different tolerance; the default is the product's behaviour.
+    pub fn with_launch_policy(mut self, launch_policy: LaunchPolicy) -> Self {
+        self.launch_policy = launch_policy;
+        self
+    }
+
+    /// Spread client-chosen retry backoff by up to plus or minus 20%, seeded by `seed`. A shell
+    /// passes a per-process random value so clients refused together do not return together.
+    pub fn with_retry_jitter(mut self, seed: u64) -> Self {
+        self.retry_jitter_seed = Some(seed);
+        self
+    }
+
+    /// Record the base URL the control transport sends every request to. Set by
+    /// [`crate::server_player::build_player`] from the transport itself, never from a shell's
+    /// copy, so it names where a secret given to this player would actually go.
+    pub fn with_server_base_url(mut self, base_url: String) -> Self {
+        self.server_base_url = Some(base_url);
+        self
+    }
+
+    /// Record whether the control client was given a device key. Set by
+    /// [`crate::server_player::build_player`] from the same value it configures the client with.
+    pub fn with_device_key_present(mut self, present: bool) -> Self {
+        self.has_device_key = present;
+        self
+    }
+
+    /// Whether this player's sign-ins send a device key; `false` unless the builder said so.
+    pub fn has_device_key(&self) -> bool {
+        self.has_device_key
+    }
+
+    /// The base URL this player's requests go to, when it was built by
+    /// [`crate::server_player::build_player`]; `None` otherwise.
+    pub fn server_base_url(&self) -> Option<&str> {
+        self.server_base_url.as_deref()
+    }
+
+    /// Opt into the surface-attach wait (see [`SURFACE_ATTACH_GRACE_MS`]).
+    ///
+    /// For a real shell only: `FfiPlayer` calls this, because its `runtime.surface` at
+    /// construction is a placeholder the shell has not had a chance to replace yet (`PlayView`
+    /// mounts only after `dispatch(Launch)` publishes the session this same call is issuing).
+    /// `quasar-harness` and every other caller that builds a `Player` directly must not call
+    /// this — they hand `Player::new` an already-decided, deliberately headless
+    /// `NativeSurface::headless(width, height)` at construction (real dimensions, not the `(1,
+    /// 1)` shell placeholder), and mean it as final; waiting on a surface that is never coming
+    /// would just burn [`SURFACE_ATTACH_GRACE_MS`] on every one of their launches for nothing.
+    pub fn expect_shell_surface(mut self) -> Self {
+        self.shell_surface_expected = true;
+        self.awaiting_shell_surface = true;
+        self
+    }
+
+    pub fn state(&self) -> &PlayerState {
+        &self.state
+    }
+
+    /// A handle a shell can keep on another thread to cancel a launch that is still in flight.
+    /// See [`CancellationToken`].
+    pub fn cancellation(&self) -> CancellationToken {
+        self.cancel.clone()
+    }
+
+    /// Point the media candidate at a new presentation surface.
+    ///
+    /// A shell mounts its view before it can launch anything, so the surface arrives after the
+    /// `Player` is built. Changing it re-runs `configure` on the candidate before the next attach
+    /// (`media_configured = false`) — the *pre-attach* case, and the common one: with
+    /// [`Self::expect_shell_surface`] armed, `attach_if_possible` waits for exactly this call
+    /// before ever issuing `Attach`.
+    ///
+    /// The rarer case is a real surface arriving **after** an `Attach` already went out headless
+    /// (the shell took longer than [`SURFACE_ATTACH_GRACE_MS`], or this `Player` was never armed
+    /// with [`Self::expect_shell_surface`] at all — a caller with no grace period configured has
+    /// no wait to have missed). `media_configured` alone cannot fix that: it only gates the *next*
+    /// `attach_if_possible`, and `attach_if_possible` never runs a second `Attach` for a session
+    /// it considers already attached (`media_attached`). So a live, already-attached candidate is
+    /// told directly to rebind its presentation sink onto the newly-real surface, in place,
+    /// without tearing anything else in the pipeline down (`CandidateCommand::RebindSurface`) —
+    /// the same shape as the `SetAudioOutput` device swap, which already replaces one live
+    /// GStreamer element without a teardown.
+    pub fn attach_surface(&mut self, surface: crate::media_candidate::NativeSurface) {
+        // A closing player never takes a surface: the shell may already have handed this one to
+        // the player that replaces it.
+        if self.cancel.is_shutting_down() {
+            return;
+        }
+        // Read and clear before anything else touches it: this is the one-shot record of "the
+        // most recent attach already went out headless", and every path below — success,
+        // failure, or "there was nothing to rebind" — consumes it exactly once.
+        let needs_rebind = self.headless_attach_awaiting_rebind && self.media_attached;
+        self.headless_attach_awaiting_rebind = false;
+        self.runtime.surface = surface;
+        self.media_configured = false;
+        if surface.kind != crate::media_candidate::NativeSurfaceKind::Headless {
+            self.awaiting_shell_surface = false;
+            self.surface_wait_started_ms = None;
+        }
+        // `needs_rebind` is already false for the ordinary pre-attach case (nothing attached yet,
+        // so `attach_if_possible`'s existing `media_configured = false` above is all that is
+        // needed — the next attach simply uses this surface from the start) and for a caller that
+        // never opted into the wait at all (its own headless surface was deliberate, and a later
+        // `attach_surface` from it — a genuine, self-chosen resolution change, say — must not be
+        // reinterpreted as "the real surface finally showed up").
+        if needs_rebind {
+            let outcome = lock(&self.media).execute(CandidateCommand::RebindSurface(surface));
+            if let Err(error) = outcome {
+                // Non-fatal: the session keeps running on whatever it already had (typically
+                // still headless) rather than being torn down over a presentation-only failure.
+                self.diagnostics.record_log(
+                    LogLevel::Warning,
+                    &format!("presentation surface rebind failed, staying on the previous surface: {error}"),
+                );
+            }
+        }
+    }
+
+    /// Close this player: begin shutdown ([`CancellationToken::begin_shutdown`]), then end any
+    /// session and release it on the server, retrying until it is released or
+    /// [`TEARDOWN_DEADLINE`] passes. `on_state` sees the state after each attempt.
+    ///
+    /// The deadline is checked between attempts, not during one: a single `Stop` dispatch can
+    /// block for the transport's request timeout (30 s on the HTTP transport), so the call can
+    /// outlast `TEARDOWN_DEADLINE` by about that long.
+    ///
+    /// The rule every shell needs when it closes or replaces a player, kept here so no shell
+    /// carries its own copy. One `Stop` is not enough: when the session `DELETE` fails, the
+    /// session stays `Stopping` with its release owed, and only a later attempt re-sends it. That
+    /// release is on a backoff measured on the shell's clock (`Synchronize`), which a closing
+    /// shell no longer advances, so this advances it by the real time spent here; otherwise every
+    /// retry would find its backoff not yet expired and send nothing.
+    ///
+    /// Blocking (it sleeps [`TEARDOWN_RETRY_INTERVAL`] between attempts): run it on the thread
+    /// that owns the player, never a UI thread. After it returns the player ignores every action
+    /// but `Stop` and `Cancel`.
+    pub fn teardown(&mut self, on_state: impl FnMut(&PlayerState)) -> Teardown {
+        self.teardown_within(TEARDOWN_DEADLINE, TEARDOWN_RETRY_INTERVAL, on_state)
+    }
+
+    /// [`Self::teardown`] with an explicit deadline and retry interval.
+    pub fn teardown_within(
+        &mut self,
+        deadline: Duration,
+        retry_interval: Duration,
+        on_state: impl FnMut(&PlayerState),
+    ) -> Teardown {
+        self.cancel.begin_shutdown();
+        self.release_until_settled(deadline, retry_interval, on_state)
+    }
+
+    /// The loop behind [`Self::teardown_within`] and [`Self::release_within`]: `Stop`, then `Stop`
+    /// again every `retry_interval` while the release is still owed, until nothing is left for the
+    /// host to hold or `deadline` passes. Closes nothing: whether the player stays usable is the
+    /// caller's.
+    fn release_until_settled(
+        &mut self,
+        deadline: Duration,
+        retry_interval: Duration,
+        mut on_state: impl FnMut(&PlayerState),
+    ) -> Teardown {
+        let started = Instant::now();
+        let clock_origin_ms = self.now_monotonic_ms;
+        loop {
+            if self.teardown_settled() {
+                return Teardown {
+                    state: self.state.clone(),
+                    settled: true,
+                };
+            }
+            let spent_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            self.now_monotonic_ms = self
+                .now_monotonic_ms
+                .max(clock_origin_ms.saturating_add(spent_ms));
+            let state = self.dispatch(PlayerAction::Stop);
+            on_state(&state);
+            if self.teardown_settled() {
+                return Teardown {
+                    state,
+                    settled: true,
+                };
+            }
+            if started.elapsed() >= deadline {
+                crate::log_line!(
+                    "player: the session could not be released within {}s and may still be \
+                     running on the host; check the server's session list",
+                    deadline.as_secs_f32()
+                );
+                return Teardown {
+                    state,
+                    settled: false,
+                };
+            }
+            std::thread::sleep(retry_interval);
+        }
+    }
+
+    /// Nothing is left for the server to hold or for a retry to do: [`Self::host_hold`] is not
+    /// [`shell_rules::HostHold::Held`].
+    fn teardown_settled(&self) -> bool {
+        self.host_hold() != shell_rules::HostHold::Held
+    }
+
+    /// Replace the server's transport trust policy (#102).
+    ///
+    /// The shell can change a server's pin or its LAN acknowledgement at any time — adding a pin
+    /// after reviewing a certificate, or **revoking** one. Freezing the policy at construction
+    /// made a revocation cosmetic on the signaling socket: the transport stopped trusting the
+    /// certificate while the engine went on accepting it for the life of the runtime.
+    ///
+    /// Takes effect on the next `configure`, which `ensure_media_configured` runs before the next
+    /// attach. A session that is **already live keeps the policy it connected under** — its socket
+    /// is open and this does not tear it down — so a revocation applies from the next attach or
+    /// reattach. That is the same contract as `attach_surface`, and the reason a revocation should
+    /// be paired with ending the session if the intent is to cut it off immediately.
+    pub fn update_trust(&mut self, trust: crate::media_candidate::TrustPolicy) {
+        if self.runtime.config.trust == trust {
+            return;
+        }
+        self.runtime.config.trust = trust;
+        self.media_configured = false;
+    }
+
+    /// Replace the control plane's credential decision (amendment 50, ACC-128): whether
+    /// sign-in, registration and password change may be sent over the server's base URL.
+    /// Takes effect on the next request.
+    pub fn update_credential_transport(&mut self, transport: crate::control::CredentialTransport) {
+        self.control.set_credential_transport(transport);
+    }
+
+    /// Apply one semantic action and return the new immutable snapshot. Failures are state, not a
+    /// second callback channel, so every shell observes identical ordering.
+    pub fn dispatch(&mut self, action: PlayerAction) -> PlayerState {
+        // Once shutdown has begun only the teardown runs: an action queued behind it (a launch
+        // the person clicked a moment earlier, a capability report, the heartbeat) is dropped.
+        if self.cancel.is_shutting_down()
+            && !matches!(action, PlayerAction::Stop | PlayerAction::Cancel)
+        {
+            // Dropped unrun, but a password it carries is still wiped.
+            if let PlayerAction::SignIn { mut password, .. } = action {
+                wipe_password(&mut password);
+            }
+            return self.state.clone();
+        }
+        match action {
+            PlayerAction::SignIn {
+                email,
+                mut password,
+            } => {
+                self.sign_in(&email, &password);
+                wipe_password(&mut password);
+            }
+            PlayerAction::RestoreSession {
+                access_token,
+                expires_at_unix_ms,
+            } => self.restore_session(&access_token, expires_at_unix_ms),
+            PlayerAction::SignOut => self.sign_out(),
+            PlayerAction::ReportCapabilities(capabilities) => {
+                self.report_capabilities(&capabilities)
+            }
+            PlayerAction::LoadLibrary { now_unix_ms } => self.load_library(now_unix_ms),
+            PlayerAction::LoadHighlights { now_unix_ms } => self.load_highlights(now_unix_ms),
+            PlayerAction::SetFavourite { app_id, favourite } => {
+                self.set_favourite(app_id, favourite)
+            }
+            PlayerAction::UseCachedCapabilities(capabilities) => {
+                if self.state.authentication.is_signed_in() {
+                    self.set_decoders(&capabilities);
+                    self.last_report = Some((capabilities.as_ref().clone(), None));
+                    // An earlier run stored it, perhaps without this build's claims, and the
+                    // launch options are answered from what is stored. Posted once, before
+                    // they are next loaded. `POST /v1/me/devices` replaces the stored
+                    // capabilities (`SET capabilities = EXCLUDED.capabilities`), so the cached
+                    // network figures go too: leaving them out would wipe the measured figures
+                    // the server holds. The server re-stamps `measured_at` on store.
+                    if self.unstored_report.is_none() && !self.report_stored {
+                        self.unstored_report = Some(capabilities.as_ref().clone());
+                    }
+                    if self.certifications_dirty {
+                        self.report_capabilities(&capabilities);
+                    }
+                } else {
+                    self.invalid("sign in before registering cached capabilities");
+                }
+            }
+            PlayerAction::LoadProfiles => self.load_profiles(),
+            PlayerAction::LoadAppProfiles {
+                app_id,
+                now_unix_ms,
+            } => self.load_app_profiles(app_id, now_unix_ms),
+            PlayerAction::DiscoverSessions => self.discover_sessions(),
+            PlayerAction::ReattachTo(session_id) => self.reattach_to(session_id, true),
+            PlayerAction::RejoinTo(session_id) => self.reattach_to(session_id, false),
+            PlayerAction::Launch {
+                app_id,
+                profile_id,
+                microphone,
+            } => self.launch(LaunchIntent {
+                manual_dimensions: None,
+                codec: None,
+                app_id,
+                profile_id,
+                microphone,
+                pyrowave: false,
+            }),
+            PlayerAction::LaunchPyroWave {
+                app_id,
+                profile_id,
+                microphone,
+            } => self.launch(LaunchIntent {
+                manual_dimensions: None,
+                codec: None,
+                app_id,
+                profile_id,
+                microphone,
+                pyrowave: true,
+            }),
+            PlayerAction::LaunchWithCodec {
+                app_id,
+                profile_id,
+                microphone,
+                codec,
+            } => self.launch(LaunchIntent {
+                manual_dimensions: None,
+                app_id,
+                profile_id: Some(profile_id),
+                microphone,
+                codec: Some(codec),
+                pyrowave: false,
+            }),
+            PlayerAction::LaunchManual {
+                app_id,
+                profile_id,
+                microphone,
+                codec,
+            } => self.launch_manual(app_id, profile_id, microphone, codec),
+            PlayerAction::SwapApp { app_id } => self.swap_app(app_id),
+            PlayerAction::SetMicrophone { enabled, device_id } => {
+                self.set_microphone(enabled, device_id)
+            }
+            PlayerAction::SetAudioOutput { device_uid } => self.set_audio_output(device_uid),
+            PlayerAction::HoldStreamAudio { held } => {
+                self.hold_stream_audio = held;
+                self.apply_stream_audio_hold();
+            }
+            PlayerAction::Synchronize {
+                now_monotonic_ms,
+                now_unix_ms,
+            } => self.synchronize(now_monotonic_ms, now_unix_ms),
+            PlayerAction::ReportHealth {
+                observed_at_unix_ms,
+                inputs,
+                telemetry,
+            } => self.report_health(observed_at_unix_ms, inputs, telemetry),
+            PlayerAction::SetPresentationContext(context) => self.set_presentation_context(context),
+            PlayerAction::SetBenchTap(tap) => self.set_bench_tap(tap),
+            PlayerAction::ObserveRoundTrip { round_trip_ms } => {
+                // Rejected at the boundary, not deep in the aggregator. A NaN is never equal to
+                // itself, so one stored here would make `state != settled` true on every
+                // subsequent dispatch for the life of the session — `revision` would move and the
+                // FFI layer would rebuild the whole projection on every heartbeat, which is
+                // exactly the cost the revision gate exists to avoid. An infinity is no better as
+                // a latency figure. A shell measuring a bad round trip has nothing to report, and
+                // silently dropping it is closer to the truth than showing it.
+                if !round_trip_ms.is_finite() {
+                    return self.finish_dispatch();
+                }
+                self.state.round_trip_ms = Some(round_trip_ms);
+                self.stream_health
+                    .record_round_trip(round_trip_ms, self.now_monotonic_ms);
+                self.publish_stream_health();
+            }
+            PlayerAction::FocusLost => self.release_held_input(),
+            PlayerAction::DismissProblem => self.state.problem = None,
+            PlayerAction::BuildDiagnostics => self.build_diagnostics(),
+            PlayerAction::Cancel | PlayerAction::Stop => self.stop(),
+            PlayerAction::Detach => self.detach(),
+            PlayerAction::Account(action) => self.dispatch_account(action),
+        }
+        self.finish_dispatch()
+    }
+
+    /// Reconcile, record and publish. The tail of every dispatch, including the ones that return
+    /// early because they had nothing to do.
+    fn finish_dispatch(&mut self) -> PlayerState {
+        self.report_capture_release_failure();
+        // An engine let go holds nothing; the next attach says the hold again.
+        if !self.media_attached {
+            self.stream_audio_applied = None;
+            self.state.stream_audio_held = false;
+        }
+        // A rolling FPS summary can remain healthy long after the last frame. Use the
+        // presentation sample's own clock, plus a heartbeat deadline, and never renew the
+        // deadline from a duplicate sample. One second tolerates sparse delivery without
+        // concealing a real stall for the ten-second health-summary window.
+        let active = self.signaling_only_recovery
+            && self.media_started
+            && self.now_monotonic_ms < self.presentation_fresh_until_ms
+            && self.last_presentation_ns.is_some_and(|at| {
+                self.runtime
+                    .clock
+                    .now_ns()
+                    .checked_sub(at)
+                    .is_some_and(|age| age < 1_000_000_000)
+            })
+            && self.state.problem.is_none();
+        let was_background = self
+            .state
+            .session
+            .as_ref()
+            .is_some_and(|s| s.background_media_active);
+        if let Some(session) = self.state.session.as_mut() {
+            session.background_media_active = active
+                && matches!(
+                    session.phase,
+                    PlaybackPhase::Reattaching
+                        | PlaybackPhase::Connecting
+                        | PlaybackPhase::Signaling
+                        | PlaybackPhase::WaitingForFirstFrame
+                );
+        }
+        if was_background && !self.background_media_active() && !self.is_playing() {
+            // Close the flag (and capture) first, as `apply_playback_event` does, so a sample
+            // racing this release is dropped instead of landing behind it and staying held.
+            self.refresh_playing();
+            self.release_held_input();
+        }
+
+        // The session can also appear or vanish without a phase event (a launch that never
+        // reached the server, a sign-out), so the flag is reconciled once per dispatch too.
+        self.refresh_playing();
+        // Once the dispatch is over the problem has stopped being assembled: teardown published
+        // it, `fail_launch` attributed it, a release note may have annotated it. Recorded here, so
+        // the bundle carries the finished problem rather than the first draft of it.
+        self.diagnostics
+            .record_problem_if_changed(self.now_monotonic_ms, self.state.problem.as_ref());
+        self.settle_revision();
+        self.state.clone()
+    }
+
+    /// Advance `revision` only when this dispatch actually changed something (P92-4).
+    ///
+    /// `revision` is the shell's cache key: a new one means "re-read everything", and the FFI
+    /// layer re-projects the whole state — library included — when it sees one. Bumping it on
+    /// every dispatch made that unconditional, so a `Synchronize` heartbeat that found nothing to
+    /// do still cost a full projection, several times a second, forever. Input was already
+    /// exempted from this (POL-04); the heartbeat was not, and it runs just as often.
+    ///
+    /// The comparison is against the state as it was when the revision last moved. It allocates
+    /// nothing — `PartialEq` walks the two values — where a projection allocates a record per
+    /// library item. Paying a walk to avoid a copy is the right side of that trade, and it is
+    /// paid only on dispatch, never on the input or present paths.
+    ///
+    /// ## Why a full compare rather than a cheap digest
+    ///
+    /// A digest — a library revision counter plus the handful of scalar fields — would turn the
+    /// O(n) walk into O(1), and it was considered and rejected. It requires every write site in
+    /// this file to remember to bump the counter, and the failure mode of forgetting is a
+    /// *missed* update: a shell rendering stale data with no revision change to tell it
+    /// otherwise, which is both worse than an extra walk and much harder to notice. The full
+    /// compare cannot be forgotten, because there is nothing to remember.
+    ///
+    /// The walk is also cheaper than it looks. It short-circuits on the first differing field, and
+    /// the common cases settle immediately: a heartbeat that changed nothing compares equal after
+    /// walking a handful of small fields, and one that changed something usually differs early.
+    /// The library — the only unbounded part — is a `Vec` whose length is checked before any
+    /// element is touched.
+    fn settle_revision(&mut self) {
+        if self.state == self.settled {
+            return;
+        }
+        self.state.revision = self.state.revision.wrapping_add(1);
+        self.settled = self.state.clone();
+    }
+
+    /// The input path, as a handle that does **not** go through the policy lock.
+    ///
+    /// A shell holds this and calls [`InputSink::send`] at device rate. It is the reason a mouse
+    /// sample does not queue behind an in-flight launch: `dispatch` holds `&mut Player` across
+    /// blocking control-plane calls, and sharing that lock with input meant a multi-second stall
+    /// on the one path that must never stall (P92-1).
+    pub fn input_sink(&self) -> InputSink {
+        InputSink {
+            media: Arc::clone(&self.media),
+            held: Arc::clone(&self.held),
+            playing: Arc::clone(&self.playing),
+            capture_active: Arc::clone(&self.capture_active),
+            capture: Arc::clone(&self.capture),
+            release_failure: Arc::clone(&self.capture_release_failure),
+            flow: Arc::clone(&self.input_flow),
+        }
+    }
+
+    /// The capture-state path, on the same lock-free footing as [`Player::input_sink`].
+    ///
+    /// The shell calls [`CaptureSink::set_active`] whenever its own capture state changes (Esc,
+    /// focus loss, window deactivation, session end/takeover, re-capture) so [`InputSink::send`]
+    /// can gate keyboard/mouse forwarding on it without waiting on the policy lock — the same
+    /// reason `input_sink`/`present_sink` are lock-free (P92-1).
+    pub fn capture_sink(&self) -> CaptureSink {
+        CaptureSink {
+            input: self.input_sink(),
+        }
+    }
+
+    /// The present-pacing path, on the same lock-free footing as [`Player::input_sink`].
+    ///
+    /// A display link fires at panel rate on a real-time thread; routing its tick through the
+    /// policy lock would park vsync behind an in-flight control-plane call, which is the one place
+    /// a stall turns straight into dropped frames.
+    pub fn present_sink(&self) -> PresentSink {
+        PresentSink {
+            media: Arc::clone(&self.media),
+        }
+    }
+
+    /// The input hot path.
+    ///
+    /// Deliberately **not** a [`PlayerAction`]: it returns no snapshot, clones nothing, and never
+    /// bumps `revision`, because a 1000 Hz mouse would otherwise clone the whole library — and
+    /// publish a problem — a thousand times a second (POL-04). Input arriving outside playback is
+    /// dropped silently: a mouse move before the stream is up is normal, not an error.
+    ///
+    /// A caller that already holds an [`InputSink`] should use that instead; this is the same
+    /// path, reached through the policy lock.
+    pub fn send_input(&mut self, event: &InputEvent) -> Result<(), MediaFailure> {
+        self.input_sink().send(event)
+    }
+
+    fn is_playing(&self) -> bool {
+        self.state
+            .session
+            .as_ref()
+            .is_some_and(|session| session.phase == PlaybackPhase::Playing)
+    }
+
+    /// Keep input enabled during playback or freshly evidenced background signaling recovery.
+    fn background_media_active(&self) -> bool {
+        self.state
+            .session
+            .as_ref()
+            .is_some_and(|s| !s.phase.is_terminal() && s.background_media_active)
+    }
+
+    /// Write the `playing` flag under the capture lock, where `InputSink::capture` reads it.
+    fn store_playing(&self, playing: bool) {
+        let _capture = lock(&self.capture);
+        self.playing.store(playing, Ordering::SeqCst);
+        self.publish_input_flow(playing);
+    }
+
+    /// Mirror the gate, and the session it belongs to, into [`InputSink::flow`]. Called with the
+    /// capture lock held, beside every write of `playing`.
+    fn publish_input_flow(&self, open: bool) {
+        let session = self.state.session.as_ref().and_then(|session| session.id);
+        let mut flow = lock(&self.input_flow);
+        flow.open = open;
+        flow.session = session;
+    }
+
+    /// Session `session` is now the one input goes to. The held record describes exactly one host
+    /// session: when it described another, what it still holds is dropped (no host is left to
+    /// release it on) and counted as a release, so a router re-arms wait-for-rest on every pad. A
+    /// reattach to the same session keeps the record.
+    ///
+    /// Takes `held`, then `flow` (a leaf), and nothing else: the caller holds no sink lock.
+    fn begin_input_session(&self, session: Uuid) {
+        let mut held = lock(&self.held);
+        if held.begin_session(session) {
+            lock(&self.input_flow).releases += 1;
+        }
+    }
+
+    /// The current session is `id` from now on. The only writer of a learned session id, so the
+    /// held record always describes the session it is attached to ([`Self::begin_input_session`]):
+    /// no site has to be proven harmless on its own.
+    fn set_session_id(&mut self, id: Uuid) {
+        if self
+            .state
+            .session
+            .as_ref()
+            .is_some_and(|session| session.id != Some(id))
+        {
+            self.begin_input_session(id);
+        }
+        if let Some(session) = self.state.session.as_mut() {
+            session.id = Some(id);
+        }
+    }
+
+    /// Whether a release burst has a host to go to: an engine attached for the session, or a
+    /// signaling-only recovery whose peer connections still carry input. Anywhere else (the
+    /// library, a launch that has not attached, a full drop, an ended session) there is nothing to
+    /// send to, and a burst would only fail into a problem about keys no host can be told about.
+    fn input_host_reachable(&self) -> bool {
+        self.media_attached || (self.signaling_only_recovery && self.media_started)
+    }
+
+    /// Drop the held record, silently, once the host session it describes can never be told
+    /// anything again ([`held_host_attachable`]). Called where that can change without a new
+    /// session id: the phase reaching a terminal state, and sign-out.
+    ///
+    /// Takes `held`, then `flow`, like [`Self::begin_input_session`].
+    fn settle_held_input(&self) {
+        let mut held = lock(&self.held);
+        if !held_host_attachable(self.state.session.as_ref(), held.session()) && held.forget_host()
+        {
+            lock(&self.input_flow).releases += 1;
+        }
+    }
+
+    fn refresh_playing(&self) {
+        let playing = self.is_playing() || self.background_media_active();
+        // Stored under the capture lock, where `InputSink::capture` reads it, so an engage racing
+        // the end of playback either lands first (and is closed here) or sees `playing == false`.
+        let mut capture = lock(&self.capture);
+        self.playing.store(playing, Ordering::SeqCst);
+        self.publish_input_flow(playing);
+        if !playing {
+            // Capture cannot outlive the stream it gates. The exit path already released what
+            // was held; this only closes the gate, so a shell that missed the phase change still
+            // cannot forward into the next session.
+            capture.end_playback();
+            self.capture_active.store(false, Ordering::SeqCst);
+        }
+    }
+
+    // --- account -----------------------------------------------------------------
+
+    fn sign_in(&mut self, email: &str, password: &str) {
+        if self.has_live_session() {
+            return self.invalid("cannot change account while a stream is active");
+        }
+        self.state.problem = None;
+        self.state.authentication = AuthenticationState::SigningIn;
+        let outcome = self.control.sign_in(email, password);
+        self.apply_sign_in(outcome);
+    }
+
+    /// Sign in with a stored token rather than credentials. Same post-conditions as
+    /// [`Player::sign_in`]: either a `SignedIn` account with derived state cleared, or `Failed`
+    /// plus a sticky problem — a shell can therefore treat a restore exactly like a sign-in.
+    fn restore_session(&mut self, access_token: &str, expires_at_unix_ms: Option<i64>) {
+        if self.has_live_session() {
+            return self.invalid("cannot change account while a stream is active");
+        }
+        self.state.problem = None;
+        self.state.authentication = AuthenticationState::SigningIn;
+        let outcome = self
+            .control
+            .restore_session(access_token, expires_at_unix_ms);
+        self.apply_sign_in(outcome);
+    }
+
+    /// The token the shell should persist, or `None` when there is nothing to store. A shell reads
+    /// this after a sign-in succeeds and writes it to its credential store.
+    pub fn session_token(&self) -> Option<SessionToken> {
+        self.control.session_token()
+    }
+
+    fn apply_sign_in(&mut self, outcome: Result<SignInResult, ControlFailure>) {
+        self.profile_certifications.clear();
+        self.certifications_dirty = false;
+        match outcome {
+            Ok(result) => {
+                if let Some(minimum) = result.minimum_client_version.as_deref() {
+                    if version_is_older(crate::CLIENT_VERSION, minimum) == Some(true) {
+                        self.state.authentication = AuthenticationState::Failed;
+                        return self.record_control_failure(ControlFailure::Incompatible {
+                            message: format!(
+                                "Quasar requires Photon {minimum} or newer; this build is {}",
+                                crate::CLIENT_VERSION
+                            ),
+                            min_client_version: Some(minimum.to_string()),
+                            latest_client_version: result.latest_client_version.clone(),
+                        });
+                    }
+                }
+                self.state.compatibility_warning =
+                    result.latest_client_version.as_deref().and_then(|latest| {
+                        // Only advise an *upgrade*. A local build newer than the server's advisory
+                        // is not out of date, and telling the user otherwise is noise (POL-29).
+                        (version_is_older(crate::CLIENT_VERSION, latest) == Some(true)).then(|| {
+                            format!(
+                                "Photon {latest} is available; this build is {}",
+                                crate::CLIENT_VERSION
+                            )
+                        })
+                    });
+                self.state.authentication = AuthenticationState::SignedIn {
+                    account: result.account,
+                    expires_at_unix_ms: result.expires_at_unix_ms,
+                    expiry: TokenExpiry::Fresh,
+                };
+                self.state.library = LibraryState::Unloaded;
+                self.state.profiles = ProfilesState::Unloaded;
+                self.state.app_profiles.clear();
+                self.state.highlights = HighlightsState::Unloaded;
+                self.state.resumable_sessions.clear();
+                self.state.account = AccountState::default();
+            }
+            Err(error) => {
+                self.state.authentication = AuthenticationState::Failed;
+                self.record_control_failure(error);
+            }
+        }
+    }
+
+    fn sign_out(&mut self) {
+        if self.has_live_session() {
+            return self.invalid("stop the active stream before signing out");
+        }
+        // A session that has gone terminal can still owe the server a `DELETE`: the release is
+        // retried on the heartbeat, and until it is acknowledged the session holds an encode
+        // reservation and the user's quota. Signing out revokes the very token that `DELETE`
+        // needs, so a pending release must be spent **now** or not at all — carrying the flag past
+        // sign-out left a retry that could never succeed and a session nothing would ever reclaim.
+        //
+        // The backoff gate is cleared first because this is the last attempt there will ever be;
+        // waiting out a 250 ms schedule for an attempt that is about to become impossible is not a
+        // trade worth making. Everything else about the release — the budget, the accounting, the
+        // give-up note — stays on the shared path. Found by the #103 torture gate.
+        if self.server_cleanup_pending {
+            if let Some(session_id) = self.state.session.as_ref().and_then(|session| session.id) {
+                self.next_stop_attempt_at_ms = None;
+                // A gated refusal is not a leak report: the 426 is the thing to tell the user.
+                let outcome = self.attempt_server_release(session_id);
+                if !matches!(
+                    outcome,
+                    ServerRelease::Released | ServerRelease::GaveUpGated { .. }
+                ) {
+                    self.note_unconfirmed_release(
+                        session_id,
+                        self.stop_attempts,
+                        "signing out revoked the token before the release was acknowledged",
+                    );
+                }
+            }
+        }
+        if let Err(error) = self.control.sign_out() {
+            // The local token is dropped either way — a revoke that failed still means the user
+            // asked to leave — but the failure is surfaced so a shared machine is not trusted.
+            self.record_control_failure(error);
+        }
+        self.clear_signed_in_state();
+    }
+
+    /// Drop every piece of account state, after the token is already gone: revoked by
+    /// [`Player::sign_out`], or by a password change that revoked every token (P06-097).
+    fn clear_signed_in_state(&mut self) {
+        self.profile_certifications.clear();
+        self.certifications_dirty = false;
+        // The next account's device row holds nothing this run posted.
+        self.report_stored = false;
+        self.unstored_report = None;
+        self.report_failed_at_ms = None;
+        self.state.authentication = AuthenticationState::SignedOut;
+        self.state.library = LibraryState::Unloaded;
+        self.state.profiles = ProfilesState::Unloaded;
+        self.state.app_profiles.clear();
+        self.state.highlights = HighlightsState::Unloaded;
+        self.state.resumable_sessions.clear();
+        self.state.session = None;
+        self.state.round_trip_ms = None;
+        self.pending_health.clear();
+        self.state.account = AccountState::default();
+        // The engine and the release bookkeeping belong to the session that just went away.
+        // Leaving them set is what produced a cleanup pending against a session id the player no
+        // longer had.
+        self.reset_media_runtime();
+        // With no account, no session can be resumed: whatever a failed release left held belongs
+        // to a host nothing can reach, so it is dropped rather than released into a later state.
+        self.settle_held_input();
+    }
+
+    /// Record what this device confirmed it decodes (codecs and per-codec height), and re-resolve any loaded risky profile
+    /// against it: a list fetched before the report (or a cached report that triggers no
+    /// re-fetch) must not keep a verdict made without one (ACC-141).
+    fn set_decoders(&mut self, capabilities: &Capabilities) {
+        self.decodable = Some(capabilities.codecs());
+        self.decode_heights = capabilities.decode_heights();
+        if let ProfilesState::Ready(profiles) = &mut self.state.profiles {
+            resolve_profile_eligibility(profiles, self.decodable, self.decode_heights);
+        }
+        for entry in self.state.app_profiles.values_mut() {
+            if let Some(profiles) = &mut entry.profiles {
+                resolve_profile_eligibility(profiles, self.decodable, self.decode_heights);
+            }
+        }
+    }
+
+    fn report_capabilities(&mut self, capabilities: &Capabilities) {
+        if !self.state.authentication.is_signed_in() {
+            return self.invalid("sign in before reporting device capabilities");
+        }
+        // Kept so a later offer can be checked against what this device actually said it decodes.
+        // This is not a negotiation preference — nothing here ranks or requests a codec — it is
+        // the floor below which the session cannot work at all.
+        self.set_decoders(capabilities);
+        match self.post_capabilities(capabilities) {
+            Ok(()) => {
+                self.certifications_dirty = false;
+                self.refetch_after_report();
+            }
+            Err(error) => {
+                // Keep what was reported (age unknown): loading the launch options posts it
+                // again first, and so does the pre-launch refresh, instead of waiting for the
+                // shell to dispatch it again.
+                self.last_report = Some((capabilities.clone(), None));
+                self.unstored_report = Some(capabilities.clone());
+                if matches!(error, ControlFailure::NoDeviceKey) {
+                    self.note_capability_report_unaddressable();
+                    return;
+                }
+                self.record_control_failure(error);
+            }
+        }
+    }
+
+    /// The server derives each profile's eligibility, `recommended` and PyroWave offer from the
+    /// stored device probe, so whatever the shell fetched before this report was stored was
+    /// answered from an older probe (an earlier run's, perhaps a build without the WebTransport
+    /// claims) or none. Fetch it again against this one: the account's list, if loaded, and the
+    /// most recently asked-for app menu (the page on screen). Other app menus are dropped, so
+    /// their pages fetch them afresh when shown.
+    fn refetch_after_report(&mut self) {
+        if matches!(
+            self.state.profiles,
+            ProfilesState::Ready(_) | ProfilesState::Failed
+        ) {
+            self.load_profiles();
+        }
+        let latest = self
+            .state
+            .app_profiles
+            .iter()
+            .max_by_key(|(_, entry)| entry.requested_at_unix_ms)
+            .map(|(app_id, entry)| (*app_id, entry.requested_at_unix_ms));
+        if let Some((app_id, requested_at)) = latest {
+            self.state.app_profiles.retain(|id, _| *id == app_id);
+            self.load_app_profiles(app_id, self.now_unix_ms.max(requested_at));
+        }
+    }
+
+    /// Before the launch options are loaded: post the report this run holds and the server has
+    /// not stored, so they are answered from it rather than from whatever an earlier run left
+    /// (`device_no_webtransport` from a build without the claims). A POST that does not store
+    /// is tried again no sooner than [`REPORT_RETRY_MS`] later; the options load either way.
+    fn ensure_report_stored(&mut self) {
+        let Some(capabilities) = self.unstored_report.clone() else {
+            return;
+        };
+        if self
+            .report_failed_at_ms
+            .is_some_and(|at| self.now_monotonic_ms.saturating_sub(at) < REPORT_RETRY_MS)
+        {
+            return;
+        }
+        self.control.set_request_limit(Some(REPORT_POST_LIMIT));
+        let posted = self.post_capabilities(&capabilities);
+        self.control.set_request_limit(None);
+        match posted {
+            Ok(()) => self.certifications_dirty = false,
+            Err(ControlFailure::NoDeviceKey) => self.note_capability_report_unaddressable(),
+            // Advisory: the options still load, from the old probe, and the page says nothing
+            // the server did not.
+            Err(_) => {}
+        }
+    }
+
+    /// Log, once per player, that the advisory capability report has no address (no device key).
+    fn note_capability_report_unaddressable(&mut self) {
+        if !self.capability_skip_logged {
+            self.capability_skip_logged = true;
+            crate::log_line!(
+                "player: no device key is available; skipping the advisory capability report"
+            );
+        }
+    }
+
+    /// `POST` the report and remember it (with the monotonic time, once the shell has ticked) so
+    /// a later launch can tell when it has aged out.
+    fn post_capabilities(&mut self, capabilities: &Capabilities) -> Result<(), ControlFailure> {
+        let report = capabilities
+            .clone()
+            .with_certifications(self.profile_certifications.clone());
+        if let Err(error) = self.control.report_capabilities(&report) {
+            self.report_failed_at_ms = Some(self.now_monotonic_ms);
+            return Err(error);
+        }
+        // Before the first `Synchronize` the clock reads 0, which is "no reading", not an age.
+        let posted_at = (self.now_monotonic_ms > 0).then_some(self.now_monotonic_ms);
+        self.last_report = Some((capabilities.clone(), posted_at));
+        self.unstored_report = None;
+        self.report_failed_at_ms = None;
+        self.report_stored = true;
+        Ok(())
+    }
+
+    fn load_library(&mut self, now_unix_ms: i64) {
+        if !self.state.authentication.is_signed_in() {
+            return self.invalid("sign in before loading the library");
+        }
+        self.state.library = LibraryState::Loading;
+        match self.control.load_library() {
+            Ok(items) => {
+                self.state.library = LibraryState::Ready {
+                    items,
+                    loaded_at_unix_ms: now_unix_ms,
+                }
+            }
+            Err(error) => {
+                self.state.library = LibraryState::Failed;
+                self.record_control_failure(error);
+            }
+        }
+    }
+
+    fn load_profiles(&mut self) {
+        if !self.state.authentication.is_signed_in() {
+            return self.invalid("sign in before loading profiles");
+        }
+        self.ensure_report_stored();
+        self.state.profiles = ProfilesState::Loading;
+        match self.control.load_profiles() {
+            Ok(mut profiles) => {
+                resolve_profile_eligibility(&mut profiles, self.decodable, self.decode_heights);
+                self.state.profiles = ProfilesState::Ready(profiles);
+            }
+            Err(error) => {
+                self.state.profiles = ProfilesState::Failed;
+                self.record_control_failure(error);
+            }
+        }
+    }
+
+    fn load_app_profiles(&mut self, app_id: Uuid, now_unix_ms: i64) {
+        if !self.state.authentication.is_signed_in() {
+            return self.invalid("sign in before loading an app's profiles");
+        }
+        self.ensure_report_stored();
+        let entry = self
+            .state
+            .app_profiles
+            .entry(app_id)
+            .or_insert_with(|| AppProfiles {
+                status: AccountStatus::Loading,
+                profiles: None,
+                requested_at_unix_ms: now_unix_ms,
+                network_measured: None,
+            });
+        entry.status = AccountStatus::Loading;
+        entry.requested_at_unix_ms = now_unix_ms;
+        let result = self.control.load_app_menu(app_id);
+        let decodable = self.decodable;
+        let decode_heights = self.decode_heights;
+        let failure = match result {
+            Ok(ProfileMenu {
+                mut profiles,
+                network_measured,
+            }) => {
+                resolve_profile_eligibility(&mut profiles, decodable, decode_heights);
+                if let Some(entry) = self.state.app_profiles.get_mut(&app_id) {
+                    entry.status = AccountStatus::Ready;
+                    entry.profiles = Some(profiles);
+                    entry.network_measured = network_measured;
+                }
+                None
+            }
+            Err(error) => {
+                if let Some(entry) = self.state.app_profiles.get_mut(&app_id) {
+                    entry.status = AccountStatus::Failed;
+                }
+                Some(error)
+            }
+        };
+        // The page says so beside its settings line (with Retry); only what concerns the whole
+        // sign-in or this build is the player's problem, as for the highlights.
+        if let Some(error) = failure {
+            if matches!(
+                error,
+                ControlFailure::Authentication | ControlFailure::Incompatible { .. }
+            ) {
+                self.record_control_failure(error);
+            }
+        }
+    }
+
+    fn load_highlights(&mut self, now_unix_ms: i64) {
+        if !self.state.authentication.is_signed_in() {
+            return self.invalid("sign in before loading highlights");
+        }
+        self.state.highlights = HighlightsState::Loading;
+        match self.control.load_highlights() {
+            Ok(items) => {
+                self.state.highlights = HighlightsState::Ready {
+                    items,
+                    loaded_at_unix_ms: now_unix_ms,
+                }
+            }
+            Err(error) => {
+                self.state.highlights = HighlightsState::Failed;
+                // The rail is decoration: a failed fetch is no rail, silently (the web client's
+                // `setHighlights([])`), not the player's problem banner. A failure that says
+                // something about the whole sign-in or this build (the token refused, the version
+                // gate) is still reported, as from any other call.
+                if matches!(
+                    error,
+                    ControlFailure::Authentication | ControlFailure::Incompatible { .. }
+                ) {
+                    self.record_control_failure(error);
+                }
+            }
+        }
+    }
+
+    /// Toggle `app_id`'s favourite mark. Applied to [`PlayerState::library`] before the request is
+    /// sent (a shell must see the heart move immediately, not a round trip later) and rolled back
+    /// to the prior value if the server call fails — an optimistic update the server did not
+    /// confirm must not be left standing, or the shell's state silently disagrees with the
+    /// server's from then on.
+    fn set_favourite(&mut self, app_id: Uuid, favourite: bool) {
+        if !self.state.authentication.is_signed_in() {
+            return self.invalid("sign in before favouriting an app");
+        }
+        let LibraryState::Ready { items, .. } = &mut self.state.library else {
+            return self.invalid("load the library before favouriting an app");
+        };
+        let Some(item) = items.iter_mut().find(|item| item.id == app_id) else {
+            return self.invalid("no such app in the loaded library");
+        };
+        let previous = item.favourite;
+        if previous == favourite {
+            // Already in the desired state; nothing to send and nothing to roll back.
+            return;
+        }
+        item.favourite = favourite;
+        if let Err(error) = self.control.set_favourite(app_id, favourite) {
+            if let LibraryState::Ready { items, .. } = &mut self.state.library {
+                if let Some(item) = items.iter_mut().find(|item| item.id == app_id) {
+                    item.favourite = previous;
+                }
+            }
+            self.record_control_failure(error);
+        }
+    }
+
+    // --- discovery and reattach --------------------------------------------------
+
+    fn discover_sessions(&mut self) {
+        if !self.state.authentication.is_signed_in() {
+            return self.invalid("sign in before looking for running sessions");
+        }
+        match self.control.list_sessions() {
+            Ok(sessions) => {
+                // Only sessions that can actually be resumed are offered: presenting a terminal
+                // record invites a click that can only fail.
+                self.state.resumable_sessions = sessions
+                    .into_iter()
+                    .filter(|session| session.state.is_resumable())
+                    .collect();
+            }
+            Err(error) => {
+                self.state.resumable_sessions.clear();
+                self.record_control_failure(error);
+            }
+        }
+    }
+
+    /// `relaunch`: a ladder that exhausts before the first frame falls back to a fresh launch of
+    /// the same app ([`PlayerAction::ReattachTo`]); without it, any launch failure before the
+    /// first frame detaches and leaves the session running ([`PlayerAction::RejoinTo`]).
+    fn reattach_to(&mut self, session_id: Uuid, relaunch: bool) {
+        if !self.state.authentication.is_signed_in() {
+            return self.invalid("sign in before resuming a session");
+        }
+        if !self
+            .state
+            .resumable_sessions
+            .iter()
+            .any(|session| session.id == session_id)
+        {
+            // A stale click on a session the server no longer offers must not open the wrong one.
+            return self.invalid("that session is no longer available to resume");
+        }
+        if self.has_live_session() {
+            return self.invalid("one Photon process may present only one active stream");
+        }
+        if !self.ensure_clean_slate() {
+            return;
+        }
+        // The cached record can be stale: it was populated by an earlier `DiscoverSessions`, or
+        // (a cold-process resume) carried over from a run that ended before this one started. A
+        // session that died server-side in the meantime — the host lost it, the game exited, a
+        // previous attach's recovery ladder exhausted and deleted it — must not be reattached to
+        // blind; that is exactly the shape of "resume a session no longer there" that leaves ICE
+        // spinning forever with nothing on the other end (CONNECT-SPEC step 5/8: validate before
+        // reattaching). The state is re-read here, right before it is used, and the freshly read
+        // record — not the cached one — is what the session below is built from.
+        let record = match self.control.session(session_id) {
+            Ok(record) if record.state.is_resumable() => record,
+            Ok(record) => {
+                self.state
+                    .resumable_sessions
+                    .retain(|session| session.id != session_id);
+                return self.set_problem(PlayerProblem::new(
+                    ProblemKind::Control,
+                    format!(
+                        "that session is no longer resumable (server reports it {})",
+                        record.state.label()
+                    ),
+                    false,
+                ));
+            }
+            Err(error) => {
+                self.state
+                    .resumable_sessions
+                    .retain(|session| session.id != session_id);
+                return self.record_control_failure(error);
+            }
+        };
+        // A session another client started (a web client on a `webtransport` profile) can show up
+        // here. It is not Photon's to delete, so it is only declined: nothing is attached, no
+        // signaling is minted and no DELETE is sent. It stays listed; picking it again says the
+        // same thing.
+        if !transport_is_webrtc(record.transport.as_deref()) {
+            let transport = record.transport.clone().unwrap_or_default();
+            return self.set_problem(unsupported_transport_problem(&transport));
+        }
+        self.state.problem = None;
+        // The previous session's end reason is not this one's (ACC-129): a shell reads its
+        // arrival as "the server ended the session you are watching".
+        self.state.session_end_reason = None;
+        self.reset_media_runtime();
+        // Armed here, after `reset_media_runtime` has cleared any stale one: if this reattach's
+        // own recovery ladder exhausts before the session ever plays in this process, that is a
+        // resume that turned out to be unreachable, not a launch this client is responsible for
+        // having broken — `schedule_next_attempt` reads this to fall back to a fresh launch of
+        // the same app instead of failing (CONNECT-SPEC step 8 has no lower rung once reattach
+        // itself cannot land).
+        self.reattach_relaunch = relaunch.then_some(LaunchIntent {
+            manual_dimensions: None,
+            codec: None,
+            app_id: record.app_id,
+            // The server does not name the profile a running session was launched with
+            // (`SessionRecord` carries no `profile_id`), so the fallback launch takes the
+            // server's default — the same choice an ordinary launch makes when the caller omits
+            // one.
+            profile_id: None,
+            microphone: record.stream.microphone_granted,
+            pyrowave: false,
+        });
+        self.rejoin_only = !relaunch;
+        self.launch_microphone = record.stream.microphone_granted;
+        // A resume is a launch of this player's as far as a shell's loader is concerned: it is
+        // numbered like one, so a shell tells it apart from the session it replaces even when
+        // both are the same server session (a takeover taken back).
+        self.launches_started += 1;
+        self.state.session = Some(ActiveSession {
+            id: None,
+            app_id: record.app_id,
+            phase: PlaybackPhase::Launching,
+            server_state: None,
+            stream: None,
+            state_detail: None,
+            reconnect_attempt: 0,
+            next_attempt_at_ms: None,
+            // Negotiated is not unmuted: the send branch attaches muted with its device closed,
+            // and only a `SetMicrophone` opens it (U12; the web client starts every session off).
+            microphone: false,
+            stream_health: StreamHealth::default(),
+            background_media_active: false,
+            audio_output: None,
+            microphone_available: true,
+            progress: LaunchProgress {
+                launch: self.launches_started,
+                ..LaunchProgress::default()
+            },
+            decoded_codec: None,
+            transport_fallback: None,
+        });
+        self.set_session_id(record.id);
+        match self.control.mint_signaling(session_id) {
+            Ok(signaling) => {
+                // `mint_signaling` is `POST /v1/sessions/{id}/signaling-token`: replacement
+                // coordinates for an already-launched session (CONNECT-SPEC step 8), whether this
+                // process attached the session before (same-process recovery) or never has (a
+                // cold-process resume via `ReattachTo`). Either way the host has no offer buffered
+                // for a new socket and expects the open-time `restart_ice` hint.
+                self.note_signaling(signaling, true);
+                self.apply_server_record(record);
+                self.attach_if_possible();
+            }
+            Err(error) => {
+                // A server that declines is not a client that broke, and the two deserve
+                // different affordances: "try another host / wait / upgrade" against "something
+                // went wrong". `Rejected` is terminal either way (NCR-11).
+                let event = if is_admission_rejection(&error) {
+                    PlaybackEvent::Rejected
+                } else {
+                    PlaybackEvent::Failed
+                };
+                self.apply_playback_event(event);
+                self.record_control_failure(error);
+            }
+        }
+    }
+
+    // --- launch ------------------------------------------------------------------
+
+    /// Only measured/reported decode support may be offered as an explicit launch choice.
+    pub fn supported_launch_codecs(&self) -> Vec<PlayerCodec> {
+        let Some(caps) = self.decodable else {
+            return Vec::new();
+        };
+        [
+            (PlayerCodec::H264, caps.h264),
+            (PlayerCodec::H265, caps.hevc),
+            (PlayerCodec::Av1, caps.av1),
+        ]
+        .into_iter()
+        .filter_map(|(codec, supported)| supported.then_some(codec))
+        .collect()
+    }
+
+    pub fn supported_launch_height(&self, codec: Option<PlayerCodec>) -> u32 {
+        launch_height_for_codec(self.decode_heights, codec)
+    }
+
+    /// Re-post the capability report when it is older than the server's 10-minute window, so
+    /// PyroWave Auto and the codec rungs resolve against a fresh probe.
+    ///
+    /// Best effort: the protocol says a client SHOULD re-post, and a stale or absent report only
+    /// floors the codec rungs and leaves Auto without a measurement. The launch still works, so a
+    /// refused or rate-limited re-post is logged and the launch goes ahead on the old report.
+    fn refresh_stale_capability_report(&mut self) {
+        let Some((capabilities, posted_at)) = self.last_report.clone() else {
+            return;
+        };
+        let stale = posted_at.is_none_or(|at| {
+            self.now_monotonic_ms.saturating_sub(at) > CAPABILITY_REPORT_MAX_AGE_MS
+        });
+        if !stale {
+            return;
+        }
+        // The server stamps `measured_at` when it stores the probe, so network figures measured
+        // at login would look fresh to Auto's window. Send none rather than stale ones.
+        if let Err(error) = self.post_capabilities(&capabilities.without_network_measurements()) {
+            if matches!(error, ControlFailure::NoDeviceKey) {
+                self.note_capability_report_unaddressable();
+                return;
+            }
+            crate::log_line!(
+                "player: capability report refresh before launch failed, launching on the old one: {error:?}"
+            );
+        }
+    }
+
+    fn launch_manual(
+        &mut self,
+        app_id: Uuid,
+        profile_id: String,
+        microphone: bool,
+        codec: Option<PlayerCodec>,
+    ) {
+        // Refresh membership and dimensions; never trust sizes supplied by a shell or invent a rung.
+        // The server remains authoritative for app allow-list, entitlement, encoder and admission.
+        self.load_profiles();
+        // The server's own cap on the profile stands: a server-`ineligible` profile is refused at
+        // launch (`409 profile_ineligible`), and the projection never turns one eligible.
+        let found = match &self.state.profiles {
+            ProfilesState::Ready(profiles) => {
+                profiles.iter().find(|p| p.id == profile_id).map(|p| {
+                    let rung = p
+                        .rungs
+                        .iter()
+                        .filter(|r| codec.is_none() || r.codec == codec)
+                        .min_by_key(|r| r.position)
+                        .cloned();
+                    (p.eligible || p.risky, rung)
+                })
+            }
+            _ => None,
+        };
+        let Some((profile_allowed, Some(rung))) = found else {
+            return self.invalid("the selected profile or codec is no longer available");
+        };
+        // A risky rung is advice (a warning here); an ineligible one, or a profile the server
+        // caps, is not launched.
+        if !profile_allowed || !(rung.eligible || rung.risky) {
+            return self.invalid("the selected profile or rung is no longer eligible");
+        }
+        let Some(caps) = self.decodable else {
+            return self.invalid("this device has not confirmed decoder support");
+        };
+        let supported = match codec {
+            Some(PlayerCodec::H264) => caps.h264,
+            Some(PlayerCodec::H265) => caps.hevc,
+            Some(PlayerCodec::Av1) => caps.av1,
+            None => caps.h264, // Auto retains the protocol's H.264 fallback.
+        };
+        if !supported
+            || rung.height
+                > match codec {
+                    Some(PlayerCodec::H265) => self.decode_heights[1],
+                    Some(PlayerCodec::Av1) => self.decode_heights[2],
+                    _ => self.decode_heights[0],
+                }
+            || rung.width == 0
+            || rung.height == 0
+            || rung.fps == 0
+        {
+            return self
+                .invalid("the selected stream exceeds this device's confirmed decoder support");
+        }
+        self.launch(LaunchIntent {
+            app_id,
+            profile_id: Some(profile_id),
+            microphone,
+            codec,
+            manual_dimensions: Some((rung.width, rung.height, rung.fps)),
+            pyrowave: false,
+        });
+    }
+
+    fn launch(&mut self, intent: LaunchIntent) {
+        // Also reached from inside policy (a stale reattach relaunches), not only by dispatch.
+        if self.cancel.is_shutting_down() {
+            return;
+        }
+        if !self.state.authentication.is_signed_in() {
+            return self.invalid("sign in before launching");
+        }
+        // There is no refresh endpoint, so a token that expires mid-stream cannot be renewed and
+        // the session dies with it. Refusing an expired token is obvious; refusing to *start* on
+        // an expiring one is the point — a launch is the longest-lived thing this client does, and
+        // beginning one that is about to lose its credentials wastes an encode reservation and
+        // strands the user mid-game (P92-6).
+        match self.token_expiry() {
+            TokenExpiry::Expired => {
+                return self.set_problem(PlayerProblem::new(
+                    ProblemKind::Authentication,
+                    "your session has expired; sign in again before launching",
+                    false,
+                ));
+            }
+            TokenExpiry::Expiring => {
+                return self.set_problem(PlayerProblem::new(
+                    ProblemKind::Authentication,
+                    "your session is about to expire; sign in again before launching",
+                    false,
+                ));
+            }
+            TokenExpiry::Fresh => {}
+        }
+        self.refresh_stale_capability_report();
+        if let Some(codec) = intent
+            .codec
+            .as_ref()
+            .filter(|_| intent.manual_dimensions.is_none())
+        {
+            if !codec_decodable(self.decodable, Some(codec)) {
+                return self
+                    .invalid("this device has not confirmed support for the selected codec");
+            }
+            // stream.codec skips the server's rung clamps. Re-read their eligibility verdict
+            // immediately before using it; never let a stale shell choice force a failed rung.
+            //
+            // The verdict that matters is the chosen rung's, not the profile's: Quasar rates a
+            // profile by its top rung, so an AV1-first ladder is `risky` on a device without AV1
+            // while its HEVC and H.264 rungs are clean (ACC-141). A server-`ineligible` profile
+            // is still refused whatever its rungs say (the projection never turns one eligible,
+            // dropped rungs or not), and so is a rung taller than this codec's confirmed decode
+            // height, which the manual envelope and the shells' launch options already enforce.
+            self.load_profiles();
+            let allowed = match &self.state.profiles {
+                ProfilesState::Ready(profiles) => profiles.iter().any(|profile| {
+                    Some(&profile.id) == intent.profile_id.as_ref()
+                        && (profile.eligible || profile.risky)
+                        && profile
+                            .rungs
+                            .iter()
+                            .filter(|rung| rung.codec.as_ref() == Some(codec))
+                            .min_by_key(|rung| rung.position)
+                            .is_some_and(|rung| {
+                                rung_is_clean(rung)
+                                    && rung_fits_decoder(rung, self.decodable, self.decode_heights)
+                            })
+                }),
+                _ => false,
+            };
+            if !allowed {
+                return self.invalid("the selected codec and profile are no longer eligible");
+            }
+        }
+        if !self.ensure_clean_slate() {
+            return;
+        }
+        if self.has_live_session() {
+            return self.invalid("one Photon process may present only one active stream");
+        }
+        self.state.problem = None;
+        self.launch_retry = None;
+        self.launch_attempt = 0;
+        self.closing_since_ms = None;
+        self.last_launch_outcome = None;
+        self.state.session_end_reason = None;
+        self.takeover_retry = [None; 2];
+        self.video_answer_declined = false;
+        // Names the state the next user-reported failure will otherwise have to be guessed from:
+        // which surface `reset_media_runtime` is about to discard, and whether there was a
+        // previous attempt's runtime (`media_configured`/`media_started`) to reset at all. A
+        // relaunch that silently attaches onto a stale surface (the bug this line was added to
+        // diagnose) shows up here as "surface kind before reset: MetalLayer" on a launch that is
+        // not the process's first.
+        crate::log_line!(
+            "player: launch — surface kind before reset: {:?}, resetting previous session \
+             runtime: {}",
+            self.runtime.surface.kind,
+            self.media_configured || self.media_started || self.media_attached
+        );
+        self.reset_media_runtime();
+        self.cancel.reset();
+        self.launch_microphone = intent.microphone;
+        self.launches_started += 1;
+        self.state.session = Some(ActiveSession {
+            id: None,
+            app_id: intent.app_id,
+            phase: PlaybackPhase::Launching,
+            server_state: None,
+            stream: None,
+            state_detail: None,
+            reconnect_attempt: 0,
+            next_attempt_at_ms: None,
+            // Negotiated is not unmuted: the send branch attaches muted with its device closed,
+            // and only a `SetMicrophone` opens it (U12; the web client starts every session off).
+            microphone: false,
+            stream_health: StreamHealth::default(),
+            background_media_active: false,
+            audio_output: None,
+            microphone_available: true,
+            progress: LaunchProgress {
+                launch: self.launches_started,
+                ..LaunchProgress::default()
+            },
+            decoded_codec: None,
+            transport_fallback: None,
+        });
+        self.submit_launch(&intent);
+    }
+
+    /// Send the launch request and apply whatever comes back. Split from [`Self::launch`] so an
+    /// automatic retry resubmits the *same* request without re-running the pre-flight checks or
+    /// resetting the media runtime it already reset.
+    fn submit_launch(&mut self, intent: &LaunchIntent) {
+        // The wait is over once the request goes; a refusal arms the next one.
+        if let Some(session) = self.state.session.as_mut() {
+            session.progress.retry = None;
+        }
+        let outcome = self.control.launch(intent, &self.cancel.clone());
+        if self.cancel.is_cancelled() {
+            // The user cancelled while the request was in flight. Whatever came back is abandoned
+            // deterministically — including tearing down a session the server did create, so a
+            // cancelled launch never leaks a running session.
+            return self.abandon_launch(outcome);
+        }
+        match outcome {
+            Ok(launched)
+                if !transport_is_webrtc(launched.session.transport.as_deref())
+                    && (!webtransport_playable() || launched.webtransport.is_none()) =>
+            {
+                // The server planned a session this WebRTC-only client cannot play. It already
+                // holds an encode reservation and the user's quota, so release it through the
+                // ordinary stop path before reporting the refusal.
+                let transport = launched.session.transport.clone().unwrap_or_default();
+                self.set_session_id(launched.session.id);
+                self.server_cleanup_pending = true;
+                self.pending_signaling = None;
+                // Set before the release, which annotates the standing problem rather than
+                // replacing it. If the DELETE is refused with a 426, this problem still wins: the
+                // launch itself was accepted, so the refusal is not what ended it, and the same
+                // version gate answers the very next call, where it surfaces as the
+                // update-required problem anyway.
+                self.set_problem(unsupported_transport_problem(&transport));
+                self.apply_playback_event(PlaybackEvent::StopRequested);
+                self.finish_stop();
+            }
+            Ok(launched) => {
+                // A WebTransport session connects there first; `signaling` stays its fallback.
+                self.pending_webtransport = launched.webtransport;
+                // `POST /v1/sessions` fresh coordinates (CONNECT-SPEC step 7): silent on open.
+                self.note_signaling(launched.signaling, false);
+                self.apply_server_record(launched.session);
+                self.attach_if_possible();
+            }
+            Err(error) => {
+                let Some(error) = self.schedule_launch_retry(intent, error) else {
+                    return;
+                };
+                // A server that declines is not a client that broke, and the two deserve
+                // different affordances: "try another host / wait / upgrade" against "something
+                // went wrong". `Rejected` is terminal either way (NCR-11).
+                let event = if is_admission_rejection(&error) {
+                    PlaybackEvent::Rejected
+                } else {
+                    PlaybackEvent::Failed
+                };
+                self.apply_playback_event(event);
+                self.record_control_failure(error);
+            }
+        }
+    }
+
+    /// Decide whether a refused launch is retried on the client's own clock, and arm the retry if
+    /// so. Returns `true` when it is waiting out a delay, `false` when the refusal is final (the
+    /// caller then reports it).
+    ///
+    /// The retry is bounded by the launch watchdog, not by a count: the session stays in
+    /// `Launching`, the admission clock keeps running, and when it expires `fail_launch` clears
+    /// the pending retry. The one extra bound is [`CLOSING_WAIT`] for a closing previous session,
+    /// which has no server-side deadline at all.
+    ///
+    /// Returns `None` when a retry is armed, or the failure to report (possibly reworded) when the
+    /// refusal is final.
+    fn schedule_launch_retry(
+        &mut self,
+        intent: &LaunchIntent,
+        mut error: ControlFailure,
+    ) -> Option<ControlFailure> {
+        let closing = self.holder_is_closing(&error);
+        let jitter = self
+            .retry_jitter_seed
+            .map(|seed| seed ^ self.now_monotonic_ms);
+        let Some(mut outcome) = launch_outcome(&error, self.launch_attempt, closing, jitter) else {
+            return Some(error);
+        };
+        let mut retry = outcome.retry;
+        if let LaunchRetry::After(delay) = retry {
+            if outcome.kind == crate::launch_outcome::LaunchOutcomeKind::PreviousSessionClosing {
+                let since = *self.closing_since_ms.get_or_insert(self.now_monotonic_ms);
+                let waited = self.now_monotonic_ms.saturating_sub(since);
+                if u128::from(waited) + delay.as_millis() > CLOSING_WAIT.as_millis() {
+                    // Out of patience: report the plain conflict. The session it names is the
+                    // one that was closing, probably gone by now, so the problem must not offer
+                    // "go to your running session" for it.
+                    outcome =
+                        launch_outcome(&error, self.launch_attempt, false, None).unwrap_or(outcome);
+                    retry = LaunchRetry::Never;
+                    drop_closed_holder(&mut error);
+                }
+            }
+        }
+        self.last_launch_outcome = Some(outcome.clone());
+        let LaunchRetry::After(delay) = retry else {
+            return Some(error);
+        };
+        if let Some(secs) = error.retry_after_secs() {
+            // A server that asks for patience gets it: the admission watchdog must not fire
+            // inside the backoff the server itself requested.
+            self.grant_retry_after_grace(secs.min(RETRY_AFTER_MAX.as_secs()));
+        }
+        let due_at_ms = self
+            .now_monotonic_ms
+            .saturating_add(u64::try_from(delay.as_millis()).unwrap_or(u64::MAX));
+        self.launch_retry = Some(PendingLaunchRetry {
+            intent: intent.clone(),
+            refusal: error,
+            due_at_ms,
+        });
+        self.launch_attempt = self.launch_attempt.saturating_add(1);
+        let wait = LaunchWait {
+            kind: outcome.kind,
+            delay_ms: u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+            due_at_ms,
+            remaining_ms: due_at_ms.saturating_sub(self.now_monotonic_ms),
+            attempt: self.launch_attempt,
+        };
+        if let Some(session) = self.state.session.as_mut() {
+            session.state_detail = Some(outcome.message);
+            session.progress.retry = Some(wait);
+        }
+        None
+    }
+
+    /// Whether a `home_in_use` holder is on its way out. The 409 does not say, so read the session
+    /// it names; an unreadable one counts as not closing, which is the conservative answer (no
+    /// automatic retry).
+    fn holder_is_closing(&mut self, error: &ControlFailure) -> bool {
+        let ControlFailure::SessionInUse {
+            session_id: Some(holder),
+            reason: None,
+            ..
+        } = error
+        else {
+            return false;
+        };
+        matches!(
+            self.control.session(*holder),
+            Ok(record) if matches!(
+                record.state,
+                ServerSessionState::Stopping | ServerSessionState::Stopped
+            )
+        )
+    }
+
+    /// Resubmit a launch whose retry delay has elapsed. Returns `true` when it did (or when the
+    /// launch has since ended), so the caller skips the rest of the tick.
+    fn resubmit_due_launch(&mut self) -> bool {
+        let Some(due_at_ms) = self.launch_retry.as_ref().map(|pending| pending.due_at_ms) else {
+            return false;
+        };
+        // Cancel is checked before the due time: a cancel must land now, not up to a minute later.
+        if self.cancel.is_cancelled() {
+            self.launch_retry = None;
+            self.abandon_launch(Err(ControlFailure::other("launch cancelled", false)));
+            return true;
+        }
+        if self.now_monotonic_ms < due_at_ms {
+            return false;
+        }
+        let Some(pending) = self.launch_retry.take() else {
+            return false;
+        };
+        if self.cancel.is_cancelled() {
+            // Cancelled from another thread while the retry was waiting: nothing is in flight, so
+            // there is nothing to tear down, but the cancel must still land.
+            self.abandon_launch(Err(ControlFailure::other("launch cancelled", false)));
+            return true;
+        }
+        self.submit_launch(&pending.intent);
+        true
+    }
+
+    /// Why the server ended the current session, when it said (P06-016). `GameExited` and
+    /// `EntitlementRevoked` are both clean ends: the player is back at the library, with a
+    /// [`ProblemKind::SessionEnded`] notice for a revoked entitlement and nothing for a game that
+    /// exited. The same value is [`PlayerState::session_end_reason`], which the FFI carries.
+    pub fn last_session_end(&self) -> Option<SessionEndReason> {
+        self.state.session_end_reason
+    }
+
+    /// The typed outcome of the most recent refused launch, if any (P06-016). Rust-side only: the
+    /// shells see a final refusal through the problem's kind, `launch_refusal`, `retryable`,
+    /// `retry_after_secs` and message.
+    pub fn last_launch_outcome(&self) -> Option<&LaunchOutcome> {
+        self.last_launch_outcome.as_ref()
+    }
+
+    fn abandon_launch(&mut self, outcome: Result<LaunchResult, ControlFailure>) {
+        if let Ok(launched) = outcome {
+            // The server committed a session before the cancel landed. Tear it down rather than
+            // leaving it to the reaper: it holds an encode reservation and the user's quota.
+            self.set_session_id(launched.session.id);
+            self.server_cleanup_pending = true;
+        }
+        self.pending_signaling = None;
+        self.apply_playback_event(PlaybackEvent::StopRequested);
+        self.finish_stop();
+        self.cancel.reset();
+    }
+
+    /// Refuse to start anything while a previous stream is still being torn down — unless the
+    /// teardown has failed so often that retrying it is pointless, in which case the engine
+    /// instance is abandoned so the user is not locked out forever (POL-23).
+    fn ensure_clean_slate(&mut self) -> bool {
+        if !self.media_started && !self.server_cleanup_pending {
+            return true;
+        }
+        self.retry_terminal_cleanup();
+        if !self.media_started && !self.server_cleanup_pending {
+            return true;
+        }
+        if self.cleanup_attempts >= MAX_CLEANUP_ATTEMPTS {
+            self.force_drop_media();
+            return true;
+        }
+        self.invalid("previous stream cleanup is still in progress");
+        false
+    }
+
+    /// Give up on an engine that will not shut down: forget it holds anything, and say so. The
+    /// alternative — refusing every future launch forever — is strictly worse for the user, and
+    /// the engine's own resources are released when the `Player` is dropped.
+    fn force_drop_media(&mut self) {
+        self.media_started = false;
+        self.media_attached = false;
+        self.media_ready = false;
+        self.pending_signaling = None;
+        self.server_cleanup_pending = false;
+        self.cleanup_attempts = 0;
+        self.set_problem(PlayerProblem::new(
+            ProblemKind::Media,
+            "the previous stream would not shut down cleanly and was abandoned",
+            true,
+        ));
+    }
+
+    // --- swap and microphone ------------------------------------------------------
+
+    fn swap_app(&mut self, app_id: Uuid) {
+        let Some(session_id) = self.live_session_id() else {
+            return self.invalid("swap requires a running session");
+        };
+        if !self.is_playing() {
+            return self.invalid("swap requires the stream to be playing");
+        }
+        if self.swapping_to.is_some() {
+            return self.invalid("a swap is already in progress");
+        }
+        match self.control.swap_app(session_id, app_id) {
+            Ok(()) => {
+                self.swap_from = self.state.session.as_ref().map(|session| session.app_id);
+                self.swapping_to = Some(app_id);
+                self.swap_announced = false;
+                self.swap_seen_swapping = false;
+                self.apply_playback_event(PlaybackEvent::SwapStarted);
+            }
+            Err(error) => self.record_control_failure(error),
+        }
+    }
+
+    fn set_microphone(&mut self, enabled: bool, device_id: Option<String>) {
+        if !self.is_playing() {
+            return self.invalid("the microphone can only be changed while playing");
+        }
+        if !self.launch_microphone {
+            // The mic m-line rides the first and only audio offer. A session launched without one
+            // cannot gain it, and pretending otherwise would silently do nothing.
+            return self
+                .invalid("this session was launched without a microphone; relaunch to enable one");
+        }
+        let outcome =
+            lock(&self.media).execute(CandidateCommand::SetMicrophone { enabled, device_id });
+        if let Err(error) = outcome {
+            self.media_problem(error.to_string(), true);
+        }
+    }
+
+    /// Tell the attached engine whether the host's sound is held, and publish what it was told.
+    /// Nothing attached: nothing to tell; the next attach applies it.
+    fn apply_stream_audio_hold(&mut self) {
+        if !self.media_attached {
+            self.stream_audio_applied = None;
+            self.state.stream_audio_held = false;
+            return;
+        }
+        let held = self.hold_stream_audio;
+        match lock(&self.media).execute(CandidateCommand::HoldStreamAudio(held)) {
+            Ok(()) => {
+                self.stream_audio_applied = Some(held);
+                self.state.stream_audio_held = held;
+            }
+            // Not worth a stream: logged, and said again on the next heartbeat until the engine
+            // takes it. What the engine holds is unknown until then; a hold that was in force
+            // is assumed to be.
+            Err(error) => {
+                crate::log_line!("player: hold stream audio ({held}) refused: {error}");
+                self.stream_audio_applied = None;
+            }
+        }
+    }
+
+    /// The heartbeat's half of the hold: an attached engine that has not accepted the wanted
+    /// value is told again.
+    fn follow_stream_audio_hold(&mut self) {
+        if self.media_attached && self.stream_audio_applied != Some(self.hold_stream_audio) {
+            self.apply_stream_audio_hold();
+        }
+    }
+
+    fn set_audio_output(&mut self, device_uid: Option<String>) {
+        // Unlike the microphone there is no launch-time gate: an output device is a local
+        // rendering choice, not something the session negotiated.
+        let outcome = lock(&self.media).execute(CandidateCommand::SetAudioOutput { device_uid });
+        if let Err(error) = outcome {
+            self.media_problem(error.to_string(), true);
+        }
+    }
+
+    // --- heartbeat ----------------------------------------------------------------
+
+    fn synchronize(&mut self, now_monotonic_ms: u64, now_unix_ms: i64) {
+        self.now_monotonic_ms = now_monotonic_ms;
+        self.follow_stream_audio_hold();
+        if let Some(wait) = self
+            .state
+            .session
+            .as_mut()
+            .and_then(|session| session.progress.retry.as_mut())
+        {
+            wait.remaining_ms = wait.due_at_ms.saturating_sub(now_monotonic_ms);
+        }
+        self.now_unix_ms = now_unix_ms;
+        self.refresh_token_expiry(now_unix_ms);
+
+        let Some((phase, pending_session_id)) = self
+            .state
+            .session
+            .as_ref()
+            .map(|session| (session.phase, session.id))
+        else {
+            self.drain_media_events();
+            return;
+        };
+        if phase.is_terminal() {
+            self.drain_media_events();
+            self.retry_terminal_cleanup();
+            return;
+        }
+        if phase == PlaybackPhase::Stopping {
+            return self.finish_stop();
+        }
+        // Before the id check: a launch the server never acknowledged is exactly the case the
+        // admission deadline exists for, and it has no session id to poll with.
+        self.advance_launch_watchdog();
+        if self
+            .state
+            .session
+            .as_ref()
+            .is_none_or(|session| session.phase.is_terminal())
+        {
+            return;
+        }
+        if self.resubmit_due_launch() {
+            return;
+        }
+        let Some(session_id) = pending_session_id else {
+            return;
+        };
+
+        match self.control.session(session_id) {
+            Ok(record) => self.apply_server_record(record),
+            Err(error) => self.record_control_failure(error),
+        }
+        if self.session_is_terminal() {
+            self.shutdown_media();
+            return;
+        }
+        // A 426 on the poll stops the session (`record_control_failure`); one left in `Stopping`
+        // behind a retrying DELETE must not go on to attach or recover.
+        if !self.session_phase_is_live() {
+            return;
+        }
+        // Attach before draining: an engine that only just became attachable in this tick should
+        // have its first events processed in the same tick, not one heartbeat later.
+        self.attach_if_possible();
+        self.drain_media_events();
+        // Again after the drain: this tick's events may have advanced the ladder, and the next
+        // stage's clock should start now rather than a heartbeat late.
+        self.advance_launch_watchdog();
+        self.advance_recovery();
+        self.advance_takeover_retries();
+        self.flush_health(false);
+        self.flush_trace_events(TraceFlush::Due);
+    }
+
+    fn refresh_token_expiry(&mut self, now_unix_ms: i64) {
+        if let AuthenticationState::SignedIn {
+            expires_at_unix_ms,
+            expiry,
+            ..
+        } = &mut self.state.authentication
+        {
+            *expiry = expiry_at(*expires_at_unix_ms, now_unix_ms);
+        }
+    }
+
+    // --- media events -------------------------------------------------------------
+
+    fn drain_media_events(&mut self) {
+        if !self.media_started {
+            return;
+        }
+        let output = lock(&self.media).drain();
+
+        if let Some(observer) = self.event_observer.as_mut() {
+            observer(&output);
+        }
+
+        // Percentiles are computed here, over a bounded window, and only the reduction crosses
+        // the FFI boundary. Dropping these samples is what left the HUD unable to say anything
+        // about how the stream was behaving (#101).
+        self.stream_health.ingest(&output.metrics);
+        for sample in &output.metrics {
+            if sample.name == crate::media_candidate::MetricName::PresentIntervalMs
+                && sample.value.is_finite()
+                && sample.value > 0.0
+                && self
+                    .last_presentation_ns
+                    .is_none_or(|at| sample.observed_at_ns > at)
+            {
+                if let Some(age) = self
+                    .runtime
+                    .clock
+                    .now_ns()
+                    .checked_sub(sample.observed_at_ns)
+                {
+                    if age < 1_000_000_000 {
+                        self.last_presentation_ns = Some(sample.observed_at_ns);
+                        self.presentation_fresh_until_ms = self
+                            .now_monotonic_ms
+                            .saturating_add((1_000_000_000 - age) / 1_000_000);
+                    }
+                }
+            }
+            self.diagnostics.record_metric(sample.name, sample.value);
+        }
+
+        for event in output.events {
+            self.apply_media_event(event);
+        }
+        self.publish_stream_health();
+    }
+
+    /// Copy the current window's summary onto the session a shell renders.
+    fn publish_stream_health(&mut self) {
+        // 1000/fps is the classifier's per-frame decode budget; without a negotiated stream there
+        // is no budget and it falls back to an absolute ceiling.
+        let frame_budget_ms = self
+            .state
+            .session
+            .as_ref()
+            .and_then(|session| session.stream.as_ref())
+            .map(|stream| stream.fps)
+            .filter(|fps| *fps > 0)
+            .map(|fps| 1000.0 / f64::from(fps));
+        let summary = self.stream_health.summarize(frame_budget_ms);
+        if self.live_session_id().is_some() {
+            for trace in self.trace_detector.on_summary(self.now_unix_ms, &summary) {
+                self.queue_trace_event(trace);
+            }
+        }
+        self.diagnostics
+            .record_health(self.now_monotonic_ms, summary.clone());
+        self.maybe_accumulate_health_sample(&summary, frame_budget_ms);
+        if let Some(session) = self.state.session.as_mut() {
+            session.stream_health = summary;
+        }
+    }
+
+    /// Queue one telemetry sample from the current `stream_health` window, at most once per
+    /// [`HEALTH_SAMPLE_INTERVAL_MS`] and only while [`PlaybackPhase::Playing`] (issue #50: this
+    /// is the automatic native reporter -- the shell-driven [`PlayerAction::ReportHealth`] path
+    /// above stays available for a shell that knows inputs the policy cannot, such as whether the
+    /// render surface is backgrounded).
+    fn maybe_accumulate_health_sample(
+        &mut self,
+        summary: &StreamHealth,
+        frame_budget_ms: Option<f64>,
+    ) {
+        let Some(session) = self.state.session.as_ref() else {
+            return;
+        };
+        if session.phase != PlaybackPhase::Playing {
+            return;
+        }
+        if let Some(last) = self.last_health_sample_at_ms {
+            if self.now_monotonic_ms.saturating_sub(last) < HEALTH_SAMPLE_INTERVAL_MS {
+                return;
+            }
+        }
+        self.last_health_sample_at_ms = Some(self.now_monotonic_ms);
+        self.maybe_post_clock_offset(summary);
+        self.collect_bench_windows(summary);
+        // Never echo the server's selection as if it were a decoder observation.
+        if self.decoded_codec_mime_type.is_some() {
+            if let (Some(rung), Some(measured_at)) = (
+                self.current_stream_profile_id.clone(),
+                chrono::DateTime::from_timestamp_millis(self.now_unix_ms),
+            ) {
+                // Bounded to keep the device report below the contract's 8 KB body cap.
+                if self.profile_certifications.len() < 8
+                    || self.profile_certifications.contains_key(&rung)
+                {
+                    self.profile_certifications.insert(
+                        rung,
+                        ProfileCertification {
+                            h264_profile_decoded: self.decoded_h264_profile.clone(),
+                            decode_pass: true,
+                            present_fps: summary.present_fps.filter(|fps| fps.is_finite()),
+                            measured_at: measured_at.to_rfc3339(),
+                        },
+                    );
+                    self.certifications_dirty = true;
+                }
+            }
+        }
+        let codec_mime_type = self.decoded_codec_mime_type.as_deref();
+        let (inputs, telemetry) =
+            health_snapshot_in(summary, frame_budget_ms, codec_mime_type, self.presentation);
+        self.report_health(self.now_unix_ms, inputs, telemetry);
+    }
+
+    /// Post the ping/pong clock offset to `trace/clock` when the gate says it is due: the first
+    /// estimate, every 60 s after, or sooner when it has moved by more than 5 ms (ACC-45).
+    ///
+    /// Best-effort like the rest of telemetry. Only an accepted post moves the gate's clock; a
+    /// failure is logged and retried after a short floor (longer if the server said how long to
+    /// wait), so a struggling endpoint is not asked every second. The version gate is surfaced
+    /// the way a stats 426 is (P06-017).
+    fn maybe_post_clock_offset(&mut self, summary: &StreamHealth) {
+        let (Some(offset_ms), Some(uncertainty_ms)) =
+            (summary.clock_offset_ms, summary.clock_offset_uncertainty_ms)
+        else {
+            return;
+        };
+        let estimate = crate::clock_offset::ClockEstimate {
+            offset_ms,
+            uncertainty_ms,
+        };
+        if !self.clock_post_gate.due(self.now_monotonic_ms, &estimate) {
+            return;
+        }
+        let Some(session_id) = self.state.session.as_ref().and_then(|session| session.id) else {
+            return;
+        };
+        match self
+            .control
+            .report_clock_offset(session_id, offset_ms, uncertainty_ms)
+        {
+            Ok(()) => self
+                .clock_post_gate
+                .posted(self.now_monotonic_ms, &estimate),
+            Err(error @ ControlFailure::Incompatible { .. }) => {
+                self.clock_post_gate.failed(self.now_monotonic_ms, None);
+                self.record_control_failure(error);
+            }
+            Err(error) => {
+                // Retried after a short floor, or after the server's `Retry-After` (a 429).
+                let retry_after_ms = match &error {
+                    ControlFailure::Other {
+                        retry_after_secs, ..
+                    }
+                    | ControlFailure::NoHost {
+                        retry_after_secs, ..
+                    } => retry_after_secs.map(|secs| secs.saturating_mul(1_000)),
+                    _ => None,
+                };
+                self.clock_post_gate
+                    .failed(self.now_monotonic_ms, retry_after_ms);
+                self.diagnostics.record_log(
+                    LogLevel::Warning,
+                    &format!("trace/clock POST failed: {error}"),
+                );
+            }
+        }
+    }
+
+    /// Whether there is a session that can still make progress.
+    fn session_is_live(&self) -> bool {
+        self.state
+            .session
+            .as_ref()
+            .is_some_and(|session| !session.phase.is_terminal())
+    }
+
+    fn apply_media_event(&mut self, event: CandidateEvent) {
+        if self.live_session_id().is_some() {
+            if let Some(trace) = self.trace_detector.on_media_event(self.now_unix_ms, &event) {
+                self.queue_trace_event(trace);
+            }
+        }
+        // A terminal phase absorbs everything after it. That was already true of the transition
+        // table and *not* of the engine flags, which is a difference with teeth: an engine that
+        // reports `Recovered` in the same drain as the failure that ended the session set
+        // `media_attached` back to true after teardown had just cleared it, leaving a player that
+        // believed it held an engine it had already stopped. Teardown does not run twice, so the
+        // flag stayed wrong for the life of the player and every later launch was refused with
+        // "previous stream cleanup is still in progress".
+        //
+        // Only the events claiming *progress* are absorbed. Teardown and observational ones still
+        // run: `Stopped` is how the engine confirms it let go, and a diagnostic or a log line from
+        // a dying session is exactly what the bundle wants.
+        //
+        // Found by the #103 torture gate, at sequence 10 of a thousand.
+        //
+        // `!self.media_started` is checked alongside `!self.session_is_live()`, not folded into
+        // it: `Stopping` is not terminal (the session is still waiting on the server's `DELETE`
+        // acknowledgement) but `finish_stop` has already run `shutdown_media` by the time a
+        // session gets there, so `media_started` is `false` for the rest of that wind-down same
+        // as it is once the phase actually goes terminal. Without this, a batch of events that
+        // happened to queue up before a same-drain `CloseObserved`/`Stop` — exactly the kind of
+        // stale backlog `reset_media_runtime`'s pre-attach flush exists to prevent from crossing
+        // into the *next* session, but which can still arrive within a single still-live one —
+        // drained a `Recovered` or `PeerConnected` after that point and set `media_attached` back
+        // to `true` with nothing started to back it, tripping the engine-resource-ladder
+        // invariant (accreleus/photon#197, torture seed `0x739aef1ebdc1c817`).
+        if (!self.session_is_live() || !self.media_started)
+            && matches!(
+                event,
+                CandidateEvent::FirstFrame
+                    | CandidateEvent::Recovered { .. }
+                    | CandidateEvent::Reattached
+                    | CandidateEvent::PeerConnected { .. }
+                    | CandidateEvent::TrackReady { .. }
+                    | CandidateEvent::SdpObserved { .. }
+                    | CandidateEvent::SwapContinuous
+            )
+        {
+            return;
+        }
+        match event {
+            // OF2-P: the engine left WebTransport for WebRTC on its own; policy reports it
+            // (`control-api.md` §Transport fallback) and the attach carries on.
+            CandidateEvent::TransportFallback {
+                reason,
+                cause,
+                needs_signaling,
+            } => {
+                crate::log_line!("photon-player: transport fallback to WebRTC: {reason} ({cause})");
+                let event =
+                    crate::trace_events::TraceEvent::transport_fallback(self.now_unix_ms, &reason);
+                self.queue_trace_event(event);
+                if self.session_is_live() {
+                    if let Some(session) = self.state.session.as_mut() {
+                        session.transport_fallback = Some(reason);
+                    }
+                    if needs_signaling && self.media_started {
+                        self.mint_signaling_for_fallback();
+                    }
+                }
+            }
+            CandidateEvent::DecodedCodec {
+                mime_type,
+                h264_profile,
+            } => {
+                if self.media_started && self.session_is_live() {
+                    if let Some(session) = self.state.session.as_mut() {
+                        session.decoded_codec = Some(mime_type.clone());
+                    }
+                    self.decoded_codec_mime_type = Some(mime_type);
+                    self.decoded_h264_profile = h264_profile;
+                }
+            }
+            // Presentation is live. `FirstFrame` is the honest "the user can see it" signal;
+            // `PeerConnected`/`TrackReady` are progress, not readiness.
+            CandidateEvent::FirstFrame => {
+                // A frame belonging to an attachment that is already gone is stale. After a full
+                // drop the transport is down and the *next* attach has to produce its own first
+                // frame; crediting this one would leave `media_ready` set with nothing attached,
+                // and a later `Recovered` takes its `if media_ready` branch straight to `Playing`
+                // over a surface with nothing behind it. Found by the #103 torture gate.
+                if !self.media_attached {
+                    return;
+                }
+                self.media_ready = true;
+                self.note_progress(|progress| progress.first_frame = true);
+                // The definitive "this session played" signal, recorded here rather than inferred
+                // from a heartbeat happening to land while the phase is Playing. Everything after
+                // it is recovery, not launch.
+                self.watchdog.ever_played = true;
+                self.clear_recovery_budget();
+                self.media_recovery_in_flight[peer_slot(PeerConnection::Video)] = false;
+                self.takeover_retry_succeeded(PeerConnection::Video);
+                self.signaling_came_back();
+                self.apply_playback_event(PlaybackEvent::Ready);
+            }
+            // ICE recovered on one peer while a re-attach is still waiting for its backoff: the
+            // socket is still gone, so this is not the transport coming back. Taking it as one
+            // set `media_attached` and cleared the scheduled attempt, which left the session in
+            // `Reattaching` with no socket and nothing scheduled to open one. Only the peer's
+            // recovery is over.
+            CandidateEvent::Recovered { peer }
+                if !self.media_attached
+                    && self.state.session.as_ref().is_some_and(|session| {
+                        matches!(
+                            session.phase,
+                            PlaybackPhase::Reattaching | PlaybackPhase::HostLost
+                        )
+                    }) =>
+            {
+                self.media_recovery_in_flight[peer_slot(peer)] = false;
+            }
+            CandidateEvent::Recovered { peer } => {
+                self.media_recovery_in_flight[peer_slot(peer)] = false;
+                self.takeover_retry_succeeded(peer);
+                self.media_attached = true;
+                self.clear_recovery_budget();
+                if self.media_ready {
+                    self.apply_playback_event(PlaybackEvent::Ready);
+                }
+            }
+            CandidateEvent::Reattached => {
+                // An in-place re-attach whose video never needed an offer reports `Reattached`
+                // when the socket opens; no new first frame follows, because the frames never
+                // stopped. The picture is presentable as it was before the socket dropped.
+                let video_kept = self.signaling_episode_open
+                    && !self.media_recovery_in_flight[peer_slot(PeerConnection::Video)];
+                self.signaling_came_back();
+                // `Reattached` speaks for the video peer (its socket is up and its frames arrive).
+                // An audio peer that was asked for an offer is done when it reports `Recovered`
+                // or `PeerConnected`, not before.
+                self.media_recovery_in_flight[peer_slot(PeerConnection::Video)] = false;
+                self.media_attached = true;
+                // The engine's swap watch did not survive the re-attach: tell it again.
+                self.swap_announced = false;
+                self.clear_recovery_budget();
+                if video_kept {
+                    self.media_ready = true;
+                }
+                if self.media_ready {
+                    self.apply_playback_event(PlaybackEvent::Ready);
+                }
+            }
+            // A transient ICE blip on an engine that does not run its own restart ladder: the
+            // PeerConnection is alive, so recover in place.
+            CandidateEvent::Interrupted { peer } => {
+                self.signaling_only_recovery = false;
+                self.media_recovery_in_flight[peer_slot(peer)] = true;
+                self.apply_playback_event(PlaybackEvent::Interrupted);
+                self.request_ice_restart(peer);
+            }
+            // An engine that *does* own the mechanical ladder reports each attempt instead. The
+            // cheap path is already running, so policy only reflects it in the phase — issuing a
+            // second `RestartIce` here would race the one in flight.
+            CandidateEvent::RecoveryAttempt { peer, attempt } => {
+                self.signaling_only_recovery = false;
+                self.media_recovery_in_flight[peer_slot(peer)] = true;
+                self.diagnostics.record_recovery(RecoveryRecord {
+                    at_monotonic_ms: self.now_monotonic_ms,
+                    peer,
+                    attempt,
+                    exhausted: false,
+                });
+                self.apply_playback_event(PlaybackEvent::Interrupted);
+            }
+            // The engine spent its whole in-place budget. That is the handoff point: the expensive
+            // ladder (fresh token, `Reattach`) is policy's, and the engine has stopped rather than
+            // re-minting behind our back.
+            CandidateEvent::RecoveryExhausted { peer, attempts } => {
+                self.diagnostics.record_recovery(RecoveryRecord {
+                    at_monotonic_ms: self.now_monotonic_ms,
+                    peer,
+                    attempt: attempts,
+                    exhausted: true,
+                });
+                self.begin_full_drop()
+            }
+            CandidateEvent::Disconnected => self.begin_full_drop(),
+            // A close that trails the end of the session (the socket dropping after `taken_over`
+            // already ended it) has nothing left to recover and must not schedule a reattach.
+            CandidateEvent::CloseObserved { code } => {
+                if self.session_is_terminal() {
+                    self.last_close_code = Some(CloseCode::from_u16(code));
+                } else {
+                    self.apply_close_code(CloseCode::from_u16(code))
+                }
+            }
+            CandidateEvent::SignalingError {
+                peer,
+                code,
+                message,
+            } => self.apply_signaling_error(peer, code, message),
+            // The engine reports its own output-device state, including the unprompted fallback
+            // to default when a selected device is unplugged. Policy records it and surfaces a
+            // failure the same way it does a microphone one: visible, retryable, never terminal.
+            CandidateEvent::AudioOutputChanged { device, error } => {
+                if let Some(session) = self.state.session.as_mut() {
+                    session.audio_output = device;
+                }
+                if let Some(error) = error {
+                    self.media_problem(
+                        format!("the audio output device could not be changed: {error}"),
+                        true,
+                    );
+                }
+            }
+            CandidateEvent::MicrophoneChanged { enabled, error } => {
+                if let Some(session) = self.state.session.as_mut() {
+                    session.microphone = enabled;
+                }
+                // A microphone that will not open must never cost the user the session; it is a
+                // visible, retryable problem and nothing more.
+                if let Some(error) = error {
+                    self.media_problem(
+                        format!("the microphone could not be changed: {error}"),
+                        true,
+                    );
+                }
+            }
+            // NCR-14 mic removal: unprompted, the device vanished mid-session. Stop the mic
+            // branch cleanly -- there is nothing left to capture from -- and mark it unavailable
+            // so the shell can show that distinctly from "the user muted it". The session itself
+            // is untouched; losing a microphone is never a reason to end a stream.
+            CandidateEvent::MicrophoneDeviceRemoved => {
+                if let Some(session) = self.state.session.as_mut() {
+                    session.microphone = false;
+                    session.microphone_available = false;
+                }
+            }
+            // Replugging the same device (or any input device appearing where none was) re-arms
+            // the picker. Deliberately does not itself set `microphone` back to true -- resuming
+            // capture unprompted after the user's own hardware came and went is not this event's
+            // call to make; the shell/user re-enables it explicitly, the same as any other mic
+            // toggle.
+            CandidateEvent::MicrophoneDeviceAvailable => {
+                if let Some(session) = self.state.session.as_mut() {
+                    session.microphone_available = true;
+                }
+            }
+            CandidateEvent::SwapContinuous => {
+                if let Some(app_id) = self.swapping_to {
+                    if let Some(session) = self.state.session.as_mut() {
+                        session.app_id = app_id;
+                    }
+                }
+                self.end_swap();
+            }
+            CandidateEvent::Stopped => {
+                self.signaling_only_recovery = false;
+                self.media_recovery_in_flight = [false; 2];
+                self.media_attached = false;
+                self.media_ready = false;
+            }
+            CandidateEvent::Failed { message, kind } => match kind {
+                // A codec this machine cannot decode is not a media blip: the host chose it, and
+                // every retry negotiates the same thing and fails the same way. Attributed to the
+                // decode stage so the shell can say which part gave up and name the codec, and
+                // marked unretryable so it does not offer a button that cannot work.
+                FailureKind::DecodeUnsupported { ref codec } => self.fail_launch_with_kind(
+                    LaunchStage::Decode,
+                    format!("{codec} cannot be decoded on this device: {message}"),
+                    // The host chose the codec; every retry negotiates the same one.
+                    false,
+                    // The engine's own verdict, carried so a shell and the bundle can name the
+                    // codec without parsing it back out of the sentence above.
+                    Some(kind.clone()),
+                ),
+                // `Pipeline` covers both a launch whose engine never got a session built at all
+                // (GStreamer/element init, or pipeline construction, failed or panicked —
+                // accreleus/photon#205) and an ordinary mid-session pipeline drop after one has
+                // played; `fail_media_stage` is the one call that already tells those apart
+                // (`LaunchStage::Engine` attribution while still launching, `fail_active_stream`
+                // once the session has actually played). Calling `fail_active_stream` here
+                // directly, as before, ended the session correctly but never attached the
+                // `LaunchFailure` a still-launching shell needs to show which stage gave up.
+                // `Transport` failures are always mid-session by construction (the signaling
+                // socket, ICE) — nothing before a launch has a transport to fail — so they go
+                // straight to the plain teardown, unchanged.
+                FailureKind::Pipeline => self.fail_media_stage(message),
+                FailureKind::Transport => self.fail_active_stream(message),
+            },
+            // The launch ladder's middle rungs. These used to be discarded, which is why a launch
+            // that stalled between "attached" and "playing" had no phase of its own and no way to
+            // say which half it stalled in (NCR-11).
+            CandidateEvent::SdpObserved {
+                peer,
+                role,
+                signature,
+            } => {
+                // Our own video answer, kept for what a `takeover_abandoned` means (amendment 42).
+                if role == SdpRole::ClientAnswer && peer == PeerConnection::Video {
+                    self.video_answer_declined = signature
+                        .media
+                        .iter()
+                        .any(|media| media.kind == "video" && media.declines_media());
+                }
+                self.apply_playback_event(PlaybackEvent::SignalingStarted);
+                self.check_offered_codecs(&signature);
+            }
+            CandidateEvent::PeerConnected { peer } => {
+                // ICE is connected again on this peer, however it got there: its recovery is over.
+                self.media_recovery_in_flight[peer_slot(peer)] = false;
+                self.takeover_retry_succeeded(peer);
+                self.peers_connected.insert(peer);
+                if peer == PeerConnection::Video {
+                    self.note_progress(|progress| progress.peer_connected = true);
+                }
+                self.reconcile_first_frame_wait();
+            }
+            CandidateEvent::TrackReady { .. } => self.reconcile_first_frame_wait(),
+            // Progress for the loader only (`LaunchProgress`): the lifecycle does not move on them.
+            CandidateEvent::SignalingOpened if self.media_started => {
+                self.note_progress(|progress| progress.signaling_open = true);
+            }
+            CandidateEvent::InputChannelReady { .. } if self.media_started => {
+                self.note_progress(|progress| progress.input_open = true);
+            }
+            // Observational: negotiation progress, decoder identity, diagnostics. They inform the
+            // harness's evidence, not the lifecycle.
+            // The engine could not prove an announced swap continuous (MED-24): the server did
+            // switch, so the app moves and the swap ends; the diagnostic is the evidence.
+            CandidateEvent::Diagnostic { ref message }
+                if self.swap_announced && message.starts_with("app swap") =>
+            {
+                if let Some(app_id) = self.swapping_to {
+                    if let Some(session) = self.state.session.as_mut() {
+                        session.app_id = app_id;
+                    }
+                }
+                self.end_swap();
+            }
+            CandidateEvent::SignalingOpened
+            | CandidateEvent::TrickleIce { .. }
+            | CandidateEvent::InputChannelReady { .. }
+            | CandidateEvent::DecoderObserved { .. }
+            | CandidateEvent::Diagnostic { .. } => {}
+            // Commentary, not policy. It reaches the diagnostic bundle and changes nothing else.
+            CandidateEvent::Log { level, line } => self.diagnostics.record_log(level, &line),
+        }
+    }
+
+    /// Record a launch signal on the live session ([`LaunchProgress`]). A session that has ended
+    /// keeps what it reached.
+    fn note_progress(&mut self, set: impl FnOnce(&mut LaunchProgress)) {
+        if let Some(session) = self
+            .state
+            .session
+            .as_mut()
+            .filter(|session| !session.phase.is_terminal())
+        {
+            set(&mut session.progress);
+        }
+    }
+
+    /// Classify a signaling close code in **policy**, not per engine.
+    ///
+    /// The 4410 "must not re-mint" rule is a protocol invariant: an engine that misclassified it
+    /// would re-mint a token and fight the client that just took the session over (POL-26). And a
+    /// `1006` abnormal close is a dropped socket, not a graceful end (POL-16).
+    /// End a stream on an unusable media engine.
+    ///
+    /// During a launch this is [`LaunchStage::Engine`] — the most nameable failure in the ladder,
+    /// since there is no decoder to blame and no deadline worth waiting out. Mid-session it is an
+    /// ordinary stream failure: the user has already seen frames, so "the engine is unavailable"
+    /// would be untrue as well as unhelpful.
+    fn fail_media_stage(&mut self, message: String) {
+        if self.launch_stage().is_some() && !self.watchdog.ever_played {
+            // No number of retries puts a media engine in the binary.
+            return self.fail_launch(LaunchStage::Engine, message, false);
+        }
+        self.fail_active_stream(message)
+    }
+
+    /// Which stage the launch is currently waiting on, if any.
+    ///
+    /// Derived from the phase rather than tracked separately, so the watchdog can never be timing
+    /// a stage the session has already left.
+    fn launch_stage(&self) -> Option<LaunchStage> {
+        let phase = self.state.session.as_ref()?.phase;
+        match phase {
+            PlaybackPhase::Launching
+            | PlaybackPhase::Queued
+            | PlaybackPhase::Assigned
+            | PlaybackPhase::Starting => Some(LaunchStage::Admission),
+            PlaybackPhase::Connecting | PlaybackPhase::Signaling => Some(LaunchStage::Signaling),
+            // Decode versus presentation is not a phase distinction — both happen inside
+            // `WaitingForFirstFrame` — so the split is made from what the engine has measured.
+            PlaybackPhase::WaitingForFirstFrame => Some(if self.frames_are_decoding() {
+                LaunchStage::Presentation
+            } else {
+                LaunchStage::Decode
+            }),
+            _ => None,
+        }
+    }
+
+    /// Whether the engine has decoded anything yet.
+    ///
+    /// This is the whole basis for telling a decode failure from a presentation failure: a
+    /// `DecodeMs` or `FrameAgeMs` sample means frames are arriving and being decoded, so a
+    /// missing first frame is the render path's fault, not the decoder's.
+    fn frames_are_decoding(&self) -> bool {
+        let health = self.stream_health.summarize(None);
+        health.decode_ms.is_some() || health.frame_age_p95_ms.is_some()
+    }
+
+    /// Advance the per-stage launch deadlines. Called once per [`PlayerAction::Synchronize`].
+    ///
+    /// Clock-driven rather than timer-driven: policy holds no threads, and the heartbeat the shell
+    /// already sends is the only clock it needs.
+    fn advance_launch_watchdog(&mut self) {
+        // Once a session has played, it is not launching any more — it is recovering. A
+        // reattach that stalls after two hours of play is a `Reconnecting` failure, and telling
+        // that user "the session could not start" would be both wrong and confusing.
+        if self.watchdog.ever_played {
+            self.watchdog.stage = None;
+            self.watchdog.stage_started_ms = None;
+            return;
+        }
+        let Some(stage) = self.launch_stage() else {
+            // Not launching any more. If it got as far as playing, say so: from here on a failure
+            // is a mid-session drop, not a launch that never came up.
+            if self
+                .state
+                .session
+                .as_ref()
+                .is_some_and(|session| session.phase == PlaybackPhase::Playing)
+            {
+                self.watchdog.ever_played = true;
+            }
+            self.watchdog.stage = None;
+            self.watchdog.stage_started_ms = None;
+            return;
+        };
+        self.watchdog.last_stage = Some(stage);
+        if self.watchdog.fired {
+            return;
+        }
+        // Entering a new stage restarts the clock. A launch that takes 80 s to be admitted and
+        // then 3 s to negotiate has not used 83 s of the signaling budget.
+        if self.watchdog.stage != Some(stage) {
+            self.watchdog.stage = Some(stage);
+            self.watchdog.stage_started_ms = Some(self.now_monotonic_ms);
+            return;
+        }
+        // A peer waiting out the host's `takeover_rate_limited` window (amendment 42) is not a
+        // stalled launch: no answer of ours can land until the window passes. The stage clock is
+        // held while the wait lasts, so the stage gets its whole budget once the retry goes out.
+        if self
+            .takeover_retry
+            .iter()
+            .flatten()
+            .any(|retry| retry.due_at_ms.is_some())
+        {
+            self.watchdog.stage_started_ms = Some(self.now_monotonic_ms);
+            return;
+        }
+        let Some(started) = self.watchdog.stage_started_ms else {
+            self.watchdog.stage_started_ms = Some(self.now_monotonic_ms);
+            return;
+        };
+        let budget = match stage {
+            LaunchStage::Admission => self
+                .launch_policy
+                .admission
+                .as_millis()
+                .saturating_add(u128::from(self.watchdog.admission_grace_ms))
+                .saturating_add(u128::from(self.watchdog.boot_grace_ms)),
+            LaunchStage::Signaling => self
+                .launch_policy
+                .signaling
+                .as_millis()
+                .saturating_add(u128::from(self.watchdog.boot_grace_ms)),
+            LaunchStage::Decode => self.launch_policy.decode.as_millis(),
+            LaunchStage::Presentation => self.launch_policy.presentation.as_millis(),
+            // Never timed: it is reported the moment the engine says so, not waited out.
+            LaunchStage::Engine => u128::MAX,
+        };
+        let elapsed = u128::from(self.now_monotonic_ms.saturating_sub(started));
+        if elapsed < budget {
+            return;
+        }
+        let seconds = budget / 1000;
+        let detail = match stage {
+            LaunchStage::Admission => format!(
+                "the server did not assign a host within {seconds}s of accepting the launch"
+            ),
+            LaunchStage::Signaling => format!(
+                "both peer connections did not finish negotiating within {seconds}s of attaching"
+            ),
+            LaunchStage::Decode => format!(
+                "no frame was decoded within {seconds}s of connecting; the stream is arriving \
+                 but the decoder produced nothing"
+            ),
+            LaunchStage::Presentation => format!(
+                "frames are decoding but none reached the screen within {seconds}s; the decode \
+                 path is healthy and the render path is not"
+            ),
+            LaunchStage::Engine => unreachable!("the engine stage has no deadline"),
+        };
+        // The wait being cut off is an auto-retry loop: the server never accepted this launch, so
+        // this is the server declining (`Rejected`, NCR-11) with its last refusal, not a stalled
+        // session. Keep the NoHost kind and the server's own message.
+        if stage == LaunchStage::Admission {
+            if let Some(pending) = self.launch_retry.take() {
+                self.watchdog.fired = true;
+                self.apply_playback_event(PlaybackEvent::Rejected);
+                let mut refusal = pending.refusal;
+                if self
+                    .last_launch_outcome
+                    .as_ref()
+                    .is_some_and(|o| o.kind == LaunchOutcomeKind::PreviousSessionClosing)
+                {
+                    drop_closed_holder(&mut refusal);
+                }
+                self.record_control_failure(refusal);
+                return;
+            }
+        }
+        // A launch held up by a takeover refusal (amendment 42) ends here without releasing the
+        // session, which "keeps running": the host refused this device's peer, not the session.
+        if self.takeover_retry.iter().any(Option::is_some) {
+            self.watchdog.fired = true;
+            let mut problem = PlayerProblem::new(
+                ProblemKind::TakeoverRateLimited,
+                format!("{detail} after the host refused to hand the stream over to this device"),
+                true,
+            );
+            problem.launch_failure = Some(LaunchFailure {
+                stage,
+                detail,
+                failure_kind: None,
+            });
+            return self.end_stream_locally(problem);
+        }
+        // A watchdog timeout: a different host, a settled queue or a transient stall could all
+        // make the next attempt work.
+        self.fail_launch(stage, detail, true);
+    }
+
+    /// End the launch with a stage-attributed failure, releasing the server slot.
+    ///
+    /// Routed through the same teardown as a user cancel, because the obligation is identical: a
+    /// session the server admitted is holding an encode reservation and the user's quota whether
+    /// it ever produced a frame or not.
+    /// `retryable` is the caller's, because only the caller knows whether another attempt could
+    /// land differently. It used to be derived here as `stage != Engine`, which was right for the
+    /// watchdog's timeouts and wrong for anything terminal that happens to occur at a retryable
+    /// stage — an undecodable codec fails at `Decode`, and offering a retry button for it is a
+    /// lie. Deriving it here also meant such callers had to publish a problem and then reach back
+    /// in to correct it.
+    fn fail_launch(&mut self, stage: LaunchStage, detail: impl Into<String>, retryable: bool) {
+        self.fail_launch_with_kind(stage, detail, retryable, None);
+    }
+
+    /// [`Self::fail_launch`], carrying the engine's typed verdict for the failures that have one.
+    ///
+    /// Separate from `fail_launch` rather than a fifth argument everywhere: only the engine's own
+    /// `Failed` event has a verdict, and every other caller would be passing `None`.
+    fn fail_launch_with_kind(
+        &mut self,
+        stage: LaunchStage,
+        detail: impl Into<String>,
+        retryable: bool,
+        failure_kind: Option<FailureKind>,
+    ) {
+        if self.watchdog.fired {
+            return;
+        }
+        self.watchdog.fired = true;
+        self.launch_retry = None;
+        let detail = detail.into();
+        if self.rejoin_only && !self.watchdog.ever_played {
+            return self.fail_rejoin(stage, detail, retryable, failure_kind);
+        }
+        // Reuse the audited teardown rather than `stop()`: it releases the slot exactly once
+        // (respecting `stop_sent`), keeps a teardown error instead of letting the media message
+        // hide it (POL-22), and lands the session on `Failed`. Routing through `stop()` walked it
+        // to `Stopped` first, and a terminal phase absorbs everything after it — so the failure
+        // the user needed to see never arrived.
+        self.fail_active_stream(format!("the session could not start: {detail}"));
+        // Attach the attribution to the problem that teardown just published.
+        // Not on an update-required problem (raised by a gated release DELETE): that state has no
+        // launch stage to blame and must never offer Retry, since the same build is refused again.
+        if let Some(problem) = self
+            .state
+            .problem
+            .as_mut()
+            .filter(|problem| problem.kind != ProblemKind::Compatibility)
+        {
+            problem.launch_failure = Some(LaunchFailure {
+                stage,
+                detail,
+                failure_kind,
+            });
+            problem.retryable = retryable;
+        }
+    }
+
+    /// Move to [`PlaybackPhase::WaitingForFirstFrame`] once both peer connections are up.
+    ///
+    /// Both, not either: the audio PC connecting first is routine, and treating it as "negotiated"
+    /// would start the decode clock while the video PC is still handshaking — attributing a
+    /// signaling stall to the decoder.
+    fn reconcile_first_frame_wait(&mut self) {
+        if self.peers_connected.len() < 2 {
+            return;
+        }
+        self.apply_playback_event(PlaybackEvent::AwaitingFirstFrame);
+    }
+
+    /// Refuse an offer whose video codec this device never claimed it could decode.
+    ///
+    /// The client has **no codec preference**: it does not rank, request, or reorder, and it
+    /// accepts whatever rung the server resolved. But an offer naming a codec outside the
+    /// capability report cannot produce a frame, and waiting for one until the decode watchdog
+    /// fires would blame the decoder for a negotiation the server got wrong. Failing at the
+    /// signaling stage says what actually happened.
+    fn check_offered_codecs(&mut self, signature: &crate::wire::SdpSignature) {
+        if self.watchdog.ever_played {
+            // A renegotiation mid-session. The stream already worked, so an offer arriving here
+            // cannot be a *launch* failure; refusing it as one would end a live session on a
+            // codec list the user has been watching for an hour.
+            return;
+        }
+        let Some(decodable) = self.decodable else {
+            // Capabilities were never reported, so there is nothing to check against. Accepting
+            // is the right default: the server picked from what it knew.
+            return;
+        };
+        let offered: Vec<String> = signature
+            .media
+            .iter()
+            .filter(|media| media.kind == "video")
+            .flat_map(|media| media.codecs.values())
+            .map(|codec| codec.name.to_ascii_uppercase())
+            .collect();
+        if offered.is_empty() {
+            return;
+        }
+        let supported = |name: &str| match name {
+            "H264" => decodable.h264,
+            "H265" | "HEVC" => decodable.hevc,
+            "AV1" => decodable.av1,
+            "VP9" => decodable.vp9,
+            // A codec this client has no opinion about at all. Not decodable by definition:
+            // nothing in the capability report claimed it.
+            _ => false,
+        };
+        if offered.iter().any(|name| supported(name)) {
+            return;
+        }
+        let detail = format!(
+            "the offer names video codec(s) {} but this device reported none of them decodable",
+            offered.join(", ")
+        );
+        self.fail_launch(LaunchStage::Signaling, detail, true);
+    }
+
+    fn apply_close_code(&mut self, code: CloseCode) {
+        self.last_close_code = Some(code);
+        match code {
+            // Terminal, and explicitly not recoverable: another client owns this session now.
+            CloseCode::TakenOver => {
+                self.release_held_input();
+                self.shutdown_media();
+                self.apply_playback_event(PlaybackEvent::TakenOver);
+                self.set_problem(PlayerProblem::new(
+                    ProblemKind::TakenOver,
+                    "another client took over this session",
+                    false,
+                ));
+            }
+            // The session is not found, or is terminal or stopping. `signaling.md` lets 4404 fall
+            // through to ordinary recovery, but the mint that recovery would make is refused for
+            // every one of those (`404 not_found` for a session that does not exist,
+            // `409 session_not_reconnectable` for one that has ended or is ending), so the session
+            // ends here rather than after one more round trip that cannot succeed.
+            CloseCode::SessionNotFound => self.end_on_session_not_found(),
+            // The credential was refused. That ends an in-place re-attach (another attach of the
+            // same peer connections cannot help) and falls through to ordinary recovery: a fresh
+            // token, and a replacement socket that asks the host for offers. For an expired token
+            // that can legitimately succeed.
+            CloseCode::TokenInvalid => self.begin_full_drop(),
+            // A graceful end from the host's side (`bye`). The session still has to be released:
+            // signaling ending is not the server forgetting the session, and skipping the DELETE
+            // left it holding an encode reservation and the user's quota until the reaper noticed
+            // (P92-5). The call is idempotent, so doing it when the server has already stopped the
+            // session costs nothing.
+            //
+            // The `bye` says the session ended, never why: the reason (a game that exited, a
+            // revoked entitlement) is on the session record, which the host's `bye` reaches the
+            // client ahead of. A `bye` the user did not ask for therefore tears media down now
+            // but holds the DELETE until the record has left `running` (or a bounded wait runs
+            // out), so the release cannot freeze the record before the reason lands (ACC-144);
+            // see `END_REASON_WAIT_MS`.
+            CloseCode::Normal => {
+                let host_ended = self
+                    .state
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.phase != PlaybackPhase::Stopping);
+                self.release_held_input();
+                self.apply_playback_event(PlaybackEvent::StopRequested);
+                if host_ended && self.state.session_end_reason.is_none() {
+                    self.end_reason_wait = Some(EndReasonWait {
+                        deadline_ms: self.now_monotonic_ms.saturating_add(END_REASON_WAIT_MS),
+                        next_read_at_ms: self.now_monotonic_ms,
+                        reads: 0,
+                        settled: false,
+                    });
+                }
+                self.finish_stop();
+            }
+            // Every other close loses the socket, not the media path: `4409` (not yet assigned,
+            // retry shortly), `4500` (the relay to the node agent is down), and `1006` and
+            // friends (a dropped socket, emphatically not a `bye`). Media and input run between
+            // this client and the host, not through the control plane, so while the peer
+            // connections still carry media the client re-attaches signaling in place and keeps
+            // them (`signaling.md`, "Signaling loss with the media path intact"). Only `4401`,
+            // `4404` and `4410` end that.
+            code if self.media_path_alive() => self.begin_signaling_reattach(code),
+            // No media to protect, so the expensive ladder, whose replacement socket asks the
+            // host for offers. `4500`: the host, not the transport, is the problem.
+            CloseCode::RelayUnavailable => self.begin_host_lost(),
+            // Retryable: the session simply has not landed on a host yet.
+            CloseCode::SessionNotAssigned => {
+                self.apply_playback_event(PlaybackEvent::Interrupted);
+                self.begin_full_drop();
+            }
+            CloseCode::Abnormal(_) | CloseCode::ProtocolError => self.begin_full_drop(),
+        }
+    }
+
+    /// `4404`: the session is gone or ending. `signaling.md` has the client read the session "to
+    /// tell the user why", so this reads it once. A session the server has ended or failed ends
+    /// here the way the heartbeat poll would end it, with the server's reason (a revoked
+    /// entitlement, a failure's `error_message`, or a game that exited, which is no problem at
+    /// all). A read the server answers `426` to is the update-required state (P06-017), which
+    /// ends the session on its own. Any other failed read, or one that still says the session
+    /// runs, says nothing new and ends the stream as before.
+    fn end_on_session_not_found(&mut self) {
+        let session_id = self.state.session.as_ref().and_then(|session| session.id);
+        let record = match session_id.map(|id| self.control.session(id)) {
+            Some(Ok(record)) => Some(record),
+            Some(Err(error @ ControlFailure::Incompatible { .. })) => {
+                self.record_control_failure(error);
+                if !self.session_phase_is_live() {
+                    return;
+                }
+                None
+            }
+            Some(Err(_)) | None => None,
+        };
+        let record = record.filter(|record| {
+            matches!(
+                record.state,
+                ServerSessionState::Stopping
+                    | ServerSessionState::Stopped
+                    | ServerSessionState::Failed
+            )
+        });
+        let Some(record) = record else {
+            return self.fail_active_stream("the session is no longer available".to_string());
+        };
+        self.release_held_input();
+        self.apply_server_record(record);
+        // The socket is gone and the server has ended the session, so there is nothing for the
+        // engine to carry, even while the server is still `stopping` it.
+        self.shutdown_media();
+    }
+
+    /// A signaling `error` frame, with its `code` and `pc` (amendments 42 and 54).
+    ///
+    /// The engine's signaling driver has already decided what happens to the socket: it closed
+    /// it for `taken_over` (with `1000`), for no code and for a code this build does not know
+    /// (with `1011`, which reaches [`Self::apply_close_code`] as a dropped socket, "as before"),
+    /// and left it open for the two takeover refusals. This decides what each one means for the
+    /// session.
+    fn apply_signaling_error(
+        &mut self,
+        peer: PeerConnection,
+        code: Option<SignalingErrorCode>,
+        message: String,
+    ) {
+        self.diagnostics.record_log(
+            LogLevel::Warning,
+            &format!(
+                "signaling error on {} (code {}): {message}",
+                peer_name(peer),
+                code.as_ref().map_or("none", |code| code.as_str())
+            ),
+        );
+        if self.state.session.is_none() || self.session_is_terminal() {
+            return;
+        }
+        match code {
+            // "The client treats it as `4410`: it does not mint a token or reconnect." This is
+            // what makes it terminal: the client's own close is a plain `1000`, and a socket that
+            // drops before the control plane's `4410` arrives must not start a recovery either.
+            Some(SignalingErrorCode::TakenOver) => self.apply_close_code(CloseCode::TakenOver),
+            Some(SignalingErrorCode::TakeoverRateLimited) => {
+                self.back_off_rate_limited_takeover(peer)
+            }
+            Some(SignalingErrorCode::TakeoverAbandoned) => self.abandoned_takeover(peer),
+            None | Some(SignalingErrorCode::Other(_)) => {}
+        }
+    }
+
+    /// `takeover_rate_limited`: the host ignored this client's answer on `peer` as a new peer's
+    /// because that PeerConnection passed amendment 27's bound (6 in 60 s). Amendment 42: "the
+    /// session keeps running, the WebSocket stays open, and the client gets no media on that
+    /// `pc`". So only that peer waits: the phase, the socket and the other peer are untouched.
+    ///
+    /// The engine is told to send no `restart_ice` for the peer of its own accord while the
+    /// window passes ([`CandidateCommand::HoldIceRestarts`]); each one would be another answer
+    /// counted against the bound. After [`TAKEOVER_RATE_LIMIT_BACKOFF_MS`] policy asks for the
+    /// peer's offer once on the open socket ([`Self::advance_takeover_retries`]); the peer
+    /// connection kept is still a new peer to the host, so its answer is counted afresh. Retries
+    /// are bounded by [`MAX_REATTACH_ATTEMPTS`] per peer.
+    fn back_off_rate_limited_takeover(&mut self, peer: PeerConnection) {
+        let slot = peer_slot(peer);
+        let attempts = self.takeover_retry[slot]
+            .map_or(0, |retry| retry.attempts)
+            .saturating_add(1);
+        if attempts > MAX_REATTACH_ATTEMPTS {
+            self.takeover_retry[slot] = None;
+            let message = format!(
+                "the host kept refusing to hand this session's {} stream over to this device \
+                 ({MAX_REATTACH_ATTEMPTS} tries a minute apart)",
+                peer_name(peer)
+            );
+            return match peer {
+                PeerConnection::Video => self.end_stream_locally(PlayerProblem::new(
+                    ProblemKind::TakeoverRateLimited,
+                    message,
+                    false,
+                )),
+                PeerConnection::Audio => self.set_informational_problem(PlayerProblem::new(
+                    ProblemKind::TakeoverRateLimited,
+                    format!("{message}, so the session continues without sound"),
+                    false,
+                )),
+            };
+        }
+        self.takeover_retry[slot] = Some(TakeoverRetry {
+            due_at_ms: Some(
+                self.now_monotonic_ms
+                    .saturating_add(TAKEOVER_RATE_LIMIT_BACKOFF_MS),
+            ),
+            attempts,
+        });
+        if let Err(error) = lock(&self.media).execute(CandidateCommand::HoldIceRestarts {
+            peer,
+            duration_ms: TAKEOVER_RATE_LIMIT_BACKOFF_MS,
+        }) {
+            self.diagnostics.record_log(
+                LogLevel::Warning,
+                &format!("could not hold {} ICE restarts: {error}", peer_name(peer)),
+            );
+        }
+        // No `retry_after_secs`: that field is the backoff hint every reattach reads off the
+        // problem, and a socket that drops during the wait must re-attach at its usual pace, not
+        // wait out a window that only constrains this peer's answers.
+        self.set_informational_problem(PlayerProblem::new(
+            ProblemKind::TakeoverRateLimited,
+            format!(
+                "the host is not handing this session's {} stream over again so soon; \
+                 retrying in {} s",
+                peer_name(peer),
+                TAKEOVER_RATE_LIMIT_BACKOFF_MS / 1_000
+            ),
+            true,
+        ));
+    }
+
+    /// Ask for the offer of every peer whose `takeover_rate_limited` window has passed, once, on
+    /// the socket that is already open. A peer whose engine is not attached right now (signaling
+    /// is being replaced) waits for the attachment.
+    fn advance_takeover_retries(&mut self) {
+        if !self.media_attached || !self.session_phase_is_live() {
+            return;
+        }
+        for peer in [PeerConnection::Video, PeerConnection::Audio] {
+            let slot = peer_slot(peer);
+            let due = self.takeover_retry[slot]
+                .and_then(|retry| retry.due_at_ms)
+                .is_some_and(|at| self.now_monotonic_ms >= at);
+            if !due {
+                continue;
+            }
+            if let Some(retry) = self.takeover_retry[slot].as_mut() {
+                retry.due_at_ms = None;
+            }
+            // The request is a media recovery like any other: if the socket has already dropped,
+            // the engine discards it, and the re-attach asks for this peer's offer instead
+            // (`reattach_mode`), rather than nothing asking again.
+            self.media_recovery_in_flight[slot] = true;
+            self.request_ice_restart(peer);
+        }
+    }
+
+    /// `peer` connected again after a `takeover_rate_limited` retry was sent: the host took it.
+    /// The rate-limit problem is withdrawn once no peer is still waiting.
+    fn takeover_retry_succeeded(&mut self, peer: PeerConnection) {
+        let slot = peer_slot(peer);
+        // Only once the retry has gone out: a connect while the window is still being waited out
+        // says nothing about whether the host will take the peer.
+        if self.takeover_retry[slot].is_none_or(|retry| retry.due_at_ms.is_some()) {
+            return;
+        }
+        self.takeover_retry[slot] = None;
+        if self.takeover_retry.iter().all(Option::is_none)
+            && self
+                .state
+                .problem
+                .as_ref()
+                .is_some_and(|problem| problem.kind == ProblemKind::TakeoverRateLimited)
+        {
+            self.state.problem = None;
+        }
+    }
+
+    /// `takeover_abandoned`: the host could not use this client's answer on a replacement
+    /// transport, or on video the answer rejected the video m-line. "The session keeps running"
+    /// (amendment 42), so nothing here releases it: the user can pick it up from a device that
+    /// can play it. The same device would answer the same way again, so this is not retried.
+    ///
+    /// Amendment 42: "the client can tell that case from its own answer". A video answer that
+    /// declined the video section (port 0 or `a=inactive`) is a codec this device cannot decode;
+    /// any other is an answer the host could not apply.
+    ///
+    /// On video there is no picture to keep, so the stream ends here. On audio the picture is
+    /// unaffected: the session plays on without sound, and the user is told why.
+    fn abandoned_takeover(&mut self, peer: PeerConnection) {
+        match peer {
+            PeerConnection::Video => {
+                let message = if self.video_answer_declined {
+                    "this device cannot decode the session's video codec: its answer declined \
+                     the video stream, so the host could not hand the session over to it"
+                } else {
+                    "the host could not hand the video stream over to this device: it could not \
+                     apply this device's answer"
+                };
+                self.end_stream_locally(PlayerProblem::new(
+                    ProblemKind::TakeoverAbandoned,
+                    message,
+                    false,
+                ))
+            }
+            PeerConnection::Audio => self.set_informational_problem(PlayerProblem::new(
+                ProblemKind::TakeoverAbandoned,
+                "the host could not hand the audio stream over to this device: it could not \
+                 apply this device's answer, so the session continues without sound",
+                false,
+            )),
+        }
+    }
+
+    /// End the stream on this device without releasing the server session, which keeps running
+    /// for another device to pick up. The counterpart of [`Self::end_active_stream`], which
+    /// releases it.
+    fn end_stream_locally(&mut self, problem: PlayerProblem) {
+        self.release_held_input();
+        self.shutdown_media();
+        self.takeover_retry = [None; 2];
+        self.set_problem(problem);
+        self.apply_playback_event(PlaybackEvent::Failed);
+    }
+
+    /// Whether the peer connections were still up when signaling went away, so the session can
+    /// keep them (`signaling.md`, "Signaling loss with the media path intact").
+    ///
+    /// The policy cannot see the media path directly. It knows the engine is up and has played,
+    /// and that the session is `Playing`, recovering ICE on a live session (`Reconnecting`), or
+    /// already re-attaching in place. A peer whose ICE recovery is in flight does not make the
+    /// path dead: the in-place re-attach asks for that peer's offer again (see
+    /// [`Self::reattach_mode`]). A path the engine gave up on goes through a full drop instead,
+    /// which closes the episode.
+    fn media_path_alive(&self) -> bool {
+        self.media_started
+            && self.watchdog.ever_played
+            && (self.signaling_episode_open
+                || self.state.session.as_ref().is_some_and(|session| {
+                    matches!(
+                        session.phase,
+                        PlaybackPhase::Playing | PlaybackPhase::Reconnecting
+                    )
+                }))
+    }
+
+    /// What the next `Reattach`'s replacement socket asks the host for.
+    ///
+    /// In an in-place episode, nothing, unless a peer's media recovery was in flight when the
+    /// socket dropped: its requests went with the socket, so the contract's "SHOULD send one
+    /// `restart_ice` on the new socket" applies to that peer, and only to it. Outside one, the
+    /// media path is gone and both peers need offers.
+    fn reattach_mode(&self) -> ReattachMode {
+        if !self.signaling_episode_open {
+            return ReattachMode::REQUEST_ALL;
+        }
+        let [video, audio] = self.media_recovery_in_flight;
+        if video || audio {
+            ReattachMode::RequestOffers { video, audio }
+        } else {
+            ReattachMode::InPlace
+        }
+    }
+
+    /// Signaling dropped with the media path alive: re-attach in place (P06-013).
+    ///
+    /// The replacement socket keeps both peer connections ([`Self::reattach_mode`] says what it
+    /// asks for). Each outage is one episode; a socket that fails again before its replacement
+    /// came up is a retry inside the same episode. Retries are bounded by time,
+    /// [`SIGNALING_REATTACH_BUDGET_MS`], not by the attempt count: a control-plane restart keeps
+    /// the mint answering `503 agent_not_connected` until the agent reconnects, and the session's
+    /// media is flowing all the while. Episodes are bounded by [`MAX_SIGNALING_EPISODES`] and
+    /// forgiven once signaling has stayed up for [`SIGNALING_STABLE_RESET_MS`], as in the web
+    /// client.
+    fn begin_signaling_reattach(&mut self, code: CloseCode) {
+        if !self.signaling_episode_open {
+            let now = self.now_monotonic_ms;
+            if self
+                .signaling_stable_since_ms
+                .take()
+                .is_some_and(|since| now.saturating_sub(since) >= SIGNALING_STABLE_RESET_MS)
+            {
+                self.signaling_episodes = 0;
+            }
+            if self.signaling_episodes >= MAX_SIGNALING_EPISODES {
+                return self.fail_active_stream(format!(
+                    "signaling kept dropping: {MAX_SIGNALING_EPISODES} in-place re-attaches \
+                     without a minute of stable signaling between them; last close code {}",
+                    code.as_u16()
+                ));
+            }
+            self.signaling_episodes += 1;
+            self.signaling_episode_started_ms = Some(now);
+        }
+        self.enter_reattach(true);
+    }
+
+    /// A WebTransport fallback past the launch token's TTL (`control-api.md` §Transport
+    /// fallback): mint fresh signaling and hand it to the engine, which kept the session for it.
+    /// A mint that fails is a full drop: the recovery ladder mints again with its backoff and
+    /// budget, as for a dead signaling token.
+    fn mint_signaling_for_fallback(&mut self) {
+        let Some(session_id) = self.state.session.as_ref().and_then(|session| session.id) else {
+            return;
+        };
+        match self.control.mint_signaling(session_id) {
+            Ok(signaling) => {
+                self.diagnostics
+                    .record_server(&signaling.url, &self.runtime.config.trust);
+                // A WebRTC attach the host has never seen: both peers need offers.
+                let outcome = lock(&self.media).execute(CandidateCommand::Reattach {
+                    signaling,
+                    mode: ReattachMode::REQUEST_ALL,
+                });
+                if let Err(error) = outcome {
+                    self.media_problem(error.to_string(), true);
+                    self.begin_full_drop();
+                }
+            }
+            Err(error @ ControlFailure::Incompatible { .. }) => self.record_control_failure(error),
+            Err(error) => {
+                self.diagnostics.record_log(
+                    LogLevel::Warning,
+                    &format!("signaling mint for the WebRTC fallback failed: {error}"),
+                );
+                self.begin_full_drop();
+            }
+        }
+    }
+
+    /// Signaling is back after an episode: the replacement socket is up (`Reattached`) or a frame
+    /// arrived on it. The 60 s stability window starts here, for an in-place episode and for one
+    /// that escalated to a full drop alike; otherwise blips hours apart, each escalating, would
+    /// add up to the cap.
+    fn signaling_came_back(&mut self) {
+        if self.signaling_episode_open {
+            self.signaling_episode_open = false;
+            self.signaling_episode_started_ms = None;
+            self.signaling_stable_since_ms = Some(self.now_monotonic_ms);
+        } else if self.signaling_stable_since_ms.is_none() && self.signaling_episodes > 0 {
+            self.signaling_stable_since_ms = Some(self.now_monotonic_ms);
+        }
+    }
+
+    fn request_ice_restart(&mut self, peer: PeerConnection) {
+        let outcome = lock(&self.media).execute(CandidateCommand::RestartIce(peer));
+        if let Err(error) = outcome {
+            // If the cheap path cannot even be asked for, fall through to the expensive one.
+            self.media_problem(error.to_string(), true);
+            self.begin_full_drop();
+        }
+    }
+
+    // --- recovery -----------------------------------------------------------------
+
+    /// The host serving this session went away (`host_lost`, or `4500 relay unavailable`).
+    ///
+    /// Not a dead end: the server may fail the session over to another host, and the heartbeat
+    /// keeps polling it. But the old signaling token is spent, so getting a picture back needs the
+    /// same mint-and-reattach ladder a full drop uses — without it `HostLost` was a phase with no
+    /// exit and the `advance_recovery` arm that named it was dead code (P92-3). The ladder is
+    /// bounded, so a host that never comes back fails the stream instead of retrying forever.
+    fn begin_host_lost(&mut self) {
+        if self.already_recovering(PlaybackPhase::HostLost) {
+            return;
+        }
+        self.release_held_input();
+        self.shutdown_media();
+        // The host is gone; both peer connections went with it.
+        self.peers_connected.clear();
+        self.apply_playback_event(PlaybackEvent::HostLost);
+        self.set_problem(PlayerProblem::new(
+            ProblemKind::HostLost,
+            "the host serving this session went away",
+            true,
+        ));
+        self.schedule_next_attempt();
+    }
+
+    /// `true` when the session is already in `phase` with an attempt pending.
+    ///
+    /// The inputs that start recovery repeat: `host_lost` is a `state_detail` the poll re-reports
+    /// every tick, and an engine may emit `Disconnected` more than once. Counting each repeat as a
+    /// fresh attempt would burn the whole retry budget in as many ticks, before a single backoff
+    /// had elapsed.
+    fn already_recovering(&self, phase: PlaybackPhase) -> bool {
+        self.next_attempt_at_ms.is_some()
+            && self
+                .state
+                .session
+                .as_ref()
+                .is_some_and(|session| session.phase == phase)
+    }
+
+    /// Enter the expensive recovery path: the transport is gone and the signaling token is spent.
+    /// The actual retry is scheduled, not performed here, so it obeys backoff.
+    fn begin_full_drop(&mut self) {
+        self.enter_reattach(false);
+    }
+
+    /// The shared entry to the mint-and-reattach ladder. `in_place` keeps (or starts) an in-place
+    /// episode; `false` ends one, and its replacement socket asks for offers for both peers. The
+    /// episode flags are set before the attempt is scheduled, because the schedule reads them to
+    /// pick the budget.
+    fn enter_reattach(&mut self, in_place: bool) {
+        // Only signaling is being recovered when no peer is also recovering ICE; that is what
+        // keeps input live behind a picture that is still moving (`background_media_active`).
+        self.signaling_only_recovery = in_place && !self.media_recovery_in_flight.contains(&true);
+        if !in_place {
+            // An in-place episode that ends here is over; it is not a stable one. The offers this
+            // recovery asks for cover any ICE restart that was in flight.
+            //
+            // Its attempts were counted against a time budget, not the attempt budget: a minute
+            // of `503 agent_not_connected` leaves the count near a dozen. Carried into the
+            // escalation, that count failed the session on its very first full-drop attempt, so
+            // the escalation starts the attempt budget afresh.
+            if self.signaling_episode_open {
+                self.clear_recovery_budget();
+            }
+            self.signaling_episode_open = false;
+            self.signaling_episode_started_ms = None;
+            self.media_recovery_in_flight = [false; 2];
+        } else {
+            self.signaling_episode_open = true;
+        }
+        if self.state.session.is_none() || self.already_recovering(PlaybackPhase::Reattaching) {
+            return;
+        }
+        self.release_held_input();
+        self.apply_playback_event(PlaybackEvent::FullDrop);
+        self.media_attached = false;
+        self.media_ready = false;
+        // The transport is gone, so neither peer connection is up any more. Leaving the set
+        // populated let the *next* attach reach `WaitingForFirstFrame` on a single `TrackReady`,
+        // because the two stale entries already satisfied the "both connected" test — putting the
+        // session in a first-frame wait with nothing negotiated.
+        self.peers_connected.clear();
+        self.schedule_next_attempt();
+    }
+
+    /// Count the attempt, then decide when to make it.
+    ///
+    /// The attempt is counted **before** anything that can fail, because counting it afterwards
+    /// meant a teardown that kept failing never incremented the counter and the bounded retry
+    /// budget never applied — the loop was unbounded in exactly the case it existed for (POL-06).
+    fn schedule_next_attempt(&mut self) {
+        let Some(session) = self.state.session.as_mut() else {
+            return;
+        };
+        session.reconnect_attempt = session.reconnect_attempt.saturating_add(1);
+        let attempt = session.reconnect_attempt;
+        // An in-place episode is bounded by time, not attempts (see `begin_signaling_reattach`).
+        if let Some(started) = self
+            .signaling_episode_started_ms
+            .filter(|_| self.signaling_episode_open)
+        {
+            let elapsed = self.now_monotonic_ms.saturating_sub(started);
+            if elapsed >= SIGNALING_REATTACH_BUDGET_MS {
+                let close_suffix = self
+                    .last_close_code
+                    .map(|code| format!("; last close code {}", code.as_u16()))
+                    .unwrap_or_default();
+                return self.fail_active_stream(format!(
+                    "signaling could not be re-attached within {} s{close_suffix}",
+                    SIGNALING_REATTACH_BUDGET_MS / 1_000
+                ));
+            }
+        } else if attempt > MAX_REATTACH_ATTEMPTS {
+            // Named here, once, so both exhaustion messages below carry it: the generic
+            // "recovery exhausted its budget" says nothing about why the transport kept
+            // dropping, and the close code is the one signal available for that.
+            let close_suffix = self
+                .last_close_code
+                .map(|code| format!("; last close code {}", code.as_u16()))
+                .unwrap_or_default();
+            // A launch that never produced a frame and a mid-session drop that could not be
+            // recovered both end here. When it is the former, the failure is attributed to the
+            // stage the ladder never got past, so a user who never saw a frame is told which part
+            // never came up rather than "recovery exhausted" (NCR-11).
+            // `launch_stage()` is `None` once recovery has moved the phase off the ladder, so
+            // fall back to the rung the launch was last on — that is precisely the thing the user
+            // never got past.
+            // A session that ever played is recovering, not launching: its exhaustion is an
+            // ordinary stream failure and must not be dressed up as a launch that never started.
+            let launch_stage = self
+                .launch_stage()
+                .or(self.watchdog.last_stage)
+                .filter(|_| !self.watchdog.ever_played);
+            if let Some(stage) = launch_stage {
+                // This exact shape — never played, ladder exhausted — is also what a stale
+                // `ReattachTo` looks like: the session the server offered as resumable is real,
+                // but its host is gone (crashed, or the process that was streaming it never came
+                // back), so no amount of reattaching lands an ICE connection. Telling the user
+                // their *launch* broke is wrong; what actually happened is that the *resume* was
+                // stale. `reattach_relaunch` is set only by `reattach_to`, so a launch that has
+                // never been a resume at all still fails the ordinary way.
+                if let Some(intent) = self.reattach_relaunch.take() {
+                    return self.relaunch_after_stale_reattach(intent);
+                }
+                return self.fail_launch(
+                    stage,
+                    format!(
+                        "media recovery exhausted its budget of {MAX_REATTACH_ATTEMPTS} \
+                         reattach attempts before the session ever started{close_suffix}"
+                    ),
+                    // The budget is per session; a fresh one gets a fresh budget.
+                    true,
+                );
+            }
+            return self.fail_active_stream(format!(
+                "media recovery exhausted its bounded retry budget{close_suffix}"
+            ));
+        }
+        let hint = self
+            .state
+            .problem
+            .as_ref()
+            .and_then(|problem| problem.retry_after_secs)
+            .map(|secs| secs.saturating_mul(1_000));
+        let backoff = backoff_delay_ms(attempt).max(hint.unwrap_or(0));
+        let next_attempt_at_ms = self.now_monotonic_ms.saturating_add(backoff);
+        self.next_attempt_at_ms = Some(next_attempt_at_ms);
+        if let Some(session) = self.state.session.as_mut() {
+            session.next_attempt_at_ms = Some(next_attempt_at_ms);
+        }
+    }
+
+    fn clear_recovery_budget(&mut self) {
+        self.next_attempt_at_ms = None;
+        if let Some(session) = self.state.session.as_mut() {
+            session.reconnect_attempt = 0;
+            session.next_attempt_at_ms = None;
+        }
+    }
+
+    /// Perform a scheduled reattach once its backoff has elapsed.
+    fn advance_recovery(&mut self) {
+        let needs_reattach = self.state.session.as_ref().is_some_and(|session| {
+            matches!(
+                session.phase,
+                PlaybackPhase::Reattaching | PlaybackPhase::HostLost
+            )
+        });
+        if !needs_reattach || self.media_attached {
+            return;
+        }
+        match self.next_attempt_at_ms {
+            Some(at) if self.now_monotonic_ms < at => return,
+            None => return,
+            Some(_) => {}
+        }
+        self.next_attempt_at_ms = None;
+        if let Some(session) = self.state.session.as_mut() {
+            session.next_attempt_at_ms = None;
+        }
+
+        let Some(session_id) = self.state.session.as_ref().and_then(|session| session.id) else {
+            return;
+        };
+        // The engine instance is kept: `Reattach` re-points it at fresh coordinates, which is
+        // exactly what the seam exists for. Tearing it down and building a new one would throw
+        // away the decoder and the presentation surface for a recoverable drop.
+        match self.control.mint_signaling(session_id) {
+            Ok(signaling) => {
+                // Replacement coordinates for a session this same process already attached
+                // (CONNECT-SPEC step 8). Whether the new socket asks for offers is decided when
+                // the `Reattach` is issued; see `attach_if_possible`.
+                self.note_signaling(signaling, true);
+                self.attach_if_possible();
+            }
+            Err(error) => {
+                // The in-place budget is long enough to wait out a control-plane restart, so a
+                // refusal that no wait can change must end it rather than retry for two minutes:
+                // `409 session_not_reconnectable` once the agent's grace has expired, or a session
+                // the server no longer has (`404`). Only those two: any other refusal (a proxy's
+                // `403`, a `400`, a body that would not decode) is retried within the budget,
+                // because a control plane in the middle of a restart can produce all of them.
+                let final_refusal = self.signaling_episode_open
+                    && matches!(
+                        error,
+                        ControlFailure::SessionGone | ControlFailure::SessionNotReconnectable
+                    );
+                let detail = error.to_string();
+                self.record_control_failure(error);
+                // A 426 ends the session (see `record_control_failure`), possibly leaving it in
+                // `Stopping` behind a failed DELETE; only a still-live session has a reattach to
+                // schedule, and scheduling one could exhaust the budget and overwrite the
+                // update-required problem.
+                if !self.session_phase_is_live() {
+                    return;
+                }
+                if final_refusal {
+                    return self.fail_active_stream(format!(
+                        "the session can no longer be re-attached: {detail}"
+                    ));
+                }
+                self.schedule_next_attempt();
+            }
+        }
+    }
+
+    // --- attachment ---------------------------------------------------------------
+
+    fn attach_if_possible(&mut self) {
+        if self.media_attached {
+            return;
+        }
+        let Some(session) = self.state.session.as_ref() else {
+            return;
+        };
+        let can_attach = session.server_state.as_ref().is_some_and(|state| {
+            matches!(
+                state,
+                ServerSessionState::Assigned
+                    | ServerSessionState::Starting
+                    | ServerSessionState::Running
+            )
+        });
+        let (Some(id), Some(stream)) = (session.id, session.stream.clone()) else {
+            return;
+        };
+        if !can_attach {
+            return;
+        }
+        let Some(signaling) = self.pending_signaling.take() else {
+            return;
+        };
+        // `pending_signaling_reattach` is a plain field, not folded into the `Option`, precisely
+        // so it survives the `take()` above unchanged — read it now, before any early return.
+        let reattach = self.pending_signaling_reattach;
+        if self.awaiting_shell_surface
+            && self.runtime.surface.kind == crate::media_candidate::NativeSurfaceKind::Headless
+        {
+            let started = *self
+                .surface_wait_started_ms
+                .get_or_insert(self.now_monotonic_ms);
+            if self.now_monotonic_ms.saturating_sub(started) < SURFACE_ATTACH_GRACE_MS {
+                // Still within the grace window: put the token back and try again next heartbeat,
+                // exactly like `MediaConfigured::Retryable` below — this is the same "not ready
+                // yet, not a failure" shape.
+                self.note_signaling(signaling, reattach);
+                return;
+            }
+            // Grace expired. Stop waiting for good (see the field doc) and proceed headless —
+            // the alternative, waiting forever, would strand a session behind a surface the shell
+            // may never provide (e.g. a shell that never calls `attach_metal_layer` at all).
+            self.diagnostics.record_log(
+                LogLevel::Warning,
+                &format!(
+                    "no presentation surface attached after {SURFACE_ATTACH_GRACE_MS} ms; \
+                     attaching headless (decode and audio will run; nothing will be presented) \
+                     until the shell calls attach_surface"
+                ),
+            );
+            self.awaiting_shell_surface = false;
+            self.surface_wait_started_ms = None;
+            // The other half of "attaching headless anyway": if the real surface does show up
+            // later, `attach_surface` needs to know this attach already went out without one, so
+            // it can rebind rather than treat the arrival as the ordinary pre-attach case.
+            self.headless_attach_awaiting_rebind = true;
+        }
+        match self.ensure_media_configured() {
+            MediaConfigured::Ready => {}
+            MediaConfigured::Retryable => {
+                // Put the token back, provenance intact; the next heartbeat tries again with it.
+                self.note_signaling(signaling, reattach);
+                return;
+            }
+            MediaConfigured::Terminal => {
+                // `fail_active_stream` has already ended the session and cleared the token.
+                // Dropping `signaling` on the floor is the point: restoring it would let this
+                // path re-enter on the next heartbeat — `can_attach` reads the last polled server
+                // state, not the phase, so a session the server still reports as running would
+                // re-run the whole terminal teardown once per tick.
+                return;
+            }
+        }
+        self.apply_playback_event(PlaybackEvent::Connecting);
+        // `peers_connected` describes the *current* attach, so every attach starts it empty.
+        // This is the invariant; `begin_full_drop` clearing it is the same fact observed earlier.
+        // Without it, a reattach inherited the previous attach's two entries and the next
+        // `TrackReady` walked straight into `WaitingForFirstFrame` with nothing renegotiated.
+        self.peers_connected.clear();
+        // A first attach builds everything; a reattach re-points the *same* engine instance at
+        // fresh coordinates, keeping the decoder and the presentation surface across a drop.
+        //
+        // Which `CandidateCommand` variant this becomes is about the *engine process*: has it
+        // ever attached this session before. Whether the engine should send the socket-open
+        // `restart_ice` hint is a separate question about the *coordinates'* own provenance
+        // (`reattach`, threaded through unconditionally on both arms) — a cold-process resume
+        // takes the `Attach` arm (the engine never attached) but still carries replacement
+        // coordinates and must still nudge the host on open. See `MediaSession::reattach`.
+        //
+        // A `Reattach` keeps the engine's peer connections, so what its new socket asks for is
+        // decided here, from why the old one went away (P06-013, issue #275): nothing at all when
+        // signaling dropped with the media path intact, offers when the media path needs them.
+        // Read now rather than when the token was minted: an ICE report or a recovery that
+        // arrived in between changes which peers need an offer.
+        let command = if self.media_started {
+            CandidateCommand::Reattach {
+                signaling,
+                mode: self.reattach_mode(),
+            }
+        } else {
+            CandidateCommand::Attach(MediaSession {
+                session_id: id,
+                signaling,
+                stream,
+                reattach,
+                // Only a fresh launch's first attach connects over WebTransport; a re-attach
+                // (signaling re-minted) is WebRTC, the contract's floor.
+                webtransport: self.pending_webtransport.take().filter(|_| !reattach),
+            })
+        };
+        let outcome = lock(&self.media).execute(command);
+        match outcome {
+            Ok(()) => {
+                self.media_started = true;
+                self.media_attached = true;
+                if let Some(session) = self.state.session.as_mut() {
+                    session.progress.attaches += 1;
+                }
+                // Said again on every attach, a release included: a re-attached engine may still
+                // hold what it was last told.
+                self.stream_audio_applied = None;
+                self.apply_stream_audio_hold();
+            }
+            Err(error) => {
+                // A half-built attach can still hold resources, so ask the engine to release
+                // them, and record that nothing is attached: remembering a failed attach as
+                // "started" would make the next attempt send `Reattach` to an engine that never
+                // attached in the first place.
+                let _ = lock(&self.media).execute(CandidateCommand::Stop);
+                self.media_started = false;
+                self.media_attached = false;
+                // And nothing is presentable. Leaving this set after a *reattach* failed — the
+                // session had played, so it was true a moment ago — meant a later `Recovered`
+                // took its `if media_ready` branch and walked the session straight back to
+                // `Playing` on an engine that had never re-attached: the phase said playing over
+                // a frozen surface. Found by the #103 torture gate.
+                self.media_ready = false;
+                if !error.is_recoverable() {
+                    // The build has no engine. Recovery would re-run the identical failure five
+                    // times and then report a budget exhaustion that says nothing about the real
+                    // cause, so end the stream now — through the teardown that deletes the session
+                    // the server did create, rather than leaving it running for a client that can
+                    // never present it.
+                    return self.fail_media_stage(error.to_string());
+                }
+                self.media_problem(error.to_string(), true);
+                self.begin_full_drop();
+            }
+        }
+    }
+
+    /// Take the coordinates a launch, reattach or re-mint produced.
+    ///
+    /// One funnel so the diagnostic bundle learns which server the session is on without four
+    /// call sites having to remember. Only the scheme and host are kept — the token rides this
+    /// same struct, and on some deployments the URL's own query, so the recorder is handed the
+    /// URL and extracts the two components it is allowed to have rather than storing it.
+    /// `reattach` is the coordinates' own provenance (CONNECT-SPEC step 7 vs step 8): `true` when
+    /// `signaling` came from `POST /v1/sessions/{id}/signaling-token` (replacement coordinates
+    /// for an already-launched session), `false` when it came from the fresh-launch
+    /// `POST /v1/sessions` response. It has nothing to do with whether this process has attached
+    /// media before — see [`MediaSession::reattach`].
+    fn note_signaling(&mut self, signaling: SignalingCoordinates, reattach: bool) {
+        self.diagnostics
+            .record_server(&signaling.url, &self.runtime.config.trust);
+        self.pending_signaling = Some(signaling);
+        self.pending_signaling_reattach = reattach;
+    }
+
+    fn ensure_media_configured(&mut self) -> MediaConfigured {
+        if self.media_configured {
+            return MediaConfigured::Ready;
+        }
+        let outcome = lock(&self.media).configure(self.runtime.clone());
+        match outcome {
+            Ok(()) => {
+                self.media_configured = true;
+                if let Some(tap) = self.bench.clone() {
+                    self.tell_engine_bench(Some(tap));
+                }
+                let identity = lock(&self.media).identity();
+                self.diagnostics.record_engine(identity);
+                MediaConfigured::Ready
+            }
+            Err(error) => {
+                if !error.is_recoverable() {
+                    // Same reasoning as the attach path: an engine that can never be configured
+                    // must not leave the session sitting in `Starting` while every heartbeat
+                    // retries it. During a launch it is also the most nameable failure there is —
+                    // there is no engine — so it is reported as one rather than as prose.
+                    self.fail_media_stage(error.to_string());
+                    return MediaConfigured::Terminal;
+                }
+                self.media_problem(error.to_string(), false);
+                MediaConfigured::Retryable
+            }
+        }
+    }
+
+    // --- server records -----------------------------------------------------------
+
+    /// Take the end reason from a record that says the server is ending the session.
+    fn adopt_end_reason(&mut self, record: &SessionRecord) {
+        if !matches!(
+            record.state,
+            ServerSessionState::Stopping | ServerSessionState::Stopped
+        ) {
+            return;
+        }
+        // Only a server-driven end carries a reason; a live record never overwrites one.
+        let before = self.state.session_end_reason;
+        self.state.session_end_reason = record.end_reason.or(before);
+        // Losing access is not an error, but the user must be told why the stream ended
+        // (control-api.md: a client "reads the session to tell the user why"). Surfaced as a
+        // non-retryable `SessionEnded` problem, which a shell shows as a notice (ACC-129).
+        if before != self.state.session_end_reason
+            && self.state.session_end_reason == Some(SessionEndReason::EntitlementRevoked)
+            && self.problem_slot_free()
+        {
+            self.set_problem(PlayerProblem::new(
+                ProblemKind::SessionEnded,
+                "Your access to this app was removed, so the session was stopped.",
+                false,
+            ));
+        }
+    }
+
+    /// One step of the wait a host `bye` armed (ACC-144): read the record if a read is due, take
+    /// its end reason, and say whether the session may be released now.
+    ///
+    /// Settled once the reason is known, once the record has left `running` (the agent's own
+    /// end report has landed, and with it whatever `app_launch_state` the server will ever have),
+    /// or once the wait's reads or time are spent. Only the reason is taken from the record: the
+    /// `bye` already decided this session ends `Stopped`, and a `Failed` record read here does not
+    /// reopen that. A record that never says why leaves the session to end exactly as a `bye`
+    /// always ended it.
+    fn await_end_reason(&mut self) -> EndReason {
+        let Some(mut wait) = self.end_reason_wait else {
+            return EndReason::Settled;
+        };
+        if wait.settled {
+            return EndReason::Settled;
+        }
+        let session_id = self.state.session.as_ref().and_then(|session| session.id);
+        let Some(session_id) = session_id else {
+            self.end_reason_wait = None;
+            return EndReason::Settled;
+        };
+        if self.state.session_end_reason.is_some()
+            || wait.reads >= END_REASON_MAX_READS
+            || self.now_monotonic_ms >= wait.deadline_ms
+        {
+            return self.settle_end_reason_wait(wait);
+        }
+        if self.now_monotonic_ms < wait.next_read_at_ms {
+            return EndReason::Pending;
+        }
+        wait.reads = wait.reads.saturating_add(1);
+        wait.next_read_at_ms = self
+            .now_monotonic_ms
+            .saturating_add(END_REASON_READ_INTERVAL_MS);
+        let remaining_ms = wait.deadline_ms.saturating_sub(self.now_monotonic_ms);
+        let settled = match self.control.session(session_id) {
+            Ok(record) => {
+                crate::log_line!(
+                    "player: end-reason wait read {}: state={:?} end_reason={:?} state_detail={:?} ({remaining_ms} ms left)",
+                    wait.reads, record.state, record.end_reason, record.state_detail
+                );
+                self.adopt_end_reason(&record);
+                self.state.session_end_reason.is_some()
+                    || !matches!(record.state, ServerSessionState::Running)
+            }
+            // The session is gone, or this build is refused: no later read can say more.
+            Err(error @ (ControlFailure::SessionGone | ControlFailure::Incompatible { .. })) => {
+                crate::log_line!("player: end-reason wait read {}: {error}", wait.reads);
+                true
+            }
+            // Anything else may be a blip; the next read, if the wait allows one, tries again.
+            Err(error) => {
+                crate::log_line!(
+                    "player: end-reason wait read {} failed: {error}",
+                    wait.reads
+                );
+                false
+            }
+        };
+        if settled || wait.reads >= END_REASON_MAX_READS {
+            return self.settle_end_reason_wait(wait);
+        }
+        self.end_reason_wait = Some(wait);
+        EndReason::Pending
+    }
+
+    /// The reads are over; the release may go out. The wait stays armed so that release's `202`
+    /// body can still supply the reason (see [`Self::attempt_server_release`]).
+    fn settle_end_reason_wait(&mut self, mut wait: EndReasonWait) -> EndReason {
+        crate::log_line!(
+            "player: end-reason wait settled after {} read(s): reason={:?}",
+            wait.reads,
+            self.state.session_end_reason
+        );
+        wait.settled = true;
+        self.end_reason_wait = Some(wait);
+        EndReason::Settled
+    }
+
+    /// Follow a pending swap on the server's record. Done (the target running, no longer
+    /// `swapping`, and the server has shown it acted): tell the engine, once, so it can prove the
+    /// stream carried on across it (`SwapContinuous`, MED-24); without this an engine never learns
+    /// the source changed. Rolled back, rejected, or the old app back after `swapping`: the swap is
+    /// over and the session plays on as it was. A record that is not `running` (the host lost, the
+    /// session ended) abandons it.
+    fn follow_swap(&mut self, record: &SessionRecord) {
+        let Some(target) = self.swapping_to else {
+            return;
+        };
+        let detail = record.state_detail.as_deref().unwrap_or_default();
+        if record.state != ServerSessionState::Running {
+            self.end_swap();
+            return;
+        }
+        if detail == "swapping" {
+            self.swap_seen_swapping = true;
+            return;
+        }
+        let refused = detail.contains("rolled back") || detail == "swap rejected";
+        // The server has acted when it showed `swapping`, or the app moved, or it says so. A
+        // swap to the app already running must not read the first poll as done.
+        let acted = self.swap_seen_swapping
+            || Some(record.app_id) != self.swap_from
+            || detail == "swap complete";
+        if refused || (self.swap_seen_swapping && record.app_id != target) {
+            crate::log_line!("player: swap to {target} did not happen ({detail}); playing on");
+            self.end_swap();
+            return;
+        }
+        if record.app_id != target || !acted || self.swap_announced || !self.media_attached {
+            return;
+        }
+        let outcome = lock(&self.media).execute(CandidateCommand::SourceSwapped {
+            app_id: target,
+            stream: record.stream.clone(),
+        });
+        match outcome {
+            Ok(()) => self.swap_announced = true,
+            Err(error) => self.media_problem(error.to_string(), true),
+        }
+    }
+
+    /// Leave a swap that will not complete: the session keeps its app and plays on.
+    fn end_swap(&mut self) {
+        self.swapping_to = None;
+        self.swap_from = None;
+        self.swap_announced = false;
+        self.swap_seen_swapping = false;
+        self.apply_playback_event(PlaybackEvent::SwapCompleted);
+    }
+
+    fn apply_server_record(&mut self, record: SessionRecord) {
+        self.current_stream_profile_id = record.stream_profile_id.clone();
+        // The host is booting. That is the slowest leg of a cold launch and it is progress, so the
+        // admission budget grows once rather than the watchdog firing on a working launch.
+        if record.state == ServerSessionState::Starting {
+            self.watchdog.boot_grace_ms = self
+                .watchdog
+                .boot_grace_ms
+                .max(BOOT_GRACE.as_millis() as u64);
+        }
+        let terminal = record.state.is_terminal();
+        self.adopt_end_reason(&record);
+        // A session the server failed (`app_exited_early`, a host fault, ...) is a launch or
+        // stream failure the user must see, carrying the server's own words.
+        if record.state == ServerSessionState::Failed && self.problem_slot_free() {
+            let message = record
+                .error_message
+                .clone()
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or_else(|| "the server could not run this session".to_string());
+            let mut problem = PlayerProblem::new(ProblemKind::Control, message, true);
+            problem.server_failure = Some(Box::new(ServerFailure {
+                failure_code: record.launch.failure_code.clone(),
+                app_log_tail: record.launch.app_log_tail.clone(),
+                state_detail: record.state_detail.clone(),
+            }));
+            self.set_problem(problem);
+        }
+        // `host_lost` is a state_detail convention, not a state: the session is still "running"
+        // server-side while its host is gone.
+        let host_lost = record
+            .state_detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("host_lost"));
+        let event = match &record.state {
+            // An unrecognized server state is treated as "still settling", exactly like `pending`:
+            // an additive server release must not strand or fail the session.
+            ServerSessionState::Pending | ServerSessionState::Unknown(_) => PlaybackEvent::Queued,
+            ServerSessionState::Assigned => PlaybackEvent::Assigned,
+            ServerSessionState::Starting => PlaybackEvent::Starting,
+            ServerSessionState::Running => {
+                if self.media_ready {
+                    PlaybackEvent::Ready
+                } else if self.media_attached {
+                    PlaybackEvent::Connecting
+                } else {
+                    PlaybackEvent::Starting
+                }
+            }
+            ServerSessionState::Stopping => PlaybackEvent::StopRequested,
+            ServerSessionState::Stopped => PlaybackEvent::Stopped,
+            ServerSessionState::Failed => PlaybackEvent::Failed,
+        };
+        // A launch learns its session id here. `set_session_id` takes the `held` lock only when
+        // the id changes, so the routine status poll never does.
+        self.set_session_id(record.id);
+        self.follow_swap(&record);
+        if let Some(session) = self.state.session.as_mut() {
+            if self.swapping_to.is_none() {
+                session.app_id = record.app_id;
+            }
+            let progress = &mut session.progress;
+            progress.host_assigned |= record.host_id.is_some()
+                || matches!(
+                    record.state,
+                    ServerSessionState::Starting | ServerSessionState::Running
+                );
+            progress.server_running |= record.state == ServerSessionState::Running;
+            progress.app_booting = record.launch.app_booting;
+            progress.shader_percent = record.launch.shader_percent;
+            session.stream = Some(record.stream);
+            session.state_detail = record.state_detail;
+            session.server_state = Some(record.state);
+        }
+        // A record that has ended (`stopped`/`failed`) is final whatever its `state_detail` still
+        // says: reading `host_lost` on it as a live host loss would schedule reattach mints for a
+        // session that no longer exists.
+        if host_lost && !terminal {
+            self.begin_host_lost();
+        } else {
+            self.apply_playback_event(event);
+        }
+        if terminal {
+            self.shutdown_media();
+        }
+    }
+
+    /// Build the bundle and keep it for [`Self::diagnostics`].
+    fn build_diagnostics(&mut self) {
+        self.latest_diagnostics = Some(self.diagnostics.bundle(&self.state, self.now_monotonic_ms));
+    }
+
+    /// Every internal consistency rule this player is supposed to hold, checked.
+    ///
+    /// Returns one line per violation, empty when the player is sound. It exists because the
+    /// interesting bugs in a lifecycle machine are not "the wrong phase" — those a test asserts
+    /// directly — but the pairs that silently drift apart: the engine still attached to a session
+    /// that ended, a key still held after playback stopped, a release budget that ran past its
+    /// own bound. Each of those is invisible in a snapshot and obvious in a rule.
+    ///
+    /// Used two ways. The torture gate calls it after **every** step of every randomised sequence,
+    /// which is what makes a thousand sequences worth more than a thousand assertions. The
+    /// poisoned-lock path calls it once (P92-11): a panic mid-mutation is exactly when a pair like
+    /// this comes apart, and continuing on a half-updated player is how one panic becomes a
+    /// corrupted session.
+    pub fn check_invariants(&self) -> Vec<String> {
+        let mut violations = Vec::new();
+        let phase = self.state.session.as_ref().map(|session| session.phase);
+
+        // The lock-free input gate must agree with playback and background-media evidence. They are read by
+        // different threads without a common lock, so a disagreement means input is being
+        // admitted to a session that is not playing, or dropped from one that is.
+        let playing_flag = self.playing.load(Ordering::SeqCst);
+        let should_play = phase == Some(PlaybackPhase::Playing) || self.background_media_active();
+        if playing_flag != should_play {
+            violations.push(format!(
+                "the playing flag is {playing_flag} but the phase is {phase:?}"
+            ));
+        }
+
+        // The held record describes presses that one host session holds, and only one this
+        // process can still tell something: the current session (live, recovering, or ended here
+        // but resumable by a reattach to it), or a launch still in flight that may yet learn its
+        // id. Sign-out, a launch that ended without an id, and a different session all leave
+        // nothing that could ever release it, so the record must be empty there. A record outside
+        // playback is otherwise legitimate: it is what a failed exit burst leaves for a reattach.
+        {
+            let held = lock(&self.held);
+            if !held.is_empty()
+                && !held_host_attachable(self.state.session.as_ref(), held.session())
+            {
+                let current = self.state.session.as_ref().map(|session| session.id);
+                violations.push(format!(
+                    "{} input(s) held for session {:?}, which nothing can reach (current session \
+                     {current:?}, phase {phase:?})",
+                    held.held_count(),
+                    held.session()
+                ));
+            }
+        }
+
+        // Engine resource ladder: ready implies attached implies started. Each step acquires
+        // something the one below it needs, so an inversion means a resource is held without the
+        // thing that owns it.
+        if self.media_ready && !self.media_attached {
+            violations.push("the engine reports a presentable stream while not attached".into());
+        }
+        if self.media_attached && !self.media_started {
+            violations.push("the engine is attached without having been started".into());
+        }
+
+        // A terminal phase has already torn the engine down. Still being attached means teardown
+        // did not run, and the session is holding an encode reservation nobody will release.
+        if phase.is_some_and(PlaybackPhase::is_terminal) && self.media_attached {
+            violations.push(format!(
+                "the engine is still attached at the terminal phase {phase:?}"
+            ));
+        }
+
+        // The release budget is bounded on purpose: an unbounded retry against a control plane
+        // that is refusing is a session that never gets released and a client that never stops
+        // trying.
+        if self.stop_attempts > MAX_STOP_ATTEMPTS {
+            violations.push(format!(
+                "{} release attempts spent, past the budget of {MAX_STOP_ATTEMPTS}",
+                self.stop_attempts
+            ));
+        }
+
+        // A gate-refused release is finished: nothing may still be owed, or a retry would send
+        // the DELETE the gate has already refused.
+        if self.release_gate_refused && self.server_cleanup_pending {
+            violations
+                .push("a server cleanup is pending after the gate refused the release".into());
+        }
+
+        // A pending cleanup with no session has nothing to release and will retry forever against
+        // an id it does not have.
+        if self.server_cleanup_pending && self.state.session.is_none() {
+            violations.push("a server cleanup is pending with no session to release".into());
+        }
+
+        violations
+    }
+
+    /// Re-validate after recovering a poisoned lock, and say so if the player did not survive
+    /// (P92-11).
+    ///
+    /// A poisoned mutex means a panic unwound while this player was being mutated. Taking the
+    /// inner value and carrying on is the only alternative to deadlock, but doing it *silently*
+    /// assumes the panic happened between two consistent states, which is precisely what a panic
+    /// mid-mutation is not. So the invariants are checked, and a violation becomes a sticky
+    /// problem the user can see and report rather than a session that behaves strangely for
+    /// reasons nothing recorded.
+    ///
+    /// Sound recovery is left alone deliberately: most panics are in code that touched nothing,
+    /// and raising a problem for every one of those would train the user to ignore it.
+    pub fn recover_from_poison(&mut self) {
+        let violations = self.check_invariants();
+        if violations.is_empty() {
+            return;
+        }
+        let detail = violations.join("; ");
+        self.set_problem(PlayerProblem::new(
+            ProblemKind::Internal,
+            format!(
+                "Photon recovered from an internal fault, but the session is no longer \
+                 consistent ({detail}). End this session and start a new one.",
+            ),
+            false,
+        ));
+        // Not retryable, and the phase is left alone: this says the state cannot be trusted, and
+        // inventing a transition from a state we just declared untrustworthy would be worse than
+        // saying so and stopping.
+        self.settle_revision();
+    }
+
+    /// The bundle built by the most recent [`PlayerAction::BuildDiagnostics`].
+    ///
+    /// `None` before the first one: a bundle nobody asked for is not built, because assembling one
+    /// walks every ring and serializes the result.
+    pub fn diagnostics(&self) -> Option<&DiagnosticBundle> {
+        self.latest_diagnostics.as_ref()
+    }
+
+    /// The one place a phase changes.
+    fn apply_playback_event(&mut self, event: PlaybackEvent) {
+        let Some(session) = self.state.session.as_mut() else {
+            return;
+        };
+        let before = session.phase;
+        session.phase = next_playback_phase(before, event);
+        let after = session.phase;
+        let now_playing = after == PlaybackPhase::Playing;
+        // Every rung of the ladder, including the ones that go nowhere: a self-transition is
+        // exactly the evidence that an event arrived and the policy declined to act on it.
+        self.diagnostics.record_transition(PhaseTransition {
+            at_monotonic_ms: self.now_monotonic_ms,
+            from: before,
+            to: after,
+            event,
+        });
+        // Publish the flag before the release burst, so an input sample racing the transition is
+        // dropped by the sink rather than re-arriving behind the releases we are about to send.
+        // Under the capture lock, like every write of `playing` (see `InputSink::capture`).
+        self.store_playing(now_playing);
+        // Leaving playback with keys still down leaves the game being played by a ghost.
+        if before == PlaybackPhase::Playing && !now_playing {
+            self.release_held_input();
+        }
+        // The session's final burst, if any, has been attempted. A launch that ended before it
+        // learned an id leaves nothing attachable, so what an earlier session left held goes.
+        if after.is_terminal() && !before.is_terminal() {
+            self.settle_held_input();
+        }
+    }
+
+    // --- teardown -----------------------------------------------------------------
+
+    fn stop(&mut self) {
+        // Cancel and Stop are the same intent — end this session now — but Cancel must also reach
+        // a launch that is still in flight, which only the token can do.
+        self.cancel.cancel();
+        self.launch_retry = None;
+        let Some(session) = self.state.session.as_ref() else {
+            // Nothing is in flight on this thread to cancel, and nothing to end: the cancel above
+            // was for a launch that has already returned (and cleared it) or never existed, so a
+            // `Stop` that gets here clears it. A shutdown stays. (`release_within` returns before
+            // dispatching `Stop` when nothing is held, and leaves its cancel set until the next
+            // launch clears it.)
+            self.cancel.reset();
+            return;
+        };
+        if session.phase.is_terminal() {
+            self.retry_terminal_cleanup();
+            return;
+        }
+        // The user's own stop ends any wait a host `bye` started for the end reason: they know
+        // why the session ended, and the stop must land now (ACC-144).
+        self.end_reason_wait = None;
+        self.release_held_input();
+        self.apply_playback_event(PlaybackEvent::StopRequested);
+        self.finish_stop();
+    }
+
+    /// [`PlayerAction::Detach`]: tear down media and input here, leave the server session alone.
+    fn detach(&mut self) {
+        self.launch_retry = None;
+        let live = self
+            .state
+            .session
+            .as_ref()
+            .is_some_and(|session| !session.phase.is_terminal());
+        if !live {
+            return;
+        }
+        self.end_reason_wait = None;
+        self.release_held_input();
+        self.shutdown_media();
+        // The release bookkeeping, the recovery ladder and a stale-resume fallback all belong to
+        // the session being left: none of it may send a `DELETE` or relaunch later.
+        self.reset_media_runtime();
+        self.state.session = None;
+        self.settle_held_input();
+        self.cancel.reset();
+    }
+
+    /// A [`PlayerAction::RejoinTo`] that failed before the session played here: let go of it as
+    /// [`Self::detach`] does (media and input torn down, no `DELETE`, nothing relaunched), then
+    /// publish the failure with its stage, so a shell says the session could not be rejoined
+    /// while it stays on the server for another try.
+    fn fail_rejoin(
+        &mut self,
+        stage: LaunchStage,
+        detail: String,
+        retryable: bool,
+        failure_kind: Option<FailureKind>,
+    ) {
+        self.detach();
+        let mut problem = PlayerProblem::new(
+            ProblemKind::Media,
+            format!("the session could not be rejoined: {detail}"),
+            retryable,
+        );
+        problem.launch_failure = Some(LaunchFailure {
+            stage,
+            detail,
+            failure_kind,
+        });
+        self.set_problem(problem);
+    }
+
+    /// A resumed session's recovery ladder exhausted before it ever produced a frame in this
+    /// process: the session the server offered as resumable is not actually reachable. Releases
+    /// its slot through the ordinary, audited stop path — the same one-DELETE-per-session
+    /// guarantee every other exit gets — then launches the same app fresh, exactly what the
+    /// user's next click would have done anyway.
+    ///
+    /// Only ever called with `reattach_relaunch` already taken by the caller: `self.launch` runs
+    /// through `reset_media_runtime`, which would otherwise see the field still set and treat the
+    /// *new* launch as a resume that has not even attempted anything yet.
+    fn relaunch_after_stale_reattach(&mut self, intent: LaunchIntent) {
+        self.stop();
+        self.launch(intent);
+    }
+
+    /// One attempt at releasing the server's session slot, with backoff and a bound.
+    ///
+    /// A `DELETE` that fails is not a detail: the server keeps the encode reservation and the
+    /// user's quota until its reaper notices. But retrying forever is its own failure — it pins
+    /// the session in `Stopping` and the user in an "Ending session…" spinner that never resolves.
+    /// So the release is retried on a backoff, and when the budget is spent the session finishes
+    /// locally with a problem that names what may have been left behind.
+    fn attempt_server_release(&mut self, session_id: Uuid) -> ServerRelease {
+        if self.stop_sent {
+            return ServerRelease::Released;
+        }
+        if self.stop_attempts >= MAX_STOP_ATTEMPTS {
+            // Already given up; the problem was set then and must not be re-raised per heartbeat.
+            return ServerRelease::GaveUp;
+        }
+        if let Some(at) = self.next_stop_attempt_at_ms {
+            if self.now_monotonic_ms < at {
+                return ServerRelease::Retrying;
+            }
+        }
+
+        self.stop_attempts = self.stop_attempts.saturating_add(1);
+        let bound = self.release_budget_ends.map(|ends| {
+            ends.saturating_duration_since(Instant::now())
+                .max(MIN_BOUNDED_RELEASE)
+        });
+        self.control.set_request_limit(bound);
+        let attempt = self.control.stop_returning_record(session_id);
+        if bound.is_some() {
+            self.control.set_request_limit(None);
+        }
+        match attempt {
+            Ok(record) => {
+                // A host-ended session (ACC-144) also takes its end reason from the `202` body,
+                // the session as the server holds it at the release. A user's own stop does not:
+                // they know why the session ended.
+                if let Some(record) = record.filter(|_| self.end_reason_wait.is_some()) {
+                    crate::log_line!(
+                        "player: release 202 body: state={:?} end_reason={:?} state_detail={:?}",
+                        record.state,
+                        record.end_reason,
+                        record.state_detail
+                    );
+                    self.adopt_end_reason(&record);
+                }
+                self.stop_sent = true;
+                self.server_cleanup_pending = false;
+                self.next_stop_attempt_at_ms = None;
+                ServerRelease::Released
+            }
+            // The server has already forgotten it. That is the outcome the release wanted, so it
+            // is success — retrying a 404 would spend the whole budget achieving nothing.
+            Err(ControlFailure::SessionGone) => {
+                self.stop_sent = true;
+                self.server_cleanup_pending = false;
+                self.next_stop_attempt_at_ms = None;
+                ServerRelease::Released
+            }
+            Err(error) => {
+                self.server_cleanup_pending = true;
+                // A 426 on the release is the version gate answering the DELETE too. Every retry
+                // would get the same answer, so spending the backoff budget on it only holds the
+                // session in `Stopping`; give up now and say so.
+                let refused_by_version_gate = matches!(error, ControlFailure::Incompatible { .. });
+                if refused_by_version_gate {
+                    // Remember the refusal so no later path (sign-out included) sends another
+                    // DELETE the gate will refuse, without touching `stop_attempts`: the count
+                    // stays the number actually spent. No "may still hold this session" note
+                    // either (see `note_unconfirmed_release`); the update-required problem is the
+                    // one thing the user can act on.
+                    //
+                    // When this DELETE is the first call the gate refuses (a user Stop with an
+                    // empty final stats flush, a sign-out), nothing else has raised the problem,
+                    // so raise it here. A problem already standing wins: ACC-41's
+                    // `UnsupportedTransport` is set before its DELETE precisely so a 426 on that
+                    // DELETE does not replace it. `end_active_stream` makes the opposite call for
+                    // its own media problem.
+                    self.release_gate_refused = true;
+                    self.server_cleanup_pending = false;
+                    self.next_stop_attempt_at_ms = None;
+                    let retry_note_only = self.release_retry_note
+                        && self
+                            .state
+                            .problem
+                            .as_ref()
+                            .is_some_and(|problem| problem.kind == ProblemKind::Media);
+                    self.release_retry_note = false;
+                    let raised_problem = self.problem_slot_free() || retry_note_only;
+                    if raised_problem {
+                        self.set_problem(compatibility_problem(&error));
+                    }
+                    return ServerRelease::GaveUpGated { raised_problem };
+                }
+                if self.stop_attempts >= MAX_STOP_ATTEMPTS {
+                    // Stop trying, and say plainly what may have been left behind. Naming the id
+                    // is the point: it is what an operator needs to reconcile against the server.
+                    self.server_cleanup_pending = false;
+                    self.next_stop_attempt_at_ms = None;
+                    self.note_unconfirmed_release(
+                        session_id,
+                        self.stop_attempts,
+                        &error.to_string(),
+                    );
+                    return ServerRelease::GaveUp;
+                }
+                // Deliberately *not* `record_control_failure`: that replaces the whole
+                // problem, and on this path the existing one is why the session ended — the
+                // media failure, or the launch stage that stalled, with its typed attribution.
+                // Publishing a transient "control error" once per retry would erase it and then
+                // erase itself on the next success. The release annotates, never replaces; the
+                // give-up note is where an unresolved teardown becomes visible.
+                self.next_stop_attempt_at_ms = Some(
+                    self.now_monotonic_ms
+                        .saturating_add(stop_backoff_delay_ms(self.stop_attempts)),
+                );
+                ServerRelease::Retrying
+            }
+        }
+    }
+
+    /// Record that the server never confirmed the release, **without discarding why the session
+    /// ended**.
+    ///
+    /// These two facts arrive separately and both matter: a launch that failed at a nameable stage
+    /// and then could not be torn down needs to say both "presentation never started" and "the
+    /// server may still hold it". Replacing the problem outright dropped the first — including its
+    /// typed `launch_failure` — so a shell rendering the stage-specific card silently fell back to
+    /// a generic one precisely when things had gone worst.
+    /// Say plainly that a server session may have been left behind.
+    ///
+    /// `attempts` is the number actually spent, not [`MAX_STOP_ATTEMPTS`]: the sign-out path gets
+    /// exactly one, because sign-out revokes the token a retry would need, and reporting "after 10
+    /// attempts" there would be a straightforwardly false statement in a message whose whole job is
+    /// to be accurate enough for an operator to reconcile against the server.
+    fn note_unconfirmed_release(&mut self, session_id: Uuid, attempts: u8, error: &str) {
+        // Naming the id is the point, and it also makes this idempotent: the give-up path and the
+        // sign-out path can both fire for one session, and appending the same sentence twice makes
+        // the message read as two separate leaks.
+        if self
+            .state
+            .problem
+            .as_ref()
+            .is_some_and(|problem| problem.message.contains(&session_id.to_string()))
+        {
+            return;
+        }
+        let attempt_word = if attempts == 1 { "attempt" } else { "attempts" };
+        let note = format!(
+            "the server did not confirm the session was torn down after {attempts} \
+             {attempt_word} ({error}); it may still hold this session (id {session_id})"
+        );
+        match self.state.problem.as_mut() {
+            // Annotate in place: the kind, the retry affordance and any `launch_failure` all
+            // describe why the session ended, and the cleanup note is an addition to that story
+            // rather than a replacement for it.
+            Some(problem) => {
+                problem.message = format!("{}; {note}", problem.message);
+                // Whatever the original problem allowed, an unconfirmed release is not something
+                // the user can retry their way out of.
+                problem.retryable = false;
+            }
+            None => self.set_problem(PlayerProblem::new(
+                ProblemKind::Control,
+                format!("the session was ended locally, but {note}"),
+                false,
+            )),
+        }
+    }
+
+    fn finish_stop(&mut self) {
+        self.shutdown_media();
+        // The engine's own `Stopped` is drained after the last post: the peer connection's close
+        // is recorded now, so the session's trace ends with it.
+        if let Some(trace) = self
+            .trace_detector
+            .on_media_event(self.now_unix_ms, &CandidateEvent::Stopped)
+        {
+            self.queue_trace_event(trace);
+        }
+        self.flush_health(true);
+        self.flush_trace_events(TraceFlush::Force);
+        // Before the release: a host-ended session's DELETE waits, bounded, for the record to
+        // leave `running`, because the DELETE itself would freeze the record before the end
+        // reason lands (ACC-144). Media is already down; only the release and `Stopped` wait.
+        if self.await_end_reason() == EndReason::Pending {
+            return;
+        }
+        let id = self.state.session.as_ref().and_then(|session| session.id);
+        if let Some(id) = id {
+            // Only a *pending* retry holds the session in `Stopping`. Giving up finishes it:
+            // leaving the user in an unresolvable spinner because the network failed is a worse
+            // outcome than telling them the server may not have been notified.
+            if self.attempt_server_release(id) == ServerRelease::Retrying {
+                return;
+            }
+        }
+        self.end_reason_wait = None;
+        self.apply_playback_event(PlaybackEvent::Stopped);
+        if let Some(session) = self.state.session.as_mut() {
+            session.server_state = Some(ServerSessionState::Stopped);
+        }
+        self.cancel.reset();
+    }
+
+    fn shutdown_media(&mut self) -> bool {
+        let mut complete = true;
+        if self.media_started {
+            let outcome = lock(&self.media).execute(CandidateCommand::Stop);
+            match outcome {
+                Ok(()) => {
+                    self.media_started = false;
+                    self.cleanup_attempts = 0;
+                }
+                Err(error) => {
+                    self.cleanup_attempts = self.cleanup_attempts.saturating_add(1);
+                    self.media_problem(error.to_string(), true);
+                    complete = false;
+                }
+            }
+        }
+        self.media_attached = false;
+        self.media_ready = false;
+        self.pending_signaling = None;
+        // Takeover state belongs to the engine's peer connections; with the engine gone, a due
+        // time or a refusal count must not carry into the next session or socket.
+        self.takeover_retry = [None; 2];
+        self.video_answer_declined = false;
+        complete
+    }
+
+    fn reset_media_runtime(&mut self) {
+        self.takeover_retry = [None; 2];
+        self.video_answer_declined = false;
+        self.decoded_codec_mime_type = None;
+        self.decoded_h264_profile = None;
+        self.current_stream_profile_id = None;
+        self.signaling_only_recovery = false;
+        self.media_recovery_in_flight = [false; 2];
+        // The episode bound is per session, like the reattach budget.
+        self.signaling_episodes = 0;
+        self.signaling_episode_open = false;
+        self.signaling_episode_started_ms = None;
+        self.signaling_stable_since_ms = None;
+        self.last_presentation_ns = None;
+        self.presentation_fresh_until_ms = 0;
+        // Discard whatever the candidate still has queued from the session that just ended.
+        // `drain_media_events` only runs while `media_started` is `true`, and `shutdown_media`
+        // clears that the moment `Stop` is issued — so the engine's own `Stopped` event (queued
+        // by `Stop`'s execution, not drained until the *next* `drain_media_events` call) can sit
+        // in the candidate's shared output queue across the whole "back to the library, launch
+        // again" gap. Left there, it lands in the very first drain *after* this fresh attempt's
+        // own `Attach` has already set `media_attached` back to `true`, and `apply_media_event`'s
+        // `Stopped` handler retroactively flips it back to `false` — silently dropping every real
+        // progress event this attempt reports from then on, `FirstFrame` included, so the launch
+        // never leaves `WaitingForFirstFrame` and the presentation watchdog kills a session that
+        // was, by every measure the engine has, already playing (accreleus/photon#197). Flushing
+        // the queue here — before this attempt's own `Attach` exists to be sabotaged — means the
+        // first drain this attempt ever sees only contains its own events.
+        let _ = lock(&self.media).drain();
+        self.pending_signaling = None;
+        self.media_started = false;
+        self.media_attached = false;
+        self.media_ready = false;
+        self.stop_sent = false;
+        self.server_cleanup_pending = false;
+        self.cleanup_attempts = 0;
+        self.stop_attempts = 0;
+        self.release_gate_refused = false;
+        self.release_retry_note = false;
+        self.next_stop_attempt_at_ms = None;
+        self.end_reason_wait = None;
+        self.next_attempt_at_ms = None;
+        if let Some(session) = self.state.session.as_mut() {
+            session.next_attempt_at_ms = None;
+        }
+        self.swapping_to = None;
+        self.swap_from = None;
+        self.swap_announced = false;
+        self.swap_seen_swapping = false;
+        // A stale-resume fallback is only ever valid for the reattach that armed it; any fresh
+        // `launch`/`reattach_to` runs through here first and must not inherit the last one's.
+        self.reattach_relaunch = None;
+        self.rejoin_only = false;
+        // Re-arm the surface wait from the permanent opt-in for every fresh attempt (see
+        // `awaiting_shell_surface`'s field doc): a shell that was merely slow attaching once — or
+        // whose surface reverted to headless for some other reason between sessions — still gets
+        // a full grace period rather than inheriting the previous attempt's exhausted one.
+        self.awaiting_shell_surface = self.shell_surface_expected;
+        self.surface_wait_started_ms = None;
+        // `awaiting_shell_surface` above is only a wait *trigger* when paired with
+        // `runtime.surface.kind == Headless` (see `attach_if_possible`) — and after a first
+        // session, `runtime.surface` is whatever `attach_surface` last recorded: a *real* surface
+        // handle onto the previous session's now-torn-down view. A second `launch` on the same
+        // `Player` (one process, library → launch → stop → library → launch again) would read
+        // that stale-but-not-Headless surface, skip the wait entirely, and attach straight onto a
+        // dead layer pointer — the shell's fresh `attach_metal_layer` for the *new* view then has
+        // nothing to rebind, because `headless_attach_awaiting_rebind` below never got set either.
+        // Forcing the surface back to a headless placeholder here — for a shell caller only;
+        // `quasar-harness` and friends never opt into the wait, so `shell_surface_expected` is
+        // false for them and this is a no-op — re-arms the *same* wait a first launch gets, so
+        // every fresh attempt blocks for a real `attach_surface` call instead of reusing whatever
+        // the last attempt happened to leave behind. Dimensions are carried over rather than
+        // collapsed to `1x1`: only `kind`/`handle` need to stop pointing at a dead surface, and
+        // `NativeSurface::validate` rejects a zero size.
+        if self.shell_surface_expected {
+            self.runtime.surface = crate::media_candidate::NativeSurface::headless(
+                self.runtime.surface.width_px,
+                self.runtime.surface.height_px,
+            );
+            // The candidate's own copy of `runtime` (taken at `configure` time) must not survive
+            // into a fresh attempt either: without this, `ensure_media_configured` sees
+            // `media_configured` still `true` from the last session and never calls `configure`
+            // again, so the engine attaches using the *previous* session's runtime — the same
+            // stale-surface problem as above, one layer further down. Forcing a fresh `configure`
+            // is cheap (the candidate is unattached at this point either way) and guarantees the
+            // engine only ever configures against the surface this attempt actually ends up with.
+            //
+            // Scoped to `shell_surface_expected` like the surface reset above: a caller with no
+            // shell (`quasar-harness` and friends) hands `Player::new` an already-final headless
+            // surface that never changes between launches, and `re_applying_the_same_trust_
+            // policy_does_not_reconfigure_the_engine` pins that a `configure` already matching
+            // the current policy must not be redone just because a launch happened.
+            self.media_configured = false;
+        }
+        // A rebind owed to the *previous* attach is moot once that attach's engine instance is
+        // being torn down and rebuilt from scratch — the fresh one configures against whatever
+        // `runtime.surface` holds right now, real or not, the ordinary way.
+        self.headless_attach_awaiting_rebind = false;
+        // `held` is not reset here. It describes one host session, and whether that host is still
+        // the one being attached is known only once the session id is: a reattach to the same
+        // session keeps it (its host still holds those presses), any other session drops it and
+        // counts the drop ([`Player::begin_input_session`]). Sign-out and a launch that ends
+        // without an id drop it too ([`Player::settle_held_input`]).
+        self.state.round_trip_ms = None;
+        // Cadence belongs to the stream that produced it: a fresh session must never open showing
+        // the previous one's percentiles.
+        self.stream_health.reset();
+        // Same for the launch ladder: a new attempt must not inherit the last one's stage clock,
+        // its latched failure, or its memory of having played.
+        self.watchdog = LaunchWatchdog::default();
+        self.peers_connected.clear();
+        // A fresh session must not inherit the previous one's sampling clock or a backoff a
+        // struggling stats endpoint earned against a session that no longer exists.
+        self.last_health_sample_at_ms = None;
+        self.pending_health_started_at_ms = None;
+        self.last_health_flush_at_ms = None;
+        self.clock_post_gate.reset();
+        self.health_flush_backoff_ms = 0;
+        self.health_flush_retry_at_ms = None;
+        // Trace events belong to their session too; the window's visibility does not.
+        self.trace_queue.clear();
+        self.trace_detector = crate::trace_events::TraceDetector::default();
+        let _ = self
+            .trace_detector
+            .on_hidden(self.now_unix_ms, self.presentation.hidden);
+        self.trace_started_at_ms = None;
+    }
+
+    fn retry_terminal_cleanup(&mut self) {
+        self.shutdown_media();
+        if !self.server_cleanup_pending {
+            return;
+        }
+        let Some(session_id) = self.state.session.as_ref().and_then(|session| session.id) else {
+            self.server_cleanup_pending = false;
+            return;
+        };
+        self.attempt_server_release(session_id);
+    }
+
+    fn fail_active_stream(&mut self, message: String) {
+        self.end_active_stream(PlayerProblem::new(ProblemKind::Media, message, false));
+    }
+
+    /// End the stream, release the server slot, and show `problem` as the reason.
+    fn end_active_stream(&mut self, mut problem: PlayerProblem) {
+        self.release_held_input();
+        self.shutdown_media();
+        let session_id = self.state.session.as_ref().and_then(|session| session.id);
+        // Through the shared release rather than its own `control.stop`: inlining it meant this
+        // attempt was not counted against the budget and the *next* one — the first retry — fired
+        // with no backoff, so a failing control plane got two immediate calls before the
+        // 250 ms schedule even began.
+        let outcome = session_id.map(|session_id| self.attempt_server_release(session_id));
+        // Still in progress: `retry_terminal_cleanup` picks it up on the next heartbeat. Say so,
+        // rather than letting the message imply the session was released (POL-22).
+        if outcome == Some(ServerRelease::Retrying) {
+            problem.message = format!(
+                "{} (the session has not been torn down yet; the release is still being retried)",
+                problem.message
+            );
+            self.release_retry_note = true;
+        }
+        // The failure is the base problem — it is why the session ended — and is published
+        // before any cleanup note so the note annotates it instead of the reverse.
+        // A 426 on the release raised the update-required problem when nothing else stood. This
+        // media problem is applied after the release, so it would erase that; the version gate
+        // refusing this build is the actionable cause, so it stays on top. A Compatibility
+        // problem that was already standing is not this case: only what the release itself
+        // raised is kept.
+        let release_raised_update_required = matches!(
+            outcome,
+            Some(ServerRelease::GaveUpGated {
+                raised_problem: true
+            })
+        );
+        if !release_raised_update_required {
+            self.set_problem(problem);
+        }
+        if outcome == Some(ServerRelease::GaveUp) {
+            if let Some(session_id) = session_id {
+                self.note_unconfirmed_release(
+                    session_id,
+                    self.stop_attempts,
+                    "the release was never acknowledged",
+                );
+            }
+        }
+        self.apply_playback_event(PlaybackEvent::Failed);
+    }
+
+    // --- input release ------------------------------------------------------------
+
+    /// Send an up event for everything the host still believes is held.
+    ///
+    /// This runs precisely when the transport is in trouble, so a failed burst must not itself
+    /// become the session's failure — but it must not be silent either. Whatever could not be
+    /// sent stays held (so the next successful attachment releases it) and the user is told, which
+    /// is the difference between "the host is holding your W key" and "nothing happened" (P92-7).
+    ///
+    /// Attempted only when a host can receive it ([`Self::input_host_reachable`]). Otherwise it
+    /// is a no-op: nothing is sent, nothing fails, and no problem is raised. The record is left
+    /// for a reattach to the same session, or dropped where its host is gone for good
+    /// ([`Self::settle_held_input`], [`Self::begin_input_session`]).
+    fn release_held_input(&mut self) {
+        if !self.input_host_reachable() {
+            return;
+        }
+        if let Err(failure) = self.input_sink().release_held() {
+            self.held_release_problem(failure);
+        }
+    }
+
+    /// Report a release burst that a capture event ([`InputSink::capture`]) could not finish.
+    ///
+    /// The capture path runs outside the policy lock, so it parks the failure and the next
+    /// dispatch — a heartbeat is never far away — raises it here. What could not be sent is still
+    /// held, so the next release retries it. Once the stream has gone, the exit path's own release
+    /// has already spoken for whatever is left, and a stale capture failure must not replace the
+    /// reason the session ended.
+    ///
+    /// Gated like the capture path itself (`playing` includes background media), then raised
+    /// under the one precedence rule ([`Self::held_release_problem`]).
+    fn report_capture_release_failure(&mut self) {
+        let failure = lock(&self.capture_release_failure).take();
+        let Some(failure) = failure else { return };
+        let live = self.is_playing() || self.background_media_active();
+        if live {
+            self.held_release_problem(failure);
+        }
+    }
+
+    /// A release burst was attempted against a reachable host and failed. The one precedence
+    /// rule, for both burst paths: shown only while the problem slot is free (nothing shown, or
+    /// only an informational problem), and shown as informational itself. So it never replaces a
+    /// problem already on screen (a launch refusal, a compatibility problem, a refused action),
+    /// and anything raised after it (the reason the session ended, a launch refusal) replaces it.
+    fn held_release_problem(&mut self, failure: MediaFailure) {
+        if self.problem_slot_free() {
+            self.set_informational_problem(PlayerProblem::new(
+                ProblemKind::Media,
+                held_release_message(&failure),
+                true,
+            ));
+        }
+    }
+
+    // --- telemetry ----------------------------------------------------------------
+
+    fn report_health(
+        &mut self,
+        observed_at_unix_ms: i64,
+        inputs: HealthInputs,
+        telemetry: StreamTelemetry,
+    ) {
+        if self.live_session_id().is_none() {
+            return self.invalid("health requires an active session");
+        }
+        if self.pending_health.is_empty() {
+            let now = self.now_monotonic_ms;
+            self.pending_health_started_at_ms = Some(match self.last_health_flush_at_ms {
+                Some(last) if now.saturating_sub(last) < HEALTH_FLUSH_INTERVAL_MS => last,
+                _ => now,
+            });
+        }
+        self.pending_health.push(HealthSample {
+            observed_at_unix_ms,
+            inputs,
+            telemetry,
+        });
+        // Backing off from a failing endpoint holds the batch past its cap: keep the newest
+        // samples only, so the queue stays bounded however long the endpoint is down.
+        let excess = self
+            .pending_health
+            .len()
+            .saturating_sub(MAX_PENDING_HEALTH_SAMPLES);
+        if excess > 0 {
+            self.pending_health.drain(..excess);
+        }
+        self.flush_health(false);
+    }
+
+    /// Post the queued samples when the batch is full, when [`HEALTH_FLUSH_INTERVAL_MS`] has
+    /// elapsed since the last flush attempt, or unconditionally when `force`.
+    ///
+    /// Posting one sample per synchronous request made the contract's ≤64-samples-per-request
+    /// chunking dead code and put an HTTP round trip on every telemetry tick (POL-24). Flushing
+    /// only at the cap left a slow-filling batch sitting for the length of a whole session
+    /// (issue #50), so a time-based trigger was added alongside it.
+    fn flush_health(&mut self, force: bool) {
+        if self.pending_health.is_empty() {
+            return;
+        }
+        if !force {
+            let due_by_cap = self.pending_health.len() >= MAX_STATS_SAMPLES_PER_REQUEST;
+            let due_by_time = self.pending_health_started_at_ms.is_some_and(|started| {
+                self.now_monotonic_ms.saturating_sub(started) >= HEALTH_FLUSH_INTERVAL_MS
+            });
+            if !due_by_cap && !due_by_time {
+                return;
+            }
+            if let Some(retry_at) = self.health_flush_retry_at_ms {
+                if self.now_monotonic_ms < retry_at {
+                    // Backing off from a recent failure; a forced flush (Stop) still bypasses
+                    // this, since it is the last chance to post the tail at all.
+                    return;
+                }
+            }
+        }
+        let Some(session_id) = self.state.session.as_ref().and_then(|session| session.id) else {
+            self.pending_health.clear();
+            return;
+        };
+        let batch = std::mem::take(&mut self.pending_health);
+        // The cadence's clock: the grid point this flush was due at, not the heartbeat that
+        // noticed it, so the posts stay on a 5 s grid instead of stretching by a heartbeat each
+        // time. A flush off the grid (the cap, a stop, a long gap) starts a new one now.
+        let now = self.now_monotonic_ms;
+        let grid = self
+            .pending_health_started_at_ms
+            .map(|started| started.saturating_add(HEALTH_FLUSH_INTERVAL_MS))
+            .filter(|due| *due <= now && now - due < HEALTH_FLUSH_INTERVAL_MS && !force);
+        self.last_health_flush_at_ms = Some(grid.unwrap_or(now));
+        self.pending_health_started_at_ms = None;
+        match self.control.report_health(session_id, &batch) {
+            Ok(()) => {
+                self.health_flush_backoff_ms = 0;
+                self.health_flush_retry_at_ms = None;
+                // The trace events go out on the same tick as the stats.
+                self.flush_trace_events(TraceFlush::WithStats);
+            }
+            // The one failure telemetry does not swallow: the version gate sits in the shared
+            // bearer middleware, so this build is refused everywhere, not just here (P06-017).
+            //
+            // Called from `finish_stop` as well: a 426 on that final flush replaces any existing
+            // problem with the update-required one, by design -- it is the actionable cause and
+            // the session is already ending.
+            Err(error @ ControlFailure::Incompatible { .. }) => {
+                self.record_control_failure(error);
+            }
+            Err(error) => {
+                // Telemetry is best-effort (#50): a failed stats POST must never surface as a
+                // Player problem, affect the playback phase, or feed the admission watchdog --
+                // unlike every other `ControlFailure`, this one deliberately does NOT go through
+                // `record_control_failure`. The batch is dropped rather than retained (a retained
+                // batch grows without bound while the server is unhappy), and future flushes back
+                // off exponentially so a struggling or rate-limited endpoint is not hammered every
+                // `HEALTH_FLUSH_INTERVAL_MS`.
+                // Recorded in the diagnostics bundle rather than printed: this is the
+                // policy's only stderr write today, and no shell would ever see it -- a shell
+                // reads the bundle, not this process's stderr.
+                self.diagnostics.record_log(
+                    LogLevel::Warning,
+                    &format!(
+                        "stats POST failed, dropping a batch of {} sample(s): {error}",
+                        batch.len()
+                    ),
+                );
+                self.back_off_telemetry();
+            }
+        }
+    }
+
+    /// The shell's word on where the video is shown. A change of `hidden` during a session is a
+    /// `client.visibility_changed` trace event; both values ride the next automatic samples.
+    fn set_presentation_context(&mut self, context: PresentationContext) {
+        let refresh = context
+            .display_refresh_hz
+            .filter(|hz| hz.is_finite() && *hz > 0.0);
+        self.presentation = PresentationContext {
+            hidden: context.hidden,
+            display_refresh_hz: refresh,
+        };
+        let trace = self
+            .trace_detector
+            .on_hidden(self.now_unix_ms, context.hidden);
+        if let (Some(trace), Some(_)) = (trace, self.live_session_id()) {
+            self.queue_trace_event(trace);
+        }
+    }
+
+    fn set_bench_tap(&mut self, tap: Option<crate::bench::BenchTap>) {
+        self.bench = tap.clone();
+        if self.media_configured {
+            self.tell_engine_bench(tap);
+        }
+    }
+
+    fn tell_engine_bench(&mut self, tap: Option<crate::bench::BenchTap>) {
+        if let Err(error) = lock(&self.media).execute(CandidateCommand::SetBenchTap(tap)) {
+            self.diagnostics
+                .record_log(LogLevel::Warning, &format!("bench tap refused: {error}"));
+        }
+    }
+
+    /// Bench mode, once a second while playing: the tap learns the current clock offset, and the
+    /// windows it closed since go out as `bench.window` trace events.
+    fn collect_bench_windows(&mut self, summary: &StreamHealth) {
+        let Some(tap) = self.bench.clone() else {
+            return;
+        };
+        let offset = summary.clock_offset_ms;
+        let windows = tap.with(|meter| {
+            meter.set_clock_offset(offset);
+            meter.take_new_windows()
+        });
+        for window in windows {
+            self.queue_bench_window(window.to_payload());
+        }
+    }
+
+    fn queue_trace_event(&mut self, event: crate::trace_events::TraceEvent) {
+        if self.trace_queue.is_empty() {
+            self.trace_started_at_ms = Some(self.now_monotonic_ms);
+        }
+        self.trace_queue.push(event);
+    }
+
+    /// Queue one `bench.window` aggregate ([`crate::bench`]) for the next trace post. Ignored
+    /// without a live session: the server stores events for a running session only.
+    pub fn queue_bench_window(&mut self, payload: serde_json::Map<String, serde_json::Value>) {
+        if self.live_session_id().is_none() {
+            return;
+        }
+        let event = crate::trace_events::TraceEvent::bench_window(self.now_unix_ms, payload);
+        self.queue_trace_event(event);
+    }
+
+    /// Post the queued trace events: with the stats (the same tick, [`TraceFlush::WithStats`]),
+    /// on their own when nothing else posts ([`HEALTH_FLUSH_INTERVAL_MS`] after the oldest was
+    /// queued, outside a backoff), or now when the session is ending. Best-effort like the
+    /// stats, and under the same backoff: a failed post drops its batch, is logged to the bundle
+    /// and backs both off ([`Self::back_off_telemetry`]); the version gate is the one failure
+    /// surfaced.
+    fn flush_trace_events(&mut self, when: TraceFlush) {
+        if self.trace_queue.is_empty() {
+            return;
+        }
+        if when == TraceFlush::Due {
+            let due = self.trace_started_at_ms.is_some_and(|started| {
+                self.now_monotonic_ms.saturating_sub(started) >= HEALTH_FLUSH_INTERVAL_MS
+            });
+            // While samples are queued the stats post carries the events on its tick.
+            let stats_will_carry = !self.pending_health.is_empty();
+            let waiting = self
+                .health_flush_retry_at_ms
+                .is_some_and(|retry_at| self.now_monotonic_ms < retry_at);
+            if !due || waiting || stats_will_carry {
+                return;
+            }
+        }
+        let Some(session_id) = self.state.session.as_ref().and_then(|session| session.id) else {
+            self.trace_queue.clear();
+            self.trace_started_at_ms = None;
+            return;
+        };
+        let batch = self.trace_queue.take();
+        self.trace_started_at_ms = None;
+        match self.control.report_trace_events(session_id, &batch) {
+            Ok(()) => {}
+            Err(error @ ControlFailure::Incompatible { .. }) => self.record_control_failure(error),
+            Err(error) => {
+                self.diagnostics.record_log(
+                    LogLevel::Warning,
+                    &format!(
+                        "trace/events POST failed, dropping {} event(s): {error}",
+                        batch.len()
+                    ),
+                );
+                self.back_off_telemetry();
+            }
+        }
+    }
+
+    /// A telemetry post failed: the next unforced stats or trace post waits, the wait doubling
+    /// from [`HEALTH_FLUSH_INTERVAL_MS`] to [`HEALTH_FLUSH_BACKOFF_MAX_MS`]. A successful stats
+    /// post clears it.
+    fn back_off_telemetry(&mut self) {
+        self.health_flush_backoff_ms = if self.health_flush_backoff_ms == 0 {
+            HEALTH_FLUSH_INTERVAL_MS
+        } else {
+            (self.health_flush_backoff_ms * 2).min(HEALTH_FLUSH_BACKOFF_MAX_MS)
+        };
+        self.health_flush_retry_at_ms = Some(
+            self.now_monotonic_ms
+                .saturating_add(self.health_flush_backoff_ms),
+        );
+    }
+
+    // --- helpers ------------------------------------------------------------------
+
+    /// How close the bearer token is to expiring, as of the last [`PlayerAction::Synchronize`].
+    fn token_expiry(&self) -> TokenExpiry {
+        match &self.state.authentication {
+            AuthenticationState::SignedIn { expiry, .. } => *expiry,
+            _ => TokenExpiry::Fresh,
+        }
+    }
+
+    fn has_live_session(&self) -> bool {
+        self.state
+            .session
+            .as_ref()
+            .is_some_and(|session| !session.phase.is_terminal())
+    }
+
+    fn live_session_id(&self) -> Option<Uuid> {
+        self.state
+            .session
+            .as_ref()
+            .filter(|session| session.phase.is_live())
+            .and_then(|session| session.id)
+    }
+
+    fn session_phase_is_live(&self) -> bool {
+        self.state
+            .session
+            .as_ref()
+            .is_some_and(|session| session.phase.is_live())
+    }
+
+    fn session_is_terminal(&self) -> bool {
+        self.state
+            .session
+            .as_ref()
+            .is_some_and(|session| session.phase.is_terminal())
+    }
+
+    fn invalid(&mut self, message: &str) {
+        // Every refusal on this path (Launch blocked by a live/cleaning-up session, an action that
+        // needs a sign-in it does not have, a stale reattach id, …) used to be diagnosable only by
+        // its absence: nothing about a silently-refused action distinguished it in a log from one
+        // the shell simply never sent. `ProblemKind::InvalidAction` also has no dedicated shell-side
+        // card (`AdmissionFailure` only classifies `noHost`/`quotaExceeded`; other kinds surface
+        // through `LibraryView`'s generic advisory banner instead), so this is often the only trace
+        // a refusal like this leaves at all.
+        crate::log_line!("player: action refused — {message}");
+        self.set_problem(PlayerProblem::new(
+            ProblemKind::InvalidAction,
+            message,
+            false,
+        ));
+    }
+
+    fn media_problem(&mut self, message: String, retryable: bool) {
+        self.set_problem(PlayerProblem::new(ProblemKind::Media, message, retryable));
+    }
+
+    fn set_problem(&mut self, problem: PlayerProblem) {
+        self.state.problem = Some(problem);
+        self.problem_is_informational = false;
+    }
+
+    /// Show `problem` without letting it hold back a later server reason for the session ending
+    /// (see [`Self::problem_slot_free`]): the session goes on, minus what `problem` describes.
+    fn set_informational_problem(&mut self, problem: PlayerProblem) {
+        self.set_problem(problem);
+        self.problem_is_informational = true;
+    }
+
+    /// Whether a server-supplied reason may take the problem slot: nothing is shown, or only an
+    /// informational problem is.
+    fn problem_slot_free(&self) -> bool {
+        self.state.problem.is_none() || self.problem_is_informational
+    }
+
+    /// Extend the admission budget by a server `Retry-After`, capped at
+    /// [`MAX_ADMISSION_GRACE_MS`] because the hint is the server's number and an absurd one must
+    /// not disable the watchdog outright.
+    fn grant_retry_after_grace(&mut self, secs: u64) {
+        self.watchdog.admission_grace_ms = self
+            .watchdog
+            .admission_grace_ms
+            .max(secs.saturating_mul(1_000))
+            .min(MAX_ADMISSION_GRACE_MS);
+    }
+
+    fn record_control_failure(&mut self, error: ControlFailure) {
+        let retry_after_secs = error.retry_after_secs();
+        // Every control failure funnels through here, including the session poll that leaves a
+        // queued launch alive and polling — which is the only place a `Retry-After` can actually
+        // buy the launch more time. Applying it at the launch call sites was pointless: those
+        // branches end the session in the next statement.
+        //
+        // A server that asks for patience gets it. Firing the admission watchdog inside a backoff
+        // the server itself requested would turn its own rate limit into a client-side failure.
+        if let Some(secs) = retry_after_secs {
+            self.grant_retry_after_grace(secs);
+        }
+        self.set_problem(control_problem(&error));
+        let update_required = matches!(error, ControlFailure::Incompatible { .. });
+        // The version gate fires on any bearer request, so a 426 mid-session means the server will
+        // refuse every further call this build makes: the poll, the signaling mint a reattach
+        // needs, the stats and the release itself. Carrying on would only decay into a generic
+        // "recovery exhausted". End the session now, through the ordinary stop path, and keep the
+        // update-required problem rather than the teardown's own annotations replacing it
+        // (P06-017).
+        if update_required
+            && self
+                .state
+                .session
+                .as_ref()
+                .is_some_and(|s| s.phase.is_live())
+        {
+            let problem = self.state.problem.clone();
+            self.stop();
+            if let Some(problem) = problem {
+                let kept = self
+                    .state
+                    .problem
+                    .as_ref()
+                    .is_some_and(|now| now.kind == ProblemKind::Compatibility);
+                if !kept {
+                    self.set_problem(problem);
+                }
+            }
+        }
+    }
+}
+
+/// The problem a control failure is reported as: the one mapping [`Player::record_control_failure`]
+/// publishes, and that a resource which keeps its own failure (P06-097) carries without publishing.
+fn control_problem(error: &ControlFailure) -> PlayerProblem {
+    let retry_after_secs = error.retry_after_secs();
+    let (kind, retryable, session_id) = match error {
+        ControlFailure::Authentication => (ProblemKind::Authentication, false, None),
+        ControlFailure::HttpsRequired { .. } => (ProblemKind::HttpsRequired, false, None),
+        ControlFailure::Incompatible { .. } => (ProblemKind::Compatibility, false, None),
+        ControlFailure::NoHost { refusal, .. } => {
+            (ProblemKind::NoHost, refusal.user_retryable(), None)
+        }
+        ControlFailure::SessionInUse { session_id, .. } => {
+            (ProblemKind::SessionInUse, false, *session_id)
+        }
+        ControlFailure::QuotaExceeded => (ProblemKind::QuotaExceeded, true, None),
+        ControlFailure::SessionGone
+        | ControlFailure::SessionNotReconnectable
+        | ControlFailure::NoDeviceKey => (ProblemKind::Control, false, None),
+        ControlFailure::Other { retryable, .. } => (ProblemKind::Control, *retryable, None),
+    };
+    // Carried separately from `message` so a shell renders the two versions structurally
+    // (NCR-09 story 8) rather than matching them back out of the formatted string.
+    let (min_client_version, latest_client_version) = match error {
+        ControlFailure::Incompatible {
+            min_client_version,
+            latest_client_version,
+            ..
+        } => (min_client_version.clone(), latest_client_version.clone()),
+        _ => (None, None),
+    };
+    // The refusal's typed kind, from the same mapping the retry policy uses. `holder_closing`
+    // is false because a problem is only ever the final answer: a closing wait that ran out
+    // reports the plain `HomeInUse` conflict, as `schedule_launch_retry` does.
+    let launch_refusal = launch_outcome(error, 0, false, None).map(|outcome| outcome.kind);
+    let home_in_use_reason = match error {
+        ControlFailure::SessionInUse { reason, .. } => *reason,
+        _ => None,
+    };
+    PlayerProblem {
+        launch_failure: None,
+        launch_refusal,
+        home_in_use_reason,
+        kind,
+        message: error.to_string(),
+        retryable,
+        session_id,
+        retry_after_secs,
+        min_client_version,
+        latest_client_version,
+        server_failure: None,
+    }
+}
+
+/// The update-required problem for a 426, with the server's advisory versions carried structurally.
+fn compatibility_problem(error: &ControlFailure) -> PlayerProblem {
+    let (min_client_version, latest_client_version) = match error {
+        ControlFailure::Incompatible {
+            min_client_version,
+            latest_client_version,
+            ..
+        } => (min_client_version.clone(), latest_client_version.clone()),
+        _ => (None, None),
+    };
+    PlayerProblem {
+        launch_failure: None,
+        launch_refusal: None,
+        kind: ProblemKind::Compatibility,
+        message: error.to_string(),
+        retryable: false,
+        session_id: None,
+        retry_after_secs: None,
+        min_client_version,
+        latest_client_version,
+        server_failure: None,
+        home_in_use_reason: None,
+    }
+}
+
+/// Wipe a password a `SignIn` carried. Every path that consumes the action ends here.
+fn wipe_password(password: &mut String) {
+    zeroize::Zeroize::zeroize(password);
+    #[cfg(test)]
+    PASSWORDS_WIPED.with(|wiped| wiped.set(wiped.get() + 1));
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many `SignIn` passwords this thread's players have wiped.
+    pub(crate) static PASSWORDS_WIPED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Index of `peer` in the per-peer recovery flags.
+fn peer_slot(peer: PeerConnection) -> usize {
+    match peer {
+        PeerConnection::Video => 0,
+        PeerConnection::Audio => 1,
+    }
+}
+
+/// `peer` as the protocol names it, for messages and logs.
+fn peer_name(peer: PeerConnection) -> &'static str {
+    match peer {
+        PeerConnection::Video => "video",
+        PeerConnection::Audio => "audio",
+    }
+}
+
+/// Exponential backoff for reattach attempt `attempt` (1-based), capped.
+fn backoff_delay_ms(attempt: u8) -> u64 {
+    let shift = u32::from(attempt.saturating_sub(1)).min(16);
+    REATTACH_BASE_BACKOFF_MS
+        .saturating_mul(1u64 << shift)
+        .min(MAX_REATTACH_BACKOFF_MS)
+}
+
+impl<T: HttpTransport + Send + 'static> ControlPlane for ControlClient<T> {
+    fn set_request_limit(&mut self, limit: Option<Duration>) {
+        ControlClient::set_request_limit(self, limit);
+    }
+
+    fn restore_session(
+        &mut self,
+        access_token: &str,
+        expires_at_unix_ms: Option<i64>,
+    ) -> Result<SignInResult, ControlFailure> {
+        let expires_at = expires_at_unix_ms.and_then(chrono::DateTime::from_timestamp_millis);
+        self.restore_token(access_token, expires_at);
+        // `GET /v1/me` is the confirmation: it is the cheapest call that proves the token is still
+        // accepted *and* returns the account the rest of the state is keyed on.
+        match self.me() {
+            Ok(user) => Ok(SignInResult {
+                account: Account {
+                    id: user.id,
+                    email: user.email,
+                    username: user.username,
+                },
+                // The version advisories ride the login response only. A restored session carries
+                // none rather than a stale copy — the next real sign-in supplies them.
+                minimum_client_version: None,
+                latest_client_version: None,
+                expires_at_unix_ms,
+            }),
+            Err(error) => {
+                let failure = map_api_error(error);
+                // Only the server's own refusal proves the token dead. A restore that never got
+                // an answer (no route, a timeout, a 5xx, a version gate) says nothing about the
+                // token, so it stays held and `session_token` keeps returning it: a shell that
+                // writes back what `session_token` returns must not delete a good token because
+                // the network was down at launch.
+                if matches!(failure, ControlFailure::Authentication) {
+                    self.forget_token();
+                }
+                Err(failure)
+            }
+        }
+    }
+
+    fn session_token(&self) -> Option<SessionToken> {
+        self.access_token().map(|token| SessionToken {
+            access_token: token.to_string(),
+            expires_at_unix_ms: self.token_expires_at().map(|at| at.timestamp_millis()),
+        })
+    }
+
+    fn sign_in(&mut self, email: &str, password: &str) -> Result<SignInResult, ControlFailure> {
+        let response = self.login(email, password).map_err(map_api_error)?;
+        Ok(SignInResult {
+            account: Account {
+                id: response.user.id,
+                email: response.user.email,
+                username: response.user.username,
+            },
+            minimum_client_version: response.min_client_version,
+            latest_client_version: response.latest_client_version,
+            expires_at_unix_ms: response.expires_at.map(|at| at.timestamp_millis()),
+        })
+    }
+
+    fn sign_out(&mut self) -> Result<(), ControlFailure> {
+        // Revoke with the token first, then forget it whatever the server said: "sign out"
+        // means this client holds no token afterwards. `logout` drops it only on success, so a
+        // revoke that could not be delivered (offline, a 5xx) used to leave it held, and a shell
+        // that writes back `session_token` after each publish would store it again.
+        let revoked = self.logout().map_err(map_api_error);
+        self.forget_token();
+        revoked
+    }
+
+    fn report_capabilities(&mut self, capabilities: &Capabilities) -> Result<(), ControlFailure> {
+        let Some(device_key) = self.device_key().map(str::to_string) else {
+            return Err(ControlFailure::NoDeviceKey);
+        };
+        let report = capabilities.clone().into_device_report(device_key);
+        let outcome = self.post_device_capabilities(&report);
+        // What the server was told and whether it stored it: the launch options' PyroWave row
+        // is computed from the stored report, so this is the line that explains it. No body,
+        // key, token or address: only the status and the two claims PyroWave needs.
+        crate::log_line!(
+            "player: capability report POST {} (webtransport: {}, webgpu: {})",
+            match &outcome {
+                Ok(()) => "stored".to_owned(),
+                Err(error) => format!("not stored: {}", api_error_status(error)),
+            },
+            capabilities.claims_webtransport(),
+            capabilities.claims_webgpu(),
+        );
+        outcome.map_err(map_api_error)
+    }
+
+    fn load_library(&mut self) -> Result<Vec<LibraryItem>, ControlFailure> {
+        self.list_apps().map_err(map_api_error).map(|items| {
+            items
+                .into_iter()
+                .map(|item| LibraryItem {
+                    advertised_stream: Some(advertised_stream(&item)),
+                    id: item.id,
+                    name: item.name,
+                    description: item.description,
+                    cover_url: item.cover_url,
+                    hero_url: item.hero_url,
+                    logo_url: item.logo_url,
+                    favourite: item.favourite,
+                    kind: item.kind.into(),
+                    genres: item.genres,
+                    added_at_unix_ms: item.added_at.map(|at| at.timestamp_millis()),
+                    external_source: item.external_source.to_string(),
+                    parent_app_id: item.parent_app_id,
+                    details: AppDetails {
+                        developer: item.developer,
+                        publisher: item.publisher,
+                        release_date: item.release_date,
+                        controller_support: item.controller_support.map(|c| c.to_string()),
+                        profile_pin: (item.profile_policy
+                            != crate::api::generated::ProfilePolicy::Inherit)
+                            .then_some(item.default_profile_id)
+                            .flatten(),
+                        profile_forced: item.profile_policy
+                            == crate::api::generated::ProfilePolicy::Force,
+                    },
+                })
+                .collect()
+        })
+    }
+
+    fn set_favourite(&mut self, app_id: Uuid, favourite: bool) -> Result<(), ControlFailure> {
+        let app_id = app_id.to_string();
+        if favourite {
+            self.favourite_app(&app_id).map_err(map_api_error)
+        } else {
+            self.unfavourite_app(&app_id).map_err(map_api_error)
+        }
+    }
+
+    fn load_highlights(&mut self) -> Result<Vec<HighlightItem>, ControlFailure> {
+        let response = self.highlights().map_err(map_api_error)?;
+        Ok(response
+            .items
+            .into_iter()
+            .map(|item| HighlightItem {
+                app_id: item.app_id,
+                reason: item.reason.into(),
+                session_id: item.session_id,
+                session_started_at_unix_ms: item.session_started_at.map(|at| at.timestamp_millis()),
+                play_seconds: item.play_seconds,
+                last_played_at_unix_ms: item.last_played_at.map(|at| at.timestamp_millis()),
+            })
+            .collect())
+    }
+
+    fn load_profiles(&mut self) -> Result<Vec<ProfileOption>, ControlFailure> {
+        let response = self.profiles().map_err(map_api_error)?;
+        Ok(project_profiles(response))
+    }
+
+    fn load_app_profiles(&mut self, app_id: Uuid) -> Result<Vec<ProfileOption>, ControlFailure> {
+        self.load_app_menu(app_id).map(|menu| menu.profiles)
+    }
+
+    fn load_app_menu(&mut self, app_id: Uuid) -> Result<ProfileMenu, ControlFailure> {
+        let response = self.app_profiles(app_id).map_err(map_api_error)?;
+        let network_measured = match response.confidence {
+            crate::api::ProfilesResponseConfidence::High => Some(true),
+            crate::api::ProfilesResponseConfidence::Low => Some(false),
+            crate::api::ProfilesResponseConfidence::Unknown(_) => None,
+        };
+        Ok(ProfileMenu {
+            profiles: project_profiles(response),
+            network_measured,
+        })
+    }
+
+    fn list_sessions(&mut self) -> Result<Vec<SessionRecord>, ControlFailure> {
+        let list = ControlClient::list_sessions(self, None, None).map_err(map_api_error)?;
+        Ok(list.items.into_iter().map(project_session).collect())
+    }
+
+    fn launch(
+        &mut self,
+        intent: &LaunchIntent,
+        cancel: &CancellationToken,
+    ) -> Result<LaunchResult, ControlFailure> {
+        // This transport blocks, so the token can only be honoured at the boundaries. An async
+        // transport polls it mid-flight; policy re-checks it on return either way, so a cancelled
+        // launch is never left half-applied.
+        if cancel.is_cancelled() {
+            return Err(ControlFailure::other("launch cancelled", false));
+        }
+        let request = intent.request();
+        let response = ControlClient::launch(self, &request).map_err(map_api_error)?;
+        let mut session = project_session(response.session);
+        // `transport_options` only ever accompanies a WebTransport session. If a server sends
+        // them, believe them over `session.transport`: an absent field must not read as the
+        // WebRTC default, and `webrtc` alongside a WebTransport token is contradictory. Either
+        // way the safe reading is that a transport this client cannot play is on offer.
+        if response.transport_options.is_some() {
+            session.transport = Some("webtransport".to_string());
+        }
+        let webtransport = response.transport_options.map(|options| {
+            let coords = options.webtransport;
+            WebTransportCoordinates {
+                url: coords.url,
+                token: coords.token,
+                cert_hashes: coords
+                    .cert_hashes
+                    .into_iter()
+                    .map(|hash| (hash.algorithm.to_string(), hash.value))
+                    .collect(),
+            }
+        });
+        Ok(LaunchResult {
+            session,
+            signaling: project_signaling(response.signaling),
+            webtransport,
+        })
+    }
+
+    fn session(&mut self, session_id: Uuid) -> Result<SessionRecord, ControlFailure> {
+        self.get_session(&session_id.to_string())
+            .map(project_session)
+            .map_err(map_api_error)
+    }
+
+    fn swap_app(&mut self, session_id: Uuid, app_id: Uuid) -> Result<(), ControlFailure> {
+        self.swap_session(&session_id.to_string(), app_id)
+            .map(|_| ())
+            .map_err(map_api_error)
+    }
+
+    fn mint_signaling(&mut self, session_id: Uuid) -> Result<SignalingCoordinates, ControlFailure> {
+        ControlClient::mint_signaling(self, &session_id.to_string())
+            .map(project_signaling)
+            .map_err(map_api_error)
+    }
+
+    fn report_health(
+        &mut self,
+        session_id: Uuid,
+        samples: &[HealthSample],
+    ) -> Result<(), ControlFailure> {
+        let device_key = self.device_key().map(str::to_string);
+        let items = samples
+            .iter()
+            .map(|sample| project_health_sample(sample, device_key.clone()))
+            .collect();
+        self.post_session_stats(&session_id.to_string(), &StatsRequest::native(items))
+            .map_err(map_api_error)
+    }
+
+    fn report_clock_offset(
+        &mut self,
+        session_id: Uuid,
+        client_offset_ms: f64,
+        uncertainty_ms: f64,
+    ) -> Result<(), ControlFailure> {
+        self.post_session_trace_clock(&session_id.to_string(), client_offset_ms, uncertainty_ms)
+            .map_err(map_api_error)
+    }
+
+    fn report_trace_events(
+        &mut self,
+        session_id: Uuid,
+        events: &[crate::trace_events::TraceEvent],
+    ) -> Result<(), ControlFailure> {
+        self.post_session_trace_events(&session_id.to_string(), events)
+            .map_err(map_api_error)
+    }
+
+    fn stop(&mut self, session_id: Uuid) -> Result<(), ControlFailure> {
+        self.delete_session(&session_id.to_string())
+            .map_err(map_api_error)
+    }
+
+    fn stop_returning_record(
+        &mut self,
+        session_id: Uuid,
+    ) -> Result<Option<SessionRecord>, ControlFailure> {
+        self.delete_session_returning(&session_id.to_string())
+            .map(|session| session.map(project_session))
+            .map_err(map_api_error)
+    }
+
+    fn set_credential_transport(&mut self, transport: crate::control::CredentialTransport) {
+        ControlClient::set_credential_transport(self, transport);
+    }
+
+    fn load_account_profile(&mut self) -> Result<UserProfile, ControlFailure> {
+        account::load_account_profile(self)
+    }
+
+    fn change_password(
+        &mut self,
+        current_password: &str,
+        new_password: &str,
+    ) -> Result<(), PasswordChangeError> {
+        account::change_password(self, current_password, new_password)
+    }
+
+    fn list_devices(&mut self) -> Result<Vec<DeviceRecord>, ControlFailure> {
+        account::list_devices(self)
+    }
+
+    fn rename_device(
+        &mut self,
+        device_id: Uuid,
+        name: &str,
+    ) -> Result<DeviceRecord, ControlFailure> {
+        account::rename_device(self, device_id, name)
+    }
+
+    fn revoke_device(&mut self, device_id: Uuid) -> Result<(), ControlFailure> {
+        account::revoke_device(self, device_id)
+    }
+
+    fn set_device_trusted(
+        &mut self,
+        device_id: Uuid,
+        trusted: bool,
+    ) -> Result<DeviceRecord, ControlFailure> {
+        account::set_device_trusted(self, device_id, trusted)
+    }
+
+    fn load_ui_preferences(&mut self) -> Result<UiPreferences, ControlFailure> {
+        account::load_ui_preferences(self)
+    }
+
+    fn update_ui_preferences(
+        &mut self,
+        patch: &UiPreferences,
+    ) -> Result<UiPreferences, ControlFailure> {
+        account::update_ui_preferences(self, patch)
+    }
+
+    fn load_region_input(&mut self) -> Result<RegionInput, ControlFailure> {
+        account::load_region_input(self)
+    }
+
+    fn update_region_input(
+        &mut self,
+        patch: &RegionInputPatch,
+    ) -> Result<RegionInput, ControlFailure> {
+        account::update_region_input(self, patch)
+    }
+
+    fn load_profile_preferences(&mut self) -> Result<ProfilePreferences, ControlFailure> {
+        account::load_profile_preferences(self)
+    }
+
+    fn update_profile_preferences(
+        &mut self,
+        patch: &ProfilePreferencesPatch,
+    ) -> Result<ProfilePreferences, ControlFailure> {
+        account::update_profile_preferences(self, patch)
+    }
+
+    fn load_play_history(&mut self) -> Result<Vec<PlayHistoryEntry>, ControlFailure> {
+        account::load_play_history(self)
+    }
+
+    fn load_storage(&mut self) -> Result<Vec<StorageItem>, ControlFailure> {
+        account::load_storage(self)
+    }
+
+    fn session_history(&mut self, cursor: Option<&str>) -> Result<SessionHistory, ControlFailure> {
+        account::session_history(self, cursor)
+    }
+
+    fn keep_steam_warm(&mut self) -> Result<(), ControlFailure> {
+        account::keep_steam_warm(self)
+    }
+
+    fn update_session_display(
+        &mut self,
+        session_id: Uuid,
+        update: &DisplayUpdate,
+    ) -> Result<SessionRecord, ControlFailure> {
+        account::update_session_display(self, session_id, update)
+    }
+
+    fn load_session_verdict(&mut self, session_id: Uuid) -> Result<SessionVerdict, ControlFailure> {
+        account::load_session_verdict(self, session_id)
+    }
+}
+
+/// Map one `stream_health` window summary onto the two structs [`Player::report_health`] takes
+/// (issue #50). `is_hidden` and `decode_failed` are left at their `HealthInputs` defaults: only a
+/// shell can know either, which is exactly why [`PlayerAction::ReportHealth`] stays open for a
+/// shell to report its own, better-informed sample alongside this automatic one.
+#[cfg(test)]
+fn health_snapshot(
+    summary: &StreamHealth,
+    frame_budget_ms: Option<f64>,
+    codec_mime_type: Option<&str>,
+) -> (HealthInputs, StreamTelemetry) {
+    health_snapshot_in(
+        summary,
+        frame_budget_ms,
+        codec_mime_type,
+        PresentationContext::default(),
+    )
+}
+
+/// [`health_snapshot`] with what the shell said about where the video is shown: `is_hidden` and
+/// `display_refresh_hz` come from it.
+fn health_snapshot_in(
+    summary: &StreamHealth,
+    frame_budget_ms: Option<f64>,
+    codec_mime_type: Option<&str>,
+    presentation: PresentationContext,
+) -> (HealthInputs, StreamTelemetry) {
+    let inputs = HealthInputs {
+        decode_ms: summary.decode_ms.map(|p| p.p50),
+        // The classifier reads the same 10 s window as the HUD's own classification, so the
+        // posted `client_health` and the HUD cannot disagree, and a real stall (when the last
+        // second holds fewer than five intervals, so the cadence block is absent) is still seen.
+        // The one-second block gates key emission only, below.
+        present_sd_ms: summary.present_sigma_ms,
+        present_p95_ms: summary.present_interval_ms.map(|p| p.p95),
+        // Freezes inside the window, not the session total: a total never expires, so the
+        // classifier would stay at `presentation_degrading` for good after two early freezes.
+        freeze_count: summary.freeze_count_window,
+        is_hidden: presentation.hidden,
+        profile_frame_budget_ms: frame_budget_ms,
+        decode_failed: false,
+    };
+    let telemetry = StreamTelemetry {
+        // The aggregator does not track a discrete frame-rate counter; the presentation
+        // interval's own median is the faithful derivation (matches present_fps_median's
+        // definition: fps from the interval that survives a doubled/missed vsync).
+        fps: summary
+            .present_interval_ms
+            .filter(|p| p.p50 > 0.0)
+            .map(|p| 1000.0 / p.p50),
+        rtt_ms: summary.input_rtt_p50_ms,
+        jitter_buffer_ms: summary.jitter_held_ms,
+        // Running totals since the session began (control-api.md: `packets_lost` and
+        // `frames_dropped` are cumulative), not this window's count.
+        packets_lost: summary.packets_lost,
+        frames_dropped: summary
+            .frames_dropped_total
+            .map(|total| i64::try_from(total).unwrap_or(i64::MAX)),
+        // The receive bitrate over the window (the engine's `bytes-received` deltas), as the
+        // contract's integer kbps; the window's median, as the browser posts one poll's delta.
+        bitrate_kbps: summary
+            .bitrate_kbps
+            .filter(|p| p.p50.is_finite() && p.p50 >= 0.0)
+            .map(|p| p.p50.round() as i64),
+        playout_target_ms: summary.jitter_target_ms.filter(|t| t.is_finite()),
+        display_refresh_hz: presentation.display_refresh_hz,
+        // The whole `present_*` block comes from one place and is absent together below five
+        // intervals. `present_fps` (the mean-based legacy key) is not posted at all.
+        present_interval_median_ms: summary.cadence.map(|c| c.median_ms),
+        codec_mime_type: codec_mime_type.map(str::to_string),
+        present_fps_median: summary.cadence.map(|c| c.fps_median),
+        present_interval_max_ms: summary.cadence.map(|c| c.max_ms),
+        present_beat_fraction: summary.cadence.map(|c| c.beat_fraction),
+        present_long_frames: summary.cadence.map(|c| i64::from(c.long_frames)),
+        present_n: summary.cadence.map(|c| i64::from(c.n)),
+        freeze_count_total: summary.freeze_count.map(i64::from),
+        // The classifier inputs above are not wire keys here: sd and p95 are posted from the
+        // one-second block, or not at all.
+        classifier_only_present: true,
+        present_interval_sd_ms: summary.cadence.and_then(|c| c.sigma_ms),
+        present_interval_p95_ms: summary.cadence.map(|c| c.p95_ms),
+        audio_concealed_samples: summary.audio_concealed_samples,
+        audio_concealment_events: summary.audio_concealment_events,
+    };
+    (inputs, telemetry)
+}
+
+fn project_health_sample(
+    sample: &HealthSample,
+    device_key: Option<String>,
+) -> StatsRequestSamplesItem {
+    let result = classify(&sample.inputs);
+    let telemetry = &sample.telemetry;
+    // The wire's sd and p95. The automatic reporter posts the one-second block's; a shell-reported
+    // sample posts its own inputs, but not when it says it saw fewer than five intervals.
+    let wire_sd_p95 = if telemetry.classifier_only_present {
+        (
+            telemetry.present_interval_sd_ms,
+            telemetry.present_interval_p95_ms,
+        )
+    } else if telemetry
+        .present_n
+        .is_some_and(|n| n < crate::stream_health::MIN_CADENCE_INTERVALS as i64)
+    {
+        (None, None)
+    } else {
+        (sample.inputs.present_sd_ms, sample.inputs.present_p95_ms)
+    };
+    let metrics = BrowserMetrics {
+        bitrate_kbps: telemetry.bitrate_kbps,
+        decode_ms: sample.inputs.decode_ms,
+        fps: telemetry.fps,
+        frames_dropped: telemetry.frames_dropped,
+        // The running total on the wire; the classifier above saw the windowed count.
+        freeze_count: telemetry
+            .freeze_count_total
+            .or(Some(i64::from(sample.inputs.freeze_count))),
+        is_hidden: Some(i64::from(sample.inputs.is_hidden)),
+        jitter_buffer_ms: telemetry.jitter_buffer_ms,
+        packets_lost: telemetry.packets_lost,
+        present_interval_median_ms: telemetry.present_interval_median_ms,
+        present_interval_max_ms: telemetry.present_interval_max_ms,
+        present_beat_fraction: telemetry.present_beat_fraction,
+        present_long_frames: telemetry.present_long_frames,
+        present_n: telemetry.present_n,
+        present_fps_median: telemetry.present_fps_median,
+        audio_concealed_samples: telemetry.audio_concealed_samples,
+        audio_concealment_events: telemetry.audio_concealment_events,
+        present_interval_p95_ms: wire_sd_p95.1,
+        present_interval_sd_ms: wire_sd_p95.0,
+        rtt_ms: telemetry.rtt_ms,
+        playout_target_ms: telemetry.playout_target_ms,
+        display_refresh_hz: telemetry.display_refresh_hz,
+        ..Default::default()
+    };
+    StatsRequestSamplesItem {
+        client_health: Some(project_health(result.class)),
+        client_health_reason: (!result.reason.is_empty()).then_some(result.reason),
+        codec_mime_type: telemetry.codec_mime_type.clone(),
+        device_key,
+        metrics,
+        ts_unix_ms: sample.observed_at_unix_ms,
+    }
+}
+
+/// Whether a profile may be offered as a launch option: it has a rung this build can decode, or
+/// the server sent it with no rungs at all (an older server). Shared by every projection of
+/// `GET /v1/me/profiles` so none of them can offer a profile made only of unrecognized codecs
+/// (for example `pyrowave`; ACC-35 / P06-009).
+pub(crate) fn profile_is_offerable(profile: &crate::api::LaunchProfileEvaluation) -> bool {
+    profile.rungs.is_empty()
+        || profile
+            .rungs
+            .iter()
+            .any(|rung| !matches!(rung.codec, crate::api::CatalogCodec::Unknown(_)))
+}
+
+/// Project a whole `GET /v1/me/profiles` response into launch options.
+///
+/// Profiles that are not offerable are dropped. If that removes the profile the server
+/// recommended, the recommendation falls to the tallest, then fastest, then highest-bitrate
+/// *eligible* remaining profile by nominal size; if none is eligible, nothing is recommended.
+fn project_profiles(response: crate::api::ProfilesResponse) -> Vec<ProfileOption> {
+    let recommended_id = response.recommended_id;
+    let mut scored: Vec<((i64, i64, i64), ProfileOption)> = response
+        .profiles
+        .into_iter()
+        .filter(profile_is_offerable)
+        .map(|profile| {
+            let score = (
+                profile.nominal.height,
+                profile.nominal.fps,
+                profile.nominal.bitrate_kbps,
+            );
+            let option = project_profile(profile, &recommended_id)
+                .expect("an offerable profile always projects");
+            (score, option)
+        })
+        .collect();
+    // This fallback sees the server's verdicts only: a risky ladder is still `eligible: false`
+    // here (the player resolves it against the decoders later), so it is never promoted to the
+    // recommendation. That is the safe side, and matches the server, whose `recommended_id`
+    // only ever names a fully eligible profile.
+    if !scored.iter().any(|(_, option)| option.recommended) {
+        let best = scored
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, option))| option.eligible)
+            .max_by_key(|(_, (score, _))| *score)
+            .map(|(index, _)| index);
+        if let Some(index) = best {
+            scored[index].1.recommended = true;
+        }
+    }
+    scored.into_iter().map(|(_, option)| option).collect()
+}
+
+/// Project one `GET /v1/me/profiles` profile into the domain shape, or `None` when it must not be
+/// offered as a launch option.
+///
+/// A rung whose codec this build does not recognize cannot be decoded here, so it is dropped rather
+/// than shown as a choice with no codec. A profile left with no recognized rung is dropped with
+/// them ([`profile_is_offerable`]).
+///
+/// When a rung was dropped, a server `eligible`/`risky` verdict may have been computed from it, so
+/// eligibility is derived from the surviving rungs instead (the profile is eligible only if its
+/// first surviving rung is). A server `ineligible` verdict stands either way: it says no rung is
+/// eligible, and the server refuses a launch naming such a profile. With nothing dropped the
+/// server's verdict is used unchanged.
+///
+/// A `risky` verdict is not flattened into `ineligible`: it is kept as [`ProfileOption::risky`]
+/// with `eligible: false`, and the player resolves it against the device's confirmed decoders
+/// ([`resolve_profile_eligibility`]). This projection has no capability report to resolve it with.
+fn project_profile(
+    profile: crate::api::LaunchProfileEvaluation,
+    recommended_id: &str,
+) -> Option<ProfileOption> {
+    if !profile_is_offerable(&profile) {
+        return None;
+    }
+    let sent_rungs = profile.rungs.len();
+    let mut rungs: Vec<ProfileRung> = profile
+        .rungs
+        .into_iter()
+        .map(project_profile_rung)
+        .filter(|rung| rung.codec.is_some())
+        .collect();
+    rungs.sort_by_key(|rung| rung.position);
+    let server_eligible = matches!(
+        profile.eligibility,
+        crate::api::LaunchProfileEvaluationEligibility::Eligible
+    );
+    let server_risky = matches!(
+        profile.eligibility,
+        crate::api::LaunchProfileEvaluationEligibility::Risky
+    );
+    let server_ineligible = matches!(
+        profile.eligibility,
+        crate::api::LaunchProfileEvaluationEligibility::Ineligible
+    );
+    let eligible = if rungs.len() < sent_rungs {
+        // `ineligible` means no rung is (control-api.md: a launch profile is eligible if ANY
+        // rung is), and the server refuses a launch naming it with `409 profile_ineligible`, so
+        // the survivors never outvote it. Otherwise the verdict may be the dropped top rung's.
+        !server_ineligible && rungs.first().is_some_and(|rung| rung.eligible)
+    } else {
+        // `risky` is not `eligible`: the server is saying this device probably cannot sustain the
+        // rung, and offering it as a clean choice hides that. Whether another rung of the ladder
+        // can stand in is the player's call, once it knows what this device decodes.
+        server_eligible
+    };
+    let nominal = ProfileNominal {
+        width: u32::try_from(profile.nominal.width).unwrap_or_default(),
+        height: u32::try_from(profile.nominal.height).unwrap_or_default(),
+        fps: u32::try_from(profile.nominal.fps).unwrap_or_default(),
+        bitrate_kbps: u32::try_from(profile.nominal.bitrate_kbps).unwrap_or_default(),
+    };
+    let (reason_codes, reasons) = profile
+        .reasons
+        .into_iter()
+        .map(|reason| (reason.code, reason.message))
+        .unzip();
+    let pyrowave = profile.pyrowave.map(|p| ProfilePyroWave {
+        mode: p.mode.to_string(),
+        available: p.available,
+        reason: p.reason,
+        auto: p.auto,
+        auto_reason: p.auto_reason,
+    });
+    Some(ProfileOption {
+        pyrowave,
+        eligible,
+        risky: server_risky && !eligible,
+        recommended: recommended_id == profile.id,
+        reasons,
+        reason_codes,
+        nominal,
+        rungs,
+        name: profile.display_name,
+        id: profile.id,
+    })
+}
+
+/// Resolve every [`ProfileOption::risky`] profile against the decoders this device confirmed
+/// (ACC-141).
+///
+/// Quasar rates a launch profile by its top rung, so a `1080p60` ladder of AV1 > HEVC > H.264 is
+/// `risky` ("client does not accept this rung's codec") on a device that reports no AV1, even
+/// though its HEVC and H.264 rungs are `eligible`. Leaving it unselectable hid every 1080p+ tier
+/// on such a device. A risky profile is offered when at least one of its rungs is cleanly
+/// eligible (neither `risky` nor `ineligible`: a risky rung is still one the device probably
+/// cannot sustain) **and** this device decodes it: its codec, at its height
+/// ([`rung_fits_decoder`]). A profile risky for a reason no rung escapes (marginal bandwidth on
+/// every rung) stays unselectable, as does every risky profile before a decoder report exists.
+///
+/// Server-`eligible` and server-`ineligible` profiles are not touched. The derivation reads only
+/// the rungs, the `risky` flag and the decoder report, so it is safe to repeat when the decoders
+/// change.
+fn resolve_profile_eligibility(
+    profiles: &mut [ProfileOption],
+    decodable: Option<crate::capability::CodecMap>,
+    decode_heights: [u32; 3],
+) {
+    for profile in profiles.iter_mut().filter(|profile| profile.risky) {
+        profile.eligible = profile
+            .rungs
+            .iter()
+            .any(|rung| rung_is_clean(rung) && rung_fits_decoder(rung, decodable, decode_heights));
+    }
+}
+
+/// Whether this device confirmed it decodes `rung`: its codec, at a nonzero height no taller than
+/// that codec's confirmed bound. The same bound `Player::launch_manual` and the shells' launch
+/// options (`launch_options::selectable`) enforce.
+fn rung_fits_decoder(
+    rung: &ProfileRung,
+    decodable: Option<crate::capability::CodecMap>,
+    decode_heights: [u32; 3],
+) -> bool {
+    codec_decodable(decodable, rung.codec.as_ref())
+        && rung.height > 0
+        && rung.height <= launch_height_for_codec(decode_heights, rung.codec.clone())
+}
+
+/// The server rated this rung `eligible`: not `risky`, not `ineligible`.
+fn rung_is_clean(rung: &ProfileRung) -> bool {
+    rung.eligible && !rung.risky
+}
+
+/// Whether this device confirmed it decodes `codec`. Nothing is decodable before a report, and a
+/// codec this build does not recognize never is.
+fn codec_decodable(
+    decodable: Option<crate::capability::CodecMap>,
+    codec: Option<&PlayerCodec>,
+) -> bool {
+    decodable.is_some_and(|caps| match codec {
+        Some(PlayerCodec::H264) => caps.h264,
+        Some(PlayerCodec::H265) => caps.hevc,
+        Some(PlayerCodec::Av1) => caps.av1,
+        None => false,
+    })
+}
+
+/// Project one `GET /v1/me/profiles` rung (`ProfileEvaluation`) into the domain shape.
+fn project_profile_rung(rung: crate::api::ProfileEvaluation) -> ProfileRung {
+    let codec = match rung.codec {
+        crate::api::CatalogCodec::H264 => Some(PlayerCodec::H264),
+        crate::api::CatalogCodec::Hevc => Some(PlayerCodec::H265),
+        crate::api::CatalogCodec::Av1 => Some(PlayerCodec::Av1),
+        crate::api::CatalogCodec::Unknown(_) => None,
+    };
+    let (reason_codes, reasons) = rung
+        .reasons
+        .into_iter()
+        .map(|reason| (reason.code, reason.message))
+        .unzip();
+    ProfileRung {
+        position: rung.position.get(),
+        codec,
+        width: u32::try_from(rung.width).unwrap_or_default(),
+        height: u32::try_from(rung.height).unwrap_or_default(),
+        fps: u32::try_from(rung.fps).unwrap_or_default(),
+        bitrate_kbps: u32::try_from(rung.nominal_bitrate_kbps).unwrap_or_default(),
+        eligible: matches!(
+            rung.eligibility,
+            crate::api::ProfileEvaluationEligibility::Eligible
+        ),
+        risky: matches!(
+            rung.eligibility,
+            crate::api::ProfileEvaluationEligibility::Risky
+        ),
+        reasons,
+        reason_codes,
+    }
+}
+
+/// What the library advertises for one app: the `display_stream` the server resolved through the
+/// launch profile, or the app's `default_*` columns when no profile resolved one.
+fn advertised_stream(item: &crate::api::AppListItem) -> StreamDescription {
+    // An app's advertised (pre-launch) `display_stream` never carries a rung table or an
+    // external-resize verdict — those describe a *running* session's stream (`Session.stream`),
+    // not the library's advertisement of one. See `project_session` for the running-session shape.
+    match item.display_stream.as_ref() {
+        Some(stream) => StreamDescription {
+            width: u32::try_from(stream.width).unwrap_or_default(),
+            height: u32::try_from(stream.height).unwrap_or_default(),
+            fps: u32::try_from(stream.fps).unwrap_or_default(),
+            bitrate_kbps: u32::try_from(stream.bitrate_kbps).unwrap_or_default(),
+            codec: None,
+            microphone_granted: false,
+            rungs: Vec::new(),
+            external_resize_supported: None,
+            external_width: None,
+            external_height: None,
+            external_owner: None,
+            render_width: None,
+            render_height: None,
+            ui_scale: None,
+        },
+        None => StreamDescription {
+            width: u32::try_from(item.default_width).unwrap_or_default(),
+            height: u32::try_from(item.default_height).unwrap_or_default(),
+            fps: u32::try_from(item.default_fps).unwrap_or_default(),
+            bitrate_kbps: u32::try_from(item.default_bitrate_kbps).unwrap_or_default(),
+            codec: None,
+            microphone_granted: false,
+            rungs: Vec::new(),
+            external_resize_supported: None,
+            external_width: None,
+            external_height: None,
+            external_owner: None,
+            render_width: None,
+            render_height: None,
+            ui_scale: None,
+        },
+    }
+}
+
+/// A revoked entitlement outranks a game exit: it says why the user lost the session, while
+/// `game_exited` is only the last thing the in-container app reported before it ended. Unknown
+/// values of either field read as absent, as the protocol requires.
+fn session_end_reason(session: &crate::control::Session) -> Option<SessionEndReason> {
+    use crate::api::generated::{SessionAppLaunchState, SessionStopReason};
+    if matches!(
+        session.stop_reason,
+        Some(SessionStopReason::EntitlementRevoked)
+    ) {
+        return Some(SessionEndReason::EntitlementRevoked);
+    }
+    matches!(
+        session.app_launch_state,
+        Some(SessionAppLaunchState::GameExited)
+    )
+    .then_some(SessionEndReason::GameExited)
+}
+
+fn unsupported_transport_problem(transport: &str) -> PlayerProblem {
+    PlayerProblem::new(
+        ProblemKind::UnsupportedTransport,
+        format!("the server chose the {transport:?} transport, which this client does not support"),
+        false,
+    )
+}
+
+/// Absent means an older server, which only ever had WebRTC.
+fn transport_is_webrtc(transport: Option<&str>) -> bool {
+    transport.is_none_or(|transport| transport == "webrtc")
+}
+
+fn project_session(session: crate::control::Session) -> SessionRecord {
+    let end_reason = session_end_reason(&session);
+    let launch = record_launch(&session);
+    let state = match session.state {
+        ApiSessionState::Pending => ServerSessionState::Pending,
+        ApiSessionState::Assigned => ServerSessionState::Assigned,
+        ApiSessionState::Starting => ServerSessionState::Starting,
+        ApiSessionState::Running => ServerSessionState::Running,
+        ApiSessionState::Stopping => ServerSessionState::Stopping,
+        ApiSessionState::Stopped => ServerSessionState::Stopped,
+        ApiSessionState::Failed => ServerSessionState::Failed,
+        ApiSessionState::Unknown(other) => ServerSessionState::Unknown(other),
+    };
+    // An unmodelled codec is reported as "no codec known", never as a wrong one.
+    let codec = session.stream.codec.and_then(|codec| match codec {
+        ApiCodec::H264 => Some(PlayerCodec::H264),
+        ApiCodec::H265 => Some(PlayerCodec::H265),
+        ApiCodec::Av1 => Some(PlayerCodec::Av1),
+        ApiCodec::Unknown(_) => None,
+    });
+    // Amendment 84: the render size is a pair; half of one, or a non-positive side, is unknown.
+    let render_size = session
+        .stream
+        .render_width
+        .zip(session.stream.render_height)
+        .and_then(|(w, h)| Some((u32::try_from(w).ok()?, u32::try_from(h).ok()?)))
+        .filter(|&(w, h)| w > 0 && h > 0);
+    SessionRecord {
+        stream_profile_id: session.stream_profile_id,
+        id: session.id,
+        app_id: session.app_id,
+        state,
+        state_detail: session.state_detail,
+        stream: StreamDescription {
+            width: u32::try_from(session.stream.width).unwrap_or_default(),
+            height: u32::try_from(session.stream.height).unwrap_or_default(),
+            fps: u32::try_from(session.stream.fps).unwrap_or_default(),
+            bitrate_kbps: u32::try_from(session.stream.bitrate_kbps).unwrap_or_default(),
+            codec,
+            microphone_granted: session.stream.mic.unwrap_or(false),
+            rungs: session
+                .stream
+                .rungs
+                .iter()
+                .filter_map(|pair| {
+                    let [width, height] = *pair;
+                    Some((u32::try_from(width).ok()?, u32::try_from(height).ok()?))
+                })
+                .collect(),
+            external_resize_supported: session.stream.external_resize_supported,
+            external_width: session
+                .stream
+                .external_width
+                .and_then(|w| u32::try_from(w).ok()),
+            external_height: session
+                .stream
+                .external_height
+                .and_then(|h| u32::try_from(h).ok()),
+            external_owner: session.stream.external_owner.map(ExternalOwner::from),
+            render_width: render_size.map(|(width, _)| width),
+            render_height: render_size.map(|(_, height)| height),
+            ui_scale: session.stream.ui_scale.and_then(UiScale::from_f64),
+        },
+        started_at_unix_ms: session.started_at.map(|at| at.timestamp_millis()),
+        host_id: session.host_id,
+        end_reason,
+        error_message: session.error_message,
+        transport: session.transport.map(|transport| match transport {
+            ApiTransport::Webrtc => "webrtc".to_string(),
+            ApiTransport::Webtransport => "webtransport".to_string(),
+            ApiTransport::Unknown(other) => other,
+        }),
+        launch,
+    }
+}
+
+/// The record's launch fields (U7). `app booting` is the agent's detail on a `running` record
+/// (`control-api.md` #484 §3.2) as well as `app_launch_state: starting`; the shader figure counts
+/// only while booting, as the web client reads it (`launchProgress.ts`).
+fn record_launch(session: &crate::control::Session) -> RecordLaunch {
+    use crate::api::generated::{LaunchProgressStep, SessionAppLaunchState};
+    let app_booting = matches!(
+        session.app_launch_state,
+        Some(SessionAppLaunchState::Starting)
+    ) || (session.state == ApiSessionState::Running
+        && session.state_detail.as_deref() == Some("app booting"));
+    let shader_percent = session
+        .launch_progress
+        .as_ref()
+        .filter(|progress| app_booting && progress.step == LaunchProgressStep::Shaders)
+        .map(|progress| u8::try_from(progress.percent.clamp(0, 100)).unwrap_or(0));
+    RecordLaunch {
+        app_booting,
+        shader_percent,
+        failure_code: session
+            .failure_code
+            .clone()
+            .filter(|code| !code.trim().is_empty()),
+        app_log_tail: session
+            .app_log_tail
+            .clone()
+            .filter(|tail| !tail.trim().is_empty()),
+    }
+}
+
+fn project_signaling(coords: SignalingCoords) -> SignalingCoordinates {
+    SignalingCoordinates {
+        url: coords.url,
+        token: coords.token,
+        ice_servers: coords
+            .ice_servers
+            .into_iter()
+            .map(|server| IceServerConfig {
+                urls: server.urls,
+                username: server.username,
+                credential: server.credential,
+            })
+            .collect(),
+    }
+}
+
+fn project_health(class: ClientHealth) -> StatsRequestSamplesItemClientHealth {
+    match class {
+        ClientHealth::Smooth => StatsRequestSamplesItemClientHealth::Smooth,
+        ClientHealth::DecodeDegrading => StatsRequestSamplesItemClientHealth::DecodeDegrading,
+        ClientHealth::PresentationDegrading => {
+            StatsRequestSamplesItemClientHealth::PresentationDegrading
+        }
+        ClientHealth::BackgroundedOrHidden => {
+            StatsRequestSamplesItemClientHealth::BackgroundedOrHidden
+        }
+        ClientHealth::ClientUnsupported => StatsRequestSamplesItemClientHealth::ClientUnsupported,
+    }
+}
+
+/// Rewrite a `home_in_use` whose closing-wait ended (45 s elapsed, or the launch watchdog fired):
+/// the session it names is the one that was closing, probably gone by now, so the problem must not
+/// offer "go to your running session" for it.
+fn drop_closed_holder(error: &mut ControlFailure) {
+    if let ControlFailure::SessionInUse {
+        session_id,
+        message,
+        ..
+    } = error
+    {
+        *session_id = None;
+        message.push_str(" Your previous session was still closing; try again in a moment.");
+    }
+}
+
+/// The production adapter's mapping, exposed so a scripted control plane can produce exactly what
+/// a given HTTP status and error body would.
+impl From<ApiError> for ControlFailure {
+    fn from(error: ApiError) -> Self {
+        map_api_error(error)
+    }
+}
+
+/// A failed request's status for a log line: the HTTP status (and the server's error code) or the
+/// kind of local failure. Never the transport's text, which can name the server.
+fn api_error_status(error: &ApiError) -> String {
+    match error {
+        ApiError::NotAuthenticated => "not signed in".to_owned(),
+        ApiError::Unauthorized => "401".to_owned(),
+        ApiError::Forbidden | ApiError::HttpsRequired { .. } => "403".to_owned(),
+        ApiError::NotFound => "404".to_owned(),
+        ApiError::Validation(_) => "400 validation_failed".to_owned(),
+        ApiError::RateLimited { .. } => "429 rate_limited".to_owned(),
+        ApiError::Conflict { details } => {
+            format!("409 {}", details.code.as_deref().unwrap_or("conflict"))
+        }
+        ApiError::ClientTooOld { .. } => "426 client_too_old".to_owned(),
+        ApiError::Launch { error, .. } => format!("launch refusal: {error}"),
+        ApiError::Server { status, details } => match details.code.as_deref() {
+            Some(code) => format!("{status} {code}"),
+            None => status.to_string(),
+        },
+        ApiError::Transport(_) => "transport failure".to_owned(),
+        ApiError::Decode(_) => "undecodable answer".to_owned(),
+        ApiError::InvalidCredentials => "401 invalid_credentials".to_owned(),
+    }
+}
+
+fn map_api_error(error: ApiError) -> ControlFailure {
+    let retry_after_secs = error.retry_after_secs();
+    let message = error.to_string();
+    match error {
+        ApiError::Unauthorized | ApiError::NotAuthenticated => ControlFailure::Authentication,
+        ApiError::HttpsRequired { message } => ControlFailure::HttpsRequired { message },
+        // The server does not have this session. For a release that is success, not an error —
+        // see `ControlFailure::is_session_gone`.
+        ApiError::NotFound => ControlFailure::SessionGone,
+        ApiError::ClientTooOld {
+            min_client_version,
+            latest_client_version,
+        } => ControlFailure::Incompatible {
+            message,
+            // The error type substitutes a placeholder when a server omits the floor; a typed
+            // version field must not carry a non-version string to a shell.
+            min_client_version: (min_client_version != crate::control::MIN_VERSION_UNKNOWN)
+                .then_some(min_client_version),
+            latest_client_version,
+        },
+        ApiError::Launch {
+            error: LaunchError::SessionQuotaExceeded,
+            ..
+        } => ControlFailure::QuotaExceeded,
+        ApiError::Launch {
+            error:
+                launch_error @ (LaunchError::NoHostAvailable
+                | LaunchError::CapacityExhausted
+                | LaunchError::HostNotReady),
+            reason,
+            message: server_message,
+            ..
+        } => ControlFailure::NoHost {
+            retry_after_secs,
+            refusal: match launch_error {
+                LaunchError::CapacityExhausted => {
+                    LaunchRefusal::from_capacity_reason(reason.as_deref())
+                }
+                LaunchError::HostNotReady => LaunchRefusal::HostNotReady,
+                _ => LaunchRefusal::from_no_host_reason(reason.as_deref()),
+            },
+            message: server_message,
+        },
+        // `home_in_use` is the one conflict with an affordance behind it: the server names the
+        // session that holds the home, so the shell can offer to go there instead of dead-ending.
+        ApiError::Conflict { ref details } if details.code.as_deref() == Some("home_in_use") => {
+            ControlFailure::SessionInUse {
+                session_id: details.session_id,
+                message: details
+                    .message
+                    .clone()
+                    .unwrap_or_else(|| "another session is already running".to_string()),
+                reason: HomeInUseReason::from_wire(details.reason.as_deref()),
+            }
+        }
+        ApiError::Conflict { ref details }
+            if details.code.as_deref() == Some("session_not_reconnectable") =>
+        {
+            ControlFailure::SessionNotReconnectable
+        }
+        ApiError::RateLimited { .. } | ApiError::Transport(_) | ApiError::Server { .. } => {
+            ControlFailure::Other {
+                message,
+                retryable: true,
+                retry_after_secs,
+            }
+        }
+        _ => ControlFailure::Other {
+            message,
+            retryable: false,
+            retry_after_secs,
+        },
+    }
+}
+
+/// Compare stable numeric semver cores without making pre-release spelling part of compatibility
+/// policy.
+///
+/// Returns `None` when either version is not a plain `MAJOR.MINOR.PATCH` core — an unparsable
+/// server advisory must never hard-gate an otherwise usable client, so every caller treats `None`
+/// as "no opinion" rather than as "older".
+pub fn version_is_older(current: &str, minimum: &str) -> Option<bool> {
+    fn core(version: &str) -> Option<[u64; 3]> {
+        let version = version.strip_prefix('v').unwrap_or(version);
+        let numeric = version.split(['-', '+']).next()?;
+        let mut parts = numeric.split('.');
+        let parsed = [
+            parts.next()?.parse().ok()?,
+            parts.next()?.parse().ok()?,
+            parts.next()?.parse().ok()?,
+        ];
+        parts.next().is_none().then_some(parsed)
+    }
+    Some(core(current)? < core(minimum)?)
+}
+
+#[cfg(test)]
+mod launch_refusal_mapping_tests {
+    use super::*;
+    use crate::control::ErrorDetails;
+
+    fn launch_error(
+        error: LaunchError,
+        reason: Option<&str>,
+        retry_after_secs: Option<u64>,
+    ) -> ApiError {
+        ApiError::Launch {
+            error,
+            retry_after_secs,
+            reason: reason.map(str::to_string),
+            message: Some("server words".into()),
+        }
+    }
+
+    fn refusal(failure: ControlFailure) -> (LaunchRefusal, Option<u64>, String) {
+        match failure {
+            ControlFailure::NoHost {
+                refusal,
+                retry_after_secs,
+                ..
+            } => {
+                let text = ControlFailure::NoHost {
+                    refusal,
+                    retry_after_secs,
+                    message: Some("server words".into()),
+                }
+                .to_string();
+                (refusal, retry_after_secs, text)
+            }
+            other => panic!("expected NoHost, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn each_503_code_and_reason_maps_to_its_refusal() {
+        for (error, reason, expected) in [
+            (
+                LaunchError::NoHostAvailable,
+                None,
+                LaunchRefusal::NoHostAvailable,
+            ),
+            (
+                LaunchError::NoHostAvailable,
+                Some("compat_tool_missing"),
+                LaunchRefusal::CompatToolMissing,
+            ),
+            (
+                LaunchError::NoHostAvailable,
+                Some("home_host_unavailable"),
+                LaunchRefusal::HomeHostUnavailable,
+            ),
+            // `reason` is an open string: an unknown value reads as absent.
+            (
+                LaunchError::NoHostAvailable,
+                Some("brand_new_reason"),
+                LaunchRefusal::NoHostAvailable,
+            ),
+            (
+                LaunchError::CapacityExhausted,
+                None,
+                LaunchRefusal::CapacityExhausted,
+            ),
+            (
+                LaunchError::CapacityExhausted,
+                Some("steam_restarting"),
+                LaunchRefusal::SteamRestarting,
+            ),
+            (LaunchError::HostNotReady, None, LaunchRefusal::HostNotReady),
+        ] {
+            let (got, retry_after, text) =
+                refusal(map_api_error(launch_error(error.clone(), reason, Some(2))));
+            assert_eq!(got, expected, "{error:?} / {reason:?}");
+            assert_eq!(retry_after, Some(2));
+            assert_eq!(
+                text, "server words",
+                "the server's message is what is shown"
+            );
+        }
+    }
+
+    #[test]
+    fn home_in_use_keeps_the_server_message_session_and_reason() {
+        let holder = Uuid::from_u128(9);
+        let conflict = |reason: Option<&str>| ApiError::Conflict {
+            details: Box::new(ErrorDetails {
+                code: Some("home_in_use".into()),
+                message: Some("close Steam on your desktop first".into()),
+                reason: reason.map(str::to_string),
+                session_id: Some(holder),
+                ..ErrorDetails::default()
+            }),
+        };
+        for (wire, expected) in [
+            (None, None),
+            (
+                Some("steam_library_open_in_desktop"),
+                Some(HomeInUseReason::SteamLibraryOpenInDesktop),
+            ),
+            (
+                Some("steam_game_running"),
+                Some(HomeInUseReason::SteamGameRunning),
+            ),
+            (Some("brand_new_reason"), None),
+        ] {
+            assert_eq!(
+                map_api_error(conflict(wire)),
+                ControlFailure::SessionInUse {
+                    session_id: Some(holder),
+                    message: "close Steam on your desktop first".into(),
+                    reason: expected,
+                }
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod wire_projection_tests {
+    use super::*;
+
+    /// A minimal `Session` fixture, mirroring the synthetic (non-real) shapes used elsewhere in
+    /// this crate's tests. No token/id is a real credential or a real server's data.
+    fn session_stream_json() -> serde_json::Value {
+        serde_json::json!({
+            "width": 1920, "height": 1080, "fps": 60, "bitrate_kbps": 15000,
+            "h264_profile": "main", "codec": "h264",
+            "rungs": [[1280, 720], [1920, 1080]],
+            "external_resize_supported": true,
+            "external_width": 1920, "external_height": 1080,
+            "external_owner": "auto",
+            "render_width": 2560, "render_height": 1440, "ui_scale": 1.5
+        })
+    }
+
+    // --- ControlClient-level transport projection (ACC-41) -------------------------------
+
+    struct ScriptedHttp(std::sync::Mutex<Vec<crate::control::HttpResponse>>);
+
+    impl HttpTransport for ScriptedHttp {
+        fn execute(
+            &self,
+            _request: crate::control::HttpRequest,
+        ) -> Result<crate::control::HttpResponse, ApiError> {
+            let mut queue = self.0.lock().unwrap();
+            assert!(!queue.is_empty(), "no scripted response left");
+            Ok(queue.remove(0))
+        }
+    }
+
+    fn launch_through_control_client(transport: Option<&str>, with_options: bool) -> LaunchResult {
+        let mut session = serde_json::json!({
+            "id": "11111111-1111-1111-1111-111111111111",
+            "user_id": "22222222-2222-2222-2222-222222222222",
+            "app_id": "33333333-3333-3333-3333-333333333333",
+            "host_id": "44444444-4444-4444-4444-444444444444",
+            "state": "assigned", "state_detail": null, "error_message": null,
+            "kind": "play", "launch_progress": null, "shared_home_app_id": null,
+            "profile_id": "1080p60",
+            "stream": session_stream_json(),
+            "created_at": "2026-06-01T00:00:00Z", "started_at": null, "ended_at": null
+        });
+        if let Some(transport) = transport {
+            session["transport"] = transport.into();
+        }
+        let mut body = serde_json::json!({
+            "session": session,
+            "signaling": {
+                "url": "wss://cp/v1/signal", "token": "sig",
+                "expires_at": "2026-06-01T12:01:00Z"
+            }
+        });
+        if with_options {
+            body["transport_options"] = serde_json::json!({
+                "webtransport": {
+                    "url": "https://192.0.2.10:4433/wt", "token": "wt",
+                    "expires_at": "2026-06-01T12:01:00Z", "cert_hashes": []
+                }
+            });
+        }
+        let response = crate::control::HttpResponse::new(201, serde_json::to_vec(&body).unwrap());
+        let mut client = ControlClient::new(
+            ScriptedHttp(std::sync::Mutex::new(vec![response])),
+            crate::control::ClientConfig::new(),
+            crate::control::CredentialTransport::from_base_url("https://quasar.test"),
+        );
+        client.restore_token("tok", None);
+        let intent = LaunchIntent {
+            manual_dimensions: None,
+            codec: None,
+            app_id: Uuid::from_u128(0x33333333_3333_3333_3333_333333333333),
+            profile_id: None,
+            microphone: false,
+            pyrowave: false,
+        };
+        ControlPlane::launch(&mut client, &intent, &CancellationToken::default())
+            .expect("the launch decodes")
+    }
+
+    /// The library's organising facts reach `LibraryItem`: genres, when the app was added, the
+    /// provider it came through and the tile it was derived from (U4: grouping, the genre filter,
+    /// "Recently added").
+    #[test]
+    fn the_library_carries_genres_dates_and_sources() {
+        let app = |id: &str, extra: serde_json::Value| {
+            let mut app = serde_json::json!({
+                "id": id, "name": "Rally Forever", "description": "", "cover_url": null,
+                "hero_url": null, "kind": "game", "parent_app_id": null,
+                "external_source": "", "external_id": "", "favourite": false,
+                "default_width": 1920, "default_height": 1080, "default_fps": 60,
+                "default_bitrate_kbps": 15000, "default_profile_id": null,
+                "profile_policy": "inherit", "enabled": true
+            });
+            if let (Some(app), Some(extra)) = (app.as_object_mut(), extra.as_object()) {
+                app.extend(extra.clone());
+            }
+            app
+        };
+        let parent = "33333333-3333-3333-3333-333333333333";
+        let body = serde_json::json!({
+            "items": [
+                app(parent, serde_json::json!({})),
+                app("44444444-4444-4444-4444-444444444444", serde_json::json!({
+                    "genres": ["Racing", "Sports"],
+                    "added_at": "2026-03-01T09:00:00Z",
+                    "external_source": "steam",
+                    "parent_app_id": parent,
+                    "developer": "Gravel Works",
+                    "publisher": "Gravel Works",
+                    "release_date": "12 Apr, 2023",
+                    "controller_support": "full",
+                    "profile_policy": "force",
+                    "default_profile_id": "balanced-1080p60"
+                })),
+            ],
+            "next_cursor": null
+        });
+        let response = crate::control::HttpResponse::new(200, serde_json::to_vec(&body).unwrap());
+        let mut client = ControlClient::new(
+            ScriptedHttp(std::sync::Mutex::new(vec![response])),
+            crate::control::ClientConfig::new(),
+            crate::control::CredentialTransport::from_base_url("https://quasar.test"),
+        );
+        client.restore_token("tok", None);
+        let items = ControlPlane::load_library(&mut client).expect("the library decodes");
+        assert!(items[0].genres.is_empty());
+        assert_eq!(items[0].added_at_unix_ms, None);
+        assert_eq!(items[0].external_source, "");
+        assert_eq!(items[0].parent_app_id, None);
+        assert_eq!(
+            items[0].details,
+            AppDetails::default(),
+            "nothing known, no pin"
+        );
+        assert_eq!(
+            items[1].details,
+            AppDetails {
+                developer: Some("Gravel Works".into()),
+                publisher: Some("Gravel Works".into()),
+                release_date: Some("12 Apr, 2023".into()),
+                controller_support: Some("full".into()),
+                profile_pin: Some("balanced-1080p60".into()),
+                profile_forced: true,
+            }
+        );
+        assert_eq!(items[1].genres, ["Racing", "Sports"]);
+        assert_eq!(items[1].added_at_unix_ms, Some(1_772_355_600_000));
+        assert_eq!(items[1].external_source, "steam");
+        assert_eq!(
+            items[1].parent_app_id,
+            Some(Uuid::from_u128(0x33333333_3333_3333_3333_333333333333))
+        );
+    }
+
+    #[test]
+    fn transport_options_without_a_session_transport_read_as_webtransport() {
+        let launched = launch_through_control_client(None, true);
+        assert_eq!(launched.session.transport.as_deref(), Some("webtransport"));
+        assert!(!transport_is_webrtc(launched.session.transport.as_deref()));
+    }
+
+    #[test]
+    fn webrtc_with_transport_options_is_contradictory_and_refused() {
+        let launched = launch_through_control_client(Some("webrtc"), true);
+        assert!(!transport_is_webrtc(launched.session.transport.as_deref()));
+    }
+
+    #[test]
+    fn webrtc_without_options_and_an_absent_transport_are_fine() {
+        let webrtc = launch_through_control_client(Some("webrtc"), false);
+        assert_eq!(webrtc.session.transport.as_deref(), Some("webrtc"));
+        assert!(transport_is_webrtc(webrtc.session.transport.as_deref()));
+        let absent = launch_through_control_client(None, false);
+        assert_eq!(absent.session.transport, None);
+        assert!(transport_is_webrtc(absent.session.transport.as_deref()));
+    }
+
+    #[test]
+    fn project_session_reads_the_end_reason_from_the_wire_fields() {
+        let project = |stop_reason: Option<&str>, launch_state: Option<&str>| {
+            let mut json = serde_json::json!({
+                "id": "11111111-1111-1111-1111-111111111111",
+                "user_id": "22222222-2222-2222-2222-222222222222",
+                "app_id": "33333333-3333-3333-3333-333333333333",
+                "host_id": null,
+                "state": "stopped", "state_detail": "game exited",
+                "error_message": "prose from the server",
+                "kind": "play", "launch_progress": null, "shared_home_app_id": null,
+                "profile_id": "1080p60",
+                "stream": session_stream_json(),
+                "created_at": "2026-06-01T00:00:00Z", "started_at": null,
+                "ended_at": null,
+                "stop_reason": stop_reason,
+            });
+            if let Some(state) = launch_state {
+                json["app_launch_state"] = serde_json::json!(state);
+            }
+            let session: crate::control::Session = serde_json::from_value(json).unwrap();
+            project_session(session)
+        };
+        let end = |s, l| project(s, l).end_reason;
+        assert_eq!(
+            end(None, Some("game_exited")),
+            Some(SessionEndReason::GameExited)
+        );
+        assert_eq!(
+            end(Some("entitlement_revoked"), None),
+            Some(SessionEndReason::EntitlementRevoked)
+        );
+        // Both present: the revoked entitlement says why the user lost the session.
+        assert_eq!(
+            end(Some("entitlement_revoked"), Some("game_exited")),
+            Some(SessionEndReason::EntitlementRevoked)
+        );
+        // Unknown values of either field read as absent.
+        assert_eq!(end(Some("brand_new"), Some("brand_new")), None);
+        assert_eq!(end(None, Some("game_running")), None);
+        assert_eq!(end(None, None), None);
+        assert_eq!(
+            project(None, None).error_message.as_deref(),
+            Some("prose from the server")
+        );
+    }
+
+    #[test]
+    fn project_session_reads_the_loader_fields_as_the_web_client_does() {
+        let project = |state: &str, detail: Option<&str>, launch_state: Option<&str>| {
+            let mut json = serde_json::json!({
+                "id": "11111111-1111-1111-1111-111111111111",
+                "user_id": "22222222-2222-2222-2222-222222222222",
+                "app_id": "33333333-3333-3333-3333-333333333333",
+                "host_id": null,
+                "state": state, "state_detail": detail,
+                "error_message": null,
+                "kind": "play",
+                "launch_progress": {"step": "shaders", "percent": 42},
+                "shared_home_app_id": null,
+                "profile_id": "1080p60",
+                "stream": session_stream_json(),
+                "created_at": "2026-06-01T00:00:00Z", "started_at": null,
+                "ended_at": null,
+                "failure_code": "app_never_presented",
+                "app_log_tail": "a\nb",
+            });
+            if let Some(launch_state) = launch_state {
+                json["app_launch_state"] = serde_json::json!(launch_state);
+            }
+            let session: crate::control::Session = serde_json::from_value(json).unwrap();
+            project_session(session).launch
+        };
+        let booting = project("running", Some("app booting"), None);
+        assert!(booting.app_booting);
+        assert_eq!(booting.shader_percent, Some(42));
+        assert!(project("running", None, Some("starting")).app_booting);
+        // Not booting: the figure is not shown, whatever the record carries.
+        let presented = project("running", Some("app presented"), Some("game_running"));
+        assert!(!presented.app_booting);
+        assert_eq!(presented.shader_percent, None);
+        assert_eq!(
+            presented.failure_code.as_deref(),
+            Some("app_never_presented")
+        );
+        assert_eq!(presented.app_log_tail.as_deref(), Some("a\nb"));
+    }
+
+    #[test]
+    fn project_session_carries_the_rung_table_and_external_resize_verdict() {
+        let session_json = serde_json::json!({
+            "id": "11111111-1111-1111-1111-111111111111",
+            "user_id": "22222222-2222-2222-2222-222222222222",
+            "app_id": "33333333-3333-3333-3333-333333333333",
+            "host_id": "44444444-4444-4444-4444-444444444444",
+            "state": "running", "state_detail": null, "error_message": null,
+            "kind": "play", "launch_progress": null, "shared_home_app_id": null,
+            "profile_id": "1080p60",
+            "stream": session_stream_json(),
+            "created_at": "2026-06-01T00:00:00Z", "started_at": "2026-06-01T00:00:01Z",
+            "ended_at": null
+        });
+        let session: crate::control::Session = serde_json::from_value(session_json).unwrap();
+        let record = project_session(session);
+
+        assert_eq!(record.stream.rungs, vec![(1280, 720), (1920, 1080)]);
+        assert_eq!(record.stream.external_resize_supported, Some(true));
+        assert_eq!(record.stream.external_width, Some(1920));
+        assert_eq!(record.stream.external_height, Some(1080));
+        assert_eq!(record.stream.external_owner, Some(ExternalOwner::Auto));
+        // Amendment 84: the live render size and UI scale the control plane caches.
+        assert_eq!(record.stream.render_width, Some(2560));
+        assert_eq!(record.stream.render_height, Some(1440));
+        assert_eq!(record.stream.ui_scale.map(UiScale::get), Some(1.5));
+    }
+
+    #[test]
+    fn advertised_stream_never_carries_a_rung_table() {
+        // An app's pre-launch advertisement has no running session behind it, so there is no
+        // rung table or external-resize verdict to report — only a running session's own
+        // `stream` carries those (session-display-stream amendment).
+        let app_json = serde_json::json!({
+            "id": "11111111-1111-1111-1111-111111111111",
+            "name": "Foo", "description": "d", "cover_url": null, "hero_url": null,
+            "kind": "game", "parent_app_id": null, "external_source": "", "external_id": "",
+            "favourite": false, "default_width": 1920, "default_height": 1080,
+            "default_fps": 60, "default_bitrate_kbps": 15000, "default_profile_id": null,
+            "profile_policy": "inherit", "enabled": true
+        });
+        let item: crate::api::AppListItem = serde_json::from_value(app_json).unwrap();
+        let stream = advertised_stream(&item);
+        assert!(stream.rungs.is_empty());
+        assert_eq!(stream.external_resize_supported, None);
+        assert_eq!(stream.external_owner, None);
+    }
+
+    #[test]
+    fn profile_projection_hides_unrecognized_codec_rungs_and_empty_profiles() {
+        // ACC-35 / P06-009: a `pyrowave` rung decodes as `Unknown` and must not become an option.
+        let rung = |codec: &str, position: u64| {
+            serde_json::json!({
+                "id": format!("r-{codec}"), "display_name": "r", "codec": codec,
+                "width": 1920, "height": 1080, "fps": 60, "h264_profile": "main",
+                "nominal_bitrate_kbps": 15000, "min_offer_bandwidth_kbps": 1000,
+                "recommended_offer_bandwidth_kbps": 15000, "headroom_factor": 1.2,
+                "abr_floor_kbps": 5000, "max_startup_rtt_ms": 200, "min_decode_height": 720,
+                "high_refresh_display": "none", "hardware_encoder_required": false,
+                "browser_client": "recommended", "playout0_ms": 100, "visibility": "user",
+                "position": position, "eligibility": "eligible", "reasons": []
+            })
+        };
+        let profile =
+            |id: &str, rungs: Vec<serde_json::Value>| -> crate::api::LaunchProfileEvaluation {
+                serde_json::from_value(serde_json::json!({
+                    "id": id, "display_name": id, "description": "",
+                    "nominal": { "width": 1920, "height": 1080, "fps": 60, "bitrate_kbps": 15000 },
+                    "eligibility": "eligible", "reasons": [], "rungs": rungs
+                }))
+                .unwrap()
+            };
+
+        let only_pyrowave = profile("ultra", vec![rung("pyrowave", 1)]);
+        assert!(project_profile(only_pyrowave, "").is_none());
+
+        let mixed = profile("mixed", vec![rung("pyrowave", 1), rung("h264", 2)]);
+        let kept = project_profile(mixed, "mixed").expect("a recognized rung keeps the profile");
+        assert!(kept.recommended);
+        assert_eq!(kept.rungs.len(), 1);
+        assert_eq!(kept.rungs[0].codec, Some(PlayerCodec::H264));
+
+        let rungless = profile("legacy", vec![]);
+        assert!(project_profile(rungless, "").is_some());
+    }
+
+    fn rung_json(codec: &str, position: u64, eligibility: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": format!("r-{codec}-{position}"), "display_name": "r", "codec": codec,
+            "width": 1920, "height": 1080, "fps": 60, "h264_profile": "main",
+            "nominal_bitrate_kbps": 15000, "min_offer_bandwidth_kbps": 1000,
+            "recommended_offer_bandwidth_kbps": 15000, "headroom_factor": 1.2,
+            "abr_floor_kbps": 5000, "max_startup_rtt_ms": 200, "min_decode_height": 720,
+            "high_refresh_display": "none", "hardware_encoder_required": false,
+            "browser_client": "recommended", "playout0_ms": 100, "visibility": "user",
+            "position": position, "eligibility": eligibility, "reasons": []
+        })
+    }
+
+    fn profile_json(
+        id: &str,
+        height: u64,
+        eligibility: &str,
+        rungs: Vec<serde_json::Value>,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "id": id, "display_name": id, "description": "",
+            "nominal": { "width": height * 16 / 9, "height": height, "fps": 60,
+                         "bitrate_kbps": 15000 },
+            "eligibility": eligibility, "reasons": [], "rungs": rungs
+        })
+    }
+
+    fn response_json(
+        recommended: &str,
+        profiles: Vec<serde_json::Value>,
+    ) -> crate::api::ProfilesResponse {
+        serde_json::from_value(serde_json::json!({
+            "recommended_id": recommended, "confidence": "high", "notes": [],
+            "profiles": profiles
+        }))
+        .unwrap()
+    }
+
+    fn recommended_ids(options: &[ProfileOption]) -> Vec<&str> {
+        options
+            .iter()
+            .filter(|option| option.recommended)
+            .map(|option| option.id.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn dropping_the_recommended_profile_recommends_the_tallest_eligible_remaining() {
+        let response = response_json(
+            "ultra",
+            vec![
+                profile_json(
+                    "ultra",
+                    2160,
+                    "eligible",
+                    vec![rung_json("pyrowave", 1, "eligible")],
+                ),
+                profile_json(
+                    "p720",
+                    720,
+                    "eligible",
+                    vec![rung_json("h264", 1, "eligible")],
+                ),
+                profile_json(
+                    "p1080",
+                    1080,
+                    "eligible",
+                    vec![rung_json("h264", 1, "eligible")],
+                ),
+                profile_json(
+                    "p1440",
+                    1440,
+                    "ineligible",
+                    vec![rung_json("h264", 1, "ineligible")],
+                ),
+            ],
+        );
+        let options = project_profiles(response);
+        let ids: Vec<&str> = options.iter().map(|option| option.id.as_str()).collect();
+        assert_eq!(ids, ["p720", "p1080", "p1440"]);
+        assert_eq!(recommended_ids(&options), ["p1080"]);
+    }
+
+    #[test]
+    fn a_surviving_recommendation_is_kept_and_none_is_invented_without_an_eligible_profile() {
+        let kept = project_profiles(response_json(
+            "p720",
+            vec![
+                profile_json(
+                    "p720",
+                    720,
+                    "eligible",
+                    vec![rung_json("h264", 1, "eligible")],
+                ),
+                profile_json(
+                    "p1080",
+                    1080,
+                    "eligible",
+                    vec![rung_json("h264", 1, "eligible")],
+                ),
+            ],
+        ));
+        assert_eq!(recommended_ids(&kept), ["p720"]);
+
+        let none = project_profiles(response_json(
+            "ultra",
+            vec![
+                profile_json(
+                    "ultra",
+                    2160,
+                    "eligible",
+                    vec![rung_json("pyrowave", 1, "eligible")],
+                ),
+                profile_json(
+                    "p1080",
+                    1080,
+                    "ineligible",
+                    vec![rung_json("h264", 1, "ineligible")],
+                ),
+            ],
+        ));
+        assert!(recommended_ids(&none).is_empty());
+    }
+
+    #[test]
+    fn mixed_profile_eligibility_comes_from_the_surviving_rungs() {
+        // The server rated the profile by its (dropped) pyrowave top rung: `risky`, because a
+        // lower rung is eligible (control-api.md, "eligible if ANY rung is").
+        let response = response_json(
+            "mixed",
+            vec![profile_json(
+                "mixed",
+                1080,
+                "risky",
+                vec![
+                    rung_json("pyrowave", 1, "ineligible"),
+                    rung_json("h264", 2, "eligible"),
+                ],
+            )],
+        );
+        let options = project_profiles(response);
+        assert!(options[0].eligible);
+        assert_eq!(options[0].rungs.len(), 1);
+
+        // `ineligible` means no rung is, and the server refuses a launch naming it with
+        // `409 profile_ineligible`; a dropped rung does not make the survivors outvote that.
+        let refused = project_profiles(response_json(
+            "mixed",
+            vec![profile_json(
+                "mixed",
+                1080,
+                "ineligible",
+                vec![
+                    rung_json("pyrowave", 1, "ineligible"),
+                    rung_json("h264", 2, "eligible"),
+                ],
+            )],
+        ));
+        assert!(!refused[0].eligible);
+        assert!(!refused[0].risky);
+
+        // With nothing dropped the server's verdict stands.
+        let untouched = project_profiles(response_json(
+            "plain",
+            vec![profile_json(
+                "plain",
+                1080,
+                "ineligible",
+                vec![rung_json("h264", 1, "eligible")],
+            )],
+        ));
+        assert!(!untouched[0].eligible);
+    }
+
+    #[test]
+    fn a_risky_profile_verdict_is_kept_distinct_from_an_ineligible_one() {
+        // ACC-141: a `risky` ladder is resolved against this device's decoders later, so the
+        // projection must not flatten it into the same `false` an `ineligible` one gets.
+        let ladder = || {
+            vec![
+                rung_json("av1", 1, "ineligible"),
+                rung_json("hevc", 2, "eligible"),
+                rung_json("h264", 3, "eligible"),
+            ]
+        };
+        let options = project_profiles(response_json(
+            "",
+            vec![
+                profile_json("risky", 1080, "risky", ladder()),
+                profile_json("ineligible", 1440, "ineligible", ladder()),
+                profile_json("eligible", 720, "eligible", ladder()),
+            ],
+        ));
+        let by_id = |id: &str| options.iter().find(|option| option.id == id).unwrap();
+        assert!(!by_id("risky").eligible, "not yet vouched for by a decoder");
+        assert!(by_id("risky").risky);
+        assert!(!by_id("ineligible").eligible);
+        assert!(!by_id("ineligible").risky);
+        assert!(by_id("eligible").eligible);
+        assert!(!by_id("eligible").risky);
+
+        // A dropped rung leaves the first survivor's verdict in charge. A clean survivor makes
+        // the profile eligible outright; a refused one under a risky profile still defers to
+        // the remaining rungs.
+        let dropped = project_profiles(response_json(
+            "",
+            vec![
+                profile_json(
+                    "clean-first",
+                    1080,
+                    "risky",
+                    vec![
+                        rung_json("pyrowave", 1, "eligible"),
+                        rung_json("h264", 2, "eligible"),
+                    ],
+                ),
+                profile_json(
+                    "refused-first",
+                    1440,
+                    "risky",
+                    vec![
+                        rung_json("pyrowave", 1, "eligible"),
+                        rung_json("av1", 2, "ineligible"),
+                        rung_json("h264", 3, "eligible"),
+                    ],
+                ),
+            ],
+        ));
+        assert!(dropped[0].eligible && !dropped[0].risky);
+        assert!(!dropped[1].eligible && dropped[1].risky);
+    }
+
+    #[test]
+    fn a_risky_profile_is_offered_only_through_a_clean_rung_this_device_decodes() {
+        let codecs = |h264, hevc, av1| crate::capability::CodecMap {
+            h264,
+            hevc,
+            av1,
+            vp9: false,
+        };
+        let rung = |position, codec, eligible, risky| ProfileRung {
+            position,
+            codec: Some(codec),
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            bitrate_kbps: 8000,
+            eligible,
+            risky,
+            reasons: vec![],
+            reason_codes: vec![],
+        };
+        let profile = |eligible, risky, rungs| ProfileOption {
+            id: "1080p60".into(),
+            name: "1080p60".into(),
+            eligible,
+            risky,
+            reasons: vec![],
+            reason_codes: vec![],
+            nominal: ProfileNominal::default(),
+            recommended: false,
+            rungs,
+            pyrowave: None,
+        };
+        let av1_topped = || {
+            vec![
+                rung(1, PlayerCodec::Av1, false, false),
+                rung(2, PlayerCodec::H265, true, false),
+                rung(3, PlayerCodec::H264, true, false),
+            ]
+        };
+        const TALL: [u32; 3] = [2160, 2160, 0];
+        let resolved_within = |mut option: ProfileOption, decodable, heights| {
+            resolve_profile_eligibility(std::slice::from_mut(&mut option), decodable, heights);
+            option.eligible
+        };
+        let resolved = |option, decodable| resolved_within(option, decodable, TALL);
+        let no_av1 = Some(codecs(true, true, false));
+
+        // Decode height is per codec: a clean rung taller than its codec's bound does not count.
+        assert!(
+            resolved_within(profile(false, true, av1_topped()), no_av1, [1080, 720, 0]),
+            "HEVC 1080p is too tall, H.264 1080p fits"
+        );
+        assert!(
+            !resolved_within(profile(false, true, av1_topped()), no_av1, [720, 720, 0]),
+            "no clean rung fits the decoder"
+        );
+        assert!(
+            !resolved_within(profile(false, true, av1_topped()), no_av1, [0, 0, 0]),
+            "no confirmed decode height"
+        );
+
+        assert!(resolved(profile(false, true, av1_topped()), no_av1));
+        assert!(
+            !resolved(profile(false, true, av1_topped()), None),
+            "no decoder confirmed"
+        );
+        assert!(
+            !resolved(
+                profile(false, true, av1_topped()),
+                Some(codecs(false, false, true))
+            ),
+            "the only decodable codec is the refused one"
+        );
+        assert!(
+            !resolved(
+                profile(
+                    false,
+                    true,
+                    vec![
+                        rung(1, PlayerCodec::H265, false, true),
+                        rung(2, PlayerCodec::H264, false, true),
+                    ]
+                ),
+                no_av1
+            ),
+            "risky rungs are not clean"
+        );
+        assert!(
+            !resolved(profile(false, false, av1_topped()), no_av1),
+            "server-ineligible stays unselectable"
+        );
+        assert!(
+            resolved(profile(true, false, vec![]), None),
+            "server-eligible is left alone"
+        );
+
+        // Re-resolving follows the device: losing HEVC and H.264 withdraws the offer again.
+        let mut options = vec![profile(false, true, av1_topped())];
+        resolve_profile_eligibility(&mut options, no_av1, TALL);
+        assert!(options[0].eligible);
+        resolve_profile_eligibility(&mut options, Some(codecs(false, false, true)), TALL);
+        assert!(!options[0].eligible);
+    }
+
+    #[test]
+    fn project_profile_rung_maps_eligibility_and_risky_distinctly() {
+        let rung_json = serde_json::json!({
+            "id": "1080p60-h264", "display_name": "1080p60", "codec": "h264",
+            "width": 1920, "height": 1080, "fps": 60, "h264_profile": "main",
+            "nominal_bitrate_kbps": 15000, "min_offer_bandwidth_kbps": 1000,
+            "recommended_offer_bandwidth_kbps": 15000, "headroom_factor": 1.2,
+            "abr_floor_kbps": 5000, "max_startup_rtt_ms": 200, "min_decode_height": 720,
+            "high_refresh_display": "none", "hardware_encoder_required": false,
+            "browser_client": "recommended", "playout0_ms": 100, "visibility": "user",
+            "position": 1, "eligibility": "risky",
+            "reasons": [{"code": "risky_network", "message": "network is marginal"}]
+        });
+        let rung: crate::api::ProfileEvaluation = serde_json::from_value(rung_json).unwrap();
+        let projected = project_profile_rung(rung);
+        assert_eq!(projected.position, 1);
+        assert_eq!(projected.codec, Some(PlayerCodec::H264));
+        assert_eq!(projected.width, 1920);
+        assert!(!projected.eligible, "risky is not eligible");
+        assert!(projected.risky);
+        assert_eq!(projected.reasons, vec!["network is marginal".to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod stats_wire_tests;

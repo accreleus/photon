@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "no_host_available",
+    "message": "The host that holds your home is offline. An administrator has to bring it back.",
+    "reason": "home_host_unavailable"
+  }
+}

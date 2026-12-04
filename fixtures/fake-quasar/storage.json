@@ -1,0 +1,28 @@
+{
+  "items": [
+    {
+      "app_id": "a0000000-0000-4000-8000-000000000001",
+      "app_name": "Rally Forever",
+      "bytes_used": 48318382080,
+      "last_used_at": "2026-11-22T21:40:00Z"
+    },
+    {
+      "app_id": "a0000000-0000-4000-8000-000000000004",
+      "app_name": "Copper Knights",
+      "bytes_used": 12884901888,
+      "last_used_at": "2026-11-10T19:05:00Z"
+    },
+    {
+      "app_id": "a0000000-0000-4000-8000-000000000002",
+      "app_name": "Orbital Garden",
+      "bytes_used": 734003200,
+      "last_used_at": "2026-09-03T08:15:00Z"
+    },
+    {
+      "app_id": "a0000000-0000-4000-8000-000000000005",
+      "app_name": "Tidepool",
+      "bytes_used": 52428800,
+      "last_used_at": null
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+Window       ""  #
+  Navigation   "Primary navigation"  #nav
+    Button       "Home"  #nav.home
+    Button       "Library"  #nav.library
+  Button       "Search"  #frame.search
+  Button       "Account"  #frame.account
+  Button       "Profile"  #account.section.profile
+  Button       "Stream quality"  #account.section.streaming
+  Button       "Region"  #account.section.region
+  Button       "Input"  #account.section.input
+  Button       "Audio"  #account.section.audio
+  Button       "In-session overlay"  #account.section.overlay
+  Button       "Appearance"  #account.section.appearance
+  Button       "Devices"  #account.section.devices
+  Button       "Password"  #account.section.password
+  Button       "Storage"  #account.section.storage
+  Button       "My sessions"  #account.section.sessions

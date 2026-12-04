@@ -1,0 +1,32 @@
+{
+  "name": "failures-offline",
+  "mode": "offline",
+  "scenarios": [
+    { "scenario": "sign-in", "params": { "via": "dev" } },
+    { "scenario": "library", "params": { "min_apps": 14 } },
+    { "scenario": "account-failures", "params": { "case": "wrong_password" } },
+    { "scenario": "account-failures", "params": { "case": "save_rolled_back" } },
+    { "scenario": "audio-failures", "params": { "case": "denied" } },
+    { "scenario": "audio-failures", "params": { "case": "device_removed" } },
+    { "scenario": "launch-failure", "params": { "scenario": "capacity_exhausted_then_ok", "timeout_s": 15, "expect": { "phase": "playing", "launches_at_least": 2 } } },
+    { "scenario": "launch-failure", "params": { "scenario": "capacity_exhausted", "timeout_s": 5, "expect": { "launches_at_least": 2 } } },
+    { "scenario": "launch-failure", "params": { "scenario": "no_host_available", "expect": { "problem": "no_host", "launch_refusal": "no_host_available", "retryable": true } } },
+    { "scenario": "launch-failure", "params": { "scenario": "no_host_available.compat_tool_missing", "expect": { "problem": "no_host", "launch_refusal": "compat_tool_missing", "retryable": true } } },
+    { "scenario": "launch-failure", "params": { "scenario": "no_host_available.home_host_unavailable", "expect": { "problem": "no_host", "launch_refusal": "home_host_unavailable", "retryable": false } } },
+    { "scenario": "launch-failure", "params": { "scenario": "host_not_ready", "timeout_s": 7, "expect": { "launches_at_least": 2 } } },
+    { "scenario": "launch-failure", "params": { "scenario": "session_quota_exceeded", "expect": { "problem": "quota_exceeded", "launch_refusal": "session_quota_exceeded" } } },
+    { "scenario": "launch-failure", "params": { "scenario": "home_in_use", "expect": { "problem": "session_in_use", "launch_refusal": "home_in_use", "retryable": false } } },
+    { "scenario": "launch-failure", "params": { "scenario": "client_too_old", "expect": { "problem": "compatibility" } } },
+    { "scenario": "launch-failure", "params": { "scenario": "app_quit_early", "fail_after_ms": 4000, "expect": { "problem": "control", "played_first": true } } },
+    { "scenario": "launch-failure", "params": { "scenario": "host_lost", "fail_after_ms": 4000, "expect": { "problem": "control", "played_first": true } } },
+    { "scenario": "launch-failure", "params": { "scenario": "start_failed", "expect": { "problem": "control" } } },
+    { "scenario": "lifecycle", "params": { "case": "takeover" } },
+    { "scenario": "lifecycle", "params": { "case": "host_lost" } },
+    { "scenario": "lifecycle", "params": { "case": "rejoin" } },
+    { "scenario": "lifecycle", "params": { "case": "rejoin_expired" } },
+    { "scenario": "loader", "params": { "case": "capacity" } },
+    { "scenario": "loader", "params": { "case": "stall", "timeout_s": 30 } },
+    { "scenario": "loader", "params": { "case": "failure", "timeout_s": 20 } },
+    { "scenario": "loader", "params": { "case": "cancel", "timeout_s": 15 } }
+  ]
+}

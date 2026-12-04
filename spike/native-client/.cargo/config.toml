@@ -1,0 +1,8 @@
+# LiveKit libwebrtc ships ObjC categories in a static lib; without -ObjC the linker drops
+# them and the app crashes at PeerConnectionFactory create with "unrecognized selector
+# ...RTCVideoEncoderVP9 scalabilityModes". Required per livekit/rust-sdks .cargo/config.toml.
+[target.aarch64-apple-darwin]
+rustflags = ["-C", "link-args=-ObjC"]
+
+[target.x86_64-apple-darwin]
+rustflags = ["-C", "link-args=-ObjC"]

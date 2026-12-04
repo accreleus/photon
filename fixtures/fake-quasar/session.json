@@ -1,0 +1,40 @@
+{
+  "session": {
+    "id": "c0000000-0000-4000-8000-000000000000",
+    "user_id": "f0000000-0000-4000-8000-000000000001",
+    "app_id": "a0000000-0000-4000-8000-000000000001",
+    "host_id": "f0000000-0000-4000-8000-0000000000a1",
+    "state": "pending",
+    "state_detail": null,
+    "error_message": null,
+    "failure_code": null,
+    "kind": "play",
+    "launch_progress": null,
+    "shared_home_app_id": null,
+    "profile_id": "balanced-1080p60",
+    "stream_profile_id": "balanced-h264-1080p60",
+    "negotiated_codec": "h264",
+    "stream": {
+      "width": 1920,
+      "height": 1080,
+      "fps": 60,
+      "bitrate_kbps": 15000,
+      "codec": "h264",
+      "h264_profile": "high",
+      "rungs": [
+        [
+          1280,
+          720
+        ],
+        [
+          1920,
+          1080
+        ]
+      ]
+    },
+    "transport": "webrtc",
+    "created_at": "2026-11-24T12:00:00Z",
+    "started_at": null,
+    "ended_at": null
+  }
+}

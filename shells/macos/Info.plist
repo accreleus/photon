@@ -1,0 +1,142 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  macOS App bundle Info.plist for Quasar Client.
+
+  VERSION WIRING (P9-08 acceptance: client_version matches the handshake)
+  ─────────────────────────────────────────────────────────────────────────
+  The single source of truth for the version is the Cargo workspace package version in
+  core/Cargo.toml (`version = "0.0.0"` today; e.g. "1.2.3" at release time).
+
+    Rust:   CARGO_PKG_VERSION → core::CLIENT_VERSION (env! macro, lib.rs)
+              └── sent as `client_version` in the P9-08 login handshake.
+
+    Bundle: scripts/release/package-macos.sh reads the crate version via
+              `cargo metadata --format-version 1 | jq -r ...`
+            and passes it to `PlistBuddy -c "Set :CFBundleShortVersionString $VER"` and
+            `Set :CFBundleVersion $BUILD` at packaging time.  This file therefore ships
+            placeholder values below; the packaging script ALWAYS stamps them before
+            signing.  The CI workflow additionally asserts that the Git tag matches the
+            crate version (tag `v1.2.3` → Cargo.toml `version = "1.2.3"`).
+
+    Gatekeeper: the stamped CFBundleShortVersionString is visible in `spctl -a -vvv`
+                and `stapler validate`; it must match what the server expects to accept
+                in the P9-08 handshake for end-to-end consistency.
+
+  PLACEHOLDER VALUES — overwritten by scripts/release/package-macos.sh before codesign:
+    CFBundleShortVersionString: "0.0.0"  (set from CARGO_PKG_VERSION)
+    CFBundleVersion:            "0"      (set from build/tag number; may use BUILD_NUM
+                                          env var in CI)
+-->
+<plist version="1.0">
+<dict>
+    <!-- Identity -->
+    <key>CFBundleIdentifier</key>
+    <string>com.quasar.photon</string>
+
+    <!-- Brand fonts (v3: IBM Plex Sans display/ui, IBM Plex Mono data, Michroma wordmark — all
+         SIL OFL, bundled from shells/macos/Resources/Fonts by the assembly scripts). Registered automatically at launch;
+         Theme/Typography.swift falls back to system faces when absent. -->
+    <key>ATSApplicationFontsPath</key>
+    <string>Fonts</string>
+
+    <key>CFBundleName</key>
+    <string>Photon</string>
+
+    <!-- Contents/Resources/Photon.icns, staged by dev-app.sh and package-macos.sh from
+         assets/branding/photon-icon/. -->
+    <key>CFBundleIconFile</key>
+    <string>Photon</string>
+
+    <key>CFBundleDisplayName</key>
+    <string>Photon</string>
+
+    <key>CFBundleExecutable</key>
+    <string>Photon</string>
+
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+
+    <key>CFBundleSignature</key>
+    <string>????</string>
+
+    <!-- Version — stamped at packaging time from CARGO_PKG_VERSION (see header above) -->
+    <key>CFBundleShortVersionString</key>
+    <string>0.0.0</string>
+
+    <!-- Build number — stamped by packaging script; may equal the tag commit count or CI
+         run number.  Must be a monotonically increasing integer for Sparkle (fast-follow). -->
+    <key>CFBundleVersion</key>
+    <string>0</string>
+
+    <!-- Deployment -->
+    <key>LSMinimumSystemVersion</key>
+    <string>13.0</string>
+
+    <!-- Hardened runtime is set via codesign --options runtime; this key is informational -->
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+
+    <!-- Human-readable usage strings (displayed in system dialogs) -->
+    <key>NSCameraUsageDescription</key>
+    <string>Photon does not access the camera.</string>
+
+    <!-- This string IS the TCC consent prompt the user reads the first time Photon opens the
+         capture device, so it has to describe what actually happens. Photon only opens the
+         microphone after the session was launched with microphone capture granted AND the user
+         turns the mic on; the audio is encoded as Opus and sent to the remote host over the
+         session's own WebRTC connection. Nothing is recorded to disk or sent anywhere else. -->
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Photon sends your microphone to the computer you are streaming from, so you can talk to apps running there. It is only opened while you turn the microphone on during a session.</string>
+
+    <!-- App Transport Security (SH-01 — no global bypass).
+
+         Quasar is self-hosted and supports HTTP/WS endpoints on operator-controlled LAN
+         networks, but ATS stays fully enabled — this file carries no NSAllowsArbitraryLoads,
+         which would permit arbitrary cleartext/weak-TLS loads to ANY host, not just an
+         approved self-hosted server.
+
+         What NSAllowsLocalNetworking actually covers (verified against Apple DTS engineering
+         guidance, since the two ATS keys are easy to conflate):
+           - A bare IP-literal HTTP/HTTPS load (e.g. http://192.0.2.8:8080) is exempt from ATS's
+             exception-domain matching ALREADY, on every ATS-enforcing OS version, with NO plist
+             entry at all — ATS's domain-name allow/deny mechanism was never applied to IP
+             literals in the first place. Nothing below is needed for that case.
+           - NSAllowsLocalNetworking additionally permits plain HTTP to unqualified hostnames
+             (http://fluffy/) and `.local` mDNS hostnames (http://fluffy.local/) — the other
+             common shape of a self-hosted LAN address — without disabling ATS for anything else,
+             and (per Apple) implicitly forces NSAllowsArbitraryLoads off even if some other
+             config path re-introduces it.
+           - HTTPS connections (any host shape) remain subject to ATS's normal TLS 1.2+ / server-
+             trust requirements in both cases above; this key does not touch certificate trust —
+             `ServerTrustEvaluator` (Models/ServerTrustEvaluator.swift) is what accepts a
+             player-pinned certificate for a host the system trust store would otherwise reject.
+
+         Residual limitation (documented per SH-01 review): a plain-HTTP connection to a fully
+         *qualified, publicly-resolvable* domain name that is neither an IP literal nor `.local`
+         (e.g. http://quasar.example.com) is still refused by ATS. `NSExceptionDomains` could
+         cover that, but only for domains enumerated at build time — it cannot be populated at
+         runtime for an arbitrary operator-chosen hostname, so it is not usable here. An operator
+         self-hosting under a real DNS name must use HTTPS (with a system-trusted or player-
+         pinned certificate); this is judged an acceptable, narrow gap given the alternative is
+         the global bypass the spec forbids.
+
+         Independent of what the OS permits, the app itself never attempts plain HTTP to a
+         server without that server's persisted, player-acknowledged LAN warning — see
+         `TransportSecurity.assertConnectionAllowed` and `ServerEntry.allowsInsecureHTTP`. -->
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
+
+    <!-- High-resolution display support -->
+    <key>NSHighResolutionCapable</key>
+    <true/>
+
+    <!-- Suppress Automatic Termination (streaming app must not be silently killed) -->
+    <key>NSSupportsSuddenTermination</key>
+    <false/>
+</dict>
+</plist>

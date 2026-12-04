@@ -1,0 +1,8 @@
+# Pin for the Quasar web client design tokens (ACC-51 / P06-023).
+#
+# `scripts/design/gen-tokens` reads `source` from the Quasar repository at exactly `sha`
+# (`git show <sha>:<source>`), never from a working tree, so the generated tokens only change when
+# this file does. To move the pin: edit `sha`, run `scripts/design/gen-tokens`, commit the diff.
+repo=quasar
+sha=475771e5c8fa7720a354cf15f928848700c88c7e
+source=web/src/styles/tokens.css

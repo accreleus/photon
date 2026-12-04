@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "validation_failed",
+    "message": "The request was not valid."
+  }
+}

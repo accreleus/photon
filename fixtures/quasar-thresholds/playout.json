@@ -1,0 +1,84 @@
+{
+  "_provenance": {
+    "source_repo": "quasar",
+    "source_path": "docs/session-trace/thresholds.json",
+    "source_version": "2026-08-23.4",
+    "source_sha256": "d5fc23d2bc915f802340f6a42620017e734d898666a114282899a6c1c4f9d92e",
+    "copied_at": "2026-09-03",
+    "why": [
+      "Photon's receiver playout controller (core/src/playout.rs) is a port of the",
+      "browser's (quasar web/src/webrtc/playout.ts). Both must descend from the same",
+      "measured knees, or the two clients stop being comparable and 'browser parity'",
+      "stops meaning anything. The quasar repo is not a build dependency of Photon, so",
+      "the numbers are copied here with their provenance and bound to the Rust constants",
+      "by a drift test, exactly as the web and Go consumers are bound to the original."
+    ],
+    "on_drift": [
+      "The golden file is the spec and this is a copy of it. If quasar changes a value,",
+      "update source_version, source_sha256 and the value here together with the constant",
+      "in core/src/playout.rs \u2014 never the constant alone."
+    ]
+  },
+  "thresholds": {
+    "web.playout.default_ms": {
+      "value": 100,
+      "unit": "ms",
+      "why": "#108: the measured smoothness knee \u2014 present sigma plateaus at a buttery 2-3 ms from ~100 ms of receiver buffer onward."
+    },
+    "web.playout.floor_ms": {
+      "value": 50,
+      "unit": "ms",
+      "why": "T2 (2026-08-18) playout knee: 50 ms buys 4.7x fewer client-present drops than 30 ms for +24 ms glass-to-glass, and removes a bimodal 9% drop failure mode."
+    },
+    "web.playout.cap_ms": {
+      "value": 150,
+      "unit": "ms",
+      "why": "Hard ceiling on the buffer (AS-00 Component 4) \u2014 past this the latency cost exceeds any smoothness left to buy."
+    },
+    "web.playout.step_down_ms": {
+      "value": 10,
+      "unit": "ms",
+      "why": "Conservative descent per healthy 5 s window, before a healthy streak earns the faster step."
+    },
+    "web.playout.step_up_factor": {
+      "value": 1.5,
+      "unit": "factor",
+      "why": "Fast up / gated down: a single degraded window multiplies the buffer, because re-inflating late costs a visible hitch and re-inflating early costs milliseconds."
+    },
+    "web.playout.hold_ms": {
+      "value": 30000,
+      "unit": "ms",
+      "why": "Default dwell after any step-up before descending again \u2014 slower than ABR's retarget cadence, so this loop never chases an ABR transient."
+    },
+    "web.playout.hold_fast_ms": {
+      "value": 10000,
+      "unit": "ms",
+      "why": "IL-1: shortened dwell once the path is confirmed locally healthy, so a clean LAN reaches the floor in seconds."
+    },
+    "web.playout.step_down_fast_ms": {
+      "value": 15,
+      "unit": "ms",
+      "why": "IL-1 accelerated descent step, paired with hold_fast_ms."
+    },
+    "web.playout.healthy_sd_ms": {
+      "value": 12,
+      "unit": "ms",
+      "why": "AS-04 used sigma < 12 ms as the healthy line everywhere; at or below this the controller may trim the buffer."
+    },
+    "web.playout.degraded_sd_ms": {
+      "value": 18,
+      "unit": "ms",
+      "why": "At or above this the controller re-inflates. The 12-18 ms hysteresis band holds (no change), so the loop cannot chatter around one threshold."
+    },
+    "web.playout.healthy_streak_for_fast": {
+      "value": 3,
+      "unit": "count",
+      "why": "Three consecutive healthy 5 s evaluations = 15 s of confirmed local health before fast descent is trusted; long enough to ride out an ABR retarget wiggle."
+    },
+    "web.playout.eval_interval_ms": {
+      "value": 5000,
+      "unit": "ms",
+      "why": "The design's 5 s evaluation window (AS-00 Component 4)."
+    }
+  }
+}

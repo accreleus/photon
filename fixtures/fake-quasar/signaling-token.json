@@ -1,0 +1,16 @@
+{
+  "signaling": {
+    "url": "wss://127.0.0.1:8443/v1/signal",
+    "token": "replaced-at-runtime",
+    "expires_at": "2026-11-24T12:01:00Z",
+    "ice_servers": [
+      {
+        "urls": [
+          "stun:127.0.0.1:3478"
+        ],
+        "username": null,
+        "credential": null
+      }
+    ]
+  }
+}

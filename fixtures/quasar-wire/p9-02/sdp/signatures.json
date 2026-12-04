@@ -1,0 +1,172 @@
+{
+  "cases": {
+    "audio-no-mic.sdp": {
+      "bundle": [
+        "0"
+      ],
+      "media": [
+        {
+          "kind": "audio",
+          "protocol": "UDP/TLS/RTP/SAVPF",
+          "formats": [
+            "111"
+          ],
+          "mid": "0",
+          "direction": "sendonly",
+          "codecs": {
+            "111": {
+              "name": "OPUS",
+              "clock_rate": 48000,
+              "channels": 2,
+              "fmtp": {
+                "minptime": "10",
+                "useinbandfec": "1"
+              },
+              "rtcp_feedback": []
+            }
+          },
+          "extensions": [],
+          "attributes": [
+            "rtcp-mux"
+          ],
+          "sctp_port": null,
+          "max_message_size": null
+        }
+      ]
+    },
+    "video-h264-answer.sdp": {
+      "bundle": [
+        "0",
+        "1"
+      ],
+      "media": [
+        {
+          "kind": "video",
+          "protocol": "UDP/TLS/RTP/SAVPF",
+          "formats": [
+            "96",
+            "97"
+          ],
+          "mid": "0",
+          "direction": "recvonly",
+          "codecs": {
+            "96": {
+              "name": "H264",
+              "clock_rate": 90000,
+              "channels": null,
+              "fmtp": {
+                "level-asymmetry-allowed": "1",
+                "packetization-mode": "1",
+                "profile-level-id": "42e02a"
+              },
+              "rtcp_feedback": [
+                "nack",
+                "nack pli"
+              ]
+            },
+            "97": {
+              "name": "RTX",
+              "clock_rate": 90000,
+              "channels": null,
+              "fmtp": {
+                "apt": "96",
+                "rtx-time": "125"
+              },
+              "rtcp_feedback": []
+            }
+          },
+          "extensions": [
+            "http://www.webrtc.org/experiments/rtp-hdrext/abs-capture-time"
+          ],
+          "attributes": [
+            "rtcp-mux",
+            "rtcp-rsize"
+          ],
+          "sctp_port": null,
+          "max_message_size": null
+        },
+        {
+          "kind": "application",
+          "protocol": "UDP/DTLS/SCTP",
+          "formats": [
+            "webrtc-datachannel"
+          ],
+          "mid": "1",
+          "direction": "sendrecv",
+          "codecs": {},
+          "extensions": [],
+          "attributes": [],
+          "sctp_port": 5000,
+          "max_message_size": 262144
+        }
+      ]
+    },
+    "video-h264-basic.sdp": {
+      "bundle": [
+        "0",
+        "1"
+      ],
+      "media": [
+        {
+          "kind": "video",
+          "protocol": "UDP/TLS/RTP/SAVPF",
+          "formats": [
+            "96",
+            "97"
+          ],
+          "mid": "0",
+          "direction": "sendonly",
+          "codecs": {
+            "96": {
+              "name": "H264",
+              "clock_rate": 90000,
+              "channels": null,
+              "fmtp": {
+                "level-asymmetry-allowed": "1",
+                "packetization-mode": "1",
+                "profile-level-id": "42e02a"
+              },
+              "rtcp_feedback": [
+                "nack",
+                "nack pli"
+              ]
+            },
+            "97": {
+              "name": "RTX",
+              "clock_rate": 90000,
+              "channels": null,
+              "fmtp": {
+                "apt": "96",
+                "rtx-time": "125"
+              },
+              "rtcp_feedback": []
+            }
+          },
+          "extensions": [
+            "http://www.webrtc.org/experiments/rtp-hdrext/abs-capture-time"
+          ],
+          "attributes": [
+            "rtcp-mux",
+            "rtcp-rsize"
+          ],
+          "sctp_port": null,
+          "max_message_size": null
+        },
+        {
+          "kind": "application",
+          "protocol": "UDP/DTLS/SCTP",
+          "formats": [
+            "webrtc-datachannel"
+          ],
+          "mid": "1",
+          "direction": "sendrecv",
+          "codecs": {},
+          "extensions": [],
+          "attributes": [],
+          "sctp_port": 5000,
+          "max_message_size": 262144
+        }
+      ]
+    }
+  }
+}

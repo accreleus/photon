@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "home_in_use",
+    "message": "Your previous session is still shutting down.",
+    "session_id": "c0000000-0000-4000-8000-0000000000ff"
+  }
+}

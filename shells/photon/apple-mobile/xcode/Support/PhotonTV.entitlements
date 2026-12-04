@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Simulator builds only, linked into the executable's __TEXT,__entitlements section (project.yml):
+     the simulator's Keychain refuses an app with no entitlements (errSecMissingEntitlement, -34018).
+     The app's own access group; no team prefix, since nothing is signed. -->
+<plist version="1.0">
+<dict>
+    <key>application-identifier</key>
+    <string>dev.photon.tvos</string>
+    <key>keychain-access-groups</key>
+    <array>
+        <string>dev.photon.tvos</string>
+    </array>
+</dict>
+</plist>

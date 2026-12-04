@@ -1,0 +1,36 @@
+{
+  "items": [
+    {
+      "app_id": "a0000000-0000-4000-8000-000000000001",
+      "reason": "most_played",
+      "play_seconds": 41220,
+      "last_played_at": "2026-11-23T20:15:00Z",
+      "session_id": null,
+      "session_started_at": null
+    },
+    {
+      "app_id": "a0000000-0000-4000-8000-000000000004",
+      "reason": "resume",
+      "play_seconds": 18600,
+      "last_played_at": "2026-11-21T19:02:00Z",
+      "session_id": null,
+      "session_started_at": null
+    },
+    {
+      "app_id": "a0000000-0000-4000-8000-000000000009",
+      "reason": "recently_added",
+      "play_seconds": 0,
+      "last_played_at": null,
+      "session_id": null,
+      "session_started_at": null
+    },
+    {
+      "app_id": "a0000000-0000-4000-8000-000000000013",
+      "reason": "recently_added",
+      "play_seconds": 0,
+      "last_played_at": null,
+      "session_id": null,
+      "session_started_at": null
+    }
+  ]
+}

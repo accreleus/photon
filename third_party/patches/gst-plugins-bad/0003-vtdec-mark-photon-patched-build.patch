@@ -1,0 +1,52 @@
+From: Photon <noreply@accreleus.dev>
+Date: Wed, 3 Sep 2026 00:00:00 +0000
+Subject: [PATCH] vtdec: mark this as a Photon-patched build
+
+NOT FOR UPSTREAM. This patch describes a local build and upstream has no
+reason to carry it; it is kept separate from 0001 and 0002 so those stay
+submittable as-is.
+
+Photon keeps a guard that refuses an AV1 stream whose caps carry no
+codec_data, because on a stock plugin that is a null dereference that
+kills the process and leaks the rig session it was holding. Patch 0002
+handles the case properly, so the guard has to be able to stand down --
+and "which applemedia am I loaded against" is not otherwise answerable
+at runtime: the file name, the plugin version and the element API are
+all identical between the two builds.
+
+Adding a marker to the element description makes it answerable with one
+metadata read and no behaviour change: nothing negotiates on the
+description, and a stock plugin simply does not carry the string.
+---
+--- a/sys/applemedia/vtdec.c
++++ b/sys/applemedia/vtdec.c
+@@ -283,10 +283,19 @@
+     gst_caps_unref (caps);
+   }
+ 
++  /* The marker exists so a caller can tell this build apart from a stock one at runtime.
++   *
++   * Photon keeps a guard that refuses AV1 when the caps carry no codec_data, because on a stock
++   * plugin that is a null dereference that kills the process. This build handles it, so the guard
++   * has to be able to stand down -- and "which plugin am I loaded against" is not otherwise
++   * answerable: the file name, the plugin version and the element API are all identical.
++   *
++   * Deliberately NOT part of the upstream patches. It describes a local build, and upstream has
++   * no reason to carry it. */
+   gst_element_class_set_static_metadata (element_class,
+       "Apple VideoToolbox decoder",
+       "Codec/Decoder/Video/Hardware",
+-      "Apple VideoToolbox Decoder",
++      "Apple VideoToolbox Decoder [photon-patched: av1C synthesis]",
+       "Ole André Vadla Ravnås <oleavr@soundrop.com>; "
+       "Alessandro Decina <alessandro.d@gmail.com>");
+ 
+@@ -2459,7 +2468,7 @@
+   gst_element_class_set_static_metadata (GST_ELEMENT_CLASS (klass),
+       "Apple VideoToolbox decoder (hardware only)",
+       "Codec/Decoder/Video/Hardware",
+-      "Apple VideoToolbox Decoder",
++      "Apple VideoToolbox Decoder [photon-patched: av1C synthesis]",
+       "Ole André Vadla Ravnås <oleavr@soundrop.com>; "
+       "Alessandro Decina <alessandro.d@gmail.com>");
+ }

@@ -1,0 +1,2 @@
+textbox    "Server address"  #add-server.address
+button     "Continue"  #add-server.submit

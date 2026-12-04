@@ -1,0 +1,160 @@
+//! Shared Rust core for the Quasar native client.
+//!
+//! [`player`] is the one public state/action interface for new Photon shells. It owns shared
+//! authentication, library, launch, session, recovery, compatibility, input, health, and teardown
+//! policy over injected control-plane and media-engine adapters. Decoded frames, PCM, surfaces,
+//! and OS event objects remain outside this crate's player interface.
+//!
+//! ## Public modules
+//! - [`api`] — OpenAPI models generated from the pinned `protocol/openapi.yaml` (Track A3);
+//!   the wire request/response types the [`control`] client is built on.
+//! - [`diagnostics`] — the redacted diagnostic bundle a shell can inspect and then export.
+//! - [`control`] — the control-plane HTTP client over an injectable [`control::HttpTransport`]
+//!   (auth, library, launch, session lifecycle, device-capability report).
+//! - [`signaling`] — the transport-agnostic `signaling.md` answerer state driver.
+//! - [`input`] — the generic [`input::InputEvent`] model + `input.md` wire serialization.
+//! - [`player`] — the architecture-reset shared policy and deterministic state/action facade.
+//! - [`media`] — the media-error type the GStreamer engines share.
+//! - [`media_candidate`] — the candidate-neutral lifecycle, surface, clock, and measurement
+//!   contract used by the architecture-reset bake-off.
+//! - [`playout`] — the engine-neutral adaptive receiver playout (jitter-buffer) policy.
+//! - [`delay_budget`] — the same question for audio: how much delay each stage of the audio path
+//!   holds relative to the video playout target, answered as the depths the engine programs.
+//! - [`ffi_player`] — the UniFFI boundary for [`player`]: one object, three calls (`state`,
+//!   `dispatch`, `send_input`).
+//! - [`ffi`] — the stateless FFI helpers a shell measures and converts with (versions, input and
+//!   keymap conversion, the health classifier, the device probe). The lifecycle it used to export
+//!   lives in [`player`].
+//! - [`logging`] — diagnostic lines on stderr that cannot panic ([`log_line!`]).
+
+// Log through `log_line!`: `eprintln!` panics when stderr cannot be written.
+#![warn(clippy::print_stderr, clippy::print_stdout)]
+
+/// The add-server trust flow: address, review, pin, LAN acknowledgement, what is stored (#332).
+pub mod add_server;
+pub mod api;
+/// The art-derived accent (Photon design language §3.1): one hue per image, for the beam and the
+/// canvas glow. Pure arithmetic over decoded pixels.
+pub mod art_accent;
+/// Bench mode: the `quasar-benchapp` marker read from decoded frames, for glass-to-glass and
+/// input-to-photon.
+pub mod bench;
+pub mod capability;
+/// ACC-45 — the ping/pong clock-offset window and the `trace/clock` post policy.
+pub mod clock_offset;
+pub mod control;
+/// #217 — the shared-policy owner of the audio path's delay decision, sibling to [`playout`].
+pub mod delay_budget;
+/// NCR-15 — the redacted, inspectable diagnostic bundle.
+pub mod diagnostics;
+pub mod ffi;
+/// P06-097 — the FFI mirror of the Player's account state and actions.
+pub mod ffi_account;
+pub mod ffi_player;
+pub mod health;
+pub mod input;
+pub mod input_capture;
+pub mod keymap;
+pub mod launch_options;
+pub mod launch_outcome;
+pub mod logging;
+pub mod media;
+pub mod media_candidate;
+/// The fake media engine (feature `fake-engine`): loader events and frame metrics with no network
+/// and no decoder, for the harness and for a shell's offline stack.
+#[cfg(feature = "fake-engine")]
+pub mod media_fake;
+pub mod player;
+// #101 — the windowed reduction of the engine's metric stream that the latency HUD renders.
+/// The library's artwork (`artwork`): tile and hero crops, served widths, and a cache that fetches,
+/// keeps and decodes images off the caller's thread.
+#[cfg(feature = "artwork")]
+pub mod artwork;
+/// The control-plane HTTP transport (`http-client`): core's trust policy, redirect rule and
+/// plain-HTTP gate over a blocking `reqwest` client, so no shell has to write one.
+#[cfg(feature = "http-client")]
+pub mod control_http;
+pub mod playout;
+/// PyroWave bitstream v1: headers, block layout and a frame's GPU upload; the macOS Metal
+/// decoder under `gstreamer-macos` (`docs/spec/photon-pyrowave-webtransport.md`).
+pub mod pyrowave;
+pub mod server_player;
+pub mod server_url;
+pub mod signaling;
+/// What a shell keeps between runs (servers, tokens, pins, the device key), and when: the rules,
+/// over a shell's vault and list-store adapters.
+pub mod storage;
+pub mod stream_health;
+#[cfg(test)]
+mod test_rng;
+/// Per-server transport trust for the signaling socket (#102).
+pub mod tls_pin;
+/// ST-01 — the client's discrete trace events (`POST /v1/sessions/{id}/trace/events`).
+pub mod trace_events;
+/// The WebTransport media client (OF2-P): wire format, PyroWave and access-unit reassembly,
+/// feedback; the connection under the `webtransport` feature.
+pub mod webtransport;
+pub mod wire;
+
+// Shared presentation and observation adapters. Neutral on the outside — the latency instrument
+// and the session-observation events are the same everywhere — with the Apple-only Metal present
+// currency gated inside it.
+#[cfg(any(
+    all(
+        any(target_os = "macos", target_os = "ios", target_os = "tvos"),
+        feature = "gstreamer-macos"
+    ),
+    all(target_os = "linux", feature = "gstreamer-linux")
+))]
+pub(crate) mod media_shared;
+
+// The measured GStreamer candidate behind the native-shell interface. This module owns WebRTC,
+// decoded buffers, audio, and plugin policy; a shell sees only state and actions. One
+// platform-neutral engine (`media_gstreamer`) plus one adapter per platform — `apple` for the
+// macOS Metal path (NCR-05), `linux` for the GTK4/Wayland path (NCR-08).
+#[cfg(any(
+    all(
+        any(target_os = "macos", target_os = "ios", target_os = "tvos"),
+        feature = "gstreamer-macos"
+    ),
+    all(target_os = "linux", feature = "gstreamer-linux")
+))]
+pub mod media_gstreamer;
+
+// What a media build still exposes to a shell, plus the one query that is not media-specific at
+// all: the audio-output device list. Compiled everywhere, with the GStreamer-only items gated
+// individually inside it.
+//
+// It used to be double-gated as a whole, which contradicted its own contract:
+// `list_audio_output_devices` is written to exist on every platform and answer an empty list
+// where there is no device provider, precisely "rather than as a missing symbol the shell fails
+// to link against" — and yet on iOS the symbol was absent, because the module around it was
+// compiled out. The shells now see one shape of this interface everywhere. The `MediaSession`
+// object this module used to export — a second driver of the engine [`player`] owns — is deleted
+// (#77). See [`ffi_media`].
+pub mod ffi_media;
+
+/// Contract revision this build targets — the `quasar-protocol` tag, or deterministic
+/// `git-<short-sha>` label for an untagged commit, that the `protocol/` submodule is pinned to.
+/// Sent to the server in the P9-01 login handshake
+/// (`contract_version`). Kept in lock-step with `/protocol.pin` and the submodule's tag by
+/// the CI `protocol-pin` drift check.
+pub const CONTRACT_VERSION: &str = "git-730d128";
+
+/// Client semver, sent as `client_version` in the P9-01 login handshake.
+pub const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+// Wire up the UniFFI scaffolding for the proc-macro-exported items (see `ffi`). This emits the
+// FFI entry points + metadata `uniffi-bindgen` reads to generate the Swift/Kotlin bindings.
+uniffi::setup_scaffolding!();
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions_are_present() {
+        assert!(!CONTRACT_VERSION.is_empty());
+        assert!(!CLIENT_VERSION.is_empty());
+    }
+}

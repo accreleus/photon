@@ -1,0 +1,148 @@
+[package]
+name = "sotf-gpui-toolkit-gpui-macos"
+version = "0.1.2"
+edition = "2024"
+license = "Apache-2.0"
+description = "A toolkit to build portable and fast UI"
+repository = "https://github.com/pierreaubert/sotf-3rdparties"
+keywords = ["gpui", "ui", "visualization"]
+categories = ["gui", "visualization"]
+
+[package.metadata.release]
+tag-name = "{{crate_name}}-v{{version}}"
+
+[lib]
+name = "gpui_macos"
+path = "src/gpui_macos.rs"
+
+[features]
+default = ["gpui/default"]
+bench-support = ["gpui/bench-support", "gpui_apple/bench-support"]
+test-support = ["gpui/test-support", "gpui_apple/test-support"]
+runtime_shaders = ["gpui_apple/runtime_shaders"]
+font-kit = ["gpui_apple/font-kit"]
+screen-capture = ["gpui/screen-capture", "dep:objc2-core-graphics", "dep:objc2-core-media", "dep:objc2-screen-capture-kit"]
+
+[dependencies.gpui]
+package = "sotf-gpui-toolkit-gpui"
+git = "https://github.com/pierreaubert/sotf-3rdparties"
+default-features = false
+
+[target.'cfg(target_os = "macos")'.dependencies]
+accesskit_macos = "0.27"
+anyhow = "1.0.86"
+block2 = "0.6"
+cocoa = "0.27"
+core-foundation = "=0.10.1"
+core-foundation-sys = "0.8.6"
+core-graphics = "0.25"
+ctor = "1.0.6"
+dispatch2 = "0.3.1"
+foreign-types = "0.5"
+futures = "0.3.32"
+itertools = "0.15.0"
+objc = "0.2"
+objc2 = "0.6"
+parking_lot = "0.13"
+raw-window-handle = "0.6"
+
+[target.'cfg(target_os = "macos")'.dependencies.accesskit]
+version = "0.25"
+features = ["enumn"]
+
+[target.'cfg(target_os = "macos")'.dependencies.collections]
+package = "sotf-collections"
+git = "https://github.com/pierreaubert/sotf-3rdparties"
+
+[target.'cfg(target_os = "macos")'.dependencies.gpui_apple]
+package = "sotf-gpui-toolkit-gpui-apple"
+git = "https://github.com/pierreaubert/sotf-3rdparties"
+
+[target.'cfg(target_os = "macos")'.dependencies.gpui_util]
+package = "sotf-gpui_util"
+git = "https://github.com/pierreaubert/sotf-3rdparties"
+
+[target.'cfg(target_os = "macos")'.dependencies.image]
+version = "0.25.1"
+default-features = false
+features = ["bmp", "gif", "ico", "jpeg", "png", "pnm", "tiff", "webp"]
+
+[target.'cfg(target_os = "macos")'.dependencies.log]
+version = "0.4.16"
+features = ["kv_unstable_serde", "serde"]
+
+[target.'cfg(target_os = "macos")'.dependencies.objc2-app-kit]
+version = "0.3.2"
+default-features = false
+features = ["NSAlert", "NSApplication", "NSButton", "NSControl", "NSDraggingItem", "NSGraphics", "NSImage", "NSOpenPanel", "NSPanel", "NSPasteboard", "NSResponder", "NSSavePanel", "NSScreen", "NSTrackingArea", "NSView", "NSWindow", "NSWorkspace", "block2", "objc2-core-foundation"]
+
+[target.'cfg(target_os = "macos")'.dependencies.objc2-core-graphics]
+version = "=0.3.2"
+default-features = false
+features = ["CGDirectDisplay"]
+optional = true
+
+[target.'cfg(target_os = "macos")'.dependencies.objc2-core-media]
+version = "=0.3.2"
+default-features = false
+features = ["CMSampleBuffer", "objc2-core-video"]
+optional = true
+
+[target.'cfg(target_os = "macos")'.dependencies.objc2-core-video]
+version = "=0.3.2"
+default-features = false
+features = ["CVHostTime"]
+
+[target.'cfg(target_os = "macos")'.dependencies.objc2-foundation]
+version = "=0.3.2"
+default-features = false
+features = ["NSArray", "NSAttributedString", "NSBundle", "NSCoder", "NSData", "NSDate", "NSDictionary", "NSEnumerator", "NSError", "NSGeometry", "NSNotification", "NSNull", "NSObjCRuntime", "NSObject", "NSProcessInfo", "NSRange", "NSRunLoop", "NSSet", "NSString", "NSURL", "NSUndoManager", "NSValue", "objc2-core-foundation", "std"]
+
+[target.'cfg(target_os = "macos")'.dependencies.objc2-screen-capture-kit]
+version = "=0.3.2"
+default-features = false
+features = ["block2", "dispatch2", "objc2-core-graphics", "objc2-core-media", "SCShareableContent", "SCStream", "std"]
+optional = true
+
+[target.'cfg(target_os = "macos")'.dependencies.objc2-user-notifications]
+version = "0.3"
+default-features = false
+features = ["std", "block2", "UNNotification", "UNNotificationAction", "UNNotificationCategory", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationTrigger", "UNUserNotificationCenter"]
+
+[target.'cfg(target_os = "macos")'.dependencies.scheduler]
+package = "sotf-gpui-toolkit-scheduler"
+git = "https://github.com/pierreaubert/sotf-3rdparties"
+
+[target.'cfg(target_os = "macos")'.dependencies.semver]
+version = "1.0"
+features = ["serde"]
+
+[target.'cfg(target_os = "macos")'.dependencies.smallvec]
+version = "1.6"
+features = ["union", "const_new"]
+
+[target.'cfg(target_os = "macos")'.dependencies.strum]
+version = "0.28.0"
+features = ["derive"]
+
+[target.'cfg(target_os = "macos")'.dependencies.uuid]
+version = "1.1.2"
+features = ["v4", "v5", "v7", "serde"]
+
+[target.'cfg(target_os = "macos")'.dev-dependencies.gpui]
+package = "sotf-gpui-toolkit-gpui"
+git = "https://github.com/pierreaubert/sotf-3rdparties"
+default-features = false
+features = ["test-support"]
+
+[target.'cfg(target_os = "macos")'.dev-dependencies.gpui_apple]
+package = "sotf-gpui-toolkit-gpui-apple"
+git = "https://github.com/pierreaubert/sotf-3rdparties"
+features = ["test-support"]
+
+# objc 0.2's msg_send!/sel! macros use `cfg_attr(feature = "cargo-clippy")`;
+# without declaring that feature value, every expansion in this crate warns
+# unexpected_cfgs. (This crate intentionally does not inherit
+# [workspace.lints]; see the pedantic-group note in member manifests.)
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(feature, values(\"cargo-clippy\"))"] }

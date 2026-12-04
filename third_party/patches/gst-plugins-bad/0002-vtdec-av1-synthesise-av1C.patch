@@ -1,0 +1,280 @@
+From: Photon <noreply@accreleus.dev>
+Date: Wed, 3 Sep 2026 00:00:00 +0000
+Subject: [PATCH] vtdec: build the av1C record when the stream has no
+ codec_data
+
+An AV1 elementary stream carries no equivalent of avcC/hvcC: the
+AV1CodecConfigurationRecord is an ISOBMFF construct. A demuxed .mp4
+supplies one as codec_data, but a live source -- rtpav1depay into
+av1parse, which is the WebRTC path -- has none, and av1parse does not
+synthesise one.
+
+create_format_description_from_codec_data() assumed it always had one
+and called gst_buffer_map() on it unconditionally, so an AV1 stream
+without codec_data crashed the process with EXC_BAD_ACCESS instead of
+failing. The AV1 branch then also read the record's first four bytes
+from the same buffer, so even a survivable NULL would have produced a
+garbage header.
+
+Everything in those four bytes is already in the sequence header OBU,
+which the stream does carry and which gst_vtdec_handle_av1_sequence_header
+already finds and stores. Parse it once where it is found, keep the
+result on the instance, and build the record from it when there is no
+codec_data -- profile, level, tier, bit depth, monochrome and subsampling
+per section 2.3.1 of the AV1 Codec ISO Media File Format Binding, with
+initial_presentation_delay absent -- using the stored OBU as configOBUs.
+
+A codec_data that does exist is used verbatim, which is both simpler and
+more correct than the previous behaviour of taking its first four bytes
+and appending our own OBU: the demuxed record is complete, authoritative
+and available at set_format time, before any frame has been seen and
+therefore before any sequence header exists to fall back on.
+
+Known limitation: the record is built once, from the first sequence
+header. A stream that changes its sequence header mid-flight keeps the
+original record; handling that means rebuilding the format description
+and renegotiating on the change, which is a larger job than this.
+
+While here, make the failure paths in that function clean: NULL
+codec_data for H.264/H.265 is an error rather than a crash, the
+extensions and atoms dictionaries are released when configuration cannot
+be built, extensions is released on a failing
+CMVideoFormatDescriptionCreate rather than leaked, and that failure logs
+its OSStatus instead of returning NULL silently.
+---
+--- a/sys/applemedia/vtdec.h
++++ b/sys/applemedia/vtdec.h
+@@ -83,6 +83,8 @@
+ 
+   gboolean av1_needs_sequence_header;  /* TRUE if we need to wait for sequence header OBU before creating session */
+   GstBuffer *av1_sequence_header_obu;  /* Store the sequence header OBU for format description */
++  GstAV1SequenceHeaderOBU av1_sequence_header;  /* Parsed once, when the OBU above is stored */
++  gboolean av1_sequence_header_valid;
+ 
+   guint8* vp9_vpcc;
+   gsize   vp9_vpcc_size;
+--- a/sys/applemedia/vtdec.c
++++ b/sys/applemedia/vtdec.c
+@@ -401,6 +401,7 @@
+   if (vtdec->av1_sequence_header_obu)
+     gst_buffer_unref (vtdec->av1_sequence_header_obu);
+   vtdec->av1_sequence_header_obu = NULL;
++  vtdec->av1_sequence_header_valid = FALSE;
+ 
+ #ifdef APPLEMEDIA_MOLTENVK
+   gst_clear_object (&vtdec->device);
+@@ -1463,7 +1464,79 @@
+ 
+   return format_description;
+ }
++
++/* Build the AV1CodecConfigurationRecord VideoToolbox needs, when the stream did not bring one.
++ *
++ * An AV1 elementary stream has no equivalent of avcC/hvcC: the record is an ISOBMFF construct. A
++ * demuxed file supplies it as codec_data, and that record is used verbatim. A live source --
++ * rtpav1depay into av1parse, which is the WebRTC path -- has none, and av1parse does not
++ * synthesise one, so codec_data is NULL there.
++ *
++ * It is derivable, though, because everything in the record's 4-byte header is also in the
++ * sequence header OBU, which the stream does carry and which gst_vtdec_handle_av1_sequence_header
++ * already finds, stores and parses. Section 2.3.1 of the AV1 Codec ISO Media File Format Binding:
++ *
++ *   marker(1)=1, version(7)=1                                            -> 0x81
++ *   seq_profile(3), seq_level_idx_0(5)
++ *   seq_tier_0(1), high_bitdepth(1), twelve_bit(1), monochrome(1),
++ *     chroma_subsampling_x(1), chroma_subsampling_y(1), chroma_sample_position(2)
++ *   reserved(3)=0, initial_presentation_delay_present(1)=0, ...(4)=0
++ *
++ * followed by configOBUs, for which the sequence header OBU itself is what a decoder needs.
++ */
++static gboolean
++build_av1c_configuration_record (GstVtdec * vtdec, guint8 ** record,
++    gsize * record_size)
++{
++  const GstAV1ColorConfig *color;
++  const GstAV1OperatingPoint *op;
++  GstMapInfo seq_map;
++  guint8 header[4];
+ 
++  if (!vtdec->av1_sequence_header_obu || !vtdec->av1_sequence_header_valid) {
++    GST_ERROR_OBJECT (vtdec,
++        "no parsed AV1 sequence header; cannot build an av1C record");
++    return FALSE;
++  }
++
++  color = &vtdec->av1_sequence_header.color_config;
++  op = &vtdec->av1_sequence_header.operating_points[0];
++
++  header[0] = 0x81;             /* marker = 1, version = 1 */
++  header[1] = ((vtdec->av1_sequence_header.seq_profile & 0x07) << 5)
++      | (op->seq_level_idx & 0x1f);
++  header[2] = ((op->seq_tier & 0x01) << 7)
++      | ((color->high_bitdepth ? 1 : 0) << 6)
++      | ((color->twelve_bit ? 1 : 0) << 5)
++      | ((color->mono_chrome ? 1 : 0) << 4)
++      | ((color->subsampling_x & 0x01) << 3)
++      | ((color->subsampling_y & 0x01) << 2)
++      | (color->chroma_sample_position & 0x03);
++  /* No initial presentation delay: the decoder outputs as soon as it can. */
++  header[3] = 0x00;
++
++  if (!gst_buffer_map (vtdec->av1_sequence_header_obu, &seq_map, GST_MAP_READ)) {
++    GST_ERROR_OBJECT (vtdec, "failed to map the stored AV1 sequence header OBU");
++    return FALSE;
++  }
++
++  GST_INFO_OBJECT (vtdec,
++      "synthesised av1C header %02x%02x%02x%02x from the sequence header "
++      "(profile %u, level %u, tier %u, %s, subsampling %u%u)", header[0],
++      header[1], header[2], header[3], vtdec->av1_sequence_header.seq_profile,
++      op->seq_level_idx, op->seq_tier,
++      color->high_bitdepth ? (color->twelve_bit ? "12-bit" : "10-bit") : "8-bit",
++      color->subsampling_x, color->subsampling_y);
++
++  *record_size = sizeof (header) + seq_map.size;
++  *record = g_malloc (*record_size);
++  memcpy (*record, header, sizeof (header));
++  memcpy (*record + sizeof (header), seq_map.data, seq_map.size);
++
++  gst_buffer_unmap (vtdec->av1_sequence_header_obu, &seq_map);
++  return TRUE;
++}
++
+ static CMFormatDescriptionRef
+ create_format_description_from_codec_data (GstVtdec * vtdec,
+     CMVideoCodecType cm_format, GstBuffer * codec_data)
+@@ -1471,6 +1544,7 @@
+   CMFormatDescriptionRef fmt_desc;
+   CFMutableDictionaryRef extensions, par, atoms;
+   GstMapInfo map;
++  gboolean mapped = FALSE;
+   OSStatus status;
+ 
+   /* Extensions dict */
+@@ -1493,66 +1567,68 @@
+   gst_vtutil_dict_set_object (extensions, CFSTR ("CVPixelAspectRatio"),
+       (CFTypeRef *) par);
+ 
+-  /* SampleDescriptionExtensionAtoms dict */
+-  gst_buffer_map (codec_data, &map, GST_MAP_READ);
++  /* SampleDescriptionExtensionAtoms dict.
++   *
++   * codec_data may legitimately be NULL for AV1, which has no in-band configuration record; the
++   * map below used to be unconditional and dereferenced it. */
++  if (codec_data)
++    mapped = gst_buffer_map (codec_data, &map, GST_MAP_READ);
+   atoms = CFDictionaryCreateMutable (NULL, 0, &kCFTypeDictionaryKeyCallBacks,
+       &kCFTypeDictionaryValueCallBacks);
+ 
+-  if (cm_format == kCMVideoCodecType_HEVC)
+-    gst_vtutil_dict_set_data (atoms, CFSTR ("hvcC"), map.data, map.size);
+-  else if (cm_format == kCMVideoCodecType_AV1) {
+-    GST_INFO_OBJECT (vtdec, "Creating av1C atom for VideoToolbox");
+-
+-    if (vtdec->av1_sequence_header_obu) {
+-      /* The av1C atom should contain the 4-byte header followed by the sequence header OBU */
+-      GstMapInfo seq_map;
+-      if (gst_buffer_map (vtdec->av1_sequence_header_obu, &seq_map,
+-              GST_MAP_READ)) {
+-        gsize total_size = 4 + seq_map.size;    /* 4-byte av1C header + sequence header OBU */
+-        guint8 *av1c_with_obu = g_malloc (total_size);
+-
+-        /* Copy the 4-byte av1C header */
+-        memcpy (av1c_with_obu, map.data, 4);
+-
+-        /* Append the sequence header OBU */
+-        memcpy (av1c_with_obu + 4, seq_map.data, seq_map.size);
+-
+-        GST_INFO_OBJECT (vtdec,
+-            "Creating av1C with sequence header OBU: %zu bytes total",
+-            total_size);
+-
+-        gst_vtutil_dict_set_data (atoms, CFSTR ("av1C"), av1c_with_obu,
+-            total_size);
+-        g_free (av1c_with_obu);
+-        gst_buffer_unmap (vtdec->av1_sequence_header_obu, &seq_map);
+-      } else {
+-        GST_ERROR_OBJECT (vtdec, "Missing sequence header OBU");
+-        return NULL;
+-      }
++  if (cm_format == kCMVideoCodecType_AV1) {
++    if (mapped && map.size >= 4) {
++      /* A demuxer supplied the real record. Use it as it stands: it is complete, it is
++       * authoritative, and it is available at set_format time -- before any frame has been
++       * seen, and therefore before there is any sequence header to fall back on. */
++      GST_INFO_OBJECT (vtdec,
++          "using the av1C record from codec_data (%zu bytes)", map.size);
++      gst_vtutil_dict_set_data (atoms, CFSTR ("av1C"), map.data, map.size);
+     } else {
+-      /* No sequence header OBU yet, just use the 4-byte header */
+-      gst_vtutil_dict_set_data (atoms, CFSTR ("av1C"), map.data, MIN (map.size,
+-              4));
++      guint8 *av1c = NULL;
++      gsize av1c_size = 0;
++
++      if (!build_av1c_configuration_record (vtdec, &av1c, &av1c_size))
++        goto no_configuration;
++
++      GST_INFO_OBJECT (vtdec, "created av1C atom of %zu bytes", av1c_size);
++      gst_vtutil_dict_set_data (atoms, CFSTR ("av1C"), av1c, av1c_size);
++      g_free (av1c);
+     }
++  } else if (!mapped) {
++    GST_ERROR_OBJECT (vtdec, "no codec_data to build a format description from");
++    goto no_configuration;
++  } else if (cm_format == kCMVideoCodecType_HEVC) {
++    gst_vtutil_dict_set_data (atoms, CFSTR ("hvcC"), map.data, map.size);
+   } else {
+     gst_vtutil_dict_set_data (atoms, CFSTR ("avcC"), map.data, map.size);
+   }
+ 
+   gst_vtutil_dict_set_object (extensions,
+       CFSTR ("SampleDescriptionExtensionAtoms"), (CFTypeRef *) atoms);
+-  gst_buffer_unmap (codec_data, &map);
++  if (mapped)
++    gst_buffer_unmap (codec_data, &map);
+ 
+   status = CMVideoFormatDescriptionCreate (NULL,
+       cm_format, vtdec->video_info.width, vtdec->video_info.height,
+       extensions, &fmt_desc);
+ 
+-  if (extensions)
++  if (status == noErr) {
+     CFRelease (extensions);
+-
+-  if (status == noErr)
+     return fmt_desc;
+-  else
+-    return NULL;
++  }
++
++  GST_ERROR_OBJECT (vtdec,
++      "CMVideoFormatDescriptionCreate failed with OSStatus %d", (int) status);
++  CFRelease (extensions);
++  return NULL;
++
++no_configuration:
++  CFRelease (atoms);
++  CFRelease (extensions);
++  if (mapped)
++    gst_buffer_unmap (codec_data, &map);
++  return NULL;
+ }
+ 
+ /* Custom FreeBlock function for CMBlockBuffer */
+@@ -2321,6 +2397,15 @@
+           gst_buffer_copy_region (frame->input_buffer, GST_BUFFER_COPY_MEMORY,
+           obu_offset, obu_total_size);
+ 
++      /* Parse it here, where the OBU is already identified, and keep the result: the
++       * configuration record needs its fields and nothing else has to re-find them. */
++      vtdec->av1_sequence_header_valid =
++          gst_av1_parser_parse_sequence_header_obu (parser, &obu,
++          &vtdec->av1_sequence_header) == GST_AV1_PARSER_OK;
++      if (!vtdec->av1_sequence_header_valid)
++        GST_WARNING_OBJECT (vtdec,
++            "Found a sequence header OBU but could not parse it");
++
+       GST_INFO_OBJECT (vtdec, "Stored AV1 sequence header OBU (%zu bytes)",
+           obu_total_size);
+       found_sequence_header = TRUE;

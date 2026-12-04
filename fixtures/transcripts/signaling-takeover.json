@@ -1,0 +1,67 @@
+{
+  "source": "protocol/signaling.md at ab2f4ac: 'Why a takeover gets no media' (amendment 42, #566), 'WebTransport sessions' (amendment 54, accreleus/quasar#1026), and the 4410 rule under 'Mid-session reconnection'",
+  "pack": "quasar-wire/git-ab2f4ac",
+  "about": "Hand-authored transcripts of a playing session receiving a signaling error frame with a code, or a 4410 close, and what the client does next. They are replayed through the player policy over a scripted engine (core/tests/player_policy.rs, p06_014_takeover_transcripts). Steps: 'playing' launches and reaches the first frame; {\"receive\": frame} is the host's signaling frame, decoded as the wire type and reported to policy the way the GStreamer engine reports it (its pc, absent meaning video; its code; its message); {\"close\": N} is the signaling socket closing with code N; 'wait' lets a short retry run (1.1 s); {\"wait_ms\": N} lets N ms pass; 'socket_open' is the engine reporting the replacement socket up (Reattached); 'connected' and 'connected:audio' are that peer's ICE connecting (PeerConnected). The GStreamer engine closes the socket itself for taken_over (1000), and for an error with no code or an unknown code (1011), and leaves it open for takeover_abandoned and takeover_rate_limited; a transcript lists that close as its own step. Expectations: 'phase' is the playback phase after the last step; 'problem' is the problem kind shown to the user, or null; 'retryable' is that problem's flag; 'mints' counts signaling tokens minted after the session started playing; 'stops' counts session DELETEs after it started playing; 'media_kept' says the engine was never stopped; 'restart_ice', when present, counts restart_ice requests policy made on the open socket, as 'video'/'audio' in order; 'holds', when present, lists the peers policy told the engine to send no restart_ice for.",
+  "transcripts": [
+    {
+      "name": "taken-over-error-then-the-clients-own-close-is-terminal",
+      "steps": ["playing", { "receive": { "type": "error", "code": "taken_over", "message": "another client took this session" } }, { "close": 1000 }, { "wait_ms": 120000 }],
+      "expect": { "phase": "TakenOver", "problem": "TakenOver", "retryable": false, "mints": 0, "stops": 0, "media_kept": false }
+    },
+    {
+      "name": "taken-over-error-then-4410-is-terminal",
+      "steps": ["playing", { "receive": { "type": "error", "code": "taken_over", "message": "another client took this session" } }, { "close": 4410 }, { "wait_ms": 120000 }],
+      "expect": { "phase": "TakenOver", "problem": "TakenOver", "retryable": false, "mints": 0, "stops": 0, "media_kept": false }
+    },
+    {
+      "name": "taken-over-error-is-terminal-even-if-the-socket-then-drops",
+      "steps": ["playing", { "receive": { "type": "error", "code": "taken_over", "message": "another client took this session" } }, { "close": 1006 }, { "wait_ms": 120000 }],
+      "expect": { "phase": "TakenOver", "problem": "TakenOver", "retryable": false, "mints": 0, "stops": 0, "media_kept": false }
+    },
+    {
+      "name": "close-4410-alone-is-terminal",
+      "steps": ["playing", { "close": 4410 }, { "wait_ms": 120000 }],
+      "expect": { "phase": "TakenOver", "problem": "TakenOver", "retryable": false, "mints": 0, "stops": 0, "media_kept": false }
+    },
+    {
+      "name": "takeover-rate-limited-on-video-waits-on-the-open-socket",
+      "steps": ["playing", { "receive": { "type": "error", "pc": "video", "code": "takeover_rate_limited", "message": "too many takeovers" } }, { "wait_ms": 59000 }],
+      "expect": { "phase": "Playing", "problem": "TakeoverRateLimited", "retryable": true, "mints": 0, "stops": 0, "media_kept": true, "restart_ice": [], "holds": ["video"] }
+    },
+    {
+      "name": "takeover-rate-limited-on-video-asks-again-once-the-window-has-passed",
+      "steps": ["playing", { "receive": { "type": "error", "pc": "video", "code": "takeover_rate_limited", "message": "too many takeovers" } }, { "wait_ms": 59000 }, { "wait_ms": 2000 }, { "wait_ms": 60000 }],
+      "expect": { "phase": "Playing", "problem": "TakeoverRateLimited", "retryable": true, "mints": 0, "stops": 0, "media_kept": true, "restart_ice": ["video"], "holds": ["video"] }
+    },
+    {
+      "name": "takeover-rate-limited-on-audio-leaves-video-alone",
+      "steps": ["playing", { "receive": { "type": "error", "pc": "audio", "code": "takeover_rate_limited", "message": "too many takeovers" } }, { "wait_ms": 61000 }],
+      "expect": { "phase": "Playing", "problem": "TakeoverRateLimited", "retryable": true, "mints": 0, "stops": 0, "media_kept": true, "restart_ice": ["audio"], "holds": ["audio"] }
+    },
+    {
+      "name": "takeover-rate-limited-clears-once-the-retry-connects",
+      "steps": ["playing", { "receive": { "type": "error", "pc": "audio", "code": "takeover_rate_limited", "message": "too many takeovers" } }, { "wait_ms": 61000 }, "connected:audio"],
+      "expect": { "phase": "Playing", "problem": null, "retryable": null, "mints": 0, "stops": 0, "media_kept": true, "restart_ice": ["audio"], "holds": ["audio"] }
+    },
+    {
+      "name": "takeover-abandoned-on-video-ends-the-stream-and-keeps-the-session",
+      "steps": ["playing", { "receive": { "type": "error", "pc": "video", "code": "takeover_abandoned", "message": "answer could not be applied" } }, { "wait_ms": 120000 }],
+      "expect": { "phase": "Failed", "problem": "TakeoverAbandoned", "retryable": false, "mints": 0, "stops": 0, "media_kept": false }
+    },
+    {
+      "name": "takeover-abandoned-without-pc-is-about-video",
+      "steps": ["playing", { "receive": { "type": "error", "code": "takeover_abandoned", "message": "answer could not be applied" } }],
+      "expect": { "phase": "Failed", "problem": "TakeoverAbandoned", "retryable": false, "mints": 0, "stops": 0, "media_kept": false }
+    },
+    {
+      "name": "takeover-abandoned-on-audio-keeps-the-picture",
+      "steps": ["playing", { "receive": { "type": "error", "pc": "audio", "code": "takeover_abandoned", "message": "answer could not be applied" } }, { "wait_ms": 10000 }],
+      "expect": { "phase": "Playing", "problem": "TakeoverAbandoned", "retryable": false, "mints": 0, "stops": 0, "media_kept": true }
+    },
+    {
+      "name": "an-unknown-code-is-handled-as-before",
+      "steps": ["playing", { "receive": { "type": "error", "code": "some_future_code", "message": "something new" } }, { "close": 1011 }, "wait", "socket_open"],
+      "expect": { "phase": "Playing", "problem": null, "retryable": null, "mints": 1, "stops": 0, "media_kept": true }
+    }
+  ]
+}

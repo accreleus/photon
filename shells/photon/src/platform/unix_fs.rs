@@ -1,0 +1,255 @@
+//! `platform::fs` for the Unix backends (macOS, iOS and tvOS; a Linux backend takes it too): the
+//! list file's I/O with the guarantees `storage::FileListStore` documents. A symlink at the list
+//! is never followed and a FIFO never blocks the open (`O_NOFOLLOW|O_NONBLOCK`), new files and
+//! directories are private to the user (0600, 0700), and setting a list aside never replaces
+//! anything (`renamex_np(RENAME_EXCL)` on Darwin, `renameat2(RENAME_NOREPLACE)` on Linux).
+
+use std::ffi::CString;
+use std::fs::{self, File};
+use std::io;
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+use std::path::Path;
+
+/// Open `path` to read, without following a symlink at it (`O_NOFOLLOW` fails with `ELOOP`) and
+/// without blocking on a FIFO (`O_NONBLOCK`; no effect on a regular file).
+pub fn open_list(path: &Path) -> io::Result<File> {
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+}
+
+/// Create `directory` and its parents, and make `directory` private to the user (0700) even when
+/// it was already there with a looser mode. A `directory` owned by another user is refused
+/// (`PermissionDenied`), never chmodded or written into. Parents that already exist keep their
+/// mode; new ones are 0700.
+pub fn create_private_dir(directory: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(directory)?;
+    // Checked and changed through one descriptor (`fstat`, `fchmod`), so both are about the same
+    // directory. `O_DIRECTORY`: anything else there fails the open.
+    let handle = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY)
+        .open(directory)?;
+    let metadata = handle.metadata()?;
+    // SAFETY: `geteuid` has no preconditions and cannot fail.
+    let me = unsafe { libc::geteuid() };
+    if metadata.uid() != me {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "{} belongs to uid {}, not this user (uid {me})",
+                directory.display(),
+                metadata.uid()
+            ),
+        ));
+    }
+    if metadata.mode() & 0o7777 != 0o700 {
+        handle.set_permissions(fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// A new file at `path`, readable only by the user (0600). `create_new` is `O_CREAT|O_EXCL`:
+/// anything already there, a symlink included, fails the call, so nothing planted is opened or
+/// followed.
+pub fn create_new_private(path: &Path) -> io::Result<File> {
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+}
+
+/// Rename `from` (whatever it is: a file, a symlink, a FIFO) to `to`, failing rather than
+/// replacing anything already at `to`.
+pub fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
+    let from = CString::new(from.as_os_str().as_bytes())?;
+    let to = CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: two valid NUL-terminated paths.
+    #[cfg(target_vendor = "apple")]
+    let status = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    // SAFETY: two valid NUL-terminated paths, both relative to the working directory.
+    #[cfg(target_os = "linux")]
+    let status = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// `storage::FileListStore` over these calls: the guarantees only Unix gives (symlinks, FIFOs,
+/// modes). The portable ones stay with `storage`'s own tests.
+#[cfg(test)]
+mod tests {
+    use std::ffi::CString;
+    use std::fs;
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::path::{Path, PathBuf};
+
+    use quasar_client_core::storage::{ListStore as _, SERVER_LIST_FILE};
+
+    use crate::storage::FileListStore;
+
+    fn scratch() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("photon-list-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn mode(path: &Path) -> u32 {
+        std::os::unix::fs::PermissionsExt::mode(&fs::symlink_metadata(path).unwrap().permissions())
+            & 0o777
+    }
+
+    /// Nothing already in the directory is opened or followed: not a symlink planted at the
+    /// old fixed temporary name, and the list ends up a regular 0600 file even if the one it
+    /// replaces was world-readable.
+    #[test]
+    fn the_list_is_written_through_a_fresh_private_file() {
+        let dir = scratch();
+        let store = FileListStore::at(dir.join(SERVER_LIST_FILE));
+        let victim = dir.join("victim");
+        fs::write(&victim, b"untouched").unwrap();
+        std::os::unix::fs::symlink(&victim, dir.join("servers.json.tmp")).unwrap();
+        fs::write(store.path(), b"old").unwrap();
+        fs::set_permissions(
+            store.path(),
+            std::os::unix::fs::PermissionsExt::from_mode(0o644),
+        )
+        .unwrap();
+
+        store.write(b"new").unwrap();
+        assert_eq!(
+            fs::read(&victim).unwrap(),
+            b"untouched",
+            "a symlink was followed"
+        );
+        assert_eq!(store.read().unwrap(), Some(b"new".to_vec()));
+        assert!(fs::symlink_metadata(store.path())
+            .unwrap()
+            .file_type()
+            .is_file());
+        assert_eq!(mode(store.path()), 0o600, "the old file's mode was kept");
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.ends_with(".tmp") && name != "servers.json.tmp")
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A symlink at the list's name is not followed: it is an unreadable list, set aside itself,
+    /// and what it points at is untouched.
+    #[test]
+    fn a_symlinked_list_is_not_followed() {
+        let dir = scratch();
+        let store = FileListStore::at(dir.join(SERVER_LIST_FILE));
+        let target = dir.join("elsewhere.json");
+        fs::write(&target, br#"{"version":1,"servers":[]}"#).unwrap();
+        std::os::unix::fs::symlink(&target, store.path()).unwrap();
+        assert!(store.read().is_err(), "the symlink was followed");
+        let aside = store.set_aside().unwrap();
+        assert!(fs::symlink_metadata(&aside)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            fs::read(&target).unwrap(),
+            br#"{"version":1,"servers":[]}"#,
+            "the target was touched"
+        );
+        assert_eq!(store.read().unwrap(), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A FIFO at the list's name does not block the launch: the read returns an error at once.
+    #[test]
+    fn a_fifo_at_the_list_does_not_block() {
+        let dir = scratch();
+        let path = dir.join(SERVER_LIST_FILE);
+        let c_path = CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        let store = FileListStore::at(path);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader = store.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(reader.read());
+        });
+        let read = rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("reading the list blocked on a FIFO");
+        assert!(read.is_err());
+        let aside = store.set_aside().unwrap();
+        assert!(std::os::unix::fs::FileTypeExt::is_fifo(
+            &fs::symlink_metadata(&aside).unwrap().file_type()
+        ));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A directory that was already there loosely (0755, as `mkdir` makes one) is made 0700.
+    #[test]
+    fn an_existing_directory_is_made_private() {
+        let dir = scratch();
+        let private = dir.join("photon-dev");
+        fs::create_dir(&private).unwrap();
+        fs::set_permissions(
+            &private,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        super::create_private_dir(&private).unwrap();
+        assert_eq!(mode(&private), 0o700);
+        // A file where the directory should be is refused.
+        let file = dir.join("not-a-dir");
+        fs::write(&file, b"").unwrap();
+        assert!(super::create_private_dir(&file).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Another user's directory is refused, and its mode left alone.
+    #[test]
+    fn another_users_directory_is_refused() {
+        // SAFETY: `geteuid` has no preconditions.
+        if unsafe { libc::geteuid() } == 0 {
+            return; // root owns the directory below: nothing to refuse.
+        }
+        let theirs = Path::new("/usr/share");
+        let before = mode(theirs);
+        let error = super::create_private_dir(theirs).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(mode(theirs), before);
+    }
+
+    #[test]
+    fn the_list_file_is_replaced_whole_and_private() {
+        let dir = std::env::temp_dir().join(format!("photon-list-{}", uuid::Uuid::new_v4()));
+        let store = FileListStore::at(dir.join("nested").join(SERVER_LIST_FILE));
+        assert_eq!(store.read().unwrap(), None);
+        store.write(b"first").unwrap();
+        store.write(b"second").unwrap();
+        assert_eq!(store.read().unwrap(), Some(b"second".to_vec()));
+        let mode = fs::metadata(store.path()).unwrap().permissions();
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
+            0o600
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

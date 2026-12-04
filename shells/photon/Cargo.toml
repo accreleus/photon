@@ -1,0 +1,398 @@
+# Its own workspace root, like `shells/linux`: the GPUI fork's dependency graph has nothing to do
+# with the repo workspace's `cargo test`, and keeping it out keeps the root build lean.
+#
+# `apple-mobile` is the iOS/tvOS staticlib: a member so it shares this `Cargo.lock`, which is what keeps
+# a single `gpui` on every target. A plain `cargo build` / `clippy` / `test` here stays the macOS shell
+# (`default-members`); the mobile staticlib is built with `-p photon-apple-mobile --target …`
+# (apple-mobile/README.md).
+[workspace]
+members = ["apple-mobile", "fake-quasar", "e2e"]
+default-members = ["."]
+# Explicit, though edition 2021 implies it: features are resolved per build, so a dev-dependency
+# (`fake-quasar`, whose own tests enable core's `fake-engine`) never adds a feature to a plain
+# `cargo build --release` of photon. `cargo tree -e features -i quasar-client-core` shows none.
+resolver = "2"
+
+[package]
+name = "photon"
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/accreleus/photon"
+description = "Photon player shell on GPUI (ADR-0004), macOS (iOS and tvOS through apple-mobile/): add a server, sign in, library, live session over core's CAMetalLayer present path."
+publish = false
+# `cargo run` is the app (`photon-snapshots` is a tool, and needs its feature).
+default-run = "photon"
+
+[lib]
+name = "photon"
+path = "src/lib.rs"
+
+[[bin]]
+name = "photon"
+path = "src/main.rs"
+
+# `cargo run --features snapshots --bin photon-snapshots`: every screen from fixed state to a PNG,
+# offscreen (no window server session). See the README.
+[[bin]]
+name = "photon-snapshots"
+path = "src/bin/snapshots.rs"
+required-features = ["snapshots"]
+
+# `replace_layer`: a new player never gets the layer a replaced one was given. Main thread
+# (AppKit views), so no libtest harness either.
+[[test]]
+name = "video_layer"
+path = "tests/video_layer.rs"
+harness = false
+
+[[test]]
+name = "keyboard"
+path = "tests/keyboard.rs"
+harness = false
+required-features = ["snapshots"]
+
+# Click-to-capture, the release chord, Cmd-Q, and UI keys versus game keys, through the screens
+# and `game_input` (headless; one process per case like `keyboard`).
+[[test]]
+name = "touch"
+path = "tests/touch.rs"
+harness = false
+required-features = ["snapshots"]
+
+# The library's Launch: drawn and focused only when the build can play.
+[[test]]
+name = "frame_keys"
+path = "tests/frame_keys.rs"
+harness = false
+required-features = ["snapshots"]
+
+[[test]]
+name = "library_launch"
+path = "tests/library_launch.rs"
+harness = false
+required-features = ["snapshots"]
+
+# Every fixture screen drawn offscreen: the element ids drawn are the ids `elements()` lists.
+[[test]]
+name = "element_ids"
+path = "tests/element_ids.rs"
+harness = false
+required-features = ["snapshots"]
+
+# VoiceOver evidence: the key screens' accessibility tree dumped and checked (names, roles,
+# reading order, alerts and statuses) against `docs/evidence/a11y-tree`.
+[[test]]
+name = "a11y_tree"
+path = "tests/a11y_tree.rs"
+harness = false
+required-features = ["snapshots"]
+
+[[test]]
+name = "capture"
+path = "tests/capture.rs"
+harness = false
+required-features = ["snapshots"]
+
+# The glass blur through GPUI's Metal renderer, headless (README, "Glass").
+[[test]]
+name = "glass"
+path = "tests/glass.rs"
+harness = false
+required-features = ["snapshots"]
+
+# The offline stack end to end: `fake-quasar` in-process, the app model with core's real runtime and
+# the fake engine, and the automation driver, headless. README, "Offline (fake) stack".
+[[test]]
+name = "offline_stack"
+path = "tests/offline_stack.rs"
+required-features = ["automation", "fake-engine"]
+
+[features]
+# The macOS backend of the platform layer (`src/platform/macos`): AppKit, Core Animation, Metal,
+# IOKit and GameController through the objc2 crates and `gpui_macos`. On by default. iOS and tvOS
+# get their backend (`src/platform/apple_mobile`) from the target alone. `build.rs` turns the
+# features and the target into `cfg(photon_macos)` / `cfg(photon_apple_mobile)`.
+#
+# `platform-linux` is on by default too, so a plain `cargo build` on Linux is the Linux backend; on
+# macOS it compiles nothing (its crates are Linux target dependencies, and core's
+# `gstreamer-linux` code is gated on `target_os = "linux"`).
+default = ["platform-macos", "platform-linux"]
+# The stub backend (`src/platform/stub.rs`), opt-in: a target with no backend of its own (Windows
+# today, or macOS with `--no-default-features`) builds only with it, and any other build without
+# a backend is a `compile_error!`. The portable check (`scripts/check/check-photon-portable.sh`)
+# and the Linux CI job use it to prove the shared model and views need no backend's crates.
+# macOS's backend wins when both apply; on Linux the stub wins when asked for (the Linux backend,
+# `cfg(photon_linux)`, is the default there otherwise). A stub build's binary has no window host
+# and only says so (exit 2).
+platform-stub = []
+# The Linux backend of the platform layer (`src/platform/linux`, `cfg(photon_linux)`, unless
+# `platform-stub` is asked for): core's GStreamer engine (`gstreamer-linux`: VA/NVDEC decode, the
+# dmabuf present tail on the session's Wayland subsurface, PulseAudio/PipeWire), and the
+# wayland-client crates its video surface and game input are made with (`platform::linux::video_host`,
+# `wayland_input`), and gilrs for the pads (`platform::linux::gamepad`). The stub's
+# builds (`--no-default-features --features platform-stub`, the Linux CI job) link none of it, so
+# they need no GStreamer.
+platform-linux = [
+    "quasar-client-core/gstreamer-linux",
+    "dep:raw-window-handle",
+    "dep:wayland-client",
+    "dep:wayland-backend",
+    "dep:wayland-protocols",
+    "dep:libc",
+    "dep:gilrs",
+    "dep:oo7",
+    "dep:futures-lite",
+    "dep:zbus",
+    "dep:ashpd",
+    "dep:async-io",
+]
+# It also turns on core's `webtransport` (OF2-P): the WebTransport media client and the Metal
+# PyroWave decoder, the backend's "PyroWave decoder" piece (`platform::macos::pyrowave`), claimed
+# only through core's `WEBTRANSPORT_CLAIMS` switch.
+platform-macos = [
+    "quasar-client-core/webtransport",
+    "dep:gpui_macos",
+    "dep:raw-window-handle",
+    "dep:metal",
+    "dep:dispatch2",
+    "dep:objc2",
+    "dep:objc2-foundation",
+    "dep:objc2-app-kit",
+    "dep:block2",
+    "dep:objc2-core-foundation",
+    "dep:objc2-quartz-core",
+    "dep:objc2-core-graphics",
+]
+# gpui's `HeadlessAppContext` and the Metal headless renderer are behind its `test-support`
+# feature. Kept out of the default build: only the snapshot binary wants them.
+snapshots = ["fixtures", "gpui/test-support", "gpui_macos?/test-support", "dep:anyhow"]
+# The fixed screen states (`fixtures.rs`) and the model's fixture capabilities (`model::fixture`):
+# a canned control plane, an in-memory vault and list, and a scripted certificate review. The
+# snapshot renderer, the model tests and the iOS/tvOS host's debug `--seed` use them.
+fixtures = []
+# The automation driver ("pilot"): `photon --automation <unix-socket>` serves newline-delimited JSON
+# commands (state, act, input, wait_for, screenshot, events) and timing events. Debug builds only:
+# a release build with it is a `compile_error!` (`src/lib.rs`). README, "Automation (pilot)".
+automation = ["dep:serde", "dep:serde_json", "uuid/serde"]
+# The fake media engine (core's `media_fake`) in place of GStreamer: every player is built with it,
+# so a launch against `fake-quasar` plays (loader events, steady synthetic frames) with no network
+# and no decoder. Debug builds only (a `compile_error!` otherwise, `src/lib.rs`). README, "Offline
+# (fake) stack". `PHOTON_FAKE_ENGINE_STEP_MS` sets the time between loader steps (default 150).
+fake-engine = ["quasar-client-core/fake-engine"]
+# iOS and tvOS: link core's GStreamer engine (`gstreamer-macos`, which builds the Apple adapter and
+# its `CAMetalLayer` present path on iOS and tvOS too) over the official GStreamer XCFramework's
+# monolithic `libGStreamer.a`. Opt-in: the sys crates need pkg-config shims over that archive and
+# the app must link it (`apple-mobile/build.sh` does both when `build/tvos-deps/GStreamer.xcframework`
+# exists). Without it core is `NoMediaEngine` there and the library offers no Launch. macOS always
+# links the engine, so this changes nothing on macOS.
+media-gstreamer-apple-mobile = ["quasar-client-core/gstreamer-macos"]
+# tvOS with the engine: register Photon's patched `applemedia` (scripts/build/
+# build-gstreamer-patched-tvos.sh) instead of the framework's stock plugin, which holds 16 HEVC
+# frames. `apple-mobile/build.sh` turns it on only when the patched archive exists.
+tvos-patched-applemedia = ["media-gstreamer-apple-mobile", "quasar-client-core/tvos-patched-applemedia"]
+
+[lints.clippy]
+all = "warn"
+# Log through `log_line!` (core's `logging`): `eprintln!` / `println!` panic when the stream cannot
+# be written, which aborts a GUI app. A binary or test that means to print allows these locally.
+print_stderr = "warn"
+print_stdout = "warn"
+
+[dependencies]
+# The in-memory device key (v4), and the dev path's `PHOTON_DEV_APP_ID`.
+uuid = { version = "1", features = ["v4"] }
+# The certificate offer's expiry date, formatted for the review screen. Same crate core uses.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+# The automation driver's JSON (feature `automation` only). Both already in the graph through core.
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+
+# --- GPUI and the toolkit ---------------------------------------------------------------------
+#
+# ADR-0004 makes pierreaubert/gpui-toolkit the one UI toolkit. Its crates name `gpui` as the
+# package `sotf-gpui-toolkit-gpui` from `https://github.com/pierreaubert/sotf-3rdparties` with NO
+# `rev` (see `[workspace.dependencies]` in the toolkit's root Cargo.toml). Cargo treats a git
+# dependency with a different `rev` as a different source, so a `rev` here would compile a second
+# copy of `gpui` whose types do not unify with the kit's. Every path to `gpui` therefore uses this
+# exact spec: same URL, same package, no `rev`. `Cargo.lock` pins the one commit (233ef4e at the
+# time of writing); `cargo tree -i sotf-gpui-toolkit-gpui` must show a single version/source.
+# Bumping gpui is `cargo update -p sotf-gpui-toolkit-gpui`, a deliberate lock change.
+#
+# Declined in review (PR #327, round 1): "pin `gpui` / `gpui_macos` by `rev`". For the reason
+# above, a `rev` here makes Cargo see a second source and compile two incompatible copies of
+# `gpui`. The committed `Cargo.lock` is the pin instead, and it is made binding: every build, run,
+# test and snapshot command in this crate's README passes `--locked`, so a build that would move
+# the lock fails rather than silently resolving a newer `gpui`.
+#
+# `gpui` and the kit are on every target: the screens and the app model are shared with the
+# iOS/tvOS staticlib (`apple-mobile/`) and checked on Linux with the stub platform. GPUI's
+# platform backend is per target: `gpui_macos` below, `gpui-ios` in `apple-mobile`.
+gpui = { package = "sotf-gpui-toolkit-gpui", git = "https://github.com/pierreaubert/sotf-3rdparties", default-features = false }
+# The toolkit's component library, pinned by `rev`. `vello` (its default) is the GPU chart path
+# and nothing here draws charts.
+#
+# eb292cf is the newest toolkit commit that builds on Rust 1.96.0, the version CI pins: the next
+# one (25128c2, "fix: linux integration", 2026-11-14) rewrites `Option::map(..).unwrap_or_default()`
+# as `Option::map_or_default`, which is unstable before Rust 1.97 and breaks `gpui-d3rs` and
+# `gpui-ui-kit` themselves. Move this rev forward together with the pinned toolchain.
+gpui-ui-kit = { git = "https://github.com/pierreaubert/gpui-toolkit", rev = "eb292cf5b114b190cd0bd053203d8fa9b44e75c6", default-features = false }
+# `O_NOFOLLOW`/`O_NONBLOCK` for reading the list and an exclusive rename for setting a bad one
+# aside (`platform::posix`). Already in the graph (the same 0.2 every crate here uses); no new
+# crate is compiled.
+libc = "0.2"
+# Password buffers wiped after use (core's `storage::Credentials`).
+zeroize = "1"
+# The frames a decoded cover becomes for gpui's `RenderImage` (core's artwork cache decodes it), and
+# PNG encoding for the snapshot renderer. The version `gpui` already uses; no new crate.
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[dev-dependencies]
+# The fake control plane `tests/offline_stack.rs` starts in-process (a member of this workspace).
+fake-quasar = { path = "fake-quasar" }
+# `tests/a11y_tree.rs` reads the native accessibility tree gpui hands VoiceOver, which gpui gives
+# as JSON (`Window::debug_a11y_tree_json`). Already in the graph (core's).
+serde_json = "1"
+
+[build-dependencies]
+# `build.rs` reads `design/tokens.json` into `tokens.rs`.
+serde_json = "1"
+
+[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))'.dependencies]
+# The Keychain adapter (`src/platform/keychain.rs`): raw `SecItem*` calls, so the accessibility
+# class and the no-dialog switch are explicit. Both already in the graph (through core's
+# native-tls); no new crate is compiled. The generic-password calls are the same on iOS and tvOS.
+core-foundation = "0.10"
+security-framework-sys = "2.17"
+
+# iOS and tvOS: GameController pads (`src/platform/apple_gamepad.rs`, shared with macOS), read with
+# plain Objective-C messages. The same objc2 0.6 / objc2-foundation 0.3 the macOS backend takes
+# (optional there, behind `platform-macos`); already in the lock, so no new crate is compiled.
+[target.'cfg(any(target_os = "ios", target_os = "tvos"))'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSObject", "NSString"] }
+
+# Every target but macOS: core without a media engine by default. iOS and tvOS link core's
+# GStreamer engine with feature `media-gstreamer-apple-mobile` (`apple-mobile/build.sh` turns it on
+# when the official GStreamer XCFramework is in `build/tvos-deps/`); without it, `NoMediaEngine`
+# (core's `platform_candidate`) fails a session's attach terminally.
+# Linux runs with its own backend (`platform::linux`, no media engine yet); with `platform-stub`
+# it and Windows are checked with the stub platform (`.github/workflows/photon-portable.yml`).
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+quasar-client-core = { path = "../../core", default-features = false, features = ["http-client", "artwork"] }
+
+# The Linux backend (`src/platform/linux`, `cfg(photon_linux)`) and its window host
+# (`src/linux_app.rs`): GPUI's Linux platform, Wayland and X11 (its default features), drawing
+# through `gpui_wgpu` (Vulkan). Same spec as `gpui` above: the fork's URL with no `rev`, so the
+# lock pins it to the one commit `gpui` is at (233ef4e). Compiled on every Linux build, the
+# stub's too (the CI job installs `libxkbcommon-dev` for it); only `photon_linux` uses it.
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_linux = { package = "sotf-gpui-toolkit-gpui-linux", git = "https://github.com/pierreaubert/sotf-3rdparties" }
+# The video surface (`platform::linux::video_host`, feature `platform-linux`): a `wl_subsurface`
+# of GPUI's `wl_surface`, made on GPUI's own `wl_display` through a second wayland-client handle
+# (`client_system`, the libwayland GPUI links), found through the window's raw handles. The
+# versions `gpui_linux` already resolves to in the lock; no new crate is compiled. `libc` for the
+# letterbox's one-pixel `wl_shm` buffer (a memfd).
+raw-window-handle = { version = "0.6", optional = true }
+wayland-client = { version = "0.31", optional = true }
+wayland-backend = { version = "0.3", optional = true, features = ["client_system"] }
+wayland-protocols = { version = "0.32", optional = true, features = ["client"] }
+libc = { version = "0.2", optional = true }
+# Controllers (`platform::linux::gamepad`, feature `platform-linux`): gilrs over evdev, as the GTK
+# shell reads them (`shells/linux/src/gamepad.rs`, README "Gamepad backend": rather than SDL, it
+# reads evdev directly and cannot disagree with the SDL a distribution ships). It links libudev
+# (`libudev-sys`: `systemd-devel` / `libudev-dev` to build). The GTK shell's 0.11.
+gilrs = { version = "0.11", optional = true }
+# Secure storage (`platform::linux::vault`, feature `platform-linux`): the Secret Service through
+# oo7, the fork GPUI's Linux platform already links (same source, same features: async over zbus's
+# async-io executor, no tokio), each call driven by `futures-lite`'s `block_on`. No new crate.
+oo7 = { package = "sotf-oo7", git = "https://github.com/pierreaubert/sotf-3rdparties", default-features = false, features = ["async-std", "native_crypto"], optional = true }
+futures-lite = { version = "2", optional = true }
+# The wake assertion (`platform::linux::wake`) and the settings portal (`platform::linux`): zbus for
+# `org.freedesktop.ScreenSaver`, ashpd for the portals; both as GPUI's Linux platform resolves them
+# (zbus 5 over async-io, ashpd 0.13 with `inhibit` and `settings`), so no new crate.
+zbus = { version = "5", default-features = false, features = ["async-io"], optional = true }
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "inhibit", "settings"], optional = true }
+# The settings portal's read is bounded by one of async-io's timers (zbus's own reactor).
+async-io = { version = "2", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The shared policy, linked as a plain Rust crate and driven directly (no UniFFI), the way
+# `shells/linux` does. `gstreamer-macos` compiles the GStreamer engine and the Metal present path;
+# `http-client` is core's control-plane transport and certificate review.
+quasar-client-core = { path = "../../core", default-features = false, features = [
+    "gstreamer-macos",
+    "http-client",
+    "artwork",
+] }
+# The macOS backend's crates below are optional, on with `platform-macos` (the default).
+gpui_macos = { package = "sotf-gpui-toolkit-gpui-macos", git = "https://github.com/pierreaubert/sotf-3rdparties", default-features = false, features = ["font-kit"], optional = true }
+anyhow = { version = "1", optional = true }
+raw-window-handle = { version = "0.6", optional = true }
+# The glass blur's Metal passes (`src/glass_metal.rs`): the `metal` types `gpui_macos`'s
+# `MetalCustomDraw` hands its device, command buffer and drawable in. The 0.33 the fork uses; no
+# new crate is compiled.
+metal = { version = "0.33", optional = true }
+# The glass backdrops' main-queue hop from a Metal scheduled handler, and their views'
+# main-thread drop (`src/backdrop_host.rs`). Already in the lock through objc2-app-kit (0.3.1);
+# no new crate is compiled.
+dispatch2 = { version = "0.3", optional = true }
+# Same objc2 0.6 / *-0.3 family `core` uses for its Metal present path.
+objc2 = { version = "0.6", optional = true }
+objc2-foundation = { version = "0.3", optional = true, features = ["NSString", "NSGeometry", "NSRunLoop", "NSObject", "NSProcessInfo", "NSArray"] }
+# `NSEvent` + `block2`: the local event monitor game input reads raw keycodes and pointer deltas
+# from (`macos_input.rs`); `NSCursor`: hiding the cursor while it is locked.
+objc2-app-kit = { version = "0.3", optional = true, features = ["NSView", "NSResponder", "NSWindow", "NSScreen", "objc2-quartz-core", "NSEvent", "NSCursor", "NSWorkspace", "NSAccessibility", "NSVisualEffectView", "NSAppearance", "NSFont", "NSFontDescriptor", "block2"] }
+# The event monitor's handler block. Already in the lock through objc2-app-kit (same 0.6.2).
+block2 = { version = "0.6", optional = true }
+objc2-core-foundation = { version = "0.3", optional = true, features = ["CFCGTypes"] }
+objc2-quartz-core = { version = "0.3", optional = true, features = ["CALayer", "CAMetalLayer", "CADisplayLink", "CATransaction", "objc2-metal", "objc2-core-foundation"] }
+objc2-core-graphics = { version = "0.3", optional = true, default-features = false, features = ["std", "CGColor"] }
+
+[patch.crates-io]
+# Copied from the toolkit workspace's `[patch.crates-io]`: the fork's fix for `block`'s uninhabited
+# Objective-C block statics, which newer rustc rejects. A consumer has to repeat it; patches do not
+# propagate through git dependencies.
+block = { git = "https://github.com/pierreaubert/sotf-3rdparties", rev = "5a4634af0916b5f53effa5ef6340efd90af32285" }
+
+# The fork's macOS backend, vendored at the commit `Cargo.lock` pins for `gpui` (233ef4e) with one
+# local fix: its `sendEvent:` override read `[NSApp keyWindow].firstResponder` with no nil check,
+# so a system-defined event arriving with no key window (the window minimised, OF2-M) aborted the
+# app. `third_party/gpui_macos/PHOTON.md` has the delta, the upstream report and when to drop
+# this: once the fork carries the fix, delete the entry and the directory and bump the lock.
+# Moving `gpui` (`cargo update -p sotf-gpui-toolkit-gpui`) means re-vendoring this at the same
+# commit first: the vendored crate names `gpui` from the fork with no `rev`, so it follows the
+# lock, but its own source does not.
+[patch."https://github.com/pierreaubert/sotf-3rdparties"]
+sotf-gpui-toolkit-gpui-macos = { path = "../../third_party/gpui_macos" }
+
+# The toolkit's component library, vendored at the `rev` above (eb292cf) with one local change:
+# its Button, Input and Checkbox now carry their element id as the native `AXIdentifier`, and a
+# Button's `render` sets its role and name on the native element (council round 1: VoiceOver and
+# UI automation could not find or name them). `third_party/gpui_ui_kit/PHOTON.md` has the delta,
+# the upstream text and when to drop it. Moving the `rev` means re-vendoring at the new commit.
+[patch."https://github.com/pierreaubert/gpui-toolkit"]
+gpui-ui-kit = { path = "../../third_party/gpui_ui_kit" }
+# The iOS/tvOS backend (`apple-mobile`'s `gpui-ios`), vendored at the same `rev` (eb292cf).
+# `third_party/gpui_ios/PHOTON.md` has the delta and when to drop it. Moving the `rev` means
+# re-vendoring at the new commit.
+gpui-ios = { path = "../../third_party/gpui_ios" }
+
+# `scripts/build/photon-macos-app.sh` (the default, dev bundle): release optimisation, because a
+# Photon.app is for watching real streams and an unoptimised media path measures the wrong thing,
+# with `debug_assertions` on, so the bundle keeps every debug-only path: the `.dev` Keychain
+# services and data folder, the `PHOTON_DEV_*` sign-in and `--forget-dev-keychain`. A
+# `--release` bundle uses the plain release profile and has none of them.
+[profile.dev-app]
+inherits = "release"
+debug-assertions = true
+
+# Dependency debug info is most of a debug build's size (gpui, GStreamer bindings, objc2 and the
+# rest) and nobody steps through it: line tables keep backtraces and profiler symbols. Workspace
+# members keep full `debug = true`, and so does `quasar-client-core` (a path dependency, which `"*"`
+# would otherwise catch). `test` inherits
+# `dev`, so it gets this too; `dev-app` inherits `release` (no debug info), so it needs nothing.
+[profile.dev.package."*"]
+debug = "line-tables-only"
+[profile.dev.package.quasar-client-core]
+debug = true

@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "capacity_exhausted",
+    "message": "Every GPU that can run this is busy. Try again shortly."
+  }
+}

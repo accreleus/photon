@@ -1,0 +1,23 @@
+button     "Back"  #nav.back
+button     "Home"  #nav.home
+button     "Library"  #nav.library  [selected=true]
+button     "Search"  #frame.search
+button     "Account"  #frame.account
+button     "Play Rally Forever"  #game.launch  [disabled]
+button     "Remove Rally Forever from favourites"  #game.favourite  [disabled]
+button     "Change stream settings"  #game.settings.change  [disabled]
+button     "Close options"  #game.options.close
+button     "Auto"  #game.options.codec.auto  [selected=true]
+button     "H.264"  #game.options.codec.h264
+button     "HEVC"  #game.options.codec.hevc
+button     "Ultra-low latency (PyroWave), Needs WebTransport and a PyroWave decoder, which this app does not have yet, PyroWave streams over WebTransport and decodes in WebGPU. This app streams over WebRTC and has no PyroWave decoder, so no network makes it available yet."  #game.options.codec.pyrowave  [disabled]
+button     "30 fps"  #game.options.fps.30
+button     "60 fps, 15 Mbps at 1080p"  #game.options.fps.60  [selected=true]
+button     "120 fps, 25 Mbps at 1080p"  #game.options.fps.120
+button     "4K, Your connection is slower than this quality needs. Pick a lower resolution or frame rate., Not available at 4K on this device"  #game.options.res.2160  [disabled]
+button     "1440p, 2560×1440 · 24 Mbps at 60 fps"  #game.options.res.1440
+button     "1080p, 1920×1080 · 15 Mbps at 60 fps"  #game.options.res.1080  [selected=true]
+button     "720p, 1280×720 · 8 Mbps at 60 fps"  #game.options.res.720
+button     "Set as default"  #game.options.default
+button     "Cancel"  #game.options.cancel
+button     "Play now"  #game.options.launch

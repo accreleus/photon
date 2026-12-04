@@ -1,0 +1,29 @@
+{
+  "frames": [
+    { "name": "default-video-offer", "direction": "host_to_client", "value": { "type": "offer", "sdp_fixture": "sdp/video-h264-basic.sdp" } },
+    { "name": "audio-offer", "direction": "host_to_client", "value": { "type": "offer", "sdp_fixture": "sdp/audio-no-mic.sdp", "pc": "audio" } },
+    { "name": "default-video-answer", "direction": "client_to_host", "value": { "type": "answer", "sdp_fixture": "sdp/video-h264-answer.sdp" } },
+    { "name": "ice", "direction": "both", "value": { "type": "ice", "candidate": { "candidate": "<redacted-candidate>", "sdpMid": "0", "sdpMLineIndex": 0 } } },
+    { "name": "restart-video", "direction": "client_to_host", "value": { "type": "restart_ice", "pc": "video" } },
+    { "name": "restart-audio", "direction": "client_to_host", "value": { "type": "restart_ice", "pc": "audio" } },
+    { "name": "diagnostic", "direction": "both", "value": { "type": "error", "message": "fixture diagnostic" } },
+    { "name": "graceful-end", "direction": "both", "value": { "type": "bye" } }
+  ],
+  "recovery_sequences": [
+    {
+      "name": "buffered-video-offer-suppression",
+      "steps": [
+        { "receive": { "type": "offer", "sdp_fixture": "sdp/video-h264-basic.sdp" } },
+        { "send": { "type": "restart_ice", "pc": "video" } },
+        { "expect": { "host_offer_count": 1, "reason": "first restart suppressed while video offer is outstanding" } },
+        { "send": { "type": "restart_ice", "pc": "video" } },
+        { "receive": { "type": "offer", "sdp_fixture": "sdp/video-h264-basic.sdp" } },
+        { "expect": { "host_offer_count": 2, "reason": "second pre-answer restart fails open" } },
+        { "send": { "type": "answer", "sdp_fixture": "sdp/video-h264-answer.sdp" } },
+        { "send": { "type": "restart_ice", "pc": "video" } },
+        { "receive": { "type": "offer", "sdp_fixture": "sdp/video-h264-basic.sdp" } },
+        { "expect": { "host_offer_count": 3, "reason": "answer reopens video restart path" } }
+      ]
+    }
+  ]
+}

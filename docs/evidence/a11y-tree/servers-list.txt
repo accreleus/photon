@@ -1,0 +1,7 @@
+button     "Open"  #servers.00000000-0000-0000-0000-000000000001.open
+button     "Remove"  #servers.00000000-0000-0000-0000-000000000001.remove
+button     "Open"  #servers.00000000-0000-0000-0000-000000000002.open
+button     "Remove"  #servers.00000000-0000-0000-0000-000000000002.remove
+button     "Open"  #servers.00000000-0000-0000-0000-000000000003.open
+button     "Remove"  #servers.00000000-0000-0000-0000-000000000003.remove
+button     "Add a server"  #servers.add

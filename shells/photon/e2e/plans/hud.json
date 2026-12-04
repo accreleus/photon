@@ -1,0 +1,11 @@
+{
+  "name": "hud",
+  "mode": "lab",
+  "scenarios": [
+    { "scenario": "sign-in" },
+    { "scenario": "library", "params": { "min_apps": 2 } },
+    { "scenario": "launch-hold", "params": { "app": "default", "hold_s": 10, "screenshot_every_s": 5, "step_timeout_s": 180 } },
+    { "scenario": "hud", "params": { "summon_budget_ms": 100, "swap_timeout_s": 120 } },
+    { "scenario": "stop", "params": { "verdict": true } }
+  ]
+}

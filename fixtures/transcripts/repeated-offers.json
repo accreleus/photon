@@ -1,0 +1,35 @@
+{
+  "source": "protocol/signaling.md, Mid-session reconnection, amendment 27 (#535)",
+  "pack": "quasar-wire/git-ab2f4ac",
+  "about": "Hand-authored transcripts of the host sending more than one offer for the same pc. They live outside the wire pack because its manifest admits only SDP bodies as hand-authored; sdp_fixture paths are relative to the pack named above. Each offer names an SDP fixture and the host transport that sent it. Replay builds the offer from the fixture: transport N gets its own o= session id and ICE credentials, synthesized by the test, and version is the o= session version. A restart_ice re-offer is the same transport one version on; a replaced transport (takeover, or a client that rebuilt its peer connections) is a new transport at version 0. The fingerprint, mids and m-line order never change, as amendment 27 says. 'settle' lets the client finish every exchange it has started before the next step. 'answered' lists every offer the client must answer, exactly once each; 'superseded' lists the offers it must never answer.",
+  "transcripts": [
+    {
+      "name": "a-replaced-transport-re-offers-both-pcs",
+      "steps": [
+        { "offer": { "id": "v1", "pc": "video", "sdp_fixture": "sdp/video-h264-abr-fec.sdp", "transport": 1, "version": 0 } },
+        { "offer": { "id": "a1", "pc": "audio", "sdp_fixture": "sdp/audio-mic.sdp", "transport": 1, "version": 0 } },
+        "settle",
+        { "offer": { "id": "v2", "pc": "video", "sdp_fixture": "sdp/video-h264-abr-fec.sdp", "transport": 2, "version": 0 } },
+        { "offer": { "id": "a2", "pc": "audio", "sdp_fixture": "sdp/audio-mic.sdp", "transport": 2, "version": 0 } },
+        "settle"
+      ],
+      "answered": ["v1", "a1", "v2", "a2"],
+      "superseded": []
+    },
+    {
+      "name": "a-newer-offer-supersedes-an-unanswered-one",
+      "steps": [
+        { "offer": { "id": "v1", "pc": "video", "sdp_fixture": "sdp/video-h264-abr-fec.sdp", "transport": 1, "version": 0 } },
+        { "offer": { "id": "a1", "pc": "audio", "sdp_fixture": "sdp/audio-mic.sdp", "transport": 1, "version": 0 } },
+        "settle",
+        { "offer": { "id": "v2", "pc": "video", "sdp_fixture": "sdp/video-h264-abr-fec.sdp", "transport": 1, "version": 1 } },
+        { "offer": { "id": "v3", "pc": "video", "sdp_fixture": "sdp/video-h264-abr-fec.sdp", "transport": 2, "version": 0 } },
+        { "offer": { "id": "a2", "pc": "audio", "sdp_fixture": "sdp/audio-mic.sdp", "transport": 1, "version": 1 } },
+        { "offer": { "id": "a3", "pc": "audio", "sdp_fixture": "sdp/audio-mic.sdp", "transport": 2, "version": 0 } },
+        "settle"
+      ],
+      "answered": ["v1", "a1", "v3", "a3"],
+      "superseded": ["v2", "a2"]
+    }
+  ]
+}

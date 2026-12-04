@@ -1,0 +1,477 @@
+name: ci
+
+# Manual-only while the repository is private: Actions minutes are billed, so nothing runs on
+# pull_request or push. Start a run from the Actions tab ("Run workflow") when a change needs it,
+# and run the local gates (README "Current experimental build", scripts/check/check-apple-shells.sh)
+# otherwise. The six-target cross-compile matrix is a further opt-in on top of that, because its
+# macOS and Windows runners are materially more expensive; it is not part of the required release
+# attestation. To restore automatic runs, add back `pull_request:` and `push: branches: [main]`.
+on:
+  workflow_dispatch:
+    inputs:
+      cross_compile:
+        description: Also run the six-target cross-compile matrix (macOS and Windows runners)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: 1.96.0
+
+jobs:
+  lint-test:
+    name: fmt + clippy + test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          # `protocol/` is a submodule and the wire-fixture tests read it: the provenance test
+          # opens every `protocol/...` path a manifest names, and the fixture derivation parses
+          # the documents themselves. Without this they fail on absent files rather than on drift.
+          submodules: recursive
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable branch, pinned 2026-07-15
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt,clippy
+      - name: fmt
+        run: cargo fmt --all -- --check
+      - name: clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: test
+        run: cargo test --workspace
+      - name: All scripts pass shellcheck (BLD-08)
+        # -x: follow `source`d files (scripts/dev/dev-app.sh, package-macos.sh and
+        # typecheck-macos-shell.sh all `source scripts/lib/macos-gstreamer-link-flags.sh`; without
+        # -x shellcheck can't resolve that relative to $REPO_ROOT and downgrades to an SC1091 info
+        # note instead of actually checking it -- but an unresolved source is still a reported
+        # issue, and shellcheck exits non-zero on any reported issue regardless of severity).
+        run: shellcheck -x scripts/*/*.sh
+
+      # --- source-derived wire fixtures ----------------------------------------------------
+      # The fixtures claim to be derived from `protocol/` and from named Quasar source files.
+      # Checking that claim needs the Quasar source at the revision the manifest pins, so it is
+      # checked out here rather than vendored.
+      # Only the current pack (`git-730d128`, named in protocol.pin) is re-derived; the previous
+      # packs (`git-ab2f4ac`, `p9-02`) are frozen records and are not checked against it.
+      # While accreleus/quasar is unreadable to this job's token the derive step reports SKIPPED,
+      # so it is local-only evidence (run `check-wire-fixtures.sh` with QUASAR_SOURCE_ROOT set).
+      - name: Read the pinned Quasar revision
+        id: quasar-pin
+        run: |
+          revision="$(python3 -c "import json,sys;print(json.load(open('fixtures/quasar-wire/git-730d128/manifest.json'))['quasar']['revision'])")"
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          echo "manifest pins quasar@$revision"
+      # `continue-on-error` because Quasar may be private to the token this workflow runs with.
+      # A source the job cannot read proves nothing either way, so the check downgrades to a skip
+      # rather than failing every PR on a permissions fact that has nothing to do with the change.
+      - name: Check out the pinned Quasar source
+        id: quasar-source
+        continue-on-error: true
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: accreleus/quasar
+          ref: ${{ steps.quasar-pin.outputs.revision }}
+          path: quasar-source
+          persist-credentials: false
+      - name: Say whether the Quasar source is available
+        run: |
+          if [ "${{ steps.quasar-source.outcome }}" = "success" ]; then
+            echo "Quasar source checked out at ${{ steps.quasar-pin.outputs.revision }}; the fixture derivation is enforced."
+          else
+            echo "::warning title=Wire fixtures only partly checked::Could not check out accreleus/quasar at ${{ steps.quasar-pin.outputs.revision }} (most likely a private repository this token cannot read). The source-derivation check will report SKIPPED, so a fixture that drifted from the Quasar source would not fail this job. Grant the workflow read access to enforce it."
+          fi
+      - name: Wire fixtures match their sources
+        env:
+          QUASAR_SOURCE_ROOT: ${{ github.workspace }}/quasar-source
+        run: scripts/check/check-wire-fixtures.sh
+
+  # ACC-51: generated design tokens vs design/quasar-web.pin, the generator's tests, and the
+  # no-new-literals gate for the macOS views. Stdlib python only. The pinned Quasar source is not
+  # checked out here (it may be private to this token), so the "re-derive from the pin" half reports
+  # SKIPPED; the generated files are still checked against their own recorded pin and the literal
+  # baseline is fully enforced. Run it locally with QUASAR_SOURCE_ROOT set for the full check.
+  design-tokens:
+    name: design tokens (generated files, literals)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - name: Design token checks
+        run: scripts/check/check-design-tokens.sh
+
+  protocol-pin:
+    name: protocol submodule pin/drift
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          submodules: recursive
+      - name: canonical protocol revision is coherent
+        run: scripts/check/check-protocol-contracts.sh
+
+  api-codegen:
+    name: openapi models no-drift
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          submodules: recursive
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable branch, pinned 2026-07-15
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          # scripts/codegen/gen-api.sh's generator pipeline (scripts/codegen/postprocess-api.py) runs rustfmt
+          # on the generated output since #83; without this component the toolchain doesn't
+          # have it and the regenerate step fails with "'rustfmt' is not installed".
+          components: rustfmt
+      - name: Install pinned Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Install pinned generators
+        run: |
+          cargo install cargo-typify --version 0.7.0 --locked
+          python -m pip install --disable-pip-version-check PyYAML==6.0.3
+      - name: test schema extraction compatibility layer
+        run: python -B -m unittest scripts/codegen/test_extract_openapi_schemas.py
+      - name: regenerate models from protocol/openapi.yaml
+        run: scripts/codegen/gen-api.sh
+      - name: fail on any diff vs the committed artifact
+        run: |
+          set -euo pipefail
+          if ! git diff --exit-code -- core/src/api/generated.rs; then
+            echo "::error::core/src/api/generated.rs is stale — run scripts/codegen/gen-api.sh and commit the result"
+            exit 1
+          fi
+
+  # Everything that used to live here except the compliance check needed `swift build`/`swift run`
+  # to resolve `shells/macos`'s package graph — and since refactor/apple-shared-dedup, that graph
+  # includes apple-shared's `QuasarCoreFFI` binary target, which SwiftPM refuses to resolve unless
+  # `shells/apple-shared/Artifacts/QuasarCoreFFI.xcframework` already exists on disk (it is a build
+  # product, not tracked in git). Producing it needs a Rust toolchain with the iOS targets *and* a
+  # GStreamer install for the macOS slice's `gstreamer-macos` feature — both of which the
+  # `macos-gstreamer` job below already sets up. Rather than duplicate that setup here, "Typecheck
+  # shell" and "Gamepad mapper self-test" moved there, right after its own xcframework build.
+  # `test-gstreamer-compliance.sh` needs neither Swift nor Rust, so it stays the one thing this
+  # job still does.
+  macos-shell:
+    name: macOS shell
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - name: Media compliance approval self-test
+        run: scripts/release/test-gstreamer-compliance.sh
+
+  # BLD-02: neither macOS media feature was ever built, clippy'd, or tested by CI on a PR —
+  # `lint-test` above runs default-features-only on ubuntu-latest, and `macos-shell` never
+  # touches cargo. This job builds the shipped candidate (gstreamer-macos, see #76) and gates
+  # `build-ios-core.sh --check`, the UniFFI bindings no-drift check both shells now share
+  # (refactor/apple-shared-dedup deleted the separate macOS-only bindings copy `gen-bindings.sh
+  # --media` used to gate). It also has the Rust toolchain and GStreamer install the macOS
+  # shell's Swift build needs, so "Typecheck Swift shell" and "Gamepad mapper self-test" — which
+  # both resolve `shells/macos`'s package graph, including apple-shared's `QuasarCoreFFI` binary
+  # target — live here rather than in the cheaper `macos-shell` job above.
+  # BLD-04 follow-up: a plain `brew install` against whatever Homebrew's `core` tap currently
+  # serves broke this job the day brew moved past the pinned GStreamer/libnice bottle (run
+  # 33690669961). Install from the exact locked `homebrew/core` commit instead — the same
+  # mechanism release.yml and scripts/release/verify-gstreamer-release-toolchain.sh already use for the
+  # release build — so this job is reproducible regardless of what brew currently serves. The
+  # lock file (docs/licenses/gstreamer-macos-release-lock.json) is the one source of truth; its
+  # `homebrew_core_commit` is read here via jq, not duplicated into the workflow.
+  macos-gstreamer:
+    name: macOS gstreamer-macos (clippy + test + bindings)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          submodules: recursive
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable branch, pinned 2026-07-15
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: clippy
+          # aarch64-apple-darwin (the host target) is implicit; the iOS targets are what
+          # `scripts/build/build-ios-core.sh` needs below to build the xcframework's device/simulator
+          # slices alongside its macOS one.
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+      - name: Cache Homebrew downloads
+        uses: actions/cache@d4323d4df104b026a6aa633fdb11d772146be0bf # v4.2.2
+        with:
+          path: ~/Library/Caches/Homebrew
+          key: macos-gstreamer-homebrew-${{ runner.arch }}-${{ hashFiles('docs/licenses/gstreamer-macos-release-lock.json') }}
+          restore-keys: |
+            macos-gstreamer-homebrew-${{ runner.arch }}-
+      # Run 33692814348 failed with `homebrew/core/openssl@3: unknown keyword: :overwrite` — the
+      # runner's preinstalled `brew` binary predates the formula DSL used at the locked core
+      # commit (955f09a). That keyword is parsed by Homebrew's own Ruby library
+      # (Library/Homebrew, a separate git repo from the homebrew/core tap), so upgrading the
+      # `homebrew/core` tap alone can't fix it — `brew` itself has to move forward first.
+      # Deliberately NOT setting HOMEBREW_NO_AUTO_UPDATE here so `brew update` actually runs;
+      # every later step sets it so brew doesn't move anything again after we pin the tap.
+      #
+      # `brew update`'s own update.sh only fetches tap directories that already exist
+      # (`for DIR in "$HOMEBREW_REPOSITORY" "$HOMEBREW_LIBRARY"/Taps/*/*; do [[ -d "$DIR/.git" ]]
+      # || continue; ...`) — it does not clone homebrew/core on its own even with
+      # HOMEBREW_NO_INSTALL_FROM_API=1. It unconditionally updates $HOMEBREW_REPOSITORY (brew
+      # itself), which is what fixes the DSL parsing error. The explicit `brew tap` in the next
+      # step is still what clones/refreshes the core tap; this step never touches it.
+      - name: Update Homebrew itself (fixes brew's formula-DSL support, BLD-04)
+        env:
+          HOMEBREW_NO_INSTALL_FROM_API: '1'
+        run: |
+          set -euo pipefail
+          brew --version
+          brew update
+          brew --version
+      - name: Install GStreamer + libnice-gstreamer from the locked homebrew/core commit
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_FROM_API: '1'
+        run: |
+          set -euo pipefail
+          LOCK=docs/licenses/gstreamer-macos-release-lock.json
+          CORE_COMMIT="$(jq -r '.homebrew_core_commit' "$LOCK")"
+          brew tap homebrew/core --force
+          CORE_REPO="$(brew --repository homebrew/core)"
+          # The runner's homebrew/core checkout can already carry local modifications (Homebrew's
+          # own auto-update machinery touches it even with HOMEBREW_NO_AUTO_UPDATE set for a prior
+          # step/job on the same image), so a plain `checkout` can fail with "local changes would
+          # be overwritten". Discard those unconditionally before pinning to the locked commit —
+          # this tap is only ever used to pin formula metadata for this install, never to keep any
+          # local edits of its own.
+          git -C "$CORE_REPO" fetch --depth=1 origin "$CORE_COMMIT"
+          git -C "$CORE_REPO" reset --hard "$CORE_COMMIT"
+          git -C "$CORE_REPO" clean -fdx
+          echo "core HEAD (post-pin): $(git -C "$CORE_REPO" rev-parse HEAD)"
+          brew install gstreamer libnice-gstreamer pkgconf
+      - name: Verify locked GStreamer/libnice toolchain (BLD-04)
+        env:
+          # This job runs on the GitHub-hosted macos-14 runner, which never carries the exact
+          # release-locked Xcode (26.3/17C529 — pinned for the self-hosted "macos-26" release
+          # runner). Skip only that part of the script; the homebrew/core-commit and bottle
+          # version/revision/sha checks below still run in full and are what BLD-04 needs.
+          PHOTON_SKIP_XCODE_CHECK: '1'
+        run: scripts/release/verify-gstreamer-release-toolchain.sh
+      - name: clippy --features gstreamer-macos
+        run: cargo clippy -p quasar-client-core --features gstreamer-macos --all-targets -- -D warnings
+      # GitHub-hosted macOS runners are VMs with no hardware video decoder: `vtdec_hw` resolves
+      # as an element but negotiates no caps, so the tests that drive a real decode skip
+      # themselves. Report which side of that gate this runner fell on — `cargo test` captures
+      # output from passing tests, so without this step the skip would be invisible and a
+      # silently-skipping suite would look identical to a passing one.
+      - name: Hardware VideoToolbox gate
+        run: cargo test -p quasar-client-core --features gstreamer-macos hardware_gate_status_is_reported -- --nocapture
+      - name: test --features gstreamer-macos
+        run: cargo test -p quasar-client-core --features gstreamer-macos
+      - name: harness clippy --features candidate-gstreamer
+        run: cargo clippy -p quasar-harness --features candidate-gstreamer --all-targets -- -D warnings
+      - name: harness test --features candidate-gstreamer
+        run: cargo test -p quasar-harness --features candidate-gstreamer
+      # Builds the xcframework (all three slices) and writes the tracked Swift bindings, exactly
+      # what a developer runs by hand. `scripts/check/typecheck-macos-shell.sh` itself would build this
+      # on demand if it were missing (see its own guard), but doing it as its own step here keeps
+      # its cost visible in the CI log rather than folded into "Typecheck Swift shell".
+      - name: Build the core XCFramework (device + simulator + macOS slices)
+        run: scripts/build/build-ios-core.sh
+      - name: Typecheck Swift shell
+        run: scripts/check/typecheck-macos-shell.sh
+      - name: Gamepad mapper self-test
+        run: swift run --package-path shells/macos GamepadMapperSelfTest
+      # `build-ios-core.sh` (no flags, above) just regenerated the tracked bindings from a real
+      # build; `--check` here regenerates them again into a temp dir and diffs -- so this is
+      # actually re-proving what the step above already produced now matches the committed file,
+      # not a fresh independent signal. It stays as its own step (rather than folded into the one
+      # above) because it is the same gate `scripts/check/check-apple-shells.sh` runs locally, and a
+      # stale commit should fail here with the same message a developer sees.
+      - name: QuasarCore UniFFI bindings no-drift
+        run: scripts/build/build-ios-core.sh --check
+
+  # The iOS app build, and it is a separate job for one reason: `macos-14` above ships Xcode 15.4,
+  # which cannot open shells/ios/Photon.xcodeproj at all (objectVersion 77 / file-system
+  # synchronized groups need Xcode 16+). `macos-15` carries Xcode 16.
+  #
+  # This job earns its runtime rather than duplicating the gates above. #110 changed the
+  # `FfiPlayer` constructor, updated the macOS `PlayerRuntime`, and missed the second copy of that
+  # file in shells/apple-shared; main stopped compiling for iOS and every check that existed
+  # stayed green, because both drift checks compare *generated* files and that one is written by
+  # hand. Building the app is the only thing that catches it.
+  #
+  # Simulator SDK only: it is the cheaper of the two and catches everything a compile error can be
+  # caught by. The device SDK adds arm64-vs-simulator link coverage, which `scripts/build/build-ios-core.sh`
+  # already exercises by building both slices of the XCFramework here.
+  macos-ios-shell:
+    name: iOS shell (XCFramework + app build)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          submodules: recursive
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable branch, pinned 2026-07-15
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+      - name: Build the core XCFramework and the iOS app
+        run: scripts/check/check-apple-shells.sh --ios-only --simulator-only
+
+  # The GPUI shell (ADR-0004): scripts/check/check-photon-macos.sh, the same gate run locally before
+  # every photon PR (fmt, clippy, tests with and without `snapshots`, the offscreen snapshots, and a
+  # dev Photon.app whose bundled GStreamer must build every decode branch). Homebrew GStreamer is
+  # the current bottle, not the release lock: the dev bundle records drift from the pins in its
+  # SBOM and the release packaging job is where the lock is enforced. GitHub's Apple Silicon
+  # runners have a paravirtual Metal device, which the snapshot renderer needs; their VMs have no
+  # hardware decoder, so the bundle's probe builds pipelines but decodes nothing.
+  photon-macos:
+    name: photon GPUI shell (check-photon-macos)
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          submodules: recursive
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable branch, pinned 2026-07-15
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt,clippy
+      - name: Install GStreamer and libnice-gstreamer
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: brew install gstreamer libnice-gstreamer pkgconf shellcheck
+      - name: Metal toolchain (GPUI compiles its shaders with it)
+        run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+      - name: check-photon-macos
+        env:
+          PHOTON_RUST_TOOLCHAIN: ${{ env.RUST_TOOLCHAIN }}
+          # Stock applemedia: no gst-plugins-bad source build per run. The patched plugin is
+          # exercised by the local gate on the Mac mini.
+          PHOTON_PATCHED_APPLEMEDIA: '0'
+        run: scripts/check/check-photon-macos.sh
+
+  dependency-audit:
+    name: dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable branch, pinned 2026-07-15
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: RustSec policy
+        run: |
+          cargo install cargo-audit --version 0.22.2 --locked
+          cargo audit
+      - name: OSV lockfile scan
+        uses: google/osv-scanner-action/osv-scanner-action@9a498708959aeaef5ef730655706c5a1df1edbc2 # v2.3.8
+        with:
+          scan-args: |-
+            --lockfile=./Cargo.lock
+
+  linux-gstreamer:
+    name: Linux gstreamer-linux + GTK4 shell
+    runs-on: ubuntu-latest
+    # Fedora, because that is what the gpu-test dev image is and what
+    # `shells/linux/Dockerfile.dev` layers on: the same GTK4 and gst-plugins-rs generation the
+    # Linux client is developed against. Ubuntu's runner image has neither GTK4 4.20 nor
+    # `gtk4paintablesink`, so a job there would not be testing the same thing.
+    # fedora:43 ships GStreamer 1.26.11 and `core/Cargo.toml` pins the gstreamer crates to
+    # `features = ["v1_28"]`, so `gstreamer-sys` refused to build on it — the job could never have
+    # reached a test. 44 ships 1.28.6. Found by running this job's own dnf list in a container
+    # locally (#140); CI has been account-blocked, so nothing here had run in a while to say so.
+    container: fedora:44
+    steps:
+      - name: Install the build dependencies
+        # `gstreamer1-plugin-gtk4` is the `gtk4paintablesink` the presentation tail is built on.
+        # The decoders (`nvcodec`, `va`) are runtime-only — nothing here needs a GPU to compile,
+        # and the decode probe correctly reports no hardware on a runner that has none.
+        run: |
+          # `libnice-gstreamer1` carries `nicesrc`/`nicesink`, which `REQUIRED_ELEMENTS` checks at
+          # init and `webrtcbin` needs for ICE: `libnice-devel` is the headers, not the plugin.
+          # `-good` carries `rtpjitterbuffer` and the RTP payloaders `webrtcbin` instantiates
+          # internally. Only the `-devel` packages were here, which is enough to *compile* the
+          # engine and not enough to *run* it: the engine tests build real elements, and a missing
+          # plugin surfaces as a panic inside GStreamer naming nothing (#140). `Dockerfile.dev` has
+          # had it all along, which is why this never showed up in local Linux work.
+          dnf install -y --setopt=install_weak_deps=False \
+            gcc gcc-c++ make cmake pkgconf-pkg-config git \
+            gtk4-devel libadwaita-devel glib2-devel \
+            gstreamer1-devel gstreamer1-plugins-base-devel \
+            gstreamer1-plugins-bad-free-devel gstreamer1-plugin-gtk4 \
+            libnice-devel libevdev-devel openssl-devel \
+            gstreamer1-plugins-good libnice-gstreamer1
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          submodules: recursive
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable branch, pinned 2026-07-15
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: clippy
+      - uses: Swatinem/rust-cache@98c8021b550208e191a6a3145459bfc9fb29c4c0 # v2
+        with:
+          key: linux-gstreamer
+      # Nothing else in CI compiles this feature — every job above is macOS or default-features —
+      # which is exactly how a merged tree once ended up with a `gstreamer-linux` that did not
+      # build at all.
+      - name: clippy --features gstreamer-linux
+        run: >
+          cargo clippy -p quasar-client-core --no-default-features
+          --features gstreamer-linux --all-targets -- -D warnings
+      - name: test --features gstreamer-linux
+        # This now includes the engine's own 56 platform-neutral tests (#140): signaling, the
+        # playout controller, NACK/FEC negotiation, the microphone branch, the recovery ladder,
+        # the stats poll and the transport-trust checks. They were gated on macOS for no reason
+        # other than that a dozen Apple-only tests shared the module with them, so this job used to
+        # build the Linux engine and test almost none of it. No selection change was needed — the
+        # module's feature gate picks them up here.
+        #
+        # No GPU on the runner, so the decode probe finds no hardware decoder and the capability
+        # report says so. That is the negative direction of
+        # `the_report_advertises_only_codecs_that_actually_decoded`, and it is the direction that
+        # matters: a report must never claim a codec that was not exercised.
+        run: >
+          cargo test -p quasar-client-core --no-default-features
+          --features gstreamer-linux
+      # The shell is its own workspace — GTK4 development packages exist on no developer Mac and
+      # on no other runner in this file, so a workspace member would fail `cargo test --workspace`
+      # for everyone. It is therefore built from inside its own directory rather than with `-p`,
+      # and this job is the only place it is built at all.
+      - name: clippy the GTK4 shell
+        working-directory: shells/linux
+        run: cargo clippy --all-targets -- -D warnings
+      - name: test the GTK4 shell
+        working-directory: shells/linux
+        run: cargo test
+
+  cross-check:
+    name: cross-compile (${{ matrix.target }})
+    if: inputs.cross_compile
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest,  target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-latest,  target: aarch64-linux-android }
+          - { os: macos-latest,   target: aarch64-apple-darwin }
+          - { os: macos-latest,   target: x86_64-apple-darwin }
+          - { os: macos-latest,   target: aarch64-apple-ios }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - name: Install pinned Rust toolchain and target
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable branch, pinned 2026-07-15
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: ${{ matrix.target }}
+      # The default workspace deliberately excludes the optional, platform-only GStreamer media
+      # features. This gate validates the portable core and thin-shell scaffolds.
+      - name: check
+        run: cargo check --workspace --target ${{ matrix.target }}

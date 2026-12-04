@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "compatibility": "previous",
+  "protocol": {
+    "label": "git-ab2f4ac",
+    "revision": "ab2f4ac603bae2a14fffeeeef7fff782b4997d0b"
+  },
+  "quasar": {
+    "revision": "7aa3eb94634ba00bd7058f49c29670a6168e3194",
+    "note": "Frozen at the Quasar revision it was written against. Never re-derived at a later Quasar revision and not checked against any later protocol document; the git-730d128 pack is the one that is."
+  },
+  "derived_from": [
+    "git-ab2f4ac:control-api.md",
+    "git-ab2f4ac:signaling.md",
+    "git-ab2f4ac:input.md",
+    "git-ab2f4ac:openapi.yaml",
+    "control-plane/internal/session/ice_servers_test.go",
+    "control-plane/internal/signal/restart_ice_test.go",
+    "control-plane/internal/signal/takeover_test.go",
+    "node-agent/src/session/signaling.rs",
+    "node-agent/src/session/input.rs",
+    "node-agent/src/session/pipeline/codec_chain.rs",
+    "node-agent/src/session/pipeline/mic_branch.rs",
+    "node-agent/src/session/pipeline/webrtc.rs"
+  ],
+  "previous_compatible": "p9-02",
+  "upstream_discrepancies": [
+    "https://github.com/accreleus/quasar-protocol/issues/16",
+    "https://github.com/accreleus/quasar-protocol/issues/17"
+  ],
+  "provenance": {
+    "derived_by": "scripts/check/derive-wire-fixtures.py",
+    "derived": {
+      "signaling.json:frames[].value": "protocol/signaling.md Messages + pc amendment + amendments 42 and 54 (error code and pc)",
+      "control.json:websocket_close_codes": "protocol/signaling.md WebSocket close codes",
+      "control.json:signaling_coordinates[].value": "protocol/openapi.yaml SignalingCoords",
+      "input.json:messages": "protocol/input.md Messages + T7",
+      "input.json:channel": "node-agent/src/session/pipeline.rs input_data_channel_init",
+      "input.json:messages[pong-without-tc]": "node-agent/src/session/pipeline/webrtc.rs on-message-string"
+    },
+    "hand_authored": [
+      "sdp/*.sdp"
+    ],
+    "hand_authored_reason": "There is no machine-readable source for an SDP body: signaling.md describes the message envelope, not the media sections inside it, and the agent builds its SDP through GStreamer at runtime. These are typed by hand, and normalized against sdp/signatures.json by scripts/check/check-wire-fixtures.sh."
+  },
+  "selection_reason": "The protocol release Photon pinned before amendment 96 (the 730d128 pack, owner sign-off 2026-11-24); kept so the previous contract, the one Quasar 0.6.3 speaks, stays tested after the pin moved.",
+  "additive_differences_in_current": [
+    "gp.i is a dense controller number 0..3, and a controller is sent at rest before its number is freed (amendment 80)",
+    "Session.stream carries render_width, render_height and ui_scale (amendment 84)",
+    "a reload rejoins its own live session within a 10 s peer-rejoin grace (amendment 92)",
+    "a refused assign or start inside a stop grace ends the session stopped, not failed (amendment 88)",
+    "session_metrics gains abr_link_rate_kbps, wt_fec_overhead_pct and wt_fec_kbps, client metrics gain wt_fec_repaired, and the trace gains transport.rtp_mtu_shrunk (amendments 79, 81, 85)",
+    "16:9 rungs under 720p: 960x540 and 640x360 (amendment 70)"
+  ]
+}

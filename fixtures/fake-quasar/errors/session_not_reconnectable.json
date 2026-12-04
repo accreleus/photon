@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "session_not_reconnectable",
+    "message": "The session has ended and cannot be rejoined."
+  }
+}

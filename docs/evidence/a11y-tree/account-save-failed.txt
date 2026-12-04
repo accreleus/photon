@@ -1,0 +1,21 @@
+button     "Home"  #nav.home
+button     "Library"  #nav.library
+button     "Search"  #frame.search
+button     "Account"  #frame.account  [selected=true]
+button     "Profile"  #account.section.profile
+button     "Stream quality"  #account.section.streaming
+button     "Region"  #account.section.region  [selected=true]
+button     "Input"  #account.section.input
+button     "Audio"  #account.section.audio
+button     "In-session overlay"  #account.section.overlay
+button     "Appearance"  #account.section.appearance
+button     "Devices"  #account.section.devices
+button     "Password"  #account.section.password
+button     "Storage"  #account.section.storage
+button     "My sessions"  #account.section.sessions
+button     "Timezone: London (Europe/London)"  #account.region.timezone
+button     "Language: Français"  #account.region.language
+button     "Region format: Same as language"  #account.region.format
+alert      "Could not save your region settings. Your choice is kept."  #account.status.region.1  live=assertive
+button     "Retry"  #account.save.region.retry
+button     "Details"  #account.save.region.details

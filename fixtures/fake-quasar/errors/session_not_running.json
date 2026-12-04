@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "session_not_running",
+    "message": "The session is not running."
+  }
+}

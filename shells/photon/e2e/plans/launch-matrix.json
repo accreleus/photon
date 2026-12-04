@@ -1,0 +1,10 @@
+{
+  "name": "launch-matrix",
+  "mode": "lab",
+  "scenarios": [
+    { "scenario": "sign-in" },
+    { "scenario": "library", "params": { "min_apps": 1 } },
+    { "scenario": "launch-matrix", "params": { "app": "default", "hold_s": 10, "frames_at_least": 30, "step_timeout_s": 120 } },
+    { "scenario": "stop", "params": { "verdict": false } }
+  ]
+}

@@ -1,0 +1,14 @@
+Window       ""  #
+  Video        "Rally Forever"  #session.video
+  Toolbar      "Session menu"  #hud
+    Image        "Connection is excellent"  #hud-signal
+    Button       "Switch game"  #hud.tab.games
+    Button       "Controller & input"  #hud.tab.input
+    Button       "Stats (⇧S)"  #hud.tab.stats
+    Button       "Display"  #hud.tab.display
+    Button       "Capture input (⌃⌥⇧Z)"  #hud.capture
+    Button       "Microphone not available in this session"  #hud.mic
+    Button       "Full screen (⌃⌘F)"  #hud.fullscreen
+    Button       "End session"  #session.end
+    Button       "Close the menu (⌃⌥⇧Q)"  #hud.close
+    Status       ""  #hud-hint

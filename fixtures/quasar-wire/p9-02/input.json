@@ -1,0 +1,14 @@
+{
+  "channel": { "label": "input", "ordered": true, "reliable": true },
+  "messages": [
+    { "t": "mm", "dx": 4.0, "dy": -2.0 },
+    { "t": "mm", "dx": 0.4, "dy": -0.25, "seq": 17, "tc": 123456.7 },
+    { "t": "ma", "x": 0.51, "y": 0.42 },
+    { "t": "mb", "button": 272, "pressed": true },
+    { "t": "ms", "dx": 0.0, "dy": 120.0 },
+    { "t": "k", "code": 30, "pressed": true },
+    { "t": "gp", "i": 0, "buttons": [1.0, 0.0, 0.0, 0.0], "axes": [0.0, -0.3] },
+    { "t": "ping", "id": 17, "tc": 123456.7 },
+    { "t": "pong", "id": 17, "tc": 123456.7, "ts": 998877.1 }
+  ]
+}

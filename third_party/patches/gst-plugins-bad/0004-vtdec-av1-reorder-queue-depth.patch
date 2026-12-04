@@ -1,0 +1,99 @@
+From: Photon <noreply@accreleus.dev>
+Date: Wed, 3 Sep 2026 00:00:00 +0000
+Subject: [PATCH] vtdec: do not hold AV1 frames for the reference frame count
+
+gst_vtdec_compute_dpb_size() uses GST_AV1_NUM_REF_FRAMES as the AV1
+reorder queue depth. That constant is 8 because eight is the size of
+AV1's reference frame store -- the number of frames a decoder may *refer
+to*. It is not a reorder depth. Using it as one holds every frame for
+eight frame durations: 133 ms at 60fps, measured at 133.22 ms p50 on a
+live 1080p60 stream, against 0.9 ms for HEVC on the same machine and
+pipeline.
+
+AV1 has no field that states a reorder depth, and this patch does not
+pretend otherwise. initial_display_delay_minus_1 is the nearest thing,
+but it describes buffering for smooth playback rather than reordering,
+and when it is absent the spec infers BUFFER_POOL_MAX_SIZE - 1 rather
+than zero -- so reading it and trusting the absent case would be wrong in
+the other direction. Reordering in AV1 is expressed through hidden frames
+and show_existing_frame, which this does not consult either.
+
+So this is a choice, stated as one: a receiver that wants frames as early
+as possible should hold none of them. It is safe because vtdec's queue
+only decides how long a decoded frame is *held* -- VideoToolbox emits in
+decode order regardless, and the queue re-sorts by PTS as it drains -- so
+a stream that needs reordering still comes out in order, with less slack.
+Verified against a stream with alt-ref (hidden) frames: output timestamps
+strictly increasing at depth 0.
+
+A player that would rather have the slack than the latency wants the old
+constant. It remains the fallback for a stream whose sequence header is
+unavailable or will not parse, which is also the only case where nothing
+is known about the stream at all. If maintainers would prefer this behind
+a property, say so and I will add one -- the measurement is the argument,
+not the default.
+---
+--- a/sys/applemedia/vtdec.c
++++ b/sys/applemedia/vtdec.c
+@@ -1472,6 +1472,52 @@
+     return NULL;
+ 
+   return format_description;
++}
++
++/* How many frames vtdec should hold in its reorder queue for an AV1 stream.
++ *
++ * GST_AV1_NUM_REF_FRAMES is 8 because eight is the size of AV1's reference frame store - the
++ * number of frames a decoder may *refer to*. It is not a reorder depth, and using it as one holds
++ * every frame for eight frame durations: 133 ms at 60fps, measured at 133.22 ms on a live 1080p60
++ * stream.
++ *
++ * AV1 has no field that states a reorder depth, and this deliberately does not pretend otherwise.
++ * initial_display_delay_minus_1 is the closest thing, but it describes buffering for smooth
++ * playback rather than reordering, and when it is absent the spec infers BUFFER_POOL_MAX_SIZE - 1
++ * rather than zero - so reading it and trusting the absent case would be wrong in the other
++ * direction. Reordering in AV1 is expressed through hidden frames and show_existing_frame, which
++ * this does not consult either.
++ *
++ * What this function encodes is a choice, not a derivation: a receiver that wants frames as early
++ * as possible should hold none of them. That is safe because vtdec's queue only decides how long
++ * a decoded frame is *held*; VideoToolbox emits frames in decode order regardless, and the queue
++ * re-sorts by PTS as it drains. A stream that needs reordering therefore still comes out in
++ * order, just with less slack - verified against a stream with alt-ref (hidden) frames, whose
++ * output timestamps were strictly increasing with a depth of 0.
++ *
++ * Callers that cannot afford that choice - a file player, say, where latency is free and
++ * smoothness is not - would want the constant back. It stays as the fallback when the sequence
++ * header is unavailable or unparseable, which is also the only case where nothing is known about
++ * the stream at all.
++ */
++static gint
++get_av1_reorder_queue_depth (GstVtdec * vtdec)
++{
++  const GstAV1OperatingPoint *op;
++
++  if (!vtdec->av1_sequence_header_valid) {
++    GST_WARNING_OBJECT (vtdec,
++        "no parsed AV1 sequence header; falling back to the reference frame count");
++    return GST_AV1_NUM_REF_FRAMES;
++  }
++
++  op = &vtdec->av1_sequence_header.operating_points[0];
++  GST_INFO_OBJECT (vtdec,
++      "AV1 reorder queue depth 0 (initial_display_delay%s signalled; "
++      "VideoToolbox outputs in decode order and the queue re-sorts by PTS)",
++      op->initial_display_delay_present_for_this_op ? "" : " not");
++
++  return 0;
+ }
+ 
+ /* Build the AV1CodecConfigurationRecord VideoToolbox needs, when the stream did not bring one.
+@@ -1998,7 +2044,7 @@
+       return FALSE;
+     }
+   } else if (cm_format == kCMVideoCodecType_AV1) {
+-    vtdec->dbp_size = GST_AV1_NUM_REF_FRAMES;
++    vtdec->dbp_size = get_av1_reorder_queue_depth (vtdec);
+   } else {
+     vtdec->dbp_size = 0;
+   }

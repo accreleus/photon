@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.accreleus.Photon</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="com.accreleus">
+    <name>Photon contributors</name>
+  </developer>
+  <name>Photon</name>
+  <summary>Play your Quasar library</summary>
+  <description>
+    <p>
+      Photon is the native client for Quasar: sign in to a Quasar server, browse its library and
+      play, with hardware video decode, game input, controllers and audio.
+    </p>
+  </description>
+  <launchable type="desktop-id">com.accreleus.Photon.desktop</launchable>
+  <content_rating type="oars-1.1"/>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+    <control>gamepad</control>
+  </supports>
+  <requires>
+    <internet>always</internet>
+  </requires>
+</component>

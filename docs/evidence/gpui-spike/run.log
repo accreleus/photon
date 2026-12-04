@@ -1,0 +1,8 @@
+photon-evidence: step=initial window_id=12606 clicks=0 element=(280.0,38.0 840.0x662.0) layer_view=(280.0,38.0 840.0x662.0) align_delta_pt=0.000 backing_px=1680x1324 drawable=1680x1324 scale=2 ticks=245 demo_frames=245 player_auth=SignedOut player_session=none heartbeats=1
+photon: overlay button clicked (1)
+photon-evidence: synthesized click at gpui=(464.0,638.0) window=(464.0,62.0)
+photon-evidence: step=clicked window_id=12606 clicks=1 element=(280.0,38.0 840.0x662.0) layer_view=(280.0,38.0 840.0x662.0) align_delta_pt=0.000 backing_px=1680x1324 drawable=1680x1324 scale=2 ticks=604 demo_frames=604 player_auth=SignedOut player_session=none heartbeats=2
+photon-evidence: step=resized window_id=12606 clicks=1 element=(280.0,38.0 1080.0x782.0) layer_view=(280.0,38.0 1080.0x782.0) align_delta_pt=0.000 backing_px=2160x1564 drawable=2160x1564 scale=2 ticks=1068 demo_frames=1068 player_auth=SignedOut player_session=none heartbeats=4
+photon-evidence: step=fullscreen window_id=12606 clicks=1 element=(280.0,38.0 1232.0x911.0) layer_view=(280.0,38.0 1232.0x911.0) align_delta_pt=0.000 backing_px=2464x1822 drawable=2464x1822 scale=2 ticks=1742 demo_frames=1742 player_auth=SignedOut player_session=none heartbeats=7
+photon-evidence: step=restored window_id=12606 clicks=1 element=(280.0,38.0 1080.0x782.0) layer_view=(280.0,38.0 1080.0x782.0) align_delta_pt=0.000 backing_px=2160x1564 drawable=2160x1564 scale=2 ticks=2415 demo_frames=2415 player_auth=SignedOut player_session=none heartbeats=10
+photon-evidence: step=done

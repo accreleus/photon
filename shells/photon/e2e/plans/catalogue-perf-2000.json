@@ -1,0 +1,8 @@
+{
+  "name": "catalogue-perf-2000",
+  "mode": "offline",
+  "scenarios": [
+    { "scenario": "sign-in", "params": { "via": "dev" } },
+    { "scenario": "catalogue-perf", "params": { "apps": 2000, "seed": 1, "stride": 6, "step_ms": 100, "search": "lantern" } }
+  ]
+}

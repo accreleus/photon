@@ -1,0 +1,38 @@
+[package]
+name = "photon-e2e"
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/accreleus/photon"
+description = "The Photon scenario runner: drives Photon.app through its automation driver from a JSON plan, always ends the session it started, and writes a run bundle in quasar's format 1."
+publish = false
+
+[lib]
+name = "photon_e2e"
+path = "src/lib.rs"
+
+# `photon-e2e run <plan.json> [--app <Photon.app|binary>] [--out <dir>] [--offline | --lab]` (README).
+[[bin]]
+name = "photon-e2e"
+path = "src/main.rs"
+
+[lints.clippy]
+all = "warn"
+
+[dependencies]
+# Offline mode runs the fake control plane in-process (a member of this workspace).
+fake-quasar = { path = "../fake-quasar" }
+# The trust rule (`tls_pin::client_config`): the runner's own requests to the control plane (the
+# supervisor's DELETE, the verdict, the fake's control API) pin the same leaf the app pins. No
+# media engine: `default-features = false`.
+quasar-client-core = { path = "../../../core", default-features = false, features = ["http-client"] }
+# Same version and features as core's transport (no root store of its own).
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls-manual-roots"] }
+serde_json = "1"
+# The bundle's secret scan: quasar's patterns, with the look-arounds done by hand (`scrub.rs`).
+regex = "1"
+# Process groups, signals and `kill` for the supervisor; `mkdtemp`-like private directories.
+libc = "0.2"
+uuid = { version = "1", features = ["v4"] }
+# UTC timestamps for the bundle's default name.
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }

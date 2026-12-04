@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Photon
+GenericName=Game streaming client
+Comment=Play your Quasar library
+Exec=photon
+Icon=com.accreleus.Photon
+Terminal=false
+Categories=Game;Network;
+Keywords=Quasar;stream;cloud;gaming;
+StartupNotify=true
+StartupWMClass=com.quasar.photon.gpui

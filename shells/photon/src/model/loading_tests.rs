@@ -1,0 +1,975 @@
+//! The launch loader on the model (U7): Play to the handoff, Cancel, the toast and the card.
+
+use super::*;
+use crate::elements;
+use crate::model::loader::{ToastAction, ToastVariant};
+use crate::model::nav::Route;
+use crate::model::FocusTarget;
+use quasar_client_core::launch_outcome::LaunchOutcomeKind;
+use quasar_client_core::player::{
+    LaunchProgress, PlaybackPhase, PlayerProblem, ProblemKind, ServerFailure, ServerSessionState,
+};
+
+const NAMES: [&str; 3] = ["Rally Forever", "Orbital Garden", "Night Train"];
+
+/// Home's state with a session for `app` in `phase`, its progress as given.
+fn loading_state(app: u128, phase: PlaybackPhase, progress: LaunchProgress) -> PlayerState {
+    let mut state = home_state(&NAMES);
+    let mut session = playing().session.expect("a session");
+    session.app_id = uuid::Uuid::from_u128(app);
+    session.id = Some(uuid::Uuid::from_u128(0x5e55));
+    session.phase = phase;
+    session.server_state = Some(ServerSessionState::Running);
+    session.progress = progress;
+    state.session = Some(session);
+    state
+}
+
+fn loader_on(rig: &Rig) -> Option<crate::model::loader::LoaderView> {
+    match rig.model.screen() {
+        Screen::Session(session) => session.loader,
+        _ => None,
+    }
+}
+
+fn problem(kind: ProblemKind, message: &str) -> PlayerProblem {
+    PlayerProblem {
+        kind,
+        message: message.into(),
+        retryable: true,
+        session_id: None,
+        retry_after_secs: None,
+        min_client_version: None,
+        latest_client_version: None,
+        launch_failure: None,
+        launch_refusal: None,
+        server_failure: None,
+        home_in_use_reason: None,
+    }
+}
+
+fn all_signals() -> LaunchProgress {
+    LaunchProgress {
+        signaling_open: true,
+        peer_connected: true,
+        first_frame: true,
+        input_open: true,
+        host_assigned: true,
+        server_running: true,
+        ..LaunchProgress::default()
+    }
+}
+
+/// Play shows the loader at once, it follows the signals, and the handoff hides it.
+#[test]
+fn the_loader_follows_a_launch_from_play_to_the_handoff() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+    rig.model.navigate(Route::Library);
+    rig.model
+        .activate(&elements::app_launch(uuid::Uuid::from_u128(1)))
+        .unwrap();
+    rig.model.tick();
+    runtime.publish(loading_state(
+        1,
+        PlaybackPhase::Launching,
+        LaunchProgress::default(),
+    ));
+    rig.model.tick();
+    let view = loader_on(&rig).expect("the loader is up");
+    assert_eq!(
+        (view.verb, view.word.as_str()),
+        ("Establishing", "connection")
+    );
+    assert!(rig.model.loader_up());
+    let listed = elements::elements(&rig.model.screen());
+    assert_eq!(listed[0].id, elements::LOADER_CANCEL);
+
+    rig.clock.advance(Duration::from_millis(300));
+    runtime.publish(loading_state(
+        1,
+        PlaybackPhase::Signaling,
+        LaunchProgress {
+            signaling_open: true,
+            host_assigned: true,
+            server_running: true,
+            ..LaunchProgress::default()
+        },
+    ));
+    rig.model.tick();
+    assert_eq!(loader_on(&rig).unwrap().step, 1);
+    let (_, times) = rig.model.loader_steps().unwrap();
+    assert_eq!(times[0], Some(300), "step times run from the press");
+
+    runtime.publish(loading_state(1, PlaybackPhase::Playing, all_signals()));
+    rig.model.tick();
+    assert!(loader_on(&rig).is_none(), "revealed");
+    assert!(!rig.model.loader_up());
+    assert!(matches!(rig.model.screen(), Screen::Session(_)));
+    // The loader's stage fades over the first frames for `dur-fade`, then goes.
+    let handoff = |rig: &Rig| match rig.model.screen() {
+        Screen::Session(session) => session.cues.handoff,
+        _ => false,
+    };
+    let bar_hidden = |rig: &Rig| match rig.model.screen() {
+        Screen::Session(session) => session.cues.bar_hidden,
+        _ => false,
+    };
+    assert!(
+        handoff(&rig),
+        "no hard cut: the stage fades over the picture"
+    );
+    assert!(bar_hidden(&rig), "no 56 pt shift mid-fade: the bar waits");
+    rig.clock
+        .advance(Duration::from_millis(super::super::loading::HANDOFF_MS));
+    rig.model.tick();
+    assert!(!handoff(&rig), "and is gone after its fade");
+    assert!(
+        !bar_hidden(&rig),
+        "the bar comes back once the fade is over"
+    );
+    // After the handoff, End session is the stop, not a cancel.
+    assert!(!rig.model.cancel_launch());
+}
+
+/// Cancel stops the session (cancel and stop), hides the loader at once, and the frame comes back
+/// on the game's page with Play focused.
+#[test]
+fn cancel_always_stops_and_returns_to_the_game_with_play_focused() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+    rig.model.activate(elements::HOME_HERO_LAUNCH).unwrap();
+    rig.model.tick();
+    runtime.publish(loading_state(
+        2,
+        PlaybackPhase::Starting,
+        LaunchProgress::default(),
+    ));
+    rig.model.tick();
+    assert!(loader_on(&rig).is_some());
+    let stops = count_dispatched(&runtime, "Stop");
+
+    rig.model.activate(elements::LOADER_CANCEL).unwrap();
+    assert_eq!(
+        runtime.launch_cancels.get(),
+        1,
+        "a launch in flight is cancelled"
+    );
+    assert_eq!(count_dispatched(&runtime, "Stop"), stops + 1, "and stopped");
+    assert_eq!(rig.model.route(), Route::Game(uuid::Uuid::from_u128(2)));
+    assert!(matches!(rig.model.screen(), Screen::Frame(_)));
+    assert_eq!(
+        rig.model.take_focus(),
+        Some(FocusTarget::Element(elements::GAME_LAUNCH.into()))
+    );
+    // The session ending after the cancel shows nothing more.
+    runtime.publish(loading_state(
+        2,
+        PlaybackPhase::Stopped,
+        LaunchProgress::default(),
+    ));
+    rig.model.tick();
+    assert!(!rig.model.failure_held());
+    assert!(matches!(rig.model.screen(), Screen::Frame(_)));
+}
+
+/// The frame's toast now.
+fn shown_toast(rig: &mut Rig) -> Option<crate::screens::ToastPanel> {
+    let Screen::Frame(frame) = rig.model.screen() else {
+        panic!("the frame");
+    };
+    frame.toast
+}
+
+/// A launch refused with `refusal`, published as core answers it.
+fn refuse(rig: &mut Rig, runtime: &ScriptedRuntime, refusal: LaunchOutcomeKind, message: &str) {
+    rig.model.activate(elements::HOME_HERO_LAUNCH).unwrap();
+    rig.model.tick();
+    let mut refused = loading_state(2, PlaybackPhase::Rejected, LaunchProgress::default());
+    refused.problem = Some(PlayerProblem {
+        launch_refusal: Some(refusal),
+        ..problem(ProblemKind::NoHost, message)
+    });
+    runtime.publish(refused);
+    rig.model.tick();
+}
+
+/// A refused launch is an error toast over the page (the banner does not repeat it). It stays
+/// past 4 s, until its close: then it goes, and core's problem with it.
+#[test]
+fn a_refused_launch_is_a_toast_that_stays_until_dismissed() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+    refuse(
+        &mut rig,
+        &runtime,
+        LaunchOutcomeKind::NoHostAvailable,
+        "no host",
+    );
+    let Screen::Frame(frame) = rig.model.screen() else {
+        panic!("the frame");
+    };
+    let toast = frame.toast.expect("a toast");
+    assert_eq!(toast.toast.title, "Launch failed");
+    assert_eq!(toast.toast.action, Some(ToastAction::TryAgain));
+    assert_eq!(
+        toast.toast.detail.as_deref(),
+        Some("no host"),
+        "the server's words"
+    );
+    assert_eq!(frame.problem, None, "the banner does not repeat it");
+    let ids: Vec<String> = elements::elements(&rig.model.screen())
+        .into_iter()
+        .map(|element| element.id)
+        .filter(|id| id.starts_with("toast."))
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            elements::TOAST_ACTION,
+            elements::TOAST_DETAILS,
+            elements::TOAST_DISMISS
+        ]
+    );
+    let dismissed = count_dispatched(&runtime, "DismissProblem");
+    rig.clock
+        .advance(Duration::from_millis(crate::model::loader::TOAST_MS * 3));
+    rig.model.tick();
+    assert!(shown_toast(&mut rig).is_some(), "an error stays");
+    rig.model.activate(elements::TOAST_DETAILS).unwrap();
+    assert!(shown_toast(&mut rig).unwrap().details_open);
+    rig.model.activate(elements::TOAST_DISMISS).unwrap();
+    assert_eq!(shown_toast(&mut rig), None);
+    assert_eq!(count_dispatched(&runtime, "DismissProblem"), dismissed + 1);
+}
+
+/// Escape (Back, B) dismisses the toast before it moves the frame.
+#[test]
+fn escape_dismisses_the_toast_first() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+    refuse(
+        &mut rig,
+        &runtime,
+        LaunchOutcomeKind::NoHostAvailable,
+        "no host",
+    );
+    let route = rig.model.route();
+    assert!(rig.model.go_back(), "Escape took the toast");
+    assert_eq!(shown_toast(&mut rig), None);
+    assert_eq!(rig.model.route(), route, "and nothing else");
+}
+
+/// The toast's Try again launches the same game again, the same way.
+#[test]
+fn the_toasts_try_again_relaunches_the_same_game() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+    refuse(
+        &mut rig,
+        &runtime,
+        LaunchOutcomeKind::NoHostAvailable,
+        "no host",
+    );
+    let before = launches(&runtime);
+    rig.model.activate(elements::TOAST_ACTION).unwrap();
+    assert_eq!(launches(&runtime), before + 1, "Try again relaunches");
+    assert!(
+        rig.model.loader_up(),
+        "the loader shows the new launch, not the toast"
+    );
+}
+
+/// Dismissing a toast leaves focus somewhere (Home's Play here), not on nothing.
+#[test]
+fn dismissing_a_toast_gives_focus_back() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+    refuse(
+        &mut rig,
+        &runtime,
+        LaunchOutcomeKind::NoHostAvailable,
+        "no host",
+    );
+    let _ = rig.model.take_focus();
+    rig.model.activate(elements::TOAST_DISMISS).unwrap();
+    assert_eq!(
+        rig.model.take_focus(),
+        Some(FocusTarget::Element(elements::HOME_HERO_LAUNCH.into()))
+    );
+}
+
+/// A session already running: the toast's action goes to it (Home, its live card's Play).
+#[test]
+fn the_quota_toast_goes_to_the_running_session() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+    refuse(
+        &mut rig,
+        &runtime,
+        LaunchOutcomeKind::SessionQuotaExceeded,
+        "You already have 1 session.",
+    );
+    let toast = shown_toast(&mut rig).expect("a toast");
+    assert_eq!(toast.toast.action, Some(ToastAction::OpenSession));
+    let before = launches(&runtime);
+    rig.model.activate(elements::TOAST_ACTION).unwrap();
+    assert_eq!(launches(&runtime), before, "no launch");
+    assert_eq!(rig.model.route(), Route::Home);
+    assert_eq!(shown_toast(&mut rig), None);
+    // Home shows no live session here (its hero is another game's): Home's destination, never
+    // that game's Play.
+    assert_eq!(
+        rig.model.take_focus(),
+        Some(FocusTarget::Element(
+            elements::nav_item(Route::Home.destination()).into()
+        ))
+    );
+}
+
+/// Go to your session focuses that session's own Resume: the live card the refusal named.
+#[test]
+fn go_to_your_session_focuses_the_live_sessions_resume() {
+    use quasar_client_core::player::{HighlightItem, HighlightReason, HighlightsState};
+    let live = uuid::Uuid::from_u128(0x11fe);
+    let with_live = || {
+        let mut state = home_state(&NAMES);
+        state.highlights = HighlightsState::Ready {
+            items: vec![HighlightItem {
+                app_id: uuid::Uuid::from_u128(2),
+                reason: HighlightReason::Live,
+                session_id: Some(live),
+                session_started_at_unix_ms: None,
+                play_seconds: 0,
+                last_played_at_unix_ms: None,
+            }],
+            loaded_at_unix_ms: 1,
+        };
+        state
+    };
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, with_live());
+    rig.model.navigate(Route::Library);
+    rig.model
+        .activate(&elements::app_launch(uuid::Uuid::from_u128(1)))
+        .unwrap();
+    rig.model.tick();
+    let mut refused = with_live();
+    refused.session = loading_state(1, PlaybackPhase::Rejected, LaunchProgress::default()).session;
+    refused.problem = Some(PlayerProblem {
+        launch_refusal: Some(LaunchOutcomeKind::SessionQuotaExceeded),
+        session_id: Some(live),
+        ..problem(ProblemKind::QuotaExceeded, "You already have 1 session.")
+    });
+    runtime.publish(refused);
+    rig.model.tick();
+    let _ = rig.model.take_focus();
+    rig.model.activate(elements::TOAST_ACTION).unwrap();
+    assert_eq!(rig.model.route(), Route::Home);
+    assert_eq!(
+        rig.model.take_focus(),
+        Some(FocusTarget::Element(elements::HOME_HERO_LAUNCH.into())),
+        "the live card's Resume"
+    );
+}
+
+/// An info toast with an action (host_not_ready's Try again) stays until used or dismissed; a
+/// warning with nothing to press (home_host_unavailable) stays until dismissed; an error toast
+/// goes when core's problem is resolved.
+#[test]
+fn an_info_toast_goes_after_four_seconds_and_an_error_when_resolved() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+    refuse(&mut rig, &runtime, LaunchOutcomeKind::HostNotReady, "");
+    let toast = shown_toast(&mut rig).expect("a toast");
+    assert_eq!(toast.toast.variant, ToastVariant::Info);
+    assert_eq!(
+        toast.toast.action,
+        Some(ToastAction::TryAgain),
+        "retryable per the contract"
+    );
+    rig.clock
+        .advance(Duration::from_millis(crate::model::loader::TOAST_MS * 3));
+    rig.model.tick();
+    assert!(
+        shown_toast(&mut rig).is_some(),
+        "an action waits for its press"
+    );
+
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+    refuse(
+        &mut rig,
+        &runtime,
+        LaunchOutcomeKind::HomeHostUnavailable,
+        "",
+    );
+    let toast = shown_toast(&mut rig).expect("a toast");
+    assert_eq!(toast.toast.action, None);
+    assert_eq!(toast.toast.variant, ToastVariant::Warning);
+    rig.clock
+        .advance(Duration::from_millis(crate::model::loader::TOAST_MS * 3));
+    rig.model.tick();
+    assert!(
+        shown_toast(&mut rig).is_some(),
+        "a warning stays until it is dismissed (council round 3)"
+    );
+    rig.model.activate(elements::TOAST_DISMISS).unwrap();
+    rig.model.tick();
+    assert_eq!(shown_toast(&mut rig), None, "dismissed by its ×");
+
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+    refuse(
+        &mut rig,
+        &runtime,
+        LaunchOutcomeKind::NoHostAvailable,
+        "no host",
+    );
+    assert!(shown_toast(&mut rig).is_some());
+    let mut resolved = home_state(&NAMES);
+    resolved.problem = None;
+    runtime.publish(resolved);
+    rig.model.tick();
+    assert_eq!(shown_toast(&mut rig), None, "resolved: the problem went");
+}
+
+/// A session the server failed holds its card with the log tail; Copy details and the log toggle
+/// work, and Try again relaunches the same choice.
+#[test]
+fn a_failed_session_holds_its_card_until_the_person_leaves_it() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+    rig.model.activate(elements::HOME_HERO_LAUNCH).unwrap();
+    rig.model.tick();
+    runtime.publish(loading_state(
+        2,
+        PlaybackPhase::Starting,
+        LaunchProgress::default(),
+    ));
+    rig.model.tick();
+    let mut failed = loading_state(2, PlaybackPhase::Failed, LaunchProgress::default());
+    let tail: Vec<String> = (1..=12).map(|n| format!("line {n}")).collect();
+    failed.problem = Some(PlayerProblem {
+        server_failure: Some(Box::new(ServerFailure {
+            failure_code: Some("app_exited_early".into()),
+            app_log_tail: Some(tail.join("\n")),
+            state_detail: None,
+        })),
+        ..problem(
+            ProblemKind::Control,
+            "The game closed a few seconds after it started (exit code 1).",
+        )
+    });
+    runtime.publish(failed);
+    rig.model.tick();
+    let Screen::Session(screen) = rig.model.screen() else {
+        panic!("the card");
+    };
+    let card = screen.failure.expect("a failure card");
+    assert_eq!(
+        card.failure.title,
+        "The app exited before producing any video"
+    );
+    assert_eq!(card.log_lines, 12);
+    assert!(!card.details_open, "the Details start closed");
+    let ids = |rig: &mut Rig| -> Vec<String> {
+        elements::elements(&rig.model.screen())
+            .into_iter()
+            .map(|element| element.id)
+            .collect()
+    };
+    // Safe to retry: Try again is the primary, Back to game beside it, then Details.
+    assert_eq!(
+        ids(&mut rig),
+        [
+            elements::LOADER_FAILURE_RETRY,
+            elements::LOADER_FAILURE_BACK,
+            elements::LOADER_FAILURE_DETAILS,
+        ]
+    );
+    assert_eq!(
+        rig.model.take_focus(),
+        Some(FocusTarget::Element(elements::LOADER_FAILURE_RETRY.into()))
+    );
+    rig.model
+        .activate(elements::LOADER_FAILURE_DETAILS)
+        .unwrap();
+    let Screen::Session(screen) = rig.model.screen() else {
+        panic!("the card");
+    };
+    assert!(screen.failure.unwrap().details_open);
+    assert_eq!(
+        ids(&mut rig).last().map(String::as_str),
+        Some(elements::LOADER_FAILURE_COPY),
+        "Copy details is in the Details"
+    );
+    rig.model.activate(elements::LOADER_FAILURE_COPY).unwrap();
+    let copied = rig.model.take_clipboard().expect("details copied");
+    assert!(copied.contains("line 12"), "{copied}");
+    let copy_label = |rig: &mut Rig| match rig.model.screen() {
+        Screen::Session(screen) => screen.failure.map(|card| card.copy_label()),
+        _ => None,
+    };
+    assert_eq!(copy_label(&mut rig), Some("Copied"), "the press is seen");
+    // The card stays while the frame would otherwise come back.
+    rig.model.tick();
+    assert!(rig.model.failure_held());
+    rig.clock
+        .advance(Duration::from_millis(crate::model::loader::COPIED_MS));
+    rig.model.tick();
+    assert_eq!(copy_label(&mut rig), Some("Copy details"), "and goes back");
+
+    let before = launches(&runtime);
+    rig.model.activate(elements::LOADER_FAILURE_RETRY).unwrap();
+    assert_eq!(launches(&runtime), before + 1, "Try again relaunches");
+    assert!(!rig.model.failure_held());
+}
+
+/// Back to game leaves the card for the game's page with Play focused, and core's problem goes.
+#[test]
+fn back_to_game_from_a_card_focuses_play() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+    rig.model.activate(elements::HOME_HERO_LAUNCH).unwrap();
+    rig.model.tick();
+    runtime.publish(loading_state(
+        2,
+        PlaybackPhase::Starting,
+        LaunchProgress::default(),
+    ));
+    rig.model.tick();
+    let mut lost = loading_state(2, PlaybackPhase::Failed, LaunchProgress::default());
+    lost.problem = Some(problem(ProblemKind::Media, "the stream gave out"));
+    runtime.publish(lost);
+    rig.model.tick();
+    assert!(rig.model.failure_held());
+    let dismissed = count_dispatched(&runtime, "DismissProblem");
+    rig.clock
+        .advance(Duration::from_millis(super::super::lifecycle::CARD_ARM_MS));
+    rig.model.activate(elements::LOADER_FAILURE_BACK).unwrap();
+    assert_eq!(rig.model.route(), Route::Game(uuid::Uuid::from_u128(2)));
+    assert_eq!(
+        rig.model.take_focus(),
+        Some(FocusTarget::Element(elements::GAME_LAUNCH.into()))
+    );
+    assert_eq!(count_dispatched(&runtime, "DismissProblem"), dismissed + 1);
+}
+
+/// The failing publish shows the card at once, before the refresh holds it: no frame (and no
+/// banner) in between, and Back to game acts on it.
+#[test]
+fn a_failure_shows_its_card_before_the_refresh_holds_it() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+    rig.model.activate(elements::HOME_HERO_LAUNCH).unwrap();
+    rig.model.tick();
+    runtime.publish(loading_state(2, PlaybackPhase::Playing, all_signals()));
+    rig.model.tick();
+    let mut lost = loading_state(2, PlaybackPhase::Failed, all_signals());
+    lost.problem = Some(problem(ProblemKind::Media, "the stream gave out"));
+    runtime.publish(lost);
+    // No refresh yet.
+    let Screen::Session(screen) = rig.model.screen() else {
+        panic!("the card, not the frame");
+    };
+    assert_eq!(
+        screen.failure.unwrap().failure.title,
+        "Could not reach the stream"
+    );
+    assert!(rig.model.failure_held());
+    assert!(rig.model.failure_back());
+    assert_eq!(rig.model.route(), Route::Game(uuid::Uuid::from_u128(2)));
+    rig.model.tick();
+    assert!(!rig.model.failure_held(), "held once, and left");
+}
+
+/// A launch hero-pressed on Home, its session published starting: the rig, the runtime.
+fn launched(store: &Store) -> (Rig, Rc<ScriptedRuntime>) {
+    let (mut rig, runtime) = playing_home_rig(store, home_state(&NAMES));
+    rig.model.activate(elements::HOME_HERO_LAUNCH).unwrap();
+    rig.model.tick();
+    runtime.publish(loading_state(
+        2,
+        PlaybackPhase::Starting,
+        LaunchProgress {
+            launch: 1,
+            ..LaunchProgress::default()
+        },
+    ));
+    rig.model.tick();
+    (rig, runtime)
+}
+
+/// A sign-out leaves no failure card behind: none drawn, none to go back from.
+#[test]
+fn a_sign_out_leaves_no_card_behind() {
+    let store = Store::new();
+    let (mut rig, runtime) = launched(&store);
+    let mut lost = loading_state(2, PlaybackPhase::Failed, LaunchProgress::default());
+    lost.problem = Some(problem(ProblemKind::HostLost, "host lost"));
+    runtime.publish(lost);
+    rig.model.tick();
+    assert!(rig.model.failure_held());
+    rig.model.sign_out();
+    assert!(!rig.model.failure_held());
+    assert!(!rig.model.failure_back(), "nothing to go back from");
+    assert!(
+        !matches!(rig.model.screen(), Screen::Session(_)),
+        "{:?}",
+        rig.model.screen()
+    );
+}
+
+/// Escape (Cancel) works from the press, before core has published anything: the launch in
+/// flight is cancelled and stopped.
+#[test]
+fn cancel_works_before_the_first_publish() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+    rig.model.activate(elements::HOME_HERO_LAUNCH).unwrap();
+    // The loader is on screen at once.
+    let Screen::Session(screen) = rig.model.screen() else {
+        panic!("the loader from the press");
+    };
+    assert!(screen.loader.is_some());
+    let stops = count_dispatched(&runtime, "Stop");
+    assert!(rig.model.cancel_launch());
+    assert_eq!(runtime.launch_cancels.get(), 1);
+    assert_eq!(count_dispatched(&runtime, "Stop"), stops + 1);
+    assert_eq!(rig.model.route(), Route::Game(uuid::Uuid::from_u128(2)));
+    assert!(matches!(rig.model.screen(), Screen::Frame(_)));
+}
+
+/// The cancelled session ending later does not take the person back to the game page if they
+/// have gone elsewhere since, nor take focus.
+#[test]
+fn a_cancelled_session_ending_later_leaves_the_person_where_they_are() {
+    let store = Store::new();
+    let (mut rig, runtime) = launched(&store);
+    assert!(rig.model.cancel_launch());
+    let _ = rig.model.take_focus();
+    assert!(rig.model.navigate(Route::Library));
+    let _ = rig.model.take_focus();
+    runtime.publish(loading_state(
+        2,
+        PlaybackPhase::Stopped,
+        LaunchProgress {
+            launch: 1,
+            ..LaunchProgress::default()
+        },
+    ));
+    rig.model.tick();
+    assert_eq!(rig.model.route(), Route::Library);
+    assert_ne!(
+        rig.model.take_focus(),
+        Some(FocusTarget::Element(elements::GAME_LAUNCH.into()))
+    );
+}
+
+/// Play pressed while the cancelled session is still ending is not a silent no-op: the loader
+/// shows and the launch goes as soon as the session has gone.
+#[test]
+fn play_during_a_cancel_waits_for_the_session_to_end() {
+    let store = Store::new();
+    let (mut rig, runtime) = launched(&store);
+    assert!(rig.model.cancel_launch());
+    let before = launches(&runtime);
+    rig.model.activate(elements::GAME_LAUNCH).unwrap();
+    assert_eq!(
+        launches(&runtime),
+        before,
+        "not while the session is ending"
+    );
+    let Screen::Session(screen) = rig.model.screen() else {
+        panic!("the loader for the press");
+    };
+    assert!(screen.loader.is_some());
+    runtime.publish(loading_state(
+        2,
+        PlaybackPhase::Stopped,
+        LaunchProgress {
+            launch: 1,
+            ..LaunchProgress::default()
+        },
+    ));
+    rig.model.tick();
+    assert_eq!(launches(&runtime), before + 1, "sent once it has gone");
+}
+
+/// A controller's B on a card the refresh has not held yet leaves the card (it does not try to
+/// cancel a launch).
+#[test]
+fn b_on_a_card_not_yet_held_goes_back_to_the_game() {
+    let store = Store::new();
+    let (mut rig, runtime) = launched(&store);
+    let mut lost = loading_state(2, PlaybackPhase::Failed, LaunchProgress::default());
+    lost.problem = Some(problem(ProblemKind::Media, "the stream gave out"));
+    runtime.publish(lost);
+    rig.model.ui_input(crate::model::ui_input::UiInput::Back);
+    assert!(!rig.model.failure_held());
+    assert_eq!(rig.model.route(), Route::Game(uuid::Uuid::from_u128(2)));
+}
+
+/// A launch refused right after a cancelled one of the same app ended: its toast shows at once,
+/// before a refresh has taken the answer in (the loader from the press does not stay up).
+#[test]
+fn a_refusal_after_a_cancelled_launch_is_its_toast() {
+    let store = Store::new();
+    let (mut rig, runtime) = launched(&store);
+    assert!(rig.model.cancel_launch());
+    runtime.publish(loading_state(
+        2,
+        PlaybackPhase::Stopped,
+        LaunchProgress {
+            launch: 1,
+            ..LaunchProgress::default()
+        },
+    ));
+    rig.model.tick();
+    rig.model.activate(elements::GAME_LAUNCH).unwrap();
+    // Answered before the refresh has even taken the press in (the view ticks every 100 ms).
+    let mut refused = loading_state(
+        2,
+        PlaybackPhase::Rejected,
+        LaunchProgress {
+            launch: 2,
+            ..LaunchProgress::default()
+        },
+    );
+    refused.problem = Some(PlayerProblem {
+        launch_refusal: Some(LaunchOutcomeKind::NoHostAvailable),
+        ..problem(ProblemKind::NoHost, "no host")
+    });
+    runtime.publish(refused);
+    for _ in 0..2 {
+        let Screen::Frame(frame) = rig.model.screen() else {
+            panic!("the frame, not {:?}", rig.model.screen());
+        };
+        assert!(frame.toast.is_some());
+        rig.model.tick();
+    }
+}
+
+/// Core can publish the pressed launch's session before the model's next tick takes the press in:
+/// a frame drawn then still shows the press's loader, never the bare stream screen (which the
+/// automation driver reads as the handoff).
+#[test]
+fn a_session_published_before_the_press_is_followed_still_shows_the_loader() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+    rig.model.activate(elements::HOME_HERO_LAUNCH).unwrap();
+    runtime.publish(loading_state(
+        2,
+        PlaybackPhase::Starting,
+        LaunchProgress::default(),
+    ));
+    let before = loader_on(&rig);
+    assert!(
+        before.is_some(),
+        "the loader, before the tick that follows the press"
+    );
+    rig.model.tick();
+    let after = loader_on(&rig);
+    assert_eq!(before, after, "the same loader: one seed, one start");
+}
+
+/// End session stops the session and brings the frame back at the press, before the worker has
+/// published the session's end; that end, when it comes, changes nothing more.
+#[test]
+fn end_session_shows_the_frame_at_the_press() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+    rig.model.navigate(Route::Library);
+    rig.model
+        .activate(&elements::app_launch(uuid::Uuid::from_u128(1)))
+        .unwrap();
+    rig.model.tick();
+    runtime.publish(loading_state(1, PlaybackPhase::Playing, all_signals()));
+    rig.model.tick();
+    assert!(matches!(rig.model.screen(), Screen::Session(_)));
+    let stops = count_dispatched(&runtime, "Stop");
+
+    assert!(rig.model.end_session());
+    assert_eq!(count_dispatched(&runtime, "Stop"), stops + 1, "stopped");
+    assert!(
+        matches!(rig.model.screen(), Screen::Frame(_)),
+        "the frame, before the stop is published"
+    );
+    assert_eq!(rig.model.route(), Route::Library);
+
+    runtime.publish(home_state(&NAMES));
+    rig.model.tick();
+    assert!(matches!(rig.model.screen(), Screen::Frame(_)));
+    assert_eq!(rig.model.route(), Route::Library);
+}
+
+/// §6, UX-r2 C: captured, the session's title bar hides and the release chord's hint shows at
+/// the picture's edge for its first 3 s, then nothing; full screen hides the bar too.
+#[test]
+fn capture_hides_the_title_bar_and_shows_the_release_hint_for_a_moment() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+    rig.model
+        .activate(&elements::app_launch(uuid::Uuid::from_u128(1)))
+        .ok();
+    rig.model.tick();
+    runtime.publish(loading_state(1, PlaybackPhase::Playing, all_signals()));
+    rig.model.tick();
+    // Past the handoff's fade (the bar waits for it).
+    rig.clock
+        .advance(Duration::from_millis(super::super::loading::HANDOFF_MS));
+    rig.model.tick();
+    let cues = |rig: &Rig| match rig.model.screen() {
+        Screen::Session(session) if session.loader.is_none() => session.cues,
+        other => panic!("not the playing session: {other:?}"),
+    };
+    assert!(!cues(&rig).bar_hidden, "released: the bar shows");
+    assert!(!cues(&rig).release_hint);
+
+    rig.input.captured.set(true);
+    assert!(
+        cues(&rig).release_hint && cues(&rig).bar_hidden,
+        "from the capture's first frame"
+    );
+    rig.model.tick();
+    rig.clock.advance(Duration::from_millis(
+        super::super::session_hud::RELEASE_HINT_MS - 1,
+    ));
+    assert!(cues(&rig).release_hint, "for 3 s");
+    rig.clock.advance(Duration::from_millis(1));
+    assert!(rig.model.tick(), "the refresh that ends it redraws");
+    assert!(!cues(&rig).release_hint, "then zero chrome");
+    assert!(cues(&rig).bar_hidden);
+
+    // Reaching for the chord (⌃⌥⇧ held) brings the hint back for another 3 s.
+    rig.input.hint_recall.set(true);
+    assert!(rig.model.tick(), "the recall redraws");
+    assert!(cues(&rig).release_hint, "the hint is back");
+    rig.clock.advance(Duration::from_millis(
+        super::super::session_hud::RELEASE_HINT_MS,
+    ));
+    rig.model.tick();
+    assert!(!cues(&rig).release_hint, "and goes again");
+
+    rig.input.captured.set(false);
+    rig.model.tick();
+    assert!(!cues(&rig).bar_hidden, "released");
+    assert!(rig.model.set_window_fullscreen(true));
+    assert!(cues(&rig).bar_hidden, "full screen hides the bar");
+    assert!(!cues(&rig).release_hint);
+}
+
+/// The revision moves when a publish changes the state or the model follows a change, and not for
+/// a heartbeat that publishes the same state again (the view draws at once only on a move).
+#[test]
+fn the_revision_moves_on_a_change_and_not_on_a_same_state_heartbeat() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+    rig.model.tick();
+    let before = rig.model.revision();
+    runtime.publish(home_state(&NAMES));
+    rig.model.tick();
+    assert_eq!(rig.model.revision(), before, "the same state again");
+
+    rig.model.navigate(Route::Library);
+    rig.model
+        .activate(&elements::app_launch(uuid::Uuid::from_u128(1)))
+        .unwrap();
+    rig.model.tick();
+    runtime.publish(loading_state(
+        1,
+        PlaybackPhase::Launching,
+        LaunchProgress::default(),
+    ));
+    rig.model.tick();
+    assert_ne!(rig.model.revision(), before, "a launch on screen");
+}
+
+/// U11: Play puts the window in full screen (the setting is on by default) and the display is
+/// kept awake once the stream plays; the session leaving the screen takes both back.
+#[test]
+fn a_launch_goes_full_screen_and_keeps_the_display_awake_while_it_plays() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+    let frame = |rig: &mut Rig, fullscreen: bool| {
+        rig.model.set_window_fullscreen(fullscreen);
+        let in_session = rig.model.screen().is_session();
+        rig.model.follow_fullscreen(in_session)
+    };
+    rig.model.tick();
+    assert!(!frame(&mut rig, false), "no session: the window as it is");
+    rig.model.navigate(Route::Library);
+    rig.model
+        .activate(&elements::app_launch(uuid::Uuid::from_u128(1)))
+        .unwrap();
+    rig.model.tick();
+    assert!(frame(&mut rig, false), "Play: full screen with the loader");
+    assert!(!rig.model.stream_playing(), "not playing yet");
+    runtime.publish(loading_state(1, PlaybackPhase::Playing, all_signals()));
+    rig.model.tick();
+    assert!(
+        rig.model.stream_playing(),
+        "playing: the display stays awake"
+    );
+    assert!(!frame(&mut rig, true));
+    runtime.publish(home_state(&NAMES));
+    rig.model.tick();
+    assert!(!rig.model.stream_playing());
+    assert!(
+        frame(&mut rig, true),
+        "the session left the screen: back to the window"
+    );
+    assert!(!frame(&mut rig, false));
+}
+
+/// The web client's `holdAudio`: Play holds the host's sound (Steam's startup sound under the
+/// loader is not heard), it stays held through every step, and the handoff to the picture lets it
+/// play. Said to core once per change.
+#[test]
+fn the_stream_is_silent_under_the_loader_and_heard_from_the_handoff() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+    rig.model.navigate(Route::Library);
+    let holds = |runtime: &ScriptedRuntime, held: bool| {
+        count_dispatched(runtime, &format!("HoldStreamAudio {{ held: {held} }}"))
+    };
+    rig.model
+        .activate(&elements::app_launch(uuid::Uuid::from_u128(1)))
+        .unwrap();
+    assert_eq!(
+        holds(&runtime, true),
+        1,
+        "held at the press, before any attach"
+    );
+    for (phase, progress) in [
+        (PlaybackPhase::Launching, LaunchProgress::default()),
+        (
+            PlaybackPhase::Signaling,
+            LaunchProgress {
+                signaling_open: true,
+                host_assigned: true,
+                server_running: true,
+                ..LaunchProgress::default()
+            },
+        ),
+        (
+            PlaybackPhase::WaitingForFirstFrame,
+            LaunchProgress {
+                app_booting: true,
+                ..all_signals()
+            },
+        ),
+    ] {
+        runtime.publish(loading_state(1, phase, progress));
+        rig.model.tick();
+        assert!(rig.model.loader_up());
+        assert_eq!(holds(&runtime, false), 0, "still covered: {phase:?}");
+    }
+    assert_eq!(holds(&runtime, true), 1, "said once");
+
+    runtime.publish(loading_state(1, PlaybackPhase::Playing, all_signals()));
+    rig.model.tick();
+    assert!(!rig.model.loader_up());
+    assert_eq!(holds(&runtime, false), 1, "the handoff lets it play");
+    rig.model.tick();
+    assert_eq!(holds(&runtime, false), 1, "once");
+}

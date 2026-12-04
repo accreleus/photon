@@ -1,0 +1,22 @@
+# package	version	SPDX license	source archive	SHA256
+gstreamer	1.28.6_1	LGPL-2.0-or-later AND LGPL-2.1-or-later AND MIT AND MPL-2.0	https://gitlab.freedesktop.org/gstreamer/gstreamer/-/archive/1.28.6/gstreamer-1.28.6.tar.bz2	fd51f0e32fded3f78ed31eab94a7e41b1cd56763abc853f6fd03d740d8bc4b90
+libnice	0.1.23	LGPL-2.1-or-later OR MPL-1.1	https://libnice.freedesktop.org/releases/libnice-0.1.23.tar.gz	618fc4e8de393b719b1641c1d8eec01826d4d39d15ade92679d221c7f5e4e70d
+libnice-gstreamer	0.1.23	LGPL-2.1-or-later OR MPL-1.1	https://libnice.freedesktop.org/releases/libnice-0.1.23.tar.gz	618fc4e8de393b719b1641c1d8eec01826d4d39d15ade92679d221c7f5e4e70d
+glib	2.88.3	LGPL-2.1-or-later	https://download.gnome.org/sources/glib/2.88/glib-2.88.3.tar.xz	ab24d24e698dfa1e408b7bcdb508f4aafc906185a8b8ce72fdf79bbbdc9b383b
+openssl@3	3.6.3	Apache-2.0	https://github.com/openssl/openssl/releases/download/openssl-3.6.3/openssl-3.6.3.tar.gz	243a86649cf6f23eeb6a2ff2456e09e5d77dd9018a54d3d96b0c6bdd6ba6c7f1
+gnutls	3.8.13_2	LGPL-2.1-or-later AND GPL-3.0-only	https://www.gnupg.org/ftp/gcrypt/gnutls/v3.8/gnutls-3.8.13.tar.xz	ffed8ec1bf09c2426d4f14aae377de4753b53e537d685e604e99a8b16ca9c97e
+gettext	1.0	GPL-3.0-or-later AND LGPL-2.1-or-later	https://ftpmirror.gnu.org/gnu/gettext/gettext-1.0.tar.gz	85d99b79c981a404874c02e0342176cf75c7698e2b51fe41031cf6526d974f1a
+libx11	1.8.13	MIT	https://www.x.org/archive/individual/lib/libX11-1.8.13.tar.gz	acf0e7cd7541110e6330ecb539441a2d53061f386ec7be6906dfde0de2598470
+libxcb	1.17.0	MIT	https://xorg.freedesktop.org/archive/individual/lib/libxcb-1.17.0.tar.xz	599ebf9996710fea71622e6e184f3a8ad5b43d0e5fa8c4e407123c88a59a6d55
+libxau	1.0.12	MIT	https://www.x.org/archive/individual/lib/libXau-1.0.12.tar.xz	74d0e4dfa3d39ad8939e99bda37f5967aba528211076828464d2777d477fc0fb
+libxdmcp	1.1.5	MIT	https://www.x.org/archive/individual/lib/libXdmcp-1.1.5.tar.xz	d8a5222828c3adab70adf69a5583f1d32eb5ece04304f7f8392b6a353aa2228c
+pcre2	10.47_1	BSD-3-Clause	https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.47/pcre2-10.47.tar.bz2	47fe8c99461250d42f89e6e8fdaeba9da057855d06eb7fc08d9ca03fd08d7bc7
+orc	0.4.42	BSD-2-Clause AND BSD-3-Clause	https://gstreamer.freedesktop.org/src/orc/orc-0.4.42.tar.xz	7ec912ab59af3cc97874c456a56a8ae1eec520c385ec447e8a102b2bd122c90c
+opus	1.6.1	BSD-3-Clause	https://ftp.osuosl.org/pub/xiph/releases/opus/opus-1.6.1.tar.gz	6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1
+srtp	2.8.0	BSD-3-Clause	https://github.com/cisco/libsrtp/archive/refs/tags/v2.8.0.tar.gz	d123dcff5c56d4f1a9006f2b311ea99a85016cbf3bb24b1007885d422237db85
+p11-kit	0.26.5	BSD-3-Clause	https://github.com/p11-glue/p11-kit/releases/download/0.26.5/p11-kit-0.26.5.tar.xz	f2cc09111e44bf3fea58f023180b33acea90aa82d042d6fbb623fbc5ba033bb7
+gmp	6.3.0	LGPL-3.0-or-later OR GPL-2.0-or-later	https://ftpmirror.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz	a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898
+nettle	4.0	GPL-2.0-or-later OR LGPL-3.0-or-later	https://ftpmirror.gnu.org/gnu/nettle/nettle-4.0.tar.gz	3addbc00da01846b232fb3bc453538ea5468da43033f21bb345cb1e9073f5094
+libidn2	2.3.8	(GPL-2.0-or-later OR LGPL-3.0-or-later) AND (Unicode-TOU AND Unicode-DFS-2016) AND GPL-3.0-or-later AND LGPL-2.1-or-later AND FSFAP-no-warranty-disclaimer	https://ftpmirror.gnu.org/gnu/libidn/libidn2-2.3.8.tar.gz	f557911bf6171621e1f72ff35f5b1825bb35b52ed45325dcdee931e5d3c0787a
+libunistring	1.4.2	GPL-2.0-or-later OR LGPL-3.0-or-later	https://ftpmirror.gnu.org/gnu/libunistring/libunistring-1.4.2.tar.gz	e82664b170064e62331962126b259d452d53b227bb4a93ab20040d846fec01d8
+libtasn1	4.21.0	LGPL-2.1-or-later	https://ftpmirror.gnu.org/gnu/libtasn1/libtasn1-4.21.0.tar.gz	1d8a444a223cc5464240777346e125de51d8e6abf0b8bac742ac84609167dc87

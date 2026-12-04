@@ -1,0 +1,11 @@
+{
+  "host_is_offerer": true,
+  "peer_connections": ["video", "audio"],
+  "absent_pc_means": "video",
+  "audio_disabled_peer_connections": ["video"],
+  "input_channel_peer_connection": "video",
+  "microphone": null,
+  "takeover": { "dedicated_close_code": null },
+  "swap": { "signaling_frames": 0, "preserves_peer_connections": true, "preserves_input_channel": true },
+  "ice_restart": { "per_peer_connection": true, "duplicate_during_negotiation_is_idempotent": true }
+}

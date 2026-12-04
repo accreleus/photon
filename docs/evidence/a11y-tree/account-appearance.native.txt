@@ -1,0 +1,25 @@
+Window       ""  #
+  Navigation   "Primary navigation"  #nav
+    Button       "Home"  #nav.home
+    Button       "Library"  #nav.library
+  Button       "Search"  #frame.search
+  Button       "Account"  #frame.account
+  Button       "Profile"  #account.section.profile
+  Button       "Stream quality"  #account.section.streaming
+  Button       "Region"  #account.section.region
+  Button       "Input"  #account.section.input
+  Button       "Audio"  #account.section.audio
+  Button       "In-session overlay"  #account.section.overlay
+  Button       "Appearance"  #account.section.appearance
+  Button       "Devices"  #account.section.devices
+  Button       "Password"  #account.section.password
+  Button       "Storage"  #account.section.storage
+  Button       "My sessions"  #account.section.sessions
+  Button       "Match system"  #account.appearance.theme.system
+  Button       "Dark"  #account.appearance.theme.dark
+  Button       "Light"  #account.appearance.theme.light
+  Button       "Match system"  #account.appearance.text.system
+  Button       "100 %"  #account.appearance.text.standard
+  Button       "115 %"  #account.appearance.text.large
+  Button       "135 %"  #account.appearance.text.largest
+  Button       "Couch mode: off"  #account.appearance.couch

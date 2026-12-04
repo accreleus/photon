@@ -1,0 +1,28 @@
+button     "Home"  #nav.home  [selected=true]
+button     "Library"  #nav.library
+button     "Search"  #frame.search
+button     "Account"  #frame.account
+button     "Play Rally Forever"  #home.hero.launch
+button     "Details for Rally Forever"  #home.hero.open
+button     "Play Rally Forever"  #home.highlights.a0000000-0000-4000-8000-000000000001.launch
+button     "Rally Forever, Most played. Show details"  #home.highlights.a0000000-0000-4000-8000-000000000001.open
+button     "Play Copper Knights"  #home.highlights.a0000000-0000-4000-8000-000000000004.launch
+button     "Copper Knights, Continue. Show details"  #home.highlights.a0000000-0000-4000-8000-000000000004.open
+button     "Play Frostline"  #home.highlights.a0000000-0000-4000-8000-000000000009.launch
+button     "Frostline, New. Show details"  #home.highlights.a0000000-0000-4000-8000-000000000009.open
+button     "Play Glass Harbor"  #home.highlights.a0000000-0000-4000-8000-000000000013.launch
+button     "Glass Harbor, New. Show details"  #home.highlights.a0000000-0000-4000-8000-000000000013.open
+button     "Play Rally Forever"  #home.recent.a0000000-0000-4000-8000-000000000001.launch
+button     "Rally Forever"  #home.recent.a0000000-0000-4000-8000-000000000001.open
+button     "Play Copper Knights"  #home.recent.a0000000-0000-4000-8000-000000000004.launch
+button     "Copper Knights"  #home.recent.a0000000-0000-4000-8000-000000000004.open
+button     "Play Night Train"  #home.recent.a0000000-0000-4000-8000-000000000003.launch
+button     "Night Train"  #home.recent.a0000000-0000-4000-8000-000000000003.open
+button     "Play Night Train"  #home.favourites.a0000000-0000-4000-8000-000000000003.launch
+button     "Night Train"  #home.favourites.a0000000-0000-4000-8000-000000000003.open
+button     "Play Rally Forever"  #home.favourites.a0000000-0000-4000-8000-000000000001.launch
+button     "Rally Forever"  #home.favourites.a0000000-0000-4000-8000-000000000001.open
+button     "Browse the library"  #home.open-library
+dialog     "Leave Couch mode?"  #couch-leave  [modal]
+button     "Leave Couch mode"  #couch.leave
+button     "Stay"  #couch.stay

@@ -1,0 +1,163 @@
+From: Photon <noreply@accreleus.dev>
+Date: Wed, 3 Sep 2026 00:00:00 +0000
+Subject: [PATCH] vtdec: derive the HEVC DPB size from the SPS
+
+compute_hevc_decode_picture_buffer_size() assumes the largest level's
+MaxLumaPs for every stream, so A.4.2 yields 24 for any picture up to
+~8.9 MPixels and the result is clamped to 16. vtdec then holds that many
+frames in its reorder queue before pushing the first one -- 266 ms at
+60 fps -- whatever the stream declares.
+
+Streams encoded for low latency declare exactly that. A real-time HEVC
+encoder configured with no B-frames writes sps_max_num_reorder_pics = 0,
+and a conforming decoder need not hold anything at all. Measured against
+a WebRTC screen-capture source at 1080p60 and 1440p60, the decoder added
+269 ms with the level-derived bound and 1.3 ms once the SPS is
+consulted. The same source over H.264 was already 0.6 ms, because the
+H.264 path in this file has always parsed its SPS.
+
+Read sps_max_num_reorder_pics at HighestTid from the SPS carried in the
+hvcC decoder configuration record, and fall back to the existing
+level-derived formula when no codec_data is present or it cannot be
+parsed. H.264 behaviour is unchanged.
+
+No clamp is applied on the new path and none is needed:
+gst_h265_parse_sps() reads max_num_reorder_pics with
+READ_UE_MAX (..., sps->max_dec_pic_buffering_minus1[i]), which is itself
+read with a maximum of MAX_DPB_SIZE - 1, so a parsed SPS can never
+declare more than 15 nor exceed its own DPB bound. An SPS that tried
+would fail to parse and take the fallback.
+
+Known limitation: this only helps when the SPS is available at
+negotiation time, i.e. hvc1/hev1 streams that carry a hvcC record in
+codec_data. A stream whose parameter sets arrive in band with no
+codec_data still takes the level-derived fallback and its 16-frame
+queue. Handling that properly means recomputing the DPB when the first
+SPS is seen in the bitstream and updating the latency afterwards, which
+is a larger change than this one and is left for a follow-up.
+---
+--- a/sys/applemedia/vtdec.c
++++ b/sys/applemedia/vtdec.c
+@@ -54,6 +54,7 @@
+ #include <stddef.h>
+ #include <dlfcn.h>
+ #include "vtdec.h"
++#include <gst/codecparsers/gsth265parser.h>
+ #include <gst/gst.h>
+ #include <gst/base/gstbytewriter.h>
+ #include <gst/video/video.h>
+@@ -201,6 +202,8 @@
+     GstBuffer * codec_data, int *length);
+ static gboolean compute_hevc_decode_picture_buffer_size (GstVtdec * vtdec,
+     GstBuffer * codec_data, int *length);
++static gboolean get_hevc_dpb_size_from_codec_data (GstVtdec * vtdec,
++    GstBuffer * codec_data, gint * dpb_size);
+ static gboolean gst_vtdec_compute_dpb_size (GstVtdec * vtdec,
+     CMVideoCodecType cm_format, GstBuffer * codec_data);
+ static gboolean gst_vtdec_check_vp9_support (GstVtdec * vtdec);
+@@ -2036,7 +2039,83 @@
+   return ret;
+ }
+ 
++/* Read the reorder depth the stream itself declares, from the SPS carried in the
++ * hvcC decoder configuration record.
++ *
++ * sps_max_num_reorder_pics is exactly the number of pictures that may precede
++ * any picture in decoding order and follow it in output order, so it is the
++ * number of frames the reorder queue has to hold - no more. It is read at
++ * HighestTid, matching the sub-layer the decoder outputs.
++ *
++ * No clamping is needed on this path: gst_h265_parse_sps() reads the field with
++ * READ_UE_MAX (..., sps->max_dec_pic_buffering_minus1[i]), which is itself read
++ * with a maximum of MAX_DPB_SIZE - 1, so a successfully parsed SPS cannot
++ * declare more than 15 and cannot exceed its own DPB bound. An SPS that tried
++ * would fail to parse and take the fallback below. */
+ static gboolean
++get_hevc_dpb_size_from_codec_data (GstVtdec * vtdec, GstBuffer * codec_data,
++    gint * dpb_size)
++{
++  GstH265Parser *parser;
++  GstH265DecoderConfigRecord *config = NULL;
++  GstMapInfo map;
++  gboolean found = FALSE;
++  guint i, j;
++
++  if (!codec_data)
++    return FALSE;
++
++  if (!gst_buffer_map (codec_data, &map, GST_MAP_READ))
++    return FALSE;
++
++  parser = gst_h265_parser_new ();
++  if (gst_h265_parser_parse_decoder_config_record (parser, map.data, map.size,
++          &config) != GST_H265_PARSER_OK) {
++    GST_WARNING_OBJECT (vtdec, "Failed to parse hvcC decoder config record");
++    goto out;
++  }
++
++  *dpb_size = 0;
++  for (i = 0; i < config->nalu_array->len; i++) {
++    GstH265DecoderConfigRecordNalUnitArray *array =
++        &g_array_index (config->nalu_array,
++        GstH265DecoderConfigRecordNalUnitArray, i);
++
++    if (array->nal_unit_type != GST_H265_NAL_SPS)
++      continue;
++
++    for (j = 0; j < array->nalu->len; j++) {
++      GstH265NalUnit *nalu = &g_array_index (array->nalu, GstH265NalUnit, j);
++      GstH265SPS sps;
++      guint8 highest_tid;
++
++      if (gst_h265_parser_parse_sps (parser, nalu, &sps, FALSE) !=
++          GST_H265_PARSER_OK) {
++        GST_WARNING_OBJECT (vtdec, "Failed to parse SPS");
++        continue;
++      }
++
++      highest_tid = sps.max_sub_layers_minus1;
++      GST_INFO_OBJECT (vtdec,
++          "SPS declares max_num_reorder_pics %u, max_dec_pic_buffering %u "
++          "at HighestTid %u", sps.max_num_reorder_pics[highest_tid],
++          sps.max_dec_pic_buffering_minus1[highest_tid] + 1, highest_tid);
++
++      *dpb_size = MAX (*dpb_size, sps.max_num_reorder_pics[highest_tid]);
++      found = TRUE;
++    }
++  }
++
++out:
++  if (config)
++    gst_h265_decoder_config_record_free (config);
++  gst_h265_parser_free (parser);
++  gst_buffer_unmap (codec_data, &map);
++
++  return found;
++}
++
++static gboolean
+ compute_hevc_decode_picture_buffer_size (GstVtdec * vtdec,
+     GstBuffer * codec_data, int *length)
+ {
+@@ -2044,10 +2123,20 @@
+    * but let's assume the maximum possible one for simplicity. */
+   const gint max_luma_ps = 35651584;
+   const gint max_dpb_pic_buf = 6;
+-  gint max_dbp_size, pic_size_samples_y;
++  gint max_dbp_size, pic_size_samples_y, sps_dpb_size;
+ 
+   if (vtdec->video_info.width == 0 || vtdec->video_info.height == 0)
+     return FALSE;
++
++  /* Prefer what the stream declares. The A.4.2 bound below assumes the largest
++   * level, so it yields 16 for any ordinary picture size and delays every frame
++   * by 16 frame durations - a quarter of a second at 60fps - even for streams
++   * encoded with no reordering at all, which is the common case for real-time
++   * and screen-capture sources. */
++  if (get_hevc_dpb_size_from_codec_data (vtdec, codec_data, &sps_dpb_size)) {
++    *length = sps_dpb_size;
++    return TRUE;
++  }
+ 
+   /* A.4.2 */
+   pic_size_samples_y = vtdec->video_info.width * vtdec->video_info.height;

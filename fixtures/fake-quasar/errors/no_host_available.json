@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "no_host_available",
+    "message": "No host is online to run this app."
+  }
+}

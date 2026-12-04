@@ -1,0 +1,9 @@
+button     "Switch game"  #hud.tab.games
+button     "Controller & input"  #hud.tab.input
+button     "Stats (⇧S)"  #hud.tab.stats
+button     "Display"  #hud.tab.display
+button     "Capture input (⌃⌥⇧Z)"  #hud.capture
+button     "Microphone not available in this session"  #hud.mic  [disabled]
+button     "Full screen (⌃⌘F)"  #hud.fullscreen
+button     "End session"  #session.end
+button     "Close the menu (⌃⌥⇧Q)"  #hud.close

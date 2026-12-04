@@ -1,0 +1,48 @@
+[package]
+name = "quasar-harness"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Candidate-neutral conformance and measurement harness for Photon media engines."
+
+[[bin]]
+name = "quasar-harness"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[features]
+# The live adapter set: the real GStreamer candidate plus the rig TLS pin its signaling socket
+# needs. Enabling this is what makes `--adapter gstreamer` available at all.
+candidate-gstreamer = ["quasar-client-core/gstreamer-macos"]
+
+[dependencies]
+# `fake-engine`: the one fake media engine, which `fake.rs` configures as the harness's candidate.
+quasar-client-core = { path = "../core", features = ["fake-engine"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+clap = { version = "4", features = ["derive"] }
+uuid = { version = "1", features = ["serde", "v4"] }
+chrono = { version = "0.4", default-features = false, features = ["serde", "clock"] }
+
+# Live control-plane transport. `rustls-tls-manual-roots` deliberately ships no root store of
+# reqwest's own: the trust decision comes from `quasar_client_core::tls_pin`, the same one the
+# engine's signaling socket makes (#102), so the two halves of a rig connection cannot disagree.
+reqwest = { version = "0.12", default-features = false, features = [
+    "blocking",
+    "json",
+    "rustls-tls-manual-roots",
+] }
+
+# A live run holds a real encode reservation on a shared rig, so Ctrl-C must delete the session
+# rather than orphan it. `SessionLease`'s Drop covers normal exit, errors, and panic unwind;
+# nothing but a signal handler covers SIGINT/SIGTERM.
+ctrlc = { version = "3", features = ["termination"] }
+
+# A fatal signal runs no destructors, so the last two safety nets are raw syscalls: `sigaction`
+# plus an unbuffered `write` from inside the handler (crash_guard), and `kill` for a worker that
+# has stopped responding (supervisor). Nothing in std does either.
+libc = "0.2"

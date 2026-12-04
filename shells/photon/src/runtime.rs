@@ -1,0 +1,1370 @@
+//! One `Player` per server, driven from a dedicated worker thread.
+//!
+//! The player is assembled by `core::server_player::build_player` over core's
+//! `control_http::ControlTransport`; nothing about trust, credentials, redirects or the heartbeat
+//! cadence is decided here. What this file owns is threading:
+//!
+//! - `Player::dispatch` blocks across control-plane HTTP, so every action runs on one worker
+//!   thread, never on the UI thread. The heartbeat (`Synchronize`) is that worker's
+//!   `recv_timeout`, at `PlayerState::heartbeat_interval` after the last one (a job in between
+//!   does not put it off).
+//! - Reads go through a published snapshot behind an `RwLock`, held only for a clone. Each publish
+//!   raises the UI's [`Wake`], when it gave one ([`Runtime::set_wake`]), so the UI follows it
+//!   at once.
+//! - The present path (`PresentSink`) is taken once at construction and used outside the policy
+//!   lock, so a display-link tick never waits on an HTTP call.
+//! - Shutdown never blocks the caller. `begin_shutdown` trips core's shutdown state (which cancels
+//!   a launch in flight and makes the player ignore everything but `Stop`) and queues the
+//!   teardown; the worker drops every job still queued and runs core's `Player::teardown`, which
+//!   ends and releases any session, bounded. Only process exit waits for it, bounded too
+//!   (`wait_finished`).
+//!
+//! The app model (`crate::model`) drives a runtime through the [`Runtime`] trait, so its tests can
+//! stand a scripted one in. [`PlayerRuntime`] is the real one, over core's `ControlTransport` or,
+//! for fixtures, any other [`ControlPlane`].
+
+use std::cell::RefCell;
+use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use quasar_client_core::control::{HttpTransport, TransportBaseUrl};
+use quasar_client_core::control_http::{ControlTransport, TransportFailure};
+use quasar_client_core::media_candidate::{MediaCandidate, NativeSurface, TrustPolicy};
+use quasar_client_core::player::SessionToken;
+use quasar_client_core::player::{
+    CancellationToken, HostHold, InputSink, Player, PlayerAction, PlayerState, PresentSink,
+};
+use quasar_client_core::server_player::{build_player, PlayerSetup};
+use quasar_client_core::storage::{Attempt, SignInPort};
+
+use crate::device::{Decoders, DeviceFacts};
+use crate::local_jobs::{EndsSession, LocalJobs, Refused};
+use crate::model::loader::{steps_signalled, STEP_COUNT};
+use crate::wake::Wake;
+
+/// How long quitting waits for the workers' teardowns, in total, after the storage queue
+/// (`photon::local_jobs::wind_down`). Longer than core's `TEARDOWN_DEADLINE`, so a teardown that
+/// is making progress is not cut off halfway; a request already in flight when shutdown began
+/// can still outlast it (`REQUEST_TIMEOUT` is 30 s), and then the session is reported as possibly
+/// left running.
+pub const EXIT_WAIT: Duration = Duration::from_secs(12);
+
+impl EndsSession for PlayerRuntime {
+    fn wait_finished(&self, budget: Duration) -> bool {
+        PlayerRuntime::wait_finished(self, budget)
+    }
+}
+
+impl crate::retiring::Finishes for PlayerRuntime {
+    fn is_finished(&self) -> bool {
+        PlayerRuntime::is_finished(self)
+    }
+}
+
+impl EndsSession for dyn Runtime {
+    fn wait_finished(&self, budget: Duration) -> bool {
+        Runtime::wait_finished(self, budget)
+    }
+}
+
+impl crate::retiring::Finishes for dyn Runtime {
+    fn is_finished(&self) -> bool {
+        Runtime::is_finished(self)
+    }
+}
+
+/// How often a release that failed is re-sent while the app is leaving the foreground (core's
+/// backoff decides when a retry is due; this is how often the worker looks).
+const RELEASE_POLL: Duration = Duration::from_millis(100);
+
+/// A job for the worker: it gets the player as [`WorkerPlayer`].
+pub type WorkerJob = Box<dyn FnOnce(&mut dyn WorkerPlayer) + Send>;
+
+/// What the app model asks of one server's runtime. Every method returns at once; results arrive
+/// in the published snapshot, or through what a [`WorkerJob`] sends.
+pub trait Runtime {
+    /// The normalised server address this runtime talks to.
+    fn base_url(&self) -> &str;
+    fn snapshot(&self) -> Published;
+    /// How many times the worker has published: [`Self::snapshot`]'s count, without the state.
+    fn publishes(&self) -> u64 {
+        self.snapshot().publishes
+    }
+    /// How many publishes changed the state ([`Published::changes`]), without the state.
+    fn changes(&self) -> u64 {
+        self.snapshot().changes
+    }
+    /// Queue one action.
+    fn dispatch(&self, action: PlayerAction);
+    /// Queue `job` to run on the worker with the player, in order with every other action. Dropped
+    /// unrun once shutdown has begun.
+    fn with_player(&self, job: WorkerJob);
+    /// Queue the capability report for `facts`, decoding what `decoders` says, measured on the
+    /// worker.
+    fn report_capabilities(&self, facts: DeviceFacts, decoders: Decoders);
+    /// The most recent transport-level failure.
+    fn last_transport_failure(&self) -> Option<TransportFailure>;
+    /// The input path, handed over once.
+    fn take_input_sink(&self) -> Option<InputSink>;
+    /// Raise `wake` after every publish from now on, so the UI follows the new snapshot at once
+    /// rather than at its next refresh. A runtime that publishes on the caller's thread needs none.
+    fn set_wake(&self, wake: Wake) {
+        let _ = wake;
+    }
+    /// A transport for this server's artwork (`GET /v1/artwork/…`, unauthenticated): the same
+    /// address and trust as the player's, but its own client, so an artwork request never shares
+    /// the player's per-request limit or reports its failures as the player's. `None`: no artwork.
+    fn artwork_transport(&self) -> Option<Arc<dyn HttpTransport + Send + Sync>> {
+        None
+    }
+    /// Bind the platform's video surface, of whatever kind it is (`NativeSurfaceKind`).
+    fn attach_surface(&self, surface: NativeSurface);
+    fn reconfigure_surface(&self, width_px: u32, height_px: u32, generation: u64);
+    fn set_present_pacing(&self, enabled: bool) -> Result<(), String>;
+    /// One display refresh.
+    fn present_tick(&self) -> Result<(), String>;
+    /// Cancel a launch that is still waiting on the server, from this thread, without waiting for
+    /// the worker (which is blocked in that very call). Whatever the server created is abandoned
+    /// and released by the worker when the call returns. With no launch in flight and nothing
+    /// held, the token is simply left cancelled: the next launch starts with a fresh one.
+    fn cancel_launch(&self);
+    /// Start closing; never waits.
+    fn begin_shutdown(&self);
+    /// The worker has finished. Never blocks.
+    fn is_finished(&self) -> bool;
+    /// Wait for the worker, at most `budget`. Process exit only.
+    fn wait_finished(&self, budget: Duration) -> bool;
+
+    /// Sign out: forget the stored sign-in through `local` (`forget`), and queue the server-side
+    /// revoke on this runtime's worker.
+    ///
+    /// The forgetting does not go through the worker: a worker drops its queued jobs once its
+    /// shutdown begins, so Sign out followed quickly by Change server or quit would otherwise
+    /// leave the token stored. The revoke may be dropped that way; the local forget is not. If
+    /// the storage thread refuses the forget, the revoke is still queued and the refusal is
+    /// returned.
+    fn sign_out(&self, local: &LocalJobs, forget: Box<dyn FnOnce() + Send>) -> Result<(), Refused> {
+        let queued = local.run(forget);
+        // Only a player that holds a token is signed out: one whose sign-in core discarded has
+        // revoked it already (`SignInPort::revoke`), and a second sign-out would only report
+        // "not signed in" as a problem.
+        self.with_player(Box::new(|player| {
+            if player.session_token().is_some() {
+                player.dispatch(PlayerAction::SignOut);
+            }
+        }));
+        queued
+    }
+}
+
+/// The player as a worker job sees it: core's storage port (`SignInPort`) plus the one direct
+/// action the unsaved sign-in needs.
+pub trait WorkerPlayer: SignInPort {
+    fn dispatch(&mut self, action: PlayerAction);
+
+    /// End and release any session for an app leaving the foreground, carrying the release's
+    /// retries to the end within `deadline` (core's `Player::release_within`). Blocks the worker
+    /// for about `deadline`: each release request is bounded by the time left in it, so a server
+    /// that never answers does not hold the worker past it (a launch still in flight when the job
+    /// starts is waited for first, and is not bounded by this).
+    fn release_session(&mut self, deadline: Duration) -> SessionRelease;
+
+    /// Whether core's loaded library has `app_id` favourited now (`None`: not in it, or no
+    /// library). Read right after a `SetFavourite`, it is the server's answer: core rolls a
+    /// refused toggle back before the job ends.
+    fn favourite(&self, app_id: uuid::Uuid) -> Option<bool>;
+
+    /// The account's default launch profile as core's preferences hold it now: `None` when the
+    /// last read or change failed. Read right after an `UpdateProfilePreferences`, it is the
+    /// server's answer: core keeps the last confirmed value when a change is refused.
+    fn default_profile(&self) -> Option<Option<String>>;
+
+    /// Core's account state now: read right after an account action, it is the server's answer
+    /// (the HUD's presentation and display changes).
+    fn account(&self) -> quasar_client_core::player::AccountState {
+        quasar_client_core::player::AccountState::default()
+    }
+
+    /// The session's phase and the player's problem now: read right after a `SwapApp`, whether
+    /// core took the swap (`Swapping`) or refused it.
+    fn swap_answer(
+        &self,
+    ) -> (
+        Option<quasar_client_core::player::PlaybackPhase>,
+        Option<String>,
+    ) {
+        (None, None)
+    }
+}
+
+/// What the worker found, and left, when it ended the session of an app leaving the foreground.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionRelease {
+    /// There was a session (live or ended) when the worker looked; `false`: nothing to end.
+    pub had_session: bool,
+    /// What the host is left holding.
+    pub hold: HostHold,
+}
+
+impl WorkerPlayer for Player {
+    fn dispatch(&mut self, action: PlayerAction) {
+        Player::dispatch(self, action);
+    }
+
+    fn release_session(&mut self, deadline: Duration) -> SessionRelease {
+        let had_session = self.state().session.is_some();
+        let hold = self.release_within(deadline, RELEASE_POLL, |_| {});
+        SessionRelease { had_session, hold }
+    }
+
+    fn favourite(&self, app_id: uuid::Uuid) -> Option<bool> {
+        match &self.state().library {
+            quasar_client_core::player::LibraryState::Ready { items, .. } => items
+                .iter()
+                .find(|item| item.id == app_id)
+                .map(|item| item.favourite),
+            _ => None,
+        }
+    }
+
+    fn account(&self) -> quasar_client_core::player::AccountState {
+        self.state().account.clone()
+    }
+
+    fn swap_answer(
+        &self,
+    ) -> (
+        Option<quasar_client_core::player::PlaybackPhase>,
+        Option<String>,
+    ) {
+        let state = self.state();
+        (
+            state.session.as_ref().map(|session| session.phase),
+            state
+                .problem
+                .as_ref()
+                .map(|problem| problem.message.clone()),
+        )
+    }
+
+    fn default_profile(&self) -> Option<Option<String>> {
+        let preferences = &self.state().account.profile_preferences;
+        if preferences.status == quasar_client_core::player::AccountStatus::Failed {
+            return None;
+        }
+        preferences
+            .value
+            .as_ref()
+            .map(|prefs| prefs.default_profile_id.clone())
+    }
+}
+
+/// A [`WorkerPlayer`] as core's storage calls take it (`&mut impl SignInPort`).
+pub struct Port<'a>(pub &'a mut dyn WorkerPlayer);
+
+impl SignInPort for Port<'_> {
+    fn server_origin(&self) -> Option<String> {
+        self.0.server_origin()
+    }
+    fn has_device_key(&self) -> bool {
+        self.0.has_device_key()
+    }
+    fn restore(&mut self, token: &SessionToken) -> Attempt {
+        self.0.restore(token)
+    }
+    fn sign_in(&mut self, email: &str, password: &str) -> Attempt {
+        self.0.sign_in(email, password)
+    }
+    fn session_token(&self) -> Option<SessionToken> {
+        self.0.session_token()
+    }
+    fn revoke(&mut self) {
+        self.0.revoke();
+    }
+}
+
+/// The control plane a [`PlayerRuntime`] talks to: core's `ControlTransport`, or a fixture.
+pub trait ControlPlane: HttpTransport + TransportBaseUrl + Send + Sync + 'static {
+    /// The normalised base URL every request path is resolved against.
+    fn base_url(&self) -> String;
+    fn last_failure(&self) -> Option<TransportFailure>;
+    /// A warm round trip, for the capability report; `None` when unmeasured.
+    fn measure_warm_rtt_ms(&self) -> Option<i64>;
+}
+
+impl ControlPlane for ControlTransport {
+    fn base_url(&self) -> String {
+        ControlTransport::base_url(self).to_owned()
+    }
+    fn last_failure(&self) -> Option<TransportFailure> {
+        ControlTransport::last_failure(self)
+    }
+    fn measure_warm_rtt_ms(&self) -> Option<i64> {
+        ControlTransport::measure_warm_rtt_ms(self)
+    }
+}
+
+enum Job {
+    Dispatch(Box<PlayerAction>),
+    /// Measure what only the network can tell (RTT, through the server's own trust policy), then
+    /// post the capability report built by core.
+    ReportCapabilities(DeviceFacts, Decoders),
+    AttachSurface(NativeSurface),
+    /// Run on the worker with the player: the storage policy's sign-in, restore and sign-out,
+    /// which dispatch actions and then read or write the vault. The state is published after.
+    WithPlayer(Box<dyn FnOnce(&mut Player) + Send>),
+    Shutdown,
+}
+
+/// The snapshot the UI reads, plus how many times the worker has published it.
+#[derive(Debug, Clone)]
+pub struct Published {
+    /// Shared, not copied: a snapshot is read several times a frame, and the state holds the
+    /// whole library (owner review 2026-11-25: cloning it on every read was most of a frame's
+    /// cost at 2000 titles).
+    pub state: Arc<PlayerState>,
+    pub publishes: u64,
+    /// How many of those publishes carried a state different from the one before: a heartbeat
+    /// that changed nothing leaves it as it was (the view's draw-at-once test).
+    pub changes: u64,
+    /// When the worker published it.
+    pub at: Instant,
+    /// For the session's launch, when the publish that first showed each loader step done went
+    /// out (as a paint lights them, `loader::steps_signalled`): the signal each step's paint
+    /// answers (the automation driver's `signal.*` events). `None`: not done yet.
+    pub steps_at: [Option<Instant>; STEP_COUNT],
+    /// The codecs the last capability report advertised (the engine's answer: HEVC only with the
+    /// patched plugin, #116). `None` until a report has been built.
+    pub advertised: Option<quasar_client_core::capability::CodecMap>,
+}
+
+/// When each loader step of the session's launch was first published done ([`Published::steps_at`]).
+/// A new launch (core's `LaunchProgress::launch`) or no session starts it over.
+#[derive(Debug, Default)]
+pub struct StepStamps {
+    launch: Option<u64>,
+    at: [Option<Instant>; STEP_COUNT],
+}
+
+impl StepStamps {
+    /// Follow `state`, published at `now`; the stamps as of it.
+    pub fn follow(&mut self, state: &PlayerState, now: Instant) -> [Option<Instant>; STEP_COUNT] {
+        let Some(session) = state.session.as_ref() else {
+            *self = StepStamps::default();
+            return self.at;
+        };
+        if self.launch != Some(session.progress.launch) {
+            *self = StepStamps {
+                launch: Some(session.progress.launch),
+                at: [None; STEP_COUNT],
+            };
+        }
+        // The reveal cap is the driver's to stamp (it holds the press's time).
+        let done = steps_signalled(&session.progress, session.server_state.as_ref(), None);
+        for at in self.at.iter_mut().take(done) {
+            at.get_or_insert(now);
+        }
+        self.at
+    }
+}
+
+/// The media engine every player is built with: core's engine for this platform (GStreamer on
+/// macOS).
+#[cfg(not(feature = "fake-engine"))]
+fn media_candidate() -> Box<dyn MediaCandidate> {
+    quasar_client_core::server_player::platform_candidate()
+}
+
+/// The media engine every player is built with: feature `fake-engine`, core's fake engine
+/// (`media_fake`). Loader steps `PHOTON_FAKE_ENGINE_STEP_MS` apart (default 150), then synthetic
+/// frames at 60 fps whose decode time, age and input round trip drift on a slow wave. It opens no socket and draws nothing into the layer.
+#[cfg(feature = "fake-engine")]
+fn media_candidate() -> Box<dyn MediaCandidate> {
+    use quasar_client_core::media_fake::{FakeEngine, FakeEngineConfig};
+    let step_ms = std::env::var("PHOTON_FAKE_ENGINE_STEP_MS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(150);
+    // Varying frames: the HUD's live figures move, as they do over a real network.
+    let mut config = FakeEngineConfig::shell(Duration::from_millis(step_ms));
+    config.frames = quasar_client_core::media_fake::FakeFrames::Varying { fps: 60 };
+    Box::new(fake_or_webtransport::Router::new(FakeEngine::with_config(
+        config,
+    )))
+}
+
+/// Offline runs over WebTransport (OF2-P): fake-quasar's WebTransport agent is real, so a session
+/// launched onto it attaches core's real engine, which connects, decodes PyroWave on Metal and
+/// presents into the layer. Every other session stays on the fake engine.
+///
+/// When the real engine leaves WebTransport (`TransportFallback`: the handshake failed, the
+/// certificate did not match, nothing decoded), its WebRTC is fake-quasar's fake signaling, which
+/// only the fake engine plays: the router reports the fallback, lets the real engine go and
+/// attaches the session's WebRTC coordinates to the fake engine, so offline runs exercise the
+/// fallback the way a real host's WebRTC would carry on.
+#[cfg(feature = "fake-engine")]
+mod fake_or_webtransport {
+    use quasar_client_core::media_candidate::{
+        CandidateCommand, CandidateEvent, CandidateFailure, CandidateIdentity, CandidateOutput,
+        CandidateRuntime, FailureKind, MediaCandidate,
+    };
+    use quasar_client_core::media_fake::FakeEngine;
+    use quasar_client_core::player::MediaSession;
+
+    pub struct Router {
+        fake: FakeEngine,
+        real: Option<Box<dyn MediaCandidate>>,
+        runtime: Option<CandidateRuntime>,
+        /// The WebTransport session the real engine holds, for the fake engine's WebRTC on a
+        /// fallback.
+        attached: Option<MediaSession>,
+    }
+
+    impl Router {
+        pub fn new(fake: FakeEngine) -> Self {
+            Router {
+                fake,
+                real: None,
+                runtime: None,
+                attached: None,
+            }
+        }
+    }
+
+    impl MediaCandidate for Router {
+        fn identity(&self) -> CandidateIdentity {
+            match &self.real {
+                Some(real) => real.identity(),
+                None => self.fake.identity(),
+            }
+        }
+
+        fn configure(&mut self, runtime: CandidateRuntime) -> Result<(), CandidateFailure> {
+            self.runtime = Some(runtime.clone());
+            self.fake.configure(runtime)
+        }
+
+        fn execute(&mut self, command: CandidateCommand) -> Result<(), CandidateFailure> {
+            match command {
+                CandidateCommand::Attach(session) if session.webtransport.is_some() => {
+                    let runtime = self.runtime.clone().ok_or_else(|| {
+                        CandidateFailure::Contract("configure must precede an attach".into())
+                    })?;
+                    let mut real = quasar_client_core::server_player::platform_candidate();
+                    real.configure(runtime)?;
+                    self.attached = Some(session.clone());
+                    real.execute(CandidateCommand::Attach(session))?;
+                    self.real = Some(real);
+                    Ok(())
+                }
+                CandidateCommand::Stop => {
+                    self.attached = None;
+                    // The fake reports `Stopped`; the real engine closes its connection.
+                    if let Some(mut real) = self.real.take() {
+                        real.execute(CandidateCommand::Stop)?;
+                    }
+                    self.fake.execute(CandidateCommand::Stop)
+                }
+                CandidateCommand::RebindSurface(surface) => {
+                    if let Some(runtime) = self.runtime.as_mut() {
+                        runtime.surface = surface;
+                    }
+                    match self.real.as_mut() {
+                        Some(real) => real.execute(CandidateCommand::RebindSurface(surface)),
+                        None => self.fake.execute(CandidateCommand::RebindSurface(surface)),
+                    }
+                }
+                // The fake's flag is what automation reads as the engine's word on the hold
+                // (`media_fake::fake_audio_held`): it follows only a hold the routed engine took.
+                CandidateCommand::HoldStreamAudio(held) => match self.real.as_mut() {
+                    Some(real) => {
+                        real.execute(CandidateCommand::HoldStreamAudio(held))?;
+                        self.fake.execute(CandidateCommand::HoldStreamAudio(held))
+                    }
+                    None => self.fake.execute(CandidateCommand::HoldStreamAudio(held)),
+                },
+                other => match self.real.as_mut() {
+                    Some(real) => real.execute(other),
+                    None => self.fake.execute(other),
+                },
+            }
+        }
+
+        fn drain(&mut self) -> CandidateOutput {
+            let mut out = self.fake.drain();
+            let Some(real) = self.real.as_mut() else {
+                return out;
+            };
+            let mut more = real.drain();
+            out.metrics.append(&mut more.metrics);
+            let fell_back = more
+                .events
+                .iter()
+                .position(|event| matches!(event, CandidateEvent::TransportFallback { .. }));
+            let Some(at) = fell_back else {
+                out.events.append(&mut more.events);
+                return out;
+            };
+            // Up to the fallback is the real engine's; what it did after (its own WebRTC
+            // attempt) is not this session's any more.
+            more.events.truncate(at + 1);
+            out.events.append(&mut more.events);
+            if let Some(mut real) = self.real.take() {
+                let _ = real.execute(CandidateCommand::Stop);
+            }
+            if let Some(mut session) = self.attached.take() {
+                session.webtransport = None;
+                if let Err(error) = self.fake.execute(CandidateCommand::Attach(session)) {
+                    out.events.push(CandidateEvent::Failed {
+                        message: format!("WebRTC fallback failed: {error}"),
+                        kind: FailureKind::Transport,
+                    });
+                }
+            }
+            out
+        }
+    }
+}
+
+/// Whether the players this shell builds have a media engine: core's platform engine, or the fake
+/// one (feature `fake-engine`). One half of whether a session can start (`can_start_sessions`).
+pub const fn has_media_engine() -> bool {
+    quasar_client_core::server_player::platform_has_media_engine() || cfg!(feature = "fake-engine")
+}
+
+pub struct PlayerRuntime {
+    base_url: String,
+    jobs: mpsc::Sender<Job>,
+    published: Arc<RwLock<Published>>,
+    transport: Arc<dyn ControlPlane>,
+    present: PresentSink,
+    input: RefCell<Option<InputSink>>,
+    cancel: CancellationToken,
+    finished: mpsc::Receiver<()>,
+    worker: RefCell<Option<JoinHandle<()>>>,
+    artwork: Option<Arc<dyn HttpTransport + Send + Sync>>,
+    /// The UI's wake-up, raised by the worker after each publish ([`Runtime::set_wake`]).
+    wake: Arc<Mutex<Option<Wake>>>,
+}
+
+impl PlayerRuntime {
+    /// Build the transport and the player for `server_url` under `trust`, and start the worker.
+    ///
+    /// `device_key` identifies this installation to the server (`core::storage` keeps it in the
+    /// Keychain); `None` when the Keychain could not be read, and then core omits it.
+    pub fn new(
+        server_url: &str,
+        trust: TrustPolicy,
+        device_key: Option<String>,
+    ) -> Result<Self, String> {
+        let transport =
+            Arc::new(ControlTransport::new(server_url, &trust).map_err(|error| error.to_string())?);
+        // The artwork's own client over the same address and trust (`Runtime::artwork_transport`).
+        let artwork =
+            Arc::new(ControlTransport::new(server_url, &trust).map_err(|error| error.to_string())?);
+        Ok(Self::over(transport, trust, device_key)?.with_artwork(artwork))
+    }
+
+    /// Fetch artwork through `transport` (`Runtime::artwork_transport`).
+    pub fn with_artwork(mut self, transport: Arc<dyn HttpTransport + Send + Sync>) -> Self {
+        self.artwork = Some(transport);
+        self
+    }
+
+    /// [`PlayerRuntime::new`] over a control plane already built (core's transport, or a fixture's).
+    pub fn over(
+        transport: Arc<dyn ControlPlane>,
+        trust: TrustPolicy,
+        device_key: Option<String>,
+    ) -> Result<Self, String> {
+        let base_url = transport.base_url();
+        // The declared server is the transport's own normalised base (what `connect_candidates`
+        // made of the address the person chose); `build_player` reads the transport's base URL
+        // too, so the credential decision is never this shell's to assert.
+        let setup = PlayerSetup {
+            server_url: base_url.clone(),
+            device_key,
+            trust,
+            // The `CAMetalLayer` is handed over when the session view first lays out.
+            expect_shell_surface: true,
+        };
+        let player = build_player(Arc::clone(&transport), setup, media_candidate());
+        let present = player.present_sink();
+        let input = Some(player.input_sink());
+        let cancel = player.cancellation();
+        let published = Arc::new(RwLock::new(Published {
+            state: Arc::new(player.state().clone()),
+            publishes: 0,
+            changes: 0,
+            at: Instant::now(),
+            steps_at: [None; STEP_COUNT],
+            advertised: None,
+        }));
+        let wake: Arc<Mutex<Option<Wake>>> = Arc::default();
+
+        let (jobs, inbox) = mpsc::channel::<Job>();
+        let (finished_tx, finished) = mpsc::channel::<()>();
+        let worker_published = Arc::clone(&published);
+        let worker_transport = Arc::clone(&transport);
+        let worker_wake = Arc::clone(&wake);
+        let worker = std::thread::Builder::new()
+            .name("photon-player".into())
+            .spawn(move || {
+                run_worker(
+                    player,
+                    inbox,
+                    worker_published,
+                    worker_transport,
+                    worker_wake,
+                );
+                let _ = finished_tx.send(());
+            })
+            .map_err(|error| format!("could not start the player thread: {error}"))?;
+
+        Ok(PlayerRuntime {
+            base_url,
+            jobs,
+            published,
+            transport,
+            present,
+            input: RefCell::new(input),
+            cancel,
+            finished,
+            worker: RefCell::new(Some(worker)),
+            artwork: None,
+            wake,
+        })
+    }
+
+    /// The input path (`InputSink`), handed over once: the view's game input owns it. Lock-free
+    /// like the present path, so a mouse sample never waits on an HTTP call (P92-1).
+    pub fn take_input_sink(&self) -> Option<InputSink> {
+        self.input.borrow_mut().take()
+    }
+
+    /// The normalised server address this runtime talks to.
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    /// Queue one action. Returns immediately; the result arrives in the next snapshot.
+    pub fn dispatch(&self, action: PlayerAction) {
+        let _ = self.jobs.send(Job::Dispatch(Box::new(action)));
+    }
+
+    /// Queue `job` to run on the worker with the player, in order with every other action. Like
+    /// any queued job it is dropped unrun once shutdown has begun.
+    pub fn with_player(&self, job: impl FnOnce(&mut Player) + Send + 'static) {
+        let _ = self.jobs.send(Job::WithPlayer(Box::new(job)));
+    }
+
+    /// Sign out ([`Runtime::sign_out`]): forget locally through `local`, revoke on the worker.
+    pub fn sign_out(
+        &self,
+        local: &LocalJobs,
+        forget: impl FnOnce() + Send + 'static,
+    ) -> Result<(), Refused> {
+        Runtime::sign_out(self, local, Box::new(forget))
+    }
+
+    /// Queue the capability report (`ReportCapabilities`), measured on the worker.
+    pub fn report_capabilities(&self, facts: DeviceFacts, decoders: Decoders) {
+        let _ = self.jobs.send(Job::ReportCapabilities(facts, decoders));
+    }
+
+    /// Bind the shell-owned surface (on Apple platforms a `CAMetalLayer` by its address,
+    /// `NativeSurface::metal_layer`), as `FfiPlayer::attach_metal_layer` does. Through the worker:
+    /// `Player::attach_surface` takes `&mut Player`.
+    pub fn attach_surface(&self, surface: NativeSurface) {
+        let _ = self.jobs.send(Job::AttachSurface(surface));
+    }
+
+    /// Lock-free and advisory; a no-op without a session (the engine's refusal is dropped, as
+    /// `FfiPlayer::reconfigure_surface` drops it).
+    pub fn reconfigure_surface(&self, width_px: u32, height_px: u32, generation: u64) {
+        let _ = self
+            .present
+            .reconfigure_surface(width_px, height_px, generation);
+    }
+
+    pub fn set_present_pacing(&self, enabled: bool) -> Result<(), String> {
+        self.present
+            .set_pacing(enabled)
+            .map_err(|failure| failure.0)
+    }
+
+    /// One display refresh.
+    pub fn present_tick(&self) -> Result<(), String> {
+        self.present.tick().map_err(|failure| failure.0)
+    }
+
+    pub fn snapshot(&self) -> Published {
+        self.published
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The most recent transport-level failure: a refused certificate reads differently from a
+    /// server that is not answering.
+    pub fn last_transport_failure(&self) -> Option<TransportFailure> {
+        self.transport.last_failure()
+    }
+
+    /// Cancel a launch in flight (`Runtime::cancel_launch`).
+    pub fn cancel_launch(&self) {
+        self.cancel.cancel();
+    }
+
+    /// Start closing this runtime and return at once; never waits for the worker.
+    ///
+    /// Core's shutdown state is tripped first, from this thread: it cancels a launch the server
+    /// is holding open and makes the player ignore every action but `Stop`, so nothing queued
+    /// before this call (a launch, a capability report) can run. Then the teardown is queued; the
+    /// worker runs it as soon as the request it may be blocked in returns. Idempotent.
+    pub fn begin_shutdown(&self) {
+        self.cancel.begin_shutdown();
+        let _ = self.jobs.send(Job::Shutdown);
+    }
+
+    /// Whether the worker has finished: the teardown is over and the player, with its media
+    /// engine, has been dropped. Never blocks.
+    pub fn is_finished(&self) -> bool {
+        let mut worker = self.worker.borrow_mut();
+        let Some(handle) = worker.as_ref() else {
+            return true;
+        };
+        match self.finished.try_recv() {
+            Ok(()) | Err(TryRecvError::Disconnected) => {}
+            Err(TryRecvError::Empty) if handle.is_finished() => {}
+            Err(TryRecvError::Empty) => return false,
+        }
+        if let Some(handle) = worker.take() {
+            let _ = handle.join();
+        }
+        true
+    }
+
+    /// Wait for the worker, at most `budget`. For process exit only; the UI thread never waits
+    /// on a worker otherwise. Returns whether it finished.
+    pub fn wait_finished(&self, budget: Duration) -> bool {
+        if self.is_finished() {
+            return true;
+        }
+        match self.finished.recv_timeout(budget) {
+            Ok(()) | Err(RecvTimeoutError::Disconnected) => {
+                // The worker signals as its last act, so this join is immediate.
+                if let Some(handle) = self.worker.borrow_mut().take() {
+                    let _ = handle.join();
+                }
+                true
+            }
+            Err(RecvTimeoutError::Timeout) => false,
+        }
+    }
+}
+
+impl Runtime for PlayerRuntime {
+    fn base_url(&self) -> &str {
+        PlayerRuntime::base_url(self)
+    }
+    fn snapshot(&self) -> Published {
+        PlayerRuntime::snapshot(self)
+    }
+    fn publishes(&self) -> u64 {
+        self.published
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .publishes
+    }
+    fn changes(&self) -> u64 {
+        self.published
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .changes
+    }
+    fn dispatch(&self, action: PlayerAction) {
+        PlayerRuntime::dispatch(self, action);
+    }
+    fn with_player(&self, job: WorkerJob) {
+        PlayerRuntime::with_player(self, move |player: &mut Player| job(player));
+    }
+    fn report_capabilities(&self, facts: DeviceFacts, decoders: Decoders) {
+        PlayerRuntime::report_capabilities(self, facts, decoders);
+    }
+    fn last_transport_failure(&self) -> Option<TransportFailure> {
+        PlayerRuntime::last_transport_failure(self)
+    }
+    fn take_input_sink(&self) -> Option<InputSink> {
+        PlayerRuntime::take_input_sink(self)
+    }
+    fn set_wake(&self, wake: Wake) {
+        *self.wake.lock().unwrap_or_else(PoisonError::into_inner) = Some(wake);
+    }
+    fn artwork_transport(&self) -> Option<Arc<dyn HttpTransport + Send + Sync>> {
+        self.artwork.clone()
+    }
+    fn attach_surface(&self, surface: NativeSurface) {
+        PlayerRuntime::attach_surface(self, surface);
+    }
+    fn reconfigure_surface(&self, width_px: u32, height_px: u32, generation: u64) {
+        PlayerRuntime::reconfigure_surface(self, width_px, height_px, generation);
+    }
+    fn set_present_pacing(&self, enabled: bool) -> Result<(), String> {
+        PlayerRuntime::set_present_pacing(self, enabled)
+    }
+    fn present_tick(&self) -> Result<(), String> {
+        PlayerRuntime::present_tick(self)
+    }
+    fn cancel_launch(&self) {
+        PlayerRuntime::cancel_launch(self);
+    }
+    fn begin_shutdown(&self) {
+        PlayerRuntime::begin_shutdown(self);
+    }
+    fn is_finished(&self) -> bool {
+        PlayerRuntime::is_finished(self)
+    }
+    fn wait_finished(&self, budget: Duration) -> bool {
+        PlayerRuntime::wait_finished(self, budget)
+    }
+}
+
+impl Drop for PlayerRuntime {
+    /// Never blocks: the worker goes on with its teardown on its own thread.
+    fn drop(&mut self) {
+        self.begin_shutdown();
+    }
+}
+
+fn run_worker(
+    mut player: Player,
+    inbox: mpsc::Receiver<Job>,
+    published: Arc<RwLock<Published>>,
+    transport: Arc<dyn ControlPlane>,
+    wake: Arc<Mutex<Option<Wake>>>,
+) {
+    let started = Instant::now();
+    let stamps = RefCell::new(StepStamps::default());
+    let publish = |state: PlayerState| {
+        {
+            let now = Instant::now();
+            let steps_at = stamps.borrow_mut().follow(&state, now);
+            let mut slot = published.write().unwrap_or_else(PoisonError::into_inner);
+            if *slot.state != state {
+                slot.changes += 1;
+            }
+            slot.state = Arc::new(state);
+            slot.publishes += 1;
+            slot.at = now;
+            slot.steps_at = steps_at;
+        }
+        if let Some(wake) = wake.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+            wake.raise();
+        }
+    };
+    let cancel = player.cancellation();
+
+    // The heartbeat runs on its own clock: a job between two beats does not put the next one off
+    // (a steady stream of jobs would otherwise starve it, and with it the engine's events, which
+    // core drains on the beat). A shorter interval (a session began) brings it forward.
+    let mut beat = Instant::now() + player.state().heartbeat_interval();
+    loop {
+        beat = beat.min(Instant::now() + player.state().heartbeat_interval());
+        let job = inbox.recv_timeout(beat.saturating_duration_since(Instant::now()));
+        // Once shutdown has begun, whatever was queued before it is dropped unrun: only the
+        // teardown runs. The same when the runtime is gone without one (its `Drop` queues one,
+        // but a live session must be sent `Stop` either way).
+        if cancel.is_shutting_down() || matches!(job, Err(RecvTimeoutError::Disconnected)) {
+            teardown(&mut player, &publish);
+            return;
+        }
+        match job {
+            Ok(Job::Dispatch(action)) => publish(player.dispatch(*action)),
+            Ok(Job::ReportCapabilities(facts, decoders)) => {
+                let capabilities = decoders.report(
+                    facts,
+                    quasar_client_core::capability::Measurements::new(
+                        transport.measure_warm_rtt_ms(),
+                        // No sized endpoint to time throughput against, so downlink stays
+                        // unmeasured rather than invented (as the macOS shell reports it).
+                        None,
+                    ),
+                );
+                published
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .advertised = Some(capabilities.codecs());
+                publish(player.dispatch(PlayerAction::ReportCapabilities(Box::new(capabilities))));
+            }
+            Ok(Job::AttachSurface(surface)) => player.attach_surface(surface),
+            Ok(Job::WithPlayer(job)) => {
+                job(&mut player);
+                publish(player.state().clone());
+            }
+            // Only ever sent after `begin_shutdown`, which the check above has seen.
+            Ok(Job::Shutdown) | Err(RecvTimeoutError::Disconnected) => {
+                teardown(&mut player, &publish);
+                return;
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                beat = Instant::now() + player.state().heartbeat_interval();
+                publish(player.dispatch(PlayerAction::Synchronize {
+                    now_monotonic_ms:
+                        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    now_unix_ms: unix_ms(),
+                }));
+            }
+        }
+    }
+}
+
+/// End and release any session with core's teardown rule (`Player::teardown`: re-send until
+/// released, bounded), publishing each step.
+fn teardown(player: &mut Player, publish: &impl Fn(PlayerState)) {
+    let outcome = player.teardown(|state| publish(state.clone()));
+    if !outcome.settled {
+        crate::log_line!(
+            "photon: the session could not be ended within {}s and may still be running on the \
+             host",
+            quasar_client_core::player::TEARDOWN_DEADLINE.as_secs()
+        );
+    }
+}
+
+/// Wall-clock UNIX milliseconds.
+pub fn unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod step_stamp_tests {
+    use super::*;
+    use quasar_client_core::player::ServerSessionState;
+
+    /// Each step keeps the publish that first showed it done; a later publish does not move it,
+    /// and a new launch starts over.
+    #[test]
+    fn each_step_keeps_the_publish_that_first_showed_it_done() {
+        let mut stamps = StepStamps::default();
+        let mut state = PlayerState::default();
+        let mut session = crate::model::fixture::active_session(uuid::Uuid::from_u128(1));
+        session.server_state = Some(ServerSessionState::Running);
+        session.progress = Default::default();
+        session.progress.launch = 1;
+        session.progress.signaling_open = true;
+        state.session = Some(session);
+        let first = Instant::now();
+        let at = stamps.follow(&state, first);
+        assert_eq!(at, [Some(first), None, None, None]);
+
+        let later = first + Duration::from_millis(500);
+        if let Some(session) = state.session.as_mut() {
+            session.progress.peer_connected = true;
+        }
+        let at = stamps.follow(&state, later);
+        assert_eq!(at, [Some(first), Some(later), None, None]);
+
+        let again = later + Duration::from_millis(500);
+        assert_eq!(stamps.follow(&state, again)[1], Some(later));
+
+        if let Some(session) = state.session.as_mut() {
+            session.progress.launch = 2;
+        }
+        assert_eq!(stamps.follow(&state, again)[0], Some(again), "a new launch");
+        state.session = None;
+        assert_eq!(stamps.follow(&state, again), [None; STEP_COUNT]);
+    }
+
+    /// Every signal in while the server's record still says starting: the handoff reveals the
+    /// stream and paints every step done, so every step is signalled at that publish too, and a
+    /// paint never comes before its signal (council round 1's negative `signal_to_paint`).
+    #[test]
+    fn the_publish_that_reveals_the_stream_signals_every_step() {
+        let mut stamps = StepStamps::default();
+        let mut state = PlayerState::default();
+        let mut session = crate::model::fixture::active_session(uuid::Uuid::from_u128(1));
+        session.server_state = Some(ServerSessionState::Starting);
+        session.progress = Default::default();
+        session.progress.launch = 1;
+        session.progress.signaling_open = true;
+        session.progress.peer_connected = true;
+        session.progress.first_frame = true;
+        session.progress.input_open = true;
+        state.session = Some(session);
+        let now = Instant::now();
+        assert_eq!(stamps.follow(&state, now), [Some(now); STEP_COUNT]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The runtime's threading against a real plain-HTTP stand-in on 127.0.0.1 (the server is
+    //! added with the LAN acknowledgement, so no TLS is involved).
+
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    use quasar_client_core::capability::OsInfo;
+    use quasar_client_core::media_candidate::ServerPin;
+
+    use super::*;
+
+    /// Records `METHOD PATH` of every request; holds `GET /v1/me` for `hold` before answering
+    /// `401`, and answers everything else `200 {}` at once.
+    fn server(hold: Duration) -> (String, Arc<Mutex<Vec<String>>>) {
+        server_answering_me(
+            hold,
+            "401 Unauthorized",
+            r#"{"error":"unauthenticated","message":"no"}"#,
+        )
+    }
+
+    /// As [`server`], with `GET /v1/me` answered `status` / `me_body`.
+    fn server_answering_me(
+        hold: Duration,
+        me_status: &'static str,
+        me_body: &'static str,
+    ) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let log = Arc::clone(&log);
+                std::thread::spawn(move || {
+                    let mut head = Vec::new();
+                    let mut chunk = [0_u8; 4096];
+                    while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+                        match stream.read(&mut chunk) {
+                            Ok(0) | Err(_) => return,
+                            Ok(read) => head.extend_from_slice(&chunk[..read]),
+                        }
+                    }
+                    let head = String::from_utf8_lossy(&head).into_owned();
+                    let line: Vec<&str> = head.lines().next().unwrap_or("").split(' ').collect();
+                    let request = format!("{} {}", line[0], line.get(1).unwrap_or(&""));
+                    log.lock().unwrap().push(request.clone());
+                    let (status, body) = if request == "GET /v1/me" {
+                        std::thread::sleep(hold);
+                        (me_status, me_body)
+                    } else {
+                        ("200 OK", "{}")
+                    };
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
+                         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                });
+            }
+        });
+        (base, seen)
+    }
+
+    fn lan() -> TrustPolicy {
+        TrustPolicy {
+            pin: ServerPin::None,
+            allow_insecure_http: true,
+        }
+    }
+
+    fn facts() -> DeviceFacts {
+        DeviceFacts {
+            client_name: "photon-test".into(),
+            os: OsInfo {
+                name: "macOS".into(),
+                version: "27.0.0".into(),
+                arch: "arm64".into(),
+            },
+            display: None,
+        }
+    }
+
+    /// Wait (bounded) until the stand-in has seen `request`.
+    fn until_seen(seen: &Mutex<Vec<String>>, request: &str) {
+        let started = Instant::now();
+        while !seen.lock().unwrap().iter().any(|seen| seen == request) {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "{request} never arrived"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn restore(runtime: &PlayerRuntime) {
+        runtime.dispatch(PlayerAction::RestoreSession {
+            access_token: "test-token".into(),
+            expires_at_unix_ms: None,
+        });
+    }
+
+    /// "Change server" and quit begin shutdown on the UI thread while the worker may be blocked
+    /// in a request. That call must return at once, not wait for the request or the teardown.
+    #[test]
+    fn beginning_shutdown_never_waits_for_the_worker() {
+        let (base, seen) = server(Duration::from_secs(2));
+        let runtime = PlayerRuntime::new(&base, lan(), Some("device-1".into())).unwrap();
+        restore(&runtime);
+        until_seen(&seen, "GET /v1/me");
+
+        let started = Instant::now();
+        runtime.begin_shutdown();
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "begin_shutdown blocked for {:?}",
+            started.elapsed()
+        );
+        assert!(!runtime.is_finished(), "the worker is still in its request");
+        assert!(runtime.wait_finished(Duration::from_secs(10)));
+        assert!(runtime.is_finished());
+    }
+
+    /// Jobs queued before shutdown began are dropped unrun: the capability report queued behind
+    /// a blocked request never measures (`HEAD /health`) or posts anything.
+    #[test]
+    fn a_job_queued_before_shutdown_never_runs() {
+        let (base, seen) = server(Duration::from_millis(500));
+        let runtime = PlayerRuntime::new(&base, lan(), Some("device-1".into())).unwrap();
+        restore(&runtime);
+        runtime.report_capabilities(facts(), Decoders::VideoToolbox);
+        until_seen(&seen, "GET /v1/me");
+        runtime.begin_shutdown();
+        assert!(runtime.wait_finished(Duration::from_secs(10)));
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen, ["GET /v1/me"], "nothing after the shutdown: {seen:?}");
+    }
+
+    /// Dropping a runtime does not block either; the teardown carries on on the worker.
+    #[test]
+    fn dropping_a_runtime_never_waits_for_the_worker() {
+        let (base, seen) = server(Duration::from_secs(2));
+        let runtime = PlayerRuntime::new(&base, lan(), Some("device-1".into())).unwrap();
+        restore(&runtime);
+        until_seen(&seen, "GET /v1/me");
+        let started = Instant::now();
+        drop(runtime);
+        assert!(started.elapsed() < Duration::from_millis(100));
+    }
+
+    // --- storage on the worker -----------------------------------------------------------------
+
+    use quasar_client_core::player::{AuthenticationState, SessionToken};
+    use quasar_client_core::storage::{
+        Attempt, Credentials, ListStore, NewServer, Restored, SecretVault, SignInPort, SignedIn,
+        Storage, StoreError, StoredTrust, VaultError, VaultItem,
+    };
+    use std::collections::HashMap;
+    use zeroize::Zeroizing;
+
+    #[derive(Default)]
+    struct Vault(Mutex<HashMap<VaultItem, Vec<u8>>>);
+
+    impl SecretVault for Vault {
+        fn get(&self, item: VaultItem) -> Result<Option<Zeroizing<Vec<u8>>>, VaultError> {
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .get(&item)
+                .cloned()
+                .map(Zeroizing::new))
+        }
+        fn set(&self, item: VaultItem, value: &[u8]) -> Result<(), VaultError> {
+            self.0.lock().unwrap().insert(item, value.to_vec());
+            Ok(())
+        }
+        fn add(&self, item: VaultItem, value: &[u8]) -> Result<(), VaultError> {
+            self.0
+                .lock()
+                .unwrap()
+                .entry(item)
+                .or_insert_with(|| value.to_vec());
+            Ok(())
+        }
+        fn delete(&self, item: VaultItem) -> Result<(), VaultError> {
+            self.0.lock().unwrap().remove(&item);
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct List(Mutex<Option<Vec<u8>>>);
+
+    impl ListStore for List {
+        fn read(&self) -> Result<Option<Vec<u8>>, StoreError> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+        fn write(&self, bytes: &[u8]) -> Result<(), StoreError> {
+            *self.0.lock().unwrap() = Some(bytes.to_vec());
+            Ok(())
+        }
+        fn set_aside(&self) -> Result<String, StoreError> {
+            self.0.lock().unwrap().take();
+            Ok("aside".into())
+        }
+    }
+
+    /// Stands in for the sign-in that saved the server in an earlier run.
+    struct EarlierRun(String);
+
+    impl SignInPort for EarlierRun {
+        fn server_origin(&self) -> Option<String> {
+            Some(self.0.clone())
+        }
+        fn has_device_key(&self) -> bool {
+            true
+        }
+        fn restore(&mut self, _: &SessionToken) -> Attempt {
+            Attempt::SignedIn
+        }
+        fn sign_in(&mut self, _: &str, _: &str) -> Attempt {
+            Attempt::SignedIn
+        }
+        fn session_token(&self) -> Option<SessionToken> {
+            Some(SessionToken {
+                access_token: "stored-token".into(),
+                expires_at_unix_ms: None,
+            })
+        }
+        fn revoke(&mut self) {}
+    }
+
+    const ME: &str = r#"{"user":{"id":"11111111-1111-4111-8111-111111111111","email":"player@example.com","username":"player","role":"user"}}"#;
+
+    /// Launch with a saved server and a valid token: the worker restores it through core's
+    /// storage policy and the published state is signed in, so the view shows the library with
+    /// nothing typed. Signing out then forgets the token.
+    #[test]
+    fn a_saved_token_signs_in_on_the_worker_without_typing() {
+        let (base, seen) = server_answering_me(Duration::ZERO, "200 OK", ME);
+        let storage = Arc::new(Storage::open(Vault::default(), List::default()));
+        let trust = StoredTrust {
+            leaf_sha256: None,
+            lan_http_acknowledged: true,
+        };
+        let SignedIn::Yes { id, .. } = storage
+            .add_after_sign_in(
+                NewServer {
+                    name: "stand-in".into(),
+                    url: base.clone(),
+                    trust,
+                },
+                &mut EarlierRun(base.clone()),
+                Credentials {
+                    email: "player@example.com".into(),
+                    password: Zeroizing::new("unused".into()),
+                },
+                false,
+                unix_ms(),
+            )
+            .unwrap()
+        else {
+            panic!("not saved");
+        };
+
+        let opening = storage.opening(id).unwrap();
+        let runtime = PlayerRuntime::new(
+            &opening.origin,
+            opening.trust.trust_policy(),
+            Some(storage.device_key().unwrap()),
+        )
+        .unwrap();
+        let (tx, rx) = mpsc::channel();
+        let worker_storage = Arc::clone(&storage);
+        runtime.with_player(move |player| {
+            let _ = tx.send(worker_storage.restore(id, player, unix_ms()));
+        });
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(10)).unwrap(),
+            Restored::WithToken
+        );
+        // `with_player` publishes after the job: the view reads a signed-in state.
+        let started = Instant::now();
+        while !matches!(
+            runtime.snapshot().state.authentication,
+            AuthenticationState::SignedIn { .. }
+        ) {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "never signed in"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(seen.lock().unwrap().as_slice(), ["GET /v1/me"]);
+
+        let (tx, rx) = mpsc::channel();
+        let worker_storage = Arc::clone(&storage);
+        runtime.with_player(move |player| {
+            player.dispatch(PlayerAction::SignOut);
+            let _ = tx.send(worker_storage.sign_out(worker_storage.begin_sign_out(id)));
+        });
+        rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+        assert!(!storage.has_sign_in(id).unwrap(), "the token is forgotten");
+        runtime.begin_shutdown();
+        assert!(runtime.wait_finished(Duration::from_secs(10)));
+    }
+
+    /// Sign out, then Change server (or quit) at once: the runtime's shutdown drops whatever is
+    /// still queued on its worker, but the stored sign-in is forgotten all the same, so the next
+    /// launch does not sign back in.
+    #[test]
+    fn signing_out_forgets_locally_even_when_shutdown_follows_at_once() {
+        // `GET /v1/me` is held, so the worker is busy when Sign out and shutdown arrive.
+        let (base, seen) = server_answering_me(Duration::from_millis(500), "200 OK", ME);
+        let storage = Arc::new(Storage::open(Vault::default(), List::default()));
+        let SignedIn::Yes { id, .. } = storage
+            .add_after_sign_in(
+                NewServer {
+                    name: "stand-in".into(),
+                    url: base.clone(),
+                    trust: StoredTrust {
+                        leaf_sha256: None,
+                        lan_http_acknowledged: true,
+                    },
+                },
+                &mut EarlierRun(base.clone()),
+                Credentials {
+                    email: "player@example.com".into(),
+                    password: Zeroizing::new("unused".into()),
+                },
+                false,
+                unix_ms(),
+            )
+            .unwrap()
+        else {
+            panic!("not saved");
+        };
+        assert!(storage.has_sign_in(id).unwrap());
+
+        let local = LocalJobs::start();
+        let runtime = PlayerRuntime::new(&base, lan(), Some("device-1".into())).unwrap();
+        restore(&runtime);
+        until_seen(&seen, "GET /v1/me");
+        let forget = Arc::clone(&storage);
+        let request = storage.begin_sign_out(id);
+        runtime
+            .sign_out(&local, move || {
+                let _ = forget.sign_out(request);
+            })
+            .unwrap();
+        runtime.begin_shutdown();
+        assert!(local.finish(Duration::from_secs(5)));
+        assert!(
+            !storage.has_sign_in(id).unwrap(),
+            "the sign-in survived Sign out followed by shutdown"
+        );
+        assert!(runtime.wait_finished(Duration::from_secs(10)));
+    }
+}

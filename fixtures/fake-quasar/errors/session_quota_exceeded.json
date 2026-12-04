@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "session_quota_exceeded",
+    "message": "You already have the most sessions you are allowed at once."
+  }
+}

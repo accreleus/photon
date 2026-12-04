@@ -1,0 +1,15 @@
+button     "Home"  #nav.home
+button     "Library"  #nav.library
+button     "Search"  #frame.search
+button     "Account"  #frame.account  [selected=true]
+button     "Profile"  #account.section.profile  [selected=true]
+button     "Stream quality"  #account.section.streaming
+button     "Region"  #account.section.region
+button     "Input"  #account.section.input
+button     "Audio"  #account.section.audio
+button     "In-session overlay"  #account.section.overlay
+button     "Appearance"  #account.section.appearance
+button     "Devices"  #account.section.devices
+button     "Password"  #account.section.password
+button     "Storage"  #account.section.storage
+button     "My sessions"  #account.section.sessions

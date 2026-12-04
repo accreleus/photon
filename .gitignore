@@ -1,0 +1,50 @@
+# Rust
+/target
+**/*.rs.bk
+Cargo.lock.orig
+
+# Python helper/test bytecode
+__pycache__/
+*.py[cod]
+
+# macOS
+.DS_Store
+
+# Xcode / SwiftPM (SwiftUI shell)
+shells/**/build/
+shells/**/.build/
+shells/**/DerivedData/
+shells/**/*.xcuserstate
+shells/**/xcuserdata/
+
+# Local env / secrets (never commit signing certs, tokens)
+.env
+*.p12
+*.mobileprovision
+
+# Local agent / tooling artifacts (not source)
+.opencode/
+.serena/
+.claude/
+
+# Throwaway spike build artifacts (P9-03)
+/spike/native-client/target
+
+# Throwaway spike build artifacts (A2 — OpenAPI codegen tool eval)
+/spike/openapi-codegen/verify-crate/target
+
+# SwiftPM build output (macOS shell)
+shells/macos/.build/
+build/
+# ...but not the scripts/build/ source folder, which the rule above would otherwise swallow.
+!/scripts/build/
+
+# iOS/Apple core XCFramework — a build product of scripts/build/build-ios-core.sh, not source.
+# (The generated Swift bindings beside it ARE tracked; only the binary is not.)
+shells/apple-shared/Artifacts/
+
+# NCR-04 live-candidate evidence (redacted but device/run specific; never canonical fixtures)
+/artifacts/runtime/
+
+# Patched GStreamer plugin build tree (scripts/build/build-gstreamer-patched-macos.sh)
+/third_party/build/

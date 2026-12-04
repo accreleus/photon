@@ -1,0 +1,939 @@
+{
+  "candidate": {
+    "dependency_revision": "GStreamer 1.28.6+webrtc-1.28.6+nice-0.1.23+applemedia-1.28.6",
+    "evidence_class": "live",
+    "kind": "gstreamer",
+    "presentation_path": "vtdec_hw (Apple VideoToolbox decoder (hardware only)) -> CPU-mapped NV12 -> null sink"
+  },
+  "certifying": false,
+  "checks": [
+    "video trickle ICE",
+    "audio trickle ICE",
+    "video peer",
+    "audio peer",
+    "video track",
+    "audio track",
+    "reliable ordered input",
+    "hardware decoder",
+    "first frame"
+  ],
+  "cleanup_attempted": true,
+  "cleanup_succeeded": true,
+  "client_revision": "0.0.0",
+  "device": {
+    "architecture": "aarch64",
+    "display": "headless (NullMetalSink; decoded frames counted and dropped)",
+    "model": "photon-harness-live",
+    "os": "macos"
+  },
+  "discovery": {
+    "advertised_codecs": [
+      "h265"
+    ],
+    "audio_stack": "opus",
+    "configured_encoder": "h265",
+    "enabled_rungs": [
+      "4k120",
+      "4k90",
+      "4k60",
+      "1440p120",
+      "1440p90",
+      "1440p60",
+      "1080p120",
+      "1080p90",
+      "1080p60",
+      "720p120",
+      "720p90",
+      "720p60"
+    ],
+    "fec_enabled": true,
+    "gstreamer_version": "see candidate.dependency_revision",
+    "ice_servers_present": false,
+    "input_channel": "reliable-ordered",
+    "libnice_version": "see candidate.dependency_revision",
+    "microphone_enabled": false,
+    "protocol_revision": "git-14bc428",
+    "quasar_revision": "app presented",
+    "server_name": "agent-2d194075-43836188 (live rig)",
+    "server_url": "<redacted>"
+  },
+  "effective_encoder": {
+    "factory": "host-selected (h265)",
+    "family": "h265",
+    "plugin_revision": "1080p60-hevc"
+  },
+  "events": [
+    {
+      "message": "<redacted>",
+      "type": "diagnostic"
+    },
+    {
+      "peer": "video",
+      "role": "host_offer",
+      "signature": {
+        "bundle": [
+          "video0",
+          "application1"
+        ],
+        "media": [
+          {
+            "attributes": [
+              "rtcp-mux",
+              "rtcp-rsize"
+            ],
+            "codecs": {
+              "96": {
+                "channels": null,
+                "clock_rate": 90000,
+                "fmtp": {
+                  "level-id": "123",
+                  "profile-id": "1",
+                  "sprop-pps": "RAHg98DMkA==",
+                  "sprop-sps": "QgEBAWAAAAMAkAAAAwAAAwB7oAPAgBEHy7LkkKVp/8AAQABAQAAAAwBAAAAPAg==",
+                  "sprop-vps": "QAEMAf//AWAAAAMAkAAAAwAAAwB7LAk=",
+                  "tier-flag": "0"
+                },
+                "name": "H265",
+                "rtcp_feedback": [
+                  "ccm fir",
+                  "nack",
+                  "nack pli",
+                  "transport-cc"
+                ]
+              },
+              "97": {
+                "channels": null,
+                "clock_rate": 90000,
+                "fmtp": {
+                  "apt": "96",
+                  "rtx-time": "125"
+                },
+                "name": "RTX",
+                "rtcp_feedback": []
+              }
+            },
+            "direction": "sendrecv",
+            "extensions": [
+              "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01",
+              "http://www.webrtc.org/experiments/rtp-hdrext/abs-capture-time"
+            ],
+            "formats": [
+              "96",
+              "97"
+            ],
+            "kind": "video",
+            "max_message_size": null,
+            "mid": "video0",
+            "protocol": "UDP/TLS/RTP/SAVPF",
+            "sctp_port": null
+          },
+          {
+            "attributes": [],
+            "codecs": {},
+            "direction": "sendrecv",
+            "extensions": [],
+            "formats": [
+              "webrtc-datachannel"
+            ],
+            "kind": "application",
+            "max_message_size": null,
+            "mid": "application1",
+            "protocol": "UDP/DTLS/SCTP",
+            "sctp_port": 5000
+          }
+        ]
+      },
+      "type": "sdp_observed"
+    },
+    {
+      "peer": "video",
+      "role": "client_answer",
+      "signature": {
+        "bundle": [
+          "video0",
+          "application1"
+        ],
+        "media": [
+          {
+            "attributes": [
+              "rtcp-mux"
+            ],
+            "codecs": {
+              "96": {
+                "channels": null,
+                "clock_rate": 90000,
+                "fmtp": {
+                  "level-id": "123",
+                  "profile-id": "1",
+                  "sprop-pps": "RAHg98DMkA==",
+                  "sprop-sps": "QgEBAWAAAAMAkAAAAwAAAwB7oAPAgBEHy7LkkKVp/8AAQABAQAAAAwBAAAAPAg==",
+                  "sprop-vps": "QAEMAf//AWAAAAMAkAAAAwAAAwB7LAk=",
+                  "tier-flag": "0"
+                },
+                "name": "H265",
+                "rtcp_feedback": [
+                  "ccm fir",
+                  "nack",
+                  "nack pli",
+                  "transport-cc"
+                ]
+              },
+              "97": {
+                "channels": null,
+                "clock_rate": 90000,
+                "fmtp": {
+                  "apt": "96"
+                },
+                "name": "RTX",
+                "rtcp_feedback": []
+              }
+            },
+            "direction": "recvonly",
+            "extensions": [],
+            "formats": [
+              "96",
+              "97"
+            ],
+            "kind": "video",
+            "max_message_size": null,
+            "mid": "video0",
+            "protocol": "UDP/TLS/RTP/SAVPF",
+            "sctp_port": null
+          },
+          {
+            "attributes": [],
+            "codecs": {},
+            "direction": "sendrecv",
+            "extensions": [],
+            "formats": [
+              "webrtc-datachannel"
+            ],
+            "kind": "application",
+            "max_message_size": null,
+            "mid": "application1",
+            "protocol": "UDP/DTLS/SCTP",
+            "sctp_port": 5000
+          }
+        ]
+      },
+      "type": "sdp_observed"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "video",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "role": "host_offer",
+      "signature": {
+        "bundle": [
+          "audio0"
+        ],
+        "media": [
+          {
+            "attributes": [
+              "rtcp-mux",
+              "rtcp-rsize"
+            ],
+            "codecs": {
+              "111": {
+                "channels": null,
+                "clock_rate": 48000,
+                "fmtp": {},
+                "name": "OPUS",
+                "rtcp_feedback": [
+                  "transport-cc"
+                ]
+              }
+            },
+            "direction": "sendrecv",
+            "extensions": [],
+            "formats": [
+              "111"
+            ],
+            "kind": "audio",
+            "max_message_size": null,
+            "mid": "audio0",
+            "protocol": "UDP/TLS/RTP/SAVPF",
+            "sctp_port": null
+          }
+        ]
+      },
+      "type": "sdp_observed"
+    },
+    {
+      "peer": "audio",
+      "role": "client_answer",
+      "signature": {
+        "bundle": [
+          "audio0"
+        ],
+        "media": [
+          {
+            "attributes": [
+              "rtcp-mux"
+            ],
+            "codecs": {
+              "111": {
+                "channels": null,
+                "clock_rate": 48000,
+                "fmtp": {},
+                "name": "OPUS",
+                "rtcp_feedback": [
+                  "transport-cc"
+                ]
+              }
+            },
+            "direction": "recvonly",
+            "extensions": [],
+            "formats": [
+              "111"
+            ],
+            "kind": "audio",
+            "max_message_size": null,
+            "mid": "audio0",
+            "protocol": "UDP/TLS/RTP/SAVPF",
+            "sctp_port": null
+          }
+        ]
+      },
+      "type": "sdp_observed"
+    },
+    {
+      "peer": "video",
+      "type": "peer_connected"
+    },
+    {
+      "ordered": true,
+      "reliable": true,
+      "type": "input_channel_ready"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "peer": "audio",
+      "type": "trickle_ice"
+    },
+    {
+      "track": "video",
+      "type": "track_ready"
+    },
+    {
+      "factory": "vtdec_hw",
+      "hardware": true,
+      "type": "decoder_observed"
+    },
+    {
+      "message": "<redacted>",
+      "type": "diagnostic"
+    },
+    {
+      "type": "first_frame"
+    },
+    {
+      "message": "<redacted>",
+      "type": "diagnostic"
+    },
+    {
+      "peer": "audio",
+      "type": "peer_connected"
+    },
+    {
+      "track": "audio",
+      "type": "track_ready"
+    },
+    {
+      "message": "<redacted>",
+      "type": "diagnostic"
+    },
+    {
+      "message": "<redacted>",
+      "type": "diagnostic"
+    },
+    {
+      "type": "stopped"
+    }
+  ],
+  "fixture_pack": "current",
+  "metrics": [
+    {
+      "distribution": {
+        "count": 1,
+        "max": 78.0,
+        "min": 78.0,
+        "p50": 78.0,
+        "p95": 78.0,
+        "p99": 78.0
+      },
+      "name": "first_frame_ms",
+      "source": "candidate_internal"
+    },
+    {
+      "distribution": {
+        "count": 2674,
+        "max": 757.546125,
+        "min": 168.995417,
+        "p50": 268.2566455,
+        "p95": 333.84942095,
+        "p99": 353.36651252
+      },
+      "name": "decode_ms",
+      "source": "candidate_internal"
+    },
+    {
+      "distribution": {
+        "count": 2707,
+        "max": 14.376,
+        "min": 0.012041999999999999,
+        "p50": 0.034332999999999995,
+        "p95": 0.11514999999999986,
+        "p99": 0.7966564200000016
+      },
+      "name": "frame_age_ms",
+      "source": "presentation_adapter"
+    },
+    {
+      "distribution": {
+        "count": 2707,
+        "max": 12.804333,
+        "min": 0.0029170000000000003,
+        "p50": 0.007125,
+        "p95": 0.023653699999999993,
+        "p99": 0.2657830400000002
+      },
+      "name": "queue_to_present_ms",
+      "source": "presentation_adapter"
+    },
+    {
+      "distribution": {
+        "count": 2706,
+        "max": 360.99262500000003,
+        "min": 0.004666,
+        "p50": 14.9997915,
+        "p95": 30.52660425,
+        "p99": 102.83228124999997
+      },
+      "name": "present_submit_interval_ms",
+      "source": "presentation_adapter"
+    },
+    {
+      "distribution": {
+        "count": 11,
+        "max": 6.0,
+        "min": 1.0,
+        "p50": 1.0,
+        "p95": 5.5,
+        "p99": 5.9
+      },
+      "name": "stale_frame_drops",
+      "source": "presentation_adapter"
+    },
+    {
+      "distribution": {
+        "count": 47,
+        "max": 1.0,
+        "min": 0.0,
+        "p50": 0.0,
+        "p95": 1.0,
+        "p99": 1.0
+      },
+      "name": "freeze_count",
+      "source": "candidate_internal"
+    },
+    {
+      "distribution": {
+        "count": 45,
+        "max": 69.973931,
+        "min": 49.95903,
+        "p50": 67.066258,
+        "p95": 69.962853,
+        "p99": 69.9720302
+      },
+      "name": "audio_queue_depth_ms",
+      "source": "audio_adapter"
+    },
+    {
+      "distribution": {
+        "count": 47,
+        "max": 0.0,
+        "min": 0.0,
+        "p50": 0.0,
+        "p95": 0.0,
+        "p99": 0.0
+      },
+      "name": "audio_underruns",
+      "source": "audio_adapter"
+    },
+    {
+      "distribution": {
+        "count": 47,
+        "max": 4.0,
+        "min": 0.0,
+        "p50": 4.0,
+        "p95": 4.0,
+        "p99": 4.0
+      },
+      "name": "audio_queue_underruns",
+      "source": "audio_adapter"
+    },
+    {
+      "distribution": {
+        "count": 47,
+        "max": 0.0,
+        "min": 0.0,
+        "p50": 0.0,
+        "p95": 0.0,
+        "p99": 0.0
+      },
+      "name": "audio_stalled_ms",
+      "source": "audio_adapter"
+    },
+    {
+      "distribution": {
+        "count": 47,
+        "max": 150.0,
+        "min": 100.0,
+        "p50": 100.0,
+        "p95": 100.0,
+        "p99": 150.0
+      },
+      "name": "jitter_target_ms",
+      "source": "candidate_internal"
+    },
+    {
+      "distribution": {
+        "count": 46,
+        "max": 0.0,
+        "min": 0.0,
+        "p50": 0.0,
+        "p95": 0.0,
+        "p99": 0.0
+      },
+      "name": "jitter_held_ms",
+      "source": "candidate_internal"
+    },
+    {
+      "distribution": {
+        "count": 45,
+        "max": 2.0,
+        "min": 0.0,
+        "p50": 0.0,
+        "p95": 2.0,
+        "p99": 2.0
+      },
+      "name": "packets_lost",
+      "source": "candidate_internal"
+    },
+    {
+      "distribution": {
+        "count": 45,
+        "max": 946.0,
+        "min": 0.0,
+        "p50": 407.0,
+        "p95": 926.1999999999999,
+        "p99": 942.04
+      },
+      "name": "nack_count",
+      "source": "candidate_internal"
+    },
+    {
+      "distribution": {
+        "count": 46,
+        "max": 85.452708,
+        "min": 2.561417,
+        "p50": 3.9515625000000005,
+        "p95": 55.307666499999996,
+        "p99": 77.97312659999996
+      },
+      "name": "input_rtt_ms",
+      "source": "candidate_internal"
+    },
+    {
+      "distribution": {
+        "count": 2707,
+        "max": 0.0,
+        "min": 0.0,
+        "p50": 0.0,
+        "p95": 0.0,
+        "p99": 0.0
+      },
+      "name": "full_frame_cpu_copies",
+      "source": "presentation_adapter"
+    }
+  ],
+  "network": {
+    "burst_loss_ms": 0,
+    "jitter_ms": 0,
+    "kind": "clean_lan",
+    "random_loss_percent": 0.0,
+    "rtt_ms": 2
+  },
+  "network_applied": true,
+  "network_cleared": true,
+  "network_controller": "noop",
+  "scenario": "baseline",
+  "schema_version": 3,
+  "stream": {
+    "codec_signature": "h265",
+    "encoder_family": "host-selected (h265)",
+    "profile_id": "1080p60"
+  }
+}

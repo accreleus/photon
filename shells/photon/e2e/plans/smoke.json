@@ -1,0 +1,10 @@
+{
+  "name": "smoke",
+  "mode": "lab",
+  "scenarios": [
+    { "scenario": "sign-in" },
+    { "scenario": "library", "params": { "min_apps": 1 } },
+    { "scenario": "launch-hold", "params": { "app": "default", "hold_s": 60, "screenshot_every_s": 10, "step_timeout_s": 120 } },
+    { "scenario": "stop", "params": { "verdict": true } }
+  ]
+}

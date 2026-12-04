@@ -1,0 +1,15 @@
+{
+  "name": "soak-offline",
+  "mode": "offline",
+  "scenarios": [
+    { "scenario": "sign-in", "params": { "via": "dev" } },
+    { "scenario": "idle", "params": { "where": "home", "hold_s": 300, "settle_s": 15 } },
+    { "scenario": "catalogue-perf", "params": { "apps": 500, "seed": 1, "stride": 6, "step_ms": 100, "search": "lantern", "scroll": false } },
+    { "scenario": "launch-cycles", "params": { "app": "first", "cycles": 20, "hold_s": 20, "settle_s": 3, "warmup_cycles": 2 } },
+    { "scenario": "stream-hold", "params": { "app": "first", "hold_s": 720, "hud_every_s": 120, "warmup_s": 10, "sample_s": 3 } },
+    { "scenario": "idle", "params": { "where": "minimized", "hold_s": 180, "settle_s": 10 } },
+    { "scenario": "idle", "params": { "where": "background", "hold_s": 180, "settle_s": 10 } },
+    { "scenario": "idle", "params": { "where": "home", "hold_s": 120, "settle_s": 10 } },
+    { "scenario": "resource-budget", "params": { "max_growth_mb": 24, "idle_cpu_pct": 1, "idle_wakeups_per_s": 45, "minimized_cpu_pct": 0.5, "minimized_wakeups_per_s": 12, "background_cpu_pct": 1, "background_wakeups_per_s": 45, "leaks": true } }
+  ]
+}

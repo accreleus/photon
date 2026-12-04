@@ -1,0 +1,505 @@
+{
+  "cases": {
+    "audio-mic-answer.sdp": {
+      "bundle": [
+        "0",
+        "1"
+      ],
+      "media": [
+        {
+          "kind": "audio",
+          "protocol": "UDP/TLS/RTP/SAVPF",
+          "formats": [
+            "111"
+          ],
+          "mid": "0",
+          "direction": "recvonly",
+          "codecs": {
+            "111": {
+              "name": "OPUS",
+              "clock_rate": 48000,
+              "channels": 2,
+              "fmtp": {
+                "minptime": "10",
+                "useinbandfec": "1"
+              },
+              "rtcp_feedback": []
+            }
+          },
+          "extensions": [],
+          "attributes": [
+            "rtcp-mux"
+          ],
+          "sctp_port": null,
+          "max_message_size": null
+        },
+        {
+          "kind": "audio",
+          "protocol": "UDP/TLS/RTP/SAVPF",
+          "formats": [
+            "111"
+          ],
+          "mid": "1",
+          "direction": "sendonly",
+          "codecs": {
+            "111": {
+              "name": "OPUS",
+              "clock_rate": 48000,
+              "channels": 2,
+              "fmtp": {},
+              "rtcp_feedback": []
+            }
+          },
+          "extensions": [],
+          "attributes": [
+            "rtcp-mux"
+          ],
+          "sctp_port": null,
+          "max_message_size": null
+        }
+      ]
+    },
+    "audio-mic.sdp": {
+      "bundle": [
+        "0",
+        "1"
+      ],
+      "media": [
+        {
+          "kind": "audio",
+          "protocol": "UDP/TLS/RTP/SAVPF",
+          "formats": [
+            "111"
+          ],
+          "mid": "0",
+          "direction": "sendonly",
+          "codecs": {
+            "111": {
+              "name": "OPUS",
+              "clock_rate": 48000,
+              "channels": 2,
+              "fmtp": {
+                "minptime": "10",
+                "useinbandfec": "1"
+              },
+              "rtcp_feedback": []
+            }
+          },
+          "extensions": [],
+          "attributes": [
+            "rtcp-mux"
+          ],
+          "sctp_port": null,
+          "max_message_size": null
+        },
+        {
+          "kind": "audio",
+          "protocol": "UDP/TLS/RTP/SAVPF",
+          "formats": [
+            "111"
+          ],
+          "mid": "1",
+          "direction": "recvonly",
+          "codecs": {
+            "111": {
+              "name": "OPUS",
+              "clock_rate": 48000,
+              "channels": 2,
+              "fmtp": {},
+              "rtcp_feedback": []
+            }
+          },
+          "extensions": [],
+          "attributes": [
+            "rtcp-mux"
+          ],
+          "sctp_port": null,
+          "max_message_size": null
+        }
+      ]
+    },
+    "audio-no-mic.sdp": {
+      "bundle": [
+        "0"
+      ],
+      "media": [
+        {
+          "kind": "audio",
+          "protocol": "UDP/TLS/RTP/SAVPF",
+          "formats": [
+            "111"
+          ],
+          "mid": "0",
+          "direction": "sendonly",
+          "codecs": {
+            "111": {
+              "name": "OPUS",
+              "clock_rate": 48000,
+              "channels": 2,
+              "fmtp": {
+                "minptime": "10",
+                "useinbandfec": "1"
+              },
+              "rtcp_feedback": []
+            }
+          },
+          "extensions": [],
+          "attributes": [
+            "rtcp-mux"
+          ],
+          "sctp_port": null,
+          "max_message_size": null
+        }
+      ]
+    },
+    "video-av1.sdp": {
+      "bundle": [
+        "0",
+        "1"
+      ],
+      "media": [
+        {
+          "kind": "video",
+          "protocol": "UDP/TLS/RTP/SAVPF",
+          "formats": [
+            "96",
+            "97"
+          ],
+          "mid": "0",
+          "direction": "sendonly",
+          "codecs": {
+            "96": {
+              "name": "AV1",
+              "clock_rate": 90000,
+              "channels": null,
+              "fmtp": {},
+              "rtcp_feedback": [
+                "nack",
+                "nack pli"
+              ]
+            },
+            "97": {
+              "name": "RTX",
+              "clock_rate": 90000,
+              "channels": null,
+              "fmtp": {
+                "apt": "96",
+                "rtx-time": "125"
+              },
+              "rtcp_feedback": []
+            }
+          },
+          "extensions": [
+            "http://www.webrtc.org/experiments/rtp-hdrext/abs-capture-time"
+          ],
+          "attributes": [
+            "rtcp-mux",
+            "rtcp-rsize"
+          ],
+          "sctp_port": null,
+          "max_message_size": null
+        },
+        {
+          "kind": "application",
+          "protocol": "UDP/DTLS/SCTP",
+          "formats": [
+            "webrtc-datachannel"
+          ],
+          "mid": "1",
+          "direction": "sendrecv",
+          "codecs": {},
+          "extensions": [],
+          "attributes": [],
+          "sctp_port": 5000,
+          "max_message_size": 262144
+        }
+      ]
+    },
+    "video-h264-abr-fec.sdp": {
+      "bundle": [
+        "0",
+        "1"
+      ],
+      "media": [
+        {
+          "kind": "video",
+          "protocol": "UDP/TLS/RTP/SAVPF",
+          "formats": [
+            "96",
+            "97",
+            "98",
+            "99"
+          ],
+          "mid": "0",
+          "direction": "sendonly",
+          "codecs": {
+            "96": {
+              "name": "H264",
+              "clock_rate": 90000,
+              "channels": null,
+              "fmtp": {
+                "level-asymmetry-allowed": "1",
+                "packetization-mode": "1",
+                "profile-level-id": "42e02a"
+              },
+              "rtcp_feedback": [
+                "nack",
+                "nack pli",
+                "transport-cc"
+              ]
+            },
+            "97": {
+              "name": "RTX",
+              "clock_rate": 90000,
+              "channels": null,
+              "fmtp": {
+                "apt": "96",
+                "rtx-time": "125"
+              },
+              "rtcp_feedback": []
+            },
+            "98": {
+              "name": "RED",
+              "clock_rate": 90000,
+              "channels": null,
+              "fmtp": {
+                "96/97": ""
+              },
+              "rtcp_feedback": []
+            },
+            "99": {
+              "name": "ULPFEC",
+              "clock_rate": 90000,
+              "channels": null,
+              "fmtp": {},
+              "rtcp_feedback": []
+            }
+          },
+          "extensions": [
+            "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01",
+            "http://www.webrtc.org/experiments/rtp-hdrext/abs-capture-time"
+          ],
+          "attributes": [
+            "rtcp-mux",
+            "rtcp-rsize"
+          ],
+          "sctp_port": null,
+          "max_message_size": null
+        },
+        {
+          "kind": "application",
+          "protocol": "UDP/DTLS/SCTP",
+          "formats": [
+            "webrtc-datachannel"
+          ],
+          "mid": "1",
+          "direction": "sendrecv",
+          "codecs": {},
+          "extensions": [],
+          "attributes": [],
+          "sctp_port": 5000,
+          "max_message_size": 262144
+        }
+      ]
+    },
+    "video-h264-answer.sdp": {
+      "bundle": [
+        "0",
+        "1"
+      ],
+      "media": [
+        {
+          "kind": "video",
+          "protocol": "UDP/TLS/RTP/SAVPF",
+          "formats": [
+            "96",
+            "97"
+          ],
+          "mid": "0",
+          "direction": "recvonly",
+          "codecs": {
+            "96": {
+              "name": "H264",
+              "clock_rate": 90000,
+              "channels": null,
+              "fmtp": {
+                "level-asymmetry-allowed": "1",
+                "packetization-mode": "1",
+                "profile-level-id": "42e02a"
+              },
+              "rtcp_feedback": [
+                "nack",
+                "nack pli"
+              ]
+            },
+            "97": {
+              "name": "RTX",
+              "clock_rate": 90000,
+              "channels": null,
+              "fmtp": {
+                "apt": "96",
+                "rtx-time": "125"
+              },
+              "rtcp_feedback": []
+            }
+          },
+          "extensions": [
+            "http://www.webrtc.org/experiments/rtp-hdrext/abs-capture-time"
+          ],
+          "attributes": [
+            "rtcp-mux",
+            "rtcp-rsize"
+          ],
+          "sctp_port": null,
+          "max_message_size": null
+        },
+        {
+          "kind": "application",
+          "protocol": "UDP/DTLS/SCTP",
+          "formats": [
+            "webrtc-datachannel"
+          ],
+          "mid": "1",
+          "direction": "sendrecv",
+          "codecs": {},
+          "extensions": [],
+          "attributes": [],
+          "sctp_port": 5000,
+          "max_message_size": 262144
+        }
+      ]
+    },
+    "video-h264-basic.sdp": {
+      "bundle": [
+        "0",
+        "1"
+      ],
+      "media": [
+        {
+          "kind": "video",
+          "protocol": "UDP/TLS/RTP/SAVPF",
+          "formats": [
+            "96",
+            "97"
+          ],
+          "mid": "0",
+          "direction": "sendonly",
+          "codecs": {
+            "96": {
+              "name": "H264",
+              "clock_rate": 90000,
+              "channels": null,
+              "fmtp": {
+                "level-asymmetry-allowed": "1",
+                "packetization-mode": "1",
+                "profile-level-id": "42e02a"
+              },
+              "rtcp_feedback": [
+                "nack",
+                "nack pli"
+              ]
+            },
+            "97": {
+              "name": "RTX",
+              "clock_rate": 90000,
+              "channels": null,
+              "fmtp": {
+                "apt": "96",
+                "rtx-time": "125"
+              },
+              "rtcp_feedback": []
+            }
+          },
+          "extensions": [
+            "http://www.webrtc.org/experiments/rtp-hdrext/abs-capture-time"
+          ],
+          "attributes": [
+            "rtcp-mux",
+            "rtcp-rsize"
+          ],
+          "sctp_port": null,
+          "max_message_size": null
+        },
+        {
+          "kind": "application",
+          "protocol": "UDP/DTLS/SCTP",
+          "formats": [
+            "webrtc-datachannel"
+          ],
+          "mid": "1",
+          "direction": "sendrecv",
+          "codecs": {},
+          "extensions": [],
+          "attributes": [],
+          "sctp_port": 5000,
+          "max_message_size": 262144
+        }
+      ]
+    },
+    "video-h265.sdp": {
+      "bundle": [
+        "0",
+        "1"
+      ],
+      "media": [
+        {
+          "kind": "video",
+          "protocol": "UDP/TLS/RTP/SAVPF",
+          "formats": [
+            "96",
+            "97"
+          ],
+          "mid": "0",
+          "direction": "sendonly",
+          "codecs": {
+            "96": {
+              "name": "H265",
+              "clock_rate": 90000,
+              "channels": null,
+              "fmtp": {
+                "profile-id": "1"
+              },
+              "rtcp_feedback": [
+                "nack",
+                "nack pli"
+              ]
+            },
+            "97": {
+              "name": "RTX",
+              "clock_rate": 90000,
+              "channels": null,
+              "fmtp": {
+                "apt": "96",
+                "rtx-time": "125"
+              },
+              "rtcp_feedback": []
+            }
+          },
+          "extensions": [
+            "http://www.webrtc.org/experiments/rtp-hdrext/abs-capture-time"
+          ],
+          "attributes": [
+            "rtcp-mux",
+            "rtcp-rsize"
+          ],
+          "sctp_port": null,
+          "max_message_size": null
+        },
+        {
+          "kind": "application",
+          "protocol": "UDP/DTLS/SCTP",
+          "formats": [
+            "webrtc-datachannel"
+          ],
+          "mid": "1",
+          "direction": "sendrecv",
+          "codecs": {},
+          "extensions": [],
+          "attributes": [],
+          "sctp_port": 5000,
+          "max_message_size": 262144
+        }
+      ]
+    }
+  }
+}

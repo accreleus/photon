@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Sourced, not executed: the pinned gst-plugins-bad source and Photon's applemedia patches.
+#
+# One list for every build of the patched plugin (macOS dylib, tvOS static object), so the
+# platforms cannot drift apart. Each patch carries the SHA-256 it must have: a patch that changed
+# under us is a patch nobody reviewed.
+# shellcheck disable=SC2034  # read by the scripts that source this file
+
+APPLEMEDIA_GST_VERSION="1.28.6"
+APPLEMEDIA_TARBALL_SHA256="6636f2c2289ceda52c4aba971338c81e2b5780d3381bd3673c1c116ec87587c3"
+
+APPLEMEDIA_PATCHES=(
+    "0001-vtdec-derive-hevc-dpb-from-sps.patch feca82528bcbe65bcdaa34286b067472410590ba7794926ad6f369a3b19ee502"
+    "0002-vtdec-av1-synthesise-av1C.patch 4ea5681bfdc48bdd90c0623480b91b23bfbbfbf06d4c1b3615f7ad37ddd1f87d"
+    # Local only, never for upstream: it is how the engine tells this build from a stock one.
+    "0003-vtdec-mark-photon-patched-build.patch b7bb7a8dfdca84d8924dc95f824d7c9a34e9c29533230f2e6964282a78952db8"
+    "0004-vtdec-av1-reorder-queue-depth.patch 55e9d06f4d3948de7503670aa532498f40340d0eaa0fa06cab8c7b480c0dddec"
+)
+
+# Apply APPLEMEDIA_PATCHES to an extracted source tree, verifying each patch's hash first.
+applemedia_apply_patches() {
+    local src_dir="$1" patch_dir="$2" entry name want path got
+    for entry in "${APPLEMEDIA_PATCHES[@]}"; do
+        name="${entry%% *}"
+        want="${entry##* }"
+        path="$patch_dir/$name"
+        [[ -f "$path" ]] || { echo "ERROR: patch missing: $path" >&2; return 1; }
+        got="$(shasum -a 256 "$path" | awk '{print $1}')"
+        [[ "$got" == "$want" ]] || { echo "ERROR: $name sha256 is $got, expected $want" >&2; return 1; }
+        echo "==> applying $name ($got)"
+        patch -p1 --directory="$src_dir" --input="$path" --silent \
+            || { echo "ERROR: $name did not apply to $src_dir" >&2; return 1; }
+    done
+}

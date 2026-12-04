@@ -1,0 +1,14 @@
+{
+  "verdict": "nominal",
+  "evidence": [
+    "fake-quasar: a canned verdict; nothing measured this stream"
+  ],
+  "reason": "The fake control plane answers every session with this nominal verdict.",
+  "window": { "from_ms": 0, "to_ms": 0, "n_host": 0, "n_client": 0, "warmup_excluded_ms": 0 },
+  "clock": { "quality": "unmeasured", "applied": false },
+  "evidence_tier": "insufficient",
+  "falsifiers": [
+    { "name": "encoder.fps", "estimator": "p10", "value": null, "op": ">=", "threshold": 55, "unit": "fps", "n": 0, "holds": false, "note": "fake-quasar has no host samples" }
+  ],
+  "thresholds_version": "fake-quasar"
+}

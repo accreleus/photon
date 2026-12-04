@@ -1,0 +1,8 @@
+{
+  "error": {
+    "code": "home_in_use",
+    "message": "Your home is in use by another session.",
+    "reason": "steam_game_running",
+    "session_id": "c0000000-0000-4000-8000-0000000000ff"
+  }
+}

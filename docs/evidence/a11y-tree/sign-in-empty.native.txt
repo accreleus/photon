@@ -1,0 +1,6 @@
+Window       ""  #
+  EmailInput   "Email"  #sign-in.email
+  PasswordInput "Password"  #sign-in.password
+  CheckBox     "Remember password on this Mac"  #sign-in.remember
+  Button       "Sign in"  #sign-in.submit
+  Button       "Change server"  #sign-in.change-server

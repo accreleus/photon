@@ -1,0 +1,9 @@
+Window       ""  #
+  Video        "Rally Forever"  #session.video
+  Status       "Starting Rally Forever. Setting up a secure path…"  #loader
+    Button       "Cancel"  #loader.cancel
+    List         "Connection progress"  #loader.rail
+      ListItem     "Signalling, done"  #loader.step.0
+      ListItem     "Secure path, in progress"  #loader.step.1
+      ListItem     "Video channel, not started"  #loader.step.2
+      ListItem     "Input capture, not started"  #loader.step.3

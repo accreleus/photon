@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "no_host_available",
+    "message": "No online host has the compatibility tool this game needs.",
+    "reason": "compat_tool_missing"
+  }
+}

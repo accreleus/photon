@@ -1,0 +1,42 @@
+{
+  "signaling_coordinates": [
+    {
+      "name": "lan-default",
+      "value": {
+        "url": "wss://quasar.example/v1/signal",
+        "token": "<redacted-single-use-token>",
+        "expires_at": "2030-01-01T00:01:00Z",
+        "ice_servers": []
+      }
+    },
+    {
+      "name": "configured-stun-turn",
+      "value": {
+        "url": "wss://quasar.example/v1/signal",
+        "token": "<redacted-single-use-token>",
+        "expires_at": "2030-01-01T00:01:00Z",
+        "ice_servers": [
+          { "urls": ["stun:stun.example:3478"] },
+          {
+            "urls": ["turns:turn.example:5349?transport=tcp"],
+            "username": "<redacted-ephemeral-username>",
+            "credential": "<redacted-ephemeral-credential>"
+          }
+        ]
+      }
+    }
+  ],
+  "reconnect": {
+    "success_reuses_session": true,
+    "allowed_session_states": ["assigned", "starting", "running"],
+    "terminal_error": { "status": 409, "code": "session_not_reconnectable" }
+  },
+  "websocket_close_codes": {
+    "1000": "normal",
+    "4401": "token_invalid_expired_or_used",
+    "4404": "session_missing_or_terminal",
+    "4409": "session_not_assigned",
+    "4410": "attachment_taken_over",
+    "4500": "relay_unavailable"
+  }
+}

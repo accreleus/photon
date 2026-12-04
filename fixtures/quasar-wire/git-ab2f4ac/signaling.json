@@ -1,0 +1,53 @@
+{
+  "frames": [
+    { "name": "video-offer", "direction": "host_to_client", "value": { "type": "offer", "sdp_fixture": "sdp/video-h264-abr-fec.sdp", "pc": "video" } },
+    { "name": "audio-offer", "direction": "host_to_client", "value": { "type": "offer", "sdp_fixture": "sdp/audio-mic.sdp", "pc": "audio" } },
+    { "name": "legacy-default-video-offer", "direction": "host_to_client", "value": { "type": "offer", "sdp_fixture": "sdp/video-h264-basic.sdp" } },
+    { "name": "video-answer", "direction": "client_to_host", "value": { "type": "answer", "sdp_fixture": "sdp/video-h264-answer.sdp", "pc": "video" } },
+    { "name": "audio-answer", "direction": "client_to_host", "value": { "type": "answer", "sdp_fixture": "sdp/audio-mic-answer.sdp", "pc": "audio" } },
+    { "name": "video-ice", "direction": "both", "value": { "type": "ice", "candidate": { "candidate": "<redacted-candidate>", "sdpMid": "0", "sdpMLineIndex": 0 }, "pc": "video" } },
+    { "name": "audio-ice", "direction": "both", "value": { "type": "ice", "candidate": { "candidate": "<redacted-candidate>", "sdpMid": "0", "sdpMLineIndex": 0 }, "pc": "audio" } },
+    { "name": "restart-video", "direction": "client_to_host", "value": { "type": "restart_ice", "pc": "video" } },
+    { "name": "restart-audio", "direction": "client_to_host", "value": { "type": "restart_ice", "pc": "audio" } },
+    { "name": "diagnostic", "direction": "both", "value": { "type": "error", "message": "fixture diagnostic" } },
+    { "name": "takeover-abandoned-video", "direction": "host_to_client", "value": { "type": "error", "pc": "video", "code": "takeover_abandoned", "message": "fixture takeover abandoned" } },
+    { "name": "takeover-abandoned-audio", "direction": "host_to_client", "value": { "type": "error", "pc": "audio", "code": "takeover_abandoned", "message": "fixture takeover abandoned" } },
+    { "name": "takeover-rate-limited-video", "direction": "host_to_client", "value": { "type": "error", "pc": "video", "code": "takeover_rate_limited", "message": "fixture takeover rate limited" } },
+    { "name": "takeover-rate-limited-audio", "direction": "host_to_client", "value": { "type": "error", "pc": "audio", "code": "takeover_rate_limited", "message": "fixture takeover rate limited" } },
+    { "name": "taken-over", "direction": "host_to_client", "value": { "type": "error", "code": "taken_over", "message": "fixture taken over" } },
+    { "name": "unknown-error-code", "direction": "host_to_client", "value": { "type": "error", "code": "fixture_future_code", "message": "fixture unknown code" } },
+    { "name": "graceful-end", "direction": "both", "value": { "type": "bye" } }
+  ],
+  "recovery_sequences": [
+    {
+      "name": "buffered-video-offer-suppression",
+      "steps": [
+        { "receive": { "type": "offer", "sdp_fixture": "sdp/video-h264-basic.sdp", "pc": "video" } },
+        { "send": { "type": "restart_ice", "pc": "video" } },
+        { "expect": { "host_offer_count": 1, "reason": "first restart suppressed while video offer is outstanding" } },
+        { "send": { "type": "restart_ice", "pc": "video" } },
+        { "receive": { "type": "offer", "sdp_fixture": "sdp/video-h264-basic.sdp", "pc": "video" } },
+        { "expect": { "host_offer_count": 2, "reason": "second pre-answer restart fails open" } },
+        { "send": { "type": "answer", "sdp_fixture": "sdp/video-h264-answer.sdp", "pc": "video" } },
+        { "send": { "type": "restart_ice", "pc": "video" } },
+        { "receive": { "type": "offer", "sdp_fixture": "sdp/video-h264-basic.sdp", "pc": "video" } },
+        { "expect": { "host_offer_count": 3, "reason": "answer reopens video restart path" } }
+      ]
+    },
+    {
+      "name": "audio-restart-is-independent",
+      "steps": [
+        { "send": { "type": "restart_ice", "pc": "audio" } },
+        { "receive": { "type": "offer", "sdp_fixture": "sdp/audio-mic.sdp", "pc": "audio" } },
+        { "expect": { "video_host_offer_count": 0, "audio_host_offer_count": 1 } }
+      ]
+    }
+  ],
+  "reattach": {
+    "same_session": true,
+    "fresh_token": true,
+    "rebuild_peer_connections": true,
+    "established_pipeline_requests": ["restart_ice:video", "restart_ice:audio"],
+    "contract_clarification": "https://github.com/accreleus/quasar-protocol/issues/17"
+  }
+}

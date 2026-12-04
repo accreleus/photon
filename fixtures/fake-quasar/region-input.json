@@ -1,0 +1,34 @@
+{
+  "region": {
+    "language": "en-US",
+    "region_format": "en-US",
+    "timezone": "Europe/London"
+  },
+  "input": {
+    "mouse_sensitivity": 1.0,
+    "raw_mouse": true,
+    "flip_scroll": false,
+    "nintendo_layout": false,
+    "keyboard": {
+      "layout": "us",
+      "variant": ""
+    }
+  },
+  "defaults": {
+    "region": {
+      "language": "en-US",
+      "region_format": "en-US",
+      "timezone": "UTC"
+    },
+    "input": {
+      "mouse_sensitivity": 1.0,
+      "raw_mouse": false,
+      "flip_scroll": false,
+      "nintendo_layout": false,
+      "keyboard": {
+        "layout": "us",
+        "variant": ""
+      }
+    }
+  }
+}

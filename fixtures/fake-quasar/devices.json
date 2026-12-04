@@ -1,0 +1,50 @@
+{
+  "devices": [
+    {
+      "id": "d0000000-0000-4000-8000-000000000003",
+      "name": "This Mac (made up)",
+      "device_key": "fake-device-key-this-mac",
+      "first_seen_at": "2026-11-14T09:00:00Z",
+      "last_seen_at": "2026-11-25T08:00:00Z",
+      "current": true,
+      "trusted": true,
+      "active_session_id": null,
+      "capabilities": {
+        "client_name": "photon",
+        "codecs": [
+          "h264",
+          "h265",
+          "av1"
+        ]
+      }
+    },
+    {
+      "id": "d0000000-0000-4000-8000-000000000001",
+      "name": "Living-room Mac",
+      "device_key": null,
+      "first_seen_at": "2026-02-01T18:00:00Z",
+      "last_seen_at": "2026-11-23T20:15:00Z",
+      "current": false,
+      "trusted": true,
+      "active_session_id": "c0000000-0000-4000-8000-000000000101",
+      "capabilities": {
+        "client_name": "photon",
+        "codecs": [
+          "h264",
+          "h265"
+        ]
+      }
+    },
+    {
+      "id": "d0000000-0000-4000-8000-000000000002",
+      "name": "Browser (made up)",
+      "device_key": null,
+      "first_seen_at": "2026-05-10T12:00:00Z",
+      "last_seen_at": "2026-11-01T08:30:00Z",
+      "current": false,
+      "trusted": false,
+      "active_session_id": null,
+      "capabilities": {}
+    }
+  ]
+}

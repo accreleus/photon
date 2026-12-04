@@ -1,0 +1,4 @@
+# Regenerable previews: python3 generate.py
+/png/
+/layers/**/*.png
+/.tmp/

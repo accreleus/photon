@@ -1,0 +1,10 @@
+{
+  "name": "bench",
+  "mode": "lab",
+  "scenarios": [
+    { "scenario": "sign-in" },
+    { "scenario": "library", "params": { "min_apps": 1 } },
+    { "scenario": "bench", "params": { "app": "quasar-benchapp", "warmup_s": 10, "presses": 30, "press_every_ms": 1000, "hold_s": 60, "min_decoded": 1000, "step_timeout_s": 120 } },
+    { "scenario": "stop", "params": { "verdict": true } }
+  ]
+}

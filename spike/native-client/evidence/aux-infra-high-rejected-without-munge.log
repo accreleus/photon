@@ -1,0 +1,35 @@
+=== P9-03 native libwebrtc answerer spike (libwebrtc m137) ===
+stack=aux-infra api=http://192.0.2.8:8080
+auth: logged in as p9-03-native@quasar.local
+capability report: POST /v1/me/devices -> 200 OK
+app: Quasar Bench: Ball -> e0656059-2b77-4135-ba24-f39b0c389cce
+launch: sid=f5a78997-a07a-42c1-a736-b44c533293c6 server-side h264_profile=high 1920x1080@60 profile_id=None
+signaling: ws://192.0.2.8:8080/v1/signal?token=<token>
+session state: starting
+session state: running
+ws: connected
+<- offer (#1); offer H.264 profile-level-id=Some("64002a (high)")
+  offer| m=video 9 UDP/TLS/RTP/SAVPF 96 97
+  offer| a=fmtp:96 packetization-mode=1;sprop-parameter-sets=J2QAKqxyIB4Aifl/8AAQABEAAAMAAQAAAwB4nwiEbg==,KO48MA==;profile-level-id=64002a;level-asymmetry-allowed=1
+  offer| m=audio 0 UDP/TLS/RTP/SAVPF 111
+  offer| m=application 0 UDP/DTLS/SCTP webrtc-datachannel
+on_track: VIDEO webrtctransceiver16
+on_track: AUDIO webrtctransceiver17
+-> answer; answer H.264 profile-level-id=None
+  answer| m=video 0 UDP/TLS/RTP/SAVPF 0
+  answer| m=audio 9 UDP/TLS/RTP/SAVPF 111
+  answer| m=application 9 UDP/DTLS/SCTP webrtc-datachannel
+cleanup: DELETE session f5a78997-a07a-42c1-a736-b44c533293c6 -> 202 Accepted
+{
+  "audio_track_present": true,
+  "first_video_frame_ms": null,
+  "frame_dims": null,
+  "ice_connected": false,
+  "negotiated_answer_h264": null,
+  "negotiated_offer_h264": "64002a (high)",
+  "offers_received": 1,
+  "server_h264_profile": "high",
+  "stack": "aux-infra",
+  "sustained_fps": 0.0,
+  "video_frames_decoded": 0
+}

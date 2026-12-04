@@ -1,0 +1,71 @@
+[package]
+name = "fake-quasar"
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/accreleus/photon"
+description = "A fake Quasar control plane for offline Photon runs: recorded /v1 responses, artwork and scripted launch scenarios over HTTPS on 127.0.0.1."
+publish = false
+
+[lib]
+name = "fake_quasar"
+path = "src/lib.rs"
+
+# `fake-quasar [--port N] [--fixtures DIR] [--token T] [--catalogue N [--seed S]] [--art-cache DIR]
+# [--art-latency-ms …]`: serve, and print one JSON line with the address, the leaf's SHA-256 and
+# the token (README).
+[[bin]]
+name = "fake-quasar"
+path = "src/main.rs"
+
+# `fake-quasar-artwork [DIR]`: write the deterministic artwork into DIR (default
+# `fixtures/fake-quasar/artwork`) and print which app gets which file.
+[[bin]]
+name = "fake-quasar-artwork"
+path = "src/bin/artwork.rs"
+
+# `fake-quasar-sgdb [--apps N] [--key-file PATH] [--cache DIR] [--details]`: fetch Steam's
+# top-selling games and their SteamGridDB art into the local dev cache, outside the repository,
+# for `fake-quasar --real` (README, "Real catalogue").
+[[bin]]
+name = "fake-quasar-sgdb"
+path = "src/bin/sgdb.rs"
+
+[lints.clippy]
+all = "warn"
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "service"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# The self-signed leaf, made at start. `ring`, like every other rustls user in this tree.
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring", "pem"] }
+serde_json = "1"
+sha2 = "0.10"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+# The artwork generator's PNG encoder (the version `image` already brings in).
+png = "0.18"
+# The catalogue mode's full-size artwork: JPEG, PNG and WebP encoders (the version and codecs the
+# shell already links through gpui and core).
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+# A throttled artwork body (`--art-bandwidth-kbps`); axum already brings it in.
+futures-util = { version = "0.3", default-features = false }
+# The `pyrowave` scenario's WebTransport agent (OF2-P): core's scripted agent and PyroWave
+# bitstream parsing. No media engine, no default features.
+quasar-client-core = { path = "../../../core", default-features = false, features = ["webtransport-agent"] }
+base64 = "0.22"
+
+# `fake-quasar-sgdb`, the real-catalogue fetcher (dev only): Steam's store and SteamGridDB over
+# HTTPS, rustls with the public roots, as the rest of the tree.
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls-manual-roots"] }
+webpki-roots = "1"
+
+[dev-dependencies]
+# Fixtures are checked against core's generated contract types, and the scenarios run through
+# core's real client and player over core's own HTTPS transport.
+quasar-client-core = { path = "../../../core", default-features = false, features = ["http-client", "fake-engine"] }
+serde = { version = "1", features = ["derive"] }

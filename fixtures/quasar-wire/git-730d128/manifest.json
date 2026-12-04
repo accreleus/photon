@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "compatibility": "current",
+  "protocol": {
+    "label": "git-730d128",
+    "revision": "730d128a2cafbe6b0098eacde34b0a3caedba9fc"
+  },
+  "quasar": {
+    "revision": "9474865c635a7a8f7ec9897c76b9f56f7dcce52b"
+  },
+  "derived_from": [
+    "protocol/control-api.md",
+    "protocol/signaling.md",
+    "protocol/input.md",
+    "protocol/openapi.yaml",
+    "control-plane/internal/session/ice_servers_test.go",
+    "control-plane/internal/signal/restart_ice_test.go",
+    "control-plane/internal/signal/takeover_test.go",
+    "node-agent/src/session/signaling.rs",
+    "node-agent/src/session/input.rs",
+    "node-agent/src/session/pipeline/codec_chain.rs",
+    "node-agent/src/session/pipeline/mic_branch.rs",
+    "node-agent/src/session/pipeline/webrtc.rs"
+  ],
+  "previous_compatible": "git-ab2f4ac",
+  "upstream_discrepancies": [
+    "https://github.com/accreleus/quasar-protocol/issues/16",
+    "https://github.com/accreleus/quasar-protocol/issues/17"
+  ],
+  "provenance": {
+    "derived_by": "scripts/check/derive-wire-fixtures.py",
+    "derived": {
+      "signaling.json:frames[].value": "protocol/signaling.md Messages + pc amendment + amendments 42 and 54 (error code and pc)",
+      "control.json:websocket_close_codes": "protocol/signaling.md WebSocket close codes",
+      "control.json:signaling_coordinates[].value": "protocol/openapi.yaml SignalingCoords",
+      "input.json:messages": "protocol/input.md Messages + T7",
+      "input.json:channel": "node-agent/src/session/pipeline.rs input_data_channel_init",
+      "input.json:messages[pong-without-tc]": "node-agent/src/session/pipeline/webrtc.rs on-message-string"
+    },
+    "hand_authored": [
+      "sdp/*.sdp"
+    ],
+    "hand_authored_reason": "There is no machine-readable source for an SDP body: signaling.md describes the message envelope, not the media sections inside it, and the agent builds its SDP through GStreamer at runtime. These are typed by hand, and normalized against sdp/signatures.json by scripts/check/check-wire-fixtures.sh."
+  }
+}

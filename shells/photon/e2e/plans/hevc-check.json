@@ -1,0 +1,12 @@
+{
+  "name": "hevc-check",
+  "mode": "lab",
+  "scenarios": [
+    { "scenario": "sign-in" },
+    { "scenario": "library", "params": { "min_apps": 1 } },
+    { "scenario": "launch-hold", "params": { "app": "default", "codec": "hevc", "capture_stream_mb": 64, "hold_s": 120, "screenshot_every_s": 2, "frames_at_least": 30, "step_timeout_s": 120 } },
+    { "scenario": "stop", "params": { "verdict": true } },
+    { "scenario": "launch-hold", "params": { "app": "default", "codec": "av1", "hold_s": 120, "screenshot_every_s": 2, "frames_at_least": 30, "step_timeout_s": 120 } },
+    { "scenario": "stop", "params": { "verdict": true } }
+  ]
+}

@@ -1,0 +1,475 @@
+{
+  "recommended_id": "balanced-1080p60",
+  "confidence": "high",
+  "notes": [],
+  "profiles": [
+    {
+      "id": "balanced-1080p60",
+      "display_name": "Balanced",
+      "description": "1080p at 60 fps.",
+      "nominal": {
+        "width": 1920,
+        "height": 1080,
+        "fps": 60,
+        "bitrate_kbps": 15000
+      },
+      "eligibility": "eligible",
+      "reasons": [],
+      "rungs": [
+        {
+          "id": "balanced-h265-1080p60",
+          "display_name": "HEVC 1080p60",
+          "codec": "hevc",
+          "width": 1920,
+          "height": 1080,
+          "fps": 60,
+          "h264_profile": "high",
+          "nominal_bitrate_kbps": 12000,
+          "min_offer_bandwidth_kbps": 4000,
+          "recommended_offer_bandwidth_kbps": 12000,
+          "headroom_factor": 1.3,
+          "abr_floor_kbps": 3000,
+          "max_startup_rtt_ms": 80,
+          "min_decode_height": 1080,
+          "high_refresh_display": "none",
+          "hardware_encoder_required": true,
+          "browser_client": "recommended",
+          "playout0_ms": 40,
+          "visibility": "user",
+          "position": 1,
+          "eligibility": "eligible",
+          "reasons": [],
+          "used_by": [],
+          "warnings": []
+        },
+        {
+          "id": "balanced-h264-1080p60",
+          "display_name": "H264 1080p60",
+          "codec": "h264",
+          "width": 1920,
+          "height": 1080,
+          "fps": 60,
+          "h264_profile": "high",
+          "nominal_bitrate_kbps": 15000,
+          "min_offer_bandwidth_kbps": 5000,
+          "recommended_offer_bandwidth_kbps": 15000,
+          "headroom_factor": 1.3,
+          "abr_floor_kbps": 3750,
+          "max_startup_rtt_ms": 80,
+          "min_decode_height": 1080,
+          "high_refresh_display": "none",
+          "hardware_encoder_required": true,
+          "browser_client": "recommended",
+          "playout0_ms": 40,
+          "visibility": "user",
+          "position": 2,
+          "eligibility": "eligible",
+          "reasons": [],
+          "used_by": [],
+          "warnings": []
+        },
+        {
+          "id": "balanced-h264-720p60",
+          "display_name": "H264 720p60",
+          "codec": "h264",
+          "width": 1280,
+          "height": 720,
+          "fps": 60,
+          "h264_profile": "high",
+          "nominal_bitrate_kbps": 8000,
+          "min_offer_bandwidth_kbps": 2666,
+          "recommended_offer_bandwidth_kbps": 8000,
+          "headroom_factor": 1.3,
+          "abr_floor_kbps": 2000,
+          "max_startup_rtt_ms": 80,
+          "min_decode_height": 720,
+          "high_refresh_display": "none",
+          "hardware_encoder_required": true,
+          "browser_client": "recommended",
+          "playout0_ms": 40,
+          "visibility": "user",
+          "position": 3,
+          "eligibility": "eligible",
+          "reasons": [],
+          "used_by": [],
+          "warnings": []
+        }
+      ]
+    },
+    {
+      "id": "crisp-1440p60",
+      "display_name": "Crisp",
+      "description": "1440p at 60 fps.",
+      "nominal": {
+        "width": 2560,
+        "height": 1440,
+        "fps": 60,
+        "bitrate_kbps": 24000
+      },
+      "eligibility": "eligible",
+      "reasons": [],
+      "rungs": [
+        {
+          "id": "crisp-hevc-1440p60",
+          "display_name": "HEVC 1440p60",
+          "codec": "hevc",
+          "width": 2560,
+          "height": 1440,
+          "fps": 60,
+          "h264_profile": "high",
+          "nominal_bitrate_kbps": 20000,
+          "min_offer_bandwidth_kbps": 6666,
+          "recommended_offer_bandwidth_kbps": 20000,
+          "headroom_factor": 1.3,
+          "abr_floor_kbps": 5000,
+          "max_startup_rtt_ms": 80,
+          "min_decode_height": 1440,
+          "high_refresh_display": "none",
+          "hardware_encoder_required": true,
+          "browser_client": "recommended",
+          "playout0_ms": 40,
+          "visibility": "user",
+          "position": 1,
+          "eligibility": "eligible",
+          "reasons": [],
+          "used_by": [],
+          "warnings": []
+        },
+        {
+          "id": "crisp-h264-1440p60",
+          "display_name": "H264 1440p60",
+          "codec": "h264",
+          "width": 2560,
+          "height": 1440,
+          "fps": 60,
+          "h264_profile": "high",
+          "nominal_bitrate_kbps": 28000,
+          "min_offer_bandwidth_kbps": 9333,
+          "recommended_offer_bandwidth_kbps": 28000,
+          "headroom_factor": 1.3,
+          "abr_floor_kbps": 7000,
+          "max_startup_rtt_ms": 80,
+          "min_decode_height": 1440,
+          "high_refresh_display": "none",
+          "hardware_encoder_required": true,
+          "browser_client": "recommended",
+          "playout0_ms": 40,
+          "visibility": "user",
+          "position": 2,
+          "eligibility": "ineligible",
+          "reasons": [
+            {
+              "code": "bandwidth_too_low",
+              "message": "The measured connection is too slow for H.264 at 1440p."
+            }
+          ],
+          "used_by": [],
+          "warnings": []
+        }
+      ]
+    },
+    {
+      "id": "smooth-1080p120",
+      "display_name": "Smooth",
+      "description": "1080p at 120 fps for fast games.",
+      "nominal": {
+        "width": 1920,
+        "height": 1080,
+        "fps": 120,
+        "bitrate_kbps": 25000
+      },
+      "eligibility": "risky",
+      "reasons": [
+        {
+          "code": "display_refresh_too_low",
+          "message": "This display refreshes at 60 Hz; 120 fps will not all be shown."
+        }
+      ],
+      "rungs": [
+        {
+          "id": "smooth-hevc-1080p120",
+          "display_name": "HEVC 1080p120",
+          "codec": "hevc",
+          "width": 1920,
+          "height": 1080,
+          "fps": 120,
+          "h264_profile": "high",
+          "nominal_bitrate_kbps": 22000,
+          "min_offer_bandwidth_kbps": 7333,
+          "recommended_offer_bandwidth_kbps": 22000,
+          "headroom_factor": 1.3,
+          "abr_floor_kbps": 5500,
+          "max_startup_rtt_ms": 80,
+          "min_decode_height": 1080,
+          "high_refresh_display": "recommended",
+          "hardware_encoder_required": true,
+          "browser_client": "recommended",
+          "playout0_ms": 40,
+          "visibility": "user",
+          "position": 1,
+          "eligibility": "risky",
+          "reasons": [
+            {
+              "code": "display_refresh_too_low",
+              "message": "This display refreshes at 60 Hz; 120 fps will not all be shown."
+            }
+          ],
+          "used_by": [],
+          "warnings": []
+        },
+        {
+          "id": "smooth-h264-1080p120",
+          "display_name": "H264 1080p120",
+          "codec": "h264",
+          "width": 1920,
+          "height": 1080,
+          "fps": 120,
+          "h264_profile": "high",
+          "nominal_bitrate_kbps": 25000,
+          "min_offer_bandwidth_kbps": 8333,
+          "recommended_offer_bandwidth_kbps": 25000,
+          "headroom_factor": 1.3,
+          "abr_floor_kbps": 6250,
+          "max_startup_rtt_ms": 80,
+          "min_decode_height": 1080,
+          "high_refresh_display": "recommended",
+          "hardware_encoder_required": true,
+          "browser_client": "recommended",
+          "playout0_ms": 40,
+          "visibility": "user",
+          "position": 2,
+          "eligibility": "risky",
+          "reasons": [
+            {
+              "code": "display_refresh_too_low",
+              "message": "This display refreshes at 60 Hz; 120 fps will not all be shown."
+            }
+          ],
+          "used_by": [],
+          "warnings": []
+        }
+      ]
+    },
+    {
+      "id": "sharp-4k60",
+      "display_name": "Sharp",
+      "description": "2160p at 60 fps.",
+      "nominal": {
+        "width": 3840,
+        "height": 2160,
+        "fps": 60,
+        "bitrate_kbps": 45000
+      },
+      "eligibility": "ineligible",
+      "reasons": [
+        {
+          "code": "bandwidth_too_low",
+          "message": "The measured connection is too slow for 4K."
+        }
+      ],
+      "rungs": [
+        {
+          "id": "sharp-av1-2160p60",
+          "display_name": "AV1 2160p60",
+          "codec": "av1",
+          "width": 3840,
+          "height": 2160,
+          "fps": 60,
+          "h264_profile": "high",
+          "nominal_bitrate_kbps": 35000,
+          "min_offer_bandwidth_kbps": 11666,
+          "recommended_offer_bandwidth_kbps": 35000,
+          "headroom_factor": 1.3,
+          "abr_floor_kbps": 8750,
+          "max_startup_rtt_ms": 80,
+          "min_decode_height": 2160,
+          "high_refresh_display": "none",
+          "hardware_encoder_required": true,
+          "browser_client": "recommended",
+          "playout0_ms": 40,
+          "visibility": "user",
+          "position": 1,
+          "eligibility": "ineligible",
+          "reasons": [
+            {
+              "code": "bandwidth_too_low",
+              "message": "The measured connection is too slow for 4K."
+            }
+          ],
+          "used_by": [],
+          "warnings": []
+        },
+        {
+          "id": "sharp-hevc-2160p60",
+          "display_name": "HEVC 2160p60",
+          "codec": "hevc",
+          "width": 3840,
+          "height": 2160,
+          "fps": 60,
+          "h264_profile": "high",
+          "nominal_bitrate_kbps": 40000,
+          "min_offer_bandwidth_kbps": 13333,
+          "recommended_offer_bandwidth_kbps": 40000,
+          "headroom_factor": 1.3,
+          "abr_floor_kbps": 10000,
+          "max_startup_rtt_ms": 80,
+          "min_decode_height": 2160,
+          "high_refresh_display": "none",
+          "hardware_encoder_required": true,
+          "browser_client": "recommended",
+          "playout0_ms": 40,
+          "visibility": "user",
+          "position": 2,
+          "eligibility": "ineligible",
+          "reasons": [
+            {
+              "code": "bandwidth_too_low",
+              "message": "The measured connection is too slow for 4K."
+            }
+          ],
+          "used_by": [],
+          "warnings": []
+        },
+        {
+          "id": "sharp-h264-2160p60",
+          "display_name": "H264 2160p60",
+          "codec": "h264",
+          "width": 3840,
+          "height": 2160,
+          "fps": 60,
+          "h264_profile": "high",
+          "nominal_bitrate_kbps": 45000,
+          "min_offer_bandwidth_kbps": 15000,
+          "recommended_offer_bandwidth_kbps": 45000,
+          "headroom_factor": 1.3,
+          "abr_floor_kbps": 11250,
+          "max_startup_rtt_ms": 80,
+          "min_decode_height": 2160,
+          "high_refresh_display": "none",
+          "hardware_encoder_required": true,
+          "browser_client": "recommended",
+          "playout0_ms": 40,
+          "visibility": "user",
+          "position": 3,
+          "eligibility": "ineligible",
+          "reasons": [
+            {
+              "code": "bandwidth_too_low",
+              "message": "The measured connection is too slow for 4K."
+            }
+          ],
+          "used_by": [],
+          "warnings": []
+        }
+      ]
+    },
+    {
+      "id": "lite-720p60",
+      "display_name": "Lite",
+      "description": "720p at 60 fps.",
+      "nominal": {
+        "width": 1280,
+        "height": 720,
+        "fps": 60,
+        "bitrate_kbps": 8000
+      },
+      "eligibility": "eligible",
+      "reasons": [],
+      "rungs": [
+        {
+          "id": "lite-hevc-720p60",
+          "display_name": "HEVC 720p60",
+          "codec": "hevc",
+          "width": 1280,
+          "height": 720,
+          "fps": 60,
+          "h264_profile": "high",
+          "nominal_bitrate_kbps": 6000,
+          "min_offer_bandwidth_kbps": 2000,
+          "recommended_offer_bandwidth_kbps": 6000,
+          "headroom_factor": 1.3,
+          "abr_floor_kbps": 1500,
+          "max_startup_rtt_ms": 80,
+          "min_decode_height": 720,
+          "high_refresh_display": "none",
+          "hardware_encoder_required": true,
+          "browser_client": "recommended",
+          "playout0_ms": 40,
+          "visibility": "user",
+          "position": 1,
+          "eligibility": "eligible",
+          "reasons": [],
+          "used_by": [],
+          "warnings": []
+        },
+        {
+          "id": "lite-h264-720p60",
+          "display_name": "H264 720p60",
+          "codec": "h264",
+          "width": 1280,
+          "height": 720,
+          "fps": 60,
+          "h264_profile": "high",
+          "nominal_bitrate_kbps": 8000,
+          "min_offer_bandwidth_kbps": 2666,
+          "recommended_offer_bandwidth_kbps": 8000,
+          "headroom_factor": 1.3,
+          "abr_floor_kbps": 2000,
+          "max_startup_rtt_ms": 80,
+          "min_decode_height": 720,
+          "high_refresh_display": "none",
+          "hardware_encoder_required": true,
+          "browser_client": "recommended",
+          "playout0_ms": 40,
+          "visibility": "user",
+          "position": 2,
+          "eligibility": "eligible",
+          "reasons": [],
+          "used_by": [],
+          "warnings": []
+        }
+      ]
+    },
+    {
+      "id": "saver-720p30",
+      "display_name": "Saver",
+      "description": "720p at 30 fps, for a slow connection.",
+      "nominal": {
+        "width": 1280,
+        "height": 720,
+        "fps": 30,
+        "bitrate_kbps": 4000
+      },
+      "eligibility": "eligible",
+      "reasons": [],
+      "rungs": [
+        {
+          "id": "saver-h264-720p30",
+          "display_name": "H264 720p30",
+          "codec": "h264",
+          "width": 1280,
+          "height": 720,
+          "fps": 30,
+          "h264_profile": "high",
+          "nominal_bitrate_kbps": 4000,
+          "min_offer_bandwidth_kbps": 1333,
+          "recommended_offer_bandwidth_kbps": 4000,
+          "headroom_factor": 1.3,
+          "abr_floor_kbps": 1000,
+          "max_startup_rtt_ms": 80,
+          "min_decode_height": 720,
+          "high_refresh_display": "none",
+          "hardware_encoder_required": true,
+          "browser_client": "recommended",
+          "playout0_ms": 40,
+          "visibility": "user",
+          "position": 1,
+          "eligibility": "eligible",
+          "reasons": [],
+          "used_by": [],
+          "warnings": []
+        }
+      ]
+    }
+  ]
+}

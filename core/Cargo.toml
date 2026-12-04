@@ -1,0 +1,324 @@
+[package]
+name = "quasar-client-core"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Shared Rust core for the Quasar native client (protocol, orchestration, media trait)."
+
+# The core is consumed three ways: as a Rust `lib` by the harness (P9-09) and any Rust
+# shell (egui), and as a `staticlib`/`cdylib` by the UniFFI-bound native shells (SwiftUI on
+# Apple, Compose on Android). UniFFI needs the dynamic + static archives; the plain `lib`
+# keeps `cargo test` / `cargo check` and downstream Rust crates (the harness) working.
+[lib]
+name = "quasar_client_core"
+crate-type = ["lib", "staticlib", "cdylib"]
+
+# A tiny binary that drives `uniffi-bindgen` against this crate's own proc-macro metadata.
+# Run as `cargo run --features cli --bin uniffi-bindgen -- …` (see scripts/build/build-ios-core.sh).
+# This is the canonical proc-macro-mode bindgen entrypoint — it pins the generator to the
+# exact `uniffi` version this crate links, so a global `uniffi-bindgen` cannot drift from it.
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi_bindgen.rs"
+required-features = ["cli"]
+
+[lints]
+workspace = true
+
+[features]
+# `cli` builds the `uniffi-bindgen` helper binary (pulls in uniffi's bindgen tooling). Off by
+# default so a plain `cargo build` / `cargo test` of the library stays lean.
+cli = ["uniffi/cli"]
+
+# The control-plane HTTP transport (`control_http`): a blocking `reqwest` client built over the
+# core's own trust policy (`tls_pin`), redirect rule (`server_url::is_allowed_redirect`) and
+# plain-HTTP gate, plus the certificate review a server is added with. For Rust shells and the
+# harness; the UniFFI shells bring their own transport through `FfiHttpTransport`.
+http-client = ["dep:reqwest"]
+
+# The library's artwork (`artwork`): which image a tile shows, at which `?w=`, and the cache that
+# fetches it through the control transport (unauthenticated), keeps it on disk and decodes it on
+# its own threads. For Rust shells; it needs the transport, so it implies `http-client`.
+artwork = ["http-client", "dep:image"]
+
+# The fake media engine (`media_fake`): the loader's events and synthetic frame metrics, with no
+# socket and no decoder. The harness's conformance runs and a shell's offline stack
+# (`shells/photon` feature `fake-engine`) use it. No dependencies of its own.
+#
+# Deliberately not refused in release builds here (the player shell refuses its own `fake-engine`
+# outside debug builds, `shells/photon/src/lib.rs`): the harness enables it as a normal dependency,
+# because its default adapters and `trace` without `candidate-gstreamer` run on this fake, and a
+# harness built `--release` for measurement runs must still build. It never reaches a shipped app:
+# nothing but the harness and that debug-only shell feature turns it on.
+fake-engine = []
+
+# NCR-05 GStreamer candidate: the Apple engine on macOS, and on iOS and tvOS over the official
+# GStreamer XCFramework's static archive (the same adapter; on iOS and tvOS its plugins are
+# registered statically and the decode claims come from fixture decodes, `tvos_probe`).
+gstreamer-macos = [
+    "dep:tokio",
+    "dep:tokio-tungstenite",
+    "dep:futures-util",
+    "dep:anyhow",
+    "dep:native-tls",
+    "dep:objc2",
+    "dep:objc2-foundation",
+    "dep:objc2-core-foundation",
+    "dep:objc2-metal",
+    "dep:objc2-quartz-core",
+    # NCR-21 zero-copy present: CVMetalTextureCache binding over the VideoToolbox IOSurface,
+    # plus `block2` for `MTLDrawable.addPresentedHandler:` (on-screen present cadence).
+    "dep:objc2-core-video",
+    # OF2-P: the PyroWave decoder writes into an IOSurface-backed `CVPixelBuffer`.
+    "dep:objc2-io-surface",
+    "dep:block2",
+    "dep:gst",
+    "dep:gst-app",
+    "dep:gst-sdp",
+    "dep:gst-video",
+    "dep:gst-webrtc",
+    "dep:gst-rtp",
+]
+
+# tvOS only: register Photon's patched `applemedia` (linked by scripts/build/build-tvos-core.sh from
+# scripts/build/build-gstreamer-patched-tvos.sh) instead of the official framework's stock plugin.
+tvos-patched-applemedia = ["gstreamer-macos"]
+
+# OF2-P (`docs/spec/photon-pyrowave-webtransport.md`): the WebTransport media client
+# (`webtransport`): trust, the control stream, datagram demux, PyroWave and access-unit
+# reassembly, feedback and input routing. Pure Rust on quinn and rustls; no system dependency.
+webtransport = ["dep:tokio", "dep:wtransport"]
+# The scripted WebTransport agent (`webtransport::agent`) that fake-quasar serves and core's
+# integration tests drive: hello/hello_ack, PyroWave packing per amendment 55, audio and faults.
+# Dev and test only; it never reaches a shipped app.
+webtransport-agent = ["webtransport", "dep:rcgen", "dep:time"]
+
+# NCR-08 Linux GStreamer engine. Shares the whole platform-neutral engine with `gstreamer-macos`
+# — signaling, playout, NACK/FEC, audio/mic branch shape, recovery, stats — and swaps only the
+# platform adapter: nvcodec/VA hardware decoders, PulseAudio/PipeWire, and one of two
+# presentation tails: the decoder's dmabufs on the shell's Wayland subsurface
+# (`zwp_linux_dmabuf_v1`, `media_gstreamer::wayland_present`, the GPUI shell) or
+# `gtk4paintablesink` (the GTK shell). It deliberately does NOT pull in objc2 or Metal. The Wayland
+# crates are Linux-only target dependencies, so naming this feature on another target compiles
+# nothing of it.
+gstreamer-linux = [
+    "dep:tokio",
+    "dep:tokio-tungstenite",
+    "dep:futures-util",
+    "dep:anyhow",
+    "dep:native-tls",
+    "dep:gst",
+    "dep:gst-app",
+    "dep:gst-sdp",
+    "dep:gst-video",
+    "dep:gst-webrtc",
+    "dep:gst-rtp",
+    "dep:gst-allocators",
+    "dep:wayland-client",
+    "dep:wayland-backend",
+    "dep:wayland-protocols",
+    "dep:libc",
+]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regress = "0.11.1"
+thiserror = "2"
+uniffi = { version = "0.31" }
+
+# Types the generated OpenAPI models (`api::generated`, Track A3) render `format: uuid` and
+# `format: date-time` fields as. Pure-Rust, no system deps; both carry `serde` so the models
+# round-trip on the wire. Converted to `String` at the UniFFI boundary (see `control`/`ffi`).
+uuid = { version = "1", features = ["serde", "v4"] }
+# Wipes the passwords a change carries when the policy drops them (P06-097). Already in the
+# graph through rustls; pure Rust, no default features needed.
+zeroize = "1"
+
+# --- signaling transport trust (#102) -------------------------------------------------
+# Deliberately NOT feature-gated. The per-server trust policy is what makes self-hosting work,
+# and a build where it is compiled out is a build where the signaling socket silently falls back
+# to system-roots-only — the exact split between the two halves of one connection that #102 is
+# about. All pure Rust; no system dependency is added.
+rustls = { version = "0.23", default-features = false, features = [
+    "ring",
+    "std",
+    "tls12",
+    "logging",
+] }
+rustls-pki-types = "1"
+webpki-roots = "0.26"
+sha2 = "0.10"
+# PEM -> DER for `tls_pin::der_from_pem` (CONNECT-SPEC Step 1: derive a pin from the body of
+# `GET /v1/tls/certificate.pem` when the server has no `X-Quasar-Certificate-Fingerprint` header
+# yet). A direct dependency rather than hand-rolling base64.
+base64 = "0.22"
+# Reads the pinned leaf's own validity window. The pin path deliberately bypasses chain building,
+# so without this nothing would ever notice that a pinned certificate has expired.
+x509-parser = "0.18"
+chrono = { version = "0.4", default-features = false, features = ["serde", "clock"] }
+
+# --- http-client --------------------------------------------------------------------------
+# The `HttpTransport` seam is synchronous, so a blocking client fits and no async runtime is
+# exposed. `rustls-tls-manual-roots` gives reqwest no root store of its own: the whole TLS
+# configuration comes from `tls_pin::client_config`, the same function the engine's signaling
+# socket is built from (#102/#110). Same version and features as the harness and `shells/linux`.
+reqwest = { version = "0.12", optional = true, default-features = false, features = [
+    "blocking",
+    "json",
+    "rustls-tls-manual-roots",
+] }
+
+# --- artwork ------------------------------------------------------------------------------
+# Decodes the three types `GET /v1/artwork/{asset}` serves. The version and codecs the GPUI shell
+# already links (gpui's own `image`), so no second copy is compiled there.
+image = { version = "0.25", optional = true, default-features = false, features = [
+    "jpeg",
+    "png",
+    "webp",
+] }
+
+# --- webtransport ----------------------------------------------------------------------
+# The WebTransport client (OF2-P section 2): MIT OR Apache-2.0, quinn 0.11 and rustls 0.23 with
+# the `ring` provider this crate already uses. No default features: no self-signed generator,
+# no aws-lc.
+wtransport = { version = "0.7.2", optional = true, default-features = false, features = ["ring", "quinn"] }
+
+# The scripted agent's self-signed P-256 leaf (`webtransport-agent` only; also a dev-dependency).
+rcgen = { version = "0.14", optional = true }
+time = { version = "0.3", optional = true }
+
+# --- gstreamer-macos / gstreamer-linux optional deps ------------------------------------
+# All optional and only activated by a `gstreamer-*` feature; absent from the default build.
+tokio = { version = "1", features = ["full"], optional = true }
+tokio-tungstenite = { version = "0.24", features = [
+    "native-tls",
+    # `Connector::Rustls`, so the signaling socket can be handed the per-server trust policy
+    # (#102) instead of the system store alone.
+    "rustls-tls-webpki-roots",
+], optional = true }
+native-tls = { version = "0.2", optional = true }
+futures-util = { version = "0.3", optional = true }
+anyhow = { version = "1", optional = true }
+# URL parsing for the signaling endpoint. Deliberately NOT optional: `authenticated_websocket_url`
+# is the only token-handling helper in the crate, and gating it behind the macOS media features
+# kept it out of the default build and out of every policy test (POL-30).
+url = { version = "2" }
+
+# --- NCR-05 GStreamer macOS candidate -----------------------------------------------
+gst = { package = "gstreamer", version = "0.25", optional = true, features = ["v1_28"] }
+gst-app = { package = "gstreamer-app", version = "0.25", optional = true, features = ["v1_28"] }
+gst-sdp = { package = "gstreamer-sdp", version = "0.25", optional = true, features = ["v1_28"] }
+gst-video = { package = "gstreamer-video", version = "0.25", optional = true, features = ["v1_28"] }
+gst-webrtc = { package = "gstreamer-webrtc", version = "0.25", optional = true, features = ["v1_28"] }
+# NCR-21 glass-to-glass: reading the sender's `abs-capture-time` one-byte RTP header extension off
+# the receive pad, before depayloading.
+gst-rtp = { package = "gstreamer-rtp", version = "0.25", optional = true, features = ["v1_28"] }
+
+# --- Apple Metal present (P9-06) — Apple-only, optional ---------------------------------
+# The real CAMetalLayer render surface. objc2 0.6 gives safe message-send bindings to Metal /
+# QuartzCore / Foundation. Only linked when `gstreamer-macos` is on; the module is additionally
+# `#[cfg(target_os = "macos")]`.
+objc2 = { version = "0.6", optional = true }
+objc2-foundation = { version = "0.3", optional = true, features = [
+    "NSObject",
+    # The GPU YUV→RGB convert (B2) compiles a Metal shader from an `NSString` source at runtime.
+    "NSString",
+    # The PyroWave decoder clears its coefficient buffer with a blit fill over an NSRange.
+    "NSRange",
+] }
+objc2-core-foundation = { version = "0.3", optional = true }
+objc2-metal = { version = "0.3", optional = true, features = [
+    "MTLDevice",
+    "MTLCommandQueue",
+    "MTLCommandBuffer",
+    "MTLCommandEncoder",
+    "MTLBlitCommandEncoder",
+    "MTLTexture",
+    "MTLPixelFormat",
+    "MTLTypes",
+    "MTLResource",
+    "MTLDrawable",
+    # GPU YUV→RGB convert (B2): runtime shader compile + a fullscreen-triangle render pipeline
+    # that samples the uploaded luma/chroma plane textures and does the BT.709 matrix on the GPU.
+    "MTLLibrary",
+    "MTLRenderPipeline",
+    "MTLRenderPass",
+    "MTLRenderCommandEncoder",
+    "MTLSampler",
+    # `newRenderPipelineStateWithDescriptor:error:` and `setRenderPipelineState:` are gated on it.
+    "MTLAllocation",
+    # The PyroWave decoder (`pyrowave::metal`): compute pipelines over device buffers.
+    "MTLBuffer",
+    "MTLComputePipeline",
+    "MTLComputeCommandEncoder",
+    # A texture over one plane of an IOSurface (`newTextureWithDescriptor:iosurface:plane:`).
+    "objc2-io-surface",
+    # NCR-21: `MTLDrawable.addPresentedHandler:` takes an Objective-C block, so the on-screen
+    # present-cadence measurement (`presentedTime`) needs the block bindings.
+    "block2",
+] }
+
+# NCR-21 — Objective-C block support, for the single `addPresentedHandler:` callback that
+# reports `CAMetalDrawable.presentedTime`. Pinned to the objc2 0.6 family.
+block2 = { version = "0.6", optional = true }
+objc2-quartz-core = { version = "0.3", optional = true, features = [
+    "CALayer",
+    "CAMetalLayer",
+    "objc2-metal",
+    "objc2-core-foundation",
+] }
+
+# NCR-21 — Core Video bindings for the zero-copy present path: the VideoToolbox decoder hands
+# GStreamer an IOSurface-backed `CVPixelBuffer`, and `CVMetalTextureCache` binds `MTLTexture`s
+# over that same surface with no plane copy. Same objc2 0.6 / *-0.3 family as the Metal bindings;
+# default features are off so only the Core Video pieces this path uses are compiled.
+objc2-core-video = { version = "0.3", optional = true, default-features = false, features = [
+    "std",
+    "CVBase",
+    # `CVGetCurrentHostTime` / `CVGetHostClockFrequency` — the clock `CAMetalDrawable.presentedTime`
+    # is expressed in, needed to turn a scanout timestamp into a wall clock for glass-to-glass.
+    "CVHostTime",
+    "CVBuffer",
+    "CVImageBuffer",
+    "CVPixelBuffer",
+    "CVMetalTexture",
+    "CVMetalTextureCache",
+    "CVReturn",
+    "objc2-metal",
+    # OF2-P: PyroWave frames are decoded into pooled NV12 pixel buffers, bound by IOSurface.
+    "CVPixelBufferPool",
+    "CVPixelBufferIOSurface",
+    "objc2-io-surface",
+] }
+objc2-io-surface = { version = "0.3", optional = true, default-features = false, features = [
+    "std",
+    "IOSurfaceRef",
+    "objc2-core-foundation",
+] }
+
+# --- gstreamer-linux: the Wayland present tail (`media_gstreamer::wayland_present`) ----------
+# Linux only, and optional (on with `gstreamer-linux`). A second wayland-client handle on the
+# shell's own `wl_display` (`Backend::from_foreign_display`, hence `client_system`: the system
+# libwayland GPUI's Linux platform links too), the decoder's dmabufs read off its buffers
+# (`gstreamer-allocators`), and `CLOCK_MONOTONIC`/`fstat` (`libc`). The versions are the ones
+# `gpui_linux` resolves to in `shells/photon/Cargo.lock`, so the shell links one copy of each.
+[target.'cfg(target_os = "linux")'.dependencies]
+gst-allocators = { package = "gstreamer-allocators", version = "0.25", optional = true, features = ["v1_28"] }
+wayland-client = { version = "0.31", optional = true }
+wayland-backend = { version = "0.3", optional = true, features = ["client_system"] }
+wayland-protocols = { version = "0.32", optional = true, features = ["client"] }
+libc = { version = "0.2", optional = true }
+
+[build-dependencies]
+uniffi = { version = "0.31", features = ["build"] }
+
+# Test-only: an in-process TLS server with a self-signed certificate, so the signaling connect's
+# trust decisions are asserted against a real handshake rather than against a mocked verifier
+# (#102).
+[dev-dependencies]
+rcgen = "0.14"
+# `rcgen::CertificateParams` validity bounds are `time::OffsetDateTime`.
+time = "0.3"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }

@@ -1,0 +1,284 @@
+#!/usr/bin/env bash
+# scripts/check/check-photon-macos.sh — the gate for the GPUI shell (shells/photon) on a Mac.
+#
+#   scripts/check/check-photon-macos.sh              everything (run before every photon PR)
+#   scripts/check/check-photon-macos.sh --no-bundle  skip building Photon.app
+#   scripts/check/check-photon-macos.sh --no-e2e     skip the offline e2e plans (step 7)
+#   PHOTON_SOAK=1 scripts/check/check-photon-macos.sh  also the short resource soak (step 7)
+#
+# Steps, in order (each fails the script):
+#   1. rustfmt --check
+#   2. clippy -D warnings: default features, then `snapshots`, then `automation`, then
+#      `automation,fake-engine`, then the `fake-quasar` and `photon-e2e` crates, then the portable
+#      check (`check-photon-portable.sh`: the stub platform with the macOS backend off, its
+#      library tests, and no OS API outside `src/platform/`)
+#   3. tests: `cargo test` (the app model, runtime, storage, exports), then `--features snapshots`
+#      (keyboard, touch, capture and library tests, which a plain run skips silently), then
+#      `--features automation` (the automation driver's protocol, driver and socket tests), then
+#      `fake-quasar` (fixtures against the contract, every launch scenario through core), then
+#      `--features automation,fake-engine` (the offline stack end to end, headless), then
+#      `photon-e2e` (plans, timings, the scrubber, the bundle validator, always-stop), then
+#      core's `artwork` cache (clippy and tests: the feature only this shell turns on, so the root
+#      workspace's default-features gate never builds it)
+#   4. snapshots: every screen rendered offscreen into a temporary directory, dark (`<name>.png`)
+#      and light (`<name>-light.png`, `--all-light`; session surfaces dark in both, which the
+#      renderer asserts); the count must be the renderer's own list, each PNG 2240x1400 (a `-wNNN`
+#      fixture: NNN*2 wide, the strip at a narrower window), and every dark PNG must have its
+#      light one. A few screens are drawn again and must be byte-identical (the encoding is
+#      deterministic). The committed set in docs/evidence/gpui-screens must be current, by byte
+#      comparison: every committed PNG byte-identical to the render, or within ±1 per channel for
+#      a screen that draws blurred glass (the renderer's glass.list: GPUs round the blur apart)
+#      (a mismatch names the file),
+#      none the renderer no longer draws, and every key screen (`photon-snapshots --list`: every
+#      screen dark, the key screens light) committed (regenerate the whole set with
+#      scripts/dev/photon-snapshots-regen.sh, never a few)
+#   5. shellcheck over the photon scripts (when shellcheck is installed)
+#   6. Photon.app: scripts/build/photon-macos-app.sh, which stages, signs and runs the bundled
+#      media runtime probe
+#   7. offline e2e: the `automation,fake-engine` Photon.app driven by `photon-e2e` through the
+#      `smoke-offline` and `failures-offline` plans against fake-quasar, a real window on this
+#      Mac's screen. PHOTON_SOAK=1 adds `soak-offline-short` (about 6 min; it gates the resource
+#      budgets, shells/photon/README.md, "Resources"), opt-in because it is slow and reads what
+#      macOS does with an occluded or minimised window (App Nap, occlusion), which the Mac's own
+#      state moves; the 40 min `soak-offline` is run by hand. Fails if a scenario fails or a
+#      bundle is invalid; prints each bundle's path.
+#      With no GUI session (over ssh, in CI with no logged-in console) it says SKIPPED, loudly,
+#      and fails the gate unless PHOTON_E2E_ALLOW_SKIP=1.
+#      PHOTON_E2E_QUASAR_VALIDATOR=<quasar>/scripts/validate/stream/bundle.mjs also runs quasar's
+#      own validator on each bundle.
+#
+# Needs: Apple Silicon macOS, Homebrew GStreamer + libnice-gstreamer, Xcode with the Metal
+# toolchain (`xcodebuild -downloadComponent MetalToolchain`; GPUI compiles its shaders with it),
+# and the Rust toolchain CI pins (1.96.0, override with PHOTON_RUST_TOOLCHAIN).
+set -euo pipefail
+
+# Throwaway worktrees do not need incremental caches (they roughly double a debug target dir);
+# export CARGO_INCREMENTAL=1 to keep them.
+: "${CARGO_INCREMENTAL:=0}"
+export CARGO_INCREMENTAL
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+SHELL_DIR="$REPO_ROOT/shells/photon"
+TOOLCHAIN="${PHOTON_RUST_TOOLCHAIN:-1.96.0}"
+
+BUNDLE=1
+E2E=1
+for arg in "$@"; do
+    case "$arg" in
+        --no-bundle) BUNDLE=0 ;;
+        --no-e2e) E2E=0 ;;
+        -h | --help)
+            sed -n '3,7p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+            exit 0
+            ;;
+        *)
+            echo "ERROR: unknown argument: $arg" >&2
+            exit 2
+            ;;
+    esac
+done
+
+step=0
+started="$(date +%s)"
+run() {
+    step=$((step + 1))
+    echo ""
+    echo "==> [$step] $1"
+    shift
+    "$@"
+}
+cargo_photon() { (cd "$SHELL_DIR" && cargo +"$TOOLCHAIN" "$@"); }
+cargo_root() { (cd "$REPO_ROOT" && cargo +"$TOOLCHAIN" "$@"); }
+
+if ! xcrun -sdk macosx metal --version >/dev/null 2>&1; then
+    echo "ERROR: the Metal toolchain is missing; run: xcodebuild -downloadComponent MetalToolchain" >&2
+    exit 1
+fi
+
+run "rustfmt" cargo_photon fmt --all -- --check
+run "clippy (default features)" cargo_photon clippy --locked --all-targets -- -D warnings
+run "clippy (snapshots)" cargo_photon clippy --locked --all-targets --features snapshots -- -D warnings
+run "clippy (automation)" cargo_photon clippy --locked --all-targets --features automation -- -D warnings
+run "clippy (automation, fake-engine)" cargo_photon clippy --locked --all-targets --features automation,fake-engine -- -D warnings
+run "clippy (fake-quasar)" cargo_photon clippy --locked -p fake-quasar --all-targets -- -D warnings
+run "clippy (photon-e2e)" cargo_photon clippy --locked -p photon-e2e --all-targets -- -D warnings
+run "portable (stub platform, macOS backend off)" bash "$REPO_ROOT/scripts/check/check-photon-portable.sh"
+run "tests" cargo_photon test --locked
+run "tests (snapshots: keyboard, touch, capture, library)" cargo_photon test --locked --features snapshots
+run "tests (automation: the driver)" cargo_photon test --locked --features automation
+run "tests (fake-quasar: fixtures, scenarios)" cargo_photon test --locked -p fake-quasar
+run "tests (automation, fake-engine: the offline stack)" cargo_photon test --locked --features automation,fake-engine
+run "tests (photon-e2e: plans, timings, scrub, bundle, always-stop)" cargo_photon test --locked -p photon-e2e
+run "clippy (core artwork)" cargo_root clippy --locked -p quasar-client-core --features artwork --all-targets -- -D warnings
+run "tests (core artwork cache)" cargo_root test --locked -p quasar-client-core --features artwork --lib artwork::
+
+check_snapshots() {
+    local out count listed bad=0 png dims
+    out="$(mktemp -d)"
+    # shellcheck disable=SC2064 # expand now: `out` is local to this function
+    trap "rm -rf '$out'" RETURN
+    cargo_photon build --locked --features snapshots --bin photon-snapshots
+    local renderer="$SHELL_DIR/target/debug/photon-snapshots"
+    (cd "$SHELL_DIR" && "$renderer" --out "$out" --all-light >/dev/null)
+    count="$(find "$out" -name '*.png' | wc -l | tr -d ' ')"
+    listed="$("$renderer" --list --all-light | wc -l | tr -d ' ')"
+    if [[ "$count" -eq 0 || "$count" != "$listed" ]]; then
+        echo "ERROR: photon-snapshots wrote $count PNGs, its list has $listed" >&2
+        return 1
+    fi
+    local name width want
+    while IFS= read -r png; do
+        dims="$(sips -g pixelWidth -g pixelHeight "$png" 2>/dev/null | awk '/pixel(Width|Height)/{print $2}' | paste -sd x -)"
+        # A `<name>-wNNN` fixture is drawn in a window NNN points wide (snapshot.rs `window_width`),
+        # its light file `<name>-wNNN-light` too.
+        name="$(basename "$png" .png)"
+        name="${name%-light}"
+        if [[ ! -f "$out/$name.png" || ! -f "$out/$name-light.png" ]]; then
+            echo "ERROR: $name is not drawn in both themes ($name.png, $name-light.png)" >&2
+            bad=1
+        fi
+        width=1120
+        if [[ "$name" =~ -w([0-9]+)$ ]]; then
+            width="${BASH_REMATCH[1]}"
+        fi
+        want="$((width * 2))x1400"
+        if [[ "$dims" != "$want" ]]; then
+            echo "ERROR: $(basename "$png") is ${dims:-unreadable}, expected $want" >&2
+            bad=1
+        fi
+    done < <(find "$out" -name '*.png' | sort)
+    [[ "$bad" == 0 ]] || return 1
+    echo "    $count snapshots (every screen dark and light), each 1400 px tall at its window's width (2240 unless -wNNN)"
+    # The same screen drawn twice is the same file (a PNG that changes byte for byte with no
+    # change to the screen would rewrite the committed set every time).
+    local again="$out/again" shot
+    for shot in home-loaded game-loaded-light account-profile-light hud-bar; do
+        (cd "$SHELL_DIR" && "$renderer" --out "$again" --only "$shot" >/dev/null)
+    done
+    while IFS= read -r png; do
+        if ! cmp -s "$png" "$out/$(basename "$png")"; then
+            echo "ERROR: $(basename "$png") differs when drawn again: the snapshots are not deterministic" >&2
+            bad=1
+        fi
+    done < <(find "$again" -name '*.png' | sort)
+    [[ "$bad" == 0 ]] || return 1
+    echo "    $(find "$again" -name '*.png' | wc -l | tr -d ' ') screens drawn again: byte-identical"
+    "$renderer" --list | sort >"$out/committed.list"
+    check_committed_snapshots "$out" "$out/committed.list"
+}
+
+# The committed set (docs/evidence/gpui-screens) is current when it is what the renderer draws now,
+# byte for byte: the renders are deterministic (the check above draws screens twice), so a view
+# change that alters a screen shows as a mismatch, and one that alters nothing needs no commit.
+SNAPSHOT_DIR="docs/evidence/gpui-screens"
+# `$1`: the directory the full set (`--all-light`) was rendered into; `$2`: the file names the
+# committed set must hold at least (`photon-snapshots --list`: every screen dark, the key screens
+# light; sorted).
+check_committed_snapshots() {
+    local rendered="$1" list="$2" committed="$REPO_ROOT/$SNAPSHOT_DIR" png name bad=0 count=0 near=0
+    while IFS= read -r png; do
+        name="$(basename "$png")"
+        count=$((count + 1))
+        if [[ ! -f "$rendered/$name" ]]; then
+            echo "ERROR: $SNAPSHOT_DIR/$name is no longer drawn by the renderer" >&2
+            bad=1
+        elif cmp -s "$png" "$rendered/$name"; then
+            :
+        # A screen that draws blurred glass (the renderer's `glass.list`) may move by one level
+        # per channel on another GPU (README, "Screen snapshots"); every other screen is exact.
+        elif grep -qxF "$name" "$rendered/glass.list" 2>/dev/null \
+            && "$renderer" --near-pixels "$png" "$rendered/$name"; then
+            near=$((near + 1))
+        else
+            echo "ERROR: $SNAPSHOT_DIR/$name differs from what the renderer draws now" >&2
+            bad=1
+        fi
+    done < <(find "$committed" -maxdepth 1 -name '*.png' | sort)
+    while IFS= read -r name; do
+        if [[ ! -f "$committed/$name" ]]; then
+            echo "ERROR: $name is drawn (a key screen) but not committed in $SNAPSHOT_DIR" >&2
+            bad=1
+        fi
+    done <"$list"
+    if [[ "$bad" != 0 ]]; then
+        echo "    regenerate snapshots: scripts/dev/photon-snapshots-regen.sh (the whole set), and commit it" >&2
+        return 1
+    fi
+    echo "    $SNAPSHOT_DIR: all $count committed PNGs match the render ($near glass screens within ±1 per channel, the rest byte-identical), every key screen committed"
+}
+
+run "snapshots" check_snapshots
+
+check_shell_scripts() {
+    if ! command -v shellcheck >/dev/null; then
+        echo "    shellcheck not installed; skipped (CI's lint job runs it over scripts/*/*.sh)"
+        return 0
+    fi
+    (cd "$REPO_ROOT" && shellcheck -x scripts/build/photon-macos-app.sh \
+        scripts/check/check-photon-macos.sh scripts/check/check-photon-portable.sh \
+        scripts/lib/macos-media-probe.sh \
+        scripts/dev/photon-snapshots-regen.sh)
+}
+run "shellcheck" check_shell_scripts
+
+if [[ "$BUNDLE" == 1 ]]; then
+    run "Photon.app (stage, sign, bundled media probe)" bash "$REPO_ROOT/scripts/build/photon-macos-app.sh"
+fi
+
+# A window can be opened only from the logged-in console user's GUI session (launchd's Aqua
+# session); over ssh, or with nobody at the console, the app would start with no window server.
+gui_session() {
+    [[ "$(launchctl managername 2>/dev/null)" == Aqua ]] \
+        && [[ "$(stat -f %Su /dev/console 2>/dev/null)" == "$(id -un)" ]]
+}
+
+check_e2e() {
+    if ! gui_session; then
+        echo ""
+        echo "    ************************************************************************"
+        echo "    SKIPPED: no GUI session (launchd session '$(launchctl managername 2>/dev/null)',"
+        echo "    console user '$(stat -f %Su /dev/console 2>/dev/null)'): the offline e2e plans"
+        echo "    open a real window and did NOT run. This is not a pass."
+        echo "    ************************************************************************"
+        E2E_SKIPPED=1
+        if [[ "${PHOTON_E2E_ALLOW_SKIP:-0}" == 1 ]]; then
+            echo "    PHOTON_E2E_ALLOW_SKIP=1: continuing without it."
+            return 0
+        fi
+        echo "    Failing the gate; set PHOTON_E2E_ALLOW_SKIP=1 to accept the skip (or --no-e2e)."
+        return 1
+    fi
+    local app_dir="$REPO_ROOT/build/photon-e2e-app/offline" plan out status=0 bundles=()
+    BUILD_DIR="$app_dir" bash "$REPO_ROOT/scripts/build/photon-macos-app.sh" --features automation,fake-engine
+    cargo_photon build --locked -p photon-e2e
+    local plans=(smoke-offline failures-offline)
+    [[ "${PHOTON_SOAK:-0}" == 1 ]] && plans+=(soak-offline-short)
+    for plan in "${plans[@]}"; do
+        out="$REPO_ROOT/build/photon-e2e/$plan-$(date -u +%Y%m%dT%H%M%SZ)"
+        if "$SHELL_DIR/target/debug/photon-e2e" run "$plan" --offline --app "$app_dir/Photon.app" --out "$out"; then
+            bundles+=("$out")
+        else
+            status=1
+            [[ -d "$out" ]] && bundles+=("$out (FAILED)")
+        fi
+    done
+    for out in "${bundles[@]}"; do
+        echo "    bundle: $out"
+    done
+    return "$status"
+}
+E2E_SKIPPED=0
+if [[ "$E2E" == 1 ]]; then
+    if [[ "${PHOTON_SOAK:-0}" == 1 ]]; then
+        run "offline e2e (smoke-offline, failures-offline, soak-offline-short; a real window)" check_e2e
+    else
+        run "offline e2e (smoke-offline, failures-offline; a real window; PHOTON_SOAK=1 adds the soak)" check_e2e
+    fi
+fi
+
+echo ""
+if [[ "$E2E_SKIPPED" == 1 ]]; then
+    echo "==> check-photon-macos: $step steps in $(($(date +%s) - started)) s; the offline e2e step was SKIPPED (no GUI session)"
+else
+    echo "==> check-photon-macos: all $step steps passed in $(($(date +%s) - started)) s"
+fi

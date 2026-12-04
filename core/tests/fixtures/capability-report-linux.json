@@ -1,0 +1,66 @@
+{
+  "capabilities": {
+    "audio": {
+      "channels": 2,
+      "codecs": [
+        "opus"
+      ],
+      "sample_rate": 48000
+    },
+    "bandwidth_kbps": 250000,
+    "client_name": "quasar-native-linux",
+    "client_type": "native",
+    "client_version": "GOLDEN",
+    "codecs": {
+      "av1": false,
+      "h264": true,
+      "hevc": true,
+      "vp9": false
+    },
+    "decode": {
+      "h264": {
+        "hw": true,
+        "levels": [
+          "4.2",
+          "5.1"
+        ],
+        "max_height": 2160,
+        "profiles": [
+          "constrained-baseline",
+          "main",
+          "high"
+        ]
+      }
+    },
+    "display": {
+      "device_pixel_ratio": 2.0,
+      "hdr": true,
+      "height": 2234,
+      "refresh_hz": 120.0,
+      "width": 3456
+    },
+    "input": {
+      "controllers": [
+        {
+          "haptics": true,
+          "player": 0,
+          "rumble": true,
+          "type": "dualsense"
+        }
+      ]
+    },
+    "max_decode_height": 2160,
+    "metrics": {
+      "render_path": "gstreamer+nvcodec-or-va+gtk4paintablesink"
+    },
+    "os": {
+      "arch": "x86_64",
+      "name": "Fedora Linux",
+      "version": "44"
+    },
+    "platform": "Linux",
+    "report_version": 1,
+    "rtt_ms": 6
+  },
+  "device_key": "golden-device-key"
+}

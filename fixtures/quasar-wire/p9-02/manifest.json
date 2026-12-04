@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "compatibility": "legacy",
+  "protocol": {
+    "label": "p9-02",
+    "revision": "3468028c92679b4fe7e8f36949247bbcf372da96"
+  },
+  "quasar": {
+    "revision": "471b6c59348a23bfc4cc70d65a05345d3ad4f8e9",
+    "note": "Frozen. The Quasar source current at the time retained deterministic additive fallbacks for this protocol release."
+  },
+  "derived_from": [
+    "p9-02:control-api.md",
+    "p9-02:signaling.md",
+    "p9-02:input.md",
+    "node-agent/src/session/signaling.rs",
+    "node-agent/src/session/input.rs"
+  ],
+  "selection_reason": "The oldest named protocol release Photon still tests. It defines the additive boundary below (behind the current pin, via the previous pack git-ab2f4ac; git-7b61258 between them was retired) and is kept as a frozen record, not checked against current documents.",
+  "additive_differences_in_current": [
+    "SignalingCoords.ice_servers",
+    "microphone audio m-line",
+    "takeover close code 4410",
+    "H.265 and AV1 launch codec vocabulary",
+    "additional optional control metadata",
+    "error frames carrying code and pc (amendments 42 and 54)",
+    "takeover_abandoned, takeover_rate_limited and taken_over outcomes"
+  ],
+  "provenance": {
+    "derived_by": "scripts/check/derive-wire-fixtures.py",
+    "derived": {
+      "signaling.json:frames[].value": "protocol/signaling.md Messages + pc amendment",
+      "control.json:websocket_close_codes": "protocol/signaling.md WebSocket close codes",
+      "control.json:signaling_coordinates[].value": "protocol/openapi.yaml SignalingCoords",
+      "input.json:messages": "protocol/input.md Messages + T7",
+      "input.json:channel": "node-agent/src/session/pipeline.rs input_data_channel_init",
+      "input.json:messages[pong-without-tc]": "node-agent/src/session/pipeline/webrtc.rs on-message-string"
+    },
+    "hand_authored": [
+      "sdp/*.sdp"
+    ],
+    "hand_authored_reason": "There is no machine-readable source for an SDP body: signaling.md describes the message envelope, not the media sections inside it, and the agent builds its SDP through GStreamer at runtime. These are typed by hand, and normalized against sdp/signatures.json by scripts/check/check-wire-fixtures.sh."
+  }
+}

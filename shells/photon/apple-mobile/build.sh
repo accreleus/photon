@@ -1,0 +1,250 @@
+#!/bin/bash
+# Build the Photon iOS or tvOS simulator app, or a signed app for a real iPhone or Apple TV.
+#
+#   shells/photon/apple-mobile/build.sh ios|tvos [--release] [--fake-engine] [--no-media]
+#   shells/photon/apple-mobile/build.sh ios|tvos --device [--install] [--release] [--fake-engine] [--no-media]
+#
+# --device: build for a real iPhone (aarch64-apple-ios, the iphoneos SDK, the framework's
+# ios-arm64 slice) or Apple TV (aarch64-apple-tvos, appletvos, tvos-arm64) and sign it with Xcode's automatic signing
+# (-allowProvisioningUpdates). The team is PHOTON_DEVELOPMENT_TEAM, else the Team ID (the
+# certificate's OU) of the first valid "Apple Development" identity in the Keychain; nothing about
+# the identity is written to the repository. PHOTON_IOS_BUNDLE_ID / PHOTON_TVOS_BUNDLE_ID override
+# the bundle id (dev.photon.ios / dev.photon.tvos) if that App ID is taken. When a paired device
+# of the platform is visible to `xcrun devicectl` (or PHOTON_DEVICE names one), the build targets
+# it, so Xcode can register it for the development profile. --install (implies --device): then
+# install the app on that device and launch it; with none connected it says so and exits 0 after
+# the build. An Apple TV pairs with Xcode first (Window > Devices and Simulators, with the TV's
+# Settings > Remotes and Devices > Remote App and Devices open).
+#
+# Debug (default): Rust's debug profile with the `seed` feature (the fixture seeds) and Xcode's
+# Debug configuration. --release: Rust's release profile without it, and Xcode's Release.
+#
+# Media engine: core's GStreamer engine is linked when the official GStreamer XCFramework is in
+# `build/tvos-deps/GStreamer.xcframework` (`scripts/build/fetch-tvos-gstreamer.sh` downloads the
+# pinned, checksummed archive; it carries the iOS and tvOS slices). Without it, or with
+# --no-media, the app is built with no engine and says so: the library offers no Launch. On tvOS,
+# Photon's patched applemedia is used when `build/tvos-deps/photon-applemedia/<slice>/` holds it
+# (`scripts/build/build-gstreamer-patched-tvos.sh`) and PHOTON_STOCK_APPLEMEDIA is not 1.
+#
+# --fake-engine (debug only): every player is built with core's fake engine instead (loader steps,
+# then synthetic frames, no network), for the `launch` seed. GStreamer is not linked.
+#
+# Rust: the stable toolchain (Photon's pinned 1.96.0 has no iOS/tvOS std installed on the build
+# Mac; the tvOS targets are tier 2 with a prebuilt std on current stable). Needs xcodegen.
+# Output: apple-mobile/xcode/build/<platform>/Build/Products/{Debug,Release}-<sdk>/Photon.app
+# (--device: xcode/build/<platform>-device/Build/Products/{Debug,Release}-<iphoneos|appletvos>/Photon.app)
+set -euo pipefail
+
+# Throwaway worktrees do not need incremental caches (they roughly double a debug target dir);
+# export CARGO_INCREMENTAL=1 to keep them.
+: "${CARGO_INCREMENTAL:=0}"
+export CARGO_INCREMENTAL
+usage="usage: build.sh ios|tvos [--release] [--fake-engine] [--no-media]; build.sh ios|tvos --device [--install] [...]"
+platform=${1:?$usage}
+shift
+profile=debug; configuration=Debug; release=0; fake=0; media=1; device=0; install=0
+for arg in "$@"; do
+  case "$arg" in
+    --release) release=1 ;;
+    --fake-engine) fake=1 ;;
+    --no-media) media=0 ;;
+    --device) device=1 ;;
+    --install) device=1; install=1 ;;
+    *) echo "$usage" >&2; exit 2 ;;
+  esac
+done
+if [ "$release" = 1 ] && [ "$fake" = 1 ]; then
+  echo "build.sh: --fake-engine is for debug builds only" >&2; exit 2
+fi
+features=()
+if [ "$release" = 1 ]; then
+  profile=release; configuration=Release; cargo_args=(--release)
+else
+  cargo_args=(); features+=(seed)
+fi
+here="$(cd "$(dirname "$0")" && pwd)"
+root="$(cd "$here/../../.." && pwd)"
+case "$platform" in
+  ios)
+    target=aarch64-apple-ios-sim; scheme=PhotonIOS; sdk=iphonesimulator
+    gst_slice=ios-arm64_x86_64-simulator; applemedia_slice=""
+    # The archive's iOS applemedia carries `iosassetsrc`, over AssetsLibrary (iOS only).
+    platform_libs="-framework AssetsLibrary"
+    if [ "$device" = 1 ]; then
+      target=aarch64-apple-ios; sdk=iphoneos; gst_slice=ios-arm64
+    fi ;;
+  tvos)
+    target=aarch64-apple-tvos-sim; scheme=PhotonTV; sdk=appletvsimulator
+    gst_slice=tvos-arm64_x86_64-simulator; applemedia_slice=tvos-arm64-simulator
+    platform_libs=""
+    if [ "$device" = 1 ]; then
+      target=aarch64-apple-tvos; sdk=appletvos; gst_slice=tvos-arm64; applemedia_slice=tvos-arm64
+    fi ;;
+  *) echo "$usage" >&2; exit 2 ;;
+esac
+toolchain=${PHOTON_MOBILE_TOOLCHAIN:-stable}
+# C code in the graph (ring) otherwise targets the SDK version, not the app's deployment target.
+export IPHONEOS_DEPLOYMENT_TARGET=17.0 TVOS_DEPLOYMENT_TARGET=17.0
+
+# The app's extra link flags for the engine (Xcode setting PHOTON_MEDIA_LDFLAGS, empty otherwise).
+media_ldflags=""
+gst="${GSTREAMER_XCFRAMEWORK:-$root/build/tvos-deps/GStreamer.xcframework}/$gst_slice"
+if [ "$fake" = 1 ]; then
+  features+=(fake-engine)
+  echo "==> Media: core's fake engine (debug; no GStreamer, no network)"
+elif [ "$media" = 0 ]; then
+  echo "==> Media: none (--no-media): the app cannot start sessions"
+elif [ ! -f "$gst/libGStreamer.a" ]; then
+  echo "==> Media: none: $gst/libGStreamer.a is missing (run scripts/build/fetch-tvos-gstreamer.sh)."
+  echo "    The app is built without an engine and cannot start sessions."
+else
+  features+=(media)
+  # The official distribution is one monolithic archive, not separate Unix libraries. These
+  # pkg-config descriptors describe that archive to the GStreamer and GLib sys crates, without
+  # Homebrew (as scripts/build/build-tvos-core.sh does). The staticlib does not bundle it: the app
+  # links it below.
+  pc="$root/build/tvos-deps/pkgconfig-$target"
+  mkdir -p "$pc"
+  for entry in glib-2.0 gobject-2.0 gio-2.0 gmodule-2.0 gstreamer-1.0 gstreamer-base-1.0 \
+    gstreamer-app-1.0 gstreamer-sdp-1.0 gstreamer-video-1.0 gstreamer-webrtc-1.0 gstreamer-rtp-1.0; do
+    version=1.28.6
+    case "$entry" in glib*|gobject*|gio*|gmodule*) version=2.86.3;; esac
+    cat > "$pc/$entry.pc" <<PCFILE
+Name: $entry
+Description: Official GStreamer $platform monolithic archive
+Version: $version
+Libs: -L$gst -lGStreamer
+Cflags: -I$gst/Headers
+PCFILE
+  done
+  export PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_LIBDIR="$pc" PKG_CONFIG_PATH="$pc"
+  patched=""
+  if [ -n "$applemedia_slice" ] && [ "${PHOTON_STOCK_APPLEMEDIA:-0}" != 1 ]; then
+    candidate="$root/build/tvos-deps/photon-applemedia/$applemedia_slice/libphotonapplemedia.a"
+    [ -f "$candidate" ] && patched="$candidate"
+  fi
+  # What libGStreamer.a's objects need from the SDK (the list the Swift tvOS shell linked, plus
+  # OpenGLES for the archive's GL plugin, which the stock plugin registry pulls in).
+  sdk_libs="-framework AVFoundation -framework AudioToolbox -framework CoreAudio -framework CoreMedia -framework CoreVideo -framework VideoToolbox -framework OpenGLES -framework UIKit -lc++ -lz -liconv -lresolv $platform_libs"
+  media_ldflags="-L$gst -lGStreamer $sdk_libs"
+  # Cargo also builds core's `cdylib` (its UniFFI crate type) as a dependency, and that dylib is
+  # linked for real: give its link the same SDK libraries, or it fails on CoreMedia's symbols.
+  # Nothing here ships: the app links the staticlib.
+  # With the patched applemedia, core registers it under its renamed entry point
+  # (`gst_plugin_photonapplemedia_register`), so that dylib's link needs the archive as well.
+  link_args=""
+  [ -n "$patched" ] && link_args="-C link-arg=$patched"
+  for flag in $sdk_libs; do link_args="$link_args -C link-arg=$flag"; done
+  # Appended to whatever the caller already set for this target, never in its place.
+  target_env=$(echo "$target" | tr '[:lower:]-' '[:upper:]_')
+  rustflags_var="CARGO_TARGET_${target_env}_RUSTFLAGS"
+  export "$rustflags_var=${!rustflags_var:+${!rustflags_var} }${link_args# }"
+  if [ -n "$patched" ]; then
+    features+=(tvos-patched-applemedia)
+    media_ldflags="$patched $media_ldflags"
+    echo "==> Media: core's GStreamer engine, Photon's patched applemedia ($patched)"
+  else
+    echo "==> Media: core's GStreamer engine over $gst (stock applemedia: HEVC is not advertised)"
+  fi
+fi
+
+feature_args=()
+if [ "${#features[@]}" -gt 0 ]; then
+  feature_args=(--features "$(IFS=,; echo "${features[*]}")")
+fi
+(cd "$here/.." && cargo "+$toolchain" build --locked -p photon-apple-mobile --target "$target" \
+  ${cargo_args[@]+"${cargo_args[@]}"} ${feature_args[@]+"${feature_args[@]}"})
+mkdir -p "$here/xcode/lib/$platform"
+cp "$here/../target/$target/$profile/libphoton_mobile.a" "$here/xcode/lib/$platform/"
+cd "$here/xcode"
+xcodegen generate --quiet
+if [ "$device" = 0 ]; then
+  xcodebuild -project PhotonMobile.xcodeproj -scheme "$scheme" -configuration "$configuration" \
+    -sdk "$sdk" -arch arm64 -derivedDataPath "build/$platform" CODE_SIGNING_ALLOWED=NO \
+    PHOTON_MEDIA_LDFLAGS="$media_ldflags" build -quiet
+  app="$here/xcode/build/$platform/Build/Products/$configuration-$sdk/Photon.app"
+  echo "built: $app ($(du -sh "$app" | cut -f1); executable $(du -h "$app/Photon" | cut -f1))"
+  exit 0
+fi
+
+# --device. The team: PHOTON_DEVELOPMENT_TEAM, else the OU (Team ID) of the first valid Apple
+# Development certificate, matched by SHA-1 as scripts/build/photon-macos-app.sh does.
+team="${PHOTON_DEVELOPMENT_TEAM:-}"
+if [ -z "$team" ]; then
+  sha=$(security find-identity -v -p codesigning 2>/dev/null \
+    | awk -F'"' '$2 ~ /^Apple Development: / { split($1, f, " "); print f[2]; exit }' || true)
+  if [ -n "$sha" ]; then
+    team=$(security find-certificate -a -Z -p -c "Apple Development" 2>/dev/null \
+      | awk -v h="$sha" '/^SHA-1 hash:/ { keep = ($3 == h) } keep && /-----BEGIN/, keep && /-----END/' \
+      | openssl x509 -noout -subject -nameopt multiline 2>/dev/null \
+      | awk -F'= *' '/organizationalUnitName/ { print $2; exit }' || true)
+  fi
+fi
+if [ -z "$team" ]; then
+  echo "build.sh: no valid Apple Development identity in the Keychain: sign in to Xcode" >&2
+  echo "  (Settings > Accounts) or set PHOTON_DEVELOPMENT_TEAM" >&2
+  exit 1
+fi
+
+# The device to build for and install on: PHOTON_DEVICE (a devicectl identifier, UDID or name),
+# else the first physical, paired device of the platform devicectl lists. None: a generic build.
+# (A physical device has no `reality` until it has been used for development; simulators say
+# "simulated".)
+pick_device='
+import json, sys
+want, platform = sys.argv[2], sys.argv[3]
+for d in json.load(open(sys.argv[1]))["result"]["devices"]:
+    hw, conn = d.get("hardwareProperties", {}), d.get("connectionProperties", {})
+    if want:
+        ok = want in (d.get("identifier"), hw.get("udid"), d.get("deviceProperties", {}).get("name")) \
+            and hw.get("platform") == platform
+    else:
+        ok = hw.get("platform") == platform and hw.get("reality") != "simulated" \
+            and conn.get("pairingState") == "paired"
+    if ok:
+        mode = d.get("deviceProperties", {}).get("developerModeStatus", "unknown")
+        print(d["identifier"], hw.get("udid") or d["identifier"], mode)
+        break
+'
+case "$platform" in
+  ios) device_platform=iOS; device_kind=iPhone; bundle_id="${PHOTON_IOS_BUNDLE_ID:-dev.photon.ios}" ;;
+  tvos) device_platform=tvOS; device_kind="Apple TV"; bundle_id="${PHOTON_TVOS_BUNDLE_ID:-dev.photon.tvos}" ;;
+esac
+device_json="$(mktemp -t photon-devices)"
+trap 'rm -f "$device_json"' EXIT
+phone=""; phone_udid=""; dev_mode=""
+if xcrun devicectl list devices --json-output "$device_json" >/dev/null 2>&1; then
+  picked=$(python3 -I -c "$pick_device" "$device_json" "${PHOTON_DEVICE:-}" "$device_platform" || true)
+  [ -n "$picked" ] && read -r phone phone_udid dev_mode <<<"$picked"
+fi
+if [ -n "$phone" ] && [ "$dev_mode" = disabled ]; then
+  # Xcode will not build for (or register) a device without Developer Mode; build generically.
+  echo "==> Device: $phone_udid has Developer Mode off (Settings > Privacy & Security > Developer"
+  echo "    Mode, then restart the $device_kind); building for generic $device_platform, not installing"
+  phone=""; nodev_reason="Developer Mode is off on the $device_kind"
+fi
+if [ -n "$phone" ]; then
+  destination="id=$phone_udid"
+  echo "==> Device: $phone_udid"
+else
+  destination="generic/platform=$device_platform"
+  if [ -n "${PHOTON_DEVICE:-}" ]; then
+    echo "==> Device: PHOTON_DEVICE=$PHOTON_DEVICE is not listed by devicectl; generic $device_platform build"
+  elif [ -z "${nodev_reason:-}" ]; then
+    echo "==> Device: no paired $device_kind listed by devicectl; generic $device_platform build"
+  fi
+fi
+xcodebuild -project PhotonMobile.xcodeproj -scheme "$scheme" -configuration "$configuration" \
+  -destination "$destination" -derivedDataPath "build/$platform-device" \
+  -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
+  CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM="$team" \
+  PRODUCT_BUNDLE_IDENTIFIER="$bundle_id" PHOTON_MEDIA_LDFLAGS="$media_ldflags" build -quiet
+app="$here/xcode/build/$platform-device/Build/Products/$configuration-$sdk/Photon.app"
+echo "built: $app ($(du -sh "$app" | cut -f1); executable $(du -h "$app/Photon" | cut -f1))"
+[ "$install" = 1 ] || exit 0
+if [ -z "$phone" ]; then
+  echo "==> ${nodev_reason:-No paired $device_kind is connected (xcrun devicectl list devices)}: built, not installed."
+  exit 0
+fi
+xcrun devicectl device install app --device "$phone" "$app"
+xcrun devicectl device process launch --device "$phone" --terminate-existing "$bundle_id"

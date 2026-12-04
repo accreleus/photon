@@ -1,0 +1,2093 @@
+{
+ "projects": [
+  {
+   "key": "M0",
+   "name": "M0 Foundations: 0.6 compatibility and spikes",
+   "milestone_order": 1,
+   "description": "Make the existing Rust core correct against Quasar 0.6 (protocol ab2f4ac), run the iOS link and Linux packaging spikes, add the licence, and commit this spec. Exit: harness conformance run passes against qdev; ADRs merged."
+  },
+  {
+   "key": "M1",
+   "name": "M1 macOS reference client (native SwiftUI)",
+   "milestone_order": 2,
+   "description": "Bring the macOS SwiftUI client to visual and behavioural parity with the Quasar web client using generated tokens, a shared component kit and the parity verification loop. Exit: full player flow on macOS against qdev and an owner visual verdict on the parity report. That verdict gates UI work on every other platform."
+  },
+  {
+   "key": "M2",
+   "name": "M2 iOS, iPadOS and tvOS",
+   "milestone_order": 3,
+   "description": "Bring the GStreamer engine to iOS, reuse the shared SwiftUI screens on iOS and iPadOS, add touch input and the virtual gamepad, and bring the tvOS shell to feature and visual parity. Runs in parallel with M3 after the M1 verdict. Exit: on-device end-to-end runs on iPhone, iPad and Apple TV."
+  },
+  {
+   "key": "M3",
+   "name": "M3 Linux",
+   "milestone_order": 3,
+   "description": "Bring the GTK4/libadwaita shell to parity, prove the Linux present path, and package it. Runs in parallel with M2 after the M1 verdict. Exit: end-to-end run on the gpu-test from the packaged build."
+  },
+  {
+   "key": "M4",
+   "name": "M4 Certification and distribution",
+   "milestone_order": 4,
+   "description": "Meet the performance budgets, close the audio-lead and lifecycle issues, ship TestFlight builds with GStreamer LGPL compliance, and re-verify against the 0.6.0 tag. Exit: macOS, iOS, iPadOS, tvOS and Linux meet the definition of done."
+  },
+  {
+   "key": "P2",
+   "name": "P2 WebTransport and PyroWave (after phase 1)",
+   "milestone_order": 5,
+   "description": "Second transport and the PyroWave codec. Not part of phase 1. Re-plan these tickets when Quasar 0.6.1 settles the contract and flips the default transport."
+  },
+  {
+   "key": "D",
+   "name": "D Android (deferred)",
+   "milestone_order": 6,
+   "description": "Android phone, tablet and Android TV. Deferred: the owner has no Android hardware. Outside phase 1. Content is kept so the work can start when hardware exists; it reuses the core, tokens, reference captures and the screens proven on Apple platforms."
+  }
+ ],
+ "labels": [
+  "core",
+  "protocol",
+  "media",
+  "input",
+  "ui",
+  "macos",
+  "linux",
+  "ios",
+  "android",
+  "tvos"
+ ],
+ "tickets": [
+  {
+   "id": "P06-005",
+   "title": "Spike: GStreamer static link and first frame on iOS",
+   "project": "M0",
+   "labels": [
+    "ios",
+    "media",
+    "core"
+   ],
+   "type": "spike",
+   "estimate": 2,
+   "depends_on": [],
+   "description": "Run step 2 of docs/research/ios-media-engine-feasibility-2026-09-03.md. Reuse the tvOS path (GStreamer 1.28.6 xcframework, static plugin registration, patched applemedia) for the iOS slices and show one decoded frame on a CAMetalLayer on a physical iPhone or iPad.",
+   "acceptance_criteria": [
+    "build-ios-core.sh links the core with the gstreamer feature for iOS device and simulator slices",
+    "A qdev session shows video on a physical iOS device with FullFrameCpuCopies = 0",
+    "App binary size and the list of registered plugins are recorded",
+    "The verdict confirms or rejects the objc2, IOSurface and CVMetalTextureCache assumptions marked unverified in the feasibility doc"
+   ]
+  },
+  {
+   "id": "P06-007",
+   "title": "ADR: native UI per platform, iOS engine, Linux package format",
+   "project": "M0",
+   "labels": [
+    "core"
+   ],
+   "type": "chore",
+   "estimate": 0.5,
+   "depends_on": [
+    "P06-005",
+    "P06-092"
+   ],
+   "description": "Record the owner's UI decision as ADR-0003: native platform views (SwiftUI on Apple platforms, GTK4/libadwaita on Linux, Jetpack Compose on Android), with the Quasar web client as the visual and behavioural reference and the hybrid webview approach as a documented fallback. Record the iOS engine and Linux package outcomes of the spikes as ADR-0004. This supersedes the UI ownership lines of the reset spec only where they differ.",
+   "acceptance_criteria": [
+    "ADR-0003 states the decision, the parity verification loop and the fallback condition (macOS native result fails the M1 owner verdict)",
+    "ADR-0004 quotes the iOS link spike and Linux Flatpak spike numbers and names the Linux package format",
+    "docs/spec/native-client-architecture-reset.md links to both ADRs"
+   ]
+  },
+  {
+   "id": "P06-008",
+   "title": "Bump quasar-protocol pin to ab2f4ac and regenerate control models",
+   "project": "M0",
+   "labels": [
+    "protocol",
+    "core"
+   ],
+   "type": "chore",
+   "estimate": 1,
+   "depends_on": [],
+   "description": "Photon's origin/main pins quasar-protocol 7b61258 (amendment 34); Quasar integration/0.6 pins ab2f4ac (233 commits, 51 operations added, none removed). Move the submodule and protocol.pin, rerun scripts/codegen/gen-api.sh, and fix compile fallout. Folds in issues #279 and #278. The owner has approved this bump and given standing approval for later pin bumps.",
+   "acceptance_criteria": [
+    "protocol.pin, the submodule gitlink and core/src/api/generated.rs all correspond to ab2f4ac; check-protocol-contracts.sh passes",
+    "cargo test for core and harness passes",
+    "The PR description lists every changed type that Photon reads"
+   ]
+  },
+  {
+   "id": "P06-009",
+   "title": "Generated types tolerate unknown fields and unknown enum values",
+   "project": "M0",
+   "labels": [
+    "protocol",
+    "core"
+   ],
+   "type": "bug",
+   "estimate": 1,
+   "depends_on": [
+    "P06-008"
+   ],
+   "description": "Issue #277: generated types deny unknown fields, so any additive server change can fail deserialisation. The 0.6 contract adds fields on Session, the launch response and launch profiles. Make every generated response type ignore unknown fields and keep the Unknown(String) enum variant.",
+   "acceptance_criteria": [
+    "No response type in generated.rs carries deny_unknown_fields; a codegen test enforces it",
+    "A fixture with extra fields on Session, launch response and launch profile deserialises",
+    "A launch profile with codec pyrowave deserialises to the Unknown variant and is hidden from launch options"
+   ]
+  },
+  {
+   "id": "P06-010",
+   "title": "HTTPS-only credentials: distinct 403 outcome and URL policy",
+   "project": "M0",
+   "labels": [
+    "core",
+    "protocol"
+   ],
+   "type": "feature",
+   "estimate": 1,
+   "depends_on": [
+    "P06-008"
+   ],
+   "description": "Amendment 50: login, register and password change return 403 forbidden over plain HTTP. Make the core treat that as its own sign-in outcome, not as bad credentials, and make the connect flow default to https and offer the control plane's certificate for pinning (GET /v1/tls/certificate.pem) on self-signed installs.",
+   "acceptance_criteria": [
+    "A 403 forbidden on /v1/auth/login maps to a typed HttpsRequired problem with the server message",
+    "Entering a host without a scheme tries https first",
+    "A policy test covers 403 on login, register and password",
+    "Signing in to https://qdev.example.com succeeds in a harness run"
+   ]
+  },
+  {
+   "id": "P06-011",
+   "title": "Assert a=fingerprint in every SDP answer",
+   "project": "M0",
+   "labels": [
+    "core",
+    "media",
+    "protocol"
+   ],
+   "type": "bug",
+   "estimate": 1,
+   "depends_on": [],
+   "description": "Amendments 29, 30 and 43: the host drops the input DataChannel, microphone and RTCP feedback if the answer's a=fingerprint is missing or does not match the DTLS certificate. Issue #274. Check the answer webrtcbin produces for each peer connection before it is sent, and fail loudly if the line is absent or malformed.",
+   "acceptance_criteria": [
+    "Every answer for video and audio contains a=fingerprint:sha-256 with upper-case colon-separated hex in the first m-section of the BUNDLE group; a unit test parses real answers",
+    "A missing fingerprint produces a typed engine failure, not a silent session",
+    "In a live qdev run the input DataChannel opens and a ping gets a pong within 2 s of first frame"
+   ]
+  },
+  {
+   "id": "P06-012",
+   "title": "Handle repeated offers per peer connection",
+   "project": "M0",
+   "labels": [
+    "core",
+    "media",
+    "protocol"
+   ],
+   "type": "feature",
+   "estimate": 2,
+   "depends_on": [],
+   "description": "Amendment 27: the host may send more than one offer for the same pc after restart_ice or a takeover. Apply each offer to the existing peer connection in order, let a newer offer supersede an unanswered one, and keep the microphone m-line sendonly in every audio answer. Part of issue #275.",
+   "acceptance_criteria": [
+    "A transcript fixture with two offers on video and two on audio produces exactly one answer per live offer",
+    "A superseded offer is not answered",
+    "The microphone transceiver stays sendonly across re-offers; no pipeline rebuild occurs",
+    "The fake-engine and GStreamer engine both pass the fixture"
+   ]
+  },
+  {
+   "id": "P06-013",
+   "title": "Signaling re-attach, restart_ice rules and close-code table",
+   "project": "M0",
+   "labels": [
+    "core",
+    "protocol"
+   ],
+   "type": "bug",
+   "estimate": 2,
+   "depends_on": [
+    "P06-012"
+   ],
+   "description": "Issue #275. When the signaling socket drops with media intact, mint a new token, reopen the socket, keep both peer connections and do not send restart_ice. Send restart_ice only for ICE disconnected or failed, or a media stall. Treat close codes 4401, 4404 and 4410 as ending in-place re-attach; 4410 is terminal for the session view.",
+   "acceptance_criteria": [
+    "Policy tests cover socket loss with media, ICE failure, and each of 4401, 4404, 4409, 4410 and 4500",
+    "No restart_ice is sent on a fresh-launch open or on an in-place re-attach",
+    "Re-attach is bounded: 12 episodes, forgiven after 60 s stable, matching the web client",
+    "A live qdev run survives a forced socket drop without a video gap longer than 1 s"
+   ]
+  },
+  {
+   "id": "P06-014",
+   "title": "Signaling error code and pc; takeover outcomes",
+   "project": "M0",
+   "labels": [
+    "core",
+    "protocol"
+   ],
+   "type": "feature",
+   "estimate": 1,
+   "depends_on": [
+    "P06-013"
+   ],
+   "description": "Amendments 42 and 54 add an optional code and pc to the signaling error frame. wire.rs keeps only message. Parse both, map taken_over, takeover_abandoned and takeover_rate_limited to typed problems, and never reconnect after taken_over.",
+   "acceptance_criteria": [
+    "SignalingFrame::Error carries code and pc; unknown codes are kept as strings",
+    "taken_over and close 4410 both end the session with a TakenOver problem and no reconnect attempt",
+    "takeover_rate_limited backs off and surfaces a message; takeover_abandoned surfaces a codec-unsupported message",
+    "Wire fixtures cover all three codes"
+   ]
+  },
+  {
+   "id": "P06-015",
+   "title": "Launch request and response for 0.6; probe never claims WebTransport",
+   "project": "M0",
+   "labels": [
+    "core",
+    "protocol"
+   ],
+   "type": "feature",
+   "estimate": 1,
+   "depends_on": [
+    "P06-008",
+    "P06-009"
+   ],
+   "description": "Send client_type native on POST /v1/sessions. Never send transport or pyrowave in phase 1. Read transport, transport_reason and transport_options when present and refuse to proceed if the server reports a transport other than webrtc. The device report must not contain webtransport, webcodecs or webgpu keys.",
+   "acceptance_criteria": [
+    "The launch body contains client_type native and no transport or pyrowave key; a golden test pins the body",
+    "A launch response with transport webtransport yields a typed UnsupportedTransport failure and the session is deleted",
+    "The capability report golden test shows no webtransport, webcodecs or webgpu keys",
+    "A live qdev launch reports transport absent or webrtc"
+   ]
+  },
+  {
+   "id": "P06-016",
+   "title": "Launch error vocabulary and stop reasons",
+   "project": "M0",
+   "labels": [
+    "core",
+    "protocol"
+   ],
+   "type": "feature",
+   "estimate": 2,
+   "depends_on": [
+    "P06-008"
+   ],
+   "description": "Map every 0.6 launch failure to a typed outcome with the right retry rule. Folds in #271 (503 host_not_ready is retryable) and #272 (stop_reason). Cover capacity_exhausted with Retry-After, steam_restarting, no_host_available with reason compat_tool_missing (no retry), 409 home_in_use, home_host_unavailable (no retry), and the 45 s wait when the previous session is still closing.",
+   "acceptance_criteria": [
+    "Each listed status and code has a policy test asserting outcome kind, retry or no retry, and the delay used",
+    "host_not_ready retries with backoff and stops at the launch watchdog",
+    "stop_reason game_exited returns the player to the library without an error card",
+    "The outcome carries the server message for display"
+   ]
+  },
+  {
+   "id": "P06-017",
+   "title": "426 client_too_old handled on every bearer call",
+   "project": "M0",
+   "labels": [
+    "core",
+    "protocol"
+   ],
+   "type": "feature",
+   "estimate": 1,
+   "depends_on": [],
+   "description": "The version gate can fire on any bearer request, not only login. Audit every request path for the X-Quasar-Client-Version header and route any 426 to one UpdateRequired state that carries min_client_version and latest_client_version.",
+   "acceptance_criteria": [
+    "A test iterates every request builder and asserts the header is a valid MAJOR.MINOR.PATCH",
+    "A 426 from library, launch, session poll, stats and signaling-token each produces the same UpdateRequired state",
+    "An in-flight session is stopped cleanly when a 426 arrives mid-session"
+   ]
+  },
+  {
+   "id": "P06-018",
+   "title": "device_key at login and the 0.6 capability report",
+   "project": "M0",
+   "labels": [
+    "core",
+    "protocol"
+   ],
+   "type": "feature",
+   "estimate": 1,
+   "depends_on": [
+    "P06-008"
+   ],
+   "description": "Issue #276: send a stable device_key in the login body so tokens are revocable per device. Post the native capability report (report_version 1, client_type native, codecs map, decode, display, input) and re-post it when it is older than 10 minutes before a launch.",
+   "acceptance_criteria": [
+    "The login body includes device_key; the key persists across restarts through the shell's credential vault",
+    "The report body is <= 8 KB and matches a golden fixture per platform probe",
+    "A launch with a report older than 10 minutes posts a fresh report first",
+    "The device appears under Account > Devices on qdev after a harness sign-in"
+   ]
+  },
+  {
+   "id": "P06-019",
+   "title": "Stats and trace bodies for 0.6",
+   "project": "M0",
+   "labels": [
+    "core",
+    "protocol"
+   ],
+   "type": "feature",
+   "estimate": 1.5,
+   "depends_on": [
+    "P06-008"
+   ],
+   "description": "Bring POST /v1/sessions/{id}/stats to the 0.6 shape: client native, running totals for packets_lost, frames_dropped and freeze_count, audio_concealed_samples and audio_concealment_events, and present cadence keys. Post trace clock offsets every 60 s or on a change above 5 ms.",
+   "acceptance_criteria": [
+    "Stats batches are <= 64 samples and <= 32 KB and use running totals; a golden test pins the body",
+    "Metric names are checked against docs/session-trace/metrics.json at the pinned Quasar SHA",
+    "trace/clock is posted from the ping/pong offset window",
+    "qdev accepts the batches with 2xx in a live run"
+   ]
+  },
+  {
+   "id": "P06-020",
+   "title": "Wire and transcript fixtures for ab2f4ac",
+   "project": "M0",
+   "labels": [
+    "core",
+    "protocol"
+   ],
+   "type": "chore",
+   "estimate": 1.5,
+   "depends_on": [
+    "P06-008",
+    "P06-012",
+    "P06-013",
+    "P06-014"
+   ],
+   "description": "Regenerate fixtures/quasar-wire for the new pin with derive-wire-fixtures.py and add transcript fixtures for re-offers, in-place re-attach, takeover and the error codes. Keep the 7b61258 set so the previous protocol release stays tested.",
+   "acceptance_criteria": [
+    "fixtures/quasar-wire/git-ab2f4ac exists and check-wire-fixtures.sh passes for both pins",
+    "Transcripts exist for re-offer, re-attach without restart_ice, 4410 takeover and each error code",
+    "The fake engine and the policy suite both consume the new transcripts"
+   ]
+  },
+  {
+   "id": "P06-021",
+   "title": "Live 0.6 conformance run against qdev",
+   "project": "M0",
+   "labels": [
+    "core",
+    "media",
+    "macos"
+   ],
+   "type": "chore",
+   "estimate": 1,
+   "depends_on": [
+    "P06-010",
+    "P06-011",
+    "P06-012",
+    "P06-013",
+    "P06-014",
+    "P06-015",
+    "P06-016",
+    "P06-017",
+    "P06-018",
+    "P06-019",
+    "P06-020"
+   ],
+   "description": "Run quasar-harness trace with the GStreamer engine on macOS against https://qdev.example.com after the compatibility tickets land. Record the evidence. Include a check that the receive path is unaffected by 1200-byte RTP packets. Every session started is stopped; nothing on the rig is changed.",
+   "acceptance_criteria": [
+    "All trace transitions complete for H.264, HEVC and AV1 rungs that qdev offers",
+    "Input ping/pong works, microphone send is accepted, stats return 2xx",
+    "GET /v1/sessions shows no surviving session after the run",
+    "docs/evidence/quasar-0.6-conformance-<date>.md records server SHA, protocol SHA, numbers and any server-side defects found"
+   ]
+  },
+  {
+   "id": "P06-090",
+   "title": "Add the MIT LICENSE file",
+   "project": "M0",
+   "labels": [
+    "core"
+   ],
+   "type": "chore",
+   "estimate": 0.5,
+   "depends_on": [],
+   "description": "Photon is MIT, matching Quasar (owner decision 2026-11-14). The repository has no LICENSE file. Add it, set the licence field in every Cargo.toml and Package.swift, and check that third-party notices under docs/licenses still describe the bundled GStreamer components.",
+   "acceptance_criteria": [
+    "LICENSE at the repository root contains the MIT text with the correct copyright holder",
+    "Every Cargo.toml has license = \"MIT\"",
+    "README states the licence and links docs/licenses for third-party components"
+   ]
+  },
+  {
+   "id": "P06-091",
+   "title": "Commit this spec to docs/spec and close superseded NCR issues",
+   "project": "M0",
+   "labels": [
+    "core"
+   ],
+   "type": "chore",
+   "estimate": 0.5,
+   "depends_on": [],
+   "description": "Commit this specification as docs/spec/photon-0.6-client-spec.md and the ticket list beside it. Close or supersede GitHub issues #52 and #58 to #70 using the table in spec section 8, each with a pointer to its replacement ticket. Confirm each issue's title before closing; #67 was not confirmed when the spec was written.",
+   "acceptance_criteria": [
+    "docs/spec/photon-0.6-client-spec.md and photon-0.6-tickets.json are merged through a PR",
+    "Each of #52 and #58 to #70 is closed with a comment naming its replacement, or left open with a stated reason",
+    "docs/spec/native-client-architecture-reset.md carries a note pointing to the new spec",
+    "CLAUDE.md and AGENTS.md state the phase 1 platform scope, the native UI rule and that Android is deferred"
+   ]
+  },
+  {
+   "id": "P06-092",
+   "title": "Spike: Linux Flatpak with GStreamer and hardware decode",
+   "project": "M0",
+   "labels": [
+    "linux",
+    "media"
+   ],
+   "type": "spike",
+   "estimate": 2.5,
+   "depends_on": [],
+   "description": "Decide the Linux package format. Build the existing GTK4 shell as a Flatpak on the GNOME runtime and check that GStreamer hardware decode works inside the sandbox: NVIDIA through the org.freedesktop.Platform.GL.nvidia extension (nvh264dec, nvh265dec, nvav1dec) and VA-API through the runtime's VA drivers where an AMD or Intel GPU is available. Check PipeWire audio, gamepad device access and Wayland pointer constraints. If Flatpak fails a criterion, try AppImage with bundled GStreamer. gpu-test only; no rig changes. Time box: 2.5 days.",
+   "acceptance_criteria": [
+    "A Flatpak bundle built on the gpu-test plays a qdev session with hardware decode on NVIDIA; the decoder element name is taken from the pipeline, not assumed",
+    "Software decode is not used; FullFrameCpuCopies is recorded",
+    "VA-API decode inside the sandbox is tested on AMD or Intel if such a machine is available, or recorded as untested",
+    "Audio, gamepads and relative pointer work inside the sandbox; the finish-args needed are listed",
+    "docs/research/linux-packaging-spike.md gives a go for Flatpak or selects AppImage, with the reason and the bundle size"
+   ]
+  },
+  {
+   "id": "P06-023",
+   "title": "Design-token pipeline from web tokens.css",
+   "project": "M1",
+   "labels": [
+    "ui",
+    "macos",
+    "tvos",
+    "linux"
+   ],
+   "type": "feature",
+   "estimate": 1.5,
+   "depends_on": [],
+   "description": "Generate design tokens from the Quasar web client. Read web/src/styles/tokens.css from the Quasar repository at a SHA recorded in design/quasar-web.pin, resolve aliases for both themes into tokens.json, and generate PhotonTokens.swift for all Apple shells and photon-tokens.css for GTK. A Compose generator is added when Android resumes. Colours convert from oklch to sRGB and Display P3 using the logic in scripts/dev/oklch-to-srgb.py. Native code reads only generated tokens.",
+   "acceptance_criteria": [
+    "scripts/design/gen-tokens produces tokens.json, PhotonTokens.swift and photon-tokens.css from the pinned SHA",
+    "A test fails if any var() alias in tokens.css does not resolve",
+    "Ten sampled tokens match the browser's computed sRGB values within 1/255",
+    "A drift check fails when generated files are stale against the pin",
+    "A lint check fails on a literal colour or font size in macOS SwiftUI views"
+   ]
+  },
+  {
+   "id": "P06-028",
+   "title": "macOS UI: connect and sign-in",
+   "project": "M1",
+   "labels": [
+    "ui",
+    "macos"
+   ],
+   "type": "feature",
+   "estimate": 2,
+   "depends_on": [
+    "P06-094",
+    "P06-093",
+    "P06-095",
+    "P06-096",
+    "P06-010",
+    "P06-017"
+   ],
+   "description": "Server URL entry, certificate trust and pin prompt, sign-in, sign-out, registration by invite, and the update-required and HTTPS-required states, in SwiftUI. The web client has no server picker, so the connect step is Photon-specific and follows the login-v3 reference; sign-in and register are compared with /login and /register.",
+   "acceptance_criteria": [
+    "States: empty, connecting, untrusted certificate, bad credentials, HTTPS required, update required, signed in",
+    "The stored token and device_key round-trip through the Keychain on relaunch",
+    "Snapshot PNGs for every state named above are attached to the PR beside the web reference PNGs, with the recorded pixel-diff figure per state",
+    "Mapped elements sit within 4 pt of the reference boxes in position and size at the reference viewport, or each exception is listed and justified in the PR",
+    "The committed accessibility-tree snapshot matches the rendered tree and contains every control the reference lists"
+   ]
+  },
+  {
+   "id": "P06-029",
+   "title": "macOS UI: Home (hero, featured rail, shelves, grid)",
+   "project": "M1",
+   "labels": [
+    "ui",
+    "macos"
+   ],
+   "type": "feature",
+   "estimate": 2.5,
+   "depends_on": [
+    "P06-094",
+    "P06-093",
+    "P06-095",
+    "P06-096",
+    "P06-097"
+   ],
+   "description": "Bring the SwiftUI Home to parity with the web /app route (AppHomeNext.tsx, pages/app/home): hero with artwork-derived colour, featured rail, Favourites and Jump back in shelves, library grid with favourite toggle and inline detail band, and the Steam warm heartbeat while the library is open. The existing SwiftUI library view is reworked on the component kit, not kept as is.",
+   "acceptance_criteria": [
+    "States: loading, empty, populated with highlights, stale, failure, detail band open",
+    "Favourite toggle and play history go through FfiPlayer actions and update without a reload",
+    "Arrow keys move focus across rails and grid in the order the web roving focus uses",
+    "Snapshot PNGs for every state named above are attached to the PR beside the web reference PNGs, with the recorded pixel-diff figure per state",
+    "Mapped elements sit within 4 pt of the reference boxes in position and size at the reference viewport, or each exception is listed and justified in the PR",
+    "The committed accessibility-tree snapshot matches the rendered tree and contains every control the reference lists"
+   ]
+  },
+  {
+   "id": "P06-030",
+   "title": "macOS UI: Library with sort, filter, letter index and search",
+   "project": "M1",
+   "labels": [
+    "ui",
+    "macos"
+   ],
+   "type": "feature",
+   "estimate": 2,
+   "depends_on": [
+    "P06-029"
+   ],
+   "description": "Library screen matching /app/library: sort (A-Z, recent, most played, added), genre filter, letter index above 60 apps, fuzzy search in the top bar, and a lazy grid sized for 1,500 or more titles. Artwork uses sized copies (w=96, 320, 480, 560). Sorting and fuzzy matching live in the core so every platform orders results identically.",
+   "acceptance_criteria": [
+    "States: 12 apps, 1,500 apps, filtered, search with no results",
+    "Scroll p5 frame rate is >= 55 fps with 1,500 tiles",
+    "Search results for ten recorded queries match the web client's order",
+    "Artwork requests use the sized variant matched to tile size",
+    "Snapshot PNGs for every state named above are attached to the PR beside the web reference PNGs, with the recorded pixel-diff figure per state",
+    "Mapped elements sit within 4 pt of the reference boxes in position and size at the reference viewport, or each exception is listed and justified in the PR",
+    "The committed accessibility-tree snapshot matches the rendered tree and contains every control the reference lists"
+   ]
+  },
+  {
+   "id": "P06-031",
+   "title": "macOS UI: Game page and launch options cascade",
+   "project": "M1",
+   "labels": [
+    "ui",
+    "macos"
+   ],
+   "type": "feature",
+   "estimate": 2.5,
+   "depends_on": [
+    "P06-029",
+    "P06-015"
+   ],
+   "description": "Game detail screen matching /app/game/:id and the launch options panel. The cascade (codec, then fps, then resolution) is built from one GET /v1/me/profiles?app_id= response with eligible, risky and ineligible marks and reasons, using the core projection. The default profile preference is read and written. The PyroWave option is hidden in phase 1.",
+   "acceptance_criteria": [
+    "States: default summary line, panel open, risky option selected, ineligible option with reason",
+    "The codec list contains only codecs the device report marks true",
+    "The chosen options reach the launch body exactly; a core golden test pins it",
+    "Snapshot PNGs for every state named above are attached to the PR beside the web reference PNGs, with the recorded pixel-diff figure per state",
+    "Mapped elements sit within 4 pt of the reference boxes in position and size at the reference viewport, or each exception is listed and justified in the PR",
+    "The committed accessibility-tree snapshot matches the rendered tree and contains every control the reference lists"
+   ]
+  },
+  {
+   "id": "P06-032",
+   "title": "macOS UI: launch loader, failure cards and capacity retry",
+   "project": "M1",
+   "labels": [
+    "ui",
+    "macos"
+   ],
+   "type": "feature",
+   "estimate": 2,
+   "depends_on": [
+    "P06-031",
+    "P06-016"
+   ],
+   "description": "Launch loader matching SessionLoader.tsx and loading-v3: phases, the hold until the game is on screen (app.launch_state, 90 s reveal cap) with audio muted until reveal, capacity retry countdown, stall detection, and one card per failure kind from the 0.6 vocabulary.",
+   "acceptance_criteria": [
+    "States: each loader phase, capacity countdown, each failure card, reveal handoff",
+    "Audio stays muted until reveal in a live run",
+    "Cancel during any phase stops the session; no session survives on the server",
+    "Snapshot PNGs for every state named above are attached to the PR beside the web reference PNGs, with the recorded pixel-diff figure per state",
+    "Mapped elements sit within 4 pt of the reference boxes in position and size at the reference viewport, or each exception is listed and justified in the PR",
+    "The committed accessibility-tree snapshot matches the rendered tree and contains every control the reference lists"
+   ]
+  },
+  {
+   "id": "P06-033",
+   "title": "macOS UI: HUD bar, shelf, docking, auto-hide and Games pane",
+   "project": "M1",
+   "labels": [
+    "ui",
+    "macos"
+   ],
+   "type": "feature",
+   "estimate": 3,
+   "depends_on": [
+    "P06-094",
+    "P06-093",
+    "P06-095",
+    "P06-096",
+    "P06-097"
+   ],
+   "description": "Bring the SwiftUI SessionShelf to parity with pages/app/hud and docs/design/hud-v3-reference.html: rest pill and open shelf, dock top, bottom, left or right, bar items and presets, auto-hide modes, summon chord, tab stepping in the order Games, Input, Stats, Display, preferences synced through /v1/me/ui-preferences, and the Games pane with app swap. Glass uses a native visual-effect view over the Metal layer.",
+   "acceptance_criteria": [
+    "States: rest pill and open shelf at each dock edge; presets full, minimal and metrics; Games pane with a PLAYING tile",
+    "Summon by Ctrl+Alt+Shift+Q and by controller chord opens the HUD within 100 ms p95",
+    "Swap from the Games pane switches the app without ending the session",
+    "Exit, capture, fullscreen, microphone and chevron controls are present in the accessibility tree",
+    "With the HUD visible in a live run FullFrameCpuCopies stays 0; a real screenshot over live video is attached for the glass",
+    "Snapshot PNGs for every state named above are attached to the PR beside the web reference PNGs, with the recorded pixel-diff figure per state",
+    "Mapped elements sit within 4 pt of the reference boxes in position and size at the reference viewport, or each exception is listed and justified in the PR",
+    "The committed accessibility-tree snapshot matches the rendered tree and contains every control the reference lists"
+   ]
+  },
+  {
+   "id": "P06-034",
+   "title": "macOS UI: HUD Input, Stats and Display panes",
+   "project": "M1",
+   "labels": [
+    "ui",
+    "macos"
+   ],
+   "type": "feature",
+   "estimate": 3,
+   "depends_on": [
+    "P06-033",
+    "P06-019"
+   ],
+   "description": "Input pane (capture state, gamepad list, input legend), Stats pane (simple and detailed levels, signal glyph, display-rate warning) fed by core telemetry at 1 Hz, and Display pane (scaling mode, sharpen, stream and render resolution, interface size) using the core display action.",
+   "acceptance_criteria": [
+    "States: each pane, each stats level, display-rate warning shown",
+    "Stats values come from core telemetry; none are computed in Swift",
+    "A stream-resolution change is applied through the core and reflected after the server accepts it",
+    "Snapshot PNGs for every state named above are attached to the PR beside the web reference PNGs, with the recorded pixel-diff figure per state",
+    "Mapped elements sit within 4 pt of the reference boxes in position and size at the reference viewport, or each exception is listed and justified in the PR",
+    "The committed accessibility-tree snapshot matches the rendered tree and contains every control the reference lists"
+   ]
+  },
+  {
+   "id": "P06-035",
+   "title": "macOS UI: Account screens",
+   "project": "M1",
+   "labels": [
+    "ui",
+    "macos"
+   ],
+   "type": "feature",
+   "estimate": 3,
+   "depends_on": [
+    "P06-094",
+    "P06-093",
+    "P06-095",
+    "P06-096",
+    "P06-097"
+   ],
+   "description": "Account area matching /app/account: profile and password change, devices (list, rename, revoke), in-session overlay preferences, streaming and input preferences, appearance (theme, UI scale), and session history with resume and end. Storage pages are out of scope. On macOS this opens as an in-window section, also reachable from the Settings menu item.",
+   "acceptance_criteria": [
+    "States: each page, device revoke confirmation, password error, light theme",
+    "Each write uses a typed core action and shows the server error on failure",
+    "Password change over a non-HTTPS connection shows the HTTPS-required message",
+    "Snapshot PNGs for every state named above are attached to the PR beside the web reference PNGs, with the recorded pixel-diff figure per state",
+    "Mapped elements sit within 4 pt of the reference boxes in position and size at the reference viewport, or each exception is listed and justified in the PR",
+    "The committed accessibility-tree snapshot matches the rendered tree and contains every control the reference lists"
+   ]
+  },
+  {
+   "id": "P06-036",
+   "title": "macOS UI: reconnect, takeover and end-of-session summary",
+   "project": "M1",
+   "labels": [
+    "ui",
+    "macos"
+   ],
+   "type": "feature",
+   "estimate": 1.5,
+   "depends_on": [
+    "P06-033",
+    "P06-014",
+    "P06-013"
+   ],
+   "description": "In-session overlays for reconnecting with countdown, taken over elsewhere, access revoked, game exited and host lost, plus the end-of-session summary. Each maps to a core phase or problem; none decides policy.",
+   "acceptance_criteria": [
+    "States: reconnecting, taken over, host lost, game exited, summary",
+    "Taken over offers no reconnect action",
+    "Snapshot PNGs for every state named above are attached to the PR beside the web reference PNGs, with the recorded pixel-diff figure per state",
+    "Mapped elements sit within 4 pt of the reference boxes in position and size at the reference viewport, or each exception is listed and justified in the PR",
+    "The committed accessibility-tree snapshot matches the rendered tree and contains every control the reference lists"
+   ]
+  },
+  {
+   "id": "P06-037",
+   "title": "macOS presenter: scaling modes and sharpen",
+   "project": "M1",
+   "labels": [
+    "macos",
+    "media"
+   ],
+   "type": "feature",
+   "estimate": 2,
+   "depends_on": [],
+   "description": "Implement contain, cover, stretch and integer scaling and the sharpen-when-upscaled option in the Metal presenter (core/src/media_shared/metal_render.rs). The drawable keeps the layer backing size. The choice is driven by a core setting so every platform presenter can share it.",
+   "acceptance_criteria": [
+    "Each mode has a unit test on the computed viewport for three aspect ratios",
+    "Integer mode never produces a fractional scale",
+    "FullFrameCpuCopies stays 0 in every mode in a live run",
+    "A screenshot per mode from a live or synthetic frame is attached"
+   ]
+  },
+  {
+   "id": "P06-038",
+   "title": "macOS native surface: menu bar, fullscreen, wake lock, launch-fullscreen",
+   "project": "M1",
+   "labels": [
+    "macos"
+   ],
+   "type": "feature",
+   "estimate": 1.5,
+   "depends_on": [],
+   "description": "Keep the platform pieces native: menu commands (End Session Cmd-., Toggle HUD, Full Screen, Release Capture), launch-fullscreen preference, display sleep assertion during a session, Keychain token storage, and window-close stops the session.",
+   "acceptance_criteria": [
+    "Each menu command works and appears in the macOS accessibility tree",
+    "Display sleep is prevented only while a session is presenting",
+    "Closing the window or quitting deletes the session on the server"
+   ]
+  },
+  {
+   "id": "P06-039",
+   "title": "Core: region-input preferences and Match cursor mouse scaling",
+   "project": "M1",
+   "labels": [
+    "core",
+    "input"
+   ],
+   "type": "feature",
+   "estimate": 2,
+   "depends_on": [
+    "P06-008"
+   ],
+   "description": "Apply the client-side half of /v1/me/region-input in the core so every platform behaves the same: mouse sensitivity 0.25 to 4, raw mouse, flip scroll, Nintendo A/B and X/Y swap, and Match cursor scaling by stream size, shown size and compositor size with fractional carry (input.md amendment 52).",
+   "acceptance_criteria": [
+    "Golden tests cover sensitivity, carry accumulation, flip scroll and the Nintendo swap",
+    "Match cursor auto, on and off produce the gains the web mouseScale.ts produces for five recorded cases",
+    "Preferences load at sign-in and update without restarting a session"
+   ]
+  },
+  {
+   "id": "P06-040",
+   "title": "Core: input capture lifecycle in policy; click to recapture",
+   "project": "M1",
+   "labels": [
+    "core",
+    "input",
+    "macos"
+   ],
+   "type": "feature",
+   "estimate": 2,
+   "depends_on": [],
+   "description": "Move capture state (captured, pointer locked, released) into the Rust policy so shells stop keeping three hand copies. Covers issue #214 (click to recapture), held-key release on capture loss, and zeroed gamepad state on release.",
+   "acceptance_criteria": [
+    "Policy tests cover engage, Esc release, deliberate release chord, focus loss and HUD summon",
+    "On release, every held key gets a key-up and each pad gets a zeroed gp",
+    "Clicking the video recaptures on macOS; issue #214 is closed"
+   ]
+  },
+  {
+   "id": "P06-041",
+   "title": "Controller and keyboard navigation of the macOS UI",
+   "project": "M1",
+   "labels": [
+    "ui",
+    "macos",
+    "input"
+   ],
+   "type": "feature",
+   "estimate": 2,
+   "depends_on": [
+    "P06-029",
+    "P06-030",
+    "P06-031"
+   ],
+   "description": "Outside a session the whole UI must be operable by keyboard and by controller, using the same focus order as the web client's roving focus. Controller input is read through GameController and mapped to semantic moves (up, down, left, right, accept, back, menu) in shared Swift so iOS and tvOS reuse it.",
+   "acceptance_criteria": [
+    "The flow from sign-in to launch is operable with a controller only and with a keyboard only",
+    "Focus is always visible; the accessibility snapshot records focus order for Home and Library",
+    "Controller navigation stops while a session has input capture"
+   ]
+  },
+  {
+   "id": "P06-042",
+   "title": "Fix first-launch flicker (41 surface rebinds)",
+   "project": "M1",
+   "labels": [
+    "macos",
+    "media"
+   ],
+   "type": "bug",
+   "estimate": 1.5,
+   "depends_on": [],
+   "description": "Issue #224: the first launch rebinds the present surface 41 times. Find the cause in the attach and reconfigure path and make the first session bind once.",
+   "acceptance_criteria": [
+    "A regression test or log assertion shows at most 2 surface binds from launch to first frame",
+    "No visible flicker in a screen recording of three cold launches"
+   ]
+  },
+  {
+   "id": "P06-044",
+   "title": "macOS end-to-end pass, parity report and owner visual verdict",
+   "project": "M1",
+   "labels": [
+    "macos",
+    "ui"
+   ],
+   "type": "chore",
+   "estimate": 1,
+   "depends_on": [
+    "P06-028",
+    "P06-029",
+    "P06-030",
+    "P06-031",
+    "P06-032",
+    "P06-033",
+    "P06-034",
+    "P06-035",
+    "P06-036",
+    "P06-041",
+    "P06-038",
+    "P06-037",
+    "P06-039",
+    "P06-040",
+    "P06-042",
+    "P06-021"
+   ],
+   "description": "Run the full player flow on macOS against qdev, then assemble the parity report for the owner: every screen and state as a real screenshot from the running app beside its web reference, with diff figures and accessibility trees. The owner's verdict on this pack is the gate for UI work on iOS, tvOS and Linux. If the verdict is a rejection of the native approach, the fallback in spec 4.6 applies and M2 and M3 UI tickets are re-planned.",
+   "acceptance_criteria": [
+    "A checklist of every flow in spec section 5 is filled in with pass or fail",
+    "The parity report covers every screen in 5.1 and HUD state in 5.2 with side-by-side images, diff figures and element-offset tables",
+    "Real screenshots over live video are included for HUD glass",
+    "No session survives on the server",
+    "The owner has recorded a verdict: accept, accept with listed fixes, or reject"
+   ]
+  },
+  {
+   "id": "P06-093",
+   "title": "Web reference capture: PNGs and element boxes per screen and state",
+   "project": "M1",
+   "labels": [
+    "ui"
+   ],
+   "type": "feature",
+   "estimate": 2,
+   "depends_on": [],
+   "description": "Build scripts/design/capture-reference. It runs the Quasar web client from the Quasar checkout at the SHA in design/quasar-web.pin under Playwright with mocked API fixtures, and writes for each screen and state a PNG and a JSON file of element roles, names and bounding boxes. Fixtures are shared with the native snapshot harnesses so both sides render the same data. Viewports: 1600x900, 1180x820, 390x844, 844x390 and 1920x1080. Runs headless and local; qdev is not needed.",
+   "acceptance_criteria": [
+    "One command writes design/reference/<screen>/<state>@<viewport>.png and .json for every screen in spec 5.1 and every HUD state in 5.2",
+    "The mocked fixtures live in fixtures/ui and are plain JSON usable from Swift and Rust",
+    "Captures are reproducible: two runs at the same pin differ by 0 pixels",
+    "The Quasar repository is read, never modified; the web client is built in a temporary directory"
+   ]
+  },
+  {
+   "id": "P06-094",
+   "title": "SwiftUI snapshot harness for every screen, with parity diff",
+   "project": "M1",
+   "labels": [
+    "ui",
+    "macos"
+   ],
+   "type": "feature",
+   "estimate": 2.5,
+   "depends_on": [
+    "P06-093"
+   ],
+   "description": "Extend the HudPreview target and scripts/dev/hud-preview.sh into a general preview harness. It mounts any real SwiftUI screen with the shared fixtures, renders it to a PNG in process with no screen or server, dumps the accessibility tree with frames, and compares both with the web reference: a pixel-diff figure, a side-by-side image, and a per-element box comparison driven by a small mapping file per screen.",
+   "acceptance_criteria": [
+    "scripts/dev/ui-preview.sh --scene <screen> --state <state> --snapshot PATH works for every scene registered, with the screen locked",
+    "The accessibility dump includes role, label and frame for every element",
+    "scripts/design/parity-diff writes side-by-side PNG, pixel-diff percentage and a table of element offsets against the reference JSON",
+    "A missing mapped element or control fails the command with a non-zero exit",
+    "The existing HUD and library scenes run through the new harness and their current diff figures are recorded as the baseline"
+   ]
+  },
+  {
+   "id": "P06-095",
+   "title": "Shared SwiftUI component kit from web primitives",
+   "project": "M1",
+   "labels": [
+    "ui",
+    "macos",
+    "ios",
+    "tvos"
+   ],
+   "type": "feature",
+   "estimate": 2.5,
+   "depends_on": [
+    "P06-023",
+    "P06-094"
+   ],
+   "description": "Build the shared building blocks in QuasarPlayerKit so screens are assembled, not restyled one by one: buttons (primary, default, danger), chips and status chips, cards, text fields, segmented control, slider, switch, toast, modal, glass surfaces, the 2:3 library tile with heart and play overlay, and focus ring. Each follows web/src/styles/primitives.css and components.css and uses generated tokens only. Views compile for macOS, iOS and tvOS.",
+   "acceptance_criteria": [
+    "A component gallery scene renders every component in each state (rest, hover, pressed, focused, disabled)",
+    "The gallery is compared with the web /styleguide route captured by the reference harness",
+    "The kit builds for macOS, iOS and tvOS in check-apple-shells.sh",
+    "Snapshot PNGs for every state named above are attached to the PR beside the web reference PNGs, with the recorded pixel-diff figure per state",
+    "Mapped elements sit within 4 pt of the reference boxes in position and size at the reference viewport, or each exception is listed and justified in the PR",
+    "The committed accessibility-tree snapshot matches the rendered tree and contains every control the reference lists"
+   ]
+  },
+  {
+   "id": "P06-096",
+   "title": "Shared Apple application state in QuasarPlayerKit",
+   "project": "M1",
+   "labels": [
+    "ui",
+    "macos",
+    "ios",
+    "tvos"
+   ],
+   "type": "feature",
+   "estimate": 2,
+   "depends_on": [],
+   "description": "The macOS and iOS shells keep near-identical 900-line AppState types (architecture review 2026-09-04). Move the shared part into QuasarPlayerKit: FfiPlayer ownership, state observation, action dispatch, phase-to-view mapping and fixture injection for the harness. Platform shells keep only window, lifecycle and input code. This is what lets iOS and tvOS reuse the macOS screens.",
+   "acceptance_criteria": [
+    "macOS and iOS shells use one shared state type; duplicated code is deleted",
+    "The harness injects fixture state through the same type the app uses",
+    "check-apple-shells.sh passes",
+    "No behaviour change: the macOS shell self-tests pass unchanged"
+   ]
+  },
+  {
+   "id": "P06-097",
+   "title": "Core: account, preferences and display actions on the Player",
+   "project": "M1",
+   "labels": [
+    "core",
+    "protocol"
+   ],
+   "type": "feature",
+   "estimate": 3,
+   "depends_on": [
+    "P06-008",
+    "P06-009"
+   ],
+   "description": "The Player does not model the endpoints the account pages and HUD need. Add typed actions and state for: profile and password change, devices (list, rename, revoke), /v1/me/ui-preferences, /v1/me/region-input, /v1/me/profile-preferences, /v1/me/play-history, session history, PUT /v1/me/steam-warm, and PATCH /v1/sessions/{id}/display. Expose them through FfiPlayer so every shell gets them once.",
+   "acceptance_criteria": [
+    "Each endpoint has a typed action, a state projection and a policy test for success and failure",
+    "ui-preferences PATCH sends only changed keys",
+    "Password change over plain HTTP returns the HttpsRequired outcome",
+    "Swift bindings regenerate cleanly and the binding-drift check passes"
+   ]
+  },
+  {
+   "id": "P06-045",
+   "title": "iOS media engine: GStreamer feature, static plugins, Metal present",
+   "project": "M2",
+   "labels": [
+    "ios",
+    "media",
+    "core"
+   ],
+   "type": "feature",
+   "estimate": 3,
+   "depends_on": [
+    "P06-005",
+    "P06-007"
+   ],
+   "description": "Turn the spike into the product path. Widen the Apple cfgs so the GStreamer engine and the Metal presenter build for iOS, register only the plugins used, link the patched applemedia plugin (HEVC reorder fix, AV1 codec data) for iOS slices, and replace NoMediaEngine in ffi_player.rs with one engine selector for all Apple targets.",
+   "acceptance_criteria": [
+    "build-ios-core.sh produces device and simulator slices with the engine; check-apple-shells.sh passes",
+    "The init log line reports applemedia=photon-patched on iOS",
+    "H.264 and HEVC 1080p60 decode in hardware on device with FullFrameCpuCopies = 0",
+    "HEVC decode p50 is <= 3 ms on device"
+   ]
+  },
+  {
+   "id": "P06-046",
+   "title": "iOS audio session, microphone permission and background policy",
+   "project": "M2",
+   "labels": [
+    "ios",
+    "core",
+    "media"
+   ],
+   "type": "feature",
+   "estimate": 2,
+   "depends_on": [
+    "P06-045"
+   ],
+   "description": "Configure AVAudioSession for playback and for play-and-record when the microphone is on, handle route changes and interruptions, and define what the policy does when iOS suspends the app: keep the server session, drop media, and re-attach on return within the server's 120 s grace.",
+   "acceptance_criteria": [
+    "Audio plays with the silent switch on and resumes after a phone-call interruption",
+    "Microphone permission is requested only when the user enables the microphone",
+    "Backgrounding for 30 s and returning re-attaches without a new launch; a policy test covers the transition",
+    "Backgrounding beyond the grace period shows the session-ended card"
+   ]
+  },
+  {
+   "id": "P06-047",
+   "title": "iOS and iPadOS shell on the shared SwiftUI screens",
+   "project": "M2",
+   "labels": [
+    "ios",
+    "ui"
+   ],
+   "type": "feature",
+   "estimate": 2.5,
+   "depends_on": [
+    "P06-044",
+    "P06-045",
+    "P06-096"
+   ],
+   "description": "Rebuild the iOS shell on the shared state type and the screens proven on macOS. Handle safe areas, orientation (free in the library, landscape in session on phones), status bar and home indicator hiding in session, Keychain storage, and iPad window resizing. Starts after the M1 owner verdict.",
+   "acceptance_criteria": [
+    "The iOS shell shows every screen from spec 5.1 using shared views; no screen is a separate iOS copy without a stated reason",
+    "Nothing is clipped on a notched device in either orientation",
+    "The preview harness renders iOS scenes on the simulator and writes PNGs and accessibility trees",
+    "check-apple-shells.sh passes"
+   ]
+  },
+  {
+   "id": "P06-048",
+   "title": "Touch input: gesture layer on iOS",
+   "project": "M2",
+   "labels": [
+    "ios",
+    "input"
+   ],
+   "type": "feature",
+   "estimate": 2,
+   "depends_on": [
+    "P06-045",
+    "P06-040"
+   ],
+   "description": "Implement the web client's touch mapping natively on the video view: one-finger drag is relative motion with 10 px slop, tap is left click, press and hold 500 ms is right button held until lift, two-finger drag is scroll. Add an optional direct-touch mode that sends absolute ma positions. Thresholds live in the core so Android shares them.",
+   "acceptance_criteria": [
+    "Gesture thresholds match capture.touch.test.ts cases, encoded as core tests",
+    "Touches on HUD rects never reach the game",
+    "Direct-touch mode sends ma followed by mb in order",
+    "A three-finger tap summons the HUD"
+   ]
+  },
+  {
+   "id": "P06-049",
+   "title": "iOS hardware keyboard, mouse and trackpad",
+   "project": "M2",
+   "labels": [
+    "ios",
+    "input"
+   ],
+   "type": "feature",
+   "estimate": 2,
+   "depends_on": [
+    "P06-045",
+    "P06-040"
+   ],
+   "description": "Support hardware keyboards through GCKeyboard with evdev mapping from the core keymap, and mice and trackpads through GCMouse with pointer lock on iPadOS for relative motion. Falls back to gesture input where pointer lock is unavailable.",
+   "acceptance_criteria": [
+    "Key codes match the core keymap golden table for a full keyboard",
+    "Relative mouse motion works with pointer lock on iPadOS",
+    "Capture release restores the system pointer and sends key-ups"
+   ]
+  },
+  {
+   "id": "P06-050",
+   "title": "iOS controllers through GameController",
+   "project": "M2",
+   "labels": [
+    "ios",
+    "input"
+   ],
+   "type": "feature",
+   "estimate": 1.5,
+   "depends_on": [
+    "P06-045"
+   ],
+   "description": "Map GCController extended gamepads to W3C standard gp messages using the shared Apple mapping in QuasarGamepadMapping, with multiple-controller assignment. Local haptic feedback is limited to UI navigation; game rumble needs a protocol amendment and is out of scope.",
+   "acceptance_criteria": [
+    "Xbox, DualSense and MFi layouts produce the W3C button and axis order; mapping self-tests pass",
+    "Two controllers get stable indexes across reconnects",
+    "The capability report lists connected controllers"
+   ]
+  },
+  {
+   "id": "P06-051",
+   "title": "Virtual gamepad overlay on iOS",
+   "project": "M2",
+   "labels": [
+    "ios",
+    "input",
+    "ui"
+   ],
+   "type": "feature",
+   "estimate": 3,
+   "depends_on": [
+    "P06-048",
+    "P06-023"
+   ],
+   "description": "A native on-screen gamepad for touch devices, net-new relative to the web client. Layout is described by a shared JSON spec (positions as fractions, sizes in points) so Android renders the same layout. It emits standard gp messages as a virtual pad, uses generated tokens, and gives light haptic feedback on press.",
+   "acceptance_criteria": [
+    "The layout spec is in the core repo and has a schema test",
+    "Sticks, triggers, dpad, face buttons, shoulders, start, back and guide all emit correct gp values; a test drives synthetic touches",
+    "The overlay can be toggled from the HUD Input pane and hides when a physical controller connects",
+    "Simulator snapshots at phone and tablet sizes and the accessibility tree are attached to the PR"
+   ]
+  },
+  {
+   "id": "P06-052",
+   "title": "iOS and iPadOS UI: phone and tablet layouts and touch HUD",
+   "project": "M2",
+   "labels": [
+    "ui",
+    "ios"
+   ],
+   "type": "feature",
+   "estimate": 2,
+   "depends_on": [
+    "P06-047"
+   ],
+   "description": "Adapt the shared screens to phone and tablet sizes against the web client's small-screen reference: bottom tab bar, 44 pt minimum targets, HUD orientation handling and touch wording in the Input pane. Reference captures are the 390x844, 844x390 and 1180x820 viewports.",
+   "acceptance_criteria": [
+    "States at phone portrait, phone landscape and tablet: Home, Library, Game, HUD open, Account",
+    "No interactive target is smaller than 44 pt on phone layouts",
+    "Snapshot PNGs for every state named above are attached to the PR beside the web reference PNGs, with the recorded pixel-diff figure per state",
+    "Mapped elements sit within 4 pt of the reference boxes in position and size at the reference viewport, or each exception is listed and justified in the PR",
+    "The committed accessibility-tree snapshot matches the rendered tree and contains every control the reference lists"
+   ]
+  },
+  {
+   "id": "P06-053",
+   "title": "tvOS: adopt generated tokens, shared kit and the preview harness",
+   "project": "M2",
+   "labels": [
+    "tvos",
+    "ui"
+   ],
+   "type": "feature",
+   "estimate": 2.5,
+   "depends_on": [
+    "P06-023",
+    "P06-094",
+    "P06-095",
+    "P06-044"
+   ],
+   "description": "Replace hand-written colours, type and spacing in shells/tvos with PhotonTokens.swift and the shared component kit. Add tvOS scenes to the preview harness, rendered on the tvOS simulator with the shared fixtures. Install the simulator runtime locally if absent. Starts after the M1 owner verdict.",
+   "acceptance_criteria": [
+    "No literal colour or font size remains in tvOS views; the lint check enforces it",
+    "One command writes PNGs and accessibility trees for library, launch settings, session overlay and settings",
+    "PNGs are compared with the web reference at 1920x1080 and the diff figures are recorded"
+   ]
+  },
+  {
+   "id": "P06-054",
+   "title": "tvOS: feature parity with the 0.6 player scope",
+   "project": "M2",
+   "labels": [
+    "tvos",
+    "ui"
+   ],
+   "type": "feature",
+   "estimate": 3,
+   "depends_on": [
+    "P06-053",
+    "P06-016",
+    "P06-014",
+    "P06-039",
+    "P06-097"
+   ],
+   "description": "Bring the SwiftUI tvOS shell to the phase 1 scope: Home shelves and favourites, launch options cascade, the 0.6 failure cards, session overlay with Games, Stats and Display panes, takeover and reconnect cards, and the account subset that makes sense on a TV (devices, overlay preferences, sign out).",
+   "acceptance_criteria": [
+    "Each screen in spec 5.4 exists and is reachable with the Siri Remote and with a controller",
+    "Launch options come from the same core projection the macOS UI uses",
+    "Snapshot PNGs beside the 1920x1080 web reference, diff figures and accessibility trees for every screen are attached to the PR",
+    "check-apple-shells.sh passes"
+   ]
+  },
+  {
+   "id": "P06-055",
+   "title": "tvOS: land draft #268 and verify HEVC on device",
+   "project": "M2",
+   "labels": [
+    "tvos",
+    "media"
+   ],
+   "type": "chore",
+   "estimate": 1,
+   "depends_on": [
+    "P06-021"
+   ],
+   "description": "Finish the pending tvOS work: verify on the Apple TV that the patched applemedia plugin removes the 16-frame HEVC hold at 1080p60, verify H.264 1080p60 launches without warning or crash, then land draft PR #268 (game category, Game Mode, display matching).",
+   "acceptance_criteria": [
+    "The device log shows applemedia=photon-patched and real decoder evidence for H.264 and HEVC",
+    "HEVC 1080p60 decode p50 is <= 3 ms on device",
+    "PR #268 is verified at 60 and 120 fps and merged",
+    "docs/evidence gains a dated tvOS device record; the hand-off to the owner names host, port and where credentials live"
+   ]
+  },
+  {
+   "id": "P06-056",
+   "title": "tvOS: focus model and Siri Remote mapping",
+   "project": "M2",
+   "labels": [
+    "tvos",
+    "input"
+   ],
+   "type": "feature",
+   "estimate": 1.5,
+   "depends_on": [
+    "P06-054"
+   ],
+   "description": "Implement the focus model in spec 5.4. Outside a session the focus engine owns navigation. In a session the Siri Remote touch surface drives relative pointer motion, click is left button, Play/Pause toggles the session overlay, and Menu/Back opens the overlay first and leaves only on a second press.",
+   "acceptance_criteria": [
+    "Every focusable element is reachable; focus order is recorded in the accessibility snapshot",
+    "Back never ends a session without confirmation",
+    "A controller's guide chord and the remote's Play/Pause both open the overlay"
+   ]
+  },
+  {
+   "id": "P06-057",
+   "title": "iOS and iPadOS on-device end-to-end pass",
+   "project": "M2",
+   "labels": [
+    "ios",
+    "ui"
+   ],
+   "type": "chore",
+   "estimate": 1,
+   "depends_on": [
+    "P06-047",
+    "P06-046",
+    "P06-048",
+    "P06-049",
+    "P06-050",
+    "P06-051",
+    "P06-052"
+   ],
+   "description": "Run the full flow on a physical iPhone and iPad against qdev and record evidence.",
+   "acceptance_criteria": [
+    "The section 5 checklist is filled in for phone and tablet",
+    "First frame, decode p50 and p95, present cadence and FullFrameCpuCopies are recorded for a 10-minute 1080p60 session",
+    "Device screenshots and accessibility trees are in the review pack; the owner has recorded a verdict",
+    "No session survives on the server"
+   ]
+  },
+  {
+   "id": "P06-058",
+   "title": "tvOS on-device end-to-end pass",
+   "project": "M2",
+   "labels": [
+    "tvos",
+    "ui"
+   ],
+   "type": "chore",
+   "estimate": 1,
+   "depends_on": [
+    "P06-054",
+    "P06-055",
+    "P06-056"
+   ],
+   "description": "Run the full flow on the Apple TV against qdev and record evidence.",
+   "acceptance_criteria": [
+    "The section 5 checklist is filled in for tvOS",
+    "Decode and cadence numbers are recorded for a 10-minute 1080p60 session",
+    "Device screenshots are in the review pack; the owner has recorded a verdict",
+    "No session survives on the server"
+   ]
+  },
+  {
+   "id": "P06-059",
+   "title": "Linux GTK4 UI: tokens, Home, Library, Game and launch",
+   "project": "M3",
+   "labels": [
+    "linux",
+    "ui"
+   ],
+   "type": "feature",
+   "estimate": 3,
+   "depends_on": [
+    "P06-044",
+    "P06-023",
+    "P06-098",
+    "P06-016",
+    "P06-097"
+   ],
+   "description": "Bring the existing GTK4/libadwaita shell to parity with the web reference for the pre-session screens, using photon-tokens.css in place of the hand-written style.css: connect and sign-in, Home with shelves, Library with sort, filter and search, Game page, launch options cascade, loader and failure cards. Starts after the M1 owner verdict and follows the macOS screens as the worked example.",
+   "acceptance_criteria": [
+    "States per screen match the lists in the corresponding macOS tickets",
+    "style.css contains no literal colours; it imports generated tokens",
+    "Keyboard and controller navigation covers sign-in to launch",
+    "Snapshot PNGs for every state named above are attached to the PR beside the web reference PNGs, with the recorded pixel-diff figure per state",
+    "Mapped elements sit within 4 pt of the reference boxes in position and size at the reference viewport, or each exception is listed and justified in the PR",
+    "The committed accessibility-tree snapshot matches the rendered tree and contains every control the reference lists"
+   ]
+  },
+  {
+   "id": "P06-060",
+   "title": "Linux present path: measure and prove zero-copy",
+   "project": "M3",
+   "labels": [
+    "linux",
+    "media"
+   ],
+   "type": "feature",
+   "estimate": 2,
+   "depends_on": [
+    "P06-021"
+   ],
+   "description": "The Wayland zero-copy claim is unmeasured. Instrument the decode-to-present path (nvh264dec or VA, GL or dmabuf memory, gtk4paintablesink, graphics offload) and remove any full-frame download. Add the scaling modes through the shared presenter setting.",
+   "acceptance_criteria": [
+    "Instrumentation reports FullFrameCpuCopies = 0 for H.264 and HEVC on the gpu-test NVIDIA path",
+    "Software decode is rejected with a typed failure, never used silently",
+    "Decode p50 and present cadence are recorded for 1080p60",
+    "Contain, cover, stretch and integer modes work"
+   ]
+  },
+  {
+   "id": "P06-061",
+   "title": "Linux input: keyboard, relative pointer, gamepads",
+   "project": "M3",
+   "labels": [
+    "linux",
+    "input"
+   ],
+   "type": "feature",
+   "estimate": 2,
+   "depends_on": [
+    "P06-040",
+    "P06-039"
+   ],
+   "description": "Bring Linux input to the shared capture policy: evdev key codes, Wayland pointer constraints and relative pointer for mouse look, scroll, gamepads through the existing gamepad.rs with W3C mapping, and the compositor shortcut inhibitor so Esc and system chords reach the game when captured.",
+   "acceptance_criteria": [
+    "Key and gamepad golden tables match the core fixtures",
+    "Relative motion works under pointer lock on the gpu-test weston session",
+    "Capture release sends key-ups and zeroed pads"
+   ]
+  },
+  {
+   "id": "P06-062",
+   "title": "Linux audio sink ring and latency",
+   "project": "M3",
+   "labels": [
+    "linux",
+    "media"
+   ],
+   "type": "bug",
+   "estimate": 1.5,
+   "depends_on": [],
+   "description": "Issue #222: pipewiresink has no ring-buffer terms, so the delay budget cannot be applied. Make the delay budget effective on PipeWire and Pulse, and report sink latency in telemetry.",
+   "acceptance_criteria": [
+    "The delay budget's ring terms are applied on the chosen sink, shown in the photon-audio log line",
+    "Audio lead is measured and recorded on the gpu-test",
+    "No underruns over a 10-minute run"
+   ]
+  },
+  {
+   "id": "P06-063",
+   "title": "Linux packaging: Flatpak, or AppImage per the spike",
+   "project": "M3",
+   "labels": [
+    "linux"
+   ],
+   "type": "feature",
+   "estimate": 2.5,
+   "depends_on": [
+    "P06-092",
+    "P06-059"
+   ],
+   "description": "Package the Linux client in the format the spike selected: a Flatpak bundle and self-hosted repository on the GNOME runtime with the NVIDIA GL extension and VA drivers, or an AppImage with bundled GStreamer if Flatpak failed. Include the licence manifest. Built on the gpu-test; no hosted CI. Flathub submission is not planned.",
+   "acceptance_criteria": [
+    "One script produces the package on the gpu-test",
+    "The package runs a qdev session with hardware decode on the gpu-test and starts on a clean Fedora and a clean Ubuntu LTS container",
+    "The SBOM and licence manifest list every bundled GStreamer plugin",
+    "Install and run steps are documented"
+   ]
+  },
+  {
+   "id": "P06-064",
+   "title": "Linux end-to-end pass on the gpu-test",
+   "project": "M3",
+   "labels": [
+    "linux",
+    "ui"
+   ],
+   "type": "chore",
+   "estimate": 1,
+   "depends_on": [
+    "P06-059",
+    "P06-099",
+    "P06-060",
+    "P06-061",
+    "P06-062"
+   ],
+   "description": "Run the full flow on the gpu-test against qdev and record evidence. gpu-test only; no rig infrastructure changes.",
+   "acceptance_criteria": [
+    "The section 5 checklist is filled in for Linux",
+    "First frame, decode, cadence and FullFrameCpuCopies are recorded for a 10-minute 1080p60 session",
+    "Weston screenshots and accessibility trees are in the review pack; the owner has recorded a verdict",
+    "No session survives on the server"
+   ]
+  },
+  {
+   "id": "P06-098",
+   "title": "Linux UI snapshot harness",
+   "project": "M3",
+   "labels": [
+    "linux",
+    "ui"
+   ],
+   "type": "feature",
+   "estimate": 1.5,
+   "depends_on": [
+    "P06-023",
+    "P06-093"
+   ],
+   "description": "Give the GTK4 shell the same preview capability as the Apple shells: a mode that mounts any real screen with the shared fixtures under headless weston on the gpu-test, writes a PNG, dumps the AT-SPI accessibility tree with extents, and runs the parity diff against the web reference.",
+   "acceptance_criteria": [
+    "One command per screen and state writes PNG and accessibility tree on the gpu-test with no server",
+    "The parity-diff tool accepts the AT-SPI dump and reports element offsets",
+    "The current library and HUD are captured and their diff figures recorded as the baseline"
+   ]
+  },
+  {
+   "id": "P06-099",
+   "title": "Linux GTK4 UI: HUD, session cards and Account",
+   "project": "M3",
+   "labels": [
+    "linux",
+    "ui"
+   ],
+   "type": "feature",
+   "estimate": 3,
+   "depends_on": [
+    "P06-059"
+   ],
+   "description": "The in-session HUD (pill, shelf, docking, auto-hide, Games, Input, Stats and Display panes), reconnect and takeover cards, end-of-session summary, and the Account screens, in GTK4 over the video widget.",
+   "acceptance_criteria": [
+    "States match the lists in the macOS HUD, session-card and Account tickets",
+    "Exit, capture, fullscreen, microphone and chevron controls are present in the AT-SPI tree",
+    "With the HUD visible FullFrameCpuCopies stays 0 in a live run",
+    "Snapshot PNGs for every state named above are attached to the PR beside the web reference PNGs, with the recorded pixel-diff figure per state",
+    "Mapped elements sit within 4 pt of the reference boxes in position and size at the reference viewport, or each exception is listed and justified in the PR",
+    "The committed accessibility-tree snapshot matches the rendered tree and contains every control the reference lists"
+   ]
+  },
+  {
+   "id": "P06-074",
+   "title": "Fix the ~220 ms audio lead",
+   "project": "M4",
+   "labels": [
+    "core",
+    "media",
+    "macos"
+   ],
+   "type": "bug",
+   "estimate": 2.5,
+   "depends_on": [
+    "P06-021"
+   ],
+   "description": "Issues #209 and #225: audio arrives about 220 ms ahead of sink play time. Run the owed A/B (sink buffer 40, 60 and 200 ms; read lead_ms, queue_ms, sink_reported_ms, overruns), find where the lead accumulates, and make the delay budget hold audio within the target.",
+   "acceptance_criteria": [
+    "Audio lead is <= 60 ms p50 on macOS in a 10-minute run with zero underruns",
+    "The same budget holds on Linux and iOS, or per-platform deviations are recorded",
+    "Lip-sync offset measured with the bench app is within +/- 40 ms"
+   ]
+  },
+  {
+   "id": "P06-075",
+   "title": "On-screen glass-to-glass and present cadence measurement",
+   "project": "M4",
+   "labels": [
+    "macos",
+    "media"
+   ],
+   "type": "feature",
+   "estimate": 2,
+   "depends_on": [
+    "P06-044"
+   ],
+   "description": "ADR-0002 lists glass-to-glass and present cadence as unmeasured because every run was headless. Measure them on a real display using abs-capture-time and present timestamps, and record the budgets in section 6 as measured values.",
+   "acceptance_criteria": [
+    "Glass-to-glass p50, p95 and p99 are recorded for 1080p60 and 1440p120 on macOS",
+    "Present interval SD is recorded with the HUD hidden and with the pill visible",
+    "ADR-0002 is updated from provisional to selected, or the rejection condition that fired is named"
+   ]
+  },
+  {
+   "id": "P06-076",
+   "title": "Impaired-network runs with client-side impairment",
+   "project": "M4",
+   "labels": [
+    "core",
+    "media"
+   ],
+   "type": "chore",
+   "estimate": 1.5,
+   "depends_on": [
+    "P06-021"
+   ],
+   "description": "Exercise the provisional floor (80 ms RTT, +/- 20 ms jitter, 2% loss, short bursts) with impairment applied on the client machine only. Rig network settings are never changed.",
+   "acceptance_criteria": [
+    "Impairment is applied locally and removed after the run; the method is documented",
+    "A session sustains 10 minutes at the floor with bounded queues",
+    "Recovery time after a 2 s blackout is recorded",
+    "The MTU shrink path (1200 down to 900) is observed or recorded as not triggered"
+   ]
+  },
+  {
+   "id": "P06-077",
+   "title": "FFI lifecycle torture gate through Swift bindings",
+   "project": "M4",
+   "labels": [
+    "core",
+    "ios"
+   ],
+   "type": "feature",
+   "estimate": 2,
+   "depends_on": [
+    "P06-045"
+   ],
+   "description": "The reset spec requires 1,000 randomised lifecycle sequences (cancel, surface destroy, background, reconnect, stop) with bounded shutdown and no deadlock. Run it through the fake engine in Rust and through the Swift bindings on macOS and iOS. The Kotlin run moves to the deferred Android project.",
+   "acceptance_criteria": [
+    "1,000 sequences pass in Rust with a fixed seed recorded",
+    "200 sequences pass through Swift bindings on macOS and 200 on the iOS simulator",
+    "Worst shutdown time is recorded and is <= 250 ms"
+   ]
+  },
+  {
+   "id": "P06-078",
+   "title": "Remove lock contention on the frame path",
+   "project": "M4",
+   "labels": [
+    "core",
+    "media"
+   ],
+   "type": "feature",
+   "estimate": 2,
+   "depends_on": [],
+   "description": "From the 2026-09-04 architecture review: push_metric takes a global mutex and drains under lock on the streaming thread, and the latency instrument is shared across three threads behind a mutex. Replace with lock-free or per-thread buffers.",
+   "acceptance_criteria": [
+    "No mutex is acquired on the streaming thread per frame; a test or lint documents it",
+    "Decode-to-present p99 does not regress in a 10-minute run",
+    "Telemetry values match before and after within sampling noise"
+   ]
+  },
+  {
+   "id": "P06-079",
+   "title": "Accessibility pass on every platform",
+   "project": "M4",
+   "labels": [
+    "ui",
+    "macos",
+    "ios",
+    "linux",
+    "tvos"
+   ],
+   "type": "feature",
+   "estimate": 2,
+   "depends_on": [
+    "P06-044",
+    "P06-057",
+    "P06-064",
+    "P06-058"
+   ],
+   "description": "Check every native UI with VoiceOver (macOS, iOS, tvOS) and Orca (Linux): labels, focus order, reduced motion, scalable text and contrast.",
+   "acceptance_criteria": [
+    "check-accessibility-labels.py covers every SwiftUI view and passes; the Linux AT-SPI dump has a name for every control",
+    "Token contrast pairs meet WCAG AA; the contrast self-test covers both themes",
+    "Reduced-motion and largest Dynamic Type scenarios have snapshots",
+    "A manual screen-reader smoke result per platform is recorded"
+   ]
+  },
+  {
+   "id": "P06-080",
+   "title": "macOS notarised DMG",
+   "project": "M4",
+   "labels": [
+    "macos"
+   ],
+   "type": "feature",
+   "estimate": 1.5,
+   "depends_on": [
+    "P06-044"
+   ],
+   "description": "Keep the direct-distribution path working as the developer and fallback channel: package-macos.sh produces a Developer ID signed, notarised DMG with the staged GStreamer libraries, SBOM and notices.",
+   "acceptance_criteria": [
+    "test-package-macos-layout.sh and validate-gstreamer-compliance.sh pass",
+    "The notarised app runs on a second Mac account with no developer tools",
+    "The SBOM lists Rust and GStreamer components and the MIT licence"
+   ]
+  },
+  {
+   "id": "P06-081",
+   "title": "iOS and tvOS TestFlight builds with GStreamer LGPL compliance",
+   "project": "M4",
+   "labels": [
+    "ios",
+    "tvos"
+   ],
+   "type": "feature",
+   "estimate": 3,
+   "depends_on": [
+    "P06-057",
+    "P06-058",
+    "P06-090"
+   ],
+   "description": "iOS and tvOS link GStreamer statically. Meet LGPL 2.1 section 6 as an engineering task: publish with each release the source (Photon is MIT), the build scripts, the patched plugin sources, and a relinkable object archive of the app, plus in-app notices. A dynamic GStreamer framework is the alternative if relinkable objects prove impractical; choose one and record why. Then produce TestFlight builds for iOS, iPadOS and tvOS.",
+   "acceptance_criteria": [
+    "A script produces the relinkable artefact set, and a test relinks the app against a rebuilt GStreamer and launches it",
+    "docs/licenses/gstreamer-apple-static.md lists every linked plugin and its licence from the build manifest; no GPL plugin is linked",
+    "The in-app licence screen shows the GStreamer notices and where to get the artefacts",
+    "TestFlight builds for iOS and tvOS upload from this Mac and install on the test devices"
+   ]
+  },
+  {
+   "id": "P06-082",
+   "title": "Re-verify against the Quasar 0.6.0 tag",
+   "project": "M4",
+   "labels": [
+    "protocol",
+    "core"
+   ],
+   "type": "chore",
+   "estimate": 1.5,
+   "depends_on": [
+    "P06-021"
+   ],
+   "description": "When Quasar tags 0.6.0, diff the tagged protocol SHA against ab2f4ac, re-pin if it moved (standing approval applies), regenerate, re-capture the web reference at the tagged SHA, and rerun the conformance run and one end-to-end pass per platform. Start when the tag exists; until then this ticket is waiting.",
+   "acceptance_criteria": [
+    "The protocol diff is summarised with every player-visible change listed",
+    "The conformance run passes against a server built from the tag",
+    "The web reference is re-captured at the tag and screens whose reference changed are listed",
+    "Each platform has a dated smoke result against the tag; any new MUST item is filed as a ticket"
+   ]
+  },
+  {
+   "id": "P06-083",
+   "title": "Refresh STATUS.md from current evidence",
+   "project": "M4",
+   "labels": [
+    "core"
+   ],
+   "type": "chore",
+   "estimate": 0.5,
+   "depends_on": [
+    "P06-082"
+   ],
+   "description": "Rewrite docs/STATUS.md from current evidence at the end of phase 1 and update CLAUDE.md and AGENTS.md where they have drifted.",
+   "acceptance_criteria": [
+    "STATUS.md cites an evidence file for every claim, per platform",
+    "The Android section states that it is deferred and why"
+   ]
+  },
+  {
+   "id": "P06-100",
+   "title": "macOS TestFlight build under App Sandbox",
+   "project": "M4",
+   "labels": [
+    "macos"
+   ],
+   "type": "feature",
+   "estimate": 2.5,
+   "depends_on": [
+    "P06-080",
+    "P06-090"
+   ],
+   "description": "Produce a macOS build for TestFlight. That requires App Sandbox and Apple Distribution signing, which the Developer ID build does not use. Add the entitlements (network client, audio input, Bluetooth and USB for controllers), check GStreamer plugin loading from the bundle under library validation, check raw mouse capture, Keychain and fullscreen in the sandbox, and upload from this Mac.",
+   "acceptance_criteria": [
+    "A sandboxed build signs with Apple Distribution and passes App Store Connect validation",
+    "A qdev session works in the sandboxed build: video, audio, microphone, keyboard, raw mouse, controller",
+    "The build is available to internal testers in TestFlight",
+    "Any capability lost under the sandbox is listed; if a MUST feature is lost, the DMG stays the macOS channel and the ticket records why"
+   ]
+  },
+  {
+   "id": "P06-084",
+   "title": "Spike: WebTransport client in the Rust core",
+   "project": "P2",
+   "labels": [
+    "core",
+    "media",
+    "protocol"
+   ],
+   "type": "spike",
+   "estimate": 3,
+   "depends_on": [
+    "P06-082"
+   ],
+   "description": "Prototype wt_proto 1 in Rust with a QUIC and HTTP/3 WebTransport crate: connect with certificate-hash pinning, hello and hello_ack, receive video datagrams, reassemble, and feed the platform decoder outside webrtcbin. Decides whether the GStreamer decode elements can be reused through appsrc.",
+   "acceptance_criteria": [
+    "A qdev WebTransport session shows video on macOS",
+    "Capture-to-present is compared with WebRTC on the same session profile",
+    "The verdict names the crate, the decode path and the work items"
+   ]
+  },
+  {
+   "id": "P06-085",
+   "title": "WebTransport session, control stream, fallback ladder",
+   "project": "P2",
+   "labels": [
+    "core",
+    "protocol"
+   ],
+   "type": "feature",
+   "estimate": 3,
+   "depends_on": [
+    "P06-084"
+   ],
+   "description": "Implement the transport seam: transport-token minting, control stream framing, ping/pong clock offset, close codes, the 10 s connect deadline, and fallback to WebRTC with the contract's reasons and the transport.fallback trace event.",
+   "acceptance_criteria": [
+    "Policy tests cover each fallback reason and the no-fallback rule on 4410",
+    "A forced failure falls back to WebRTC within the deadline in a live run"
+   ]
+  },
+  {
+   "id": "P06-086",
+   "title": "WebTransport media receive: reassembly, NACK, feedback, audio",
+   "project": "P2",
+   "labels": [
+    "core",
+    "media"
+   ],
+   "type": "feature",
+   "estimate": 3,
+   "depends_on": [
+    "P06-085"
+   ],
+   "description": "Video and audio receive over datagrams: fragment reassembly, NACK and nack_miss handling, 50 ms feedback for the host rate controller, config_id changes, FEC, adaptive audio jitter buffer and the wt_* telemetry keys.",
+   "acceptance_criteria": [
+    "Loss tests at 1%, 2% and 5% recover without persistent freezes",
+    "Feedback is sent every 50 ms; the host rate loop adapts in a live run",
+    "wt_* metrics are accepted by the stats endpoint"
+   ]
+  },
+  {
+   "id": "P06-087",
+   "title": "WebTransport input and microphone",
+   "project": "P2",
+   "labels": [
+    "core",
+    "input"
+   ],
+   "type": "feature",
+   "estimate": 2,
+   "depends_on": [
+    "P06-085"
+   ],
+   "description": "Send state-changing input on the control stream and continuous input as datagrams with the 100 ms reliable settle, and send microphone Opus on channel 0x05.",
+   "acceptance_criteria": [
+    "Golden tests pin the channel choice per message type",
+    "Held keys are released after silence and on takeover"
+   ]
+  },
+  {
+   "id": "P06-088",
+   "title": "Advertise WebTransport in the device report and UI",
+   "project": "P2",
+   "labels": [
+    "core",
+    "ui",
+    "protocol"
+   ],
+   "type": "feature",
+   "estimate": 1,
+   "depends_on": [
+    "P06-086",
+    "P06-087"
+   ],
+   "description": "Populate webtransport and webcodecs probe keys truthfully per platform once the transport passes, so the server can select it. No player-facing transport setting, matching the web client.",
+   "acceptance_criteria": [
+    "The probe claims WebTransport only on platforms where the live gate passed",
+    "The Stats pane shows the active transport"
+   ]
+  },
+  {
+   "id": "P06-089",
+   "title": "Spike: PyroWave compute decoder on Metal",
+   "project": "P2",
+   "labels": [
+    "core",
+    "media",
+    "macos"
+   ],
+   "type": "spike",
+   "estimate": 3,
+   "depends_on": [
+    "P06-086"
+   ],
+   "description": "Assess a native port of the PyroWave WGSL reference decoder to Metal compute (and Vulkan compute for Linux and Android), fed by the WebTransport block datagrams.",
+   "acceptance_criteria": [
+    "One PyroWave frame from a qdev LAN session decodes on macOS",
+    "Decode time and the size of the port are recorded",
+    "The verdict recommends build, defer or drop per platform"
+   ]
+  },
+  {
+   "id": "P06-003",
+   "title": "Spike: GStreamer Android engine (webrtcbin, MediaCodec, Surface)",
+   "project": "D",
+   "labels": [
+    "android",
+    "media",
+    "core"
+   ],
+   "type": "spike",
+   "estimate": 3,
+   "depends_on": [],
+   "description": "Decide the Android media engine (spec 4.3). Cross-compile the core with gst-rs against the official GStreamer Android binaries, connect to a qdev session with the harness policy, decode with the androidmedia plugin and render to a SurfaceView. If the GL path misses the latency budget, try path B: webrtcbin for transport and an NDK AMediaCodec bound directly to the Surface. Time box: 3 days.",
+   "acceptance_criteria": [
+    "A qdev session shows H.264 1080p60 video and plays audio on an arm64 Android device (emulator results are recorded as non-certifying)",
+    "HEVC decodes in hardware on the same device, or the device limitation is recorded",
+    "No full-frame CPU copy between decoder and display is shown by instrumentation; decoder-queue-to-render latency p50 and p95 are recorded (go: p50 <= 12 ms, p95 <= 25 ms)",
+    "First frame from track attach is <= 300 ms; native library size per ABI is recorded (go: <= 45 MB arm64); ELF segments are 16 KB aligned",
+    "Verdict in docs/research/android-media-engine-spike.md selects path A, path B, or the libwebrtc Android SDK adapter, with the numbers"
+   ]
+  },
+  {
+   "id": "P06-004",
+   "title": "Spike: Android shell skeleton (UniFFI Kotlin, Compose over SurfaceView)",
+   "project": "D",
+   "labels": [
+    "android",
+    "core",
+    "ui"
+   ],
+   "type": "spike",
+   "estimate": 2,
+   "depends_on": [],
+   "description": "Prove the non-media half of Android. Generate UniFFI Kotlin bindings for FfiPlayer, sign in to qdev through an OkHttp HttpTransport, and show a Compose overlay above a SurfaceView with touches passing through outside the overlay.",
+   "acceptance_criteria": [
+    "FfiPlayer is callable from Kotlin; sign-in and library load against qdev succeed in an instrumented run",
+    "A Compose HUD stub renders above a SurfaceView test pattern; a device screenshot is attached",
+    "Touches outside the overlay reach the native view",
+    "The Gradle plus cargo-ndk build runs locally with one command and is documented"
+   ]
+  },
+  {
+   "id": "P06-065",
+   "title": "Android project: Gradle, cargo-ndk, UniFFI Kotlin, transport, Keystore",
+   "project": "D",
+   "labels": [
+    "android",
+    "core"
+   ],
+   "type": "feature",
+   "estimate": 2.5,
+   "depends_on": [
+    "P06-004"
+   ],
+   "description": "Create shells/android. Build the core for arm64-v8a and x86_64 with cargo-ndk, generate UniFFI Kotlin bindings with a drift check, implement HttpTransport on OkHttp with the core's trust policy and pins, and store the token and device_key in the Android Keystore.",
+   "acceptance_criteria": [
+    "One script builds a debug APK locally",
+    "A binding-drift check fails when the Kotlin bindings are stale",
+    "Sign-in and library load work against qdev; certificate pinning is enforced by a test",
+    "The token survives restart and is cleared on sign-out"
+   ]
+  },
+  {
+   "id": "P06-066",
+   "title": "Android media engine adapter",
+   "project": "D",
+   "labels": [
+    "android",
+    "media",
+    "core"
+   ],
+   "type": "feature",
+   "estimate": 3,
+   "depends_on": [
+    "P06-003",
+    "P06-065"
+   ],
+   "description": "Implement the engine path the spike selected (expected: GStreamer webrtcbin with MediaCodec decode to the SurfaceView) as media_gstreamer/android.rs behind MediaCandidate, including audio output, microphone, low-latency decoder keys, and the shared jitter and playout policy.",
+   "acceptance_criteria": [
+    "H.264 and HEVC 1080p60 decode in hardware with no full-frame CPU copy",
+    "Audio plays and the microphone sends; mute does not renegotiate",
+    "Surface destroy and recreate (rotation, background) does not crash and re-binds within 500 ms",
+    "The 100-cycle attach and stop test passes on device"
+   ]
+  },
+  {
+   "id": "P06-067",
+   "title": "Android capability probe",
+   "project": "D",
+   "labels": [
+    "android",
+    "core"
+   ],
+   "type": "feature",
+   "estimate": 1.5,
+   "depends_on": [
+    "P06-065"
+   ],
+   "description": "Build the device report from MediaCodecList (hardware decoders, profiles, levels, low-latency feature), display modes and refresh rates, and connected controllers. Report a codec as true only when a hardware decoder exists.",
+   "acceptance_criteria": [
+    "The report matches the golden shape and is <= 8 KB",
+    "A codec with only a software decoder is reported false",
+    "Probe results for the reference phone and TV device are recorded in docs/evidence"
+   ]
+  },
+  {
+   "id": "P06-068",
+   "title": "Android shell: activity, SurfaceView, lifecycle, Compose tokens and kit",
+   "project": "D",
+   "labels": [
+    "android",
+    "ui"
+   ],
+   "type": "feature",
+   "estimate": 3,
+   "depends_on": [
+    "P06-065",
+    "P06-023",
+    "P06-044"
+   ],
+   "description": "Build the Android shell around the SurfaceView: single activity, immersive mode, cutouts, orientation, background and foreground handling, back gesture. Add the Compose generator to the token pipeline and port the component kit to Compose with a JVM screenshot harness that feeds the parity diff.",
+   "acceptance_criteria": [
+    "PhotonTokens.kt is generated from the same tokens.json; no literal colours in Compose code",
+    "A component gallery screenshot test compares the Compose kit with the web /styleguide reference",
+    "Back in a session opens the HUD first",
+    "The app survives rotation and background/foreground during a session"
+   ]
+  },
+  {
+   "id": "P06-069",
+   "title": "Android input: touch, keyboard, mouse, controllers",
+   "project": "D",
+   "labels": [
+    "android",
+    "input"
+   ],
+   "type": "feature",
+   "estimate": 3,
+   "depends_on": [
+    "P06-066",
+    "P06-040",
+    "P06-048"
+   ],
+   "description": "Touch gestures using the core thresholds, hardware keyboard with evdev mapping, mouse with pointer capture for relative motion, and controllers through InputDevice mapped to W3C standard gp with multiple-controller assignment.",
+   "acceptance_criteria": [
+    "Gesture tests share the core cases used on iOS",
+    "Key and gamepad golden tables match the core fixtures",
+    "Pointer capture gives relative motion with a mouse; release restores the pointer",
+    "Two controllers keep stable indexes"
+   ]
+  },
+  {
+   "id": "P06-070",
+   "title": "Virtual gamepad overlay on Android",
+   "project": "D",
+   "labels": [
+    "android",
+    "input",
+    "ui"
+   ],
+   "type": "feature",
+   "estimate": 2,
+   "depends_on": [
+    "P06-051",
+    "P06-069"
+   ],
+   "description": "Render the shared virtual gamepad layout spec natively on Android with generated tokens and haptic feedback on press.",
+   "acceptance_criteria": [
+    "The same layout spec file drives iOS and Android",
+    "Synthetic-touch tests cover every control",
+    "Screenshot tests at phone and tablet sizes and the accessibility tree are attached to the PR"
+   ]
+  },
+  {
+   "id": "P06-071",
+   "title": "Android TV support",
+   "project": "D",
+   "labels": [
+    "android",
+    "input"
+   ],
+   "type": "feature",
+   "estimate": 2,
+   "depends_on": [
+    "P06-101",
+    "P06-102"
+   ],
+   "description": "Make the same APK work on Android TV: leanback launcher entry and banner, D-pad and controller navigation of the Compose UI with the tvOS focus rules, TV display-mode selection, and no touch-only affordances.",
+   "acceptance_criteria": [
+    "The app appears on the Android TV launcher and passes the touchscreen-not-required manifest rule",
+    "Sign-in to launch is operable with a D-pad remote only",
+    "A snapshot at 1920x1080 and its accessibility tree are attached to the PR"
+   ]
+  },
+  {
+   "id": "P06-072",
+   "title": "Android packaging, signing and Play Store internal track",
+   "project": "D",
+   "labels": [
+    "android"
+   ],
+   "type": "feature",
+   "estimate": 2,
+   "depends_on": [
+    "P06-066",
+    "P06-102"
+   ],
+   "description": "Produce a signed release AAB and APK locally with ABI splits, 16 KB page-size compliance, the licence notices screen and the GStreamer licence manifest, and upload to the Play Store internal testing track.",
+   "acceptance_criteria": [
+    "One script produces signed artefacts with a locally held key that is not in the repository",
+    "zipalign and the 16 KB ELF check pass",
+    "The licence screen lists GStreamer and other third-party notices",
+    "The build is installable from the Play internal track; APK size per ABI is recorded"
+   ]
+  },
+  {
+   "id": "P06-073",
+   "title": "Android phone and Android TV end-to-end pass",
+   "project": "D",
+   "labels": [
+    "android",
+    "ui"
+   ],
+   "type": "chore",
+   "estimate": 1,
+   "depends_on": [
+    "P06-069",
+    "P06-070",
+    "P06-071",
+    "P06-067",
+    "P06-072"
+   ],
+   "description": "Run the full flow on a physical Android phone and an Android TV device against qdev and record evidence.",
+   "acceptance_criteria": [
+    "The section 5 checklist is filled in for phone and TV",
+    "First frame, decode, cadence and copy count are recorded for a 10-minute 1080p60 session",
+    "200 lifecycle torture sequences pass through the Kotlin bindings",
+    "Device screenshots beside web references are in the review pack; the owner has recorded a verdict",
+    "No session survives on the server"
+   ]
+  },
+  {
+   "id": "P06-101",
+   "title": "Android Compose UI: connect, Home, Library, Game, launch",
+   "project": "D",
+   "labels": [
+    "android",
+    "ui"
+   ],
+   "type": "feature",
+   "estimate": 3,
+   "depends_on": [
+    "P06-068"
+   ],
+   "description": "The pre-session screens in Jetpack Compose against the web reference at phone and tablet viewports, following the macOS and iOS screens as worked examples.",
+   "acceptance_criteria": [
+    "States per screen match the lists in the corresponding macOS tickets",
+    "Snapshot PNGs for every state named above are attached to the PR beside the web reference PNGs, with the recorded pixel-diff figure per state",
+    "Mapped elements sit within 4 pt of the reference boxes in position and size at the reference viewport, or each exception is listed and justified in the PR",
+    "The committed accessibility-tree snapshot matches the rendered tree and contains every control the reference lists"
+   ]
+  },
+  {
+   "id": "P06-102",
+   "title": "Android Compose UI: HUD, session cards, Account",
+   "project": "D",
+   "labels": [
+    "android",
+    "ui"
+   ],
+   "type": "feature",
+   "estimate": 3,
+   "depends_on": [
+    "P06-101",
+    "P06-066"
+   ],
+   "description": "The in-session HUD, reconnect and takeover cards, summary and Account screens in Compose over the SurfaceView.",
+   "acceptance_criteria": [
+    "States match the lists in the macOS HUD, session-card and Account tickets",
+    "With the HUD visible no full-frame CPU copy is introduced",
+    "Snapshot PNGs for every state named above are attached to the PR beside the web reference PNGs, with the recorded pixel-diff figure per state",
+    "Mapped elements sit within 4 pt of the reference boxes in position and size at the reference viewport, or each exception is listed and justified in the PR",
+    "The committed accessibility-tree snapshot matches the rendered tree and contains every control the reference lists"
+   ]
+  }
+ ]
+}

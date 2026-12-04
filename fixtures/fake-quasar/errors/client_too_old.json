@@ -1,0 +1,8 @@
+{
+  "error": {
+    "code": "client_too_old",
+    "message": "This version of the app is too old for this server."
+  },
+  "min_client_version": "99.0.0",
+  "latest_client_version": "99.1.0"
+}

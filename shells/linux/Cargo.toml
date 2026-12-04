@@ -1,0 +1,89 @@
+# Its own workspace root: `shells/linux` is excluded from the repo workspace (see the root
+# Cargo.toml) because GTK4 development packages exist only in the Linux dev container.
+[workspace]
+
+[package]
+name = "photon-linux"
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/accreleus/photon"
+description = "GTK4/libadwaita Linux player shell for Photon (NCR-08). Thin: all policy lives in quasar-client-core::player."
+
+[[bin]]
+name = "photon-linux"
+path = "src/main.rs"
+
+[lints.clippy]
+all = "warn"
+
+[dependencies]
+# The shared policy. Consumed as a plain Rust library — **not** through UniFFI: this shell is a
+# Cargo crate, so the `player` module is directly available and a foreign binding would only add
+# a projection layer with nothing on the far side of it.
+#
+# `gstreamer-linux` is what compiles the GStreamer candidate, the `media_gstreamer::linux`
+# video-sink observer this shell's video path is built on, and `hardware_decode_support`.
+quasar-client-core = { path = "../../core", default-features = false, features = [
+    "gstreamer-linux",
+] }
+
+# --- GTK4 / libadwaita -------------------------------------------------------------------
+#
+# Feature levels are deliberately conservative: `v4_12` / `v1_4` are well below the runtime the
+# dev image carries (GTK 4.20.4, libadwaita 1.8.7), and a lower feature level is always safe at
+# runtime. It also keeps the crate clear of the API GTK deprecated in 4.10+ / libadwaita 1.5+
+# (`GtkDialog`, `AdwMessageDialog`), whose bindings only carry the `#[deprecated]` attribute once
+# the corresponding feature is enabled — which would fail `clippy -D warnings`.
+# Renamed to their conventional short names, which is how gtk4-rs's own documentation and
+# every example refer to them.
+gtk = { package = "gtk4", version = "0.11", features = ["v4_12"] }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_4"] }
+# Declared explicitly because the video path names all three: the observer hands over a
+# `gst::Element`, its `paintable` property is read through glib, and the result is a
+# `gdk::Paintable`. Cargo must unify glib across gtk4 and quasar-client-core's GStreamer
+# bindings — two glibs would make the two `Object` types distinct and the property read would
+# not typecheck. `cargo tree -i glib` must show exactly one; today that is 0.22.
+glib = "0.22"
+gdk4 = "0.11"
+# Pinned to the same version and feature level as `core`'s GStreamer bindings, so `gst::Element`
+# is literally the same type on both sides of the observer.
+gst = { package = "gstreamer", version = "0.25", features = ["v1_28"] }
+
+# --- HTTP / TLS --------------------------------------------------------------------------
+#
+# The core's `HttpTransport` seam is synchronous, so a blocking client is the natural fit and the
+# shell needs no async runtime of its own. `rustls-tls-manual-roots` gives reqwest no root store of
+# its own, because the whole configuration is supplied by `quasar_client_core::tls_pin`
+# (#102/#110) — the same function the engine's signaling socket is built from, so the two halves of
+# a connection to one server cannot disagree about what "trusted" means.
+reqwest = { version = "0.12", default-features = false, features = [
+    "blocking",
+    "json",
+    "rustls-tls-manual-roots",
+] }
+# Only for the add-server probe's read-back handshake; every *trust* decision is the core's. Must
+# resolve to the same rustls the core uses, or the two `ClientConfig` types are distinct.
+rustls = { version = "0.23", default-features = false, features = [
+    "ring",
+    "std",
+    "tls12",
+] }
+rustls-pki-types = "1"
+
+# --- gamepad ------------------------------------------------------------------------------
+#
+# gilrs rather than SDL3 — see README "Gamepad backend". It reads evdev directly, needs no
+# system library at build time, and cannot disagree with the Fedora SDL3 the image happens to
+# ship.
+gilrs = "0.11"
+
+# --- support ------------------------------------------------------------------------------
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["serde", "v4"] }
+url = "2"
+# The GStreamer streaming thread hands the video sink over this channel; the GTK main thread
+# receives it inside `glib::spawn_future_local`. `glib::MainContext::channel` was removed in
+# glib 0.20, and this is its documented replacement.
+async-channel = "2"

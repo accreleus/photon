@@ -1,0 +1,15 @@
+{
+  "name": "pyrowave-offline",
+  "mode": "offline",
+  "scenarios": [
+    { "scenario": "sign-in", "params": { "via": "dev" } },
+    { "scenario": "library", "params": { "min_apps": 1 } },
+    { "scenario": "launch-hold", "params": { "app": "first", "codec": "pyrowave", "fake_launch": "pyrowave", "hold_s": 10, "screenshot_every_s": 5, "frames_at_least": 30, "step_timeout_s": 60, "verdict": true } },
+    { "scenario": "hud", "params": { "summon_budget_ms": 100, "signal_levels": false } },
+    { "scenario": "stop", "params": { "verdict": true, "back_to": "game" } },
+    { "scenario": "launch-hold", "params": { "app": "first", "codec": "pyrowave", "fake_launch": "pyrowave", "hold_s": 5, "screenshot_every_s": 5, "frames_at_least": 30, "step_timeout_s": 60, "verdict": false } },
+    { "scenario": "stop", "params": { "verdict": false, "back_to": "game" } },
+    { "scenario": "launch-hold", "params": { "app": "first", "codec": "pyrowave", "fake_launch": "pyrowave_pin_mismatch", "expect_fallback": true, "hold_s": 5, "screenshot_every_s": 5, "frames_at_least": 30, "step_timeout_s": 60, "verdict": false } },
+    { "scenario": "stop", "params": { "verdict": false, "back_to": "game" } }
+  ]
+}

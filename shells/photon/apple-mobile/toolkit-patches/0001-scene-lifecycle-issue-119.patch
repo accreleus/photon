@@ -1,0 +1,159 @@
+# gpui-toolkit issue 119 (UIScene life cycle): gpui-ios's run_app path and its showcase hosts trap at
+# launch under SDK 27. Not applied to photon's build (photon uses foreign-parent mode, whose scene is
+# the Swift host's, see xcode/Sources/AppDelegate.swift); kept for the toolkit showcase and as the
+# fix to offer upstream. Recorded by the mobile spike (docs/evidence/gpui-mobile-spike).
+diff --git a/crates/gpui-ios/src/ios/window/ios_window.rs b/crates/gpui-ios/src/ios/window/ios_window.rs
+index b4e5575d..242d961b 100644
+--- a/crates/gpui-ios/src/ios/window/ios_window.rs
++++ b/crates/gpui-ios/src/ios/window/ios_window.rs
+@@ -236,6 +236,16 @@ impl IosWindow {
+             let window_class = class!(UIWindow);
+             let window: *mut Object = msg_send![window_class, alloc];
+             let window: *mut Object = msg_send![window, initWithFrame: screen_bounds_cg];
++            // SDK 27: apps must adopt the UIScene life cycle, and a window
++            // without a scene is never shown. Attach to the connected scene.
++            {
++                let app: *mut Object = msg_send![class!(UIApplication), sharedApplication];
++                let scenes: *mut Object = msg_send![app, connectedScenes];
++                let scene: *mut Object = msg_send![scenes, anyObject];
++                if !scene.is_null() {
++                    let _: () = msg_send![window, setWindowScene: scene];
++                }
++            }
+             #[cfg(target_os = "ios")]
+             input_diag_log(|| "window using legacy initWithFrame".to_owned());
+             #[cfg(target_os = "ios")]
+diff --git a/crates/gpui-showcase/ios/ShowcaseApp/AppDelegate.swift b/crates/gpui-showcase/ios/ShowcaseApp/AppDelegate.swift
+index ddd54d81..63c40b15 100644
+--- a/crates/gpui-showcase/ios/ShowcaseApp/AppDelegate.swift
++++ b/crates/gpui-showcase/ios/ShowcaseApp/AppDelegate.swift
+@@ -13,10 +13,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
+         // Launch the GPUI app. On iOS the run loop is managed by
+         // UIApplicationMain, so this returns after registering GPUI's app
+         // callback and opening the showcase window.
+-        showcase_ios_start()
++        // Started from SceneDelegate (SDK 27 requires the scene life cycle).
+ 
+-        displayLink = CADisplayLink(target: self, selector: #selector(renderFrame))
+-        displayLink?.add(to: .main, forMode: .common)
+ 
+         return true
+     }
+diff --git a/crates/gpui-showcase/ios/ShowcaseApp/Info.plist b/crates/gpui-showcase/ios/ShowcaseApp/Info.plist
+index 8bee140e..e1c25304 100644
+--- a/crates/gpui-showcase/ios/ShowcaseApp/Info.plist
++++ b/crates/gpui-showcase/ios/ShowcaseApp/Info.plist
+@@ -22,6 +22,23 @@
+     <string>1</string>
+     <key>LSRequiresIPhoneOS</key>
+     <true/>
++    <key>UIApplicationSceneManifest</key>
++    <dict>
++        <key>UIApplicationSupportsMultipleScenes</key>
++        <false/>
++        <key>UISceneConfigurations</key>
++        <dict>
++            <key>UIWindowSceneSessionRoleApplication</key>
++            <array>
++                <dict>
++                    <key>UISceneConfigurationName</key>
++                    <string>Default</string>
++                    <key>UISceneDelegateClassName</key>
++                    <string>$(PRODUCT_MODULE_NAME).SceneDelegate</string>
++                </dict>
++            </array>
++        </dict>
++    </dict>
+     <key>UIApplicationSupportsIndirectInputEvents</key>
+     <true/>
+     <key>UILaunchStoryboardName</key>
+diff --git a/crates/gpui-showcase/ios/ShowcaseApp/SceneDelegate.swift b/crates/gpui-showcase/ios/ShowcaseApp/SceneDelegate.swift
+new file mode 100644
+index 00000000..853f41fc
+--- /dev/null
++++ b/crates/gpui-showcase/ios/ShowcaseApp/SceneDelegate.swift
+@@ -0,0 +1,17 @@
++import UIKit
++
++class SceneDelegate: UIResponder, UIWindowSceneDelegate {
++    var window: UIWindow?
++    private var displayLink: CADisplayLink?
++
++    func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
++               options connectionOptions: UIScene.ConnectionOptions) {
++        showcase_ios_start()
++        displayLink = CADisplayLink(target: self, selector: #selector(renderFrame))
++        displayLink?.add(to: .main, forMode: .common)
++    }
++
++    @objc private func renderFrame() {
++        gpui_ios_request_current_frame()
++    }
++}
+diff --git a/crates/gpui-showcase/tvos/ShowcaseTV/AppDelegate.swift b/crates/gpui-showcase/tvos/ShowcaseTV/AppDelegate.swift
+index 56017f97..c24758e2 100644
+--- a/crates/gpui-showcase/tvos/ShowcaseTV/AppDelegate.swift
++++ b/crates/gpui-showcase/tvos/ShowcaseTV/AppDelegate.swift
+@@ -10,10 +10,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
+         _ application: UIApplication,
+         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
+     ) -> Bool {
+-        showcase_tvos_start()
++        // Started from SceneDelegate (SDK 27 requires the scene life cycle).
+ 
+-        displayLink = CADisplayLink(target: self, selector: #selector(renderFrame))
+-        displayLink?.add(to: .main, forMode: .common)
+ 
+         return true
+     }
+diff --git a/crates/gpui-showcase/tvos/ShowcaseTV/Info.plist b/crates/gpui-showcase/tvos/ShowcaseTV/Info.plist
+index 01351a71..9bdc0a38 100644
+--- a/crates/gpui-showcase/tvos/ShowcaseTV/Info.plist
++++ b/crates/gpui-showcase/tvos/ShowcaseTV/Info.plist
+@@ -20,6 +20,23 @@
+     <string>0.1.0</string>
+     <key>CFBundleVersion</key>
+     <string>1</string>
++    <key>UIApplicationSceneManifest</key>
++    <dict>
++        <key>UIApplicationSupportsMultipleScenes</key>
++        <false/>
++        <key>UISceneConfigurations</key>
++        <dict>
++            <key>UIWindowSceneSessionRoleApplication</key>
++            <array>
++                <dict>
++                    <key>UISceneConfigurationName</key>
++                    <string>Default</string>
++                    <key>UISceneDelegateClassName</key>
++                    <string>$(PRODUCT_MODULE_NAME).SceneDelegate</string>
++                </dict>
++            </array>
++        </dict>
++    </dict>
+     <key>UIApplicationSupportsIndirectInputEvents</key>
+     <true/>
+     <key>UILaunchStoryboardName</key>
+diff --git a/crates/gpui-showcase/tvos/ShowcaseTV/SceneDelegate.swift b/crates/gpui-showcase/tvos/ShowcaseTV/SceneDelegate.swift
+new file mode 100644
+index 00000000..84ce4faa
+--- /dev/null
++++ b/crates/gpui-showcase/tvos/ShowcaseTV/SceneDelegate.swift
+@@ -0,0 +1,17 @@
++import UIKit
++
++class SceneDelegate: UIResponder, UIWindowSceneDelegate {
++    var window: UIWindow?
++    private var displayLink: CADisplayLink?
++
++    func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
++               options connectionOptions: UIScene.ConnectionOptions) {
++        showcase_tvos_start()
++        displayLink = CADisplayLink(target: self, selector: #selector(renderFrame))
++        displayLink?.add(to: .main, forMode: .common)
++    }
++
++    @objc private func renderFrame() {
++        gpui_ios_request_current_frame()
++    }
++}

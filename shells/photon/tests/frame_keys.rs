@@ -1,0 +1,625 @@
+//! The signed-in frame's keyboard through the real screens, with simulated keystrokes on gpui's
+//! headless context: ⌘1…⌘4 and ⌘K go to their destinations, ⌘[ and Escape go back, ⌘] goes
+//! forward, the arrows move GPUI focus by the frame's focus map (`model::spatial`), Return and
+//! Space press a bar item, and Tab walks the bar, then the page. Over a game page, the launch options panel keeps
+//! the arrows and Tab inside itself, and Escape closes it (the frame's Back).
+//!
+//! Needs `--features snapshots` (gpui's `test-support`). A plain `main`, one process per case, as
+//! `tests/keyboard.rs` does and for the same reasons.
+
+// A test harness: printing its report is the point.
+#![allow(clippy::print_stdout, clippy::print_stderr)]
+#![cfg(all(photon_macos, feature = "snapshots"))]
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::{
+    px, size, AnyWindowHandle, App, AppContext as _, Context, HeadlessAppContext, IntoElement,
+    Keystroke, Platform as _, Render, SharedString, Window,
+};
+use gpui_ui_kit::Button;
+use photon::elements;
+use photon::model::nav::Route;
+use photon::screens::{self, Actions, Focus, Frame, Page, Screen, Ui};
+
+struct View {
+    screen: Screen,
+    ui: Ui,
+}
+
+impl Render for View {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        photon::theme::forget_placed();
+        screens::render(&self.screen, &self.ui, cx)
+    }
+}
+
+/// The library with two of the fake server's apps (Rally Forever, a favourite, and Orbital
+/// Garden; one row, Orbital Garden first), through the model's own rules.
+fn frame() -> Screen {
+    Screen::Frame(Frame {
+        route: Route::Library,
+        can_go_back: true,
+        can_go_forward: true,
+        account: "alex@example.com".to_owned(),
+        server: "https://quasar.example".to_owned(),
+        problem: None,
+        not_remembered: None,
+        page: Page::Library(photon::fixtures::library_of(
+            photon::fixtures::fake_items()[..2].to_vec(),
+            None,
+            Default::default(),
+            false,
+        )),
+        palette: None,
+        toast: None,
+        account_menu: false,
+        couch_leave: false,
+        summary: None,
+    })
+}
+
+#[derive(Default, Clone)]
+struct Seen {
+    routes: Rc<RefCell<Vec<Route>>>,
+    back: Rc<Cell<u32>>,
+    forward: Rc<Cell<u32>>,
+    sign_out: Rc<Cell<u32>>,
+    palette: Rc<Cell<u32>>,
+    queries: Rc<RefCell<Vec<String>>>,
+    activated: Rc<RefCell<Vec<String>>>,
+}
+
+struct Rig {
+    cx: HeadlessAppContext,
+    window: AnyWindowHandle,
+    seen: Seen,
+    screen: fn() -> Screen,
+}
+
+/// App 1's game page with the launch options open on the selection Play would send.
+fn options() -> Screen {
+    let game = photon::fixtures::game_of(
+        photon::fixtures::fake_items_with_details(),
+        photon::fixtures::fake_id(1),
+        true,
+        photon::fixtures::Panel::Open,
+    );
+    Screen::Frame(Frame {
+        route: Route::Game(photon::fixtures::fake_id(1)),
+        page: Page::Game(game),
+        ..match frame() {
+            Screen::Frame(frame) => frame,
+            _ => unreachable!(),
+        }
+    })
+}
+
+fn rig() -> Rig {
+    rig_on(frame)
+}
+
+fn rig_on(make: fn() -> Screen) -> Rig {
+    gpui_ui_kit::input::clear_all_input_states();
+    let platform = gpui_macos::MacPlatform::new(true);
+    let text_system = platform.text_system();
+    drop(platform);
+    let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || Ok(None));
+    cx.update(|app| {
+        photon::theme::install(app);
+        screens::bind_keys(app);
+    });
+    let seen = Seen::default();
+    let s = seen.clone();
+    let handle = cx
+        .open_window(size(px(1120.0), px(700.0)), move |_, app: &mut App| {
+            let screen = make();
+            let mut actions = Actions::inert();
+            let routes = Rc::clone(&s.routes);
+            actions.navigate = Rc::new(move |route, _, _| routes.borrow_mut().push(route));
+            let count = |cell: &Rc<Cell<u32>>| {
+                let cell = Rc::clone(cell);
+                Rc::new(move |_: &mut Window, _: &mut App| cell.set(cell.get() + 1))
+            };
+            actions.go_back = count(&s.back);
+            actions.go_forward = count(&s.forward);
+            actions.sign_out = count(&s.sign_out);
+            let palette = Rc::clone(&s.palette);
+            actions.palette = Rc::new(move |_, _, _| palette.set(palette.get() + 1));
+            let activated = Rc::clone(&s.activated);
+            actions.activate = Rc::new(move |id, _, _| activated.borrow_mut().push(id.to_owned()));
+            let queries = Rc::clone(&s.queries);
+            actions.library_query =
+                Rc::new(move |text, _, _| queries.borrow_mut().push(text.to_owned()));
+            // The view's own arrow handling, over this screen's map.
+            let map = elements::focus_map(&screen);
+            actions.move_focus = Rc::new(move |direction, window, app| {
+                photon::view::move_focus(&map, direction, window, app);
+            });
+            let ui = Ui {
+                actions,
+                focus: Focus::new(app),
+                chrome: screens::Chrome::macos(),
+                form: photon::device::Form::Mac,
+                ring: screens::Ring::none(),
+                art: Default::default(),
+                keyboard: None,
+            };
+            app.new(|_| View { screen, ui })
+        })
+        .unwrap();
+    let mut rig = Rig {
+        cx,
+        window: handle.into(),
+        seen,
+        screen: make,
+    };
+    rig.draw();
+    rig
+}
+
+impl Rig {
+    fn draw(&mut self) {
+        self.cx
+            .update_window(self.window, |_, window, app| {
+                let _ = window.draw(app);
+            })
+            .unwrap();
+    }
+
+    fn focus(&mut self, id: &str) {
+        let id = SharedString::from(id.to_owned());
+        self.cx
+            .update_window(self.window, |_, window, app| {
+                let handle = Button::focus_handle_for(id, app);
+                window.focus(&handle, app);
+            })
+            .unwrap();
+        self.draw();
+    }
+
+    fn focused(&mut self) -> Option<String> {
+        self.cx
+            .update_window(self.window, |_, window, app| {
+                photon::view::focused_in(&elements::focus_map(&(self.screen)()), window, app)
+            })
+            .unwrap()
+    }
+
+    fn press(&mut self, keys: &str) {
+        for key in keys.split(' ') {
+            let keystroke = Keystroke::parse(key).unwrap();
+            self.cx
+                .update_window(self.window, |_, window, app| {
+                    window.dispatch_keystroke(keystroke, app);
+                })
+                .unwrap();
+            self.cx.run_until_parked();
+            self.draw();
+        }
+    }
+
+    /// A real click: the pointer pressed and let go at the centre of where `id` was laid out,
+    /// through GPUI's hit test (`theme::placed`), as a person's click.
+    fn click(&mut self, id: &str) {
+        self.click_with(id, gpui::MouseButton::Left);
+    }
+
+    /// [`Self::click`] with `button`.
+    fn click_with(&mut self, id: &str, button: gpui::MouseButton) {
+        let at = photon::theme::placed(id)
+            .unwrap_or_else(|| panic!("{id} was not drawn"))
+            .center();
+        let modifiers = gpui::Modifiers::default();
+        for event in [
+            gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                position: at,
+                pressed_button: None,
+                modifiers,
+            }),
+            gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                button,
+                position: at,
+                modifiers,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                button,
+                position: at,
+                modifiers,
+                click_count: 1,
+            }),
+        ] {
+            self.cx
+                .update_window(self.window, |_, window, app| {
+                    window.dispatch_event(event, app);
+                })
+                .unwrap();
+            self.cx.run_until_parked();
+            self.draw();
+        }
+    }
+
+    fn routes(&self) -> Vec<Route> {
+        self.seen.routes.borrow().clone()
+    }
+}
+
+/// The tile in drawn place `n` (1: Orbital Garden, 2: Rally Forever).
+fn tile(n: u128) -> String {
+    let fake = if n == 1 { 2 } else { 1 };
+    elements::app_open(photon::fixtures::fake_id(fake))
+}
+
+fn shortcuts_go_to_their_destinations() {
+    let mut rig = rig();
+    rig.focus(&tile(1));
+    rig.press("cmd-1 cmd-2 cmd-3 cmd-4");
+    // ⌘3 is the strip's search field, not a route: it focuses the field and opens nothing.
+    assert_eq!(rig.routes(), [Route::Home, Route::Library, Route::Account]);
+    assert_eq!(rig.seen.palette.get(), 0, "⌘3 does not open the palette");
+    assert_eq!(rig.focused().as_deref(), Some(elements::FRAME_SEARCH));
+    rig.press("cmd-k");
+    assert_eq!(rig.seen.palette.get(), 1, "⌘K asks for the palette");
+}
+
+/// A real click on the account menu's Account settings presses that item alone (owner review
+/// 2026-11-26: the dismiss layer under the menu took the press, closed the menu and the item
+/// never got its click, while the model-level e2e act passed).
+fn a_click_on_an_account_menu_item_presses_it_alone() {
+    let mut rig = rig_on(menu_open);
+    rig.click(elements::FRAME_ACCOUNT_SETTINGS);
+    assert_eq!(
+        *rig.seen.activated.borrow(),
+        [elements::FRAME_ACCOUNT_SETTINGS],
+        "the item's click, and no dismiss of the menu"
+    );
+    rig.click(elements::FRAME_SIGN_OUT);
+    assert_eq!(rig.seen.sign_out.get(), 1, "Sign out by a click");
+    assert_eq!(rig.seen.activated.borrow().len(), 1, "still no dismiss");
+}
+
+/// A press outside the open menu (on a tile under it), left or right, closes the menu and does
+/// nothing else: the tile under the dismiss layer never gets it. Escape inside the menu is the
+/// frame's Back, which closes the menu first (`AppModel::go_back`, model tests).
+fn outside_the_menu_a_press_or_escape_closes_it() {
+    let mut rig = rig_on(menu_open);
+    rig.click(&tile(1));
+    assert_eq!(
+        *rig.seen.activated.borrow(),
+        [elements::FRAME_ACCOUNT],
+        "the avatar's toggle closes the menu, and the tile is not opened"
+    );
+    rig.click_with(&tile(2), gpui::MouseButton::Right);
+    assert_eq!(
+        *rig.seen.activated.borrow(),
+        [elements::FRAME_ACCOUNT, elements::FRAME_ACCOUNT],
+        "a right press closes it too"
+    );
+    rig.seen.activated.borrow_mut().clear();
+    rig.focus(elements::FRAME_ACCOUNT_SETTINGS);
+    rig.press("escape");
+    assert_eq!(rig.seen.back.get(), 1, "Escape in the menu is Back");
+    assert!(
+        rig.seen.activated.borrow().is_empty(),
+        "and presses nothing"
+    );
+}
+
+/// [`frame`] on the Search page, whose field is the library's one search field (the Library
+/// has none, owner review 2026-11-26).
+fn search_page() -> Screen {
+    let Screen::Frame(frame) = frame() else {
+        unreachable!("frame() is the frame");
+    };
+    Screen::Frame(Frame {
+        route: Route::Search,
+        page: Page::Search(photon::fixtures::library_of(
+            photon::fixtures::fake_items()[..2].to_vec(),
+            None,
+            Default::default(),
+            true,
+        )),
+        ..frame
+    })
+}
+
+/// In the search field the arrows Left and Right move the caret, not focus; Escape clears it.
+fn the_search_field_keeps_its_arrows_and_escape_clears_it() {
+    let mut rig = rig_on(search_page);
+    rig.focus(elements::LIBRARY_SEARCH);
+    assert_eq!(rig.focused().as_deref(), Some(elements::LIBRARY_SEARCH));
+    rig.press("a left right");
+    assert_eq!(
+        rig.focused().as_deref(),
+        Some(elements::LIBRARY_SEARCH),
+        "Left and Right stayed in the field"
+    );
+    rig.press("escape");
+    assert_eq!(rig.seen.back.get(), 0, "Escape in the field is not Back");
+    assert_eq!(
+        rig.seen.queries.borrow().last().map(String::as_str),
+        Some("")
+    );
+    rig.press("down");
+    assert_eq!(
+        rig.focused(),
+        Some(tile(1)),
+        "Down from the field to the grid"
+    );
+}
+
+fn back_and_forward_from_anywhere_in_the_frame() {
+    let mut rig = rig();
+    rig.focus(elements::FRAME_SEARCH);
+    rig.press("cmd-[ escape");
+    assert_eq!(rig.seen.back.get(), 2);
+    rig.focus(&tile(2));
+    rig.press("cmd-]");
+    assert_eq!(rig.seen.forward.get(), 1);
+}
+
+fn escape_goes_back_from_the_page_and_from_the_bar() {
+    let mut rig = rig();
+    rig.focus(&tile(1));
+    rig.press("escape");
+    assert_eq!(rig.seen.back.get(), 1, "Escape on a tile");
+    rig.focus(elements::NAV_HOME);
+    rig.press("escape");
+    assert_eq!(rig.seen.back.get(), 2, "Escape on a nav item");
+    assert!(rig.routes().is_empty(), "Escape navigated somewhere");
+}
+
+fn arrows_move_focus_through_the_bar_and_the_page() {
+    let mut rig = rig();
+    rig.focus(elements::NAV_LIBRARY);
+    rig.press("right");
+    assert_eq!(
+        rig.focused().as_deref(),
+        Some(elements::FRAME_SEARCH),
+        "the strip: Home, Library, the search field, the avatar"
+    );
+    // The Library has no field (owner review 2026-11-26): down from the strip, its first kind.
+    rig.press("left down");
+    assert_eq!(rig.focused().as_deref(), Some("library.kind.all"));
+    rig.press("down");
+    assert_eq!(rig.focused(), Some(tile(1)), "the grid's first tile");
+    rig.press("right");
+    assert_eq!(rig.focused(), Some(tile(2)), "along the row");
+    rig.press("left up up");
+    assert_eq!(
+        rig.focused().as_deref(),
+        Some(elements::NAV_LIBRARY),
+        "Up from the page goes to the lit nav item"
+    );
+    // The library draws no Back (a top-level destination, council round 2): Home leads.
+    rig.press("left left");
+    assert_eq!(rig.focused().as_deref(), Some(elements::NAV_HOME));
+    rig.press("left");
+    assert_eq!(
+        rig.focused().as_deref(),
+        Some(elements::NAV_HOME),
+        "no wrap"
+    );
+}
+
+fn return_and_space_press_a_bar_item_and_tab_walks_the_bar() {
+    let mut rig = rig();
+    rig.focus(elements::NAV_HOME);
+    rig.press("enter");
+    rig.focus(elements::NAV_LIBRARY);
+    rig.press("space");
+    assert_eq!(rig.routes(), [Route::Home, Route::Library]);
+    // The strip goes on to its search field and the account avatar.
+    rig.press("tab");
+    assert_eq!(rig.focused().as_deref(), Some(elements::FRAME_SEARCH));
+    rig.press("tab");
+    assert_eq!(rig.focused().as_deref(), Some(elements::FRAME_ACCOUNT));
+}
+
+/// Tab walks the strip, then the page, then the toast over it: the order they are seen and read
+/// in (§6, #393). Shift-Tab walks the same lap back. One full lap from the strip's Home over the
+/// library with an error toast, recording every stop. gpui inserts tab stops at paint, where the
+/// strip comes after the page (it is painted over it), so without the strip's own tab group the
+/// lap went from the avatar into the toast and only then the page.
+fn tab_walks_the_strip_then_the_page_then_the_toast() {
+    let strip = |id: &str| id.starts_with("nav") || id.starts_with("frame.");
+    let toast = |id: &str| id.starts_with("toast.");
+    let mut rig = rig_on(toast_over_library);
+    rig.focus(elements::NAV_HOME);
+    let mut lap = vec![rig.focused().expect("Home is focused")];
+    for _ in 0..64 {
+        rig.press("tab");
+        let at = rig.focused().expect("Tab lands on a stop in the focus map");
+        if at == lap[0] {
+            break;
+        }
+        lap.push(at);
+    }
+    println!("Tab: {lap:?}");
+    assert_eq!(
+        lap[..4],
+        [
+            elements::NAV_HOME,
+            elements::NAV_LIBRARY,
+            elements::FRAME_SEARCH,
+            elements::FRAME_ACCOUNT,
+        ],
+        "the strip, in its own order, first"
+    );
+    let page = lap[4..].iter().take_while(|id| !strip(id) && !toast(id));
+    let pages = page.count();
+    assert!(pages > 0, "then the page: {lap:?}");
+    assert!(
+        lap.len() > 4 + pages && lap[4 + pages..].iter().all(|id| toast(id)),
+        "then the toast, last: {lap:?}"
+    );
+    let mut back = vec![lap[0].clone()];
+    for _ in 1..lap.len() {
+        rig.press("shift-tab");
+        back.push(rig.focused().expect("Shift-Tab lands on a stop"));
+    }
+    back[1..].reverse();
+    assert_eq!(back, lap, "Shift-Tab walks the same lap back");
+}
+
+/// The library with an error toast (Try again, Details, dismiss) over it: the snapshot fixture.
+fn toast_over_library() -> Screen {
+    photon::fixtures::all()
+        .into_iter()
+        .find(|fixture| fixture.name == "frame-toast")
+        .expect("the frame-toast fixture")
+        .screen
+}
+
+/// With the account menu open, Tab walks on from the avatar into Account settings, Change server
+/// and Sign out. A case of its own, so its app is the process's only one: the kit keeps the
+/// buttons' focus handles in a thread-local registry keyed by element id that no app clears
+/// (`gpui_ui_kit::Button::focus_handle_for`), so a second app in one process gets the first
+/// app's handles back for the ids both drew, with focus ids from the first app's map, which can
+/// name another element's handle in the second's.
+fn tab_walks_on_into_the_open_account_menu() {
+    let mut rig = rig_on(menu_open);
+    rig.focus(elements::FRAME_ACCOUNT);
+    rig.press("tab");
+    assert_eq!(
+        rig.focused().as_deref(),
+        Some(elements::FRAME_ACCOUNT_SETTINGS)
+    );
+    rig.press("tab");
+    assert_eq!(
+        rig.focused().as_deref(),
+        Some(elements::FRAME_CHANGE_SERVER)
+    );
+    rig.press("tab");
+    assert_eq!(rig.focused().as_deref(), Some(elements::FRAME_SIGN_OUT));
+    rig.press("enter");
+    assert_eq!(rig.seen.sign_out.get(), 1);
+    rig.press("shift-tab");
+    assert_eq!(
+        rig.focused().as_deref(),
+        Some(elements::FRAME_CHANGE_SERVER)
+    );
+}
+
+/// [`frame`] with the strip's account menu open.
+fn menu_open() -> Screen {
+    let Screen::Frame(frame) = frame() else {
+        unreachable!("frame() is the frame");
+    };
+    Screen::Frame(Frame {
+        account_menu: true,
+        ..frame
+    })
+}
+
+fn the_launch_options_keep_tab_and_the_arrows_inside_and_escape_closes_them() {
+    let mut rig = rig_on(options);
+    rig.focus(elements::GAME_OPTIONS_LAUNCH);
+    rig.press("tab");
+    assert_eq!(
+        rig.focused().as_deref(),
+        Some(elements::GAME_OPTIONS_CLOSE),
+        "Tab wraps inside the panel, never to the bar"
+    );
+    rig.press("shift-tab");
+    assert_eq!(
+        rig.focused().as_deref(),
+        Some(elements::GAME_OPTIONS_LAUNCH)
+    );
+    rig.focus(elements::GAME_OPTIONS_CLOSE);
+    rig.press("down");
+    assert_eq!(rig.focused().as_deref(), Some("game.options.codec.auto"));
+    rig.press("right");
+    assert_eq!(rig.focused().as_deref(), Some("game.options.fps.30"));
+    rig.press("right");
+    assert_eq!(rig.focused().as_deref(), Some("game.options.res.1440"));
+    rig.press("up");
+    assert_eq!(
+        rig.focused().as_deref(),
+        Some(elements::GAME_OPTIONS_CLOSE),
+        "Up from the top row is Close, never the bar"
+    );
+    rig.press("escape");
+    assert_eq!(
+        rig.seen.back.get(),
+        1,
+        "Escape is the frame's Back: it closes the panel"
+    );
+}
+
+const CASES: &[(&str, fn())] = &[
+    (
+        "the_launch_options_keep_tab_and_the_arrows_inside_and_escape_closes_them",
+        the_launch_options_keep_tab_and_the_arrows_inside_and_escape_closes_them,
+    ),
+    (
+        "a_click_on_an_account_menu_item_presses_it_alone",
+        a_click_on_an_account_menu_item_presses_it_alone,
+    ),
+    (
+        "outside_the_menu_a_press_or_escape_closes_it",
+        outside_the_menu_a_press_or_escape_closes_it,
+    ),
+    (
+        "shortcuts_go_to_their_destinations",
+        shortcuts_go_to_their_destinations,
+    ),
+    (
+        "the_search_field_keeps_its_arrows_and_escape_clears_it",
+        the_search_field_keeps_its_arrows_and_escape_clears_it,
+    ),
+    (
+        "back_and_forward_from_anywhere_in_the_frame",
+        back_and_forward_from_anywhere_in_the_frame,
+    ),
+    (
+        "escape_goes_back_from_the_page_and_from_the_bar",
+        escape_goes_back_from_the_page_and_from_the_bar,
+    ),
+    (
+        "arrows_move_focus_through_the_bar_and_the_page",
+        arrows_move_focus_through_the_bar_and_the_page,
+    ),
+    (
+        "return_and_space_press_a_bar_item_and_tab_walks_the_bar",
+        return_and_space_press_a_bar_item_and_tab_walks_the_bar,
+    ),
+    (
+        "tab_walks_the_strip_then_the_page_then_the_toast",
+        tab_walks_the_strip_then_the_page_then_the_toast,
+    ),
+    (
+        "tab_walks_on_into_the_open_account_menu",
+        tab_walks_on_into_the_open_account_menu,
+    ),
+];
+
+fn main() {
+    let mut args = std::env::args()
+        .skip(1)
+        .filter(|arg| !arg.starts_with("--"));
+    if let Some(name) = args.next() {
+        let case = CASES
+            .iter()
+            .find(|(n, _)| *n == name)
+            .expect("unknown case");
+        (case.1)();
+        return;
+    }
+    let exe = std::env::current_exe().unwrap();
+    let mut failed = 0;
+    for (name, _) in CASES {
+        let status = std::process::Command::new(&exe).arg(name).status().unwrap();
+        println!(
+            "test {name} ... {}",
+            if status.success() { "ok" } else { "FAILED" }
+        );
+        failed += u32::from(!status.success());
+    }
+    println!("\n{} passed; {failed} failed", CASES.len() as u32 - failed);
+    std::process::exit(i32::from(failed > 0));
+}

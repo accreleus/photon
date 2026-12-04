@@ -1,0 +1,3 @@
+Window       ""  #
+  UrlInput     "Server address"  #add-server.address
+  Button       "Continue"  #add-server.submit

@@ -1,0 +1,551 @@
+//! Button component with variants and sizes
+//!
+//! Provides a flexible button component with different visual styles.
+
+use crate::accessibility::{
+    AccessibilityExt, AccessibilityNode, AriaProps, AriaRole, AriaState, apply_accessibility_id,
+    apply_native_accessibility,
+};
+use crate::theme::{ThemeExt, glow_shadow};
+use gpui::prelude::{
+    InteractiveElement, IntoElement, ParentElement, RenderOnce, StatefulInteractiveElement, Styled,
+};
+use gpui::{
+    AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, KeyDownEvent, KeyboardClickEvent,
+    Pixels, Rgba, ScrollAnchor, SharedString, Stateful, Window, div, px,
+};
+use gpui_design::DesignSystem;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+thread_local! {
+    static BUTTON_FOCUS_HANDLES: RefCell<HashMap<ElementId, FocusHandle>> =
+        RefCell::new(HashMap::new());
+    static BUTTON_SCROLL_ANCHORS: RefCell<HashMap<ElementId, ScrollAnchor>> =
+        RefCell::new(HashMap::new());
+}
+
+fn set_button_scroll_anchor(id: &ElementId, anchor: Option<&ScrollAnchor>) {
+    BUTTON_SCROLL_ANCHORS.with(|anchors| {
+        let mut anchors = anchors.borrow_mut();
+        if let Some(anchor) = anchor {
+            anchors.insert(id.clone(), anchor.clone());
+        } else {
+            anchors.remove(id);
+        }
+    });
+}
+
+mod button_size;
+mod misc;
+mod types;
+
+pub use button_size::ButtonSize;
+use misc::button_focus_handle;
+pub use types::{ButtonTheme, ButtonVariant};
+
+/// A styled button component
+#[derive(IntoElement)]
+pub struct Button {
+    id: ElementId,
+    label: SharedString,
+    variant: ButtonVariant,
+    size: ButtonSize,
+    disabled: bool,
+    selected: bool,
+    /// Disclosure expanded state (`aria-expanded`). `None` (default) omits
+    /// the state so plain buttons and toggle buttons keep selected/pressed
+    /// semantics; set it for disclosure controls like accordion headers.
+    expanded: Option<bool>,
+    full_width: bool,
+    icon_left: Option<SharedString>,
+    custom_icon_left: Option<AnyElement>,
+    icon_right: Option<SharedString>,
+    theme: Option<ButtonTheme>,
+    design: Option<Arc<DesignSystem>>,
+    on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
+    aria_label: Option<SharedString>,
+    aria_role: Option<AriaRole>,
+    scroll_anchor: Option<ScrollAnchor>,
+}
+
+impl Button {
+    /// The stable focus handle used by a button with this ID.
+    pub fn focus_handle_for(id: impl Into<ElementId>, cx: &mut App) -> FocusHandle {
+        button_focus_handle(&id.into(), cx)
+    }
+    /// Create a new button with a label
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            variant: ButtonVariant::default(),
+            size: ButtonSize::default(),
+            disabled: false,
+            selected: false,
+            expanded: None,
+            full_width: false,
+            icon_left: None,
+            custom_icon_left: None,
+            icon_right: None,
+            theme: None,
+            design: None,
+            on_click: None,
+            aria_label: None,
+            aria_role: None,
+            scroll_anchor: None,
+        }
+    }
+
+    /// Set the button variant
+    pub fn variant(mut self, variant: ButtonVariant) -> Self {
+        self.variant = variant;
+        self
+    }
+
+    /// Set the button size
+    pub fn size(mut self, size: ButtonSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// Keep this button visible when keyboard navigation moves focus to it.
+    pub fn scroll_anchor(mut self, anchor: ScrollAnchor) -> Self {
+        self.scroll_anchor = Some(anchor);
+        self
+    }
+
+    /// Disable the button
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Set button selected state (for toggle buttons)
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    /// Set disclosure expanded state (`aria-expanded`) for controls that
+    /// show/hide a section (e.g. accordion headers, disclosure triangles).
+    /// Unlike [`Self::selected`], this does not affect visuals, only
+    /// accessibility semantics.
+    pub fn expanded(mut self, expanded: bool) -> Self {
+        self.expanded = Some(expanded);
+        self
+    }
+
+    /// Make button full width
+    pub fn full_width(mut self, full_width: bool) -> Self {
+        self.full_width = full_width;
+        self
+    }
+
+    /// Add an icon to the left of the label
+    pub fn icon_left(mut self, icon: impl Into<SharedString>) -> Self {
+        self.icon_left = Some(icon.into());
+        self
+    }
+
+    /// Add a custom element to the left of the label.
+    pub fn custom_icon_left(mut self, icon: impl IntoElement) -> Self {
+        self.custom_icon_left = Some(icon.into_any_element());
+        self
+    }
+
+    /// Add an icon to the right of the label
+    pub fn icon_right(mut self, icon: impl Into<SharedString>) -> Self {
+        self.icon_right = Some(icon.into());
+        self
+    }
+
+    /// Set custom theme colors
+    pub fn theme(mut self, theme: ButtonTheme) -> Self {
+        self.theme = Some(theme);
+        self
+    }
+
+    /// Set an explicit design system override.
+    pub fn design(mut self, design: impl Into<Arc<DesignSystem>>) -> Self {
+        self.design = Some(design.into());
+        self
+    }
+
+    /// Set the click handler that ignores the event payload.
+    ///
+    /// Use this when the handler doesn't need the `ClickEvent` itself —
+    /// e.g. simple state updates, navigation, dispatching app actions.
+    /// For handlers that integrate with `cx.listener(|view, event, ...|)`,
+    /// use [`Self::on_click_event`] instead, which takes the same 3-arg
+    /// shape that `cx.listener` produces.
+    pub fn on_click(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        let handler = Rc::new(handler);
+        self.on_click = Some(Rc::new(move |_event: &ClickEvent, window, cx| {
+            handler(window, cx);
+        }));
+        self
+    }
+
+    /// Set the click handler with access to the `ClickEvent` payload.
+    ///
+    /// Matches the signature `cx.listener(...)` produces, so call sites
+    /// that previously did `.build().on_click(cx.listener(...))` can drop
+    /// the `.build()` and call this directly:
+    ///
+    /// ```ignore
+    /// Button::new("save", "Save")
+    ///     .theme(theme.to_button_theme())
+    ///     .on_click_event(cx.listener(|view, _: &ClickEvent, _window, cx| {
+    ///         view.save(cx);
+    ///     }))
+    /// ```
+    pub fn on_click_event(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+
+    /// Set an explicit ARIA label (overrides the button's text label)
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.aria_label = Some(label.into());
+        self
+    }
+
+    /// Override the default ARIA role (Button)
+    pub fn aria_role(mut self, role: AriaRole) -> Self {
+        self.aria_role = Some(role);
+        self
+    }
+
+    /// Compute colors based on variant and selected state
+    /// Returns (bg, `bg_hover`, `text_color`, `border_color`)
+    fn compute_colors(
+        variant: ButtonVariant,
+        selected: bool,
+        theme: &ButtonTheme,
+    ) -> (Rgba, Rgba, Rgba, Rgba) {
+        if selected {
+            (
+                theme.accent,
+                theme.accent_hover,
+                theme.text_on_accent,
+                theme.accent,
+            )
+        } else {
+            match variant {
+                ButtonVariant::Primary => (
+                    theme.accent,
+                    theme.accent_hover,
+                    theme.text_on_accent,
+                    theme.accent,
+                ),
+                ButtonVariant::Secondary => (
+                    theme.surface,
+                    theme.surface_hover,
+                    theme.text_secondary,
+                    theme.border,
+                ),
+                ButtonVariant::Destructive => (
+                    theme.error,
+                    theme.error_hover,
+                    theme.text_on_accent,
+                    theme.error,
+                ),
+                ButtonVariant::Ghost => (
+                    theme.transparent,
+                    theme.surface_hover,
+                    theme.text_secondary,
+                    theme.transparent,
+                ),
+                ButtonVariant::Outline => (
+                    theme.transparent,
+                    theme.surface,
+                    theme.text_secondary,
+                    theme.border,
+                ),
+            }
+        }
+    }
+
+    fn padding_for_size(size: ButtonSize, design: &DesignSystem) -> (Pixels, Pixels) {
+        let px_base = design.spacing.control_padding_x;
+        let py_base = design.spacing.control_padding_y;
+        match size {
+            ButtonSize::Xs => (px(px_base * 0.5), px(py_base * 0.35)),
+            ButtonSize::Sm => (px(px_base * 0.7), px(py_base * 0.55)),
+            ButtonSize::Md => (px(px_base), px(py_base * 0.75)),
+            ButtonSize::Lg => (px(px_base * 2.0), px(py_base * 1.5)),
+        }
+    }
+
+    fn text_size_for_size(size: ButtonSize, design: &DesignSystem) -> Pixels {
+        match size {
+            ButtonSize::Xs | ButtonSize::Sm => px(design.typography.small_size),
+            ButtonSize::Md => px(design.typography.base_size),
+            ButtonSize::Lg => px(design.typography.large_size),
+        }
+    }
+
+    /// Build the button into a `Stateful<Div>` that can have additional handlers added.
+    /// Use this when you need to add a `cx.listener()` handler.
+    ///
+    /// Note: This bypasses accessibility registration. Prefer using the component
+    /// directly via `RenderOnce` for automatic accessibility tree integration.
+    pub fn build(self) -> Stateful<Div> {
+        let design = self
+            .design
+            .clone()
+            .unwrap_or_else(crate::design::neutral_design);
+        let mut this = self;
+        let theme = this.theme.take().unwrap_or_default();
+        this.build_with_theme_and_design(&theme, &design)
+    }
+
+    /// Build with explicit theme and design defaults.
+    pub fn build_with_theme_and_design(
+        self,
+        theme: &ButtonTheme,
+        design: &DesignSystem,
+    ) -> Stateful<Div> {
+        let native_label = self
+            .aria_label
+            .clone()
+            .unwrap_or_else(|| self.label.clone());
+        let mut native_props = AriaProps::with_role(self.aria_role.unwrap_or(AriaRole::Button))
+            .maybe_state(self.disabled, AriaState::Disabled)
+            .maybe_state(self.selected, AriaState::Pressed(true));
+        if let Some(expanded) = self.expanded {
+            native_props = native_props.state(AriaState::Expanded(expanded));
+        }
+        let (bg, bg_hover, text_color, border_color) =
+            Self::compute_colors(self.variant, self.selected, theme);
+
+        let (px_val, py_val) = Self::padding_for_size(self.size, design);
+        let text_size = Self::text_size_for_size(self.size, design);
+
+        let mut el = div()
+            .id(self.id.clone())
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .px(px_val)
+            .py(py_val)
+            .rounded(px(design.corners.md))
+            .text_size(text_size)
+            .bg(bg)
+            .text_color(text_color)
+            .border_1()
+            .border_color(border_color);
+
+        // Apply full width
+        if self.full_width {
+            el = el.w_full();
+        }
+
+        if self.disabled {
+            el = el.opacity(0.5).cursor_not_allowed();
+        } else {
+            el = el.cursor_pointer().hover(|style| style.bg(bg_hover));
+        }
+
+        // Add icon left
+        if let Some(icon) = self.custom_icon_left {
+            el = el.child(icon);
+        } else if let Some(icon) = self.icon_left {
+            el = el.child(icon);
+        }
+
+        // Add label
+        el = el.child(self.label);
+
+        // Add icon right
+        if let Some(icon) = self.icon_right {
+            el = el.child(icon);
+        }
+
+        let id = self.id;
+        apply_accessibility_id(
+            apply_native_accessibility(el, native_label, &native_props),
+            &id,
+        )
+    }
+}
+
+impl RenderOnce for Button {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Register in accessibility tree
+        let mut access_props = AriaProps::with_role(self.aria_role.unwrap_or(AriaRole::Button))
+            .maybe_state(self.disabled, AriaState::Disabled)
+            .maybe_state(self.selected, AriaState::Pressed(true));
+        if let Some(expanded) = self.expanded {
+            access_props = access_props.state(AriaState::Expanded(expanded));
+        }
+        // The same name and props go on the native element (Photon patch: upstream's `render`
+        // set neither, so VoiceOver read a kit button as an unnamed group).
+        let native_label = self
+            .aria_label
+            .clone()
+            .unwrap_or_else(|| self.label.clone());
+        let native_props = access_props.clone();
+        cx.register_accessible(AccessibilityNode {
+            element_id: self.id.clone(),
+            label: native_label.clone(),
+            props: access_props,
+        });
+
+        // Resolve design and focus handle first, before borrowing the theme,
+        // because those operations need `&mut App`.
+        let design = crate::design::resolve_design(self.design.clone(), cx);
+        let focus_handle = button_focus_handle(&self.id, cx).tab_stop(!self.disabled);
+        set_button_scroll_anchor(&self.id, self.scroll_anchor.as_ref());
+
+        let global_theme = cx.theme();
+        let theme = self
+            .theme
+            .unwrap_or_else(|| ButtonTheme::from(global_theme.as_ref()));
+        let (bg, bg_hover, text_color, border_color) =
+            Self::compute_colors(self.variant, self.selected, &theme);
+
+        let (px_val, py_val) = Self::padding_for_size(self.size, &design);
+        let text_size = Self::text_size_for_size(self.size, &design);
+
+        // Get/create persistent focus handle for this button id so the
+        // element is Tab-reachable across re-renders. See module-level
+        // BUTTON_FOCUS_HANDLES comment for the registry pattern.
+        let focus_ring_color = theme.accent;
+
+        let mut el = div()
+            .id(self.id.clone())
+            // Let host apps scope Enter/Space shortcuts away from a focused
+            // button so its own keyboard activation handler can run.
+            .key_context("ToolkitButton")
+            .track_focus_element(&focus_handle)
+            .on_key_down(|event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "tab" {
+                    if event.keystroke.modifiers.shift {
+                        window.focus_prev(cx);
+                    } else {
+                        window.focus_next(cx);
+                    }
+                    if let Some(id) = window.focused_element_id(cx) {
+                        BUTTON_SCROLL_ANCHORS.with(|anchors| {
+                            if let Some(anchor) = anchors.borrow().get(&id) {
+                                anchor.scroll_into_view(window, cx);
+                            }
+                        });
+                    }
+                    cx.stop_propagation();
+                }
+            })
+            .font_family(global_theme.font_family.clone())
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .px(px_val)
+            .py(py_val)
+            .rounded(px(design.corners.md))
+            .text_size(text_size)
+            .bg(bg)
+            .text_color(text_color)
+            .border_1()
+            .border_color(border_color)
+            .cursor_pointer()
+            // CSS `:focus-visible` analogue — only renders when the user
+            // arrived at the button via keyboard (Tab), not via mouse click.
+            // Layered on top of the base border, so a focused button has a
+            // 2px accent-colored ring distinct from its normal border_color.
+            .focus_visible(|style| style.border_2().border_color(focus_ring_color));
+
+        if let Some(anchor) = self.scroll_anchor {
+            el = el.anchor_scroll(Some(anchor));
+        }
+
+        // Apply text size based on button size
+        el = match self.size {
+            ButtonSize::Xs => el.text_xs(),
+            ButtonSize::Sm => el.text_xs(),
+            ButtonSize::Md => el.text_sm(),
+            ButtonSize::Lg => el.text_lg(),
+        };
+
+        // Apply full width
+        if self.full_width {
+            el = el.w_full();
+        }
+
+        if self.disabled {
+            el = el.opacity(0.5).cursor_not_allowed();
+        } else {
+            el = el.hover(move |style| style.bg(bg_hover).shadow(glow_shadow(bg_hover)));
+            if let Some(handler) = self.on_click {
+                let mouse_handler = handler.clone();
+                el = el.on_click(move |event: &ClickEvent, window, cx| {
+                    mouse_handler(event, window, cx);
+                });
+                // Keyboard activation — Enter and Space mirror the click
+                // handler with a synthesized `ClickEvent::Keyboard` payload.
+                // Required for WCAG 2.1.1 (Keyboard accessible).
+                let key_handler = handler;
+                el = el.on_key_down(move |event: &KeyDownEvent, window, cx| {
+                    let key = event.keystroke.key.as_str();
+                    if key == "enter" || key == "space" {
+                        let click = ClickEvent::Keyboard(KeyboardClickEvent::default());
+                        key_handler(&click, window, cx);
+                        cx.stop_propagation();
+                    }
+                });
+            }
+        }
+
+        // Add icon left
+        if let Some(icon) = self.custom_icon_left {
+            el = el.child(icon);
+        } else if let Some(icon) = self.icon_left {
+            el = el.child(icon);
+        }
+
+        // Add label
+        el = el.child(self.label);
+
+        // Add icon right
+        if let Some(icon) = self.icon_right {
+            el = el.child(icon);
+        }
+
+        apply_accessibility_id(
+            apply_native_accessibility(el, native_label, &native_props),
+            &self.id,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rack_anchor_is_removed_when_same_button_renders_without_it() {
+        let id: ElementId = "cms-graph-button".into();
+        let anchor = ScrollAnchor::for_handle(gpui::ScrollHandle::new());
+        set_button_scroll_anchor(&id, Some(&anchor));
+        BUTTON_SCROLL_ANCHORS.with(|anchors| assert!(anchors.borrow().contains_key(&id)));
+        set_button_scroll_anchor(&id, None);
+        BUTTON_SCROLL_ANCHORS.with(|anchors| assert!(!anchors.borrow().contains_key(&id)));
+    }
+
+    #[test]
+    fn secondary_buttons_draw_a_visible_border() {
+        let theme = ButtonTheme::default();
+        let (_bg, _hover, _text, border) =
+            Button::compute_colors(ButtonVariant::Secondary, false, &theme);
+        assert_eq!(border, theme.border);
+        assert_ne!(border, theme.surface);
+    }
+}

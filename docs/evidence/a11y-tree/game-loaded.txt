@@ -1,0 +1,10 @@
+button     "Back"  #nav.back
+button     "Home"  #nav.home
+button     "Library"  #nav.library  [selected=true]
+button     "Search"  #frame.search
+button     "Account"  #frame.account
+button     "Play Rally Forever"  #game.launch
+button     "Remove Rally Forever from favourites"  #game.favourite
+button     "Change stream settings"  #game.settings.change
+button     "Play Frostline"  #game.related.a0000000-0000-4000-8000-000000000009.launch
+button     "Frostline"  #game.related.a0000000-0000-4000-8000-000000000009.open

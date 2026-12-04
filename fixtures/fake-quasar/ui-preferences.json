@@ -1,0 +1,7 @@
+{
+  "session_overlay": {
+    "strip_position": "top",
+    "strip_preset": "compact",
+    "strip_auto_hide": "on_capture"
+  }
+}

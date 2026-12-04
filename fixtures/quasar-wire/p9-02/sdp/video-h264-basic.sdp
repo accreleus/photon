@@ -1,0 +1,23 @@
+v=0
+o=- 0 0 IN IP4 192.0.2.1
+s=source-derived-fixture
+t=0 0
+a=group:BUNDLE 0 1
+m=video 9 UDP/TLS/RTP/SAVPF 96 97
+c=IN IP4 192.0.2.1
+a=mid:0
+a=sendonly
+a=rtcp-mux
+a=rtcp-rsize
+a=rtpmap:96 H264/90000
+a=fmtp:96 packetization-mode=1;profile-level-id=42e02a;level-asymmetry-allowed=1
+a=rtcp-fb:96 nack
+a=rtcp-fb:96 nack pli
+a=rtpmap:97 RTX/90000
+a=fmtp:97 apt=96;rtx-time=125
+a=extmap:6 http://www.webrtc.org/experiments/rtp-hdrext/abs-capture-time
+m=application 9 UDP/DTLS/SCTP webrtc-datachannel
+c=IN IP4 192.0.2.1
+a=mid:1
+a=sctp-port:5000
+a=max-message-size:262144

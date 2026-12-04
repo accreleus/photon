@@ -1,0 +1,70 @@
+# Vendored from pierreaubert/gpui-toolkit, crates/gpui-ios, at eb292cf (the rev
+# shells/photon/apple-mobile/Cargo.toml pins), for Photon's local change: see PHOTON.md. The
+# workspace-inherited fields and dependencies are written out; the toolkit's sibling crate
+# (gpui-foreign-parent) names the same git URL and rev Photon does, and the fork's crates the fork's
+# URL with no rev, so they are the locked ones. Tests and benches are not copied.
+[package]
+name = "gpui-ios"
+version = "0.11.1"
+authors = ["Pierre F. Aubert pierre@spinorama.org"]
+edition = "2024"
+keywords = ["gpui", "ui", "visualization"]
+categories = ["gui", "visualization"]
+description = "iOS platform backend for GPUI (vendored from gpui-mobile)"
+license = "ISC"
+repository = "https://github.com/pierreaubert/gpui-toolkit"
+autoexamples = false
+autotests = false
+autobenches = false
+publish = false
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+default = []
+autoeq = []
+gpu-2d = []
+gpu-3d = []
+reqwest = []
+showcase = []
+spinorama = []
+tokio = []
+urlencoding = []
+
+[dependencies]
+anyhow = "1.0"
+accesskit = "0.25"
+log = { version = "0.4.28", features = ["kv_unstable_serde", "serde"] }
+parking_lot = { version = "0.13.0" }
+futures = "0.3"
+raw-window-handle = "0.6"
+serde_json = "1.0"
+
+# GPUI core (from workspace — same Zed rev as desktop)
+gpui = { package = "sotf-gpui-toolkit-gpui", git = "https://github.com/pierreaubert/sotf-3rdparties", version = "0.2.3", default-features = false }
+
+# Shared foreign-parent embedding core (registry, throttle, debounce, slots)
+gpui-foreign-parent = { git = "https://github.com/pierreaubert/gpui-toolkit", rev = "eb292cf5b114b190cd0bd053203d8fa9b44e75c6" }
+
+# wgpu renderer from Zed (Metal backend on iOS)
+gpui_wgpu = { package = "sotf-gpui-toolkit-gpui-wgpu", git = "https://github.com/pierreaubert/sotf-3rdparties", version = "0.1.3" }
+wgpu = { package = "sotf-wgpu", git = "https://github.com/pierreaubert/sotf-3rdparties", version = "29.0.0" }
+
+# Text / font stack
+pathfinder_geometry = "0.5"
+smallvec = { version = "1.6", features = ["union", "const_new"] }
+
+# UUID for display identification
+uuid = { version = "1", features = ["v4", "v5", "serde"] }
+
+# Apple-only deps (Objective-C runtime, Apple frameworks, font-kit)
+[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))'.dependencies]
+objc = { version = "0.2", package = "sotf-objc", git = "https://github.com/pierreaubert/sotf-3rdparties" }
+core-foundation = "0.10"
+# Must match font-kit's core-graphics version (0.24) for type compatibility
+core-graphics = "0.25"
+core-text = "22"
+block2 = "0.6"
+# font-kit (same pin as gpui upstream)
+font-kit = { package = "sotf-zed-font-kit", version = "0.14.1-zed", git = "https://github.com/pierreaubert/sotf-3rdparties", default-features = false, features = ["source"] }

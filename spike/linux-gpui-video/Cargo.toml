@@ -1,0 +1,44 @@
+# THROWAWAY Linux video spike (docs/spec/linux-video-spike.md) — NOT a workspace member.
+#
+# The question: how decoded frames reach the screen under GPUI on Linux. One binary, three present
+# paths over the same VA-API decode, each measured on the real display:
+#
+#   A  linux-dmabuf wl_subsurface below GPUI's surface (zero-copy, compositor-composited)
+#   B  VA dmabuf imported as a Vulkan buffer, drawn inside GPUI's wgpu frame (zero CPU copies)
+#   C  system-memory frame uploaded into GPUI's wgpu frame (CPU copy fallback)
+#
+# The GPUI crates are the same fork commit `shells/photon/Cargo.lock` pins.
+[package]
+name = "photon-linux-video-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "MIT"
+
+[workspace]
+
+[dependencies]
+gpui = { package = "sotf-gpui-toolkit-gpui", git = "https://github.com/pierreaubert/sotf-3rdparties", rev = "233ef4e2dccd42e50ed1d5d63c729cbfe8506722", default-features = false }
+gpui_linux = { package = "sotf-gpui-toolkit-gpui-linux", git = "https://github.com/pierreaubert/sotf-3rdparties", rev = "233ef4e2dccd42e50ed1d5d63c729cbfe8506722" }
+gpui_wgpu = { package = "sotf-gpui-toolkit-gpui-wgpu", git = "https://github.com/pierreaubert/sotf-3rdparties", rev = "233ef4e2dccd42e50ed1d5d63c729cbfe8506722", features = ["font-kit"] }
+gst = { package = "gstreamer", version = "0.25", features = ["v1_26"] }
+gst-app = { package = "gstreamer-app", version = "0.25", features = ["v1_26"] }
+gst-video = { package = "gstreamer-video", version = "0.25", features = ["v1_26"] }
+gst-allocators = { package = "gstreamer-allocators", version = "0.25", features = ["v1_26"] }
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+ash = "0.38"
+libc = "0.2"
+bytemuck = { version = "1", features = ["derive"] }
+raw-window-handle = "0.6"
+anyhow = "1"
+parking_lot = "0.12"
+serde_json = "1"
+async-channel = "2"
+
+[profile.release]
+debug = "line-tables-only"
+
+[patch.crates-io]
+block = { git = "https://github.com/pierreaubert/sotf-3rdparties", rev = "5a4634af0916b5f53effa5ef6340efd90af32285" }

@@ -1,0 +1,56 @@
+button     "Home"  #nav.home
+button     "Library"  #nav.library  [selected=true]
+button     "Search"  #frame.search
+button     "Account"  #frame.account
+region     "Library"  #library.page
+button     "All"  #library.kind.all  [selected=true]
+button     "Favourites"  #library.kind.favourites
+button     "Games"  #library.kind.games
+button     "Desktops"  #library.kind.desktops
+button     "Launchers"  #library.kind.launchers
+button     "A–Z"  #library.sort.az  [selected=true]
+button     "Recently played"  #library.sort.recent
+button     "Most played"  #library.sort.most
+button     "Recently added"  #library.sort.added
+button     "Add Big Picture to favourites"  #library.app.a0000000-0000-4000-8000-000000000014.favourite
+button     "Play Big Picture"  #library.app.a0000000-0000-4000-8000-000000000014.launch
+button     "Big Picture"  #library.app.a0000000-0000-4000-8000-000000000014.open
+button     "Add Copper Knights to favourites"  #library.app.a0000000-0000-4000-8000-000000000004.favourite
+button     "Play Copper Knights"  #library.app.a0000000-0000-4000-8000-000000000004.launch
+button     "Copper Knights"  #library.app.a0000000-0000-4000-8000-000000000004.open
+button     "Add Frostline to favourites"  #library.app.a0000000-0000-4000-8000-000000000009.favourite
+button     "Play Frostline"  #library.app.a0000000-0000-4000-8000-000000000009.launch
+button     "Frostline"  #library.app.a0000000-0000-4000-8000-000000000009.open
+button     "Add Glass Harbor to favourites"  #library.app.a0000000-0000-4000-8000-000000000013.favourite
+button     "Play Glass Harbor"  #library.app.a0000000-0000-4000-8000-000000000013.launch
+button     "Glass Harbor"  #library.app.a0000000-0000-4000-8000-000000000013.open
+button     "Add Hollow Bells to favourites"  #library.app.a0000000-0000-4000-8000-000000000012.favourite
+button     "Play Hollow Bells"  #library.app.a0000000-0000-4000-8000-000000000012.launch
+button     "Hollow Bells"  #library.app.a0000000-0000-4000-8000-000000000012.open
+button     "Add Lantern Keeper to favourites"  #library.app.a0000000-0000-4000-8000-000000000008.favourite
+button     "Play Lantern Keeper"  #library.app.a0000000-0000-4000-8000-000000000008.launch
+button     "Lantern Keeper"  #library.app.a0000000-0000-4000-8000-000000000008.open
+button     "Add Midnight Arcade to favourites"  #library.app.a0000000-0000-4000-8000-000000000011.favourite
+button     "Play Midnight Arcade"  #library.app.a0000000-0000-4000-8000-000000000011.launch
+button     "Midnight Arcade"  #library.app.a0000000-0000-4000-8000-000000000011.open
+button     "Add Orbital Garden to favourites"  #library.app.a0000000-0000-4000-8000-000000000002.favourite
+button     "Play Orbital Garden"  #library.app.a0000000-0000-4000-8000-000000000002.launch
+button     "Orbital Garden"  #library.app.a0000000-0000-4000-8000-000000000002.open
+button     "Remove Rally Forever from favourites"  #library.app.a0000000-0000-4000-8000-000000000001.favourite  [pressed=true]
+button     "Play Rally Forever"  #library.app.a0000000-0000-4000-8000-000000000001.launch
+button     "Rally Forever"  #library.app.a0000000-0000-4000-8000-000000000001.open
+button     "Add Signal Lost to favourites"  #library.app.a0000000-0000-4000-8000-000000000006.favourite
+button     "Play Signal Lost"  #library.app.a0000000-0000-4000-8000-000000000006.launch
+button     "Signal Lost"  #library.app.a0000000-0000-4000-8000-000000000006.open
+button     "Remove Night Train from favourites"  #library.app.a0000000-0000-4000-8000-000000000003.favourite  [pressed=true]
+button     "Play Night Train"  #library.app.a0000000-0000-4000-8000-000000000003.launch
+button     "Night Train"  #library.app.a0000000-0000-4000-8000-000000000003.open
+button     "Add Paper Planets to favourites"  #library.app.a0000000-0000-4000-8000-000000000010.favourite
+button     "Play Paper Planets"  #library.app.a0000000-0000-4000-8000-000000000010.launch
+button     "Paper Planets"  #library.app.a0000000-0000-4000-8000-000000000010.open
+button     "Add Tidepool to favourites"  #library.app.a0000000-0000-4000-8000-000000000005.favourite
+button     "Play Tidepool"  #library.app.a0000000-0000-4000-8000-000000000005.launch
+button     "Tidepool"  #library.app.a0000000-0000-4000-8000-000000000005.open
+button     "Add Desktop to favourites"  #library.app.a0000000-0000-4000-8000-000000000007.favourite
+button     "Play Desktop"  #library.app.a0000000-0000-4000-8000-000000000007.launch
+button     "Desktop"  #library.app.a0000000-0000-4000-8000-000000000007.open

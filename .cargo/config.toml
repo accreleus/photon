@@ -1,0 +1,19 @@
+# Workspace cargo config.
+#
+# macOS linker flag for the `media-macos` path (P9-05). The LiveKit prebuilt `libwebrtc`
+# ships its ObjC categories (e.g. RTCVideoDecoderH264 / VideoToolbox glue) in a *static*
+# archive. Without `-ObjC` the linker drops the unreferenced ObjC category symbols, and the
+# process aborts the moment libwebrtc constructs its codec factories with
+# `+[RTCVideoEncoderVP9 scalabilityModes]: unrecognized selector`. This mirrors the flag in
+# livekit/rust-sdks' own `.cargo/config.toml` and the P9-03 spike.
+#
+# The flag is scoped *per Apple target* on purpose:
+#   - non-darwin CI targets (the default `cargo` runners) never see it, so the green-by-default
+#     build is unaffected;
+#   - on Apple targets it is a harmless no-op when `media-macos` is OFF (nothing references the
+#     ObjC categories, and an extra `-ObjC` with no static ObjC lib to scan costs nothing).
+[target.aarch64-apple-darwin]
+rustflags = ["-C", "link-args=-ObjC"]
+
+[target.x86_64-apple-darwin]
+rustflags = ["-C", "link-args=-ObjC"]

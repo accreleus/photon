@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "host_not_ready",
+    "message": "The host is online but not ready to stream yet."
+  }
+}

@@ -1,0 +1,8 @@
+# package	version (WEBRTC_TAG)	SPDX license	source archive	SHA256
+# BLD-03: pinned input for the `media-macos` candidate, mirroring gstreamer-macos-runtime.tsv's
+# shape. Unlike the GStreamer runtime, this is NOT yet consumed by
+# scripts/release/generate-gstreamer-sbom.sh — that script walks a staged .app bundle, and media-macos
+# is not staged into any bundle today (gstreamer-macos is the shipped candidate, #76). Wire this
+# row into the SBOM generator (or a sibling script) before media-macos ever ships. See
+# docs/licenses/libwebrtc-macos.md for full provenance detail and the bundled third-party list.
+libwebrtc	webrtc-51ef663 (mac-arm64-release)	BSD-3-Clause AND Apache-2.0 AND (dozens of bundled third-party licenses, see libwebrtc-macos.md)	https://github.com/livekit/rust-sdks/releases/download/webrtc-51ef663/webrtc-mac-arm64-release.zip	f9be49b9fee9cd1588da8a40c85bda21f5ea49c4ed82662dc889b1c919569a08

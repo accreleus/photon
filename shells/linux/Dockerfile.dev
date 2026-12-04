@@ -1,0 +1,56 @@
+# Photon Linux client build/test image (NCR-08).
+#
+# Derived from Quasar's node-agent build image, which already carries Rust 1.94,
+# a from-source GStreamer 1.28.4 under /opt/gst (webrtcbin, nvcodec, va, nice,
+# pulseaudio), libnice-devel and weston. What it does NOT carry is the GTK4
+# toolchain the Photon Linux shell needs, so this layer adds it.
+#
+# Build on gpu-test (never on a host directly):
+#   docker build -f shells/linux/Dockerfile.dev -t photon-linux-dev:latest .
+#
+# Fedora's gstreamer1-plugin-gtk4 (gst-plugins-rs) is built against the distro's
+# GStreamer 1.26 and installs into /usr/lib64/gstreamer-1.0. GStreamer keeps a
+# stable 1.x plugin ABI, so it loads into the /opt/gst 1.28.4 runtime; the plugin
+# path below appends that directory rather than replacing the base image's.
+FROM quasar-agent-dev:latest
+
+RUN dnf install -y --setopt=install_weak_deps=False \
+        gtk4-devel \
+        libadwaita-devel \
+        glib2-devel \
+        gstreamer1-plugin-gtk4 \
+        gstreamer1-plugins-good \
+        gstreamer1-plugins-bad-free-devel \
+        libevdev-devel \
+        SDL3-devel \
+        pipewire-devel \
+        libva-devel \
+        mesa-libgbm-devel \
+        mesa-dri-drivers \
+        weston \
+        pipewire \
+        pipewire-pulseaudio \
+        wireplumber \
+        pulseaudio-utils \
+        cmake \
+        pkgconf-pkg-config \
+    && dnf clean all && rm -rf /var/cache/dnf
+
+# The base image pins Rust 1.94; Photon's Cargo.lock resolves crates that need 1.96 (kstring
+# 2.0.4 among them), and downgrading the lock to suit one container would change what every other
+# build compiles. Match the workspace's own toolchain instead.
+ENV RUSTUP_TOOLCHAIN=1.96.0
+RUN rustup toolchain install 1.96.0 --profile minimal \
+    && rustup component add clippy rustfmt --toolchain 1.96.0 \
+    && rustup default 1.96.0 \
+    && rustc --version
+
+# PipeWire, providing the PulseAudio server API, so the audio branch has a device to open. The
+# container has no sound card; the headless run loads a null sink. Without a server `pulsesink`
+# fails at NULL -> READY and the audio pipeline posts a fatal that ends an otherwise healthy
+# session — which is correct behaviour and a useless verification environment.
+#
+# Append, never replace: /opt/gst holds the 1.28.4 elements the client decodes with.
+ENV GST_PLUGIN_PATH=/opt/gst/lib64/gstreamer-1.0:/usr/lib64/gstreamer-1.0
+ENV XDG_RUNTIME_DIR=/tmp/photon-xdg
+RUN mkdir -p /tmp/photon-xdg && chmod 700 /tmp/photon-xdg

@@ -1,0 +1,4 @@
+alert      "The game never started. The app produced no video within the boot time limit. Nothing is running, so it is safe to launch again."  #loader  live=assertive
+button     "Try again"  #loader.failure.retry
+button     "Back to game"  #loader.failure.back
+button     "Details (app log, 10 lines)"  #loader.failure.details  [expanded=false]

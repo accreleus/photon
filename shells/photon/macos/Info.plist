@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Info.plist for Photon.app, the GPUI player shell (ADR-0004). scripts/build/photon-macos-app.sh
+  copies it into the bundle and stamps CFBundleIdentifier, CFBundleShortVersionString and
+  CFBundleVersion before signing; the values below are placeholders.
+
+  Same usage strings and ATS stance as the SwiftUI shell's Info.plist (shells/macos/Info.plist,
+  which documents them in full): ATS stays on, NSAllowsLocalNetworking only; the microphone
+  string is the TCC prompt the player reads. NSLocalNetworkUsageDescription is the reason macOS
+  shows in its Local Network prompt the first time Photon reaches a server on this network.
+  Photon connects to an address the player typed and browses nothing, so there is no
+  NSBonjourServices.
+-->
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>com.quasar.photon.gpui</string>
+    <key>CFBundleName</key>
+    <string>Photon</string>
+    <!-- Contents/Resources/Photon.icns, staged by scripts/build/photon-macos-app.sh from
+         assets/branding/photon-icon/. -->
+    <key>CFBundleIconFile</key>
+    <string>Photon</string>
+    <key>CFBundleDisplayName</key>
+    <string>Photon</string>
+    <key>CFBundleExecutable</key>
+    <string>Photon</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleSignature</key>
+    <string>????</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.0.0</string>
+    <key>CFBundleVersion</key>
+    <string>0</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>13.0</string>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Photon sends your microphone to the computer you are streaming from, so you can talk to apps running there. It is only opened while you turn the microphone on during a session.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Photon connects to your Quasar server on this network.</string>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSSupportsSuddenTermination</key>
+    <false/>
+</dict>
+</plist>

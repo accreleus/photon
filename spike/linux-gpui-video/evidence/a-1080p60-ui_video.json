@@ -1,0 +1,49 @@
+{
+  "mode": "A",
+  "ui_redraw": "on video frame / HUD change",
+  "clip": "1080p60.mp4",
+  "seconds": 20.03182668,
+  "decoded": 1202,
+  "submitted": 1202,
+  "presented": 1202,
+  "discarded": 0,
+  "overwritten_before_draw": 0,
+  "dropped": 0,
+  "presented_fps": 60.004512778661876,
+  "ui_fps": 3.9936447772819883,
+  "refresh_hz": 144.01400737841365,
+  "latency_decode_to_screen_ms": {
+    "n": 1202,
+    "p50": 15.26,
+    "p95": 18.32,
+    "p99": 18.6,
+    "max": 22.05,
+    "mean": 15.19
+  },
+  "latency_decode_to_submit_ms": {
+    "n": 1202,
+    "p50": 0.17,
+    "p95": 0.21,
+    "p99": 0.25,
+    "max": 0.49,
+    "mean": 0.17
+  },
+  "present_interval_ms": {
+    "n": 1201,
+    "p50": 13.89,
+    "p95": 20.84,
+    "p99": 20.84,
+    "max": 20.84,
+    "mean": 16.66
+  },
+  "cpu_pct_of_one_core": 7.943878635834922,
+  "gpu_busy_pct_self": {
+    "copy": 0.0,
+    "render": 0.48,
+    "video": 16.25,
+    "video-enhance": 0.0
+  },
+  "gpu_busy_pct_compositor": {},
+  "gpu_busy_pct_whole_intel_gpu": 76.23781357517217,
+  "error": null
+}

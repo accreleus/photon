@@ -1,0 +1,428 @@
+{
+  "capabilities": {
+    "audio": {
+      "channels": 2,
+      "codecs": [
+        "opus"
+      ],
+      "sample_rate": 48000
+    },
+    "bandwidth_kbps": 250000,
+    "client_name": "quasar-native-linux",
+    "client_type": "native",
+    "client_version": "GOLDEN",
+    "codecs": {
+      "av1": false,
+      "h264": true,
+      "hevc": true,
+      "vp9": false
+    },
+    "decode": {
+      "h264": {
+        "hw": true,
+        "levels": [
+          "4.2",
+          "5.1"
+        ],
+        "max_height": 2160,
+        "profiles": [
+          "constrained-baseline",
+          "main",
+          "high"
+        ]
+      }
+    },
+    "display": {
+      "device_pixel_ratio": 2.0,
+      "hdr": true,
+      "height": 2234,
+      "refresh_hz": 120.0,
+      "width": 3456
+    },
+    "input": {
+      "controllers": [
+        {
+          "haptics": true,
+          "player": 0,
+          "rumble": true,
+          "type": "dualsense"
+        }
+      ]
+    },
+    "max_decode_height": 2160,
+    "metrics": {
+      "render_path": "gstreamer+nvcodec-or-va+gtk4paintablesink"
+    },
+    "os": {
+      "arch": "x86_64",
+      "name": "Fedora Linux",
+      "version": "44"
+    },
+    "platform": "Linux",
+    "profiles": {
+      "profile-000": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-001": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-002": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-003": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-004": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-005": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-006": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-007": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-008": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-009": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-010": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-011": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-012": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-013": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-014": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-015": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-016": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-017": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-018": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-019": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-020": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-021": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-022": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-023": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-024": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-025": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-026": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-027": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-028": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-029": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-030": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-031": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-032": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-033": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-034": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-035": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-036": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-037": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-038": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-039": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-040": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-041": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-042": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-043": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-044": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-045": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-046": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-047": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-048": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-049": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-050": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-051": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-052": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-053": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-054": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-055": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-056": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-057": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-058": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      },
+      "profile-059": {
+        "decode_pass": true,
+        "h264_profile_decoded": "high",
+        "measured_at": "2026-11-14T10:00:00Z",
+        "present_fps": 119.88
+      }
+    },
+    "report_version": 1,
+    "rtt_ms": 6
+  },
+  "device_key": "golden-device-key"
+}

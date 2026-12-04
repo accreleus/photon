@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "github_runner": "macos-26",
+  "architecture": "arm64",
+  "xcode": {
+    "path": "/Applications/Xcode_26.3.app",
+    "version": "26.3",
+    "build": "17C529"
+  },
+  "homebrew_core_commit": "955f09a8c479c1931c698d6bc56a83850b435a8d",
+  "bottles": {
+    "gstreamer": {
+      "version": "1.28.6",
+      "revision": 1,
+      "tag": "arm64_tahoe",
+      "sha256": "9566840a1ba62042c90aabe0c1347b441be54a0d35016f0991329b32dc573b08"
+    },
+    "libnice-gstreamer": {
+      "version": "0.1.23",
+      "revision": 0,
+      "tag": "arm64_tahoe",
+      "sha256": "8c35c126361bae664d0cedd53e2df6115a1303cf2566b9a28a3486b2159731f5"
+    }
+  },
+  "patched_plugins": {
+    "_comment": "Optional, opt-in via PHOTON_PATCHED_APPLEMEDIA=1 when staging (dev-app.sh sets it by default; package-macos.sh does not). A bundle built this way carries a modified LGPL binary: see docs/licenses/gstreamer-macos.md for the notice and relink instructions. The recipe below is the pin -- source hash plus patch hashes -- not the resulting dylib, which is not reproducible byte for byte because the linker records paths and timestamps. Patches are applied in filename order; `upstream_candidate` marks the ones written to be submitted to gst-plugins-bad (see docs/upstream/).",
+    "applemedia": {
+      "built_by": "scripts/build/build-gstreamer-patched-macos.sh",
+      "source": {
+        "package": "gst-plugins-bad",
+        "version": "1.28.6",
+        "url": "https://gstreamer.freedesktop.org/src/gst-plugins-bad/gst-plugins-bad-1.28.6.tar.xz",
+        "sha256": "6636f2c2289ceda52c4aba971338c81e2b5780d3381bd3673c1c116ec87587c3"
+      },
+      "patches": [
+        {
+          "path": "third_party/patches/gst-plugins-bad/0001-vtdec-derive-hevc-dpb-from-sps.patch",
+          "sha256": "feca82528bcbe65bcdaa34286b067472410590ba7794926ad6f369a3b19ee502",
+          "subject": "vtdec: derive the HEVC DPB size from the SPS",
+          "issue": "https://github.com/accreleus/photon/issues/116",
+          "upstream_candidate": true
+        },
+        {
+          "path": "third_party/patches/gst-plugins-bad/0002-vtdec-av1-synthesise-av1C.patch",
+          "sha256": "4ea5681bfdc48bdd90c0623480b91b23bfbbfbf06d4c1b3615f7ad37ddd1f87d",
+          "subject": "vtdec: build the av1C record when the stream has no codec_data",
+          "issue": "https://github.com/accreleus/photon/issues/125",
+          "upstream_candidate": true
+        },
+        {
+          "path": "third_party/patches/gst-plugins-bad/0003-vtdec-mark-photon-patched-build.patch",
+          "sha256": "b7bb7a8dfdca84d8924dc95f824d7c9a34e9c29533230f2e6964282a78952db8",
+          "subject": "vtdec: mark this as a Photon-patched build",
+          "issue": "https://github.com/accreleus/photon/issues/125",
+          "upstream_candidate": false,
+          "_comment": "Local only. It adds a marker to vtdec_hw's element description so the engine can tell a patched plugin from a stock one at runtime, which is what lets the AV1 crash guard stand down and the capability report advertise AV1. Upstream has no reason to carry it, so it is kept out of the submittable series."
+        },
+        {
+          "path": "third_party/patches/gst-plugins-bad/0004-vtdec-av1-reorder-queue-depth.patch",
+          "sha256": "55e9d06f4d3948de7503670aa532498f40340d0eaa0fa06cab8c7b480c0dddec",
+          "subject": "vtdec: do not hold AV1 frames for the reference frame count",
+          "issue": "https://github.com/accreleus/photon/issues/125",
+          "upstream_candidate": true
+        }
+      ],
+      "links_against": "the pinned Homebrew gstreamer 1.28.6 libraries, libgstcodecparsers included"
+    }
+  }
+}
