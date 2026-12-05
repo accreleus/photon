@@ -72,6 +72,13 @@ modules:
         /app/share/metainfo/com.accreleus.Photon.metainfo.xml
       - install -Dm644 assets/branding/photon-icon/svg/favicon.svg
         /app/share/icons/hicolor/scalable/apps/com.accreleus.Photon.svg
+      # Photon's licence, plus the notices its dependencies' licences require a binary to carry:
+      # the Rust crates' THIRD-PARTY-NOTICES.txt and the bundled fonts' OFL texts. They are
+      # gathered before the build, outside the sandbox (`photon-flatpak.sh notices`, which the
+      # release workflow runs); a local build without them still builds.
+      - install -Dm644 LICENSE /app/share/licenses/com.accreleus.Photon/LICENSE
+      - if [ -d packaging/flatpak/generated ]; then install -Dm644
+        -t /app/share/licenses/com.accreleus.Photon packaging/flatpak/generated/*; fi
     sources:
       - type: dir
         path: ../..

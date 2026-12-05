@@ -4513,7 +4513,7 @@ dependencies = [
 
 [[package]]
 name = "photon"
-version = "0.0.0"
+version = "0.6.0-alpha.1"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -4826,7 +4826,7 @@ dependencies = [
 
 [[package]]
 name = "quasar-client-core"
-version = "0.0.0"
+version = "0.6.0-alpha.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

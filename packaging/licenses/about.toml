@@ -1,0 +1,30 @@
+# cargo-about policy for the Rust code compiled into Photon's shipped binaries (macOS app and
+# Flatpak). scripts/release/third-party-notices.sh runs it; a release build fails when a crate's
+# licence is not satisfiable from `accepted`, which is the Rust half of the "no GPL in a release"
+# gate (the native half is scripts/release/check-macos-bundle-licences.sh).
+#
+# Order matters: when a crate offers a choice ("Apache-2.0 OR GPL-2.0-only"), the first accepted
+# licence in this list is the one Photon takes. Nothing GPL/LGPL/AGPL belongs here.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "BSD-2-Clause",
+    "ISC",
+    "Zlib",
+    "0BSD",
+    "BSL-1.0",
+    "CC0-1.0",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "CDLA-Permissive-2.0",
+    "MPL-2.0",
+]
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+]
+ignore-build-dependencies = false
+ignore-dev-dependencies = true
