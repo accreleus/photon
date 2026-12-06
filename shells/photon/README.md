@@ -1071,8 +1071,9 @@ timings.
 
 The web client's launch screen (`SessionLoader.tsx`, `loaderPhases.ts`, `launchStall.ts`,
 `gettingReady.ts`, `launchProgress.ts`, `capacityRetry.ts`, `sessionFailure.ts`, `libraryGrid.ts`'s
-`presentLaunchError`). Every rule is in `model/loader.rs` (pure, on a clock passed in, unit-tested
-with the web client's cases in `loader_tests.rs`); `model/loading.rs` follows the launch on the
+`presentLaunchError`). Every rule is in core's session presentation model,
+`core/src/session_view/loader.rs` (pure, on a clock passed in, unit-tested with the web client's
+cases in `loader_tests.rs` beside it; the shell reaches it as `model::loader`); `model/loading.rs` follows the launch on the
 model's clock and holds the toast and the card; `loader_view.rs` draws them.
 
 - **Signals, not prose.** The four steps are core's `LaunchProgress` (`ActiveSession::progress`):
@@ -2368,7 +2369,7 @@ both passes, the ring from the start: Home's Play; a Highlights tile with the st
 library tile; the game page's Play; Leave Couch mode; the on-screen keyboard over the sign-in, on
 its masked password). The
 lifecycle fixtures (U9) each show a named state with the ring on the control it names: `home-continue-playing` and `game-continue-playing` (a session left running, the ring on Continue playing), the cards `lifecycle-taken-over` (Take back), `lifecycle-host-lost` (Back to library) and `lifecycle-rejoin-expired` (Launch again), the rejoin alert with its time left (`lifecycle-rejoining`: the picture still moving; `lifecycle-rejoining-dropped`: it stopped), and the end summary over Home (`frame-summary`: the ring on its Dismiss, where focus lands; `frame-summary-focus`: on Play, moved away from it). The loader
-fixtures go through the loader's own rules on a fixed clock (`model::loader::Loader`): each step of
+fixtures go through the loader's own rules on a fixed clock (`quasar_client_core::session_view::loader::Loader`): each step of
 the track, Steam's shaders at 42 % while Rally Forever boots, the transport stall at 12.5 s (its Details closed and open), the
 capacity wait's countdown, and the failure card of a boot that never presented with fake-quasar's
 log tail, its Details closed (the ring on Try again) and open (the ring on Copy details); the toasts are a `no_host_available` error with Try again (closed and open Details) a `host_not_ready` info toast and a `home_host_unavailable` warning (`frame-toast-warning`); `add-server-unreachable` says the plain sentence with the socket error under Details (closed and open). The Home fixtures go through the model's own rules

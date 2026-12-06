@@ -1548,7 +1548,7 @@ impl FailurePanel {
     /// The card's actions, the primary first (§3.2: "what to do"): Try again when the failure is
     /// safe to retry, with Back to game beside it; else Back to game alone.
     /// A takeover offers Take back and Leave, a lost host Launch again and Back to library, a
-    /// rejoin that ran out Launch again and Back to game (`model::lifecycle::CardKind`).
+    /// rejoin that ran out Launch again and Back to game (core's `session_view::CardKind`).
     pub fn actions(&self) -> Vec<(&'static str, &'static str)> {
         self.failure.kind.controls(self.failure.retryable)
     }
