@@ -1,7 +1,6 @@
 //! Building a [`Player`] for one server — the assembly every shell used to write by hand.
 //!
-//! `FfiPlayer::new` and the Linux shell's `PlayerRuntime::new` each built the same five things in
-//! their own words: a control client bound to the server's credential decision, a candidate
+//! The shells each built the same five things in their own words: a control client bound to the server's credential decision, a candidate
 //! runtime carrying the server's trust policy and a placeholder surface, a per-process retry
 //! jitter seed, and (on Apple) the surface-attach wait. [`build_player`] is that assembly once, so
 //! the next shell calls it instead of writing a third copy.

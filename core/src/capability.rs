@@ -406,7 +406,7 @@ fn pyrowave_decoder_ready() -> bool {
 pub const REPORT_BODY_LIMIT_BYTES: usize = 8 * 1024;
 
 /// The `platform` an Apple build reports. The iOS shell reaches the same constructor as macOS and
-/// tvOS (`FfiPlayer::report_capabilities`), and used to be reported as `"macOS"`.
+/// tvOS, and used to be reported as `"macOS"`.
 fn apple_platform_name() -> &'static str {
     if cfg!(target_os = "tvos") {
         "tvOS"

@@ -317,8 +317,7 @@ ashpd = { version = "0.13", default-features = false, features = ["async-io", "i
 async-io = { version = "2", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# The shared policy, linked as a plain Rust crate and driven directly (no UniFFI), the way
-# `shells/linux` does. `gstreamer-macos` compiles the GStreamer engine and the Metal present path;
+# The shared policy, linked as a plain Rust crate and driven directly. `gstreamer-macos` compiles the GStreamer engine and the Metal present path;
 # `http-client` is core's control-plane transport and certificate review.
 quasar-client-core = { path = "../../core", default-features = false, features = [
     "gstreamer-macos",
