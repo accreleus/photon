@@ -8,7 +8,7 @@
 #   build/logs/<script>-<YYYYmmdd-HHMMSS>.log
 #
 # headed with the machine and toolchain versions that usually matter when a build fails (macOS,
-# Xcode, Swift, Rust, and the Homebrew GStreamer/libnice that dev-app.sh stages). The re-run
+# Xcode, Swift, Rust, and the Homebrew GStreamer/libnice that photon-macos-app.sh stages). The re-run
 # inherits PHOTON_LOG_FILE, so it, and any other logged script it calls, writes into the same
 # file instead of starting another. The run's exit status and the log path are printed at the end.
 #

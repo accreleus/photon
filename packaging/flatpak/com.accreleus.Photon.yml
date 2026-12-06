@@ -91,9 +91,4 @@ modules:
           - harness
           - graft
           - shells/photon/target
-          - shells/linux
-          - shells/macos
-          - shells/ios
-          - shells/tvos
-          - shells/apple-shared
           - third_party/build

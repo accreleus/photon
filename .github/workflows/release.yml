@@ -222,6 +222,10 @@ jobs:
             --password "$APPLE_APP_PW" \
             --keychain "$TMP_KEYCHAIN"
 
+      # TODO(legacy-shell removal, 2026-12-06): package-macos.sh still builds the deleted SwiftUI
+      # shell (shells/macos, UniFFI) and cannot run. The GPUI path is
+      # `scripts/build/photon-macos-app.sh --release`, which builds and signs the bundle but does
+      # not notarize, staple or make the .dmg; this step needs a rewrite on top of it.
       # ── 6. Package: build + sign + notarize + staple + DMG ───────────────────────────────
       # package-macos.sh uses DEVELOPER_ID (set above from keychain) and NOTARY_PROFILE.
       # NOTARY_KEYCHAIN points notarytool at the temp keychain where step 5 stored the

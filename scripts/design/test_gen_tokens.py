@@ -83,7 +83,7 @@ class ColourMaths(unittest.TestCase):
         self.assertEqual(tokens_lib.oklch_entry("oklch(0 0 0)")["srgb"]["hex"], "#000000")
 
     def test_matches_the_existing_hand_converted_accent(self):
-        # QuasarTheme.swift's accent, converted with scripts/dev/oklch-to-srgb.py.
+        # The accent of the retired SwiftUI theme, converted with scripts/dev/oklch-to-srgb.py.
         self.assertEqual(tokens_lib.oklch_entry("oklch(0.5998 0.2179 273.21)")["srgb"]["hex"], "#5B6BFF")
 
     def test_alpha_is_carried_and_p3_differs_only_slightly_for_neutrals(self):
@@ -201,24 +201,19 @@ class GeneratedFiles(unittest.TestCase):
 
     def test_check_fails_when_a_generated_file_is_stale(self):
         with tempfile.TemporaryDirectory() as tmp:
-            tmp = Path(tmp)
-            swift, css, js = tmp / "T.swift", tmp / "t.css", tmp / "tokens.json"
-            for src, dst in ((gen.SWIFT_OUT, swift), (gen.CSS_OUT, css), (gen.TOKENS_JSON, js)):
-                shutil.copy(src, dst)
-            originals = (gen.SWIFT_OUT, gen.CSS_OUT, gen.TOKENS_JSON)
-            gen.SWIFT_OUT, gen.CSS_OUT, gen.TOKENS_JSON = swift, css, js
+            js = Path(tmp) / "tokens.json"
+            shutil.copy(gen.TOKENS_JSON, js)
+            original = gen.TOKENS_JSON
+            gen.TOKENS_JSON = js
             try:
                 with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
                     self.assertIn(gen.check(gen.read_pin(), None), (0, gen.EXIT_NO_SOURCE))
-                    swift.write_text(swift.read_text() + "// edited by hand\n")
-                    self.assertEqual(gen.check(gen.read_pin(), None), 1)
-                    shutil.copy(originals[0], swift)
                     data = json.loads(js.read_text())
                     data["source"]["sha"] = "0" * 40  # as if the pin moved and nobody regenerated
                     js.write_text(json.dumps(data, indent=2) + "\n")
                     self.assertEqual(gen.check(gen.read_pin(), None), 1)
             finally:
-                gen.SWIFT_OUT, gen.CSS_OUT, gen.TOKENS_JSON = originals
+                gen.TOKENS_JSON = original
 
     def test_regeneration_from_the_pin_reproduces_the_committed_files(self):
         css = pinned_source()

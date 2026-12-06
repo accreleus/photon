@@ -13,8 +13,8 @@ The plan of record is `docs/spec/photon-0.6-client-spec.md`; its tickets are in
 - Platforms, phase 1: macOS first (the proving ground), then iOS/iPadOS/tvOS and Linux.
   **Android is deferred**: no Android work in phase 1.
 - UI rule (ADR-0004, 2026-11-14): one Rust UI on GPUI (`pierreaubert/gpui-toolkit`) on every
-  platform, linking `core` directly. It replaces the SwiftUI and GTK4 shells; start no new SwiftUI or
-  GTK screen work. The Quasar web client is the visual and behavioural reference only, never vendored
+  platform, linking `core` directly. It replaced the SwiftUI and GTK4 shells, which were deleted on
+  2026-12-06 (last at `c882d603`; `docs/legacy-shell-parity.md` lists what they did). The Quasar web client is the visual and behavioural reference only, never vendored
   code. Toolkit defects are fixed and contributed upstream.
 
 ## Git workflow

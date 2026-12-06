@@ -2,7 +2,7 @@ name: ci
 
 # Manual-only while the repository is private: Actions minutes are billed, so nothing runs on
 # pull_request or push. Start a run from the Actions tab ("Run workflow") when a change needs it,
-# and run the local gates (README "Current experimental build", scripts/check/check-apple-shells.sh)
+# and run the local gates (README "Current experimental build", scripts/check/check-photon-macos.sh)
 # otherwise. The six-target cross-compile matrix is a further opt-in on top of that, because its
 # macOS and Windows runners are materially more expensive; it is not part of the required release
 # attestation. To restore automatic runs, add back `pull_request:` and `push: branches: [main]`.
@@ -94,7 +94,7 @@ jobs:
         run: scripts/check/check-wire-fixtures.sh
 
   # ACC-51: generated design tokens vs design/quasar-web.pin, the generator's tests, and the
-  # no-new-literals gate for the macOS views. Stdlib python only. The pinned Quasar source is not
+  # no-literals gate for the GPUI views. Stdlib python only. The pinned Quasar source is not
   # checked out here (it may be private to this token), so the "re-derive from the pin" half reports
   # SKIPPED; the generated files are still checked against their own recorded pin and the literal
   # baseline is fully enforced. Run it locally with QUASAR_SOURCE_ROOT set for the full check.
@@ -151,33 +151,19 @@ jobs:
             exit 1
           fi
 
-  # Everything that used to live here except the compliance check needed `swift build`/`swift run`
-  # to resolve `shells/macos`'s package graph — and since refactor/apple-shared-dedup, that graph
-  # includes apple-shared's `QuasarCoreFFI` binary target, which SwiftPM refuses to resolve unless
-  # `shells/apple-shared/Artifacts/QuasarCoreFFI.xcframework` already exists on disk (it is a build
-  # product, not tracked in git). Producing it needs a Rust toolchain with the iOS targets *and* a
-  # GStreamer install for the macOS slice's `gstreamer-macos` feature — both of which the
-  # `macos-gstreamer` job below already sets up. Rather than duplicate that setup here, "Typecheck
-  # shell" and "Gamepad mapper self-test" moved there, right after its own xcframework build.
-  # `test-gstreamer-compliance.sh` needs neither Swift nor Rust, so it stays the one thing this
-  # job still does.
+  # The media compliance approval self-test needs neither Swift nor Rust, so it has a cheap job of
+  # its own.
   macos-shell:
-    name: macOS shell
+    name: media compliance self-test
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - name: Media compliance approval self-test
         run: scripts/release/test-gstreamer-compliance.sh
 
-  # BLD-02: neither macOS media feature was ever built, clippy'd, or tested by CI on a PR —
+  # BLD-02: neither macOS media feature was ever built, clippy'd, or tested by CI on a PR --
   # `lint-test` above runs default-features-only on ubuntu-latest, and `macos-shell` never
-  # touches cargo. This job builds the shipped candidate (gstreamer-macos, see #76) and gates
-  # `build-ios-core.sh --check`, the UniFFI bindings no-drift check both shells now share
-  # (refactor/apple-shared-dedup deleted the separate macOS-only bindings copy `gen-bindings.sh
-  # --media` used to gate). It also has the Rust toolchain and GStreamer install the macOS
-  # shell's Swift build needs, so "Typecheck Swift shell" and "Gamepad mapper self-test" — which
-  # both resolve `shells/macos`'s package graph, including apple-shared's `QuasarCoreFFI` binary
-  # target — live here rather than in the cheaper `macos-shell` job above.
+  # touches cargo. This job builds the shipped candidate (gstreamer-macos, see #76).
   # BLD-04 follow-up: a plain `brew install` against whatever Homebrew's `core` tap currently
   # serves broke this job the day brew moved past the pinned GStreamer/libnice bottle (run
   # 33690669961). Install from the exact locked `homebrew/core` commit instead — the same
@@ -186,7 +172,7 @@ jobs:
   # lock file (docs/licenses/gstreamer-macos-release-lock.json) is the one source of truth; its
   # `homebrew_core_commit` is read here via jq, not duplicated into the workflow.
   macos-gstreamer:
-    name: macOS gstreamer-macos (clippy + test + bindings)
+    name: macOS gstreamer-macos (clippy + test)
     runs-on: macos-14
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -197,10 +183,6 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy
-          # aarch64-apple-darwin (the host target) is implicit; the iOS targets are what
-          # `scripts/build/build-ios-core.sh` needs below to build the xcframework's device/simulator
-          # slices alongside its macOS one.
-          targets: aarch64-apple-ios,aarch64-apple-ios-sim
       - name: Cache Homebrew downloads
         uses: actions/cache@d4323d4df104b026a6aa633fdb11d772146be0bf # v4.2.2
         with:
@@ -274,52 +256,6 @@ jobs:
         run: cargo clippy -p quasar-harness --features candidate-gstreamer --all-targets -- -D warnings
       - name: harness test --features candidate-gstreamer
         run: cargo test -p quasar-harness --features candidate-gstreamer
-      # Builds the xcframework (all three slices) and writes the tracked Swift bindings, exactly
-      # what a developer runs by hand. `scripts/check/typecheck-macos-shell.sh` itself would build this
-      # on demand if it were missing (see its own guard), but doing it as its own step here keeps
-      # its cost visible in the CI log rather than folded into "Typecheck Swift shell".
-      - name: Build the core XCFramework (device + simulator + macOS slices)
-        run: scripts/build/build-ios-core.sh
-      - name: Typecheck Swift shell
-        run: scripts/check/typecheck-macos-shell.sh
-      - name: Gamepad mapper self-test
-        run: swift run --package-path shells/macos GamepadMapperSelfTest
-      # `build-ios-core.sh` (no flags, above) just regenerated the tracked bindings from a real
-      # build; `--check` here regenerates them again into a temp dir and diffs -- so this is
-      # actually re-proving what the step above already produced now matches the committed file,
-      # not a fresh independent signal. It stays as its own step (rather than folded into the one
-      # above) because it is the same gate `scripts/check/check-apple-shells.sh` runs locally, and a
-      # stale commit should fail here with the same message a developer sees.
-      - name: QuasarCore UniFFI bindings no-drift
-        run: scripts/build/build-ios-core.sh --check
-
-  # The iOS app build, and it is a separate job for one reason: `macos-14` above ships Xcode 15.4,
-  # which cannot open shells/ios/Photon.xcodeproj at all (objectVersion 77 / file-system
-  # synchronized groups need Xcode 16+). `macos-15` carries Xcode 16.
-  #
-  # This job earns its runtime rather than duplicating the gates above. #110 changed the
-  # `FfiPlayer` constructor, updated the macOS `PlayerRuntime`, and missed the second copy of that
-  # file in shells/apple-shared; main stopped compiling for iOS and every check that existed
-  # stayed green, because both drift checks compare *generated* files and that one is written by
-  # hand. Building the app is the only thing that catches it.
-  #
-  # Simulator SDK only: it is the cheaper of the two and catches everything a compile error can be
-  # caught by. The device SDK adds arm64-vs-simulator link coverage, which `scripts/build/build-ios-core.sh`
-  # already exercises by building both slices of the XCFramework here.
-  macos-ios-shell:
-    name: iOS shell (XCFramework + app build)
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with:
-          submodules: recursive
-      - name: Install pinned Rust toolchain
-        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable branch, pinned 2026-07-15
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          targets: aarch64-apple-ios,aarch64-apple-ios-sim
-      - name: Build the core XCFramework and the iOS app
-        run: scripts/check/check-apple-shells.sh --ios-only --simulator-only
 
   # The GPUI shell (ADR-0004): scripts/check/check-photon-macos.sh, the same gate run locally before
   # every photon PR (fmt, clippy, tests with and without `snapshots`, the offscreen snapshots, and a
@@ -375,12 +311,10 @@ jobs:
             --lockfile=./Cargo.lock
 
   linux-gstreamer:
-    name: Linux gstreamer-linux + GTK4 shell
+    name: Linux gstreamer-linux
     runs-on: ubuntu-latest
-    # Fedora, because that is what the gpu-test dev image is and what
-    # `shells/linux/Dockerfile.dev` layers on: the same GTK4 and gst-plugins-rs generation the
-    # Linux client is developed against. Ubuntu's runner image has neither GTK4 4.20 nor
-    # `gtk4paintablesink`, so a job there would not be testing the same thing.
+    # Fedora, because that is what the Linux client is developed against. Ubuntu's runner image has
+    # neither GTK4 4.20 nor `gtk4paintablesink`, so a job there would not be testing the same thing.
     # fedora:43 ships GStreamer 1.26.11 and `core/Cargo.toml` pins the gstreamer crates to
     # `features = ["v1_28"]`, so `gstreamer-sys` refused to build on it — the job could never have
     # reached a test. 44 ships 1.28.6. Found by running this job's own dnf list in a container
@@ -439,16 +373,6 @@ jobs:
         run: >
           cargo test -p quasar-client-core --no-default-features
           --features gstreamer-linux
-      # The shell is its own workspace — GTK4 development packages exist on no developer Mac and
-      # on no other runner in this file, so a workspace member would fail `cargo test --workspace`
-      # for everyone. It is therefore built from inside its own directory rather than with `-p`,
-      # and this job is the only place it is built at all.
-      - name: clippy the GTK4 shell
-        working-directory: shells/linux
-        run: cargo clippy --all-targets -- -D warnings
-      - name: test the GTK4 shell
-        working-directory: shells/linux
-        run: cargo test
 
   cross-check:
     name: cross-compile (${{ matrix.target }})

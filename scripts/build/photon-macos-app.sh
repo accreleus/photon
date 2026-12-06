@@ -18,7 +18,7 @@
 #                  `PHOTON_DEV_*` sign-in, `--forget-dev-keychain`) and may carry the shell's
 #                  dev/test cargo features (--features). Bundle id com.quasar.photon.gpui.dev. The
 #                  patched applemedia plugin is staged by default (PHOTON_PATCHED_APPLEMEDIA=0 to
-#                  use the stock one), as scripts/dev/dev-app.sh does: without it HEVC decodes
+#                  use the stock one), as the retired Swift app's dev script did: without it HEVC decodes
 #                  ~267 ms late (#116), and every latency reading would measure that bug.
 #   --release      cargo profile `release`: none of the above, and no cargo features. Stages
 #                  with PHOTON_RELEASE_STAGING=1: the runtime must be exactly the pinned one

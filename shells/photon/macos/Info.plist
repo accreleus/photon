@@ -5,8 +5,8 @@
   copies it into the bundle and stamps CFBundleIdentifier, CFBundleShortVersionString and
   CFBundleVersion before signing; the values below are placeholders.
 
-  Same usage strings and ATS stance as the SwiftUI shell's Info.plist (shells/macos/Info.plist,
-  which documents them in full): ATS stays on, NSAllowsLocalNetworking only; the microphone
+  The usage strings and ATS stance of the retired SwiftUI shell (documented in full in
+  docs/legacy-shell-parity.md): ATS stays on, NSAllowsLocalNetworking only; the microphone
   string is the TCC prompt the player reads. NSLocalNetworkUsageDescription is the reason macOS
   shows in its Local Network prompt the first time Photon reaches a server on this network.
   Photon connects to an address the player typed and browses nothing, so there is no
