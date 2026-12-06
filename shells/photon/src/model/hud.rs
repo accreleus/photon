@@ -1264,22 +1264,6 @@ pub fn scale_percent(scale: UiScale) -> u32 {
 
 // --- the games section and the swap ------------------------------------------------------------
 
-/// A refused swap in words a player can act on (`explain`).
-pub fn swap_refusal(code: Option<&str>, message: &str) -> String {
-    match code {
-        Some("home_not_provisioned") => "That app's library isn't set up on this host. Exit and \
-                                         launch it from the library instead."
-            .into(),
-        Some("parent_app_disabled") => "That app has been disabled by an admin.".into(),
-        Some("forbidden") => "You don't have access to that app.".into(),
-        Some("session_not_swappable" | "conflict") => {
-            "That app can't be swapped into this session right now.".into()
-        }
-        _ if message.trim().is_empty() => "Could not switch apps.".into(),
-        _ => message.to_owned(),
-    }
-}
-
 // --- alerts ----------------------------------------------------------------------------------
 
 /// What an alert is about.

@@ -95,11 +95,13 @@ impl AppModel {
     /// plays on). Said to core once per change ([`super::audio::stream_audio_held`]).
     pub(super) fn follow_stream_audio(&self, runtime: &Rc<dyn Runtime>, state: &PlayerState) {
         let launching = self.launch_covered();
+        // While the scene covers a switch going on; a result shown after it has the old game on.
         let swapping = self
             .hud
             .swap
             .as_ref()
-            .is_some_and(|swap| swap.view.is_some())
+            .and_then(|swap| swap.view.as_ref())
+            .is_some_and(|view| view.covers_switch())
             || state
                 .session_on_screen()
                 .is_some_and(|session| session.phase == PlaybackPhase::Swapping);
@@ -871,7 +873,6 @@ impl AppModel {
             prefs_seq: old.prefs_seq,
             display_seq: old.display_seq,
             swap_seq: old.swap_seq,
-            switch_note: old.switch_note,
             pads_to_ui: old.pads_to_ui,
             ..HudState::default()
         };
