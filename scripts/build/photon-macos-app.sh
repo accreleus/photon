@@ -174,9 +174,10 @@ cp "$REPO_ROOT/assets/branding/photon-icon/Photon.icns" "$APP_BUNDLE/Contents/Re
 plist() { /usr/libexec/PlistBuddy -c "$1" "$APP_BUNDLE/Contents/Info.plist"; }
 plist "Set :CFBundleIdentifier $BUNDLE_ID"
 # CFBundleShortVersionString takes at most three integers, so a pre-release (0.6.0-alpha.1)
-# drops its suffix there; CFBundleVersion carries the build number.
+# drops its suffix there; CFBundleVersion carries the build number (BUILD_NUM, the CI run number;
+# 1 for a local build, which is never uploaded).
 plist "Set :CFBundleShortVersionString ${VERSION%%[-+]*}"
-plist "Set :CFBundleVersion ${BUILD_NUM:-${VERSION%%[-+]*}}"
+plist "Set :CFBundleVersion ${BUILD_NUM:-1}"
 # The full version, pre-release included, under the app's own key (neither Apple key may hold it).
 plist "Delete :PhotonBuildVersion" 2>/dev/null || true
 plist "Add :PhotonBuildVersion string $VERSION"

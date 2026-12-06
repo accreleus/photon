@@ -31,7 +31,7 @@ settings:
     PHOTON_MEDIA_LDFLAGS: ""
     # The bundle's versions; `../build.sh` passes them from core/Cargo.toml. App Store Connect takes
     # only dot-separated integers in CFBundleShortVersionString (MAJOR.MINOR.PATCH) and
-    # CFBundleVersion (BUILD_NUM), so a pre-release (0.6.0-alpha.1) keeps its full name in the
+    # CFBundleVersion (BUILD_NUM, else 1), so a pre-release (0.6.0-alpha.1) keeps its full name in the
     # app's own PhotonBuildVersion key. The placeholders are a plain xcodebuild's.
     MARKETING_VERSION: "0.0.0"
     CURRENT_PROJECT_VERSION: "1"
