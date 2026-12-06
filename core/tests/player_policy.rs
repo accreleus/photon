@@ -12864,7 +12864,9 @@ fn a_pad_keeps_flowing_through_a_signaling_only_recovery() {
 mod launch_progress {
     use super::*;
     use quasar_client_core::launch_outcome::LaunchOutcomeKind;
-    use quasar_client_core::player::{LaunchProgress, LaunchWait, RecordLaunch, ServerFailure};
+    use quasar_client_core::player::{
+        LaunchProgress, LaunchWait, RecordLaunch, ServerFailure, APP_PRESENT_REVEAL_MAX,
+    };
 
     fn progress(rig: &Rig) -> LaunchProgress {
         rig.player
@@ -13002,6 +13004,143 @@ mod launch_progress {
                 state_detail: Some("app_exited_early".into()),
             }))
         );
+    }
+
+    /// #484 §3.2: the reveal waits for the app, not the engine's first frame.
+    mod app_presented {
+        use super::*;
+
+        fn booting() -> SessionRecord {
+            SessionRecord {
+                state_detail: Some("app booting".into()),
+                launch: RecordLaunch {
+                    app_booting: true,
+                    ..RecordLaunch::default()
+                },
+                ..record(ServerSessionState::Running)
+            }
+        }
+
+        fn presented() -> SessionRecord {
+            SessionRecord {
+                state_detail: Some("app presented".into()),
+                ..record(ServerSessionState::Running)
+            }
+        }
+
+        fn control(reads: Vec<SessionRecord>) -> FakeControl {
+            let mut control = FakeControl::new().with_launch(Ok(LaunchResult {
+                session: booting(),
+                signaling: signaling(),
+                webtransport: None,
+            }));
+            control.sessions.extend(reads.into_iter().map(Ok));
+            control
+        }
+
+        #[test]
+        fn a_first_frame_while_the_app_boots_does_not_present_it() {
+            let mut rig = Rig::signed_in(control(vec![booting(); 4]));
+            rig.play();
+            let now = progress(&rig);
+            assert!(now.first_frame && now.app_booting, "{now:?}");
+            assert!(!now.app_presented, "{now:?}");
+        }
+
+        #[test]
+        fn app_presented_presents_and_stays_presented() {
+            let mut reads = vec![booting(), presented()];
+            reads.extend(vec![booting(); 4]);
+            let mut rig = Rig::signed_in(control(reads));
+            rig.play();
+            assert!(!progress(&rig).app_presented);
+            rig.tick(2_000);
+            assert!(progress(&rig).app_presented, "{:?}", progress(&rig));
+            rig.tick(3_000);
+            let later = progress(&rig);
+            assert!(
+                later.app_booting,
+                "the record says booting again: {later:?}"
+            );
+            assert!(
+                later.app_presented,
+                "but the reveal never walks back: {later:?}"
+            );
+        }
+
+        #[test]
+        fn a_running_session_that_never_says_booting_presents_on_its_first_tick() {
+            // No app container, or an older agent (fail-open rule 1).
+            let mut rig = Rig::signed_in(running_control());
+            rig.launch();
+            rig.tick(100);
+            assert!(progress(&rig).app_presented, "{:?}", progress(&rig));
+        }
+
+        #[test]
+        fn a_new_generation_reporting_running_before_booting_has_not_presented() {
+            // A resume that lands mid-swap: `swapping`, then the new generation's plain
+            // `running` (node-agent #749 emits it before that generation's `app booting`).
+            let swapping = SessionRecord {
+                state_detail: Some("swapping".into()),
+                ..record(ServerSessionState::Running)
+            };
+            let plain = record(ServerSessionState::Running);
+            let reads = vec![
+                swapping.clone(),
+                plain.clone(),
+                booting(),
+                plain.clone(),
+                presented(),
+                plain,
+            ];
+            let mut control = FakeControl::new().with_launch(Ok(LaunchResult {
+                session: swapping,
+                signaling: signaling(),
+                webtransport: None,
+            }));
+            control.sessions.extend(reads.into_iter().map(Ok));
+            let mut rig = Rig::signed_in(control);
+            rig.launch();
+            for at in [100, 200, 300, 400] {
+                rig.tick(at);
+                assert!(
+                    !progress(&rig).app_presented,
+                    "at {at}: {:?}",
+                    progress(&rig)
+                );
+            }
+            rig.tick(500);
+            assert!(progress(&rig).app_presented, "{:?}", progress(&rig));
+        }
+
+        #[test]
+        fn a_session_not_yet_running_has_not_presented() {
+            let mut control = FakeControl::new().with_launch(Ok(LaunchResult {
+                session: record(ServerSessionState::Starting),
+                signaling: signaling(),
+                webtransport: None,
+            }));
+            control.sessions.extend(
+                [ServerSessionState::Assigned, ServerSessionState::Starting].map(|s| Ok(record(s))),
+            );
+            let mut rig = Rig::signed_in(control);
+            rig.launch();
+            rig.tick(100);
+            rig.tick(200);
+            assert!(!progress(&rig).app_presented, "{:?}", progress(&rig));
+        }
+
+        #[test]
+        fn an_app_that_never_presents_is_revealed_at_the_cap() {
+            let cap = APP_PRESENT_REVEAL_MAX.as_millis() as u64;
+            let mut rig = Rig::signed_in(control(vec![booting(); 8]));
+            rig.play();
+            rig.tick(cap - 1);
+            assert!(!progress(&rig).app_presented, "{:?}", progress(&rig));
+            rig.tick(cap);
+            assert!(progress(&rig).app_presented, "{:?}", progress(&rig));
+        }
     }
 }
 

@@ -1082,6 +1082,17 @@ pub struct LaunchProgress {
     /// Steam's shader progress while the app boots (amendment 39), 0-100. Only while booting and
     /// only for the one step the contract defines (`shaders`).
     pub shader_percent: Option<u8>,
+    /// The agent's reveal signal has arrived: what a loader waits for before it reveals the
+    /// stream, instead of the engine's first frame (which may be the compositor's own frame
+    /// before the app draws). It does not mean the game is running: the agent also sends `app
+    /// presented` when Steam needs the user, at its own reveal cap, and with no launch helper.
+    /// Set, once and for good, by the first `running` record that is not booting: `state_detail:
+    /// app presented`, or (fail-open, as the web client) a running session that never said `app
+    /// booting` at all, which is a no-app session or an older agent. After a `swapping` record
+    /// only `app presented` or `swap complete` sets it (the new generation reports `running`
+    /// before its `app booting`). Also set when the app has kept the stream waiting
+    /// [`APP_PRESENT_REVEAL_MAX`] since Play, so a stuck loader is impossible.
+    pub app_presented: bool,
     /// A refused launch the player is retrying on its own clock (`capacity_exhausted` and the
     /// other paced refusals): what was refused and when the next attempt goes.
     pub retry: Option<LaunchWait>,
@@ -1347,6 +1358,12 @@ const HEALTH_FLUSH_BACKOFF_MAX_MS: u64 = 60_000;
 /// Granted once (a `max`, not an accumulation), so a server wedged in `starting` still expires —
 /// it just gets the time a real cold start takes first.
 const BOOT_GRACE: Duration = Duration::from_secs(90);
+
+/// How long after Play a booting app may hold the reveal (`QUASAR_APP_PRESENT_REVEAL_MAX_MS` in the
+/// web client, #484 §3.3). Past it [`LaunchProgress::app_presented`] is set anyway: a stuck loader
+/// must be impossible. Independent of the server's own boot watchdog
+/// (`QUASAR_APP_BOOT_TIMEOUT_SECS`, 300 s by default), which fails the session instead.
+pub const APP_PRESENT_REVEAL_MAX: Duration = Duration::from_secs(180);
 
 /// One peer waiting out the host's `takeover_rate_limited` window (amendment 42, ACC-40).
 #[derive(Debug, Clone, Copy)]
@@ -2853,6 +2870,13 @@ pub struct Player {
     media_attached: bool,
     /// The engine has reported a presentable stream.
     media_ready: bool,
+    /// When this launch (or resume) started waiting for the app to present, on the monotonic
+    /// clock; cleared once it has. Arms [`APP_PRESENT_REVEAL_MAX`].
+    app_wait_started_at_ms: Option<u64>,
+    /// A swap began (`swapping`) before the app presented: the generation it starts reports
+    /// `running` before its own `app booting` (node-agent #749), so until that generation says
+    /// `app presented` or `swap complete`, a plain `running` is not taken for a presented app.
+    app_wait_new_generation: bool,
     decoded_codec_mime_type: Option<String>,
     decoded_h264_profile: Option<String>,
     current_stream_profile_id: Option<String>,
@@ -3151,6 +3175,8 @@ impl Player {
             stream_audio_applied: None,
             media_attached: false,
             media_ready: false,
+            app_wait_started_at_ms: None,
+            app_wait_new_generation: false,
             decoded_codec_mime_type: None,
             decoded_h264_profile: None,
             current_stream_profile_id: None,
@@ -4406,6 +4432,8 @@ impl Player {
         // numbered like one, so a shell tells it apart from the session it replaces even when
         // both are the same server session (a takeover taken back).
         self.launches_started += 1;
+        self.app_wait_started_at_ms = Some(self.now_monotonic_ms);
+        self.app_wait_new_generation = false;
         self.state.session = Some(ActiveSession {
             id: None,
             app_id: record.app_id,
@@ -4673,6 +4701,8 @@ impl Player {
         self.cancel.reset();
         self.launch_microphone = intent.microphone;
         self.launches_started += 1;
+        self.app_wait_started_at_ms = Some(self.now_monotonic_ms);
+        self.app_wait_new_generation = false;
         self.state.session = Some(ActiveSession {
             id: None,
             app_id: intent.app_id,
@@ -5063,6 +5093,7 @@ impl Player {
         // Before the id check: a launch the server never acknowledged is exactly the case the
         // admission deadline exists for, and it has no session id to poll with.
         self.advance_launch_watchdog();
+        self.advance_app_present_cap();
         if self
             .state
             .session
@@ -7019,6 +7050,28 @@ impl Player {
         self.apply_playback_event(PlaybackEvent::SwapCompleted);
     }
 
+    /// Fail-open rule 2 (#484 §3.3): an app that has held the reveal [`APP_PRESENT_REVEAL_MAX`]
+    /// since Play no longer holds it.
+    fn advance_app_present_cap(&mut self) {
+        let Some(started) = self.app_wait_started_at_ms else {
+            return;
+        };
+        let cap = u64::try_from(APP_PRESENT_REVEAL_MAX.as_millis()).unwrap_or(u64::MAX);
+        if self.now_monotonic_ms.saturating_sub(started) < cap {
+            return;
+        }
+        self.app_wait_started_at_ms = None;
+        if let Some(session) = self.state.session.as_mut() {
+            if !session.progress.app_presented {
+                crate::log_line!(
+                    "player: app-present reveal cap ({} s) reached; revealing the stream anyway",
+                    APP_PRESENT_REVEAL_MAX.as_secs()
+                );
+                session.progress.app_presented = true;
+            }
+        }
+    }
+
     fn apply_server_record(&mut self, record: SessionRecord) {
         self.current_stream_profile_id = record.stream_profile_id.clone();
         // The host is booting. That is the slowest leg of a cold launch and it is progress, so the
@@ -7093,6 +7146,25 @@ impl Player {
             progress.server_running |= record.state == ServerSessionState::Running;
             progress.app_booting = record.launch.app_booting;
             progress.shader_percent = record.launch.shader_percent;
+            // The reveal gate (#484 §3.2), sticky: `app presented`, or a running session that is
+            // not booting (no app, or an agent too old to say `app booting`: fail-open rule 1).
+            // A generation a swap starts reports `running` before its `app booting`, so once one
+            // has begun only its own `app presented` or `swap complete` presents it.
+            if record.state == ServerSessionState::Running && !progress.app_presented {
+                let presented = match record.detail() {
+                    StateDetail::AppPresented | StateDetail::SwapComplete => true,
+                    StateDetail::Swapping => {
+                        self.app_wait_new_generation = true;
+                        false
+                    }
+                    _ => !record.launch.app_booting && !self.app_wait_new_generation,
+                };
+                if presented {
+                    progress.app_presented = true;
+                    self.app_wait_started_at_ms = None;
+                    self.app_wait_new_generation = false;
+                }
+            }
             session.stream = Some(record.stream);
             session.state_detail = record.state_detail;
             session.server_state = Some(record.state);

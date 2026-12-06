@@ -997,6 +997,8 @@ mod step_stamp_tests {
         session.progress.peer_connected = true;
         session.progress.first_frame = true;
         session.progress.input_open = true;
+        // Core's reveal signal (it was `running` and not booting at an earlier read).
+        session.progress.app_presented = true;
         state.session = Some(session);
         let now = Instant::now();
         assert_eq!(stamps.follow(&state, now), [Some(now); STEP_COUNT]);

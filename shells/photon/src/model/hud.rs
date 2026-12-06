@@ -648,7 +648,7 @@ impl Readout {
             freezes_per_s: None,
             media_up: session.phase == PlaybackPhase::Playing,
             delivered: health.decoded_fps.is_some() || session.progress.first_frame,
-            presented: session.progress.first_frame && !session.progress.app_booting,
+            presented: session.progress.first_frame && session.progress.app_presented,
         }
     }
 

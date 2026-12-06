@@ -2466,6 +2466,7 @@ fn loader_fixture(name: &'static str, load: Load) -> Fixture {
         input_open: signals > 3,
         host_assigned: true,
         server_running: true,
+        app_presented: signals > 3,
         ..LaunchProgress::default()
     };
     let (state, progress, at) = match load {
@@ -2477,6 +2478,7 @@ fn loader_fixture(name: &'static str, load: Load) -> Fixture {
             ServerSessionState::Running,
             LaunchProgress {
                 app_booting: true,
+                app_presented: false,
                 shader_percent: Some(42),
                 ..running(4)
             },

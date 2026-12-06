@@ -56,6 +56,7 @@ fn all_signals() -> LaunchProgress {
         input_open: true,
         host_assigned: true,
         server_running: true,
+        app_presented: true,
         ..LaunchProgress::default()
     }
 }
@@ -955,6 +956,7 @@ fn the_stream_is_silent_under_the_loader_and_heard_from_the_handoff() {
             PlaybackPhase::WaitingForFirstFrame,
             LaunchProgress {
                 app_booting: true,
+                app_presented: false,
                 ..all_signals()
             },
         ),

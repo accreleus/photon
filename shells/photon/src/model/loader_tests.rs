@@ -42,6 +42,7 @@ fn running(signals: [bool; 4]) -> LaunchProgress {
         input_open: signals[3],
         host_assigned: true,
         server_running: true,
+        app_presented: true,
         ..LaunchProgress::default()
     }
 }
@@ -80,6 +81,7 @@ fn steps_count_as_signalled_when_the_handoff_or_the_cap_reveals() {
     );
     let booting = LaunchProgress {
         app_booting: true,
+        app_presented: false,
         ..running([true, true, true, false])
     };
     assert_eq!(steps_signalled(&booting, Some(&starting), None), 0);
@@ -152,6 +154,7 @@ fn the_headline_names_the_step_and_a_booting_app_by_name() {
     assert_eq!((done.verb, done.word.as_str()), ("Opening", "your stream"));
     let booting = LaunchProgress {
         app_booting: true,
+        app_presented: false,
         ..running([true; 4])
     };
     let held = derive_steps(&booting, Some(&state), "Rally Forever");
@@ -393,6 +396,7 @@ fn a_booting_app_rotates_its_phrases_and_shows_shader_progress() {
             ServerSessionState::Running,
             LaunchProgress {
                 app_booting: true,
+                app_presented: false,
                 shader_percent: shader,
                 ..running([true; 4])
             },
@@ -441,10 +445,29 @@ fn the_handoff_waits_for_every_signal_and_the_app_then_latches() {
         ServerSessionState::Running,
         LaunchProgress {
             app_booting: true,
+            app_presented: false,
             ..running([true; 4])
         },
     );
     assert!(loader.observe(&late, "x", T0 + 800).revealed);
+}
+
+/// Every transport signal, but core has not had the agent's reveal signal yet (no `running` read
+/// since the first frame, which may be the compositor's): the loader stays.
+#[test]
+fn the_first_frame_alone_does_not_reveal_before_core_says_presented() {
+    let mut loader = Loader::new(T0, 1);
+    let unpresented = session(
+        ServerSessionState::Running,
+        LaunchProgress {
+            app_presented: false,
+            ..running([true; 4])
+        },
+    );
+    assert!(!signals_reveal(&unpresented.progress));
+    assert!(!loader.observe(&unpresented, "x", T0 + 500).revealed);
+    let presented = session(ServerSessionState::Running, running([true; 4]));
+    assert!(loader.observe(&presented, "x", T0 + 600).revealed);
 }
 
 #[test]
@@ -454,6 +477,7 @@ fn a_booting_app_is_revealed_anyway_at_180_s() {
         ServerSessionState::Running,
         LaunchProgress {
             app_booting: true,
+            app_presented: false,
             ..running([true; 4])
         },
     );
@@ -840,6 +864,7 @@ fn the_loader_says_starting_the_game_and_one_plain_status_line_per_step() {
             ServerSessionState::Running,
             LaunchProgress {
                 app_booting: true,
+                app_presented: false,
                 shader_percent: shader,
                 ..running([true; 4])
             },

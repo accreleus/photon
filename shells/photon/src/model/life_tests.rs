@@ -62,6 +62,7 @@ fn session_state(app: u128, phase: PlaybackPhase) -> PlayerState {
         host_assigned: true,
         server_running: true,
         launch: 1,
+        app_presented: true,
         ..LaunchProgress::default()
     };
     state.session = Some(session);
