@@ -1011,8 +1011,7 @@ pub extern "C" fn photon_mobile_set_touch_split(on: bool) {
 }
 
 /// Dispatch `key` (gpui keystroke syntax: `down`, `up`, `space`, `enter`, `escape`) into the
-/// window, as gpui-ios does for a Siri Remote press. The tvOS host sends `enter` for Select
-/// (toolkit issue 121).
+/// window, as gpui-ios does for a Siri Remote press.
 ///
 /// # Safety
 /// `key` is a NUL-terminated string.
@@ -1027,7 +1026,7 @@ pub unsafe extern "C" fn photon_mobile_send_key(key: *const c_char) {
 
 /// The keyboard the text field with focus asks for, as of the last frame: 0 no field focused,
 /// 1 URL (the server address), 2 e-mail, 3 secure (any password field), 4 default (any other
-/// field). iOS raises the software keyboard while it is not 0 (toolkit issue 122), and a
+/// field). iOS raises the software keyboard while it is not 0 (the host's `syncKeyboard`), and a
 /// tap outside a field takes focus from it (`Chrome::tap_blurs`).
 #[no_mangle]
 pub extern "C" fn photon_mobile_focused_field() -> i32 {
@@ -1038,8 +1037,7 @@ pub extern "C" fn photon_mobile_focused_field() -> i32 {
 
 /// tvOS: the remote's Select (or a controller's A, which UIKit turns into Select) on the focused
 /// control. On a text field it opens the on-screen keyboard (`model::keyboard`), which the arrows,
-/// Select and Menu then drive; anywhere else it is `enter` (toolkit issue 121: gpui-ios would
-/// click at the top-left corner instead).
+/// Select and Menu then drive; anywhere else it is `enter`, as gpui-ios itself sends.
 #[no_mangle]
 pub extern "C" fn photon_mobile_select() {
     guarded("photon_mobile_select", (), || queue(Command::Select))

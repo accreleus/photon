@@ -21,13 +21,15 @@ import UIKit
 ///
 /// - gpui-toolkit issue 120 (opaque surface): GPUI's layer is cleared of its `opaque` flag after
 ///   every frame (`makeGPUITransparent`).
-/// - gpui-toolkit issue 122 (`show_keyboard` in foreign mode): iOS raises the software keyboard
-///   itself while a GPUI text field has focus (`syncKeyboard`). tvOS has no keyboard for GPUI's
-///   text view at all; there Select on a text field opens the app's own on-screen keyboard
-///   (`photon_mobile_select`), which the remote and a controller drive alike.
-/// - gpui-toolkit issue 121 (Select): tvOS turns the remote's Select press into
-///   `photon_mobile_select` for the focused control (`installSelectPress`).
-/// - gpui-toolkit issue 119 (scene life cycle): the app adopts `UIScene` (`SceneDelegate`).
+///
+/// Input the host routes itself, on top of what gpui-ios does:
+///
+/// - The software keyboard (iOS) follows GPUI's focus with the field's traits (`syncKeyboard`).
+///   tvOS has no keyboard for GPUI's text view at all; there Select on a text field opens the
+///   app's own on-screen keyboard (`photon_mobile_select`), which the remote and a controller
+///   drive alike.
+/// - tvOS hands the remote's Select press to the app (`installSelectPress`,
+///   `photon_mobile_select`) for that on-screen keyboard.
 ///
 /// The system's part, the host's own: the idle timer (`PhotonSystem`), the accessibility settings
 /// (`pushAccessibility`), the audio session (`AppDelegate`), tvOS's controllers through UIKit or
@@ -42,7 +44,7 @@ import UIKit
 ///   --opaque               leave GPUI's layer opaque, for comparison
 ///   --zoom Z               tvOS: UIKit points per GPUI point (default 1: the screens lay the TV
 ///                          form out themselves, `theme::Layout::of(Form::Tv, …)`)
-///   --raw-select           tvOS: leave the Select press to gpui-ios (a click at 0,0)
+///   --raw-select           tvOS: leave the Select press to gpui-ios (an `enter` keystroke)
 ///   --orientation O        iOS: ask the scene for `landscape` or `portrait` (simulators have
 ///                          no scriptable rotation)
 ///   --input-trace          debug builds: log game input (`PHOTON_INPUT_TRACE=1`)
@@ -495,13 +497,13 @@ final class HostViewController: HostViewControllerBase {
         return gpuiView.map { [$0] } ?? super.preferredFocusEnvironments
     }
 
-    /// tvOS, gpui-toolkit issue 121: gpui-ios turns the remote's Select press into a mouse click
-    /// at the last pointer position (`touch.rs`, `handle_press`), which a remote never moves:
-    /// Select clicks whatever is at the top-left corner and activates nothing. Recognise Select
-    /// here instead and hand it to the app (`photon_mobile_select`): `enter`, which the kit's
-    /// focused Button (or a form's Submit binding) acts on, or on a text field the app's
-    /// on-screen keyboard (issue 122). A controller's A arrives here too, as Select, while UIKit
-    /// has the controllers (`syncControllers`).
+    /// tvOS: recognise the remote's Select press here and hand it to the app
+    /// (`photon_mobile_select`): on a text field it opens the app's on-screen keyboard (tvOS has
+    /// none for GPUI's text view), anywhere else it is `enter`, which the kit's focused Button (or
+    /// a form's Submit binding) acts on. gpui-ios alone sends `enter` for Select too (it clicked
+    /// at 0,0 before the toolkit fixed issue 121), but knows nothing of the on-screen keyboard.
+    /// A controller's A arrives here too, as Select, while UIKit has the controllers
+    /// (`syncControllers`).
     private func installSelectPress() {
         #if os(tvOS)
             guard !arguments.rawSelect, let gpuiView else { return }
@@ -626,12 +628,13 @@ final class HostViewController: HostViewControllerBase {
         #endif
     }
 
-    /// iOS, gpui-toolkit issue 122: the software keyboard follows GPUI's focus. gpui-ios routes
-    /// typed text from its hidden `UIKeyInput` view (the GPUI view's first subview) to the focused
-    /// input, but in foreign-parent mode nothing makes that view first responder when a field
-    /// gains focus. (Return on that keyboard inserts a newline instead of submitting, issue 123;
-    /// the Continue and Sign in buttons submit.) Any GPUI text field raises it; the keyboard's
-    /// traits follow the field (`photon_mobile_focused_field`: URL, e-mail, secure, default).
+    /// iOS: the software keyboard follows GPUI's focus. gpui-ios routes typed text from its
+    /// hidden `UIKeyInput` view (the GPUI view's first subview) to the focused input, and Return
+    /// arrives as `enter`, which submits the form. gpui-ios raises that view only when the app
+    /// calls `show_keyboard_with_type` (which reaches foreign-parent windows since the toolkit
+    /// fixed issue 122), and that call has no secure entry and forces autocorrection off, so the
+    /// host does it here. Any GPUI text field raises it; the keyboard's traits follow the field
+    /// (`photon_mobile_focused_field`: URL, e-mail, secure, default).
     private func syncKeyboard() {
         #if os(iOS)
             guard let input = gpuiView?.subviews.first else { return }
