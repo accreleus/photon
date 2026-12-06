@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# NOTE (2026-12-06): this script builds the SwiftUI shell and the UniFFI xcframework, both deleted
+# (last commit with them: c882d603), so it no longer runs. It is kept for its sign, notarize, staple
+# and .dmg steps, which have to move onto `scripts/build/photon-macos-app.sh --release`.
 # scripts/release/package-macos.sh — local macOS release packaging: build → sign → notarize →
 # staple → .dmg. Also a standalone `--verify` mode for re-checking an already-built .app/.dmg
 # (NCR-18/#70).

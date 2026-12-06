@@ -2,19 +2,19 @@
 # Sourced, not executed: computes the linker flags a macOS `swift build`/`swiftc` link of the
 # Photon executable needs for the GStreamer/GLib stack `quasar-client-core`'s `gstreamer-macos`
 # feature pulls in, plus the two Apple frameworks (VideoToolbox, CoreMedia) nothing in
-# `shells/macos/Package.swift`'s own `linkerSettings` names because no Rust `-sys` crate's build
+# the (removed) SwiftPM manifest's own `linkerSettings` named because no Rust `-sys` crate's build
 # script auto-links them for a *staticlib* the way it would for a `cargo build`-produced dylib.
 #
-# WHY THIS IS COMPUTED HERE, NOT HARDCODED IN Package.swift. `pkg-config --libs` resolves to this
+# WHY THIS IS COMPUTED HERE, NOT HARDCODED IN A SwiftPM manifest. `pkg-config --libs` resolves to this
 # machine's actual Homebrew Cellar paths (versioned, e.g. `/opt/homebrew/Cellar/gstreamer/1.28.6_1
 # /lib`) — baking a specific version into the package manifest would break on the next `brew
 # upgrade`. A SwiftPM manifest also cannot portably shell out to `pkg-config` at evaluation time
 # (Foundation's `Process` is technically reachable from a root package's own manifest, but running
 # an external process during package *resolution* is exactly the kind of manifest behavior SwiftPM
 # increasingly sandboxes against, and there is no upside to relying on it working) — so the two
-# scripts that actually invoke `swift build` (`scripts/check/typecheck-macos-shell.sh`,
-# `scripts/dev/dev-app.sh`) compute these flags themselves, each time, from whatever GStreamer is
-# actually installed on the machine running them.
+# only remaining caller (`scripts/release/package-macos.sh`, which still builds the removed Swift
+# shell and awaits replacement) computes these flags itself, each time, from whatever GStreamer is
+# actually installed on the machine running it.
 #
 # Sets: MACOS_GSTREAMER_LINK_ARGS (a bash array), for the caller to expand as
 # "${MACOS_GSTREAMER_LINK_ARGS[@]}" alongside `swift build`/`swiftc`'s other arguments.

@@ -28,10 +28,10 @@ protected server-side, so the discipline is yours to keep:
 
 - Shared Rust policy and deterministic state under one state/action interface.
 - GStreamer media engine behind a replaceable seam (ADR-0002; the libwebrtc comparator is retired).
-- Hardware-native decode and presentation; decoded frames and PCM never cross UniFFI.
+- Hardware-native decode and presentation; decoded frames and PCM never cross the core's boundary.
 - UI rule (ADR-0004, 2026-11-14): one Rust UI on GPUI (`pierreaubert/gpui-toolkit`) on every
-  platform, linking `core` directly. It replaces the SwiftUI and GTK4 shells; start no new SwiftUI
-  or GTK screen work. The Quasar web client is the visual and behavioural reference, never vendored
+  platform, linking `core` directly. It replaced the SwiftUI and GTK4 shells, which were deleted on
+  2026-12-06 (last at `c882d603`; `docs/legacy-shell-parity.md` lists what they did). The Quasar web client is the visual and behavioural reference, never vendored
   code. Toolkit defects are fixed and contributed upstream.
 - Phase 1 platform scope: macOS on Apple Silicon first (the proving ground), then iOS/iPadOS/tvOS
   and Linux. **Android is deferred**: no Android work in phase 1. Windows comes later.
@@ -58,21 +58,9 @@ These commands verify the current experimental tree. New work retains fast deter
 but the 0.6 spec and its tickets define the replacement verification matrix. GStreamer is the
 engine (ADR-0002); the libwebrtc comparator is retired.
 
-**If you touched anything the Apple shells see — `core/`'s UniFFI surface, `shells/macos`,
-`shells/apple-shared`, `shells/ios` — also run:**
-
-```
-scripts/check/check-apple-shells.sh
-```
-
-One command for the macOS typecheck, both UniFFI drift checks, and the iOS app build. Run it with
-no flags; the flags exist for CI, which has to split the work across two runner images.
-
-The iOS build is in there because nothing else catches its failure mode. `shells/apple-shared`
-holds a **second copy** of fourteen files that also live in `shells/macos` (a deliberate,
-documented trade — see that package's README), so a change to one copy silently leaves the other
-behind. The drift checks cannot see it: they compare generated bindings, and these are
-hand-written. #110 broke the iOS build exactly this way and every check anyone ran stayed green.
+**If you touched `shells/photon`, also run the shell's own gate** (`scripts/check/check-photon-macos.sh` on a
+Mac: fmt, clippy, tests with and without `snapshots`, the offscreen snapshots and a dev `Photon.app`).
+`shells/photon` is its own Cargo workspace, so `cargo test --workspace` at the root does not build it.
 
 ## Live test rigs (NCR-02/NCR-04/NCR-17)
 
@@ -84,16 +72,15 @@ for unattended authentication.
 
 - **gpu-test** — role `gpu-test`, the **NVIDIA validation host**: a Fedora VM on lab-host with an
   RTX 5090 passed through. Control plane `https://192.0.2.5:8443` (self-signed TLS), agent API
-  `http://192.0.2.5:8080`. It is also the **only** host the Linux client (`shells/linux`) is built
-  and run on. Nothing is installed on the gpu-test host itself: builds go through the derived image
-  `photon-linux-dev:latest` (`shells/linux/Dockerfile.dev`, built from Quasar's own
-  `quasar-agent-dev`), with the repo bind-mounted under `/home/dev/photon-work/photon` — never
-  inside the Quasar checkout. Check `df -h /` before building and `docker builder prune -af`
+  `http://192.0.2.5:8080`. It is also the host the Linux client was built and run on. Nothing is installed
+  on the gpu-test host itself: the GTK shell's builds went through a derived image
+  (`photon-linux-dev:latest`, built from Quasar's own `quasar-agent-dev`; its Dockerfile was in the
+  deleted `shells/linux`, see `c882d603`), with the repo bind-mounted under
+  `/home/dev/photon-work/photon` — never inside the Quasar checkout. Check `df -h /` before building and `docker builder prune -af`
   first if `/` has under 25 GB free. The NVIDIA decoders (`nvh264dec` and friends) register only
   when the `deploy_quasar-nvidia-driver` volume is mounted at `/opt/quasar/nvidia-driver` with the
   EGL/GBM environment from `quasar/deploy/validate-image.sh`; without it the `nvcodec` plugin
   loads but registers no decoder, and the Linux adapter correctly reports that it found none. See
-  `shells/linux/README.md` for the exact `docker run` lines and
   `docs/evidence/ncr-08-linux-2026-09-03.md` for what has and has not been verified there.
 - **lab-host** — role: AMD iGPU VA/Vulkan encode host (9950X3D Raphael iGPU). **No longer the
   NVIDIA host** — its own `nvidia-smi` reports "No supported GPUs" because the RTX 5090 is
@@ -147,52 +134,24 @@ fresh identity by hand.
 This script does not launch or drive a live session — see the (currently absent) `qses` skill in
 the monorepo for that, if and when it is added back to this checkout.
 
-### Unattended macOS shell verification: `scripts/dev/dev-app.sh --run` + `PHOTON_DEV_*`
+### Unattended macOS shell verification: `PHOTON_DEV_*`
 
-For verifying the macOS shell (`shells/macos`) against a live rig without driving the sign-in UI
-by hand, `rig-dev-login.sh`'s output feeds a dev-only auto-login path in the shell itself
-(`Sources/QuasarClient/Models/DevTokenLogin.swift`), compiled in only for a DEBUG build or when
-`PHOTON_DEV_TOOLS` is defined. `scripts/dev/dev-app.sh` `export`s `PHOTON_DEV_TOOLS=1` unconditionally
-before its `swift build` — `swift build -c release` does not auto-define `DEBUG`, so without that
-export this path would silently compile to nothing and the one-liner below would fall straight
-through to the normal login with no error. `scripts/release/package-macos.sh` (the actual release/
-notarized path) never sets it, so a shipped build never contains this code at all — see
-`Package.swift`'s `photonDevToolsSwiftSettings`, and verify with
-`nm build/macos-dev/Photon.app/Contents/MacOS/Photon | grep -c DevTokenLogin` (nonzero after
-`dev-app.sh`) against the same on a `package-macos.sh` output (zero).
+For verifying the macOS app (`shells/photon`) against a live rig without driving the sign-in UI by
+hand, `rig-dev-login.sh`'s output feeds a dev-only auto-login path in the shell itself
+(`shells/photon/src/dev_login.rs`), compiled into debug builds only (`#[cfg(debug_assertions)]`), so
+a release build never contains it. See `shells/photon/README.md`, "Dev sign-in".
 
 ```
-eval "$(scripts/dev/rig-dev-login.sh lab-host --ttl 2h)" &&   PHOTON_DEV_API=$QUASAR_API PHOTON_DEV_TOKEN=$QUASAR_TOKEN PHOTON_DEV_TLS_SHA256=$QUASAR_TLS_SHA256   scripts/dev/dev-app.sh --run
+eval "$(scripts/dev/rig-dev-login.sh lab-host --ttl 2h)" &&   PHOTON_DEV_API=$QUASAR_API PHOTON_DEV_TOKEN=$QUASAR_TOKEN PHOTON_DEV_TLS_SHA256=$QUASAR_TLS_SHA256   scripts/build/photon-macos-app.sh --run
 ```
 
-`rig-dev-login.sh` now also prints `QUASAR_TLS_SHA256=<lowercase hex>` — the SHA-256 of the DER
+`rig-dev-login.sh` also prints `QUASAR_TLS_SHA256=<lowercase hex>` — the SHA-256 of the DER
 leaf certificate the control plane presents, fetched by a fresh, independent TLS handshake
 (`openssl s_client`) straight from the machine running the script, never from anything the app or
-the server claims about itself. `scripts/dev/dev-app.sh --run` builds as usual, then `exec`s the built
-binary directly (not `open`, which launches through LaunchServices and does not pass through the
-invoking shell's environment) so `PHOTON_DEV_API`/`PHOTON_DEV_TOKEN`/`PHOTON_DEV_TLS_SHA256` reach
-the app.
-
-On launch, if all three `PHOTON_DEV_*` variables are present, the app fetches the control plane's
-presented certificate chain (the same `ServerCertificateFetcher` the add-server "trust this
-certificate" UI uses) and pins it **only if** one of the presented certificates' SHA-256
-fingerprint exactly matches `PHOTON_DEV_TLS_SHA256`. There is no trust-on-first-contact: if
-nothing matches, the dev login aborts with a clear `stderr` message and the app falls through to
-the normal sign-in UI. On a match, it signs in with `PHOTON_DEV_TOKEN` via the normal per-server
-Keychain token path and lands on the library — no password, no interactive login. The token is
-never logged or printed. The dev-injected server entry and its Keychain items (token + the
-certificate pin, both through the same `Keychain.SecurityPolicy` storage a real player action
-uses) are removed automatically on app termination; a pre-existing, player-created server sharing
-the same URL is never touched.
-
-If the app crashes or is force-quit instead of terminating normally, that cleanup never runs and
-the dev-injected server + its two Keychain items (service `com.quasar.photon.token` and
-`com.quasar.photon.securitypolicy`, both keyed by the entry's UUID) are left behind. This is low-
-stakes — the token is short-TTL and rig-scoped (`--ttl`, capped at 8h) and the pin is just the
-rig's own already-non-secret certificate — but to clear it: relaunch normally, find the server
-named "Dev (rig)" in the server switcher, and remove it (which deletes its Keychain items too), or
-delete the Keychain items directly via Keychain Access / `security delete-generic-password`.
-
+the server claims about itself. `photon-macos-app.sh --run` builds the dev bundle, then `exec`s the
+built binary directly (not `open`, which launches through LaunchServices and does not pass through
+the invoking shell's environment) so `PHOTON_DEV_API`/`PHOTON_DEV_TOKEN`/`PHOTON_DEV_TLS_SHA256`
+reach the app.
 ## Current work
 
 `docs/spec/photon-0.6-client-spec.md` is the plan of record; its tickets live in Linear (project
