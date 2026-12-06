@@ -24,11 +24,9 @@ use gpui::{
     px, size,
 };
 use gpui_wgpu::WgpuRenderer;
-#[cfg(target_os = "ios")]
-use objc::runtime::NO;
 use objc::{
     class, msg_send,
-    runtime::{BOOL, Object, YES},
+    runtime::{BOOL, NO, Object, YES},
     sel, sel_impl,
 };
 use parking_lot::Mutex;
@@ -86,6 +84,9 @@ pub(crate) struct IosWindow {
     pub(super) bounds: Cell<Bounds<Pixels>>,
     /// Scale factor
     pub(super) scale_factor: Cell<f32>,
+    /// Whether the window surface composites with alpha (transparent
+    /// background appearance); drives layer opacity and surface alpha mode.
+    pub(super) transparent: Cell<bool>,
     /// Input handler for text input
     pub(super) input_handler: RefCell<Option<PlatformInputHandler>>,
     /// Callback for frame requests
@@ -239,9 +240,23 @@ impl IosWindow {
             #[cfg(not(target_os = "ios"))]
             let window_class = class!(UIWindow);
             let window: *mut Object = msg_send![window_class, alloc];
-            let window: *mut Object = msg_send![window, initWithFrame: screen_bounds_cg];
-            #[cfg(target_os = "ios")]
-            input_diag_log(|| "window using legacy initWithFrame".to_owned());
+            // Scene-based hosts (mandatory from iOS/tvOS 27) claim a
+            // primary scene before creating windows; initialize against
+            // it so the window joins the scene life cycle. App-delegate
+            // hosts keep the legacy frame initializer.
+            let primary_scene = super::super::ffi::current_primary_scene();
+            let window: *mut Object = if primary_scene.is_null() {
+                #[cfg(target_os = "ios")]
+                input_diag_log(|| "window using legacy initWithFrame".to_owned());
+                msg_send![window, initWithFrame: screen_bounds_cg]
+            } else {
+                msg_send![window, initWithWindowScene: primary_scene as *mut Object]
+            };
+            let view_frame_cg: core_graphics::geometry::CGRect = if primary_scene.is_null() {
+                screen_bounds_cg
+            } else {
+                msg_send![window, bounds]
+            };
             #[cfg(target_os = "ios")]
             input_diag_log(|| {
                 format!("window created temp_dir={}", std::env::temp_dir().display())
@@ -256,7 +271,7 @@ impl IosWindow {
             // Create our custom Metal view using the registered class
             let metal_view_class = register_metal_view_class();
             let view: *mut Object = msg_send![metal_view_class, alloc];
-            let view: *mut Object = msg_send![view, initWithFrame: screen_bounds_cg];
+            let view: *mut Object = msg_send![view, initWithFrame: view_frame_cg];
 
             // Configure the Metal layer — wgpu will use it for rendering but
             // we still need to set contentsScale so the drawable size is correct.
@@ -357,6 +372,7 @@ impl IosWindow {
                 text_input_view,
                 bounds: Cell::new(initial_bounds),
                 scale_factor: Cell::new(initial_metrics.scale_factor),
+                transparent: Cell::new(false),
                 input_handler: RefCell::new(None),
                 request_frame_callback: RefCell::new(None),
                 forced_frame_pending: Cell::new(false),
@@ -748,6 +764,24 @@ impl IosWindow {
         if let Some(text_str) = ns_string_to_string(text) {
             log::info!("GPUI iOS: Text input: {:?}", text_str);
 
+            // The software keyboard's Return key arrives as insertText("\n").
+            // Deliver it as an `enter` keystroke instead of text so single-
+            // line fields can submit; multiline fields still receive the key
+            // event and decide for themselves whether to insert a newline.
+            if matches!(text_str.as_str(), "\n" | "\r" | "\r\n") {
+                let event = PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke {
+                        modifiers: Modifiers::default(),
+                        key: "enter".to_string(),
+                        key_char: Some("\n".to_string()),
+                    },
+                    is_held: false,
+                    prefer_character_input: false,
+                });
+                self.dispatch_input(event);
+                return;
+            }
+
             // Try the global text input callback (for our TextInput components).
             // The text is captured in PENDING_TEXT regardless of whether we also
             // send key events below.
@@ -908,6 +942,20 @@ impl IosWindow {
 
     /// Notify the window of active status changes (foreground/background).
     ///
+    /// Attach this window to a connected `UIWindowScene` (the primary
+    /// scene; see `gpui_ios_scene_will_connect`). Windows created
+    /// before the scene connected used the legacy frame initializer;
+    /// assigning `windowScene` adopts them into the scene life cycle
+    /// that iOS/tvOS 27 require.
+    pub fn attach_to_scene(&self, scene: *mut c_void) {
+        if scene.is_null() || self.window.is_null() {
+            return;
+        }
+        unsafe {
+            let _: () = msg_send![self.window, setWindowScene: scene as *mut Object];
+        }
+    }
+
     /// This is called by the FFI layer when the app transitions between
     /// foreground and background states.
     pub fn notify_active_status_change(&self, is_active: bool) {
@@ -1200,11 +1248,33 @@ impl PlatformWindow for IosWindow {
     }
 
     fn background_appearance(&self) -> WindowBackgroundAppearance {
-        WindowBackgroundAppearance::Opaque
+        if self.transparent.get() {
+            WindowBackgroundAppearance::Transparent
+        } else {
+            WindowBackgroundAppearance::Opaque
+        }
     }
 
-    fn set_background_appearance(&self, _background_appearance: WindowBackgroundAppearance) {
-        // Could adjust view background color
+    fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance) {
+        let transparent = matches!(
+            background_appearance,
+            WindowBackgroundAppearance::Transparent | WindowBackgroundAppearance::Blurred
+        );
+        self.transparent.set(transparent);
+        if !self.view.is_null() {
+            // SAFETY: `view` is this window's live Metal view (or null,
+            // checked above); `layer`/`setOpaque:` are standard UIKit/Core
+            // Animation messages with no retained out-params.
+            unsafe {
+                let layer: *mut Object = msg_send![self.view, layer];
+                let opaque = if transparent { NO } else { YES };
+                let _: () = msg_send![layer, setOpaque: opaque];
+                let _: () = msg_send![self.view, setOpaque: opaque];
+            }
+        }
+        if let Some(renderer) = self.renderer.lock().as_mut() {
+            renderer.update_transparency(transparent);
+        }
     }
 
     fn minimize(&self) {

@@ -215,7 +215,7 @@ serde_json = { version = "1", optional = true }
 # `rev` (see `[workspace.dependencies]` in the toolkit's root Cargo.toml). Cargo treats a git
 # dependency with a different `rev` as a different source, so a `rev` here would compile a second
 # copy of `gpui` whose types do not unify with the kit's. Every path to `gpui` therefore uses this
-# exact spec: same URL, same package, no `rev`. `Cargo.lock` pins the one commit (233ef4e at the
+# exact spec: same URL, same package, no `rev`. `Cargo.lock` pins the one commit (05f47ae at the
 # time of writing); `cargo tree -i sotf-gpui-toolkit-gpui` must show a single version/source.
 # Bumping gpui is `cargo update -p sotf-gpui-toolkit-gpui`, a deliberate lock change.
 #
@@ -232,11 +232,9 @@ gpui = { package = "sotf-gpui-toolkit-gpui", git = "https://github.com/pierreaub
 # The toolkit's component library, pinned by `rev`. `vello` (its default) is the GPU chart path
 # and nothing here draws charts.
 #
-# eb292cf was the newest toolkit commit that built on Rust 1.96.0, CI's pin before 1.100.0: the next
-# one (25128c2, "fix: linux integration", 2026-11-14) rewrites `Option::map(..).unwrap_or_default()`
-# as `Option::map_or_default`, which is unstable before Rust 1.97 and breaks `gpui-d3rs` and
-# `gpui-ui-kit` themselves. CI now pins 1.100.0, so this rev can move forward in its own change.
-gpui-ui-kit = { git = "https://github.com/pierreaubert/gpui-toolkit", rev = "eb292cf5b114b190cd0bd053203d8fa9b44e75c6", default-features = false }
+# 7cf1a4d (2026-11-30) carries the fixes for the toolkit issues Photon filed (117, 119, 121-125)
+# and needs Rust 1.100, CI's pin.
+gpui-ui-kit = { git = "https://github.com/pierreaubert/gpui-toolkit", rev = "7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23", default-features = false }
 # `O_NOFOLLOW`/`O_NONBLOCK` for reading the list and an exclusive rename for setting a bad one
 # aside (`platform::posix`). Already in the graph (the same 0.2 every crate here uses); no new
 # crate is compiled.
@@ -284,7 +282,7 @@ quasar-client-core = { path = "../../core", default-features = false, features =
 # The Linux backend (`src/platform/linux`, `cfg(photon_linux)`) and its window host
 # (`src/linux_app.rs`): GPUI's Linux platform, Wayland and X11 (its default features), drawing
 # through `gpui_wgpu` (Vulkan). Same spec as `gpui` above: the fork's URL with no `rev`, so the
-# lock pins it to the one commit `gpui` is at (233ef4e). Compiled on every Linux build, the
+# lock pins it to the one commit `gpui` is at (05f47ae). Compiled on every Linux build, the
 # stub's too (the CI job installs `libxkbcommon-dev` for it); only `photon_linux` uses it.
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_linux = { package = "sotf-gpui-toolkit-gpui-linux", git = "https://github.com/pierreaubert/sotf-3rdparties" }
@@ -354,8 +352,9 @@ objc2-core-graphics = { version = "0.3", optional = true, default-features = fal
 # propagate through git dependencies.
 block = { git = "https://github.com/pierreaubert/sotf-3rdparties", rev = "5a4634af0916b5f53effa5ef6340efd90af32285" }
 
-# The fork's macOS backend, vendored at the commit `Cargo.lock` pins for `gpui` (233ef4e) with one
-# local fix: its `sendEvent:` override read `[NSApp keyWindow].firstResponder` with no nil check,
+# The fork's macOS backend, vendored at the commit `Cargo.lock` pins for `gpui` (05f47ae, whose
+# `gpui_macos` is unchanged since 233ef4e, where it was copied) with one local fix: its
+# `sendEvent:` override read `[NSApp keyWindow].firstResponder` with no nil check,
 # so a system-defined event arriving with no key window (the window minimised, OF2-M) aborted the
 # app. `third_party/gpui_macos/PHOTON.md` has the delta, the upstream report and when to drop
 # this: once the fork carries the fix, delete the entry and the directory and bump the lock.
@@ -365,14 +364,14 @@ block = { git = "https://github.com/pierreaubert/sotf-3rdparties", rev = "5a4634
 [patch."https://github.com/pierreaubert/sotf-3rdparties"]
 sotf-gpui-toolkit-gpui-macos = { path = "../../third_party/gpui_macos" }
 
-# The toolkit's component library, vendored at the `rev` above (eb292cf) with one local change:
+# The toolkit's component library, vendored at the `rev` above (7cf1a4d) with one local change:
 # its Button, Input and Checkbox now carry their element id as the native `AXIdentifier`, and a
 # Button's `render` sets its role and name on the native element (council round 1: VoiceOver and
 # UI automation could not find or name them). `third_party/gpui_ui_kit/PHOTON.md` has the delta,
 # the upstream text and when to drop it. Moving the `rev` means re-vendoring at the new commit.
 [patch."https://github.com/pierreaubert/gpui-toolkit"]
 gpui-ui-kit = { path = "../../third_party/gpui_ui_kit" }
-# The iOS/tvOS backend (`apple-mobile`'s `gpui-ios`), vendored at the same `rev` (eb292cf).
+# The iOS/tvOS backend (`apple-mobile`'s `gpui-ios`), vendored at the same `rev` (7cf1a4d).
 # `third_party/gpui_ios/PHOTON.md` has the delta and when to drop it. Moving the `rev` means
 # re-vendoring at the new commit.
 gpui-ios = { path = "../../third_party/gpui_ios" }

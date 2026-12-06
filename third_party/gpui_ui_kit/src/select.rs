@@ -36,9 +36,36 @@ thread_local! {
         RefCell::new(HashMap::new());
     static SELECT_OPEN_STATES: RefCell<HashMap<ElementId, bool>> =
         RefCell::new(HashMap::new());
+    /// Last measured dropdown placement per select id:
+    /// (open upward, height cap px), refreshed by the trigger canvas
+    /// every frame so the menu flips before it would clip.
+    static SELECT_PLACEMENTS: RefCell<HashMap<ElementId, (bool, f32)>> =
+        RefCell::new(HashMap::new());
 }
 
 const MAX_SELECT_FOCUS_ENTRIES: usize = 1024;
+
+/// Decide dropdown direction and height cap from the trigger's
+/// position in the window. Opens downward unless the space below is
+/// short and above is larger; the cap keeps the menu inside the
+/// window with a small margin on the chosen side.
+pub fn dropdown_placement(
+    viewport_height: f32,
+    trigger_top: f32,
+    trigger_bottom: f32,
+    max_height: f32,
+) -> (bool, f32) {
+    const MARGIN: f32 = 8.0;
+    let below = (viewport_height - trigger_bottom - MARGIN).max(0.0);
+    let above = (trigger_top - MARGIN).max(0.0);
+    if below >= max_height {
+        (false, max_height)
+    } else if above > below {
+        (true, max_height.min(above))
+    } else {
+        (false, max_height.min(below))
+    }
+}
 
 mod select_option;
 mod select_size;
@@ -103,11 +130,13 @@ impl Select {
 
     /// Refresh the cached selected label from the current value and options.
     fn refresh_selected_label(&mut self) {
-        self.selected_label = self.selected.as_ref().and_then(|val| {
+        // Fall back to the value itself so lazily built option lists
+        // still expose the current value (display and a11y name).
+        self.selected_label = self.selected.as_ref().map(|val| {
             self.options
                 .iter()
                 .find(|o| &o.value == val)
-                .map(|o| o.label.clone())
+                .map_or_else(|| val.clone(), |o| o.label.clone())
         });
     }
 
@@ -245,12 +274,21 @@ impl Select {
 
     /// Build into element
     fn build(self, theme: &SelectTheme, window: &mut Window, cx: &mut App) -> Div {
-        let native_label = self
-            .aria_label
-            .clone()
-            .or_else(|| self.label.clone())
-            .or_else(|| self.placeholder.clone())
-            .unwrap_or_default();
+        let native_label = {
+            let base = self
+                .aria_label
+                .clone()
+                .or_else(|| self.label.clone())
+                .or_else(|| self.placeholder.clone())
+                .unwrap_or_default();
+            // Native comboboxes expose their value in the accessible name.
+            match &self.selected_label {
+                Some(selected) if !base.is_empty() => {
+                    SharedString::from(format!("{base}: {selected}"))
+                }
+                _ => base,
+            }
+        };
         let native_props = AriaProps::with_role(self.aria_role.unwrap_or(AriaRole::Combobox))
             .state(AriaState::Expanded(self.is_open))
             .maybe_state(self.disabled, AriaState::Disabled);
@@ -522,6 +560,35 @@ impl Select {
                     .text_ellipsis(),
             );
 
+        // Measure the trigger in window coordinates so the dropdown
+        // can flip upward instead of clipping at the window bottom.
+        let placement_id = dropdown_id.clone();
+        let max_height = self.dropdown_max_height;
+        trigger = trigger.relative().child(
+            gpui::canvas(
+                move |bounds, window, _cx| {
+                    let placement = dropdown_placement(
+                        window.viewport_size().height.into(),
+                        bounds.top().into(),
+                        bounds.bottom().into(),
+                        max_height,
+                    );
+                    SELECT_PLACEMENTS.with(|placements| {
+                        let mut placements = placements.borrow_mut();
+                        if !placements.contains_key(&placement_id)
+                            && placements.len() >= MAX_SELECT_FOCUS_ENTRIES
+                        {
+                            placements.clear();
+                        }
+                        placements.insert(placement_id.clone(), placement);
+                    });
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        );
+
         // Dropdown arrow
         trigger = trigger.child(
             div()
@@ -541,24 +608,7 @@ impl Select {
         // Dropdown menu (only shown when open)
         // Use deferred() to ensure the dropdown renders on top of other content
         if self.is_open {
-            let mut dropdown = div()
-                .id((dropdown_id, "dropdown"))
-                .font_family(font_family.clone())
-                .absolute()
-                .top_full()
-                .left_0()
-                .min_w_full() // Ensure dropdown is at least as wide as trigger
-                .mt_1()
-                .bg(theme.dropdown_bg)
-                .border_1()
-                .border_color(theme.dropdown_border)
-                .rounded_md()
-                .shadow_lg()
-                .max_h(px(self.dropdown_max_height))
-                .overflow_y_scroll()
-                .track_scroll(&scroll_handle)
-                .py_1()
-                .occlude(); // Block mouse events from passing through
+            let mut options_list = div().py_1();
 
             for (idx, option) in self.options.iter().enumerate() {
                 let is_selected = self.selected.as_ref() == Some(&option.value);
@@ -570,7 +620,14 @@ impl Select {
                 // Option IDs are precomputed when options change, so render no
                 // longer performs a per-option to_string allocation.
                 let option_id = self.option_ids[idx].clone();
-                let mut option_el = div().id(option_id).px_3().py(px(6.0)).cursor_pointer();
+                let mut option_el = div()
+                    .id(option_id)
+                    .role(gpui::Role::ListBoxOption)
+                    .aria_label(option.label.clone())
+                    .aria_selected(is_selected)
+                    .px_3()
+                    .py(px(6.0))
+                    .cursor_pointer();
 
                 // Apply text size
                 option_el = match self.size {
@@ -621,8 +678,45 @@ impl Select {
                 }
 
                 option_el = option_el.child(option.label.clone());
-                dropdown = dropdown.child(option_el);
+                options_list = options_list.child(option_el);
             }
+
+            // Options scroll inside a ScrollArea so the overflow is
+            // visible (thumb) instead of a bare clipping div.
+            let (open_up, height_cap) = SELECT_PLACEMENTS.with(|placements| {
+                placements
+                    .borrow()
+                    .get(&dropdown_id)
+                    .copied()
+                    .unwrap_or((false, self.dropdown_max_height))
+            });
+            let mut dropdown = div()
+                .id((dropdown_id.clone(), "dropdown"))
+                .font_family(font_family.clone())
+                .absolute()
+                .left_0()
+                .min_w_full(); // Ensure dropdown is at least as wide as trigger
+            dropdown = if open_up {
+                dropdown.bottom_full().mb_1()
+            } else {
+                dropdown.top_full().mt_1()
+            };
+            let mut dropdown = dropdown
+                .bg(theme.dropdown_bg)
+                .border_1()
+                .border_color(theme.dropdown_border)
+                .rounded_md()
+                .shadow_lg()
+                .overflow_hidden()
+                .child(
+                    crate::scroll_area::ScrollArea::new(
+                        (dropdown_id, "dropdown-scroll"),
+                        options_list,
+                    )
+                    .max_height(px(height_cap))
+                    .track_scroll(&scroll_handle),
+                )
+                .occlude(); // Block mouse events from passing through
 
             // Backdrop overlay to catch outside clicks and close the dropdown
             let toggle_for_backdrop = on_toggle_rc.clone();
@@ -650,13 +744,20 @@ impl Select {
 
 impl RenderOnce for Select {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        // Register in accessibility tree
-        let effective_label = self
+        // Register in accessibility tree. The accessible name carries
+        // the current value ("Speaker: KEF R3") like a native combobox.
+        let base_label = self
             .aria_label
             .clone()
             .or_else(|| self.label.clone())
             .or_else(|| self.placeholder.clone())
             .unwrap_or_default();
+        let effective_label = match &self.selected_label {
+            Some(selected) if !base_label.is_empty() => {
+                SharedString::from(format!("{base_label}: {selected}"))
+            }
+            _ => base_label,
+        };
         cx.register_accessible(AccessibilityNode {
             element_id: self.id.clone(),
             label: effective_label,
@@ -664,6 +765,21 @@ impl RenderOnce for Select {
                 .state(AriaState::Expanded(self.is_open))
                 .maybe_state(self.disabled, AriaState::Disabled),
         });
+
+        // Expose the open menu's options to assistive technology
+        // (and to a11y tree snapshots in tests), one node per option.
+        if self.is_open {
+            for (idx, option) in self.options.iter().enumerate() {
+                let is_selected = self.selected.as_ref() == Some(&option.value);
+                cx.register_accessible(AccessibilityNode {
+                    element_id: self.option_ids[idx].clone(),
+                    label: option.label.clone(),
+                    props: AriaProps::with_role(AriaRole::Option)
+                        .state(AriaState::Selected(is_selected))
+                        .maybe_state(option.disabled, AriaState::Disabled),
+                });
+            }
+        }
 
         let theme = self
             .theme

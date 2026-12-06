@@ -1020,7 +1020,7 @@ fn outside_shadows(
 
 /// [`outside`] where the renderer cannot draw shadows (`platform::draws_shadows`: the wgpu
 /// renderer of iOS and tvOS), with rounded border quads and no shadow at all. Two defects in the
-/// pinned `gpui_wgpu` (sotf-3rdparties 233ef4e) make its shadows unusable: its WGSL `Shadow` is
+/// pinned `gpui_wgpu` (sotf-3rdparties 05f47ae) make its shadows unusable: its WGSL `Shadow` is
 /// 72 bytes while gpui's `scene::Shadow` is uploaded at 112 (the Rust struct gained
 /// `element_bounds`, `element_corner_radii` and `inset`), so every shadow after the first in a
 /// batch reads another one's bytes; and `fs_shadow` divides by the blur radius, so a blur of 0
@@ -1325,8 +1325,14 @@ pub fn kit_theme(
 
         border: color(LINE_2),
         border_hover: color(LINE_3),
+        // The kit's own 2 px ring inside a focused Button: the fill colour, as before the kit had
+        // this field. The focus indicator people see is the app's beam round every focusable
+        // control (`theme::beam_ring`), which stands off a Primary's fill (toolkit issue 124).
+        focus_ring: color(PLAY_FILL),
 
         font_family: SharedString::from(FACE_BODY),
+        // The figure face (Geist Mono), the app's one monospace face.
+        font_family_mono: SharedString::from(FACE_FIGURE),
 
         badge_primary_bg: color(ACCENT_SOFT),
         badge_primary_text: color(ACCENT_TEXT),
