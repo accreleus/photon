@@ -5827,6 +5827,36 @@ fn a_finished_swap_says_now_playing() {
     assert!(banner(&rig).is_none(), "news goes by itself");
 }
 
+/// A switch's banner belongs to its session: a new session (a relaunch within the banner's time)
+/// never shows the last one's "Couldn't switch".
+#[test]
+fn a_switch_banner_never_crosses_into_a_new_session() {
+    let store = Store::new();
+    let (mut rig, runtime) = hud_rig(&store);
+    rig.model.hud_summon().expect("summoned");
+    runtime.player.borrow_mut().swap = (
+        Some(quasar_client_core::player::PlaybackPhase::Playing),
+        Some("Nope.".into()),
+    );
+    rig.model.activate("hud.tab.games").expect("the section");
+    rig.model
+        .activate(&crate::elements::hud_game(uuid::Uuid::from_u128(2)))
+        .expect("a game");
+    rig.worker(0);
+    let banner = |rig: &Rig| {
+        hud_of(rig)
+            .alerts
+            .into_iter()
+            .any(|alert| alert.kind == super::hud::AlertKind::Switch)
+    };
+    assert!(banner(&rig));
+    let mut state = (*runtime.snapshot().state).clone();
+    state.session.as_mut().expect("a session").id = Some(uuid::Uuid::from_u128(0xbeef));
+    runtime.publish(state);
+    rig.model.tick();
+    assert!(!banner(&rig), "the new session starts clean");
+}
+
 /// The controller drives the summoned HUD: B steps back, RB changes section.
 #[test]
 fn a_controller_drives_the_summoned_hud() {

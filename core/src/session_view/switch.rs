@@ -8,7 +8,10 @@
 //! switch that ends without the new app says why, in the server's words when it gave some, on
 //! the scene for [`SWITCH_RESULT_MS`] and as a note that outlives it; a switch the server never
 //! finishes is given up on the screen at [`SWITCH_TIMEOUT_MS`] (it may still finish). A finished
-//! switch says "Now playing …". Copy is the web client's.
+//! switch says "Now playing …" as soon as core has the new app and it is not booting (the web
+//! client waits for `swap complete` or, booting, `app presented`; core moves the app only once
+//! the engine proved the stream carried on, which is at least as strong). The notes' copy and the
+//! timeout's line are the web client's; the scene's switching line is Photon's own.
 
 use uuid::Uuid;
 
@@ -49,6 +52,23 @@ pub struct SwitchView {
 }
 
 impl SwitchView {
+    /// The scene covers a switch still going on (switching or booting), as opposed to a result
+    /// shown for a moment: the old game is still on behind a result.
+    pub fn covers_switch(&self) -> bool {
+        matches!(
+            self.stage,
+            SwitchStage::Switching | SwitchStage::Booting { .. }
+        )
+    }
+
+    /// The scene reports a problem (a failure, or a switch given up on screen).
+    pub fn is_problem(&self) -> bool {
+        matches!(
+            self.stage,
+            SwitchStage::Failed { .. } | SwitchStage::TimedOut
+        )
+    }
+
     /// The scene's heading.
     pub fn title(&self) -> String {
         match &self.stage {
@@ -69,9 +89,10 @@ impl SwitchView {
             } if *percent > 0 => format!("Processing shaders — {percent}%"),
             SwitchStage::Booting { .. } => "Starting…".to_owned(),
             SwitchStage::Failed { message } => message.clone(),
-            SwitchStage::TimedOut => {
-                "It's taking longer than expected. It may still finish.".to_owned()
-            }
+            SwitchStage::TimedOut => "Still waiting on a confirmation from the host. The switch \
+                                      may still finish. If the host never picked it up, the \
+                                      session will end shortly."
+                .to_owned(),
         }
     }
 }
@@ -125,7 +146,7 @@ impl SwitchNote {
         }
     }
 
-    /// Whether the note reports a problem (a danger note) rather than news.
+    /// Whether the note reports a problem (a warning) rather than news.
     pub fn is_problem(&self) -> bool {
         !matches!(self, SwitchNote::NowPlaying { .. })
     }
@@ -199,7 +220,8 @@ impl Switch {
         }
         if accepted {
             self.step = Step::Accepted;
-            return SwitchUpdate::default();
+            let elapsed = now_ms.saturating_sub(self.started_ms);
+            return self.update(SwitchStage::Switching, elapsed, None);
         }
         let message = refusal(problem.unwrap_or_default());
         self.end(SwitchStage::Failed { message }, now_ms)
@@ -219,21 +241,26 @@ impl Switch {
             }
             _ => {}
         }
-        // The session ended, or went into recovery: the lifecycle's card or alert says so; the
-        // scene steps aside without a note of its own competing with it.
+        // The session ended: its card says so; the switch is over without a note of its own
+        // competing with it.
         let Some(session) = session.filter(|session| {
-            matches!(
-                session.phase,
-                PlaybackPhase::Swapping | PlaybackPhase::Playing
-            )
+            !session.phase.is_terminal() && session.phase != PlaybackPhase::Stopping
         }) else {
-            if self.step == Step::Asked && session.is_some() {
-                // Core has not answered yet; nothing has changed.
-                return self.update(SwitchStage::Switching, elapsed, None);
-            }
             self.step = Step::Done;
             return SwitchUpdate::default();
         };
+        // In recovery (a blip while the source changes is likely): the lifecycle's alert has the
+        // picture; the scene steps aside but the switch keeps its place and its clock, since core
+        // keeps the swap through recovery and may still finish it.
+        if !matches!(
+            session.phase,
+            PlaybackPhase::Swapping | PlaybackPhase::Playing
+        ) {
+            if matches!(self.step, Step::Asked | Step::Accepted) && elapsed >= SWITCH_TIMEOUT_MS {
+                return self.time_out(now_ms);
+            }
+            return SwitchUpdate::default();
+        }
         match self.step.clone() {
             Step::Asked => {
                 if elapsed >= SWITCH_TIMEOUT_MS {

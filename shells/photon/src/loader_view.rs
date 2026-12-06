@@ -338,7 +338,12 @@ pub(super) fn swap(session: &Session, swap: &crate::model::hud::SwapView, ui: &U
     div()
         .id(SharedString::from(format!("{}.swap", elements::LOADER)))
         .accessibility_id(elements::LOADER)
-        .role(gpui::Role::Status)
+        // A failure or a switch given up on interrupts; a switch going on is a status.
+        .role(if swap.is_problem() {
+            gpui::Role::Alert
+        } else {
+            gpui::Role::Status
+        })
         .aria_label(format!("{heading}. {line}"))
         .absolute()
         .top_0()

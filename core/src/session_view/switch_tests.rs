@@ -43,10 +43,13 @@ fn booting(app_id: Uuid, shader: Option<u8>) -> ActiveSession {
 
 fn accepted() -> Switch {
     let mut switch = Switch::new(NEW, "Rally Forever", T0);
+    let taken = switch.answered(true, None, T0 + 50);
     assert_eq!(
-        switch.answered(true, None, T0 + 50),
-        SwitchUpdate::default()
+        stage(&taken),
+        Some(&SwitchStage::Switching),
+        "the scene stays up"
     );
+    assert_eq!(taken.note, None);
     switch
 }
 
@@ -225,10 +228,14 @@ fn a_switch_the_server_never_finishes_is_given_up_on_screen_at_110_s() {
     );
     let late = switch.observe(Some(&swapping), T0 + SWITCH_TIMEOUT_MS);
     assert_eq!(stage(&late), Some(&SwitchStage::TimedOut));
+    let view = late.view.clone().unwrap();
+    assert_eq!(view.title(), "Still switching to Rally Forever");
     assert_eq!(
-        late.view.unwrap().title(),
-        "Still switching to Rally Forever"
+        view.line(),
+        "Still waiting on a confirmation from the host. The switch may still finish. If the host \
+         never picked it up, the session will end shortly."
     );
+    assert!(view.is_problem() && !view.covers_switch());
     assert_eq!(
         late.note.unwrap().text(),
         "Switching to Rally Forever is taking longer than expected. It may still finish. If the \
@@ -237,15 +244,47 @@ fn a_switch_the_server_never_finishes_is_given_up_on_screen_at_110_s() {
 }
 
 #[test]
-fn a_session_that_ends_or_drops_mid_switch_leaves_it_to_the_lifecycle() {
+fn a_session_that_ends_mid_switch_leaves_it_to_the_lifecycle() {
     let mut ended = accepted();
     assert_eq!(ended.observe(None, T0 + 2_000), SwitchUpdate::default());
     assert!(ended.is_done());
-    let mut dropped = accepted();
-    let reattaching = session(PlaybackPhase::Reattaching, OLD, Some("swapping"));
+    let mut stopped = accepted();
+    let failed = session(PlaybackPhase::Failed, OLD, None);
     assert_eq!(
-        dropped.observe(Some(&reattaching), T0 + 2_000),
+        stopped.observe(Some(&failed), T0 + 2_000),
         SwitchUpdate::default()
     );
-    assert!(dropped.is_done());
+    assert!(stopped.is_done());
+}
+
+/// A blip mid-switch: the scene steps aside for the recovery's alert, the switch keeps its place,
+/// and core finishing it afterwards still says "Now playing".
+#[test]
+fn a_blip_mid_switch_steps_the_scene_aside_and_the_switch_carries_on() {
+    let mut switch = accepted();
+    let reattaching = session(PlaybackPhase::Reattaching, OLD, Some("swapping"));
+    assert_eq!(
+        switch.observe(Some(&reattaching), T0 + 2_000),
+        SwitchUpdate::default()
+    );
+    assert!(switch.in_flight(), "the switch keeps its place");
+    let back = switch.observe(
+        Some(&session(PlaybackPhase::Swapping, OLD, Some("swapping"))),
+        T0 + 4_000,
+    );
+    assert_eq!(stage(&back), Some(&SwitchStage::Switching));
+    let done = switch.observe(
+        Some(&session(PlaybackPhase::Playing, NEW, Some("swap complete"))),
+        T0 + 6_000,
+    );
+    assert!(matches!(done.note, Some(SwitchNote::NowPlaying { .. })));
+}
+
+#[test]
+fn the_timeout_runs_through_a_blip() {
+    let mut switch = accepted();
+    let reattaching = session(PlaybackPhase::Reattaching, OLD, Some("swapping"));
+    let late = switch.observe(Some(&reattaching), T0 + SWITCH_TIMEOUT_MS);
+    assert_eq!(stage(&late), Some(&SwitchStage::TimedOut));
+    assert!(matches!(late.note, Some(SwitchNote::TakingLonger { .. })));
 }

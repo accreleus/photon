@@ -138,9 +138,15 @@ fn alerts(alerts: &[Alert], at_bottom: bool, ui: &Ui, cx: &mut App) -> gpui::Sta
             card.into_any_element()
         });
     }
+    // Good news only ("Now playing"): announced politely, as a status; anything else interrupts.
+    let news_only = alerts.iter().all(|alert| alert.tone == Tone::Success);
     div()
         .id("hud-alerts")
-        .role(gpui::Role::Alert)
+        .role(if news_only {
+            gpui::Role::Status
+        } else {
+            gpui::Role::Alert
+        })
         .absolute()
         .when(!at_bottom, |host| host.top(len(m::EDGE_INSET)))
         .when(at_bottom, |host| host.bottom(len(m::EDGE_INSET)))

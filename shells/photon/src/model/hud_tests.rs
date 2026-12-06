@@ -724,17 +724,6 @@ fn a_verdict_has_a_plain_short_reading() {
 }
 
 #[test]
-fn swap_refusals_are_said_in_words() {
-    assert!(swap_refusal(Some("home_not_provisioned"), "x").contains("library isn't set up"));
-    assert_eq!(
-        swap_refusal(Some("parent_app_disabled"), ""),
-        "That app has been disabled by an admin."
-    );
-    assert_eq!(swap_refusal(None, ""), "Could not switch apps.");
-    assert_eq!(swap_refusal(Some("other"), "Nope."), "Nope.");
-}
-
-#[test]
 fn the_pill_keeps_the_actions_and_the_bar_adds_the_sections() {
     let mut view = crate::model::fixture::hud_view();
     view.level = Level::Pill;
