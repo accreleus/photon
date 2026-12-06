@@ -2311,9 +2311,9 @@ fn form(
 /// `targets` in order, wrapping round; from a control outside them (a dialog's own handle) Down
 /// goes to the first. Otherwise `body` as it is.
 ///
-/// Not the kit's `FocusGroup`: that one can be sized now (gpui-toolkit issue 125, fixed), but it
-/// moves along one axis, takes Tab, Home and End (the form's `FocusTrap` owns Tab) and draws its
-/// own ring and flex layout. This keeps both axes and leaves Tab alone, with the kit's index step
+/// Not the kit's `FocusGroup`: that one can be sized now (gpui-toolkit issue 125, fixed), and a
+/// one-column grid of it would move with all four arrows, but it takes Tab, Home and End (the
+/// form's `FocusTrap` owns Tab) and adds its own focus handle, ring and flex layout. This keeps both axes and leaves Tab alone, with the kit's index step
 /// (`FocusGroup::target_index`, public since that fix). `fill` sizes this wrapper to its parent,
 /// for screens that fill the window.
 fn arrow_cycle(

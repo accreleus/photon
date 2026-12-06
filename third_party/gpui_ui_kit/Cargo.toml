@@ -1,5 +1,5 @@
 # Vendored from pierreaubert/gpui-toolkit, crates/gpui-ui-kit, at 7cf1a4d (the rev
-# shells/photon/Cargo.toml pins), for Photon's one local change: see PHOTON.md. The
+# shells/photon/Cargo.toml pins), for Photon's delta: see PHOTON.md. The
 # workspace-inherited fields and dependencies are written out; the toolkit's sibling crates name
 # the same git URL and rev Photon does, so they are the locked ones. Examples, tests and benches
 # are not copied.

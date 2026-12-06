@@ -364,9 +364,9 @@ block = { git = "https://github.com/pierreaubert/sotf-3rdparties", rev = "5a4634
 [patch."https://github.com/pierreaubert/sotf-3rdparties"]
 sotf-gpui-toolkit-gpui-macos = { path = "../../third_party/gpui_macos" }
 
-# The toolkit's component library, vendored at the `rev` above (7cf1a4d) with one local change:
-# its Button, Input and Checkbox now carry their element id as the native `AXIdentifier`, and a
-# Button's `render` sets its role and name on the native element (council round 1: VoiceOver and
+# The toolkit's component library, vendored at the `rev` above (7cf1a4d) with Photon's delta
+# (PHOTON.md); among it, its Button, Input and Checkbox now carry their element id as the native
+# `AXIdentifier`, and a Button's `render` sets its role and name on the native element (council round 1: VoiceOver and
 # UI automation could not find or name them). `third_party/gpui_ui_kit/PHOTON.md` has the delta,
 # the upstream text and when to drop it. Moving the `rev` means re-vendoring at the new commit.
 [patch."https://github.com/pierreaubert/gpui-toolkit"]
