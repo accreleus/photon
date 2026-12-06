@@ -71,7 +71,9 @@ impl LumaImage {
             return None;
         }
         let data = rgba
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .take(width * height)
             .map(|p| luma(p[0], p[1], p[2]))
             .collect();

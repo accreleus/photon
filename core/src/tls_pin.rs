@@ -83,8 +83,8 @@ pub fn parse_pin(pin: &str) -> Result<[u8; 32], String> {
         ));
     }
     let mut out = [0_u8; 32];
-    for (byte, pair) in out.iter_mut().zip(digits.chunks_exact(2)) {
-        *byte = (hex_value(pair[0])? << 4) | hex_value(pair[1])?;
+    for (byte, [high, low]) in out.iter_mut().zip(digits.as_chunks::<2>().0) {
+        *byte = (hex_value(*high)? << 4) | hex_value(*low)?;
     }
     Ok(out)
 }

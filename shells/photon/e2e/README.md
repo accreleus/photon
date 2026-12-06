@@ -10,11 +10,11 @@ A member of the `shells/photon` workspace (it shares the lock and runs `fake-qua
 
 ## Run
 
-From `shells/photon`, the Metal toolchain and Rust 1.96.0 at hand, on the Mac's own screen (the
+From `shells/photon`, the Metal toolchain and Rust 1.100.0 at hand, on the Mac's own screen (the
 app opens a real window; screenshots need the window server):
 
 ```sh
-cargo +1.96.0 build --locked -p photon-e2e
+cargo +1.100.0 build --locked -p photon-e2e
 ./target/debug/photon-e2e run smoke-offline              # a shipped plan, by name
 ./target/debug/photon-e2e run failures-offline --app ../../build/photon-e2e-app/offline/Photon.app
 ./target/debug/photon-e2e run path/to/plan.json --out /some/new/dir

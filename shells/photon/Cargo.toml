@@ -232,10 +232,10 @@ gpui = { package = "sotf-gpui-toolkit-gpui", git = "https://github.com/pierreaub
 # The toolkit's component library, pinned by `rev`. `vello` (its default) is the GPU chart path
 # and nothing here draws charts.
 #
-# eb292cf is the newest toolkit commit that builds on Rust 1.96.0, the version CI pins: the next
+# eb292cf was the newest toolkit commit that built on Rust 1.96.0, CI's pin before 1.100.0: the next
 # one (25128c2, "fix: linux integration", 2026-11-14) rewrites `Option::map(..).unwrap_or_default()`
 # as `Option::map_or_default`, which is unstable before Rust 1.97 and breaks `gpui-d3rs` and
-# `gpui-ui-kit` themselves. Move this rev forward together with the pinned toolchain.
+# `gpui-ui-kit` themselves. CI now pins 1.100.0, so this rev can move forward in its own change.
 gpui-ui-kit = { git = "https://github.com/pierreaubert/gpui-toolkit", rev = "eb292cf5b114b190cd0bd053203d8fa9b44e75c6", default-features = false }
 # `O_NOFOLLOW`/`O_NONBLOCK` for reading the list and an exclusive rename for setting a bad one
 # aside (`platform::posix`). Already in the graph (the same 0.2 every crate here uses); no new

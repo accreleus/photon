@@ -28,7 +28,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  RUST_TOOLCHAIN: 1.96.0
+  RUST_TOOLCHAIN: 1.100.0
   CARGO_ABOUT_VERSION: 0.9.3
 
 jobs:

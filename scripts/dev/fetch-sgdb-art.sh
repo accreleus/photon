@@ -39,5 +39,5 @@ for i in "${!args[@]}"; do
     esac
 done
 
-(cd "$ROOT/shells/photon" && cargo +1.96.0 build --locked --release -p fake-quasar --bin fake-quasar-sgdb >&2)
+(cd "$ROOT/shells/photon" && cargo +1.100.0 build --locked --release -p fake-quasar --bin fake-quasar-sgdb >&2)
 exec "$ROOT/shells/photon/target/release/fake-quasar-sgdb" "$@"

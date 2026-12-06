@@ -13,13 +13,13 @@
 # therefore keeps the base's bytes exactly, and the diff holds only the screens that changed.
 # Commit the whole directory after.
 #
-# Needs: macOS with the Metal toolchain, the Rust toolchain CI pins (1.96.0, override with
+# Needs: macOS with the Metal toolchain, the Rust toolchain CI pins (1.100.0, override with
 # PHOTON_RUST_TOOLCHAIN), and the base ref fetched (git fetch origin).
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SHELL_DIR="$REPO_ROOT/shells/photon"
-TOOLCHAIN="${PHOTON_RUST_TOOLCHAIN:-1.96.0}"
+TOOLCHAIN="${PHOTON_RUST_TOOLCHAIN:-1.100.0}"
 BASE="${PHOTON_SNAPSHOT_BASE:-origin/develop}"
 SET="docs/evidence/gpui-screens"
 

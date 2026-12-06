@@ -36,13 +36,13 @@ RUN dnf install -y --setopt=install_weak_deps=False \
         pkgconf-pkg-config \
     && dnf clean all && rm -rf /var/cache/dnf
 
-# The base image pins Rust 1.94; Photon's Cargo.lock resolves crates that need 1.96 (kstring
+# The base image pins Rust 1.94; Photon's Cargo.lock resolves crates that need newer (kstring
 # 2.0.4 among them), and downgrading the lock to suit one container would change what every other
 # build compiles. Match the workspace's own toolchain instead.
-ENV RUSTUP_TOOLCHAIN=1.96.0
-RUN rustup toolchain install 1.96.0 --profile minimal \
-    && rustup component add clippy rustfmt --toolchain 1.96.0 \
-    && rustup default 1.96.0 \
+ENV RUSTUP_TOOLCHAIN=1.100.0
+RUN rustup toolchain install 1.100.0 --profile minimal \
+    && rustup component add clippy rustfmt --toolchain 1.100.0 \
+    && rustup default 1.100.0 \
     && rustc --version
 
 # PipeWire, providing the PulseAudio server API, so the audio branch has a device to open. The

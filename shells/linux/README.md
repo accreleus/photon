@@ -38,7 +38,7 @@ src/
 Builds happen in the container, on gpu-test — never against a host toolchain. The image is derived
 from Quasar's node-agent build image, which carries a from-source GStreamer 1.28.4 under
 `/opt/gst`; `Dockerfile.dev` adds the GTK4 toolchain, `gtk4paintablesink` (Fedora's
-`gstreamer1-plugin-gtk4`), weston, and Rust 1.96.0 — the base image's 1.94 cannot read this
+`gstreamer1-plugin-gtk4`), weston, and Rust 1.100.0 — the base image's 1.94 cannot read this
 crate's `Cargo.lock`.
 
 Note the working directory: `-w /src/shells/linux`, not `/src`. This crate is its own workspace,
@@ -61,7 +61,7 @@ docker run --rm -v "$PWD:/src" -w /src/shells/linux photon-linux-dev:latest \
 
 Verified inside `photon-linux-dev:latest` on gpu-test: GStreamer 1.28.4, `gtk4paintablesink` 0.14.4,
 `nvh264dec` / `nvh265dec` / `nvav1dec` present, `pulsesink` / `pulsesrc` present, GTK 4.20.4,
-libadwaita 1.8.7, Rust 1.96.0 (pinned by `Dockerfile.dev`). **PipeWire elements are not in this
+libadwaita 1.8.7, Rust 1.100.0 (pinned by `Dockerfile.dev`). **PipeWire elements are not in this
 image** (`pipewiresink` /
 `pipewiresrc` are absent), so the engine's audio path falls back to PulseAudio; there is also no
 VA-API and no `avdec_*` software fallback, so this image decodes on NVIDIA or not at all.

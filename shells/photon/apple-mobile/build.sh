@@ -29,7 +29,7 @@
 # --fake-engine (debug only): every player is built with core's fake engine instead (loader steps,
 # then synthetic frames, no network), for the `launch` seed. GStreamer is not linked.
 #
-# Rust: the stable toolchain (Photon's pinned 1.96.0 has no iOS/tvOS std installed on the build
+# Rust: the stable toolchain (Photon's pinned 1.100.0 has no iOS/tvOS std installed on the build
 # Mac; the tvOS targets are tier 2 with a prebuilt std on current stable). Needs xcodegen.
 # Output: apple-mobile/xcode/build/<platform>/Build/Products/{Debug,Release}-<sdk>/Photon.app
 # (--device: xcode/build/<platform>-device/Build/Products/{Debug,Release}-<iphoneos|appletvos>/Photon.app)

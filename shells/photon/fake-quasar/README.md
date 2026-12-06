@@ -13,7 +13,7 @@ repository root, `fixtures/fake-quasar/`, beside the other recorded fixtures.
 
 ```sh
 cd shells/photon
-cargo +1.96.0 run --locked -p fake-quasar
+cargo +1.100.0 run --locked -p fake-quasar
 # {"api":"https://127.0.0.1:53124","tls_sha256":"9f3c…","token":"fake-…"}
 ```
 
@@ -93,7 +93,7 @@ Every image is smaller than the smallest `w`, so every `w` gets the original (th
 They are drawn, not downloaded: `src/artwork.rs` draws them from a seed, and
 
 ```sh
-cargo +1.96.0 run --locked -p fake-quasar --bin fake-quasar-artwork   # rewrites fixtures/fake-quasar/artwork
+cargo +1.100.0 run --locked -p fake-quasar --bin fake-quasar-artwork   # rewrites fixtures/fake-quasar/artwork
 ```
 
 writes the same bytes again and prints which app gets which file. `tests/fixtures.rs` fails if the
@@ -326,7 +326,7 @@ URLs are on `127.0.0.1`, e-mail domains end in `.example`.
 
 ```sh
 cd shells/photon
-cargo +1.96.0 test --locked -p fake-quasar
+cargo +1.100.0 test --locked -p fake-quasar
 ```
 
 `tests/fixtures.rs`: the contract check above and the artwork. `tests/server.rs`: the fake started
