@@ -20,11 +20,8 @@
 //! - [`playout`] — the engine-neutral adaptive receiver playout (jitter-buffer) policy.
 //! - [`delay_budget`] — the same question for audio: how much delay each stage of the audio path
 //!   holds relative to the video playout target, answered as the depths the engine programs.
-//! - [`ffi_player`] — the UniFFI boundary for [`player`]: one object, three calls (`state`,
-//!   `dispatch`, `send_input`).
-//! - [`ffi`] — the stateless FFI helpers a shell measures and converts with (versions, input and
-//!   keymap conversion, the health classifier, the device probe). The lifecycle it used to export
-//!   lives in [`player`].
+//! - [`ffi_media`] — the media runtime setup and the audio-device lists a shell calls (plain Rust
+//!   functions; the name is historical).
 //! - [`logging`] — diagnostic lines on stderr that cannot panic ([`log_line!`]).
 
 // Log through `log_line!`: `eprintln!` panics when stderr cannot be written.
@@ -47,15 +44,10 @@ pub mod control;
 pub mod delay_budget;
 /// NCR-15 — the redacted, inspectable diagnostic bundle.
 pub mod diagnostics;
-pub mod ffi;
-/// P06-097 — the FFI mirror of the Player's account state and actions.
-pub mod ffi_account;
-pub mod ffi_player;
 pub mod health;
 pub mod input;
 pub mod input_capture;
 pub mod keymap;
-pub mod launch_options;
 pub mod launch_outcome;
 pub mod logging;
 pub mod media;
@@ -158,10 +150,6 @@ pub const CLIENT_VERSION: &str = concat!(
 /// The crate version as built, pre-release suffix included (`0.6.0-alpha.1`). For people
 /// (diagnostics, error text), never for the wire: see [`CLIENT_VERSION`].
 pub const CLIENT_BUILD_VERSION: &str = env!("CARGO_PKG_VERSION");
-
-// Wire up the UniFFI scaffolding for the proc-macro-exported items (see `ffi`). This emits the
-// FFI entry points + metadata `uniffi-bindgen` reads to generate the Swift/Kotlin bindings.
-uniffi::setup_scaffolding!();
 
 #[cfg(test)]
 mod tests {

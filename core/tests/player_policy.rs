@@ -887,7 +887,7 @@ impl Rig {
     }
 
     /// Like `Rig::new`, but the `Player` is armed with `expect_shell_surface` — the real shell's
-    /// own construction path (`FfiPlayer::new`), which waits for the shell to call
+    /// own construction path, which waits for the shell to call
     /// `attach_surface` before ever issuing `Attach`. `Rig::new`'s plain construction instead
     /// matches every direct `Player::new` caller that is not a shell (`quasar-harness` included):
     /// an explicitly headless, already-final `NativeSurface`, attaching on the spot — see
@@ -899,8 +899,8 @@ impl Rig {
         let cancel_on_launch = control.cancel_on_launch.clone();
         let gate = control.session_gate.clone();
         let runtime = CandidateRuntime {
-            // The real shell's placeholder (`NativeSurface::headless(1, 1)`, see
-            // `ffi_player.rs`'s `FfiPlayer::new`) rather than `with_candidate`'s deliberately-
+            // The real shell's placeholder (`NativeSurface::headless(1, 1)`)
+            // rather than `with_candidate`'s deliberately-
             // sized one — distinguishing the two is the whole point of this rig.
             surface: NativeSurface::headless(1, 1),
             clock: Arc::new(SystemMeasurementClock::new()),

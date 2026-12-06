@@ -1,8 +1,7 @@
 # Quasar native client — Cargo workspace.
 # `core` is the shared Rust policy and media-contract crate; `harness` is the
-# candidate-neutral conformance and measurement runner. Native UI shells
-# (SwiftUI / Compose / egui) live under `shells/` and consume `core` via UniFFI — the
-# Apple/Android shells are not Cargo crates, so they are not workspace members.
+# candidate-neutral conformance and measurement runner. The GPUI shell lives under
+# `shells/photon` with its own workspace and links `core` directly.
 [workspace]
 resolver = "2"
 members = ["core", "harness"]

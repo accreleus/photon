@@ -2,7 +2,7 @@
 //!
 //! This module used to carry `MediaSession` — a second driver of the media pipeline, with its own
 //! lifecycle FSM (`session.rs`), its own observer bridge, and its own callback interface, all of it
-//! ordered step by step from Swift. That is exactly the "callers orchestrate protocol steps
+//! ordered step by step from the shell. That is exactly the "callers orchestrate protocol steps
 //! themselves" pattern the architecture reset forbids, and the engine it drove is the same engine
 //! [`crate::player::Player`] owns. It is deleted, along with the legacy FSM it reported through.
 //!
@@ -18,13 +18,11 @@
 
 /// Typed result from the bundle-native media construction probe.
 ///
-/// Exported unconditionally, like `list_audio_output_devices` below (see that function's own
-/// note): a shell that links a default-features build of this crate (no native media engine,
-/// e.g. today's iOS build) must still get the same FFI surface, or its Swift bindings would
-/// declare a symbol the linked native library does not export -- which UniFFI's own checksum
-/// contract-verification checks at module init, not lazily on first call. `ok: false` reports
-/// "no media engine in this build" rather than the struct or the function being absent.
-#[derive(Debug, Clone, uniffi::Record)]
+/// Defined unconditionally, like `list_audio_output_devices` below (see that function's own
+/// note): a shell built against a default-features build of this crate (no native media engine)
+/// still compiles against the same surface. `ok: false` reports "no media engine in this build"
+/// rather than the struct or the function being absent.
+#[derive(Debug, Clone)]
 pub struct FfiMediaRuntimeProbe {
     /// Whether every required bundled media branch was constructed successfully.
     pub ok: bool,
@@ -40,7 +38,6 @@ pub struct FfiMediaRuntimeProbe {
 /// already started by then — see `configure_plugin_environment` for what that leaves open.
 /// Idempotent, and a no-op in an unpackaged developer build -- and now, same reason as
 /// `FfiMediaRuntimeProbe` above, in a build with no media engine linked at all.
-#[uniffi::export]
 pub fn prepare_media_runtime() {
     #[cfg(feature = "gstreamer-macos")]
     {
@@ -48,8 +45,8 @@ pub fn prepare_media_runtime() {
     }
 }
 
-/// One selectable audio output device, mirrored across the FFI as a UniFFI **Record**.
-#[derive(Debug, Clone, uniffi::Record)]
+/// One selectable audio output device, as a shell sees it.
+#[derive(Debug, Clone)]
 pub struct FfiAudioDevice {
     /// Stable device id: the CoreAudio UID on Apple, the PipeWire `node.name` (or PulseAudio's
     /// sink/source name) on Linux. This — not the display name and not a numeric id — is what the shell
@@ -73,7 +70,6 @@ pub struct FfiAudioDevice {
 /// list rather than as a missing symbol the shell fails to link against. Returns an empty list
 /// rather than an error when the device provider is unavailable — a missing picker is a worse
 /// failure mode than a short one.
-#[uniffi::export]
 pub fn list_audio_output_devices() -> Vec<FfiAudioDevice> {
     #[cfg(any(
         feature = "gstreamer-macos",
@@ -92,9 +88,8 @@ pub fn list_audio_output_devices() -> Vec<FfiAudioDevice> {
 /// The audio **input** devices the system offers (NCR-14, microphone device picker) -- mirrors
 /// `list_audio_output_devices` exactly (same record shape, same "empty list, never an error"
 /// contract), just the other `AudioDirection`. Kept as a separate free function rather than a
-/// `direction` parameter so both stay simple, uniffi-friendly, order-independent calls from the
+/// `direction` parameter so both stay simple, simple, order-independent calls from the
 /// shell's Settings -> Audio picker code.
-#[uniffi::export]
 pub fn list_audio_input_devices() -> Vec<FfiAudioDevice> {
     #[cfg(any(
         feature = "gstreamer-macos",
@@ -134,7 +129,6 @@ fn devices(direction: crate::media_gstreamer::AudioDirection, label: &str) -> Ve
 }
 
 /// Run a bundle-native media construction probe without opening a Quasar session.
-#[uniffi::export]
 pub fn media_runtime_probe() -> FfiMediaRuntimeProbe {
     #[cfg(feature = "gstreamer-macos")]
     {
@@ -193,7 +187,7 @@ mod audio_device_tests {
 
     /// The real device-enumeration coverage (mirrored Input/Output shape, at-most-one default)
     /// lives in `media_gstreamer`'s own tests, which run against whatever audio devices the
-    /// build host actually has. This only proves the FFI wrapper doesn't panic and returns the
+    /// build host actually has. This only proves the wrapper doesn't panic and returns the
     /// same `Vec<FfiAudioDevice>` shape `list_audio_output_devices` does, on every build -- the
     /// no-engine branch always executes in a default-feature `cargo test`.
     #[test]

@@ -123,15 +123,16 @@ PCFILE
     candidate="$root/build/tvos-deps/photon-applemedia/$applemedia_slice/libphotonapplemedia.a"
     [ -f "$candidate" ] && patched="$candidate"
   fi
-  # What libGStreamer.a's objects need from the SDK (the list the Swift tvOS shell linked, plus
+  # What libGStreamer.a's objects need from the SDK (the list the retired Swift tvOS shell linked, plus
   # OpenGLES for the archive's GL plugin, which the stock plugin registry pulls in).
   sdk_libs="-framework AVFoundation -framework AudioToolbox -framework CoreAudio -framework CoreMedia -framework CoreVideo -framework VideoToolbox -framework OpenGLES -framework UIKit -lc++ -lz -liconv -lresolv $platform_libs"
   media_ldflags="-L$gst -lGStreamer $sdk_libs"
-  # Cargo also builds core's `cdylib` (its UniFFI crate type) as a dependency, and that dylib is
-  # linked for real: give its link the same SDK libraries, or it fails on CoreMedia's symbols.
-  # Nothing here ships: the app links the staticlib.
+  # Core used to be built as a `cdylib` too (its UniFFI crate type), whose link needed these SDK
+  # libraries; that crate type is gone. The flags are kept for any other link step Cargo runs here
+  # (not re-verified on a device or simulator after the UniFFI removal). Nothing here ships: the
+  # app links the staticlib.
   # With the patched applemedia, core registers it under its renamed entry point
-  # (`gst_plugin_photonapplemedia_register`), so that dylib's link needs the archive as well.
+  # (`gst_plugin_photonapplemedia_register`), so such a link needs the archive as well.
   link_args=""
   [ -n "$patched" ] && link_args="-C link-arg=$patched"
   for flag in $sdk_libs; do link_args="$link_args -C link-arg=$flag"; done

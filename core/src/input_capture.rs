@@ -65,9 +65,7 @@
 //!   `absolute_motion_contained`, the only shell that had one.
 //! - **Buttons.** [`crate::keymap::button_from_macos`]: 0 left `0x110`, 1 right `0x111`, 2 to 7
 //!   onto `0x112..=0x117`; other numbers are swallowed and not sent. The one table (core stopped
-//!   at 4, the Swift shell at 7; the Swift range is kept). It is also exported over FFI
-//!   (`ffi::button_from_macos`) and maps 5 to 7 there too, on purpose; the macOS Swift shell
-//!   does not call it (its own `MouseButtonMapping.swift` already maps up to 7). A button-up is sent only when its
+//!   at 4, the retired Swift shell at 7; the Swift range is kept). A button-up is sent only when its
 //!   press was (see "Releases" below).
 //! - **Scroll.** [`crate::keymap::scroll_units`]: precise deltas 1:1, line deltas × 40, sign
 //!   unchanged, never rounded, and an event that is zero on both axes is not sent: the macOS

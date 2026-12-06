@@ -6,35 +6,18 @@ license.workspace = true
 repository.workspace = true
 description = "Shared Rust core for the Quasar native client (protocol, orchestration, media trait)."
 
-# The core is consumed three ways: as a Rust `lib` by the harness (P9-09) and any Rust
-# shell (egui), and as a `staticlib`/`cdylib` by the UniFFI-bound native shells (SwiftUI on
-# Apple, Compose on Android). UniFFI needs the dynamic + static archives; the plain `lib`
-# keeps `cargo test` / `cargo check` and downstream Rust crates (the harness) working.
+# The core is a plain Rust library, consumed by the harness (P9-09) and by the GPUI shell.
 [lib]
 name = "quasar_client_core"
-crate-type = ["lib", "staticlib", "cdylib"]
-
-# A tiny binary that drives `uniffi-bindgen` against this crate's own proc-macro metadata.
-# Run as `cargo run --features cli --bin uniffi-bindgen -- …` (see scripts/build/build-ios-core.sh).
-# This is the canonical proc-macro-mode bindgen entrypoint — it pins the generator to the
-# exact `uniffi` version this crate links, so a global `uniffi-bindgen` cannot drift from it.
-[[bin]]
-name = "uniffi-bindgen"
-path = "src/bin/uniffi_bindgen.rs"
-required-features = ["cli"]
 
 [lints]
 workspace = true
 
 [features]
-# `cli` builds the `uniffi-bindgen` helper binary (pulls in uniffi's bindgen tooling). Off by
-# default so a plain `cargo build` / `cargo test` of the library stays lean.
-cli = ["uniffi/cli"]
-
 # The control-plane HTTP transport (`control_http`): a blocking `reqwest` client built over the
 # core's own trust policy (`tls_pin`), redirect rule (`server_url::is_allowed_redirect`) and
 # plain-HTTP gate, plus the certificate review a server is added with. For Rust shells and the
-# harness; the UniFFI shells bring their own transport through `FfiHttpTransport`.
+# harness.
 http-client = ["dep:reqwest"]
 
 # The library's artwork (`artwork`): which image a tile shows, at which `?w=`, and the cache that
@@ -126,11 +109,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 regress = "0.11.1"
 thiserror = "2"
-uniffi = { version = "0.31" }
 
 # Types the generated OpenAPI models (`api::generated`, Track A3) render `format: uuid` and
 # `format: date-time` fields as. Pure-Rust, no system deps; both carry `serde` so the models
-# round-trip on the wire. Converted to `String` at the UniFFI boundary (see `control`/`ffi`).
+# round-trip on the wire. Converted to `String` where a shell needs one.
 uuid = { version = "1", features = ["serde", "v4"] }
 # Wipes the passwords a change carries when the policy drops them (P06-097). Already in the
 # graph through rustls; pure Rust, no default features needed.

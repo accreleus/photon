@@ -3315,9 +3315,9 @@ impl Player {
 
     /// Opt into the surface-attach wait (see [`SURFACE_ATTACH_GRACE_MS`]).
     ///
-    /// For a real shell only: `FfiPlayer` calls this, because its `runtime.surface` at
-    /// construction is a placeholder the shell has not had a chance to replace yet (`PlayView`
-    /// mounts only after `dispatch(Launch)` publishes the session this same call is issuing).
+    /// For a real shell only: it calls this, because the `runtime.surface` at construction is a
+    /// placeholder the shell has not had a chance to replace yet (the picture mounts only after
+    /// `dispatch(Launch)` publishes the session this same call is issuing).
     /// `quasar-harness` and every other caller that builds a `Player` directly must not call
     /// this — they hand `Player::new` an already-decided, deliberately headless
     /// `NativeSurface::headless(width, height)` at construction (real dimensions, not the `(1,
@@ -9110,8 +9110,8 @@ fn resolve_profile_eligibility(
 }
 
 /// Whether this device confirmed it decodes `rung`: its codec, at a nonzero height no taller than
-/// that codec's confirmed bound. The same bound `Player::launch_manual` and the shells' launch
-/// options (`launch_options::selectable`) enforce.
+/// that codec's confirmed bound. The same bound `Player::launch_manual` and the shell's launch
+/// options enforce.
 fn rung_fits_decoder(
     rung: &ProfileRung,
     decodable: Option<crate::capability::CodecMap>,
