@@ -38,7 +38,7 @@ Paths are under `shells/photon/` unless stated.
 | Home, Continue playing | yes | `src/home_view.rs` |
 | Command palette (⌘K quick launcher) | yes | `src/library_view.rs`, `src/model/browse.rs` |
 | App detail page, per-device profile eligibility | yes | `src/game_view.rs`, `src/model/game.rs` |
-| Manual launch options (codec, frame rate, resolution), remembered per server, account and game | yes | `src/model/launch_options.rs`; policy in `core::launch_options` |
+| Manual launch options (codec, frame rate, resolution), remembered per server, account and game | yes | `src/model/launch_options.rs`; policy in `core::capability` and `core::player` (`ProfileOption`, `ProfilePreferences`) |
 | "Request high profile" setting | no | Replaced by the launch options and the account's default launch profile |
 | Resumable session, resume instead of relaunch | yes | `src/model/account.rs` (`resume`, `end`), `src/model/session_life.rs` |
 | Stale-session cleanup on launch | partial | Core's player owns it; the shell has no separate step. Not re-verified |

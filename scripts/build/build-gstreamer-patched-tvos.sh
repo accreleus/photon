@@ -26,7 +26,7 @@
 #
 # Output: build/tvos-deps/photon-applemedia/<slice>/libphotonapplemedia.a for the device slice
 # (tvos-arm64) and the simulator slice (tvos-arm64-simulator), plus a `recipe` file naming the
-# source and patch hashes. build-tvos-core.sh links it into the core when present.
+# source and patch hashes. shells/photon/apple-mobile/build.sh links it into the core when present.
 #
 # Requires: Xcode with the tvOS SDKs, meson (>= 1.4), ninja, pkg-config, python3 (brew install
 # meson ninja pkg-config), and glib-mkenums on PATH (Homebrew's glib provides it).
@@ -235,4 +235,4 @@ build_slice tvos-arm64_x86_64-simulator tvos-arm64-simulator appletvsimulator \
 
 recipe >"$OUT/recipe"
 log "done: patched applemedia for tvOS in $OUT (recipe in $OUT/recipe)"
-echo "    Next: scripts/build/build-apple-core.sh links it into the tvOS core."
+echo "    Next: shells/photon/apple-mobile/build.sh links it into the tvOS app."

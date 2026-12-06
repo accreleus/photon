@@ -88,7 +88,7 @@ pub fn list_audio_output_devices() -> Vec<FfiAudioDevice> {
 /// The audio **input** devices the system offers (NCR-14, microphone device picker) -- mirrors
 /// `list_audio_output_devices` exactly (same record shape, same "empty list, never an error"
 /// contract), just the other `AudioDirection`. Kept as a separate free function rather than a
-/// `direction` parameter so both stay simple, simple, order-independent calls from the
+/// `direction` parameter so both stay simple, order-independent calls from the
 /// shell's Settings -> Audio picker code.
 pub fn list_audio_input_devices() -> Vec<FfiAudioDevice> {
     #[cfg(any(

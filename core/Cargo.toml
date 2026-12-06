@@ -64,7 +64,7 @@ gstreamer-macos = [
     "dep:gst-rtp",
 ]
 
-# tvOS only: register Photon's patched `applemedia` (linked by scripts/build/build-tvos-core.sh from
+# tvOS only: register Photon's patched `applemedia` (linked by shells/photon/apple-mobile/build.sh from
 # scripts/build/build-gstreamer-patched-tvos.sh) instead of the official framework's stock plugin.
 tvos-patched-applemedia = ["gstreamer-macos"]
 

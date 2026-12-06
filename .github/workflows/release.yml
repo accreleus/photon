@@ -252,12 +252,61 @@ jobs:
           BUILD_DIR: ${{ runner.temp }}/macos-build
         run: bash scripts/release/package-macos.sh
 
+      # ── 6b. Corresponding source of the bundled LGPL GStreamer runtime ────────────────
+      # Same step as alpha-release.yml: the source goes out from the same place as the binaries.
+      - name: Gather the GStreamer runtime's corresponding source
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_FROM_API: '1'
+          VERSION: ${{ env.RELEASE_VERSION }}
+        run: |
+          set -euo pipefail
+          # LGPL-2.1 section 4: the source of the bundled libraries goes out from the same place as
+          # the binaries. This is it, attached to the release beside the .dmg.
+          SRC="$RUNNER_TEMP/Photon-$VERSION-macos-gstreamer-source"
+          mkdir -p "$SRC/homebrew-cache" "$SRC/homebrew-formulae" "$SRC/photon-applemedia"
+          packages=()
+          while IFS=$'\t' read -r package _; do
+            [[ -n "$package" && "$package" != \#* ]] && packages+=("$package")
+          done < docs/licenses/gstreamer-macos-runtime.tsv
+          # Each pinned formula's source archive, resources (gst-plugins-rs for gstreamer) and
+          # patches, checksum-verified by brew; and the formulae themselves, which are the build
+          # scripts.
+          HOMEBREW_CACHE="$SRC/homebrew-cache" brew fetch --build-from-source --retry "${packages[@]}"
+          for package in "${packages[@]}"; do
+            cp "$(brew formula "$package")" "$SRC/homebrew-formulae/"
+          done
+          # The modified plugin: upstream gst-plugins-bad, Photon's patches and the build script.
+          LOCK=docs/licenses/gstreamer-macos-release-lock.json
+          url="$(jq -r '.patched_plugins.applemedia.source.url' "$LOCK")"
+          sha="$(jq -r '.patched_plugins.applemedia.source.sha256' "$LOCK")"
+          curl -fsSL --retry 3 "$url" -o "$SRC/photon-applemedia/$(basename "$url")"
+          echo "$sha  $SRC/photon-applemedia/$(basename "$url")" | shasum -a 256 -c -
+          cp third_party/patches/gst-plugins-bad/*.patch scripts/build/build-gstreamer-patched-macos.sh \
+            scripts/lib/applemedia-patches.sh "$SRC/photon-applemedia/"
+          cp docs/licenses/gstreamer-macos-runtime.tsv "$LOCK" docs/licenses/gstreamer-macos.md "$SRC/"
+          cat > "$SRC/README.txt" <<EOF
+          Corresponding source for the GStreamer runtime bundled in Photon $VERSION for macOS.
+
+          homebrew-formulae/   the Homebrew formulae (homebrew/core $(jq -r '.homebrew_core_commit' "$LOCK"))
+                               that built each bundled library: their build scripts
+          homebrew-cache/      every source archive, resource and patch those formulae use
+          photon-applemedia/   gst-plugins-bad source, Photon's patches and the script that builds
+                               the modified libgstapplemedia.dylib
+          gstreamer-macos.md   what is bundled, the licences, and how to replace the libraries in
+                               Photon.app with your own builds
+          EOF
+          tar -C "$RUNNER_TEMP" -cf "$SRC.tar" "$(basename "$SRC")"
+          ls -l "$SRC.tar"
+          echo "SOURCE_TAR=$SRC.tar" >> "$GITHUB_ENV"
+
       # ── 7. Upload .dmg as GitHub Release asset ───────────────────────────────────────────
       - name: Upload release assets
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: |
             ${{ runner.temp }}/macos-build/Photon-${{ env.RELEASE_VERSION }}-arm64.dmg
+            ${{ env.SOURCE_TAR }}
           generate_release_notes: true
 
       # ── 8. Remove temporary keychain and approval (always runs, even on failure) ─────────
