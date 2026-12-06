@@ -4,7 +4,7 @@
 //! (`<name>-light.png`) for the key screens, the committed set; `--all-light` draws every screen
 //! light too. `--list [--all-light]` prints the file names such a run writes, drawing nothing;
 //! `--same-pixels A B` exits 0 when two PNGs decode to the same pixels, 1 when they do not;
-//! `--near-pixels A B` the same within ±1 per channel (the glass screens, `glass.list`). See the
+//! `--near-pixels A B` the same within ±1 per channel (any screen drawn on another GPU). See the
 //! README, "Screen snapshots".
 
 // A command-line tool: printing its report is the point.
