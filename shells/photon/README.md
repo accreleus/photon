@@ -2305,8 +2305,9 @@ cargo +1.96.0 run --locked --features snapshots --bin photon-snapshots
 #          -- --all-light    (light for every screen, not only the key screens)
 #          -- --list         (print the file names a run writes, drawing nothing)
 #          -- --same-pixels A.png B.png   (exit 0 when the two decode to the same pixels)
+#          -- --near-pixels A.png B.png   (the same within ±1 per channel: the gate's comparison)
 
-# the committed set, keeping origin/develop's bytes for every PNG whose pixels did not change:
+# the committed set, keeping the base ref's bytes for every PNG within ±1 per channel of it:
 scripts/dev/photon-snapshots-regen.sh        # from the repo root; PHOTON_SNAPSHOT_BASE=<ref>
 ```
 
@@ -2321,7 +2322,7 @@ draws the full set, every screen dark and light, into a temporary directory and 
 deterministic: a screen drawn twice is the same file, which the gate checks on a few screens.
 `scripts/dev/photon-snapshots-regen.sh` renders the committed set into the directory, removes
 what is no longer drawn, and puts back the base ref's bytes for every PNG whose decoded pixels
-equal the base's, so a regeneration changes only the screens that changed.
+are within ±1 per channel of the base's, so a regeneration changes only the screens that changed.
 
 **Screens compare with a tolerance.** Any screen may move by one level per channel on another GPU
 (blurred glass most, the renderer lists those in `glass.list`; plain screens' antialiasing too: on
@@ -2334,13 +2335,13 @@ Regenerate the whole set, never a few: `scripts/check/check-photon-macos.sh` (st
 every screen dark and light into a temporary directory (the count must be `--list --all-light`'s,
 every PNG 1400 px tall at its window's width, every dark file with its light one, session
 surfaces identical in both), draws four screens again and requires byte-identical files, and
-then checks the committed set in `docs/evidence/gpui-screens` by byte comparison with that
-render: every committed PNG must be byte-identical to the file the renderer draws now (a glass
-screen: within ±1 per channel, above; a
-mismatch names the file: regenerate snapshots), a committed PNG the renderer no longer draws
+then checks the committed set in `docs/evidence/gpui-screens` against that render: every
+committed PNG must be byte-identical to the file the renderer draws now or within ±1 per channel
+of it (above; a mismatch names the file: regenerate snapshots), a committed PNG the renderer no longer draws
 fails, and so does a key screen (`--list`: every screen dark, the key screens light) that is not
 committed. A code change that alters no screen therefore needs no snapshot commit; one that alters
-a screen fails until the set is regenerated. The renders are byte-deterministic on the gate's Mac;
+a screen fails until the set is regenerated. The tolerance has a cost: a deliberate change of one
+level per channel (a 1/255 colour or alpha tweak) passes unnoticed and is not re-committed. The renders are byte-deterministic on the gate's Mac;
 a macOS release that changes the encoder's bytes shows as every file mismatching, and the answer
 is the same regeneration.
 

@@ -25,8 +25,7 @@
 #      renderer asserts); the count must be the renderer's own list, each PNG 2240x1400 (a `-wNNN`
 #      fixture: NNN*2 wide, the strip at a narrower window), and every dark PNG must have its
 #      light one. A few screens are drawn again and must be byte-identical (the encoding is
-#      deterministic). The committed set in docs/evidence/gpui-screens must be current, by byte
-#      comparison: every committed PNG byte-identical to the render, or within ±1 per channel
+#      deterministic). The committed set in docs/evidence/gpui-screens must be current: every committed PNG byte-identical to the render, or within ±1 per channel
 #      (GPUs round blurred glass and antialiasing apart, so a set drawn on another Mac still
 #      passes) (a mismatch names the file),
 #      none the renderer no longer draws, and every key screen (`photon-snapshots --list`: every
@@ -168,7 +167,7 @@ check_snapshots() {
 }
 
 # The committed set (docs/evidence/gpui-screens) is current when it is what the renderer draws now,
-# byte for byte: the renders are deterministic (the check above draws screens twice), so a view
+# byte for byte or within ±1 per channel (another GPU rounds apart): the renders are deterministic (the check above draws screens twice), so a view
 # change that alters a screen shows as a mismatch, and one that alters nothing needs no commit.
 SNAPSHOT_DIR="docs/evidence/gpui-screens"
 # `$1`: the directory the full set (`--all-light`) was rendered into; `$2`: the file names the
