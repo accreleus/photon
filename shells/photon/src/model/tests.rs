@@ -5756,12 +5756,75 @@ fn a_swap_core_refused_ends_with_its_words() {
         "the loader's scene from the press"
     );
     rig.worker(0);
-    let hud = hud_of(&rig);
-    assert!(hud.swap.is_none());
-    assert_eq!(
-        hud.notice.as_deref(),
-        Some("That app can't be swapped into this session right now.")
-    );
+    // Core's switch model: the scene says why for a moment, and a toast that outlives it.
+    let words = "That app can't be swapped into this session right now.";
+    let scene = hud_of(&rig).swap.expect("the result on the scene");
+    assert_eq!(scene.line(), words);
+    let banner = |rig: &Rig| {
+        hud_of(rig)
+            .alerts
+            .into_iter()
+            .find(|alert| alert.kind == super::hud::AlertKind::Switch)
+    };
+    let alert = banner(&rig).expect("a banner over the picture");
+    assert_eq!(alert.message, words);
+    assert_eq!(alert.tone, super::hud::Tone::Warning);
+    rig.clock.advance(Duration::from_millis(
+        quasar_client_core::session_view::switch::SWITCH_RESULT_MS,
+    ));
+    rig.model.tick();
+    assert!(hud_of(&rig).swap.is_none(), "the scene clears");
+    assert!(banner(&rig).is_some(), "the banner outlives it");
+    rig.clock
+        .advance(Duration::from_millis(super::hud::SWITCH_PROBLEM_MS));
+    rig.model.tick();
+    assert!(banner(&rig).is_none(), "then goes");
+}
+
+/// A switch core takes holds the scene until core has the new app, then says "Now playing" in a
+/// banner over the picture that goes by itself (core's switch model, every form).
+#[test]
+fn a_finished_swap_says_now_playing() {
+    use quasar_client_core::player::PlaybackPhase;
+    let store = Store::new();
+    let (mut rig, runtime) = hud_rig(&store);
+    rig.model.hud_summon().expect("summoned");
+    runtime.player.borrow_mut().swap = (Some(PlaybackPhase::Swapping), None);
+    rig.model.activate("hud.tab.games").expect("the section");
+    let target = uuid::Uuid::from_u128(2);
+    rig.model
+        .activate(&crate::elements::hud_game(target))
+        .expect("a game");
+    rig.worker(0);
+    let mut state = (*runtime.snapshot().state).clone();
+    let session = state.session.as_mut().expect("a session");
+    session.phase = PlaybackPhase::Swapping;
+    session.state_detail = Some("swapping".into());
+    runtime.publish(state.clone());
+    rig.model.tick();
+    let scene = hud_of(&rig).swap.expect("held while switching");
+    assert_eq!(scene.title(), "Switching to Orbital Garden");
+    let session = state.session.as_mut().expect("a session");
+    session.phase = PlaybackPhase::Playing;
+    session.app_id = target;
+    session.state_detail = Some("swap complete".into());
+    runtime.publish(state);
+    rig.model.tick();
+    assert!(hud_of(&rig).swap.is_none(), "the stream shows");
+    let banner = |rig: &Rig| {
+        hud_of(rig)
+            .alerts
+            .into_iter()
+            .find(|alert| alert.kind == super::hud::AlertKind::Switch)
+    };
+    let alert = banner(&rig).expect("a banner over the picture");
+    assert_eq!(alert.title, "Now playing Orbital Garden");
+    assert_eq!(alert.message, "Stream quality unchanged.");
+    assert_eq!(alert.tone, super::hud::Tone::Success);
+    rig.clock
+        .advance(Duration::from_millis(super::hud::SWITCH_NEWS_MS));
+    rig.model.tick();
+    assert!(banner(&rig).is_none(), "news goes by itself");
 }
 
 /// The controller drives the summoned HUD: B steps back, RB changes section.

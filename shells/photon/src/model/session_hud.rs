@@ -7,11 +7,12 @@ use quasar_client_core::player::{
     AccountAction, AccountState, AccountStatus, ActiveSession, DisplayUpdate, LibraryState,
     PlaybackPhase, PlayerAction, PlayerState, UiPreferences,
 };
+use quasar_client_core::session_view::switch::{Switch, SwitchNote, SwitchUpdate};
 use uuid::Uuid;
 
 use super::hud::{
     self, AutoHide, Choice, DisplayChange, Dock, GameRow, HudPrefs, HudTab, HudView, Mic, Open,
-    Preset, Readout, SwapOutcome, SwapView,
+    Preset, Readout, SwapView,
 };
 use super::{AppModel, Event, Runtime};
 use crate::elements;
@@ -48,6 +49,9 @@ pub(super) struct HudState {
     pads_to_ui: bool,
     /// The swap's last sequence number: only the answer to the latest press counts.
     swap_seq: u64,
+    /// The switch's note (core's `SwitchNote`), shown as a banner over the picture until the
+    /// time it holds ([`hud::SWITCH_NEWS_MS`], [`hud::SWITCH_PROBLEM_MS`]).
+    switch_note: Option<(SwitchNote, u64)>,
     /// The stream sampled once a second while it plays: the stat cards' sparklines and the
     /// per-second rates (loss, drops, freezes) the signal and the readings use.
     history: hud::StatsHistory,
@@ -69,12 +73,11 @@ struct PendingPrefs {
 
 #[derive(Debug, Clone)]
 struct Swap {
-    target: Uuid,
-    name: String,
-    started_ms: u64,
     seq: u64,
-    /// Core took the request (its phase went to `Swapping`); until then core may still refuse.
-    accepted: bool,
+    /// Core's switch model (`session_view::switch`): it decides what the scene shows and when.
+    switch: Switch,
+    /// The scene now, as core's model last said; `None` once it is gone.
+    view: Option<SwapView>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -92,7 +95,11 @@ impl AppModel {
     /// plays on). Said to core once per change ([`super::audio::stream_audio_held`]).
     pub(super) fn follow_stream_audio(&self, runtime: &Rc<dyn Runtime>, state: &PlayerState) {
         let launching = self.launch_covered();
-        let swapping = self.hud.swap.is_some()
+        let swapping = self
+            .hud
+            .swap
+            .as_ref()
+            .is_some_and(|swap| swap.view.is_some())
             || state
                 .session_on_screen()
                 .is_some_and(|session| session.phase == PlaybackPhase::Swapping);
@@ -678,7 +685,13 @@ impl AppModel {
         if target == session.app_id {
             return Err("that game is already playing".into());
         }
-        if self.hud.swap.is_some() || session.phase == PlaybackPhase::Swapping {
+        if self
+            .hud
+            .swap
+            .as_ref()
+            .is_some_and(|swap| swap.switch.in_flight())
+            || session.phase == PlaybackPhase::Swapping
+        {
             return Err("a switch is already in progress".into());
         }
         if session.phase != PlaybackPhase::Playing {
@@ -686,13 +699,10 @@ impl AppModel {
         }
         self.hud.swap_seq += 1;
         let seq = self.hud.swap_seq;
-        self.hud.swap = Some(Swap {
-            target,
-            name: AppModel::app_name(state, target),
-            started_ms: self.now_ms(),
-            seq,
-            accepted: false,
-        });
+        let now = self.now_ms();
+        let mut switch = Switch::new(target, AppModel::app_name(state, target), now);
+        let view = switch.observe(Some(session), now).view;
+        self.hud.swap = Some(Swap { seq, switch, view });
         self.hud_open(None);
         self.hud.notice = None;
         self.on_worker(move |player| {
@@ -709,18 +719,48 @@ impl AppModel {
 
     /// The worker answered a swap: core took it (phase `Swapping`), or refused it with a problem.
     pub(super) fn hud_swap_answered(&mut self, seq: u64, accepted: bool, problem: Option<String>) {
+        let now = self.now_ms();
         let Some(swap) = self.hud.swap.as_mut().filter(|swap| swap.seq == seq) else {
             return;
         };
-        if accepted {
-            swap.accepted = true;
-            return;
+        let update = swap.switch.answered(accepted, problem.as_deref(), now);
+        self.apply_switch(update);
+    }
+
+    /// Take what core's switch model said: the scene, and its note as a banner over the picture
+    /// (shown on every form, captured or not). Whether anything shown changed.
+    fn apply_switch(&mut self, update: SwitchUpdate) -> bool {
+        let Some(swap) = self.hud.swap.as_mut() else {
+            return false;
+        };
+        let mut changed = false;
+        if update.view.is_some() || swap.view.is_some() {
+            changed = swap.view != update.view;
+            swap.view = update.view;
         }
-        self.hud.swap = None;
-        self.hud.notice = Some(hud::swap_refusal(
-            None,
-            problem.as_deref().unwrap_or_default(),
-        ));
+        if swap.switch.is_done() && swap.view.is_none() {
+            self.hud.swap = None;
+            changed = true;
+        }
+        if let Some(note) = update.note {
+            let lasts = if note.is_problem() {
+                hud::SWITCH_PROBLEM_MS
+            } else {
+                hud::SWITCH_NEWS_MS
+            };
+            self.hud.switch_note = Some((note, self.now_ms() + lasts));
+            changed = true;
+        }
+        changed
+    }
+
+    /// The switch's note, while its banner shows.
+    pub(super) fn switch_note(&self) -> Option<&SwitchNote> {
+        self.hud
+            .switch_note
+            .as_ref()
+            .filter(|(_, until)| self.now_ms() < *until)
+            .map(|(note, _)| note)
     }
 
     /// On every refresh: start afresh for a new session, ask for the preferences once, poll the
@@ -788,21 +828,20 @@ impl AppModel {
                 runtime.dispatch(PlayerAction::Account(AccountAction::LoadSessionVerdict));
             }
         }
-        // A swap core took ends when core leaves `Swapping`: with the new app (done), or without
-        // it (the server rolled it back or rejected it, in its own words when it gave some).
-        if let Some(swap) = self.hud.swap.clone().filter(|swap| swap.accepted) {
-            if session.phase != PlaybackPhase::Swapping {
-                if session.app_id != swap.target {
-                    let message = match hud::swap_outcome(Some(&session), swap.target) {
-                        SwapOutcome::Failed(message) => message,
-                        _ => "The switch did not happen; the game you were playing is still on."
-                            .to_owned(),
-                    };
-                    self.hud.notice = Some(message);
-                }
-                self.hud.swap = None;
-                changed = true;
-            }
+        // The switch, as core's model follows it on the session: the scene, then "Now playing"
+        // or why it did not happen, as a toast that outlives the scene on every form.
+        if let Some(swap) = self.hud.swap.as_mut() {
+            let update = swap.switch.observe(Some(&session), now);
+            changed |= self.apply_switch(update);
+        }
+        if self
+            .hud
+            .switch_note
+            .as_ref()
+            .is_some_and(|(_, until)| now >= *until)
+        {
+            self.hud.switch_note = None;
+            changed = true;
         }
         if self
             .hud
@@ -832,6 +871,7 @@ impl AppModel {
             prefs_seq: old.prefs_seq,
             display_seq: old.display_seq,
             swap_seq: old.swap_seq,
+            switch_note: old.switch_note,
             pads_to_ui: old.pads_to_ui,
             ..HudState::default()
         };
@@ -843,11 +883,7 @@ impl AppModel {
         let readout = Readout::of(state, session).with_rates(&self.hud.history);
         let prefs = self.hud_prefs(state);
         let captured = self.captured();
-        let swap = self.hud.swap.as_ref().map(|swap| SwapView {
-            app_id: swap.target,
-            name: swap.name.clone(),
-            elapsed_ms: self.now_ms().saturating_sub(swap.started_ms),
-        });
+        let swap = self.hud.swap.as_ref().and_then(|swap| swap.view.clone());
         let level = hud::level(self.hud.open, &prefs, captured, swap.is_some());
         let tab = self.hud.open.and_then(Open::tab);
         let games = match &state.library {
@@ -901,6 +937,10 @@ impl AppModel {
                     .filter(|_| self.hud.fallback_note_shown)
                 {
                     alerts.push(hud::transport_fallback_alert(reason));
+                }
+                // The game switcher's news, or why it did not happen.
+                if let Some(note) = self.switch_note() {
+                    alerts.push(hud::switch_alert(note));
                 }
                 if let Some(toast) = self.audio_toast() {
                     alerts.push(hud::Alert {

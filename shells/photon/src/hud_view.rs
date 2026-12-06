@@ -48,7 +48,7 @@ pub(super) fn layer(
     let docks = parts != Parts::Picture;
     if let Some(swap) = &hud.swap {
         return if picture {
-            super::loader_view::swap(session, &swap.name, ui)
+            super::loader_view::swap(session, swap, ui)
         } else {
             div().into_any_element()
         };
@@ -78,6 +78,7 @@ fn alerts(alerts: &[Alert], at_bottom: bool, ui: &Ui, cx: &mut App) -> gpui::Sta
         .gap(len(tokens::S2));
     for alert in alerts {
         let stripe = match alert.tone {
+            Tone::Success => tokens::SUCCESS,
             Tone::Warning => tokens::WARNING,
             Tone::Critical => tokens::DANGER,
         };

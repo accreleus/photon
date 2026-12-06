@@ -2056,6 +2056,7 @@ mod tests {
         hud.swap = Some(SwapView {
             app_id: Uuid::from_u128(7),
             name: "Next".to_owned(),
+            stage: quasar_client_core::session_view::switch::SwitchStage::Switching,
             elapsed_ms: 0,
         });
         assert!(!lists(&hud), "the swap scene holds the picture");

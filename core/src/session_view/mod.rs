@@ -7,6 +7,7 @@
 //! first; a shell maps each action to its own control.
 
 pub mod loader;
+pub mod switch;
 
 /// Which card a session that ended badly holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
