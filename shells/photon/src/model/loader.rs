@@ -51,9 +51,10 @@ pub const STEP_NAMES: [&str; STEP_COUNT] = [
 ];
 
 /// How long the loader waits for an app that is booting before it reveals the stream anyway
-/// (`QUASAR_APP_PRESENT_REVEAL_MAX_MS`: a stuck loader must be impossible). Core owns the clock
-/// ([`APP_PRESENT_REVEAL_MAX`]: past it, [`LaunchProgress::app_presented`] is set); the loader
-/// uses the same figure to stop waiting for an input channel that never reported.
+/// (`QUASAR_APP_PRESENT_REVEAL_MAX_MS`: a stuck loader must be impossible). Core owns the app's
+/// clock ([`APP_PRESENT_REVEAL_MAX`] from the first `running` record: past it,
+/// [`LaunchProgress::app_presented`] is set). The loader uses the same figure, from Play, only to
+/// stop waiting for an input channel that never reported once the app has presented.
 pub const REVEAL_CAP_MS: u64 = APP_PRESENT_REVEAL_MAX.as_millis() as u64;
 
 /// A running session with no media path past this is a transport problem (`TRANSPORT_STALL_MS`).
@@ -170,8 +171,9 @@ pub fn derive_steps(
         progress.input_open,
     ];
     let mut step = flags.iter().position(|done| !done).unwrap_or(STEP_COUNT);
-    let booting = progress.app_booting;
-    // The app arc: transport being up is not the app being up.
+    // The app arc: transport being up is not the app being up. Booting is the record's `app
+    // booting`, or a running session whose app core has not seen present yet.
+    let booting = progress.app_booting || (progress.server_running && !progress.app_presented);
     if booting && step > 3 {
         step = 3;
     }
@@ -212,14 +214,17 @@ pub fn signals_reveal(progress: &LaunchProgress) -> bool {
 /// ([`signals_reveal`]; the rail's first step also waits for the server's `running`, which the
 /// handoff does not). The signal and the paint it answers then share one launch clock, and a
 /// paint can never come before its signal (council round 1: a negative `signal_to_paint`).
-/// `since_launch_ms`, when known (the time since Play): past [`REVEAL_CAP_MS`] a first frame
-/// alone reveals the stream (the loader's cap), and every step counts then too.
+/// `since_launch_ms`, when known (the time since Play): past [`REVEAL_CAP_MS`] a first frame of a
+/// presented app reveals the stream without the input channel (the loader's cap), and every step
+/// counts then too.
 pub fn steps_signalled(
     progress: &LaunchProgress,
     server_state: Option<&ServerSessionState>,
     since_launch_ms: Option<u64>,
 ) -> usize {
-    let capped = progress.first_frame && since_launch_ms.is_some_and(|ms| ms >= REVEAL_CAP_MS);
+    let capped = progress.app_presented
+        && progress.first_frame
+        && since_launch_ms.is_some_and(|ms| ms >= REVEAL_CAP_MS);
     if signals_reveal(progress) || capped {
         STEP_COUNT
     } else {
@@ -1145,10 +1150,10 @@ impl Loader {
             at.get_or_insert(now_ms);
         }
         let elapsed = now_ms.saturating_sub(self.started_ms);
-        // The handoff is latched: a late record cannot bring the loader back. At the reveal cap
-        // (`QUASAR_APP_PRESENT_REVEAL_MAX_MS`) a booting app no longer holds it, and neither does
-        // an input channel that never reported: a picture is enough.
-        let capped = elapsed >= REVEAL_CAP_MS && progress.first_frame;
+        // The handoff is latched: a late record cannot bring the loader back. The app's hold is
+        // core's (`app_presented`, with its own cap); past the same figure from Play an input
+        // channel that never reported no longer holds it: a picture is enough.
+        let capped = elapsed >= REVEAL_CAP_MS && progress.first_frame && progress.app_presented;
         if !self.revealed && (signals_reveal(progress) || capped) {
             self.revealed = true;
         }

@@ -91,8 +91,17 @@ fn steps_count_as_signalled_when_the_handoff_or_the_cap_reveals() {
     );
     assert_eq!(
         steps_signalled(&booting, Some(&starting), Some(REVEAL_CAP_MS)),
+        0,
+        "the loader's clock never reveals an app core has not seen present"
+    );
+    let capped_by_core = LaunchProgress {
+        app_presented: true,
+        ..booting.clone()
+    };
+    assert_eq!(
+        steps_signalled(&capped_by_core, Some(&starting), Some(REVEAL_CAP_MS)),
         STEP_COUNT,
-        "the cap with a first frame"
+        "the cap with a first frame of a presented app"
     );
     let no_frame = running([true, true, false, false]);
     assert_eq!(
@@ -470,8 +479,10 @@ fn the_first_frame_alone_does_not_reveal_before_core_says_presented() {
     assert!(loader.observe(&presented, "x", T0 + 600).revealed);
 }
 
+/// The app's 180 s cap is core's (it sets `app_presented`); the loader's own clock never reveals
+/// a booting app, and past it waits no longer for an input channel that never reported.
 #[test]
-fn a_booting_app_is_revealed_anyway_at_180_s() {
+fn a_booting_app_is_revealed_when_core_caps_it() {
     let mut loader = Loader::new(T0, 1);
     let booting = session(
         ServerSessionState::Running,
@@ -481,12 +492,20 @@ fn a_booting_app_is_revealed_anyway_at_180_s() {
             ..running([true; 4])
         },
     );
-    assert!(
-        !loader
-            .observe(&booting, "x", T0 + REVEAL_CAP_MS - 1)
-            .revealed
+    assert!(!loader.observe(&booting, "x", T0 + REVEAL_CAP_MS).revealed);
+    let capped_by_core = session(
+        ServerSessionState::Running,
+        LaunchProgress {
+            app_booting: true,
+            ..running([true, true, true, false])
+        },
     );
-    assert!(loader.observe(&booting, "x", T0 + REVEAL_CAP_MS).revealed);
+    assert!(
+        loader
+            .observe(&capped_by_core, "x", T0 + REVEAL_CAP_MS + 1)
+            .revealed,
+        "presented, a picture, past the cap: the missing input channel no longer holds it"
+    );
 }
 
 // --- toasts and cards ----------------------------------------------------------------------
