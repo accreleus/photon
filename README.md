@@ -1,86 +1,184 @@
 # Photon
 
-Photon is the first-party, player-only native client for
-[Quasar](https://github.com/accreleus/quasar), a self-hosted game-streaming system.
+Photon is the native client for [Quasar](https://github.com/accreleus/quasar), a self-hosted
+game-streaming system: sign in to a Quasar server, browse its library and play, with hardware
+video decode, game input, controllers and audio. It is one Rust app on
+[GPUI](https://github.com/pierreaubert/gpui-toolkit) for every platform: macOS, Linux, tvOS,
+iOS and iPadOS ([ADR-0004](docs/adr/0004-one-rust-ui-on-gpui.md)).
 
-## Status
+**Status: alpha.** Expect rough edges.
 
-Photon entered an architecture reset on 2026-09-02. The existing Rust, Swift, and Phase 9 work is
-an initial experiment retained as evidence; it is not the production direction or a compatibility
-constraint. The approved specification is
-[`docs/spec/native-client-architecture-reset.md`](docs/spec/native-client-architecture-reset.md)
-and [GitHub issue #52](https://github.com/accreleus/photon/issues/52).
+## Download
 
-The first certified client targets Apple Silicon macOS. Linux x86_64 Wayland is the portability
-proof and second production platform, followed by iOS/iPadOS, tvOS, Android, and Windows.
+Pre-built alpha releases are on the [Releases page](https://github.com/accreleus/photon/releases):
 
-For a concrete, cited snapshot of what works today per platform, the merged PR history, the
-evidence index, and open decisions for the maintainer, see
-[`docs/STATUS.md`](docs/STATUS.md).
+| Platform | File | Notes |
+|---|---|---|
+| macOS 26+, Apple Silicon | `Photon-<version>-macos-arm64.dmg` | Not notarized yet: the first time, open it from **System Settings → Privacy & Security → Open Anyway** |
+| Linux x86_64, Wayland | `Photon-<version>-linux-x86_64.flatpak` | `flatpak install --user Photon-<version>-linux-x86_64.flatpak` (needs the Flathub remote) |
 
-## Architecture direction
+tvOS and iOS are not distributed as downloads; build them yourself (below) and install them
+on your own device.
 
-- Shared Rust policy owns Quasar control behavior, session state, compatibility, input meaning,
-  capability reporting, and telemetry behind one state/action interface.
-- The player shell owns accessibility, navigation, credentials, lifecycle, permissions,
-  windows, focus, and input capture. It is one Rust application on GPUI; see
-  [ADR-0004](docs/adr/0004-one-rust-ui-on-gpui.md).
-- A replaceable media engine owns the dual-WebRTC receive path and input DataChannel.
-- Hardware-native presentation adapters retain decoded frames in platform media or GPU memory;
-  decoded frames and PCM never cross a shell boundary.
-- GStreamer `webrtcbin` is provisionally selected as the macOS production media engine on the
-  evidence recorded so far, with libwebrtc deferred as the mandatory comparator; see
-  [ADR-0002](docs/adr/0002-media-engine-provisional-selection.md).
-
-- On macOS a session can also stream over WebTransport, with PyroWave decoded on Metal
-  ([`docs/spec/photon-pyrowave-webtransport.md`](docs/spec/photon-pyrowave-webtransport.md)).
-  The agent's certificate hashes are fixed in the launch response, and only a launch's first
-  attach uses WebTransport. If the agent rotates its certificate during a session, the session
-  falls back to WebRTC; the next launch carries the new hashes.
-
-The design decisions and primary-source comparison are documented in
-[`docs/adr/`](docs/adr/) and
-[`docs/research/native-client-architecture-options.md`](docs/research/native-client-architecture-options.md).
-
-## Quasar Protocol
-
-[`protocol/`](protocol/) is a Git submodule of the canonical
-[`quasar-protocol`](https://github.com/accreleus/quasar-protocol) repository. Photon generates
-control models from the exact OpenAPI document at the pinned submodule revision; contract changes
-land in `quasar-protocol`, not in a Photon copy.
-
-Clone or initialize with submodules:
+## Build from source
 
 ```sh
-git clone --recurse-submodules https://github.com/accreleus/photon.git
-# Existing checkout:
-git submodule update --init --recursive
+git clone https://github.com/accreleus/photon.git
+cd photon
+scripts/build/photon-build.sh doctor        # what your machine still needs, with the command for each
 ```
 
-NCR-01 established `protocol/openapi.yaml` as Photon's sole contract source and CI now rejects
-protocol-pin or generated-model drift. See [#53](https://github.com/accreleus/photon/issues/53).
+[`scripts/build/photon-build.sh`](scripts/build/photon-build.sh) is the front door for every
+platform. `doctor` installs nothing; it checks and prints the fix for anything missing.
 
-## Current experimental build
+| Platform | Build on | Command | Result |
+|---|---|---|---|
+| macOS | Apple Silicon Mac | `scripts/build/photon-build.sh macos --install` | `~/Applications/Photon.app` |
+| Linux | Linux (any distro with Flatpak) | `scripts/build/photon-build.sh linux --install` | Flatpak `com.accreleus.Photon` |
+| tvOS | Apple Silicon Mac + Apple TV | `scripts/build/photon-build.sh tvos` | installed and launched on the paired Apple TV |
+| iOS / iPadOS | Apple Silicon Mac + iPhone/iPad | `scripts/build/photon-build.sh ios` | installed and launched on the connected device |
 
-These commands verify the retained experiment while its implementation is replaced ticket by
-ticket:
+The `protocol/` submodule (the Quasar API contract) is not public yet. You don't need it to
+build or run the apps: the generated API code is committed. Only some of the test suites read it.
+
+### macOS
+
+Needs an Apple Silicon Mac with Xcode, [Homebrew](https://brew.sh) and
+[rustup](https://rustup.rs).
 
 ```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+brew install gstreamer libnice-gstreamer pkgconf meson ninja
+rustup toolchain install 1.96.0
+xcodebuild -downloadComponent MetalToolchain   # GPUI compiles Metal shaders; skip if doctor says ok
+scripts/build/photon-build.sh macos --install
 ```
 
-The engine's tests run with `cargo test -p quasar-client-core --features gstreamer-macos` on an
-Apple Silicon Mac. Tests that need VideoToolbox skip, saying why, where it cannot run: a VM with
-no GPU, or a sandboxed process (macOS Seatbelt) that cannot reach the VideoToolbox services. Set
-`PHOTON_REQUIRE_VT=1` to make that skip a failure, on a machine that must exercise the real
-decoder.
+This builds a development bundle with Homebrew's GStreamer staged inside it, so the app runs on
+a Mac without Homebrew. It also builds Photon's patched VideoToolbox decoder plugin, which fixes
+HEVC latency and AV1 decode
+([details](docs/licenses/gstreamer-macos.md#modified-lgpl-binaries-the-patched-applemedia-plugin)).
+The script signs with your Apple Development certificate if you have one, otherwise ad hoc. With
+an Apple certificate, Keychain sign-ins survive rebuilds; with ad hoc signing, you sign in again
+after each rebuild. The underlying script is
+[`scripts/build/photon-macos-app.sh`](scripts/build/photon-macos-app.sh).
+
+`--release` builds the release profile. It has stricter requirements:
+- **Exact pinned GStreamer**
+  ([`docs/licenses/gstreamer-macos-runtime.tsv`](docs/licenses/gstreamer-macos-runtime.tsv)),
+  which a plain `brew install` usually doesn't give you.
+- **cargo-about**, for the licence notices: `cargo install cargo-about --locked --features cli`.
+
+The published `.dmg` is built by
+[`.github/workflows/alpha-release.yml`](.github/workflows/alpha-release.yml), which also installs
+Homebrew at the pinned commit and sets `PHOTON_PATCHED_APPLEMEDIA=1` and `PHOTON_SIGN_IDENTITY=-`.
+
+### Linux
+
+Photon is built as a Flatpak, so the same steps work on any distribution and the build brings
+its own GStreamer, Mesa and VA-API stack.
+
+```sh
+sudo apt install flatpak            # or: sudo dnf install flatpak
+flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak install --user flathub org.flatpak.Builder org.freedesktop.Platform//26.08 \
+    org.freedesktop.Sdk//26.08 org.freedesktop.Sdk.Extension.rust-stable//26.08
+scripts/build/photon-build.sh linux --install
+flatpak run com.accreleus.Photon
+```
+
+To run it you need a Wayland session (the X11 video path is not built yet) and hardware H.264
+decode through VA-API: Intel, or AMD through Mesa. `--bundle` also writes a single-file
+`photon.flatpak` that you can copy to another machine. The underlying script is
+[`packaging/flatpak/photon-flatpak.sh`](packaging/flatpak/photon-flatpak.sh), whose `preflight`
+command lists the decoders the sandbox can use.
+
+### tvOS (Apple TV)
+
+Build on an Apple Silicon Mac with Xcode. A free Apple ID is enough for development installs,
+but apps it signs stop launching after 7 days; a paid developer account lasts a year.
+
+One-time setup:
+
+```sh
+brew install xcodegen
+rustup toolchain install stable
+rustup +stable target add aarch64-apple-tvos aarch64-apple-tvos-sim
+```
+
+1. Sign Xcode in to your Apple ID: **Xcode → Settings → Accounts**.
+2. Pair the Apple TV with the Mac. On the TV, open **Settings → Remotes and Devices → Remote
+   App and Devices**. On the Mac, open **Xcode → Window → Devices and Simulators**, select the
+   Apple TV, click **Pair** and type the code the TV shows.
+3. If the TV asks, turn on **Settings → Privacy & Security → Developer Mode**.
+
+Then, with the TV awake:
+
+```sh
+scripts/build/photon-build.sh tvos            # add --release for an optimised build
+```
+
+The script does four things:
+- fetches the pinned official GStreamer framework;
+- builds Photon's patched decoder for HEVC;
+- signs with your team using Xcode's automatic signing;
+- installs the app on the TV and launches it.
+
+Options:
+- **Bundle id taken:** if Xcode says the bundle id belongs to another team, set your own with
+  `PHOTON_TVOS_BUNDLE_ID=com.yourname.photon.tvos`.
+- **Several teams or devices:** pick them with `PHOTON_DEVELOPMENT_TEAM=<Team ID>` and
+  `PHOTON_DEVICE=<name or UDID>`.
+- **Simulator:** `--simulator` builds for the tvOS simulator instead.
+
+The details are in [`shells/photon/apple-mobile/README.md`](shells/photon/apple-mobile/README.md).
+
+### iOS and iPadOS
+
+The setup matches tvOS. Use the iOS targets (`rustup +stable target add aarch64-apple-ios
+aarch64-apple-ios-sim`). Connect the device by cable, tap **Trust**, and turn on **Settings →
+Privacy & Security → Developer Mode**. Then:
+
+```sh
+scripts/build/photon-build.sh ios
+```
+
+`PHOTON_IOS_BUNDLE_ID` overrides the bundle id. With a free account, trust your developer profile
+on the device after the first install: **Settings → General → VPN & Device Management**.
+
+## How it is built
+
+- **Shared Rust core** ([`core/`](core/)): Quasar control behaviour, session state, compatibility,
+  input meaning, capability reporting and telemetry, behind one state/action interface.
+- **One GPUI app** ([`shells/photon/`](shells/photon/)): accessibility, navigation, credentials,
+  lifecycle, permissions, windows, focus and input capture, on every platform.
+  - Each platform's own layer lives under `src/platform/`.
+  - iOS and tvOS embed the same app in a small Swift host
+    ([`shells/photon/apple-mobile/`](shells/photon/apple-mobile/)).
+- **Media**: GStreamer `webrtcbin` receives the stream
+  ([ADR-0002](docs/adr/0002-media-engine-provisional-selection.md)). Hardware decoders hand
+  frames straight to the platform's presentation path, so decoded frames never cross into the UI:
+  - VideoToolbox and Metal on Apple platforms;
+  - VA-API and Wayland subsurfaces on Linux.
+- **macOS WebTransport**: a session can also stream over WebTransport, decoding PyroWave on Metal
+  ([spec](docs/spec/photon-pyrowave-webtransport.md)).
+
+Design decisions are recorded in [`docs/adr/`](docs/adr/).
+
+## Development checks
+
+```sh
+scripts/check/check-photon-macos.sh      # the GPUI app on a Mac: fmt, clippy, tests, snapshots, bundle
+scripts/check/check-photon-portable.sh   # the shared code with the platform stub
+cargo test --workspace                   # the core (needs the protocol/ submodule)
+```
 
 ## Licence
 
-Photon is released under the [MIT License](LICENSE), the same licence as Quasar.
+Photon is released under the [MIT License](LICENSE).
 
-Builds that bundle third-party components, such as the GStreamer runtime staged into the macOS app,
-carry those components' own licences and obligations. They are recorded in
-[docs/licenses](docs/licenses/).
+Release builds carry the licences of the third-party code they ship:
+- **macOS and Linux releases:** `THIRD-PARTY-NOTICES.txt` covers the Rust crates compiled in, generated by
+  [`scripts/release/third-party-notices.sh`](scripts/release/third-party-notices.sh).
+- **macOS app:** the GStreamer runtime staged inside it is mostly LGPL, shipped as replaceable
+  libraries with an SBOM. The app also carries the instructions for substituting your own builds
+  ([docs/licenses](docs/licenses/)).

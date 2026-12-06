@@ -48,3 +48,6 @@ shells/apple-shared/Artifacts/
 
 # Patched GStreamer plugin build tree (scripts/build/build-gstreamer-patched-macos.sh)
 /third_party/build/
+
+# Licence notices gathered before a Flatpak build (photon-flatpak.sh notices).
+packaging/flatpak/generated/

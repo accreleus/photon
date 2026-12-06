@@ -24,4 +24,11 @@
   <requires>
     <internet>always</internet>
   </requires>
+  <releases>
+    <release version="0.6.0-alpha.1" date="2026-12-05" type="development">
+      <description>
+        <p>First public alpha: sign in, browse a Quasar library and play.</p>
+      </description>
+    </release>
+  </releases>
 </component>

@@ -1,0 +1,426 @@
+name: alpha-release
+
+# Photon pre-releases (the GPUI app, shells/photon): an ad-hoc-signed macOS .dmg (Apple Silicon)
+# and a Linux Flatpak bundle (x86_64), published as a GitHub pre-release.
+#
+#   push a tag v0.6.0-alpha.1      build both, then publish the pre-release (tag must equal
+#                                  core/Cargo.toml's version)
+#   run it from the Actions tab    build both and keep them as workflow artifacts; no release
+#
+# This runs on the public repository (accreleus/photon). It needs no access to the private
+# protocol submodule: the generated API code is committed. Secret, in the `release` environment:
+#   GSTREAMER_COMPLIANCE_APPROVAL_JSON   the owner's approval to redistribute the pinned macOS
+#                                        GStreamer runtime (scripts/release/validate-gstreamer-compliance.sh)
+#
+# Licences (Photon is MIT): both builds carry THIRD-PARTY-NOTICES.txt for the Rust crates
+# (scripts/release/third-party-notices.sh, which refuses crates outside packaging/licenses/about.toml);
+# the macOS bundle must pass scripts/release/check-macos-bundle-licences.sh (no GPL-only native
+# component, everything in the SBOM); the release notes carry the corresponding-source offer for
+# the LGPL/MPL runtime. Not notarized: alpha testers clear Gatekeeper once (see the notes).
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+-alpha.[0-9]+'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: 1.96.0
+  CARGO_ABOUT_VERSION: 0.9.3
+
+jobs:
+  version:
+    name: version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - id: v
+        name: Read the version (and match it to the tag)
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' core/Cargo.toml | head -1)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          shell_version="$(sed -n 's/^version = "\(.*\)"/\1/p' shells/photon/Cargo.toml | head -1)"
+          if [[ "$shell_version" != "$version" ]]; then
+            echo "::error::shells/photon/Cargo.toml is $shell_version, core/Cargo.toml is $version."
+            exit 1
+          fi
+          if ! grep -q "<release version=\"$version\"" packaging/flatpak/com.accreleus.Photon.metainfo.xml; then
+            echo "::error::packaging/flatpak/com.accreleus.Photon.metainfo.xml has no <release version=\"$version\">."
+            exit 1
+          fi
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match core/Cargo.toml version $version."
+            exit 1
+          fi
+          echo "Photon $version"
+
+  macos:
+    name: macOS app (arm64, ad hoc)
+    needs: version
+    runs-on: macos-26
+    environment: release
+    timeout-minutes: 120
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - name: Select the pinned Xcode and its Metal toolchain
+        run: |
+          set -euo pipefail
+          XCODE_PATH="$(jq -r '.xcode.path' docs/licenses/gstreamer-macos-release-lock.json)"
+          if [[ -d "$XCODE_PATH" ]]; then
+            sudo xcode-select --switch "$XCODE_PATH/Contents/Developer"
+          else
+            # The lock's Xcode is the release runner's; GitHub rotates hosted images. An alpha
+            # builds with the image's Xcode and records which (the GStreamer runtime pin, which
+            # is what the licence record covers, is still enforced).
+            echo "::warning::Pinned Xcode $XCODE_PATH is not on this image; using $(xcode-select -p)."
+            ls -d /Applications/Xcode*.app
+            echo "PHOTON_SKIP_XCODE_CHECK=1" >> "$GITHUB_ENV"
+          fi
+          xcodebuild -version
+          # GPUI compiles its Metal shaders at build time; the component is separate from Xcode.
+          xcrun -sdk macosx metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+          xcrun -sdk macosx metal --version
+
+      - name: Install the pinned GStreamer runtime and build tools
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_FROM_API: '1'
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
+        run: |
+          set -euo pipefail
+          TSV=docs/licenses/gstreamer-macos-runtime.tsv
+          CORE_COMMIT="$(jq -r '.homebrew_core_commit' docs/licenses/gstreamer-macos-release-lock.json)"
+          brew tap homebrew/core --force
+          CORE_REPO="$(brew --repository homebrew/core)"
+          git -C "$CORE_REPO" fetch --depth=1 origin "$CORE_COMMIT"
+          git -C "$CORE_REPO" checkout --detach "$CORE_COMMIT"
+          # The image ships some of the runtime's packages already (gnutls, gettext, openssl@3, ...
+          # for its own tools), at whatever version it was built with, and `brew install` does not
+          # downgrade them. Remove every one that is not exactly the pin, so the install below
+          # brings the pinned bottle.
+          while IFS=$'\t' read -r package expected _; do
+            [[ -n "$package" && "$package" != \#* ]] || continue
+            installed="$(brew list --versions "$package" 2>/dev/null || true)"
+            if [[ -n "$installed" && "$installed" != "$package $expected" ]]; then
+              echo "replacing image package: $installed (pin $expected)"
+              brew uninstall --ignore-dependencies --force "$package"
+            fi
+          done < "$TSV"
+          # meson and ninja build the patched applemedia plugin.
+          brew install gstreamer libnice-gstreamer pkgconf meson ninja
+          bash scripts/release/verify-gstreamer-release-toolchain.sh
+          # Every row of the runtime manifest, now rather than at SBOM time after the build.
+          bad=0
+          while IFS=$'\t' read -r package expected _; do
+            [[ -n "$package" && "$package" != \#* ]] || continue
+            installed="$(brew list --versions "$package" 2>/dev/null || true)"
+            if [[ "$installed" != "$package $expected" ]]; then
+              echo "::error::$package is '${installed:-not installed}', the pin is $expected."
+              bad=1
+            fi
+          done < "$TSV"
+          [[ "$bad" == 0 ]]
+
+      - name: Validate the GStreamer redistribution approval
+        env:
+          APPROVAL_JSON: ${{ secrets.GSTREAMER_COMPLIANCE_APPROVAL_JSON }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$APPROVAL_JSON" ]]; then
+            echo "::error::The release environment has no GStreamer redistribution approval."
+            exit 1
+          fi
+          approval="$RUNNER_TEMP/gstreamer-compliance-approval.json"
+          printf '%s' "$APPROVAL_JSON" > "$approval"
+          bash scripts/release/validate-gstreamer-compliance.sh "$approval"
+          rm -f "$approval"
+
+      - name: Install the pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable branch, pinned 2026-07-15
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          workspaces: shells/photon -> target
+          key: alpha-macos
+
+      - name: Install cargo-about
+        run: cargo install cargo-about --locked --features cli --version "$CARGO_ABOUT_VERSION"
+
+      - name: Build Photon.app (release profile, patched applemedia, ad hoc)
+        env:
+          PHOTON_SIGN_IDENTITY: '-'
+          PHOTON_PATCHED_APPLEMEDIA: '1'
+          BUILD_NUM: ${{ github.run_number }}
+          BUILD_DIR: ${{ runner.temp }}/photon-macos
+        run: bash scripts/build/photon-macos-app.sh --release
+
+      - name: Check the bundle (patched decoder, licences, signature)
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/photon-macos/Photon.app"
+          # photon-macos-app.sh falls back to the stock plugin when the patched build fails;
+          # the alpha ships the patched one (#116), so a fallback fails here.
+          grep -aq 'photon-patched' "$APP/Contents/PlugIns/gstreamer/libgstapplemedia.dylib" \
+            || { echo "::error::Photon.app carries the stock applemedia plugin, not the patched one."; exit 1; }
+          bash scripts/release/check-macos-bundle-licences.sh "$APP"
+          codesign --verify --deep --strict "$APP"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' -c 'Print :CFBundleVersion' \
+            "$APP/Contents/Info.plist"
+
+      - name: Gather the GStreamer runtime's corresponding source
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_FROM_API: '1'
+        run: |
+          set -euo pipefail
+          # LGPL-2.1 section 4: the source of the bundled libraries goes out from the same place as
+          # the binaries. This is it, attached to the release beside the .dmg.
+          SRC="$RUNNER_TEMP/Photon-$VERSION-macos-gstreamer-source"
+          mkdir -p "$SRC/homebrew-cache" "$SRC/homebrew-formulae" "$SRC/photon-applemedia"
+          packages=()
+          while IFS=$'\t' read -r package _; do
+            [[ -n "$package" && "$package" != \#* ]] && packages+=("$package")
+          done < docs/licenses/gstreamer-macos-runtime.tsv
+          # Each pinned formula's source archive, resources (gst-plugins-rs for gstreamer) and
+          # patches, checksum-verified by brew; and the formulae themselves, which are the build
+          # scripts.
+          HOMEBREW_CACHE="$SRC/homebrew-cache" brew fetch --build-from-source --retry "${packages[@]}"
+          for package in "${packages[@]}"; do
+            cp "$(brew formula "$package")" "$SRC/homebrew-formulae/"
+          done
+          # The modified plugin: upstream gst-plugins-bad, Photon's patches and the build script.
+          LOCK=docs/licenses/gstreamer-macos-release-lock.json
+          url="$(jq -r '.patched_plugins.applemedia.source.url' "$LOCK")"
+          sha="$(jq -r '.patched_plugins.applemedia.source.sha256' "$LOCK")"
+          curl -fsSL --retry 3 "$url" -o "$SRC/photon-applemedia/$(basename "$url")"
+          echo "$sha  $SRC/photon-applemedia/$(basename "$url")" | shasum -a 256 -c -
+          cp third_party/patches/gst-plugins-bad/*.patch scripts/build/build-gstreamer-patched-macos.sh \
+            scripts/lib/applemedia-patches.sh "$SRC/photon-applemedia/"
+          cp docs/licenses/gstreamer-macos-runtime.tsv "$LOCK" docs/licenses/gstreamer-macos.md "$SRC/"
+          cat > "$SRC/README.txt" <<EOF
+          Corresponding source for the GStreamer runtime bundled in Photon $VERSION for macOS.
+
+          homebrew-formulae/   the Homebrew formulae (homebrew/core $(jq -r '.homebrew_core_commit' "$LOCK"))
+                               that built each bundled library: their build scripts
+          homebrew-cache/      every source archive, resource and patch those formulae use
+          photon-applemedia/   gst-plugins-bad source, Photon's patches and the script that builds
+                               the modified libgstapplemedia.dylib
+          gstreamer-macos.md   what is bundled, the licences, and how to replace the libraries in
+                               Photon.app with your own builds
+          EOF
+          tar -C "$RUNNER_TEMP" -cf "$SRC.tar" "$(basename "$SRC")"
+          ls -l "$SRC.tar"
+          echo "SOURCE_TAR=$SRC.tar" >> "$GITHUB_ENV"
+
+      - name: Package the .dmg
+        run: |
+          set -euo pipefail
+          STAGE="$RUNNER_TEMP/dmg"
+          mkdir -p "$STAGE"
+          cp -R "$RUNNER_TEMP/photon-macos/Photon.app" "$STAGE/"
+          ln -s /Applications "$STAGE/Applications"
+          cat > "$STAGE/Read me first.txt" <<EOF
+          Photon $VERSION (alpha) for Apple Silicon Macs, macOS 26 or later.
+
+          This alpha is not notarized by Apple, so macOS blocks it the first time:
+            1. Drag Photon to Applications.
+            2. Open it once; macOS says it cannot verify the developer. Click Done.
+            3. System Settings > Privacy & Security, scroll down, click "Open Anyway".
+          Or, in Terminal:  xattr -dr com.apple.quarantine /Applications/Photon.app
+
+          Licences: Photon is MIT. Photon.app/Contents/Resources/ThirdPartyLicenses holds the
+          notices for everything it bundles, including the GStreamer runtime (LGPL), its SBOM,
+          and how to replace those libraries with your own builds.
+          EOF
+          DMG="$RUNNER_TEMP/Photon-$VERSION-macos-arm64.dmg"
+          # hdiutil on hosted runners fails now and then with "Resource busy".
+          for attempt in 1 2 3; do
+            hdiutil create -volname "Photon $VERSION" -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$DMG" \
+              && break
+            [[ "$attempt" == 3 ]] && exit 1
+            sleep 10
+          done
+          hdiutil verify "$DMG"
+          echo "DMG=$DMG" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: photon-macos
+          path: |
+            ${{ env.DMG }}
+            ${{ env.SOURCE_TAR }}
+          if-no-files-found: error
+
+  linux:
+    name: Linux Flatpak (x86_64)
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - name: Free disk space (the SDK and a release GPUI build need ~25 GB)
+        run: |
+          echo "PHOTON_FLATPAK_DIR=$RUNNER_TEMP/photon-flatpak" >> "$GITHUB_ENV"
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Install Flatpak, the builder and the freedesktop 26.08 SDK
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak dbus
+          # flatpak-builder sandboxes with bubblewrap, which needs unprivileged user namespaces
+          # (Ubuntu 24.04 restricts them through AppArmor by default).
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub org.flatpak.Builder \
+            org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08 \
+            org.freedesktop.Sdk.Extension.rust-stable//26.08
+          # Recorded, since flathub refs move.
+          for ref in org.flatpak.Builder org.freedesktop.Sdk//26.08 org.freedesktop.Sdk.Extension.rust-stable//26.08; do
+            flatpak info --user "$ref" | grep -E '^ *(ID|Version|Commit):'
+          done
+
+      - name: Install the pinned Rust toolchain (host, for cargo-about)
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable branch, pinned 2026-07-15
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+
+      - name: Gather licence notices
+        run: |
+          set -euo pipefail
+          cargo install cargo-about --locked --features cli --version "$CARGO_ABOUT_VERSION"
+          bash packaging/flatpak/photon-flatpak.sh notices
+
+      - name: Build the Flatpak
+        # The Builder app drives the host's flatpak over the session bus, which a runner lacks.
+        run: dbus-run-session -- bash packaging/flatpak/photon-flatpak.sh build
+
+      - name: Check the build carries its licences
+        run: |
+          set -euo pipefail
+          LIC="$PHOTON_FLATPAK_DIR/build/files/share/licenses/com.accreleus.Photon"
+          ls -l "$LIC"
+          for f in LICENSE THIRD-PARTY-NOTICES.txt fonts.md Sora-OFL.txt GeistMono-OFL.txt Michroma-OFL.txt; do
+            [[ -s "$LIC/$f" ]] || { echo "::error::The Flatpak is missing $f"; exit 1; }
+          done
+
+      - name: Bundle
+        run: |
+          set -euo pipefail
+          bash packaging/flatpak/photon-flatpak.sh bundle
+          OUT="$RUNNER_TEMP/Photon-$VERSION-linux-x86_64.flatpak"
+          mv "$PHOTON_FLATPAK_DIR/bundle/photon.flatpak" "$OUT"
+          echo "BUNDLE=$OUT" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: photon-linux
+          path: ${{ env.BUNDLE }}
+          if-no-files-found: error
+
+  publish:
+    name: publish the pre-release
+    if: github.ref_type == 'tag'
+    needs: [version, macos, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums and release notes (with the corresponding-source offer)
+        run: |
+          set -euo pipefail
+          (cd dist && shasum -a 256 Photon-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          {
+            echo "**Alpha.** Expect rough edges; please file issues."
+            echo
+            echo "## Downloads"
+            echo
+            echo "| Platform | File |"
+            echo "|---|---|"
+            echo "| macOS 26+, Apple Silicon | \`Photon-$VERSION-macos-arm64.dmg\` |"
+            echo "| Linux x86_64 (Flatpak, Wayland) | \`Photon-$VERSION-linux-x86_64.flatpak\` |"
+            echo
+            echo "### macOS"
+            echo
+            echo "Not notarized yet. Drag Photon to Applications and open it; macOS blocks it once."
+            echo "Then **System Settings → Privacy & Security → Open Anyway** (or run"
+            echo "\`xattr -dr com.apple.quarantine /Applications/Photon.app\`). Each alpha is signed"
+            echo "ad hoc, so after updating you sign in again."
+            echo
+            echo "### Linux"
+            echo
+            echo '```sh'
+            echo "flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo"
+            echo "flatpak install --user Photon-$VERSION-linux-x86_64.flatpak"
+            echo "flatpak run com.accreleus.Photon"
+            echo '```'
+            echo
+            echo "Needs a Wayland session and VA-API H.264 decode (Intel, or AMD through Mesa)."
+            echo
+            echo "## Licences and source"
+            echo
+            echo "Photon is MIT. Each download carries \`THIRD-PARTY-NOTICES.txt\` (the Rust crates it"
+            echo "is built from) and the font licences (SIL OFL 1.1). The Linux build uses the"
+            echo "freedesktop runtime's GStreamer and redistributes none of it."
+            echo
+            echo "The macOS app bundles a GStreamer runtime as replaceable dynamic libraries"
+            echo "(\`Photon.app/Contents/Frameworks\`, \`PlugIns/gstreamer\`), mostly LGPL, with an SPDX"
+            echo "SBOM, the licence texts, and instructions for substituting your own builds under"
+            echo "\`Photon.app/Contents/Resources/ThirdPartyLicenses\`. Its complete corresponding source"
+            echo "is attached here as **\`Photon-$VERSION-macos-gstreamer-source.tar\`**: every source"
+            echo "archive, resource and patch, the Homebrew formulae that built them, and the modified"
+            echo "plugin's source, patches and build script. The packages:"
+            echo
+            echo "| Package | Version | Licence | Source |"
+            echo "|---|---|---|---|"
+            awk -F '\t' '!/^#/ && NF >= 4 { printf "| %s | %s | %s | %s |\n", $1, $2, $3, $4 }' \
+              docs/licenses/gstreamer-macos-runtime.tsv
+            jq -r '.patched_plugins.applemedia.source | "| \(.package) (patched applemedia) | \(.version) | LGPL-2.1-or-later | \(.url) |"' \
+              docs/licenses/gstreamer-macos-release-lock.json
+            echo
+            echo "\`libgstapplemedia.dylib\` is modified: the patches are in"
+            echo "[\`third_party/patches/gst-plugins-bad\`](https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_REF_NAME/third_party/patches/gst-plugins-bad)"
+            echo "and [\`scripts/build/build-gstreamer-patched-macos.sh\`](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/scripts/build/build-gstreamer-patched-macos.sh)"
+            echo "rebuilds it (both are also in the source archive above)."
+          } > notes.md
+          cat notes.md
+
+      - name: Create the pre-release
+        run: |
+          gh release create "$GITHUB_REF_NAME" --prerelease --verify-tag \
+            --title "Photon $VERSION" --notes-file notes.md \
+            dist/Photon-* dist/SHA256SUMS.txt

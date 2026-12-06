@@ -6,6 +6,7 @@
 #   photon-flatpak.sh run [ARGS...]    preflight the sandbox's decoders, then run the app
 #   photon-flatpak.sh bundle           write a single-file photon.flatpak
 #   photon-flatpak.sh preflight        only the decoder check
+#   photon-flatpak.sh notices          gather the licence notices the build ships (needs cargo-about)
 #
 # State, build tree, repo and bundle live outside the repository, under
 # $PHOTON_FLATPAK_DIR (default ~/.cache/photon-flatpak). Needs, for this user:
@@ -20,7 +21,7 @@ DIR=${PHOTON_FLATPAK_DIR:-$HOME/.cache/photon-flatpak}
 REMOTE=photon-local
 
 usage() {
-  sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
@@ -83,8 +84,23 @@ bundle() {
   ls -l "$DIR/bundle/photon.flatpak"
 }
 
+# The notices the Flatpak must carry beside the binary: the Rust crates' (cargo-about, which needs
+# the network and the host's cargo, so it runs here rather than inside the build) and the bundled
+# fonts' OFL texts. The manifest installs whatever is in packaging/flatpak/generated/.
+notices() {
+  local out="$HERE/generated"
+  local root
+  root=$(cd "$HERE/../.." && pwd)
+  rm -rf "$out"
+  mkdir -p "$out"
+  bash "$root/scripts/release/third-party-notices.sh" "$out/THIRD-PARTY-NOTICES.txt"
+  cp "$root"/docs/licenses/fonts.md "$root"/docs/licenses/*-OFL.txt "$out/"
+  ls "$out"
+}
+
 case "${1:-}" in
   build) build ;;
+  notices) notices ;;
   install) install_app ;;
   run) shift; run_app "$@" ;;
   bundle) bundle ;;
