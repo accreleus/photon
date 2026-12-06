@@ -6991,8 +6991,8 @@ impl Player {
             || detail == StateDetail::SwapComplete;
         if refused || (self.swap_seen_swapping && record.app_id != target) {
             crate::log_line!(
-                "player: swap to {target} did not happen ({:?}); playing on",
-                record.state_detail
+                "player: swap to {target} did not happen ({}); playing on",
+                record.state_detail.as_deref().unwrap_or_default()
             );
             self.end_swap();
             return;

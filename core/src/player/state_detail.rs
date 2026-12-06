@@ -20,7 +20,7 @@ pub enum StateDetail {
     /// agent stopped waiting for one (Steam needs the user for sign-in, Guard or a EULA; the
     /// agent's own reveal cap; no launch helper). It does not mean the game is running.
     AppPresented,
-    /// `host_lost` (anywhere in the detail): the offline reaper's word on a host that went away.
+    /// `host_lost`: the offline reaper's word on a host that went away.
     HostLost,
     /// `swapping`: the server accepted a swap and is switching the app.
     Swapping,
@@ -48,10 +48,10 @@ impl StateDetail {
             "swap complete" => return StateDetail::SwapComplete,
             "swap rejected" => return StateDetail::SwapRejected,
             "game exited" => return StateDetail::GameExited,
+            // Exactly: the reaper writes `host_lost` and nothing else (control-plane `store.go`),
+            // so a swap's rollback reason that mentions it is still a rollback.
+            "host_lost" => return StateDetail::HostLost,
             _ => {}
-        }
-        if detail.contains("host_lost") {
-            return StateDetail::HostLost;
         }
         if let Some(at) = detail.find("rolled back") {
             let reason = detail[at + "rolled back".len()..]
@@ -86,8 +86,14 @@ mod tests {
         assert_eq!(read("swap complete"), StateDetail::SwapComplete);
         assert_eq!(read("swap rejected"), StateDetail::SwapRejected);
         assert_eq!(read("game exited"), StateDetail::GameExited);
-        assert_eq!(read("failed: host_lost"), StateDetail::HostLost);
         assert_eq!(read("host_lost"), StateDetail::HostLost);
+        assert_eq!(
+            read("swap failed; rolled back: host_lost on the new generation"),
+            StateDetail::SwapRolledBack {
+                reason: Some("host_lost on the new generation".into())
+            },
+            "a rollback that mentions host_lost is a rollback"
+        );
     }
 
     #[test]
