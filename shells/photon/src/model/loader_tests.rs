@@ -167,7 +167,6 @@ fn the_headline_names_the_step_and_a_booting_app_by_name() {
 
 #[test]
 fn the_status_names_the_phase_as_the_web_client_reads_it() {
-    assert_eq!(status_phase("app booting"), LaunchPhase::App);
     assert_eq!(status_phase("scheduling host"), LaunchPhase::Host);
     assert_eq!(status_phase("pulling image"), LaunchPhase::Game);
     assert_eq!(status_phase("preparing resources"), LaunchPhase::Game);
@@ -717,6 +716,20 @@ fn refusals_are_toasts_and_other_ends_their_own_cards() {
             .unwrap()
             .title,
         "Host went offline"
+    );
+    // The reaper's failed `host_lost` row: the same card, the server's words as its detail.
+    let reaped = failure_card(&PlayerProblem {
+        server_failure: Some(Box::new(ServerFailure {
+            state_detail: Some("host_lost".into()),
+            ..ServerFailure::default()
+        })),
+        ..problem(ProblemKind::HostLost, "host stopped sending heartbeats")
+    })
+    .unwrap();
+    assert_eq!(reaped.title, "Host went offline");
+    assert_eq!(
+        reaped.detail.as_deref(),
+        Some("host stopped sending heartbeats")
     );
     let taken = failure_card(&problem(ProblemKind::TakenOver, "x")).unwrap();
     assert!(!taken.retryable);

@@ -277,9 +277,6 @@ impl LaunchPhase {
 /// The phase the live status names (`statusPhase`). The status knows things no signal does
 /// (image pull, app boot); an unrecognised one is the initial state.
 pub fn status_phase(status: &str) -> LaunchPhase {
-    if status.contains("app booting") {
-        return LaunchPhase::App;
-    }
     if status.contains("scheduling host") {
         return LaunchPhase::Host;
     }
@@ -1157,7 +1154,13 @@ impl Loader {
         // The two clocks. The phase clock restarts on every phase change (and on Keep waiting),
         // so a stall is reported against the phase that actually stopped; the transport clock
         // starts when the control plane first says running and does not follow the phase.
-        let from_status = status_phase(&status_line(session));
+        // App boot is core's flag (it read `app booting` in its one `state_detail` reader); the
+        // rest of the phase comes from the agent's prose, which only picks the stall's copy.
+        let from_status = if progress.app_booting {
+            LaunchPhase::App
+        } else {
+            status_phase(&status_line(session))
+        };
         let phase = if from_status == LaunchPhase::Host {
             stall_phase_for_step(steps.step)
         } else {

@@ -46,7 +46,7 @@
       "state": "failed",
       "state_detail": "host_lost",
       "error_message": "The host running this session stopped responding.",
-      "failure_code": "host_lost",
+      "failure_code": null,
       "kind": "play",
       "launch_progress": null,
       "shared_home_app_id": null,
