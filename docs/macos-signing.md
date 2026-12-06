@@ -1,7 +1,7 @@
-# Quasar Client — macOS Signing, Notarization & Release
+# Photon — macOS Signing, Notarization & Release
 
 This document covers everything an operator needs to produce and verify a notarized
-`.dmg` for Quasar Client.  It describes the required secrets, how to create them, the
+`.dmg` for Photon.  It describes the required secrets, how to create them, the
 local packaging flow, the CI release flow, and the Gatekeeper verification steps.
 
 ---
@@ -30,19 +30,17 @@ core/Cargo.toml  (version = "X.Y.Z")
       └── scripts/release/package-macos.sh
             │  cargo metadata → CARGO_VERSION
             │
-            ├── scripts/build/build-ios-core.sh --release (QuasarCoreFFI.xcframework + bindings,
-            │      shells/apple-shared — statically linked, not a runtime dylib since
-            │      refactor/apple-shared-dedup)
-            ├── swift build --release (QuasarClient executable)
-            ├── assemble QuasarClient.app
-            │    └── PlistBuddy stamps CFBundleShortVersionString = CARGO_VERSION
+            ├── scripts/build/photon-macos-app.sh --release  (shells/photon: cargo build, bundle,
+            │      pinned GStreamer runtime, notices and SBOM, signed with PHOTON_SIGN_IDENTITY;
+            │      PlistBuddy stamps CFBundleShortVersionString from the crate version)
+            ├── check-macos-bundle-licences.sh + test-package-macos-layout.sh
             │
-            ├── codesign --sign "Developer ID Application: ..." --options runtime
-            │    --entitlements shells/macos/Resources/QuasarClient.entitlements
+            ├── re-sign nested code and Photon.app: --options runtime --timestamp
+            │    --entitlements shells/photon/macos/Photon.entitlements
             │
             ├── xcrun notarytool submit --wait
-            ├── xcrun stapler staple QuasarClient.app
-            └── hdiutil create QuasarClient-X.Y.Z-arm64.dmg
+            ├── xcrun stapler staple Photon.app
+            └── hdiutil create Photon-X.Y.Z-arm64.dmg (Photon.app + an Applications link)
 ```
 
 The **single source of truth** for the release version is `core/Cargo.toml`.
@@ -127,7 +125,7 @@ server                   validates client_version == "1.2.3"
 
         │  (cargo metadata at packaging time)
         ▼
-QuasarClient.app/Contents/Info.plist
+Photon.app/Contents/Info.plist
                          CFBundleShortVersionString = "1.2.3"
                          CFBundleVersion            = "<build number>"
 
@@ -154,7 +152,7 @@ and `CFBundleShortVersionString` in the DMG will also be `"0.1.0"`.
 
 ### Prerequisites
 
-- macOS 13+ with Xcode (full install, not just Command Line Tools) for `swift build`.
+- Apple Silicon macOS with full Xcode (and its Metal toolchain), the pinned Rust toolchain, the pinned Homebrew GStreamer runtime and `cargo-about`, as for `scripts/build/photon-macos-app.sh --release`.
 - Developer ID Application certificate in your default keychain (or specify a custom one).
 - Notarization credentials stored in a keychain profile **or** set as environment variables.
 
@@ -184,7 +182,7 @@ APPLE_APP_PW="abcd-efgh-ijkl-mnop" \
 bash scripts/release/package-macos.sh
 ```
 
-Output: `build/macos/QuasarClient-<version>-arm64.dmg`
+Output: `build/photon-macos/Photon-<version>-arm64.dmg` (the bundle id is `com.quasar.photon.gpui`)
 
 ---
 
@@ -199,10 +197,10 @@ The workflow `.github/workflows/release.yml` runs on version tags (`v*.*.*`):
    into a **temporary keychain** scoped to the job.
 5. **Store notarytool profile** in the temporary keychain using `NOTARY_APPLE_ID`,
    `NOTARY_TEAM_ID`, `NOTARY_APP_PASSWORD`.
-6. **`scripts/release/package-macos.sh`** — builds the Rust core and the shared QuasarCore bindings
-   (`scripts/build/build-ios-core.sh --release`, the `gstreamer-macos`-featured `macos-arm64` xcframework
-   slice — statically linked into `Photon`, not a bundled `.dylib`, since refactor/apple-shared-dedup),
-   builds the Swift app, then signs, notarizes, staples, and creates the DMG.
+6. **`scripts/release/package-macos.sh`** — builds `Photon.app` with
+   `scripts/build/photon-macos-app.sh --release` (the GPUI shell in `shells/photon`; the Rust core is
+   statically linked into the executable), checks the bundle's licences and layout, re-signs it with a
+   secure timestamp and `shells/photon/macos/Photon.entitlements`, then notarizes, staples, and creates the DMG.
 7. **Upload DMG** to the GitHub Release via `softprops/action-gh-release@v2`.
 8. **Delete temporary keychain** (always runs, even on failure).
 
@@ -218,26 +216,26 @@ this build before, ideally with SIP enabled and no developer exceptions):
 
 ```sh
 # 1. Verify the DMG signature.
-spctl -a -t open --context context:primary-signature -v QuasarClient-1.2.3-arm64.dmg
+spctl -a -t open --context context:primary-signature -v Photon-1.2.3-arm64.dmg
 
 # 2. Mount the DMG and verify the app.
-hdiutil attach QuasarClient-1.2.3-arm64.dmg
-spctl -a -vvv /Volumes/Quasar\ Client/QuasarClient.app
+hdiutil attach Photon-1.2.3-arm64.dmg
+spctl -a -vvv /Volumes/Photon/Photon.app
 # Expected: source=Notarized Developer ID
 
 # 3. Validate the stapled ticket.
-xcrun stapler validate /Volumes/Quasar\ Client/QuasarClient.app
+xcrun stapler validate /Volumes/Photon/Photon.app
 # Expected: The validate action worked!
 
 # 4. Inspect code signature details.
-codesign -dv --verbose=4 /Volumes/Quasar\ Client/QuasarClient.app
+codesign -dv --verbose=4 /Volumes/Photon/Photon.app
 
 # 5. Check entitlements.
-codesign --display --entitlements - /Volumes/Quasar\ Client/QuasarClient.app
-# Should show only: com.apple.security.cs.disable-library-validation = true
+codesign --display --entitlements - /Volumes/Photon/Photon.app
+# Should show only: com.apple.security.device.audio-input = true
 
 # 6. Eject.
-hdiutil detach /Volumes/Quasar\ Client
+hdiutil detach /Volumes/Photon
 ```
 
 All five checks must pass before marking the acceptance criterion done.
@@ -246,42 +244,10 @@ All five checks must pass before marking the acceptance criterion done.
 
 ## 8. Entitlements rationale
 
-The entitlements file (`shells/macos/Resources/QuasarClient.entitlements`) contains
-**one entitlement**:
-
-```xml
-<key>com.apple.security.cs.disable-library-validation</key>
-<true/>
-```
-
-**Why `disable-library-validation`:**
-The Rust core itself is statically linked into the `Photon` executable now
-(`shells/apple-shared`'s `QuasarCoreFFI` xcframework, since refactor/apple-shared-dedup) — it is
-no longer a separate bundled `.dylib`. The app still bundles GStreamer's and GLib's own shared
-libraries (`scripts/build/stage-gstreamer-macos.sh`), which are produced by Homebrew, not Xcode. Under
-the hardened runtime, loading a dylib whose Apple Team ID does not match the host app's Team ID
-results in a `cs_invalid_lib` kill. Each dylib is re-signed with the same Developer ID in
-`scripts/release/package-macos.sh`, but because they were originally built by Homebrew's own toolchain,
-the embedded Team ID may not survive that re-signing cleanly across every dependency.
-`disable-library-validation` removes this Team ID cross-check and is the correct, minimal
-entitlement for this bundled-third-party-dylib use case.
-
-**Why no sandbox (`com.apple.security.app-sandbox`):**
-This is a Developer ID build, not a Mac App Store submission.  The App Sandbox is not
-required and is NOT enabled.  Enabling it without also adding the required sandbox
-network entitlements would BREAK the app.
-
-**Why no network entitlements (`com.apple.security.network.client` etc.):**
-`com.apple.security.network.client` and `com.apple.security.network.server` are
-**App Sandbox entitlements**.  They have no meaning and no effect outside the sandbox.
-Under the hardened runtime without sandbox, all POSIX socket operations — including UDP
-for STUN/TURN/ICE — are unrestricted at the OS level.  libwebrtc's ICE agent opens UDP
-sockets via `socket(AF_INET, SOCK_DGRAM, ...)`, which requires no entitlement in this
-configuration.  Adding these entitlements would be inert noise.
-
-**Why no JIT / unsigned memory / dyld-env-variables:**
-libwebrtc on Apple Silicon and x86-64 Darwin does not require JIT execution or dynamic
-code generation.  These broadening entitlements are not needed and are not included.
+The entitlements file (`shells/photon/macos/Photon.entitlements`) contains **one entitlement**,
+`com.apple.security.device.audio-input`, and the app is not sandboxed. Each entitlement and the
+reason for each omission (sandbox, network, library validation, JIT) are in
+[`legacy-shell-parity.md`](legacy-shell-parity.md#2-entitlements-rationale).
 
 ---
 
@@ -291,7 +257,7 @@ code generation.  These broadening entitlements are not needed and are not inclu
 |---------|-------------|-----|
 | `errSecInternalComponent` during `security import` | P12 password wrong | Check `DEVELOPER_ID_CERT_PASSWORD` |
 | `No identity found` after import | P12 does not contain the private key | Re-export with private key included |
-| `cs_invalid_lib` crash at launch | dylib Team ID mismatch | Confirm `disable-library-validation` entitlement is present; re-sign |
+| `cs_invalid_lib` crash at launch | dylib Team ID mismatch | Confirm every staged dylib was re-signed with the same Developer ID (library validation is on) |
 | Notarization rejected: `The binary is not signed` | codesign step failed | Check that `--options runtime` was passed; re-run `scripts/release/package-macos.sh` |
 | Notarization rejected: `The executable does not have the hardened runtime enabled` | Missing `--options runtime` in codesign | Same as above |
 | `spctl` reports `rejected` on clean machine | Staple step failed or ticket not attached | Re-run `xcrun stapler staple`; check `notarytool log` for errors |

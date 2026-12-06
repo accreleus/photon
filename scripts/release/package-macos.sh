@@ -260,9 +260,9 @@ done < <(find \
     "$APP_BUNDLE/Contents/Helpers" \
     -type f | sort)
 
-# Sign the .app bundle (--deep signs nested code, but we signed the staged GStreamer runtime
-# explicitly first to ensure correct entitlement propagation — --deep does NOT apply
-# entitlements to nested items, only to the top-level bundle).
+# Sign the .app bundle last, without --deep: nested code was signed one file at a time above, and
+# --deep would re-sign it again, stamping the bundle's identifier and entitlements onto it. Only
+# the top-level bundle takes the entitlements.
 codesign \
     --sign "$DEVELOPER_ID" \
     --options runtime \
@@ -270,7 +270,6 @@ codesign \
     --force \
     --identifier "$BUNDLE_ID" \
     --entitlements "$ENTITLEMENTS" \
-    --deep \
     "$APP_BUNDLE"
 echo "    signed: $APP_BUNDLE"
 
@@ -324,9 +323,14 @@ echo ""
 echo "==> STEP 7: hdiutil create .dmg"
 # Scratch image: writeable HFS+ for populating, then convert to read-only UDIF compressed.
 SCRATCH_DMG="$BUILD_DIR/${APP_NAME}-scratch.dmg"
+# Stage the app beside an Applications link, so the mounted image offers the drag-to-install.
+DMG_STAGE="$(mktemp -d "$BUILD_DIR/dmg-stage.XXXXXX")"
+trap 'rm -rf "$DMG_STAGE"' EXIT
+cp -R "$APP_BUNDLE" "$DMG_STAGE/"
+ln -s /Applications "$DMG_STAGE/Applications"
 hdiutil create \
     -volname "$VOLUME_NAME" \
-    -srcfolder "$APP_BUNDLE" \
+    -srcfolder "$DMG_STAGE" \
     -ov \
     -format UDZO \
     -imagekey zlib-level=9 \

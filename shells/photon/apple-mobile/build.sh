@@ -101,7 +101,7 @@ else
   features+=(media)
   # The official distribution is one monolithic archive, not separate Unix libraries. These
   # pkg-config descriptors describe that archive to the GStreamer and GLib sys crates, without
-  # Homebrew (as scripts/build/build-tvos-core.sh does). The staticlib does not bundle it: the app
+  # Homebrew (as the retired Swift tvOS build did). The staticlib does not bundle it: the app
   # links it below.
   pc="$root/build/tvos-deps/pkgconfig-$target"
   mkdir -p "$pc"
