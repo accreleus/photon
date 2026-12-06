@@ -875,20 +875,16 @@ pub fn failure_card(problem: &PlayerProblem) -> Option<Failure> {
             None,
             false,
         )),
-        ProblemKind::HostLost => Some(host_lost(None)),
-        // The offline reaper's verdict on a host that went away (`failure_code: host_lost`,
-        // `protocol/schema.md`): the same card as core's own host-lost recovery giving up.
-        ProblemKind::Control
-            if problem
+        // Core's own host-lost recovery giving up, or the offline reaper failing the session
+        // (core reads its `host_lost` detail): the same card, with the server's words as the
+        // detail when it was the server that said so.
+        ProblemKind::HostLost => Some(host_lost(
+            problem
                 .server_failure
-                .as_ref()
-                .and_then(|server| server.failure_code.as_deref())
-                == Some(HOST_LOST_CODE) =>
-        {
-            Some(host_lost(
-                Some(problem.message.clone()).filter(|m| !m.trim().is_empty()),
-            ))
-        }
+                .is_some()
+                .then(|| problem.message.clone())
+                .filter(|m| !m.trim().is_empty()),
+        )),
         ProblemKind::Control if problem.server_failure.is_some() => {
             Some(server_failure_card(problem))
         }
@@ -909,9 +905,6 @@ pub const COMPAT_TOOL_MISSING_CODE: &str = "compat_tool_missing";
 
 /// The refusal code of a launch whose saves are on a host that is offline or gone.
 pub const HOME_HOST_UNAVAILABLE_CODE: &str = "home_host_unavailable";
-
-/// A failed record's code for a host that went away.
-pub const HOST_LOST_CODE: &str = "host_lost";
 
 /// The web client's host-lost screen (`SessionPage`, "Host went offline"), with the server's own
 /// words, when it gave some, as the detail. It promises nothing about the game's data (council

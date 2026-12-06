@@ -3057,6 +3057,30 @@ fn a_terminal_record_with_host_lost_detail_schedules_nothing() {
     assert_eq!(session.next_attempt_at_ms, None);
 }
 
+/// The offline reaper's row (`failed`, `state_detail: host_lost`, its reason in `error_message`,
+/// no `failure_code`) is a lost host, not a generic server failure: the host-lost card must fire
+/// against a real server, and it said so only in the detail.
+#[test]
+fn a_reaped_session_is_reported_as_a_lost_host_with_the_servers_words() {
+    let control = running_control();
+    let armed = control.armed.clone();
+    let mut rig = Rig::signed_in(control);
+    rig.play();
+    armed.lock().unwrap().session_reads = [Ok(SessionRecord {
+        state_detail: Some("host_lost".into()),
+        error_message: Some("host stopped sending heartbeats".into()),
+        ..record(ServerSessionState::Failed)
+    })]
+    .into();
+    rig.tick(2_000);
+    let problem = rig.player.state().problem.clone().expect("a problem");
+    assert_eq!(problem.kind, ProblemKind::HostLost);
+    assert_eq!(problem.message, "host stopped sending heartbeats");
+    let server = problem.server_failure.expect("the server's record");
+    assert_eq!(server.failure_code, None);
+    assert_eq!(server.state_detail.as_deref(), Some("host_lost"));
+}
+
 // --- signaling re-attach (P06-013, issue #275) ---------------------------------------------
 //
 // `signaling.md` §Mid-session reconnection: a client whose signaling socket closes while its peer

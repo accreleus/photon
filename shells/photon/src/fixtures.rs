@@ -2260,12 +2260,14 @@ fn lifecycle_fixtures() -> Vec<Fixture> {
         "another client took over this session",
     ))
     .expect("a card");
+    // What core makes of the offline reaper's row: `failed`, `state_detail: host_lost`, its
+    // reason in `error_message`, no `failure_code` (control-plane `store.go` reap).
     let mut lost_problem = problem(
-        ProblemKind::Control,
+        ProblemKind::HostLost,
         "The host running this session stopped responding.",
     );
     lost_problem.server_failure = Some(Box::new(ServerFailure {
-        failure_code: Some("host_lost".to_owned()),
+        state_detail: Some("host_lost".to_owned()),
         ..ServerFailure::default()
     }));
     let lost = crate::model::loader::failure_card(&lost_problem).expect("a card");
