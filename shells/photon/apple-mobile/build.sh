@@ -157,12 +157,12 @@ fi
 mkdir -p "$here/xcode/lib/$platform"
 cp "$here/../target/$target/$profile/libphoton_mobile.a" "$here/xcode/lib/$platform/"
 # The bundle's versions (project.yml): CFBundleShortVersionString is core's MAJOR.MINOR.PATCH,
-# CFBundleVersion BUILD_NUM (the CI run number) else the same, and PhotonBuildVersion the full
+# CFBundleVersion BUILD_NUM (the CI run number) else 1, and PhotonBuildVersion the full
 # version, pre-release included, which App Store Connect would refuse in either Apple key.
 build_version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/core/Cargo.toml" | head -1)"
 [ -n "$build_version" ] || { echo "build.sh: no version in core/Cargo.toml" >&2; exit 1; }
 marketing_version="${build_version%%[-+]*}"
-bundle_build="${BUILD_NUM:-$marketing_version}"
+bundle_build="${BUILD_NUM:-1}"
 for v in "$marketing_version" "$bundle_build"; do
   if ! [[ "$v" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
     echo "build.sh: '$v' is not a bundle version App Store Connect accepts (up to three integers)" >&2
