@@ -167,7 +167,8 @@ fi
 
 # ── 2. Resolve version from Cargo metadata ────────────────────────────────────────────────
 # The single source of truth is core/Cargo.toml (workspace package version).
-# This ensures CFBundleShortVersionString == CARGO_PKG_VERSION == CLIENT_VERSION (P9-08).
+# CFBundleShortVersionString == CARGO_PKG_VERSION == CLIENT_BUILD_VERSION. The wire's CLIENT_VERSION
+# (P9-08) is its MAJOR.MINOR.PATCH, so a pre-release bundle presents its release core.
 CARGO_VERSION="$(cargo metadata --format-version 1 --no-deps \
     | python3 -c "
 import sys, json

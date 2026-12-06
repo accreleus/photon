@@ -9865,7 +9865,10 @@ fn a_bundle_builds_before_anything_has_been_launched() {
     assert_eq!(section_named(&sections, "transitions").1, 0);
     assert_eq!(section_named(&sections, "engine_log").1, 0);
     // The static facts are there regardless.
-    assert_eq!(json["client"]["client_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        json["client"]["client_version"],
+        quasar_client_core::CLIENT_BUILD_VERSION
+    );
     assert!(json["protocol"]["contract_version"].is_string());
 }
 

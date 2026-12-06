@@ -55,7 +55,7 @@ pub struct FfiClientBuildInfo {
 #[uniffi::export]
 pub fn client_build_info() -> FfiClientBuildInfo {
     FfiClientBuildInfo {
-        client_version: crate::CLIENT_VERSION.to_string(),
+        client_version: crate::CLIENT_BUILD_VERSION.to_string(),
         contract_version: crate::CONTRACT_VERSION.to_string(),
         media_engine: media_engine_name().to_string(),
     }
