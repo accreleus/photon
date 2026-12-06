@@ -70,6 +70,7 @@ use uuid::Uuid;
 
 mod account;
 mod shell_rules;
+mod state_detail;
 pub use account::PasswordChangeError;
 pub use account::{
     profile_preferences_patch, region_input_patch, ui_preferences_patch, AccountAction,
@@ -85,6 +86,7 @@ pub use shell_rules::{
     can_start_sessions, AfterSignIn, HostHold, PacingArm, PacingKey, PlayerScreen, PresentPacing,
     SignInEdge, FALLBACK_PRESENT_FPS,
 };
+pub use state_detail::StateDetail;
 
 /// How many times recovery re-attaches before the stream is declared failed.
 const MAX_REATTACH_ATTEMPTS: u8 = 5;
@@ -1775,6 +1777,13 @@ pub struct SessionRecord {
     pub transport: Option<String>,
     /// What the record says about the app's start and, once failed, why.
     pub launch: RecordLaunch,
+}
+
+impl SessionRecord {
+    /// What the record's `state_detail` says, read in the one place core reads it.
+    pub fn detail(&self) -> StateDetail {
+        StateDetail::read(self.state_detail.as_deref())
+    }
 }
 
 /// The launch-progress and failure fields of a session record a shell's loader shows.
@@ -6965,23 +6974,26 @@ impl Player {
         let Some(target) = self.swapping_to else {
             return;
         };
-        let detail = record.state_detail.as_deref().unwrap_or_default();
+        let detail = record.detail();
         if record.state != ServerSessionState::Running {
             self.end_swap();
             return;
         }
-        if detail == "swapping" {
+        if detail == StateDetail::Swapping {
             self.swap_seen_swapping = true;
             return;
         }
-        let refused = detail.contains("rolled back") || detail == "swap rejected";
+        let refused = detail.swap_refused();
         // The server has acted when it showed `swapping`, or the app moved, or it says so. A
         // swap to the app already running must not read the first poll as done.
         let acted = self.swap_seen_swapping
             || Some(record.app_id) != self.swap_from
-            || detail == "swap complete";
+            || detail == StateDetail::SwapComplete;
         if refused || (self.swap_seen_swapping && record.app_id != target) {
-            crate::log_line!("player: swap to {target} did not happen ({detail}); playing on");
+            crate::log_line!(
+                "player: swap to {target} did not happen ({:?}); playing on",
+                record.state_detail
+            );
             self.end_swap();
             return;
         }
@@ -7020,14 +7032,21 @@ impl Player {
         let terminal = record.state.is_terminal();
         self.adopt_end_reason(&record);
         // A session the server failed (`app_exited_early`, a host fault, ...) is a launch or
-        // stream failure the user must see, carrying the server's own words.
+        // stream failure the user must see, carrying the server's own words. The offline reaper's
+        // failure is a lost host: it says so only in `state_detail` (`host_lost`; it never sets a
+        // `failure_code`), so it is read there, in the one place core reads that text.
         if record.state == ServerSessionState::Failed && self.problem_slot_free() {
             let message = record
                 .error_message
                 .clone()
                 .filter(|m| !m.trim().is_empty())
                 .unwrap_or_else(|| "the server could not run this session".to_string());
-            let mut problem = PlayerProblem::new(ProblemKind::Control, message, true);
+            let kind = if record.detail() == StateDetail::HostLost {
+                ProblemKind::HostLost
+            } else {
+                ProblemKind::Control
+            };
+            let mut problem = PlayerProblem::new(kind, message, true);
             problem.server_failure = Some(Box::new(ServerFailure {
                 failure_code: record.launch.failure_code.clone(),
                 app_log_tail: record.launch.app_log_tail.clone(),
@@ -7037,10 +7056,7 @@ impl Player {
         }
         // `host_lost` is a state_detail convention, not a state: the session is still "running"
         // server-side while its host is gone.
-        let host_lost = record
-            .state_detail
-            .as_deref()
-            .is_some_and(|detail| detail.contains("host_lost"));
+        let host_lost = record.detail() == StateDetail::HostLost;
         let event = match &record.state {
             // An unrecognized server state is treated as "still settling", exactly like `pending`:
             // an additive server release must not strand or fail the session.
@@ -9239,7 +9255,7 @@ fn record_launch(session: &crate::control::Session) -> RecordLaunch {
         session.app_launch_state,
         Some(SessionAppLaunchState::Starting)
     ) || (session.state == ApiSessionState::Running
-        && session.state_detail.as_deref() == Some("app booting"));
+        && StateDetail::read(session.state_detail.as_deref()) == StateDetail::AppBooting);
     let shader_percent = session
         .launch_progress
         .as_ref()

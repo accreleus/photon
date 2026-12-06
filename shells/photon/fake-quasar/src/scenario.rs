@@ -552,11 +552,11 @@ impl Sess {
                     view.shader_percent = None;
                 }
             }
-            // The contract: the reaper fails the session outright.
+            // The contract: the reaper fails the session outright. It writes `state_detail` and
+            // `error_message` only, never a `failure_code` (control-plane `store.go` reap).
             Launch::HostLost if age >= fail_at => {
                 view.state = "failed";
                 view.state_detail = Some("host_lost");
-                view.failure_code = Some("host_lost");
                 view.error_message = Some("The host running this session stopped responding.");
                 view.ended_after = Some(fail_at);
             }
@@ -565,7 +565,6 @@ impl Sess {
             Launch::HostLostWhileRunning if age >= fail_at + HOST_LOST_FOR => {
                 view.state = "failed";
                 view.state_detail = Some("host_lost");
-                view.failure_code = Some("host_lost");
                 view.error_message = Some("The host running this session stopped responding.");
                 view.ended_after = Some(fail_at + HOST_LOST_FOR);
             }

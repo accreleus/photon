@@ -305,6 +305,12 @@ impl ActiveSession {
             .as_ref()
             .map_or(FALLBACK_PRESENT_FPS, |stream| stream.fps as f32)
     }
+
+    /// What the latest record's `state_detail` says ([`super::StateDetail::read`], the one place
+    /// it is read): a shell asks this, never the text.
+    pub fn detail(&self) -> super::StateDetail {
+        super::StateDetail::read(self.state_detail.as_deref())
+    }
 }
 
 /// What a shell does when its player becomes signed in.

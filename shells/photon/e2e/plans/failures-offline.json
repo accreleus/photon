@@ -18,7 +18,7 @@
     { "scenario": "launch-failure", "params": { "scenario": "home_in_use", "expect": { "problem": "session_in_use", "launch_refusal": "home_in_use", "retryable": false } } },
     { "scenario": "launch-failure", "params": { "scenario": "client_too_old", "expect": { "problem": "compatibility" } } },
     { "scenario": "launch-failure", "params": { "scenario": "app_quit_early", "fail_after_ms": 4000, "expect": { "problem": "control", "played_first": true } } },
-    { "scenario": "launch-failure", "params": { "scenario": "host_lost", "fail_after_ms": 4000, "expect": { "problem": "control", "played_first": true } } },
+    { "scenario": "launch-failure", "params": { "scenario": "host_lost", "fail_after_ms": 4000, "expect": { "problem": "host_lost", "played_first": true } } },
     { "scenario": "launch-failure", "params": { "scenario": "start_failed", "expect": { "problem": "control" } } },
     { "scenario": "lifecycle", "params": { "case": "takeover" } },
     { "scenario": "lifecycle", "params": { "case": "host_lost" } },

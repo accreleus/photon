@@ -245,17 +245,18 @@ fn a_takeover_offers_take_back_and_leave() {
     assert_eq!(rig.model.life().state, State::ContinuePlaying);
 }
 
-/// The host went away (the reaper's `host_lost` code): the web client's card, Launch again
-/// focused (the primary), and Back to library goes to the library.
+/// The host went away (the reaper's `host_lost` detail, which core reports as a lost host): the
+/// web client's card, Launch again focused (the primary), and Back to library goes to the
+/// library.
 #[test]
 fn a_lost_host_shows_its_card_and_goes_back_to_the_library() {
     let store = Store::new();
     let (mut rig, runtime) = playing_home_rig(&store, session_state(1, PlaybackPhase::Playing));
     rig.model.tick();
     let mut lost = session_state(1, PlaybackPhase::Failed);
-    let mut failure = problem(ProblemKind::Control, "the host went away");
+    let mut failure = problem(ProblemKind::HostLost, "the host went away");
     failure.server_failure = Some(Box::new(ServerFailure {
-        failure_code: Some("host_lost".into()),
+        state_detail: Some("host_lost".into()),
         ..ServerFailure::default()
     }));
     lost.problem = Some(failure);

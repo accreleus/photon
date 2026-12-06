@@ -12,8 +12,9 @@
 
 use quasar_client_core::health::ClientHealth;
 use quasar_client_core::player::{
-    ActiveSession, PlaybackPhase, PlayerCodec, PlayerState, SessionVerdict, StripAutoHide,
-    StripItems, StripPosition, StripPreset, UiPreferences, UiPreferencesEdit, UiScale,
+    ActiveSession, PlaybackPhase, PlayerCodec, PlayerState, SessionVerdict, StateDetail,
+    StripAutoHide, StripItems, StripPosition, StripPreset, UiPreferences, UiPreferencesEdit,
+    UiScale,
 };
 use uuid::Uuid;
 
@@ -1282,22 +1283,16 @@ pub fn swap_outcome(session: Option<&ActiveSession>, target: Uuid) -> SwapOutcom
     if session.app_id == target && session.phase != PlaybackPhase::Swapping {
         return SwapOutcome::Done;
     }
-    let detail = session.state_detail.as_deref().unwrap_or_default();
-    if let Some(at) = detail.find("rolled back:") {
-        let reason = detail[at + "rolled back:".len()..].trim();
-        return SwapOutcome::Failed(if reason.is_empty() {
-            "The switch failed and the previous app was restored.".into()
-        } else {
-            reason.to_owned()
-        });
+    match session.detail() {
+        StateDetail::SwapRolledBack {
+            reason: Some(reason),
+        } => SwapOutcome::Failed(reason),
+        StateDetail::SwapRolledBack { reason: None } => {
+            SwapOutcome::Failed("The switch failed and the previous app was restored.".into())
+        }
+        StateDetail::SwapRejected => SwapOutcome::Failed("The switch could not be started.".into()),
+        _ => SwapOutcome::Pending,
     }
-    if detail.contains("rolled back") {
-        return SwapOutcome::Failed("The switch failed and the previous app was restored.".into());
-    }
-    if detail == "swap rejected" {
-        return SwapOutcome::Failed("The switch could not be started.".into());
-    }
-    SwapOutcome::Pending
 }
 
 /// A refused swap in words a player can act on (`explain`).
