@@ -156,12 +156,28 @@ fi
   ${cargo_args[@]+"${cargo_args[@]}"} ${feature_args[@]+"${feature_args[@]}"})
 mkdir -p "$here/xcode/lib/$platform"
 cp "$here/../target/$target/$profile/libphoton_mobile.a" "$here/xcode/lib/$platform/"
+# The bundle's versions (project.yml): CFBundleShortVersionString is core's MAJOR.MINOR.PATCH,
+# CFBundleVersion BUILD_NUM (the CI run number) else the same, and PhotonBuildVersion the full
+# version, pre-release included, which App Store Connect would refuse in either Apple key.
+build_version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/core/Cargo.toml" | head -1)"
+[ -n "$build_version" ] || { echo "build.sh: no version in core/Cargo.toml" >&2; exit 1; }
+marketing_version="${build_version%%[-+]*}"
+bundle_build="${BUILD_NUM:-$marketing_version}"
+for v in "$marketing_version" "$bundle_build"; do
+  if ! [[ "$v" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+    echo "build.sh: '$v' is not a bundle version App Store Connect accepts (up to three integers)" >&2
+    exit 1
+  fi
+done
+version_args=(MARKETING_VERSION="$marketing_version" CURRENT_PROJECT_VERSION="$bundle_build"
+  PHOTON_BUILD_VERSION="$build_version")
+echo "==> Version: $build_version (CFBundleShortVersionString $marketing_version, CFBundleVersion $bundle_build)"
 cd "$here/xcode"
 xcodegen generate --quiet
 if [ "$device" = 0 ]; then
   xcodebuild -project PhotonMobile.xcodeproj -scheme "$scheme" -configuration "$configuration" \
     -sdk "$sdk" -arch arm64 -derivedDataPath "build/$platform" CODE_SIGNING_ALLOWED=NO \
-    PHOTON_MEDIA_LDFLAGS="$media_ldflags" build -quiet
+    PHOTON_MEDIA_LDFLAGS="$media_ldflags" "${version_args[@]}" build -quiet
   app="$here/xcode/build/$platform/Build/Products/$configuration-$sdk/Photon.app"
   echo "built: $app ($(du -sh "$app" | cut -f1); executable $(du -h "$app/Photon" | cut -f1))"
   exit 0
@@ -238,7 +254,8 @@ xcodebuild -project PhotonMobile.xcodeproj -scheme "$scheme" -configuration "$co
   -destination "$destination" -derivedDataPath "build/$platform-device" \
   -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
   CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM="$team" \
-  PRODUCT_BUNDLE_IDENTIFIER="$bundle_id" PHOTON_MEDIA_LDFLAGS="$media_ldflags" build -quiet
+  PRODUCT_BUNDLE_IDENTIFIER="$bundle_id" PHOTON_MEDIA_LDFLAGS="$media_ldflags" \
+  "${version_args[@]}" build -quiet
 app="$here/xcode/build/$platform-device/Build/Products/$configuration-$sdk/Photon.app"
 echo "built: $app ($(du -sh "$app" | cut -f1); executable $(du -h "$app/Photon" | cut -f1))"
 [ "$install" = 1 ] || exit 0
