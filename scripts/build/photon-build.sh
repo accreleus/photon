@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# The doctor's checks read `test && ok … || need …`. SC2015 warns that `need` also runs when `ok`
+# fails; `ok` is a bare printf that cannot, so the pattern is an if/else here.
+# shellcheck disable=SC2015
 # scripts/build/photon-build.sh — build Photon from source on macOS, Linux, tvOS or iOS.
 #
 #   scripts/build/photon-build.sh doctor [macos|linux|tvos|ios]   check what a build needs; installs nothing
