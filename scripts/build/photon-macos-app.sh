@@ -177,6 +177,16 @@ plist "Set :CFBundleIdentifier $BUNDLE_ID"
 # drops its suffix there; CFBundleVersion carries the build number.
 plist "Set :CFBundleShortVersionString ${VERSION%%[-+]*}"
 plist "Set :CFBundleVersion ${BUILD_NUM:-${VERSION%%[-+]*}}"
+# The full version, pre-release included, under the app's own key (neither Apple key may hold it).
+plist "Delete :PhotonBuildVersion" 2>/dev/null || true
+plist "Add :PhotonBuildVersion string $VERSION"
+for key in CFBundleShortVersionString CFBundleVersion; do
+    value="$(plist "Print :$key")"
+    if ! [[ "$value" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+        echo "ERROR: $key '$value' is not a bundle version App Store Connect accepts" >&2
+        exit 1
+    fi
+done
 # The bundled GStreamer is Homebrew's macOS 26 (tahoe) bottles: on an older macOS the app would
 # open and fail to load them, so a release bundle says so up front.
 if [[ "$MODE" == release ]]; then
