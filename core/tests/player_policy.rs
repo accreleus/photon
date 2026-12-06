@@ -13114,6 +13114,82 @@ mod launch_progress {
             assert!(progress(&rig).app_presented, "{:?}", progress(&rig));
         }
 
+        fn swap_detail(detail: &str) -> SessionRecord {
+            SessionRecord {
+                state_detail: Some(detail.into()),
+                ..record(ServerSessionState::Running)
+            }
+        }
+
+        fn launch_on(first: SessionRecord, reads: Vec<SessionRecord>) -> Rig {
+            let mut control = FakeControl::new().with_launch(Ok(LaunchResult {
+                session: first,
+                signaling: signaling(),
+                webtransport: None,
+            }));
+            control.sessions.extend(reads.into_iter().map(Ok));
+            let mut rig = Rig::signed_in(control);
+            rig.launch();
+            rig
+        }
+
+        #[test]
+        fn a_rolled_back_or_rejected_swap_presents_the_app_still_up() {
+            for end in ["swap failed; rolled back: the app crashed", "swap rejected"] {
+                let mut rig = launch_on(
+                    swap_detail("swapping"),
+                    vec![swap_detail("swapping"), swap_detail(end), swap_detail(end)],
+                );
+                rig.tick(100);
+                assert!(!progress(&rig).app_presented, "{end}");
+                rig.tick(200);
+                assert!(progress(&rig).app_presented, "{end}: {:?}", progress(&rig));
+            }
+        }
+
+        #[test]
+        fn a_swap_that_boots_its_app_presents_on_swap_complete() {
+            let mut rig = launch_on(
+                swap_detail("swapping"),
+                vec![
+                    swap_detail("swapping"),
+                    booting(),
+                    swap_detail("swap complete"),
+                ],
+            );
+            rig.tick(100);
+            rig.tick(200);
+            assert!(!progress(&rig).app_presented, "{:?}", progress(&rig));
+            rig.tick(300);
+            assert!(progress(&rig).app_presented, "{:?}", progress(&rig));
+        }
+
+        #[test]
+        fn the_cap_counts_from_running_not_from_play() {
+            // A long admission (the session not running for over the cap) is not the app's boot.
+            let cap = APP_PRESENT_REVEAL_MAX.as_millis() as u64;
+            let mut reads = vec![record(ServerSessionState::Starting); 3];
+            reads.extend(vec![booting(); 4]);
+            let mut rig = launch_on(record(ServerSessionState::Starting), reads);
+            rig.tick(cap / 2);
+            rig.tick(cap - 1);
+            rig.tick(cap + 10);
+            let first_running = cap + 1_000;
+            rig.media.emit_playing();
+            rig.tick(first_running);
+            assert!(progress(&rig).server_running, "{:?}", progress(&rig));
+            assert!(!progress(&rig).app_presented, "{:?}", progress(&rig));
+            rig.tick(first_running + cap - 1);
+            assert!(!progress(&rig).app_presented, "{:?}", progress(&rig));
+            rig.tick(first_running + cap);
+            assert!(
+                progress(&rig).app_presented,
+                "{:?} {:?}",
+                rig.phase(),
+                progress(&rig)
+            );
+        }
+
         #[test]
         fn a_session_not_yet_running_has_not_presented() {
             let mut control = FakeControl::new().with_launch(Ok(LaunchResult {

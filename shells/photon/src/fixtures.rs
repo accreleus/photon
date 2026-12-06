@@ -2466,7 +2466,8 @@ fn loader_fixture(name: &'static str, load: Load) -> Fixture {
         input_open: signals > 3,
         host_assigned: true,
         server_running: true,
-        app_presented: signals > 3,
+        // Running and not booting: core has presented it (its first running read does).
+        app_presented: true,
         ..LaunchProgress::default()
     };
     let (state, progress, at) = match load {
