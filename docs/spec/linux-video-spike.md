@@ -12,8 +12,8 @@ fork.
 
 ## What the pinned GPUI fork offers on Linux
 
-The pin is `pierreaubert/sotf-3rdparties@233ef4e`, the commit `shells/photon/Cargo.lock` already
-names.
+The pin at the time of the spike was `pierreaubert/sotf-3rdparties@233ef4e`, the commit
+`shells/photon/Cargo.lock` named then (both have since moved to 05f47ae).
 
 - **`gpui_linux` exists.** Wayland and X11 are both default features. Rendering goes through
   `gpui_wgpu` (wgpu 29 fork, Vulkan on Linux). Photon does not depend on it yet; on Linux the

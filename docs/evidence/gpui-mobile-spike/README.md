@@ -9,7 +9,7 @@ add-server screen is UI copy from `screens.rs`, not fixture data.
 
 | # | Question | Answer | Evidence |
 |---|----------|--------|----------|
-| 1 | Toolkit's own showcase builds and runs | PARTLY | Builds at `eb292cf5` and `main` (3d76f6ee) with stable 1.100; both trap at launch under SDK 27 (no UIScene life cycle). With the 7-file patch (kept once, at `shells/photon/apple-mobile/toolkit-patches/0001-scene-lifecycle-issue-119.patch`) both run: `q1-toolkit-showcase-*.png` |
+| 1 | Toolkit's own showcase builds and runs | PARTLY | Builds at `eb292cf5` and `main` (3d76f6ee) with stable 1.100; both trap at launch under SDK 27 (no UIScene life cycle). With the 7-file patch (kept once, at `shells/photon/apple-mobile/toolkit-patches/0001-scene-lifecycle-issue-119.patch`, removed once upstream fixed it in 72af024f/a7bc4fb2; see git history) both run: `q1-toolkit-showcase-*.png` |
 | 2 | photon's screens on tvOS and iOS, no fork | YES | `q2-tvos-*.png`, `q2-iphone-*.png`: same `screens::render`, fixtures, kit components |
 | 3 | Video `CAMetalLayer` below a transparent GPUI view | YES (host workaround) | `q3-tvos-session-t2.5s.png` vs `-t3.3s.png` (moving stand-in under GPUI's glass card), `q3-iphone-session-a/b.png`, `q3-ipad-session-landscape.png`; control `q3-tvos-session-opaque-control.png` (black) |
 | 4 | tvOS focus with the remote | YES, with 2 host fixes | Real Siri Remote presses (XCUIRemote): `q4-tvos-remote-raw-*.png` (Down moves, Select does nothing and drops focus), `q4-tvos-remote-select-fix-*.png` (Select activates); hook run `q4-tvos-hook-*.png` |
@@ -27,7 +27,7 @@ add-server screen is UI copy from `screens.rs`, not fixture data.
 - Run: both apps trap at launch under SDK 27:
   `_UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption … Application failed to launch:
   UIScene life cycle is required for apps built with this SDK` (EXC_BREAKPOINT). Same on `main`.
-- With the scene-lifecycle patch (`shells/photon/apple-mobile/toolkit-patches/0001-scene-lifecycle-issue-119.patch`; scene manifest + `SceneDelegate` in both showcase hosts;
+- With the scene-lifecycle patch (`shells/photon/apple-mobile/toolkit-patches/0001-scene-lifecycle-issue-119.patch`, removed once upstream fixed it in 72af024f/a7bc4fb2; see git history; scene manifest + `SceneDelegate` in both showcase hosts;
   in `gpui-ios/src/ios/window/ios_window.rs` after line 238, attach the `initWithFrame:` window to
   the connected `UIWindowScene`) both showcases render on both runtimes:
   `q1-toolkit-showcase-{tvos,ios}-{eb292cf5,main-3d76f6ee}.png`.

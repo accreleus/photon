@@ -1548,7 +1548,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2066,7 +2066,7 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2192,7 +2192,7 @@ dependencies = [
 [[package]]
 name = "gpui-builder"
 version = "0.11.1"
-source = "git+https://github.com/pierreaubert/gpui-toolkit?rev=eb292cf5b114b190cd0bd053203d8fa9b44e75c6#eb292cf5b114b190cd0bd053203d8fa9b44e75c6"
+source = "git+https://github.com/pierreaubert/gpui-toolkit?rev=7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23#7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23"
 dependencies = [
  "gpui-pretext",
  "serde",
@@ -2200,8 +2200,8 @@ dependencies = [
 
 [[package]]
 name = "gpui-d3rs"
-version = "0.11.2"
-source = "git+https://github.com/pierreaubert/gpui-toolkit?rev=eb292cf5b114b190cd0bd053203d8fa9b44e75c6#eb292cf5b114b190cd0bd053203d8fa9b44e75c6"
+version = "0.11.3"
+source = "git+https://github.com/pierreaubert/gpui-toolkit?rev=7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23#7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23"
 dependencies = [
  "delaunator",
  "fontdue",
@@ -2223,7 +2223,7 @@ dependencies = [
 [[package]]
 name = "gpui-design"
 version = "0.11.0"
-source = "git+https://github.com/pierreaubert/gpui-toolkit?rev=eb292cf5b114b190cd0bd053203d8fa9b44e75c6#eb292cf5b114b190cd0bd053203d8fa9b44e75c6"
+source = "git+https://github.com/pierreaubert/gpui-toolkit?rev=7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23#7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23"
 dependencies = [
  "serde",
  "sotf-gpui-toolkit-gpui",
@@ -2232,7 +2232,7 @@ dependencies = [
 [[package]]
 name = "gpui-foreign-parent"
 version = "0.11.1"
-source = "git+https://github.com/pierreaubert/gpui-toolkit?rev=eb292cf5b114b190cd0bd053203d8fa9b44e75c6#eb292cf5b114b190cd0bd053203d8fa9b44e75c6"
+source = "git+https://github.com/pierreaubert/gpui-toolkit?rev=7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23#7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23"
 dependencies = [
  "web-time",
 ]
@@ -2265,13 +2265,13 @@ dependencies = [
 
 [[package]]
 name = "gpui-layout-expr"
-version = "0.11.1"
-source = "git+https://github.com/pierreaubert/gpui-toolkit?rev=eb292cf5b114b190cd0bd053203d8fa9b44e75c6#eb292cf5b114b190cd0bd053203d8fa9b44e75c6"
+version = "0.11.2"
+source = "git+https://github.com/pierreaubert/gpui-toolkit?rev=7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23#7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23"
 
 [[package]]
 name = "gpui-pretext"
 version = "0.11.1"
-source = "git+https://github.com/pierreaubert/gpui-toolkit?rev=eb292cf5b114b190cd0bd053203d8fa9b44e75c6#eb292cf5b114b190cd0bd053203d8fa9b44e75c6"
+source = "git+https://github.com/pierreaubert/gpui-toolkit?rev=7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23#7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23"
 dependencies = [
  "hashbrown 0.17.1",
  "unicode-bidi",
@@ -2281,11 +2281,11 @@ dependencies = [
 [[package]]
 name = "gpui-profiler"
 version = "0.11.0"
-source = "git+https://github.com/pierreaubert/gpui-toolkit?rev=eb292cf5b114b190cd0bd053203d8fa9b44e75c6#eb292cf5b114b190cd0bd053203d8fa9b44e75c6"
+source = "git+https://github.com/pierreaubert/gpui-toolkit?rev=7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23#7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23"
 
 [[package]]
 name = "gpui-ui-kit"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "gpui-builder",
  "gpui-d3rs",
@@ -2307,7 +2307,7 @@ dependencies = [
 [[package]]
 name = "gpui-ui-kit-macros"
 version = "0.11.0"
-source = "git+https://github.com/pierreaubert/gpui-toolkit?rev=eb292cf5b114b190cd0bd053203d8fa9b44e75c6#eb292cf5b114b190cd0bd053203d8fa9b44e75c6"
+source = "git+https://github.com/pierreaubert/gpui-toolkit?rev=7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23#7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23"
 dependencies = [
  "gpui-layout-expr",
  "proc-macro2",
@@ -4832,7 +4832,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5326,7 +5326,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5815,7 +5815,7 @@ dependencies = [
 [[package]]
 name = "sotf-collections"
 version = "0.1.0"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "indexmap",
  "rustc-hash 2.1.3",
@@ -5825,7 +5825,7 @@ dependencies = [
 [[package]]
 name = "sotf-cosmic-text"
 version = "0.19.0"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "bitflags 2.13.2",
  "fontdb",
@@ -5848,7 +5848,7 @@ dependencies = [
 [[package]]
 name = "sotf-derive_more"
 version = "2.1.2"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "sotf-derive_more-impl",
 ]
@@ -5856,7 +5856,7 @@ dependencies = [
 [[package]]
 name = "sotf-derive_more-impl"
 version = "2.1.2"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "convert_case 0.11.0",
  "proc-macro2",
@@ -5869,7 +5869,7 @@ dependencies = [
 [[package]]
 name = "sotf-derive_refineable"
 version = "0.1.0"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5879,7 +5879,7 @@ dependencies = [
 [[package]]
 name = "sotf-gpui-toolkit-gpui"
 version = "0.2.4"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -5943,7 +5943,7 @@ dependencies = [
 [[package]]
 name = "sotf-gpui-toolkit-gpui-apple"
 version = "0.1.0"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "anyhow",
  "async-task",
@@ -5984,7 +5984,7 @@ dependencies = [
 [[package]]
 name = "sotf-gpui-toolkit-gpui-linux"
 version = "0.1.0"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -5996,6 +5996,7 @@ dependencies = [
  "calloop-wayland-source",
  "filedescriptor",
  "futures",
+ "image",
  "libc",
  "log",
  "notify-rust",
@@ -6066,7 +6067,7 @@ dependencies = [
 [[package]]
 name = "sotf-gpui-toolkit-gpui-macros"
 version = "0.1.0"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "heck",
  "proc-macro2",
@@ -6077,11 +6078,12 @@ dependencies = [
 [[package]]
 name = "sotf-gpui-toolkit-gpui-wgpu"
 version = "0.1.3"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "anyhow",
  "bytemuck",
  "etagere",
+ "image",
  "itertools 0.15.0",
  "js-sys",
  "log",
@@ -6106,7 +6108,7 @@ dependencies = [
 [[package]]
 name = "sotf-gpui-toolkit-http-client"
 version = "0.1.0"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "anyhow",
  "bytes",
@@ -6124,7 +6126,7 @@ dependencies = [
 [[package]]
 name = "sotf-gpui-toolkit-scheduler"
 version = "0.1.0"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "async-channel",
  "async-task",
@@ -6139,7 +6141,7 @@ dependencies = [
 [[package]]
 name = "sotf-gpui-toolkit-sum-tree"
 version = "0.1.0"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "heapless",
  "rayon",
@@ -6149,7 +6151,7 @@ dependencies = [
 [[package]]
 name = "sotf-gpui_shared_string"
 version = "0.1.0"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "schemars",
  "serde",
@@ -6159,7 +6161,7 @@ dependencies = [
 [[package]]
 name = "sotf-gpui_util"
 version = "0.1.0"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "anyhow",
  "log",
@@ -6169,7 +6171,7 @@ dependencies = [
 [[package]]
 name = "sotf-naga"
 version = "29.0.3"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "arrayvec",
  "bit-set 0.9.1",
@@ -6194,7 +6196,7 @@ dependencies = [
 [[package]]
 name = "sotf-objc"
 version = "0.2.7"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "malloc_buf",
 ]
@@ -6202,7 +6204,7 @@ dependencies = [
 [[package]]
 name = "sotf-oo7"
 version = "0.7.0"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "aes",
  "ashpd",
@@ -6236,7 +6238,7 @@ dependencies = [
 [[package]]
 name = "sotf-refineable"
 version = "0.1.0"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "sotf-derive_refineable",
 ]
@@ -6244,7 +6246,7 @@ dependencies = [
 [[package]]
 name = "sotf-wgpu"
 version = "29.0.3"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "arrayvec",
  "bitflags 2.13.2",
@@ -6273,7 +6275,7 @@ dependencies = [
 [[package]]
 name = "sotf-wgpu-core"
 version = "29.0.3"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "arrayvec",
  "bit-set 0.9.1",
@@ -6305,7 +6307,7 @@ dependencies = [
 [[package]]
 name = "sotf-wgpu-core-deps-apple"
 version = "29.0.3"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "sotf-wgpu-hal",
 ]
@@ -6313,7 +6315,7 @@ dependencies = [
 [[package]]
 name = "sotf-wgpu-core-deps-emscripten"
 version = "29.0.3"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "sotf-wgpu-hal",
 ]
@@ -6321,7 +6323,7 @@ dependencies = [
 [[package]]
 name = "sotf-wgpu-core-deps-windows-linux-android"
 version = "29.0.3"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "sotf-wgpu-hal",
 ]
@@ -6329,7 +6331,7 @@ dependencies = [
 [[package]]
 name = "sotf-wgpu-hal"
 version = "29.0.3"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "android_system_properties",
  "arrayvec",
@@ -6382,7 +6384,7 @@ dependencies = [
 [[package]]
 name = "sotf-wgpu-naga-bridge"
 version = "29.0.3"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "sotf-naga",
  "sotf-wgpu-types",
@@ -6391,7 +6393,7 @@ dependencies = [
 [[package]]
 name = "sotf-wgpu-types"
 version = "29.0.3"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
@@ -6404,7 +6406,7 @@ dependencies = [
 [[package]]
 name = "sotf-xim-ctext"
 version = "0.3.0"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "encoding_rs",
 ]
@@ -6412,7 +6414,7 @@ dependencies = [
 [[package]]
 name = "sotf-xim-parser"
 version = "0.2.1"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "bitflags 2.13.2",
 ]
@@ -6420,7 +6422,7 @@ dependencies = [
 [[package]]
 name = "sotf-zed-font-kit"
 version = "0.14.1-zed"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "bitflags 2.13.2",
  "byteorder",
@@ -6444,7 +6446,7 @@ dependencies = [
 [[package]]
 name = "sotf-zed-scap"
 version = "0.0.8-zed"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "anyhow",
  "cocoa 0.25.0",
@@ -6465,7 +6467,7 @@ dependencies = [
 [[package]]
 name = "sotf-zed-xim"
 version = "0.4.0-zed"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "ahash",
  "hashbrown 0.14.5",
@@ -6778,7 +6780,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7689,7 +7691,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

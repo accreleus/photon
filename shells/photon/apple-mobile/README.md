@@ -89,13 +89,12 @@ foreign-parent mode. Same model, same screens, no per-platform copy. Evidence:
   adapter over `NSUserDefaults` (small, synced by the system) or iCloud key-value storage; not done.
 - `xcode/` is the Swift host (XcodeGen spec, targets `PhotonIOS` and `PhotonTV`): a `UIScene` app
   whose view controller stacks the video view below GPUI's view and pumps frames from a
-  `CADisplayLink`. Host workarounds, each naming its toolkit issue: GPUI's layer marked
-  non-opaque every frame (120); the software keyboard raised while a text field has focus on iOS
-  (122; tvOS uses the app's on-screen keyboard instead); Select handed to the app on tvOS
-  (`photon_mobile_select`: `enter`, or the on-screen keyboard on a field) rather than gpui-ios's
-  click at 0,0 (121); the keyboard's height given to GPUI as bottom safe area (no keyboard
-  avoidance in the toolkit). The scene life cycle (119) is the host's own; `toolkit-patches/`
-  keeps the patch the toolkit's `run_app` path needs.
+  `CADisplayLink`. One host workaround for a toolkit issue: GPUI's layer marked non-opaque every
+  frame (120). The host also routes some input itself: the software keyboard raised, with the
+  field's traits, while a text field has focus on iOS (tvOS uses the app's on-screen keyboard
+  instead); Select handed to the app on tvOS (`photon_mobile_select`: `enter`, or the on-screen
+  keyboard on a field); the keyboard's height given to GPUI as bottom safe area (no keyboard
+  avoidance in the toolkit). The scene life cycle is the host's own.
 - Icons: both targets take `assets/branding/photon-icon/PhotonIcons.xcassets`; the tvOS build's
   `Assets.car` carries the layered App Icon (front, middle, back) and the Top Shelf images (wide
   too), named in its `Info.plist` (`CFBundlePrimaryIcon`, `TVTopShelfImage`).
@@ -110,8 +109,10 @@ a default member: `cargo build` in `shells/photon` stays the macOS shell.
 
 ## Build and run (simulator, unsigned; for an iPhone see "Run on an iPhone")
 
-Needs the stable toolchain with the `aarch64-apple-ios-sim` / `aarch64-apple-tvos-sim` targets
-(Photon's pinned 1.100.0 has none installed on the build Mac), Xcode 27 and `xcodegen`.
+Needs Photon's pinned toolchain (1.100.0; the toolkit needs at least 1.100) with the
+`aarch64-apple-ios-sim` / `aarch64-apple-tvos-sim` targets
+(`rustup target add --toolchain 1.100.0 aarch64-apple-ios-sim aarch64-apple-tvos-sim`), Xcode 27 and
+`xcodegen`. `PHOTON_MOBILE_TOOLCHAIN` picks another toolchain.
 
 ```sh
 scripts/build/fetch-tvos-gstreamer.sh         # once: the pinned GStreamer XCFramework (iOS + tvOS)

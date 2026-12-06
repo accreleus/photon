@@ -129,6 +129,9 @@ pub struct Dialog {
     on_close: Option<Box<dyn Fn(&mut Window, &mut App) + 'static>>,
     aria_label: Option<SharedString>,
     aria_role: Option<AriaRole>,
+    /// Viewport-relative height cap, filled by `render()` from the
+    /// actual window size (direct builders keep the fixed default).
+    max_height_cap: Option<gpui::Pixels>,
 }
 
 impl Dialog {
@@ -152,6 +155,7 @@ impl Dialog {
             on_close: None,
             aria_label: None,
             aria_role: None,
+            max_height_cap: None,
         }
     }
 
@@ -344,7 +348,10 @@ impl Dialog {
         let mut dialog = div()
             .id(self.id)
             .w(width)
-            .max_h(Rems(45.0))
+            .max_h(
+                self.max_height_cap
+                    .map_or(gpui::Length::from(Rems(45.0)), gpui::Length::from),
+            )
             .bg(theme.background)
             .border_1()
             .border_color(theme.border)
@@ -361,41 +368,53 @@ impl Dialog {
             let trap_focus = self.trap_focus;
             let trap_targets = self.trap_targets;
             let dismiss_on_escape = self.dismiss_on_escape;
-            if on_close.is_some() || trap_focus {
+            if trap_focus {
+                // Focus trap: keep Tab inside the modal. This runs in the
+                // capture phase so it sees Tab before a focused descendant
+                // (e.g. a `Button`, which moves focus itself and stops
+                // propagation) can move focus out of the dialog.
+                let trap_handle = handle.clone();
+                let trap_targets = trap_targets.clone();
+                dialog = dialog.capture_key_down(
+                    move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
+                        if event.keystroke.key.as_str() != "tab" {
+                            return;
+                        }
+                        if !trap_targets.is_empty() {
+                            let current = trap_targets
+                                .iter()
+                                .position(|target| target.is_focused(window));
+                            if let Some(index) = FocusTrap::cycle_index(
+                                trap_targets.len(),
+                                current,
+                                event.keystroke.modifiers.shift,
+                            ) {
+                                window.focus(&trap_targets[index], cx);
+                            }
+                            cx.stop_propagation();
+                            return;
+                        }
+                        if trap_handle.is_focused(window) {
+                            cx.stop_propagation();
+                        }
+                    },
+                );
+            }
+            if on_close.is_some() {
                 let handler = on_close.clone();
                 let restore_focus_to = restore_focus_to.clone();
                 dialog = dialog.on_key_down(
                     move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
                         let key = event.keystroke.key.as_str();
-                        // Focus trap: keep Tab inside the modal. Inner fields
-                        // run their own handlers first (bubbling); cycling (or
-                        // stopping propagation when no targets are registered)
-                        // here only prevents focus escaping the dialog.
-                        if trap_focus && key == "tab" {
-                            if !trap_targets.is_empty() {
-                                let current = trap_targets
-                                    .iter()
-                                    .position(|target| target.is_focused(window));
-                                if let Some(index) = FocusTrap::cycle_index(
-                                    trap_targets.len(),
-                                    current,
-                                    event.keystroke.modifiers.shift,
-                                ) {
-                                    window.focus(&trap_targets[index], cx);
-                                }
-                                cx.stop_propagation();
-                                return;
-                            }
-                            if handle.is_focused(window) {
-                                cx.stop_propagation();
-                                return;
-                            }
-                        }
                         if !dismiss_on_escape {
                             return;
                         }
-                        if crate::interaction::overlay_key_action(key, handle.is_focused(window))
-                            != Some(crate::interaction::OverlayKeyAction::Dismiss)
+                        // `contains_focused`, not `is_focused`: Escape must also
+                        // dismiss when a descendant (e.g. a footer Button) has focus.
+                        if crate::interaction::overlay_key_action(
+                            key,
+                            handle.contains_focused(window, cx),
+                        ) != Some(crate::interaction::OverlayKeyAction::Dismiss)
                         {
                             return;
                         }
@@ -469,13 +488,11 @@ impl Dialog {
         let content_element = self.content_factory.map(|f| f(theme)).or(self.content);
         if let Some(content) = content_element {
             dialog = dialog.child(
-                div()
-                    .id((content_id, "content"))
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .px_4()
-                    .py_4()
-                    .child(content),
+                crate::scroll_area::ScrollArea::new(
+                    (content_id, "content"),
+                    div().px_4().py_4().child(content),
+                )
+                .flex_1(),
             );
         }
 
@@ -497,7 +514,12 @@ impl Dialog {
 }
 
 impl RenderOnce for Dialog {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Cap to 90% of the actual viewport so content (and the
+        // footer below it) can never be pushed off-screen on short
+        // windows; long content scrolls inside instead.
+        let viewport_height: f32 = window.viewport_size().height.into();
+        self.max_height_cap = Some(gpui::px((viewport_height * 0.9).max(0.0)));
         // Register in accessibility tree
         let effective_label = self
             .aria_label

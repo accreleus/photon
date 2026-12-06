@@ -18,6 +18,7 @@ pub mod native;
 pub mod notifications;
 pub mod pencil;
 pub mod platform_view;
+pub mod scene_state;
 pub mod widget;
 
 // ── System chrome styling ────────────────────────────────────────────────────
@@ -127,6 +128,103 @@ pub fn dispatch_thermal_state_change() -> bool {
     })
 }
 
+/// Swift template for hosting GPUI under the `UIScene` life cycle, which
+/// iOS/tvOS 27 require (create-only from Xcode 27, general in the
+/// following release). Adopting `UIScene` is the host app's decision —
+/// nothing here changes existing app-delegate integrations.
+///
+/// Declare the `gpui_ios_*` C entry points in your bridging header, keep
+/// calling `gpui_ios_set_app_callback` + `run_app()` exactly as in the
+/// app-delegate flow, and let the scene delegate drive launching,
+/// lifecycle forwarding, and the display link from here instead.
+pub const IOS_SCENE_LIFECYCLE_TEMPLATE: &str = r"
+import SwiftUI
+import UIKit
+
+final class GPUIAppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        configurationForConnecting connectingSceneSession: UISceneSession,
+        options: UIScene.ConnectionOptions
+    ) -> UISceneConfiguration {
+        let configuration = UISceneConfiguration(
+            name: nil, sessionRole: connectingSceneSession.role)
+        configuration.delegateClass = GPUIAppSceneDelegate.self
+        return configuration
+    }
+}
+
+final class GPUIAppSceneDelegate: NSObject, UIWindowSceneDelegate {
+    var window: UIWindow?
+    private var displayLink: CADisplayLink?
+
+    func scene(
+        _ scene: UIScene,
+        willConnectTo session: UISceneSession,
+        options connectionOptions: UIScene.ConnectionOptions
+    ) {
+        displayLink = CADisplayLink(
+            target: self, selector: #selector(pumpFrame))
+        displayLink?.add(to: .main, forMode: .common)
+        // The first scene to connect claims the GPUI window; this
+        // also finishes launching (later scenes are ignored).
+        gpui_ios_scene_will_connect(
+            UnsafeMutableRawPointer(Unmanaged.passUnretained(scene).toOpaque()))
+    }
+
+    func sceneDidDisconnect(_ scene: UIScene) {
+        gpui_ios_scene_did_disconnect(
+            UnsafeMutableRawPointer(Unmanaged.passUnretained(scene).toOpaque()))
+    }
+
+    @objc private func pumpFrame() {
+        gpui_ios_request_current_frame()
+    }
+
+    func sceneWillEnterForeground(_ scene: UIScene) {
+        gpui_ios_lifecycle_forwarding_will_enter_foreground(gpui_ios_get_window())
+    }
+
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        gpui_ios_lifecycle_forwarding_did_become_active(gpui_ios_get_window())
+    }
+
+    func sceneWillResignActive(_ scene: UIScene) {
+        gpui_ios_lifecycle_forwarding_will_resign_active(gpui_ios_get_window())
+    }
+
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        gpui_ios_lifecycle_forwarding_did_enter_background(gpui_ios_get_window())
+    }
+}
+
+final class GPUIRootViewController: UIViewController {
+    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
+}
+
+struct GPUIAppRootView: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> GPUIRootViewController {
+        GPUIRootViewController()
+    }
+
+    func updateUIViewController(
+        _ viewController: GPUIRootViewController, context: Context
+    ) {}
+}
+
+@main
+struct GPUIHostApp: App {
+    @UIApplicationDelegateAdaptor(GPUIAppDelegate.self)
+    var appDelegate
+
+    var body: some Scene {
+        WindowGroup {
+            GPUIAppRootView().ignoresSafeArea()
+        }
+    }
+}
+";
+
 // ── Software keyboard control ────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -144,17 +242,32 @@ pub fn show_keyboard() {
     show_keyboard_with_type(KeyboardType::Default);
 }
 
+/// Resolve the window keyboard helpers act on: the app window list first,
+/// then the current foreign-parent window (embedded editors never enter
+/// the app list, so app-only lookup silently no-ops for them).
+#[cfg(any(target_os = "ios", target_os = "tvos"))]
+fn with_keyboard_window(action: impl FnOnce(&ios::IosWindow)) {
+    if let Some(wrapper) = ios::ffi::IOS_WINDOW_LIST.get() {
+        // SAFETY: registered windows are boxed for their GPUI lifetime and
+        // unregistered before being dropped (see ffi::consts).
+        let window = unsafe {
+            let windows = &*wrapper.0.get();
+            windows.last().map(|&window| &*window)
+        };
+        if let Some(window) = window {
+            action(window);
+            return;
+        }
+    }
+    if let Some(window) = ios::ffi::current_foreign_window() {
+        action(window);
+    }
+}
+
 pub fn show_keyboard_with_type(keyboard_type: KeyboardType) {
     #[cfg(any(target_os = "ios", target_os = "tvos"))]
     {
-        if let Some(wrapper) = ios::ffi::IOS_WINDOW_LIST.get() {
-            unsafe {
-                let windows = &*wrapper.0.get();
-                if let Some(&window) = windows.last() {
-                    (*window).show_keyboard_with_type(keyboard_type);
-                }
-            }
-        }
+        with_keyboard_window(|window| window.show_keyboard_with_type(keyboard_type));
     }
     #[cfg(not(any(target_os = "ios", target_os = "tvos")))]
     {
@@ -165,14 +278,7 @@ pub fn show_keyboard_with_type(keyboard_type: KeyboardType) {
 pub fn hide_keyboard() {
     #[cfg(any(target_os = "ios", target_os = "tvos"))]
     {
-        if let Some(wrapper) = ios::ffi::IOS_WINDOW_LIST.get() {
-            unsafe {
-                let windows = &*wrapper.0.get();
-                if let Some(&window) = windows.last() {
-                    (*window).hide_keyboard();
-                }
-            }
-        }
+        with_keyboard_window(|window| window.hide_keyboard());
     }
 }
 

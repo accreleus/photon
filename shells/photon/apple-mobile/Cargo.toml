@@ -50,5 +50,5 @@ quasar-client-core = { path = "../../../core", default-features = false, feature
 gpui = { package = "sotf-gpui-toolkit-gpui", git = "https://github.com/pierreaubert/sotf-3rdparties", default-features = false }
 # The iOS/tvOS backend: UIKit view, wgpu (Metal) renderer, touch and Siri Remote input. Same rev as
 # the kit.
-gpui-ios = { git = "https://github.com/pierreaubert/gpui-toolkit", rev = "eb292cf5b114b190cd0bd053203d8fa9b44e75c6" }
-gpui-ui-kit = { git = "https://github.com/pierreaubert/gpui-toolkit", rev = "eb292cf5b114b190cd0bd053203d8fa9b44e75c6", default-features = false }
+gpui-ios = { git = "https://github.com/pierreaubert/gpui-toolkit", rev = "7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23" }
+gpui-ui-kit = { git = "https://github.com/pierreaubert/gpui-toolkit", rev = "7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23", default-features = false }

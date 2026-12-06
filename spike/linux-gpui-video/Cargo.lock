@@ -406,7 +406,16 @@ version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "34ddef2995421ab6a5c779542c81ee77c115206f4ad9d5a8e05f4ff49716a3dd"
 dependencies = [
- "bit-vec",
+ "bit-vec 0.9.1",
+]
+
+[[package]]
+name = "bit-set"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "56d87354e4229f54a44f7bf2435906a4656dba36026ab6eaca629a2c436a691c"
+dependencies = [
+ "bit-vec 0.10.2",
 ]
 
 [[package]]
@@ -414,6 +423,16 @@ name = "bit-vec"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b71798fca2c1fe1086445a7258a4bc81e6e49dcd24c8d0dd9a1e57395b603f51"
+
+[[package]]
+name = "bit-vec"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72503af1e72be411d74ca45cd6b309878fcb35354e252fc2a3a8bda3a97082a0"
+dependencies = [
+ "borsh",
+ "serde",
+]
 
 [[package]]
 name = "bitflags"
@@ -479,8 +498,22 @@ version = "1.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "553c5d846a6ba5150c65e3b1b8ec073bcf1abc20f9b7220de384a4443ea4e20a"
 dependencies = [
+ "borsh-derive",
  "bytes",
  "cfg_aliases",
+]
+
+[[package]]
+name = "borsh-derive"
+version = "1.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12cdfe656708a01f89b451a7d36466e6fe6c414de0aa18fc54f864f6f9ca9f56"
+dependencies = [
+ "once_cell",
+ "proc-macro-crate",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -1197,6 +1230,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
 
 [[package]]
+name = "fixedbitset"
+version = "0.5.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
+
+[[package]]
 name = "flate2"
 version = "1.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1224,6 +1263,12 @@ name = "float_next_after"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8bf7cc16383c4b8d58b9905a8509f02926ce3058053c056376248d958c9df1e8"
+
+[[package]]
+name = "fnv"
+version = "1.0.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 
 [[package]]
 name = "foldhash"
@@ -1347,6 +1392,19 @@ checksum = "b1f9e3d69d39e4862ffed03ed071a76f9a13ba1d9109d355b0f0aa6b15e393c4"
 dependencies = [
  "futures-core",
  "futures-sink",
+]
+
+[[package]]
+name = "futures-concurrency"
+version = "7.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "175cd8cca9e1d45b87f18ffa75088f2099e3c4fe5e2f83e42de112560bea8ea6"
+dependencies = [
+ "fixedbitset",
+ "futures-core",
+ "futures-lite",
+ "pin-project",
+ "smallvec",
 ]
 
 [[package]]
@@ -2086,7 +2144,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "525e9ff3e1a4be2fbea1fdf0e98686a6d98b4d8f937e1bf7402245af1909e8c3"
 dependencies = [
  "byteorder-lite",
- "quick-error",
+ "quick-error 2.0.1",
 ]
 
 [[package]]
@@ -3153,10 +3211,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "proptest"
+version = "1.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8530004ccb15eae51c7e40009fbe317f341f804db54dc033eec1c50be28cfa0"
+dependencies = [
+ "bit-set 0.11.1",
+ "bit-vec 0.10.2",
+ "bitflags 2.13.2",
+ "chacha20",
+ "core_detect",
+ "num-traits",
+ "proptest-macro",
+ "rand 0.10.3",
+ "rand_xorshift",
+ "regex-syntax",
+ "rusty-fork",
+ "tempfile",
+ "unarray",
+]
+
+[[package]]
+name = "proptest-macro"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e99782ea31698c2206c6887c1220d2f594b291c26cb9ec5b6d7cf175320bc212"
+dependencies = [
+ "convert_case",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
+
+[[package]]
+name = "quick-error"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1d01941d82fa2ab50be1e79e6714289dd7cde78eba4c074bc5a4374f650dfe0"
 
 [[package]]
 name = "quick-error"
@@ -3269,6 +3366,15 @@ name = "rand_core"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
+
+[[package]]
+name = "rand_xorshift"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "60aa6af80be32871323012e02e6e65f8a7cc7890931ae421d217ad8fe0df2ccf"
+dependencies = [
+ "rand_core 0.10.1",
+]
 
 [[package]]
 name = "range-alloc"
@@ -3512,6 +3618,18 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "rusty-fork"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cc6bf79ff24e648f6da1f8d1f011e9cac26491b619e6b9280f2b47f1774e6ee2"
+dependencies = [
+ "fnv",
+ "quick-error 1.2.3",
+ "tempfile",
+ "wait-timeout",
+]
 
 [[package]]
 name = "ryu"
@@ -3855,7 +3973,7 @@ dependencies = [
 [[package]]
 name = "sotf-collections"
 version = "0.1.0"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=233ef4e2dccd42e50ed1d5d63c729cbfe8506722#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=05f47ae9a5cede49d35f85b311c63459c2722130#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "indexmap",
  "rustc-hash 2.1.3",
@@ -3865,7 +3983,7 @@ dependencies = [
 [[package]]
 name = "sotf-cosmic-text"
 version = "0.19.0"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=233ef4e2dccd42e50ed1d5d63c729cbfe8506722#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=05f47ae9a5cede49d35f85b311c63459c2722130#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "bitflags 2.13.2",
  "fontdb",
@@ -3888,7 +4006,7 @@ dependencies = [
 [[package]]
 name = "sotf-derive_more"
 version = "2.1.2"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=233ef4e2dccd42e50ed1d5d63c729cbfe8506722#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=05f47ae9a5cede49d35f85b311c63459c2722130#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "sotf-derive_more-impl",
 ]
@@ -3896,7 +4014,7 @@ dependencies = [
 [[package]]
 name = "sotf-derive_more-impl"
 version = "2.1.2"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=233ef4e2dccd42e50ed1d5d63c729cbfe8506722#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=05f47ae9a5cede49d35f85b311c63459c2722130#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "convert_case",
  "proc-macro2",
@@ -3909,7 +4027,7 @@ dependencies = [
 [[package]]
 name = "sotf-derive_refineable"
 version = "0.1.0"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=233ef4e2dccd42e50ed1d5d63c729cbfe8506722#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=05f47ae9a5cede49d35f85b311c63459c2722130#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3919,7 +4037,7 @@ dependencies = [
 [[package]]
 name = "sotf-gpui-toolkit-gpui"
 version = "0.2.4"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=233ef4e2dccd42e50ed1d5d63c729cbfe8506722#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=05f47ae9a5cede49d35f85b311c63459c2722130#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -3930,6 +4048,7 @@ dependencies = [
  "ctor",
  "etagere",
  "futures",
+ "futures-concurrency",
  "getrandom 0.4.3",
  "heapless",
  "image",
@@ -3946,6 +4065,7 @@ dependencies = [
  "pin-project",
  "pollster",
  "profiling",
+ "proptest",
  "rand 0.10.3",
  "raw-window-handle",
  "regex",
@@ -3965,6 +4085,7 @@ dependencies = [
  "sotf-gpui_shared_string",
  "sotf-gpui_util",
  "sotf-refineable",
+ "sotf-zed-scap",
  "strum",
  "taffy",
  "thiserror 2.0.21",
@@ -3973,13 +4094,14 @@ dependencies = [
  "usvg",
  "uuid",
  "waker-fn",
+ "web-time",
  "windows 0.62.2",
 ]
 
 [[package]]
 name = "sotf-gpui-toolkit-gpui-linux"
 version = "0.1.0"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=233ef4e2dccd42e50ed1d5d63c729cbfe8506722#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=05f47ae9a5cede49d35f85b311c63459c2722130#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -3991,6 +4113,7 @@ dependencies = [
  "calloop-wayland-source",
  "filedescriptor",
  "futures",
+ "image",
  "libc",
  "log",
  "notify-rust",
@@ -4023,7 +4146,7 @@ dependencies = [
 [[package]]
 name = "sotf-gpui-toolkit-gpui-macros"
 version = "0.1.0"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=233ef4e2dccd42e50ed1d5d63c729cbfe8506722#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=05f47ae9a5cede49d35f85b311c63459c2722130#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "heck",
  "proc-macro2",
@@ -4034,11 +4157,12 @@ dependencies = [
 [[package]]
 name = "sotf-gpui-toolkit-gpui-wgpu"
 version = "0.1.3"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=233ef4e2dccd42e50ed1d5d63c729cbfe8506722#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=05f47ae9a5cede49d35f85b311c63459c2722130#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "anyhow",
  "bytemuck",
  "etagere",
+ "image",
  "itertools",
  "js-sys",
  "log",
@@ -4063,7 +4187,7 @@ dependencies = [
 [[package]]
 name = "sotf-gpui-toolkit-http-client"
 version = "0.1.0"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=233ef4e2dccd42e50ed1d5d63c729cbfe8506722#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=05f47ae9a5cede49d35f85b311c63459c2722130#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "anyhow",
  "bytes",
@@ -4081,7 +4205,7 @@ dependencies = [
 [[package]]
 name = "sotf-gpui-toolkit-scheduler"
 version = "0.1.0"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=233ef4e2dccd42e50ed1d5d63c729cbfe8506722#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=05f47ae9a5cede49d35f85b311c63459c2722130#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "async-channel",
  "async-task",
@@ -4096,7 +4220,7 @@ dependencies = [
 [[package]]
 name = "sotf-gpui-toolkit-sum-tree"
 version = "0.1.0"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=233ef4e2dccd42e50ed1d5d63c729cbfe8506722#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=05f47ae9a5cede49d35f85b311c63459c2722130#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "heapless",
  "rayon",
@@ -4106,7 +4230,7 @@ dependencies = [
 [[package]]
 name = "sotf-gpui_shared_string"
 version = "0.1.0"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=233ef4e2dccd42e50ed1d5d63c729cbfe8506722#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=05f47ae9a5cede49d35f85b311c63459c2722130#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "schemars",
  "serde",
@@ -4116,7 +4240,7 @@ dependencies = [
 [[package]]
 name = "sotf-gpui_util"
 version = "0.1.0"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=233ef4e2dccd42e50ed1d5d63c729cbfe8506722#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=05f47ae9a5cede49d35f85b311c63459c2722130#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "anyhow",
  "log",
@@ -4126,10 +4250,10 @@ dependencies = [
 [[package]]
 name = "sotf-naga"
 version = "29.0.3"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=233ef4e2dccd42e50ed1d5d63c729cbfe8506722#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=05f47ae9a5cede49d35f85b311c63459c2722130#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "arrayvec",
- "bit-set",
+ "bit-set 0.9.1",
  "bitflags 2.13.2",
  "cfg-if",
  "cfg_aliases",
@@ -4151,7 +4275,7 @@ dependencies = [
 [[package]]
 name = "sotf-oo7"
 version = "0.7.0"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=233ef4e2dccd42e50ed1d5d63c729cbfe8506722#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=05f47ae9a5cede49d35f85b311c63459c2722130#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "aes",
  "ashpd",
@@ -4185,7 +4309,7 @@ dependencies = [
 [[package]]
 name = "sotf-refineable"
 version = "0.1.0"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=233ef4e2dccd42e50ed1d5d63c729cbfe8506722#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=05f47ae9a5cede49d35f85b311c63459c2722130#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "sotf-derive_refineable",
 ]
@@ -4193,7 +4317,7 @@ dependencies = [
 [[package]]
 name = "sotf-wgpu"
 version = "29.0.3"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=233ef4e2dccd42e50ed1d5d63c729cbfe8506722#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=05f47ae9a5cede49d35f85b311c63459c2722130#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "arrayvec",
  "bitflags 2.13.2",
@@ -4222,11 +4346,11 @@ dependencies = [
 [[package]]
 name = "sotf-wgpu-core"
 version = "29.0.3"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=233ef4e2dccd42e50ed1d5d63c729cbfe8506722#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=05f47ae9a5cede49d35f85b311c63459c2722130#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "arrayvec",
- "bit-set",
- "bit-vec",
+ "bit-set 0.9.1",
+ "bit-vec 0.9.1",
  "bitflags 2.13.2",
  "bytemuck",
  "cfg_aliases",
@@ -4254,7 +4378,7 @@ dependencies = [
 [[package]]
 name = "sotf-wgpu-core-deps-apple"
 version = "29.0.3"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=233ef4e2dccd42e50ed1d5d63c729cbfe8506722#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=05f47ae9a5cede49d35f85b311c63459c2722130#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "sotf-wgpu-hal",
 ]
@@ -4262,7 +4386,7 @@ dependencies = [
 [[package]]
 name = "sotf-wgpu-core-deps-emscripten"
 version = "29.0.3"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=233ef4e2dccd42e50ed1d5d63c729cbfe8506722#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=05f47ae9a5cede49d35f85b311c63459c2722130#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "sotf-wgpu-hal",
 ]
@@ -4270,7 +4394,7 @@ dependencies = [
 [[package]]
 name = "sotf-wgpu-core-deps-windows-linux-android"
 version = "29.0.3"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=233ef4e2dccd42e50ed1d5d63c729cbfe8506722#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=05f47ae9a5cede49d35f85b311c63459c2722130#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "sotf-wgpu-hal",
 ]
@@ -4278,12 +4402,12 @@ dependencies = [
 [[package]]
 name = "sotf-wgpu-hal"
 version = "29.0.3"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=233ef4e2dccd42e50ed1d5d63c729cbfe8506722#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=05f47ae9a5cede49d35f85b311c63459c2722130#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "android_system_properties",
  "arrayvec",
  "ash",
- "bit-set",
+ "bit-set 0.9.1",
  "bitflags 2.13.2",
  "block2",
  "bytemuck",
@@ -4331,7 +4455,7 @@ dependencies = [
 [[package]]
 name = "sotf-wgpu-naga-bridge"
 version = "29.0.3"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=233ef4e2dccd42e50ed1d5d63c729cbfe8506722#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=05f47ae9a5cede49d35f85b311c63459c2722130#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "sotf-naga",
  "sotf-wgpu-types",
@@ -4340,7 +4464,7 @@ dependencies = [
 [[package]]
 name = "sotf-wgpu-types"
 version = "29.0.3"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=233ef4e2dccd42e50ed1d5d63c729cbfe8506722#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=05f47ae9a5cede49d35f85b311c63459c2722130#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
@@ -4353,7 +4477,7 @@ dependencies = [
 [[package]]
 name = "sotf-xim-ctext"
 version = "0.3.0"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=233ef4e2dccd42e50ed1d5d63c729cbfe8506722#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=05f47ae9a5cede49d35f85b311c63459c2722130#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "encoding_rs",
 ]
@@ -4361,7 +4485,7 @@ dependencies = [
 [[package]]
 name = "sotf-xim-parser"
 version = "0.2.1"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=233ef4e2dccd42e50ed1d5d63c729cbfe8506722#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=05f47ae9a5cede49d35f85b311c63459c2722130#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "bitflags 2.13.2",
 ]
@@ -4369,7 +4493,7 @@ dependencies = [
 [[package]]
 name = "sotf-zed-font-kit"
 version = "0.14.1-zed"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=233ef4e2dccd42e50ed1d5d63c729cbfe8506722#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=05f47ae9a5cede49d35f85b311c63459c2722130#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "bitflags 2.13.2",
  "byteorder",
@@ -4393,7 +4517,7 @@ dependencies = [
 [[package]]
 name = "sotf-zed-scap"
 version = "0.0.8-zed"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=233ef4e2dccd42e50ed1d5d63c729cbfe8506722#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=05f47ae9a5cede49d35f85b311c63459c2722130#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "anyhow",
  "cocoa",
@@ -4414,7 +4538,7 @@ dependencies = [
 [[package]]
 name = "sotf-zed-xim"
 version = "0.4.0-zed"
-source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=233ef4e2dccd42e50ed1d5d63c729cbfe8506722#233ef4e2dccd42e50ed1d5d63c729cbfe8506722"
+source = "git+https://github.com/pierreaubert/sotf-3rdparties?rev=05f47ae9a5cede49d35f85b311c63459c2722130#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
  "ahash",
  "hashbrown 0.14.5",
@@ -4762,7 +4886,7 @@ dependencies = [
  "fax",
  "flate2",
  "half",
- "quick-error",
+ "quick-error 2.0.1",
  "weezl",
  "zune-jpeg",
 ]
@@ -4959,6 +5083,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "unarray"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eaea85b334db583fe3274d12b4cd1880032beab409c0d774be044d4480ab9a94"
+
+[[package]]
 name = "unicode-bidi"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5120,6 +5250,15 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "wait-timeout"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09ac3b126d3914f9849036f826e054cbabdc8519970b8998ddaf3b5bd3c65f11"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "waker-fn"

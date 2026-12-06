@@ -651,7 +651,7 @@ pub fn system_text_scale() -> f32 {
     ACCESSIBILITY.with(Cell::get).text_scale
 }
 
-/// No drop shadows: gpui-ios renders through the pinned `gpui_wgpu` (sotf-3rdparties 233ef4e),
+/// No drop shadows: gpui-ios renders through the pinned `gpui_wgpu` (sotf-3rdparties 05f47ae),
 /// whose WGSL `Shadow` is 72 bytes while gpui uploads its `scene::Shadow` at 112, so every shadow
 /// after the first in a batch reads another one's bytes, and whose shadow shader divides by the
 /// blur radius (a blur of 0 is NaN). Together they drew an opaque block beside the focused
