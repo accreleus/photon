@@ -445,6 +445,7 @@ pub fn active_session(app_id: uuid::Uuid) -> quasar_client_core::player::ActiveS
             host_assigned: true,
             server_running: true,
             launch: 1,
+            app_presented: true,
             ..Default::default()
         },
         decoded_codec: None,

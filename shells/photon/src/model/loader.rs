@@ -19,7 +19,7 @@ use super::lifecycle::CardKind;
 use quasar_client_core::launch_outcome::{HomeInUseReason, LaunchOutcomeKind};
 use quasar_client_core::player::{
     ActiveSession, LaunchProgress, LaunchWait, PlaybackPhase, PlayerProblem, ProblemKind,
-    ServerSessionState,
+    ServerSessionState, APP_PRESENT_REVEAL_MAX,
 };
 
 /// The rail's steps.
@@ -51,8 +51,10 @@ pub const STEP_NAMES: [&str; STEP_COUNT] = [
 ];
 
 /// How long the loader waits for an app that is booting before it reveals the stream anyway
-/// (`QUASAR_APP_PRESENT_REVEAL_MAX_MS`: a stuck loader must be impossible).
-pub const REVEAL_CAP_MS: u64 = 180_000;
+/// (`QUASAR_APP_PRESENT_REVEAL_MAX_MS`: a stuck loader must be impossible). Core owns the clock
+/// ([`APP_PRESENT_REVEAL_MAX`]: past it, [`LaunchProgress::app_presented`] is set); the loader
+/// uses the same figure to stop waiting for an input channel that never reported.
+pub const REVEAL_CAP_MS: u64 = APP_PRESENT_REVEAL_MAX.as_millis() as u64;
 
 /// A running session with no media path past this is a transport problem (`TRANSPORT_STALL_MS`).
 pub const TRANSPORT_STALL_MS: u64 = 12_000;
@@ -192,15 +194,17 @@ pub fn derive_steps(
     }
 }
 
-/// Whether the stream may be revealed on the signals alone: every transport signal is in and the
-/// app is not still booting. The handoff paints every step done, whether or not the rail had
-/// shown them, so this is also when the last of them counts as signalled ([`steps_signalled`]).
+/// Whether the stream may be revealed on the signals alone: every transport signal is in and core
+/// has the agent's reveal signal ([`LaunchProgress::app_presented`], not the first frame: that can
+/// be the compositor's frame before the app draws). The handoff paints every step done, whether or
+/// not the rail had shown them, so this is also when the last of them counts as signalled
+/// ([`steps_signalled`]).
 pub fn signals_reveal(progress: &LaunchProgress) -> bool {
     progress.signaling_open
         && progress.peer_connected
         && progress.first_frame
         && progress.input_open
-        && !progress.app_booting
+        && progress.app_presented
 }
 
 /// How many loader steps the player's state says are done, as a paint of it would light them:

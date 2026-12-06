@@ -39,6 +39,10 @@ fn ok_reports_the_four_loader_signals_in_order() {
     }
     assert_eq!(seen, [0, 1, 2, 3]);
     assert!(p.host_assigned && p.server_running, "{p:?}");
+    // No app booting at all (fail-open rule 1): the first running read presents it.
+    run.until(Duration::from_secs(5), "presented", |_, state| {
+        progress(state).app_presented
+    });
     run.stop();
 }
 
@@ -125,9 +129,12 @@ fn a_booting_app_reports_shader_progress_then_presents() {
     run.until(Duration::from_secs(5), "a shader figure", |_, state| {
         progress(state).shader_percent.is_some_and(|p| p > 0)
     });
+    // The engine's first frame came while the app booted: that is not the reveal (#484 §3.2).
+    let booting = progress(run.player.state());
+    assert!(booting.app_booting && !booting.app_presented, "{booting:?}");
     run.until(Duration::from_secs(10), "presented", |_, state| {
         let p = progress(state);
-        !p.app_booting && p.shader_percent.is_none() && p.first_frame
+        !p.app_booting && p.shader_percent.is_none() && p.first_frame && p.app_presented
     });
     assert!(run.problems.is_empty(), "{:?}", run.problems);
     run.stop();
