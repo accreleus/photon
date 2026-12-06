@@ -2223,7 +2223,7 @@ fn build() -> Value {
     .filter_map(|(name, on)| on.then_some(name))
     .collect();
     json!({
-        "core_version": quasar_client_core::CLIENT_VERSION,
+        "core_version": quasar_client_core::CLIENT_BUILD_VERSION,
         "contract_version": quasar_client_core::CONTRACT_VERSION,
         "features": features,
         "debug_assertions": cfg!(debug_assertions),
