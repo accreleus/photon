@@ -15,9 +15,9 @@
 //! before its own signal, and the rail still never walks backwards, because core never clears a
 //! signal.
 
-use super::lifecycle::CardKind;
-use quasar_client_core::launch_outcome::{HomeInUseReason, LaunchOutcomeKind};
-use quasar_client_core::player::{
+use super::CardKind;
+use crate::launch_outcome::{HomeInUseReason, LaunchOutcomeKind};
+use crate::player::{
     ActiveSession, LaunchProgress, LaunchWait, PlaybackPhase, PlayerProblem, ProblemKind,
     ServerSessionState, APP_PRESENT_REVEAL_MAX,
 };
@@ -120,9 +120,8 @@ pub const GETTING_READY_PHRASES: [&str; 20] = [
 // --- steps ---------------------------------------------------------------------------------------
 
 /// One step of the rail.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "automation", derive(serde::Serialize))]
-#[cfg_attr(feature = "automation", serde(rename_all = "snake_case"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum StepState {
     Pending,
     Active,
@@ -344,9 +343,8 @@ pub fn status_line(session: &ActiveSession) -> String {
 }
 
 /// What kind of stall the verdict reports.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "automation", derive(serde::Serialize))]
-#[cfg_attr(feature = "automation", serde(rename_all = "snake_case"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum StallKind {
     Phase,
     /// About the media path, never about scheduling.
@@ -355,8 +353,7 @@ pub enum StallKind {
 }
 
 /// A stall: the launch is still running, this names what has stopped moving.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "automation", derive(serde::Serialize))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct StallVerdict {
     pub kind: StallKind,
     pub title: &'static str,
@@ -451,8 +448,7 @@ pub fn resolve_stall(input: &StallInputs) -> Option<StallVerdict> {
 
 /// A launch waiting out a refusal before core sends it again: the title and body of the web
 /// client's waiting toast (`waitingToastCopy`, `closingToastCopy`), and the countdown.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "automation", derive(serde::Serialize))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Waiting {
     pub title: String,
     pub body: String,
@@ -516,9 +512,8 @@ pub fn countdown_line(seconds: u64) -> String {
 // --- toasts --------------------------------------------------------------------------------------
 
 /// A toast's tone (`ToastVariant`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "automation", derive(serde::Serialize))]
-#[cfg_attr(feature = "automation", serde(rename_all = "snake_case"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ToastVariant {
     Danger,
     /// Something blocks the launch that the player cannot fix here (an admin can): it stays until
@@ -528,9 +523,8 @@ pub enum ToastVariant {
 }
 
 /// What a toast's one action does (§3.2: at most one).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "automation", derive(serde::Serialize))]
-#[cfg_attr(feature = "automation", serde(rename_all = "snake_case"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ToastAction {
     /// Launch the same game again, the same way: offered where the refusal says to try again.
     TryAgain,
@@ -549,8 +543,7 @@ impl ToastAction {
 }
 
 /// A refused launch, said the way the web client's toast says it (`presentLaunchError`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "automation", derive(serde::Serialize))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Toast {
     pub variant: ToastVariant,
     pub title: String,
@@ -792,8 +785,7 @@ pub fn is_refusal(problem: &PlayerProblem, phase: Option<PlaybackPhase>) -> bool
 
 /// A terminal failure (`LaunchFailure`): what happened, what to do, the server's detail as small
 /// print, and the app container's log tail when the server sent one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "automation", derive(serde::Serialize))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Failure {
     pub title: String,
     pub message: String,
@@ -803,7 +795,7 @@ pub struct Failure {
     pub retryable: bool,
     /// Which card it is, and with it the card's actions (U9: a takeover, a lost host, a rejoin
     /// that ran out have their own).
-    pub kind: super::lifecycle::CardKind,
+    pub kind: super::CardKind,
 }
 
 impl Failure {
@@ -1004,8 +996,7 @@ fn server_failure_card(problem: &PlayerProblem) -> Failure {
 // --- the loader ----------------------------------------------------------------------------------
 
 /// What the loader shows now: [`Loader::observe`]'s answer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "automation", derive(serde::Serialize))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct LoaderView {
     /// The step in flight, 0-4 (4: every step done).
     pub step: usize,

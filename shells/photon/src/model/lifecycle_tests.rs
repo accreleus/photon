@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::model::fixture::active_session;
+use crate::model::lifecycle::CardKindUi;
 use quasar_client_core::player::{
     RecordLaunch, ServerSessionState, SessionRecord, StreamDescription,
 };
@@ -52,35 +53,35 @@ fn every_named_state_names_where_focus_goes() {
         CardKind::HostLost,
         CardKind::RejoinExpired,
     ] {
-        let primary = kind.primary(true);
+        let primary = kind.primary_control(true);
         assert_eq!(kind.state().focus(Some(primary)), Some(primary));
-        assert_eq!(kind.actions(true)[0].0, primary);
+        assert_eq!(kind.controls(true)[0].0, primary);
     }
 }
 
 #[test]
 fn a_takeover_offers_take_back_and_leave_and_a_lost_host_the_web_clients_way_out() {
     assert_eq!(
-        CardKind::TakenOver.actions(false),
+        CardKind::TakenOver.controls(false),
         vec![
             (elements::LOADER_FAILURE_TAKE_BACK, "Take back"),
             (elements::LOADER_FAILURE_BACK, "Leave"),
         ]
     );
     assert_eq!(
-        CardKind::HostLost.actions(true),
+        CardKind::HostLost.controls(true),
         vec![
             (elements::LOADER_FAILURE_RETRY, "Launch again"),
             (elements::LOADER_FAILURE_BACK, "Back to library"),
         ]
     );
     assert_eq!(
-        CardKind::RejoinExpired.actions(true)[0],
+        CardKind::RejoinExpired.controls(true)[0],
         (elements::LOADER_FAILURE_RETRY, "Launch again")
     );
     // U7's card is unchanged.
     assert_eq!(
-        CardKind::Failure.actions(false),
+        CardKind::Failure.controls(false),
         vec![(elements::LOADER_FAILURE_BACK, "Back to game")]
     );
 }

@@ -3,6 +3,7 @@
 //! end summary. The rules are [`super::lifecycle`]'s; this file connects them to the published
 //! state, the model's clock and the frame.
 
+use crate::model::lifecycle::CardKindUi;
 use quasar_client_core::player::{LibraryState, PlayerAction, PlayerState, SessionRecord};
 use uuid::Uuid;
 
@@ -184,7 +185,7 @@ impl AppModel {
     fn show_rejoin_expired(&mut self, session_id: Uuid, app_id: Uuid) {
         let failure = lifecycle::rejoin_expired(None);
         self.want_focus = Some(FocusTarget::Element(
-            failure.kind.primary(failure.retryable).to_owned(),
+            failure.kind.primary_control(failure.retryable).to_owned(),
         ));
         self.loading.card = Some(super::loading::HeldCard {
             app_id,
@@ -446,7 +447,12 @@ impl AppModel {
         let state = runtime.snapshot().state;
         if let Some(card) = self.card_shown(&state) {
             view.state = card.failure.kind.state();
-            view.focus = Some(card.failure.kind.primary(card.failure.retryable).to_owned());
+            view.focus = Some(
+                card.failure
+                    .kind
+                    .primary_control(card.failure.retryable)
+                    .to_owned(),
+            );
             view.session_id = card.session_id;
             view.app_id = Some(card.app_id);
             return view;
