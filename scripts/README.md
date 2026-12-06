@@ -64,5 +64,4 @@ licence-compliance record; `test-package-macos-layout.sh` checks a packaged app'
 
 **`lib/`: sourced by other scripts, not run directly**
 
-`log.sh` (the logging above), `applemedia-patches.sh` (the pinned gst-plugins-bad source and hash-checked patch list shared by the macOS and tvOS plugin builds), `macos-gstreamer-link-flags.sh` (linker flags for the Homebrew
-GStreamer), `macos-bundle-rpath.sh` (runtime paths inside a staged app).
+`log.sh` (the logging above), `applemedia-patches.sh` (the pinned gst-plugins-bad source and hash-checked patch list shared by the macOS and tvOS plugin builds), `macos-bundle-rpath.sh` (runtime paths inside a staged app).

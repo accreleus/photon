@@ -12,6 +12,9 @@ env:
   RUST_TOOLCHAIN: 1.100.0
   # Crate that owns the canonical version (must match the pushed tag).
   CORE_CRATE: quasar-client-core
+  # The cargo-about that photon-macos-app.sh --release writes THIRD-PARTY-NOTICES.txt with
+  # (alpha-release.yml pins the same).
+  CARGO_ABOUT_VERSION: 0.9.3
 
 jobs:
   # This job runs before any signing/notarization secret is exposed. A release tag is only valid
@@ -96,6 +99,11 @@ jobs:
             echo "::error::Bump the version in core/Cargo.toml and re-tag."
             exit 1
           fi
+          SHELL_VER="$(sed -n 's/^version = "\(.*\)"/\1/p' shells/photon/Cargo.toml | head -1)"
+          if [[ "$SHELL_VER" != "$CARGO_VER" ]]; then
+            echo "::error::shells/photon/Cargo.toml is $SHELL_VER, core/Cargo.toml is $CARGO_VER."
+            exit 1
+          fi
           echo "RELEASE_VERSION=$CARGO_VER" >> "$GITHUB_ENV"
 
       - name: Verify Apple Silicon runner
@@ -139,17 +147,24 @@ jobs:
           brew install gstreamer libnice-gstreamer pkgconf
           bash scripts/release/verify-gstreamer-release-toolchain.sh
 
+      - name: Metal toolchain (GPUI compiles its shaders with it)
+        run: xcrun -sdk macosx metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+
       # ── 3. Rust toolchain ────────────────────────────────────────────────────────────────
       - name: Install pinned Rust toolchain
         uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable branch, pinned 2026-07-15
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: aarch64-apple-darwin
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
         with:
+          workspaces: shells/photon -> target
           key: release-macos-${{ runner.arch }}
+
+      - name: Install cargo-about
+        run: cargo install cargo-about --locked --features cli --version "$CARGO_ABOUT_VERSION"
 
       # ── 4. Import Developer ID certificate from base64 secret ────────────────────────────
       # The P12 bundle is base64-encoded and stored as DEVELOPER_ID_CERT_P12_BASE64.
@@ -222,12 +237,10 @@ jobs:
             --password "$APPLE_APP_PW" \
             --keychain "$TMP_KEYCHAIN"
 
-      # TODO(legacy-shell removal, 2026-12-06): package-macos.sh still builds the deleted SwiftUI
-      # shell (shells/macos, UniFFI) and cannot run. The GPUI path is
-      # `scripts/build/photon-macos-app.sh --release`, which builds and signs the bundle but does
-      # not notarize, staple or make the .dmg; this step needs a rewrite on top of it.
       # ── 6. Package: build + sign + notarize + staple + DMG ───────────────────────────────
-      # package-macos.sh uses DEVELOPER_ID (set above from keychain) and NOTARY_PROFILE.
+      # package-macos.sh builds Photon.app with scripts/build/photon-macos-app.sh --release, then
+      # signs, notarizes, staples and makes the .dmg. It uses DEVELOPER_ID (set above from keychain)
+      # and NOTARY_PROFILE.
       # NOTARY_KEYCHAIN points notarytool at the temp keychain where step 5 stored the
       # profile (notarytool otherwise resolves the profile from the default keychain).
       - name: Package — sign, notarize, staple, .dmg
