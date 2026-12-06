@@ -141,8 +141,22 @@ pub mod ffi_media;
 /// the CI `protocol-pin` drift check.
 pub const CONTRACT_VERSION: &str = "git-730d128";
 
-/// Client semver, sent as `client_version` in the P9-01 login handshake.
-pub const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Client semver as the wire carries it: `client_version` in the P9-01 login handshake, the
+/// `X-Quasar-Client-Version` header and the capability report. `control-api.md` makes it a strict
+/// `MAJOR.MINOR.PATCH`, with no pre-release or build suffix. A login carrying a malformed value is
+/// refused with `426` by a server that sets a version floor, so a pre-release build (`0.6.0-alpha.1`)
+/// presents its release core (`0.6.0`). The full string is [`CLIENT_BUILD_VERSION`].
+pub const CLIENT_VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION_MAJOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_MINOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_PATCH"),
+);
+
+/// The crate version as built, pre-release suffix included (`0.6.0-alpha.1`). For people
+/// (diagnostics, error text), never for the wire: see [`CLIENT_VERSION`].
+pub const CLIENT_BUILD_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 // Wire up the UniFFI scaffolding for the proc-macro-exported items (see `ffi`). This emits the
 // FFI entry points + metadata `uniffi-bindgen` reads to generate the Swift/Kotlin bindings.
@@ -156,5 +170,18 @@ mod tests {
     fn versions_are_present() {
         assert!(!CONTRACT_VERSION.is_empty());
         assert!(!CLIENT_VERSION.is_empty());
+    }
+
+    #[test]
+    fn the_wire_version_is_strict_semver_and_the_build_version_extends_it() {
+        let parts: Vec<&str> = CLIENT_VERSION.split('.').collect();
+        assert!(
+            parts.len() == 3
+                && parts
+                    .iter()
+                    .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())),
+            "{CLIENT_VERSION:?} is not MAJOR.MINOR.PATCH"
+        );
+        assert!(CLIENT_BUILD_VERSION.starts_with(CLIENT_VERSION));
     }
 }

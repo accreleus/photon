@@ -681,7 +681,7 @@ impl DiagnosticsRecorder {
         root.insert("generated_at_monotonic_ms".into(), json!(now_monotonic_ms));
 
         let client = json!({
-            "client_version": crate::CLIENT_VERSION,
+            "client_version": crate::CLIENT_BUILD_VERSION,
             "target_os": std::env::consts::OS,
             "target_arch": std::env::consts::ARCH,
         });

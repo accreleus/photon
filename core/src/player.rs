@@ -3910,7 +3910,7 @@ impl Player {
                         return self.record_control_failure(ControlFailure::Incompatible {
                             message: format!(
                                 "Quasar requires Photon {minimum} or newer; this build is {}",
-                                crate::CLIENT_VERSION
+                                crate::CLIENT_BUILD_VERSION
                             ),
                             min_client_version: Some(minimum.to_string()),
                             latest_client_version: result.latest_client_version.clone(),
@@ -3924,7 +3924,7 @@ impl Player {
                         (version_is_older(crate::CLIENT_VERSION, latest) == Some(true)).then(|| {
                             format!(
                                 "Photon {latest} is available; this build is {}",
-                                crate::CLIENT_VERSION
+                                crate::CLIENT_BUILD_VERSION
                             )
                         })
                     });

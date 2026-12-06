@@ -180,7 +180,7 @@ pub enum ApiError {
     /// any bearer endpoint (header `X-Quasar-Client-Version`), with a byte-identical body.
     #[error(
         "client too old: this build is {}, the server requires {min_client_version} or newer",
-        crate::CLIENT_VERSION
+        crate::CLIENT_BUILD_VERSION
     )]
     ClientTooOld {
         /// The operator-configured floor. Always present on a real `426`.
