@@ -49,7 +49,7 @@
 #
 # Needs: Apple Silicon macOS, Homebrew GStreamer + libnice-gstreamer, Xcode with the Metal
 # toolchain (`xcodebuild -downloadComponent MetalToolchain`; GPUI compiles its shaders with it),
-# and the Rust toolchain CI pins (1.96.0, override with PHOTON_RUST_TOOLCHAIN).
+# and the Rust toolchain CI pins (1.100.0, override with PHOTON_RUST_TOOLCHAIN).
 set -euo pipefail
 
 # Throwaway worktrees do not need incremental caches (they roughly double a debug target dir);
@@ -59,7 +59,7 @@ export CARGO_INCREMENTAL
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SHELL_DIR="$REPO_ROOT/shells/photon"
-TOOLCHAIN="${PHOTON_RUST_TOOLCHAIN:-1.96.0}"
+TOOLCHAIN="${PHOTON_RUST_TOOLCHAIN:-1.100.0}"
 
 BUNDLE=1
 E2E=1

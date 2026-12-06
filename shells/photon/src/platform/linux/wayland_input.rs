@@ -567,8 +567,10 @@ impl Dispatch<WlKeyboard, ()> for SeatState {
             // The keymap's fd is closed as the event drops: keys are read as evdev codes.
             wl_keyboard::Event::Enter { keys, .. } => {
                 let keys: Vec<u32> = keys
-                    .chunks_exact(4)
-                    .map(|chunk| u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|chunk| u32::from_ne_bytes(*chunk))
                     .collect();
                 state.flags = flags_on_enter(state.flags, &keys);
             }

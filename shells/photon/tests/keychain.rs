@@ -1,5 +1,5 @@
 //! The Keychain adapter against the real login keychain. Ignored by default: run explicitly, in a
-//! debug build, with `cargo +1.96.0 test --locked --test keychain -- --ignored --test-threads=1`.
+//! debug build, with `cargo +1.100.0 test --locked --test keychain -- --ignored --test-threads=1`.
 //!
 //! Only the `.dev` services are touched (`com.quasar.photon.gpui.<kind>.dev`), only items this
 //! test creates (a fresh server id each run), and every item is deleted before the test ends.

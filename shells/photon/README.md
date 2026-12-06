@@ -205,7 +205,7 @@ stable identity do not have any of this. The `PHOTON_DEV_*` sign-in touches no s
   decision.
 
 Real-Keychain round trip (debug build, `.dev` services only, every item deleted at the end):
-`cargo +1.96.0 test --locked --test keychain -- --ignored --test-threads=1`. It also runs
+`cargo +1.100.0 test --locked --test keychain -- --ignored --test-threads=1`. It also runs
 `--forget-dev-keychain`'s deletion, which removes every `.dev` item the test binary may delete;
 items the app created are refused to it (-25244), left and reported.
 
@@ -507,7 +507,7 @@ MacBook Pro).
 
 ```sh
 cd shells/photon
-cargo +1.96.0 build --locked   # target/debug/photon
+cargo +1.100.0 build --locked   # target/debug/photon
 ./target/debug/photon          # closing the window quits (and ends any session first)
 ```
 
@@ -594,7 +594,7 @@ Photon.app with its media probe, and the offline e2e plans (`smoke-offline`, `fa
 run by `photon-e2e` (`e2e/README.md`) against an `automation,fake-engine` Photon.app in a real
 window, each bundle's path printed; with no GUI session that step says SKIPPED (`--no-e2e` skips
 it). Needs the Metal toolchain (`xcodebuild -downloadComponent
-MetalToolchain`) and Rust 1.96.0. CI's `photon-macos` job runs the same script (manual dispatch).
+MetalToolchain`) and Rust 1.100.0. CI's `photon-macos` job runs the same script (manual dispatch).
 
 ### Dev sign-in (debug builds only)
 
@@ -608,7 +608,7 @@ PHOTON_DEV_API=https://<server>:<port> \
 PHOTON_DEV_TOKEN=<bearer token> \
 PHOTON_DEV_TLS_SHA256=<sha-256 of the server's leaf, from your own openssl s_client; self-signed servers only> \
 PHOTON_DEV_APP_ID=<app uuid, optional: launched once the library loads> \
-./target/debug/photon          # after `cargo +1.96.0 build --locked`
+./target/debug/photon          # after `cargo +1.100.0 build --locked`
 ```
 
 The certificate is reviewed through the same core path as the add-server screen and pinned only
@@ -625,7 +625,7 @@ compiles it out unless `debug_assertions` is on: in a release build `enabled()` 
 `false` and the variable's name is not in the binary. Check it:
 
 ```sh
-cargo +1.96.0 build --locked --release
+cargo +1.100.0 build --locked --release
 strings target/release/photon | grep -c PHOTON_INPUT_TRACE   # 0
 strings target/debug/photon   | grep -c PHOTON_INPUT_TRACE   # non-zero (after a debug build)
 ```
@@ -640,7 +640,7 @@ carries it. The dev bundle (profile `dev-app`, `debug_assertions` on) can:
 D=$(mktemp -d)   # a private (0700) directory for the socket
 scripts/build/photon-macos-app.sh --features automation --run -- --automation "$D/pilot.sock"
 # or, unbundled:
-cd shells/photon && cargo +1.96.0 run --locked --features automation -- --automation "$D/pilot.sock"
+cd shells/photon && cargo +1.100.0 run --locked --features automation -- --automation "$D/pilot.sock"
 ```
 
 The app starts as usual and also serves newline-delimited JSON on that Unix socket. Who can open
@@ -904,7 +904,7 @@ have. Energy is the kernel's per-task estimate (`energy_mw`), not a power meter.
 ### Running the soak
 
 ```sh
-cd shells/photon && cargo +1.96.0 build --locked -p photon-e2e
+cd shells/photon && cargo +1.100.0 build --locked -p photon-e2e
 ./target/debug/photon-e2e run soak-offline-short     # about 6 min
 ./target/debug/photon-e2e run soak-offline           # about 40 min; by hand
 PHOTON_SOAK=1 scripts/check/check-photon-macos.sh    # the gate, with the short soak in step 7
@@ -1025,7 +1025,7 @@ Two dev-only pieces let the whole app run on one Mac with no Quasar and no netwo
 Run it (from the repository root; the fake prints one JSON line, which becomes the dev sign-in):
 
 ```sh
-(cd shells/photon && cargo +1.96.0 build --locked -p fake-quasar)
+(cd shells/photon && cargo +1.100.0 build --locked -p fake-quasar)
 shells/photon/target/debug/fake-quasar > "$TMPDIR/fake-quasar.json" &
 until [ -s "$TMPDIR/fake-quasar.json" ]; do sleep 0.2; done
 eval "$(python3 -I -c 'import json, sys; print("export PHOTON_DEV_API=%(api)s PHOTON_DEV_TOKEN=%(token)s PHOTON_DEV_TLS_SHA256=%(tls_sha256)s" % json.load(open(sys.argv[1])))' "$TMPDIR/fake-quasar.json")"
@@ -2297,7 +2297,7 @@ Every screen from fixed state to a PNG, with no real server and no window server
 
 ```sh
 cd shells/photon
-cargo +1.96.0 run --locked --features snapshots --bin photon-snapshots
+cargo +1.100.0 run --locked --features snapshots --bin photon-snapshots
 # options: -- --out DIR      (default ../../docs/evidence/gpui-screens)
 #          -- --only NAME    (substring of a fixture or file name: --only sign-in-empty draws
 #                             both themes, --only sign-in-empty-light the light one; naming a
@@ -2449,11 +2449,11 @@ the socket's round trip, half-close and refusals). Only `--features automation,f
 `tests/offline_stack.rs` (Offline (fake) stack, above). The model tests and these build
 only on a Mac; CI runs them only in the `photon-macos` job (`scripts/check/check-photon-macos.sh`).
 
-`cargo +1.96.0 test --locked --features snapshots --test keyboard` runs the keyboard checks;
+`cargo +1.100.0 test --locked --features snapshots --test keyboard` runs the keyboard checks;
 `--test capture` the capture checks (click-to-capture, ⌃⌥⇧Z, Escape, Cmd-Q while captured, Tab
 and Return while released, and the storage screens' Tab, Space and Escape while released), each event routed through `GameInput` before GPUI as the monitor
 does;
-`cargo +1.96.0 test --locked --lib` the app model's wiring, the runtime's threading and storage;
+`cargo +1.100.0 test --locked --lib` the app model's wiring, the runtime's threading and storage;
 `--test video_layer` the per-player video layer.
 
 ## Dependencies
@@ -2467,8 +2467,8 @@ holds the single commit. That makes the lock file the pin, so every command abov
 with `cargo tree --locked -i sotf-gpui-toolkit-gpui` (one entry) and `cargo tree --locked -d`.
 Bump with `cargo update -p sotf-gpui-toolkit-gpui`, a deliberate lock change.
 
-The kit rev is the newest commit that builds on Rust 1.96.0 (CI's pin); later commits use
-`Option::map_or_default`, stable only from 1.97. The toolkit's `[patch.crates-io] block` entry is
+The kit rev was the newest commit that built on Rust 1.96.0, CI's pin before 1.100.0; later commits
+use `Option::map_or_default`, stable only from 1.97. The toolkit's `[patch.crates-io] block` entry is
 copied, because patches do not propagate through git dependencies.
 
 `gpui_macos` itself is vendored (`third_party/gpui_macos`, through `[patch]`) at the locked

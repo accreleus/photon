@@ -48,7 +48,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-(cd "$ROOT/shells/photon" && cargo +1.96.0 build --locked --release -p fake-quasar --bin fake-quasar >&2)
+(cd "$ROOT/shells/photon" && cargo +1.100.0 build --locked --release -p fake-quasar --bin fake-quasar >&2)
 
 OUT="$(mktemp -t fake-catalogue)"
 trap 'rm -f "$OUT"; kill "${PID:-0}" 2>/dev/null || true' EXIT INT TERM

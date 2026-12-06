@@ -124,7 +124,7 @@ fi
     || { echo "ERROR: Photon.app builds on Apple Silicon macOS only" >&2; exit 1; }
 
 # The toolchain CI pins (ci.yml RUST_TOOLCHAIN). Overridable for a machine that has another.
-TOOLCHAIN="${PHOTON_RUST_TOOLCHAIN:-1.96.0}"
+TOOLCHAIN="${PHOTON_RUST_TOOLCHAIN:-1.100.0}"
 
 echo "==> photon ($PROFILE${FEATURES:+, features $FEATURES})"
 cargo_args=(+"$TOOLCHAIN" build --locked --profile "$PROFILE" --bin photon)
