@@ -1917,6 +1917,7 @@ pub fn all() -> Vec<Fixture> {
                         hud.swap = Some(crate::model::hud::SwapView {
                             app_id: fake_id(1),
                             name: "Rally Forever".to_owned(),
+                            stage: quasar_client_core::session_view::switch::SwitchStage::Switching,
                             elapsed_ms: 600,
                         });
                         hud
@@ -1926,6 +1927,66 @@ pub fn all() -> Vec<Fixture> {
                 Focused::Nothing,
             )
         },
+        Fixture {
+            art: FixtureArt::Loaded,
+            ..fixture(
+                "hud-swap-booting",
+                hud_screen(
+                    {
+                        let mut hud = hud_at(Level::Hidden, None, Dock::Bottom);
+                        hud.swap = Some(crate::model::hud::SwapView {
+                            app_id: fake_id(1),
+                            name: "Rally Forever".to_owned(),
+                            stage: quasar_client_core::session_view::switch::SwitchStage::Booting {
+                                shader_percent: Some(42),
+                            },
+                            elapsed_ms: 9_000,
+                        });
+                        hud
+                    },
+                    false,
+                ),
+                Focused::Nothing,
+            )
+        },
+        Fixture {
+            art: FixtureArt::Loaded,
+            ..fixture(
+                "hud-swap-failed",
+                hud_screen(
+                    {
+                        let mut hud = hud_at(Level::Hidden, None, Dock::Bottom);
+                        hud.swap = Some(crate::model::hud::SwapView {
+                            app_id: fake_id(1),
+                            name: "Rally Forever".to_owned(),
+                            stage: quasar_client_core::session_view::switch::SwitchStage::Failed {
+                                message: "the app crashed".to_owned(),
+                            },
+                            elapsed_ms: 9_000,
+                        });
+                        hud
+                    },
+                    false,
+                ),
+                Focused::Nothing,
+            )
+        },
+        fixture(
+            "hud-swap-now-playing",
+            hud_screen(
+                {
+                    let mut hud = hud_captured();
+                    hud.alerts = vec![crate::model::hud::switch_alert(
+                        &quasar_client_core::session_view::switch::SwitchNote::NowPlaying {
+                            name: "Rally Forever".to_owned(),
+                        },
+                    )];
+                    hud
+                },
+                true,
+            ),
+            Focused::Nothing,
+        ),
         loader_fixture("loader-step-1", Load::Step(0)),
         loader_fixture("loader-step-2", Load::Step(1)),
         loader_fixture("loader-step-3", Load::Step(2)),

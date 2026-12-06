@@ -332,12 +332,14 @@ pub(super) fn handoff(session: &Session, ui: &Ui) -> AnyElement {
 /// A game switch (U8's Switch game) on the loader's stage: the target game's art, dimmed, and at
 /// the bottom left "Switching to <game>" and what holds meanwhile. Nothing to cancel: the server
 /// either lands the new app or rolls the old one back, and the stream stays connected throughout.
-pub(super) fn swap(session: &Session, name: &str, ui: &Ui) -> AnyElement {
+pub(super) fn swap(session: &Session, swap: &crate::model::hud::SwapView, ui: &Ui) -> AnyElement {
+    let heading = swap.title();
+    let line = swap.line();
     div()
         .id(SharedString::from(format!("{}.swap", elements::LOADER)))
         .accessibility_id(elements::LOADER)
         .role(gpui::Role::Status)
-        .aria_label(format!("Switching to {name}"))
+        .aria_label(format!("{heading}. {line}"))
         .absolute()
         .top_0()
         .left_0()
@@ -346,12 +348,8 @@ pub(super) fn swap(session: &Session, name: &str, ui: &Ui) -> AnyElement {
         .child(backdrop(session, ui))
         .child(
             block(ui)
-                .child(title(format!("Switching to {name}")))
-                .child(words(
-                    "Your stream stays connected while the host changes the game.",
-                    tokens::T_BASE,
-                    tokens::TEXT_2,
-                )),
+                .child(title(heading))
+                .child(words(line, tokens::T_BASE, tokens::TEXT_2)),
         )
         .block_mouse_except_scroll()
         .into_any_element()

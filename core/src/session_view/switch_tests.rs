@@ -1,0 +1,251 @@
+//! The switcher's rules, with the web client's cases (`useSwapTransition`, `swapOutcome`), on a
+//! clock the tests move by hand.
+
+use crate::player::{ActiveSession, LaunchProgress, PlaybackPhase, ServerSessionState};
+use uuid::Uuid;
+
+use super::*;
+
+const T0: u64 = 1_000_000;
+const OLD: Uuid = Uuid::from_u128(1);
+const NEW: Uuid = Uuid::from_u128(2);
+
+fn session(phase: PlaybackPhase, app_id: Uuid, detail: Option<&str>) -> ActiveSession {
+    ActiveSession {
+        id: Some(Uuid::from_u128(7)),
+        app_id,
+        phase,
+        server_state: Some(ServerSessionState::Running),
+        stream: None,
+        state_detail: detail.map(str::to_owned),
+        reconnect_attempt: 0,
+        next_attempt_at_ms: None,
+        microphone: false,
+        stream_health: Default::default(),
+        background_media_active: false,
+        audio_output: None,
+        microphone_available: true,
+        progress: LaunchProgress {
+            app_presented: true,
+            ..LaunchProgress::default()
+        },
+        decoded_codec: None,
+        transport_fallback: None,
+    }
+}
+
+fn booting(app_id: Uuid, shader: Option<u8>) -> ActiveSession {
+    let mut session = session(PlaybackPhase::Playing, app_id, Some("app booting"));
+    session.progress.app_booting = true;
+    session.progress.shader_percent = shader;
+    session
+}
+
+fn accepted() -> Switch {
+    let mut switch = Switch::new(NEW, "Rally Forever", T0);
+    assert_eq!(
+        switch.answered(true, None, T0 + 50),
+        SwitchUpdate::default()
+    );
+    switch
+}
+
+fn stage(update: &SwitchUpdate) -> Option<&SwitchStage> {
+    update.view.as_ref().map(|view| &view.stage)
+}
+
+#[test]
+fn the_scene_holds_from_the_press_until_core_has_the_new_app_then_says_now_playing() {
+    let mut switch = Switch::new(NEW, "Rally Forever", T0);
+    let pressed = switch.observe(Some(&session(PlaybackPhase::Playing, OLD, None)), T0 + 10);
+    assert_eq!(stage(&pressed), Some(&SwitchStage::Switching));
+    assert_eq!(pressed.view.unwrap().title(), "Switching to Rally Forever");
+    switch.answered(true, None, T0 + 50);
+    let swapping = switch.observe(
+        Some(&session(PlaybackPhase::Swapping, OLD, Some("swapping"))),
+        T0 + 1_000,
+    );
+    assert_eq!(stage(&swapping), Some(&SwitchStage::Switching));
+    assert!(switch.in_flight());
+    let done = switch.observe(
+        Some(&session(PlaybackPhase::Playing, NEW, Some("swap complete"))),
+        T0 + 7_200,
+    );
+    assert_eq!(done.view, None);
+    assert_eq!(
+        done.note.as_ref().map(SwitchNote::text).as_deref(),
+        Some("Now playing Rally Forever. Stream quality unchanged.")
+    );
+    let note = done.note.unwrap();
+    assert!(!note.is_problem());
+    assert_eq!(
+        (note.title().as_str(), note.body().as_str()),
+        ("Now playing Rally Forever", "Stream quality unchanged.")
+    );
+    assert!(switch.is_done());
+    assert_eq!(
+        switch.observe(
+            Some(&session(PlaybackPhase::Playing, NEW, None)),
+            T0 + 7_300
+        ),
+        SwitchUpdate::default(),
+        "the note is raised once"
+    );
+}
+
+#[test]
+fn a_new_app_that_boots_holds_the_scene_with_its_shader_figure_until_it_presents() {
+    let mut switch = accepted();
+    let held = switch.observe(Some(&booting(NEW, Some(42))), T0 + 8_000);
+    let view = held.view.expect("held");
+    assert_eq!(
+        view.stage,
+        SwitchStage::Booting {
+            shader_percent: Some(42)
+        }
+    );
+    assert_eq!(view.line(), "Processing shaders — 42%");
+    assert_eq!(held.note, None, "no news while it boots");
+    assert!(switch.in_flight());
+    let presented = switch.observe(
+        Some(&session(PlaybackPhase::Playing, NEW, Some("app presented"))),
+        T0 + 20_000,
+    );
+    assert_eq!(presented.view, None);
+    assert!(matches!(
+        presented.note,
+        Some(SwitchNote::NowPlaying { .. })
+    ));
+}
+
+#[test]
+fn a_boot_that_never_presents_lets_the_stream_show_at_the_hold_cap_without_news() {
+    let mut switch = accepted();
+    switch.observe(Some(&booting(NEW, None)), T0 + 8_000);
+    let before = switch.observe(
+        Some(&booting(NEW, None)),
+        T0 + 8_000 + SWITCH_BOOT_HOLD_MAX_MS - 1,
+    );
+    assert_eq!(
+        stage(&before),
+        Some(&SwitchStage::Booting {
+            shader_percent: None
+        })
+    );
+    assert_eq!(before.view.unwrap().line(), "Starting…");
+    let capped = switch.observe(
+        Some(&booting(NEW, None)),
+        T0 + 8_000 + SWITCH_BOOT_HOLD_MAX_MS,
+    );
+    assert_eq!(capped, SwitchUpdate::default());
+    assert!(switch.is_done());
+}
+
+#[test]
+fn a_rollback_says_why_on_the_scene_and_in_a_note_then_clears() {
+    let mut switch = accepted();
+    switch.observe(
+        Some(&session(PlaybackPhase::Swapping, OLD, Some("swapping"))),
+        T0 + 1_000,
+    );
+    let failed = switch.observe(
+        Some(&session(
+            PlaybackPhase::Playing,
+            OLD,
+            Some("swap failed; rolled back: the app crashed"),
+        )),
+        T0 + 9_000,
+    );
+    let view = failed.view.clone().expect("the result on the scene");
+    assert_eq!(view.title(), "Couldn't switch to Rally Forever");
+    assert_eq!(view.line(), "the app crashed");
+    let note = failed.note.expect("a note that outlives the scene");
+    assert_eq!(note.text(), "the app crashed");
+    assert_eq!(note.title(), "Couldn't switch to Rally Forever");
+    assert_eq!(note.body(), "the app crashed");
+    assert!(note.is_problem());
+    assert!(!switch.in_flight());
+    let still = switch.observe(
+        Some(&session(PlaybackPhase::Playing, OLD, None)),
+        T0 + 9_000 + SWITCH_RESULT_MS - 1,
+    );
+    assert!(still.view.is_some() && still.note.is_none());
+    let gone = switch.observe(
+        Some(&session(PlaybackPhase::Playing, OLD, None)),
+        T0 + 9_000 + SWITCH_RESULT_MS,
+    );
+    assert_eq!(gone, SwitchUpdate::default());
+    assert!(switch.is_done());
+}
+
+#[test]
+fn each_way_a_switch_can_end_without_the_new_app_has_its_words() {
+    for (detail, words) in [
+        (
+            Some("swap failed; rolled back"),
+            "The switch failed and the previous app was restored.",
+        ),
+        (Some("swap rejected"), "The switch could not be started."),
+        (
+            None,
+            "The switch did not happen; the game you were playing is still on.",
+        ),
+    ] {
+        let mut switch = accepted();
+        let failed = switch.observe(
+            Some(&session(PlaybackPhase::Playing, OLD, detail)),
+            T0 + 2_000,
+        );
+        assert_eq!(failed.note.unwrap().text(), words, "{detail:?}");
+    }
+}
+
+#[test]
+fn a_refused_press_ends_at_once_in_cores_words() {
+    let mut switch = Switch::new(NEW, "Rally Forever", T0);
+    let refused = switch.answered(false, Some("You don't have access to that app."), T0 + 80);
+    assert_eq!(
+        refused.note.unwrap().text(),
+        "You don't have access to that app."
+    );
+    let mut silent = Switch::new(NEW, "Rally Forever", T0);
+    assert_eq!(
+        silent.answered(false, None, T0 + 80).note.unwrap().text(),
+        "Could not switch apps."
+    );
+}
+
+#[test]
+fn a_switch_the_server_never_finishes_is_given_up_on_screen_at_110_s() {
+    let mut switch = accepted();
+    let swapping = session(PlaybackPhase::Swapping, OLD, Some("swapping"));
+    assert_eq!(
+        stage(&switch.observe(Some(&swapping), T0 + SWITCH_TIMEOUT_MS - 1)),
+        Some(&SwitchStage::Switching)
+    );
+    let late = switch.observe(Some(&swapping), T0 + SWITCH_TIMEOUT_MS);
+    assert_eq!(stage(&late), Some(&SwitchStage::TimedOut));
+    assert_eq!(
+        late.view.unwrap().title(),
+        "Still switching to Rally Forever"
+    );
+    assert_eq!(
+        late.note.unwrap().text(),
+        "Switching to Rally Forever is taking longer than expected. It may still finish. If the \
+         host never picked it up, the session will end shortly."
+    );
+}
+
+#[test]
+fn a_session_that_ends_or_drops_mid_switch_leaves_it_to_the_lifecycle() {
+    let mut ended = accepted();
+    assert_eq!(ended.observe(None, T0 + 2_000), SwitchUpdate::default());
+    assert!(ended.is_done());
+    let mut dropped = accepted();
+    let reattaching = session(PlaybackPhase::Reattaching, OLD, Some("swapping"));
+    assert_eq!(
+        dropped.observe(Some(&reattaching), T0 + 2_000),
+        SwitchUpdate::default()
+    );
+    assert!(dropped.is_done());
+}

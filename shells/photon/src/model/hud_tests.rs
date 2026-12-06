@@ -734,48 +734,6 @@ fn swap_refusals_are_said_in_words() {
     assert_eq!(swap_refusal(Some("other"), "Nope."), "Nope.");
 }
 
-fn session(app_id: Uuid, phase: PlaybackPhase, detail: Option<&str>) -> ActiveSession {
-    let mut session = crate::model::fixture::active_session(app_id);
-    session.phase = phase;
-    session.state_detail = detail.map(str::to_owned);
-    session
-}
-
-#[test]
-fn a_swap_is_done_when_core_moves_the_app_and_failed_when_rolled_back() {
-    let (old, new) = (Uuid::from_u128(1), Uuid::from_u128(2));
-    assert_eq!(
-        swap_outcome(
-            Some(&session(old, PlaybackPhase::Swapping, Some("swapping"))),
-            new
-        ),
-        SwapOutcome::Pending
-    );
-    assert_eq!(
-        swap_outcome(Some(&session(new, PlaybackPhase::Playing, None)), new),
-        SwapOutcome::Done
-    );
-    assert_eq!(
-        swap_outcome(
-            Some(&session(
-                old,
-                PlaybackPhase::Swapping,
-                Some("swap failed, rolled back: the app crashed")
-            )),
-            new
-        ),
-        SwapOutcome::Failed("the app crashed".into())
-    );
-    assert_eq!(
-        swap_outcome(
-            Some(&session(old, PlaybackPhase::Playing, Some("swap rejected"))),
-            new
-        ),
-        SwapOutcome::Failed("The switch could not be started.".into())
-    );
-    assert!(matches!(swap_outcome(None, new), SwapOutcome::Failed(_)));
-}
-
 #[test]
 fn the_pill_keeps_the_actions_and_the_bar_adds_the_sections() {
     let mut view = crate::model::fixture::hud_view();
