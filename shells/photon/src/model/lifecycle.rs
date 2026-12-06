@@ -110,54 +110,41 @@ impl State {
     }
 }
 
-/// Which card a session that ended badly holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "automation", derive(serde::Serialize))]
-#[cfg_attr(feature = "automation", serde(rename_all = "snake_case"))]
-pub enum CardKind {
-    /// A launch or stream failure (U7's card).
-    #[default]
-    Failure,
-    /// Another device took the session (`4410`).
-    TakenOver,
-    /// The host went away.
-    HostLost,
-    /// The stream did not come back within the grace, or a resume was refused.
-    RejoinExpired,
+pub use quasar_client_core::session_view::{CardAction, CardKind};
+
+/// The shell's half of a card: core decides the actions, their words and the primary
+/// ([`CardKind::actions`]); this maps each to its control and names the state the card is.
+pub trait CardKindUi {
+    /// The card's controls and their words, the primary first.
+    fn controls(self, retryable: bool) -> Vec<(&'static str, &'static str)>;
+    /// The control focus goes to when the card shows.
+    fn primary_control(self, retryable: bool) -> &'static str;
+    /// The named state the card is.
+    fn state(self) -> State;
 }
 
-impl CardKind {
-    /// The card's actions, the primary first (§3.2 Failure card: "Primary: what to do").
-    pub fn actions(self, retryable: bool) -> Vec<(&'static str, &'static str)> {
-        let back = (elements::LOADER_FAILURE_BACK, "Back to game");
-        match self {
-            CardKind::Failure if retryable => {
-                vec![(elements::LOADER_FAILURE_RETRY, "Try again"), back]
-            }
-            CardKind::Failure => vec![back],
-            CardKind::TakenOver => vec![
-                (elements::LOADER_FAILURE_TAKE_BACK, "Take back"),
-                (elements::LOADER_FAILURE_BACK, "Leave"),
-            ],
-            // The record is retryable (`loader::host_lost`), and launching again picks a healthy
-            // host: that is what resolves the card, so it is the primary (council round 1).
-            CardKind::HostLost => vec![
-                (elements::LOADER_FAILURE_RETRY, "Launch again"),
-                (elements::LOADER_FAILURE_BACK, "Back to library"),
-            ],
-            CardKind::RejoinExpired => {
-                vec![(elements::LOADER_FAILURE_RETRY, "Launch again"), back]
-            }
-        }
+/// The control each card action is.
+pub fn action_control(action: CardAction) -> &'static str {
+    match action {
+        CardAction::Retry => elements::LOADER_FAILURE_RETRY,
+        CardAction::TakeBack => elements::LOADER_FAILURE_TAKE_BACK,
+        CardAction::Back => elements::LOADER_FAILURE_BACK,
+    }
+}
+
+impl CardKindUi for CardKind {
+    fn controls(self, retryable: bool) -> Vec<(&'static str, &'static str)> {
+        self.actions(retryable)
+            .into_iter()
+            .map(|(action, label)| (action_control(action), label))
+            .collect()
     }
 
-    /// The control focus goes to when the card shows.
-    pub fn primary(self, retryable: bool) -> &'static str {
-        self.actions(retryable)[0].0
+    fn primary_control(self, retryable: bool) -> &'static str {
+        action_control(self.primary(retryable))
     }
 
-    /// The named state the card is.
-    pub fn state(self) -> State {
+    fn state(self) -> State {
         match self {
             CardKind::Failure => State::Failed,
             CardKind::TakenOver => State::TakenOver,

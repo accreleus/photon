@@ -65,6 +65,7 @@ pub mod media_candidate;
 #[cfg(feature = "fake-engine")]
 pub mod media_fake;
 pub mod player;
+pub mod session_view;
 // #101 — the windowed reduction of the engine's metric stream that the latency HUD renders.
 /// The library's artwork (`artwork`): tile and hero crops, served widths, and a cache that fetches,
 /// keeps and decodes images off the caller's thread.

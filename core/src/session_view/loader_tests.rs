@@ -2,8 +2,8 @@
 //! `launchStall.test.ts`, `capacityRetry.test.ts`, `sessionFailure.test.ts`), on a clock the
 //! tests move by hand.
 
-use quasar_client_core::launch_outcome::{HomeInUseReason, LaunchOutcomeKind};
-use quasar_client_core::player::{
+use crate::launch_outcome::{HomeInUseReason, LaunchOutcomeKind};
+use crate::player::{
     ActiveSession, LaunchProgress, LaunchWait, PlaybackPhase, PlayerProblem, ProblemKind,
     ServerFailure, ServerSessionState,
 };

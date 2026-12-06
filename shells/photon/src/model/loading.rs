@@ -15,6 +15,7 @@
 //!   the person picks Back to game, Try again or Copy details.
 //! - A sign-out or another server drops all of it.
 
+use crate::model::lifecycle::CardKindUi;
 use quasar_client_core::player::{
     ActiveSession, AuthenticationState, LaunchProgress, LibraryState, PlaybackPhase, PlayerAction,
     PlayerState,
@@ -120,7 +121,7 @@ pub(super) enum Ending {
 /// The card's primary action, focused when it shows: Try again when the failure is safe to retry,
 /// else Back to game; a lifecycle card's own (`screens::FailurePanel::actions`).
 fn card_primary(failure: &Failure) -> &'static str {
-    failure.kind.primary(failure.retryable)
+    failure.kind.primary_control(failure.retryable)
 }
 
 /// The toast for a refusal, the card for a failure, nothing for a plain stop. `rejoin`: the

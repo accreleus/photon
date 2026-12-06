@@ -37,7 +37,8 @@ mod keyboard_ui;
 pub mod launch_options;
 pub mod library;
 pub mod lifecycle;
-pub mod loader;
+/// The launch loader's rules live in core's session presentation model (ADR-0006).
+pub use quasar_client_core::session_view::loader;
 mod loading;
 pub mod nav;
 mod pad_actions;

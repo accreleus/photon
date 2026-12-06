@@ -13,6 +13,7 @@
 //! the theme's UI font family, not a monospace one), the title bar clearing the traffic lights,
 //! and the library's scroll container (the kit's `ScrollArea` needs a fixed `max_height`).
 
+use crate::model::lifecycle::CardKindUi;
 use crate::theme::Elevation as _;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -1549,7 +1550,7 @@ impl FailurePanel {
     /// A takeover offers Take back and Leave, a lost host Launch again and Back to library, a
     /// rejoin that ran out Launch again and Back to game (`model::lifecycle::CardKind`).
     pub fn actions(&self) -> Vec<(&'static str, &'static str)> {
-        self.failure.kind.actions(self.failure.retryable)
+        self.failure.kind.controls(self.failure.retryable)
     }
 
     /// Copy details' words: "Copied" for a moment after a press.
