@@ -26,9 +26,9 @@
 #      fixture: NNN*2 wide, the strip at a narrower window), and every dark PNG must have its
 #      light one. A few screens are drawn again and must be byte-identical (the encoding is
 #      deterministic). The committed set in docs/evidence/gpui-screens must be current, by byte
-#      comparison: every committed PNG byte-identical to the render, or within ±1 per channel for
-#      a screen that draws blurred glass (the renderer's glass.list: GPUs round the blur apart)
-#      (a mismatch names the file),
+#      comparison: every committed PNG byte-identical to the render, or within ±1 per channel
+#      (GPUs round blurred glass and antialiasing apart, so a set drawn on another Mac still
+#      passes) (a mismatch names the file),
 #      none the renderer no longer draws, and every key screen (`photon-snapshots --list`: every
 #      screen dark, the key screens light) committed (regenerate the whole set with
 #      scripts/dev/photon-snapshots-regen.sh, never a few)
@@ -184,10 +184,9 @@ check_committed_snapshots() {
             bad=1
         elif cmp -s "$png" "$rendered/$name"; then
             :
-        # A screen that draws blurred glass (the renderer's `glass.list`) may move by one level
-        # per channel on another GPU (README, "Screen snapshots"); every other screen is exact.
-        elif grep -qxF "$name" "$rendered/glass.list" 2>/dev/null \
-            && "$renderer" --near-pixels "$png" "$rendered/$name"; then
+        # Any screen may move by one level per channel on another GPU: blurred glass most, but
+        # plain screens' antialiasing too (README, "Screen snapshots").
+        elif "$renderer" --near-pixels "$png" "$rendered/$name"; then
             near=$((near + 1))
         else
             echo "ERROR: $SNAPSHOT_DIR/$name differs from what the renderer draws now" >&2
@@ -204,7 +203,7 @@ check_committed_snapshots() {
         echo "    regenerate snapshots: scripts/dev/photon-snapshots-regen.sh (the whole set), and commit it" >&2
         return 1
     fi
-    echo "    $SNAPSHOT_DIR: all $count committed PNGs match the render ($near glass screens within ±1 per channel, the rest byte-identical), every key screen committed"
+    echo "    $SNAPSHOT_DIR: all $count committed PNGs match the render ($near within ±1 per channel, the rest byte-identical), every key screen committed"
 }
 
 run "snapshots" check_snapshots

@@ -98,18 +98,21 @@ pub struct Rendered {
     pub height: u32,
     /// How many distinct colours the image has. A screen that did not draw is one.
     pub distinct_colors: usize,
-    /// It drew blurred glass (`crate::glass`): compared across Macs with ±1 per channel.
+    /// It drew blurred glass (`crate::glass`), listed in [`GLASS_LIST`]. Every screen is compared
+    /// across Macs within [`GLASS_TOLERANCE`]; glass is where GPUs round apart most.
     pub glass: bool,
 }
 
 /// The file in a render directory that names the screens drawing blurred glass, one PNG file
-/// name a line: the gate and the regen script compare those within [`GLASS_TOLERANCE`].
+/// name a line, for the record (the gate and the regen script compare every screen within
+/// [`GLASS_TOLERANCE`]).
 pub const GLASS_LIST: &str = "glass.list";
 
-/// How far a channel of a glass screen may move between GPUs (README, "Screen snapshots").
+/// How far a channel of any screen may move between GPUs: glass most, antialiasing too (README,
+/// "Screen snapshots").
 pub const GLASS_TOLERANCE: u8 = 1;
 
-/// The GPU and the OS the renderer draws on, for the run's output: glass screens may differ by
+/// The GPU and the OS the renderer draws on, for the run's output: screens may differ by
 /// [`GLASS_TOLERANCE`] between them.
 pub fn renderer_host() -> String {
     let gpu = metal::Device::system_default()

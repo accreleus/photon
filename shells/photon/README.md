@@ -2025,10 +2025,10 @@ The look, motion and layout follow `docs/spec/photon-design-language.md` (on the
   HUD).
 
   **Determinism.** The Gaussian weights are computed on the CPU and handed to the shader, and the
-  glass library is compiled with fast math off, so GPUs differ only in rounding. Screens that draw
-  blurred glass (the renderer writes their names to `glass.list` beside the PNGs) are compared
-  with ±1 per channel by the gate and the regen script (`photon-snapshots --near-pixels`); every
-  other screen stays byte-exact. The renderer prints the GPU and macOS version it drew on.
+  glass library is compiled with fast math off, so GPUs differ only in rounding. Every screen is
+  compared with ±1 per channel by the gate and the regen script (`photon-snapshots --near-pixels`):
+  glass rounds apart most, but plain screens' antialiasing can move a pixel by one level too. The
+  renderer still lists the glass screens in `glass.list`. The renderer prints the GPU and macOS version it drew on.
 
   Neither path needed a toolkit change, so nothing goes upstream for it; the fork's custom-draw
   hook is the upstream contract this relies on. Increase Contrast or Reduce Transparency: no blur,
@@ -2323,10 +2323,11 @@ deterministic: a screen drawn twice is the same file, which the gate checks on a
 what is no longer drawn, and puts back the base ref's bytes for every PNG whose decoded pixels
 equal the base's, so a regeneration changes only the screens that changed.
 
-**Glass screens** compare with a tolerance. A screen that draws blurred glass (the renderer lists
-them in `glass.list` beside the PNGs it writes) may move by one level per channel on another
-GPU, so the gate accepts it when `photon-snapshots --near-pixels` (±1 per channel) holds and the
-regen script keeps the base's bytes then; every other screen stays byte-exact. Each run prints
+**Screens compare with a tolerance.** Any screen may move by one level per channel on another GPU
+(blurred glass most, the renderer lists those in `glass.list`; plain screens' antialiasing too: on
+2026-12-06 two library screens drawn on an M4 Pro differed from the committed set by one pixel), so
+the gate accepts it when `photon-snapshots --near-pixels` (±1 per channel) holds and the regen
+script keeps the base's bytes then. Each run prints
 `photon-snapshots: drawing on GPU …, macOS …` on stderr, so a log says what drew it.
 
 Regenerate the whole set, never a few: `scripts/check/check-photon-macos.sh` (step 4) renders
