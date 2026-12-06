@@ -1,18 +1,23 @@
 #!/usr/bin/env bash
-# NOTE (2026-12-06): this script builds the SwiftUI shell and the UniFFI xcframework, both deleted
-# (last commit with them: c882d603), so it no longer runs. It is kept for its sign, notarize, staple
-# and .dmg steps, which have to move onto `scripts/build/photon-macos-app.sh --release`.
 # scripts/release/package-macos.sh — local macOS release packaging: build → sign → notarize →
 # staple → .dmg. Also a standalone `--verify` mode for re-checking an already-built .app/.dmg
 # (NCR-18/#70).
 #
 #   scripts/release/package-macos.sh                    build + sign + notarize + staple + .dmg
+#
+# The bundle itself is built by `scripts/build/photon-macos-app.sh --release` (the GPUI shell,
+# `shells/photon`; bundle id com.quasar.photon.gpui), the same build the alpha workflow
+# (.github/workflows/alpha-release.yml) uses. That script stages the pinned GStreamer runtime,
+# signs inside-out with PHOTON_SIGN_IDENTITY and the hardened runtime, and verifies the bundle. It
+# signs without a secure timestamp and does not notarize, so this script then re-signs every
+# nested binary and the app with `--timestamp` and the entitlements, which notarization requires.
 #   scripts/release/package-macos.sh --verify <path>     verify-only: codesign, Gatekeeper, media probe
 #
 # PREREQUISITES
 # ─────────────
 #   • macOS with Xcode Command Line Tools (codesign, xcrun, hdiutil, plutil, PlistBuddy)
-#   • xcodebuild (full Xcode) for the .app bundle step (see STEP 2 below)
+#   • Rust (the pinned toolchain), the pinned Homebrew GStreamer runtime, Metal toolchain and
+#     cargo-about, as for photon-macos-app.sh --release
 #   • A Developer ID Application certificate loaded in a macOS keychain
 #   • Notarization credentials stored in a notarytool keychain profile (recommended) or
 #     supplied via APPLE_ID / APPLE_TEAM_ID / APPLE_APP_PW environment variables.
@@ -46,8 +51,8 @@
 #
 # OPTIONAL ENVIRONMENT VARIABLES
 # ───────────────────────────────
-#   BUILD_DIR     Where to stage the .app and .dmg (default: build/macos).
-#   BUNDLE_ID     Override CFBundleIdentifier (default: com.quasar.photon).
+#   BUILD_DIR     Where to stage the .app and .dmg (default: build/photon-macos).
+#   BUILD_NUM     CFBundleVersion (photon-macos-app.sh; default 1).
 #   VOLUME_NAME   DMG volume title (default: "Photon").
 #   ARCH          Target architecture. Only arm64 is currently supported (default: arm64).
 #
@@ -55,8 +60,8 @@
 #                          patched `libgstapplemedia.dylib` (fixes the HEVC ~267 ms decode
 #                          latency and the AV1 crash — docs/evidence/hevc-vtdec-patch-2026-09-03.md,
 #                          docs/evidence/av1-vtdec-patch-2026-09-03.md) instead of the stock
-#                          Homebrew build. `scripts/dev/dev-app.sh` defaults this to 1 for local
-#                          verification; this script defaults it to 0 because a signed,
+#                          Homebrew build. `scripts/build/photon-macos-app.sh` defaults this to 1 for dev
+#                          bundles; this script defaults it to 0 because a signed,
 #                          notarized, publicly redistributed release is a different bar: the
 #                          patch has not been submitted upstream yet (docs/upstream/
 #                          gst-plugins-bad-vtdec-hevc-dpb.md — "prepared, not submitted"), and
@@ -64,16 +69,15 @@
 #                          review, is a maintainer call this repo does not make unilaterally
 #                          (issue #116's latest comment: "decide whether signed releases ship
 #                          the patched plugin"). Set PHOTON_PATCHED_APPLEMEDIA=1 explicitly to
-#                          override once that decision is made; the choice is echoed in STEP 3's
+#                          override once that decision is made; the choice is echoed in the configuration
 #                          output either way, and recorded in the SBOM
 #                          (scripts/release/generate-gstreamer-sbom.sh already keys off this same var).
 
 set -euo pipefail
-# Dev-only switches must never reach a release (ACC-135, ACC-71): they compile Keychain namespacing,
-# the dev-login path and the preview fixture hooks into both shells/macos and shells/apple-shared at
-# manifest-evaluation time, which a shipped build must not carry. Refuse rather than silently strip
-# a variable someone exported on purpose.
-for dev_var in PHOTON_DEV_TOOLS PHOTON_KEYCHAIN_NAMESPACE; do
+# Dev-only switches must never reach a release (ACC-135, ACC-71): the dev sign-in and the shell's
+# cargo features are debug and test hooks a shipped build must not carry. Refuse rather than
+# silently strip a variable someone exported on purpose.
+for dev_var in PHOTON_DEV_TOOLS PHOTON_KEYCHAIN_NAMESPACE PHOTON_APP_FEATURES PHOTON_DEV_API PHOTON_DEV_TOKEN; do
   if [[ -n "${!dev_var:-}" ]]; then
     echo "ERROR: $dev_var is set; unset it. It is a dev-build switch and must not be set for a release." >&2
     exit 1
@@ -192,14 +196,14 @@ if [[ "$(uname -m)" != "arm64" ]]; then
     exit 1
 fi
 bash "$REPO_ROOT/scripts/release/verify-gstreamer-release-toolchain.sh"
-BUILD_DIR="${BUILD_DIR:-$REPO_ROOT/build/macos}"
-BUNDLE_ID="${BUNDLE_ID:-com.quasar.photon}"
+BUILD_DIR="${BUILD_DIR:-$REPO_ROOT/build/photon-macos}"
+BUNDLE_ID="com.quasar.photon.gpui"
 VOLUME_NAME="${VOLUME_NAME:-Photon}"
 APP_NAME="Photon"
-APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
 DMG_PATH="$BUILD_DIR/${APP_NAME}-${CARGO_VERSION}-${ARCH}.dmg"
-ENTITLEMENTS="$REPO_ROOT/shells/macos/Resources/QuasarClient.entitlements"
-INFO_PLIST_SRC="$REPO_ROOT/shells/macos/Info.plist"
+ENTITLEMENTS="$REPO_ROOT/shells/photon/macos/Photon.entitlements"
+# The bundle path photon-macos-app.sh --release writes to for this BUILD_DIR.
+APP_BUNDLE="$(BUILD_DIR="$BUILD_DIR" bash "$REPO_ROOT/scripts/build/photon-macos-app.sh" --release --print-path)"
 
 mkdir -p "$BUILD_DIR"
 
@@ -211,122 +215,35 @@ echo "==> Bundle ID:   $BUNDLE_ID"
 echo "==> Arch:        $ARCH"
 echo "==> Patched applemedia: ${PHOTON_PATCHED_APPLEMEDIA:-0} (default 0 -- see PHOTON_PATCHED_APPLEMEDIA in the header comment; issue #116 tracks the maintainer decision to ship it)"
 
-# ── STEP 1: Build the Rust core + Swift bindings (release) ───────────────────────────────
-# refactor/apple-shared-dedup: shells/macos/Package.swift links shells/apple-shared's QuasarCore
-# (a binary target -- an xcframework with a macos-arm64/gstreamer-macos slice, among others) and
-# QuasarPlayerKit, rather than a separately-built dylib hand-linked in with -Xlinker flags. This
-# one script call rebuilds that xcframework slice (release profile) and regenerates the tracked
-# Swift bindings both shells share -- see shells/apple-shared/README.md "De-duplication".
+# ── STEP 1: Build Photon.app (GPUI shell, release profile) ───────────────────────────────
+# photon-macos-app.sh --release builds `shells/photon`, assembles and stamps the bundle (version
+# from core/Cargo.toml, CFBundleVersion from BUILD_NUM), stages the pinned GStreamer runtime
+# (PHOTON_RELEASE_STAGING=1, exported above and by that script), writes the notices and SBOM, signs
+# with PHOTON_SIGN_IDENTITY and runs the bundle's own media probe.
 echo ""
-echo "==> STEP 1: Rust core + Swift bindings (xcframework slices incl. macos-arm64/gstreamer-macos)"
-bash "$REPO_ROOT/scripts/build/build-ios-core.sh" --release
+echo "==> STEP 1: scripts/build/photon-macos-app.sh --release"
+PHOTON_SIGN_IDENTITY="$DEVELOPER_ID" PHOTON_PATCHED_APPLEMEDIA="${PHOTON_PATCHED_APPLEMEDIA:-0}" \
+    BUILD_DIR="$BUILD_DIR" bash "$REPO_ROOT/scripts/build/photon-macos-app.sh" --release
+[[ -d "$APP_BUNDLE" ]] || { echo "ERROR: photon-macos-app.sh produced no $APP_BUNDLE" >&2; exit 1; }
 
-# ── STEP 3: Build the .app bundle with xcodebuild ─────────────────────────────────────────
-# NOTE: xcodebuild requires full Xcode (not just Command Line Tools).
-# The SwiftPM Package.swift in shells/macos/ does not produce a signed .app bundle
-# directly — it produces an executable.  We use xcodebuild to build the .app (which
-# honours the Info.plist and produces the correct bundle layout), then codesign separately
-# with the entitlements file.
-#
-# If you are using a Swift Package Manager-only toolchain (no Xcode project / .xcodeproj),
-# replace this step with:
-#   swift build -c release --arch "$ARCH" \
-#     --package-path "$REPO_ROOT/shells/macos" \
-#     --product Photon
-#   # then assemble the .app bundle manually (see assembling steps below).
-#
-# For the canonical Xcode project path:
+# ── STEP 2: Check the bundle (as the alpha workflow does) ────────────────────────────────
+# Licences first: no GPL-only library may ship, and the notices must be present.
 echo ""
-echo "==> STEP 3: build .app via xcodebuild"
+echo "==> STEP 2: bundle licence check and layout"
+bash "$REPO_ROOT/scripts/release/check-macos-bundle-licences.sh" "$APP_BUNDLE"
+bash "$REPO_ROOT/scripts/release/test-package-macos-layout.sh" "$APP_BUNDLE"
 
-# Apple Silicon is the only supported release target for the current reference client.
-XCODE_ARCH="arm64"
-
-# OPTION A: xcodebuild (requires .xcodeproj — create one from the Package.swift or use
-#           Xcode > File > Convert > Package).
-#
-# xcodebuild \
-#     -scheme QuasarClient \
-#     -configuration Release \
-#     -sdk "$XCODE_SDK" \
-#     -arch "$XCODE_ARCH" \
-#     SYMROOT="$BUILD_DIR/xcode-build" \
-#     CODE_SIGN_IDENTITY="" \
-#     CODE_SIGNING_REQUIRED=NO \
-#     CODE_SIGNING_ALLOWED=NO
-# APP_BUNDLE="$(find "$BUILD_DIR/xcode-build" -name '*.app' | head -1)"
-
-# OPTION B: swift build + manual .app assembly (no Xcode project required).
-# GStreamer/GLib's own shared libraries, and two Apple frameworks nothing else names -- a Rust
-# staticlib carries no record of the dylibs a `cargo build`-produced dylib would have auto-linked.
-# See that script's own header for why this is computed here rather than in the package manifest.
-# shellcheck source=scripts/lib/macos-gstreamer-link-flags.sh
-source "$REPO_ROOT/scripts/lib/macos-gstreamer-link-flags.sh"
-
-echo "    swift build (Release, $ARCH)"
-swift build \
-    -c release \
-    --arch "$XCODE_ARCH" \
-    --package-path "$REPO_ROOT/shells/macos" \
-    --product Photon \
-    "${MACOS_GSTREAMER_LINK_ARGS[@]}" \
-    -Xlinker -rpath -Xlinker @executable_path \
-    2>&1 | sed 's/^/    /'
-
-SWIFT_BIN="$REPO_ROOT/shells/macos/.build/release/Photon"
-if [[ ! -f "$SWIFT_BIN" ]]; then
-    echo "ERROR: swift build did not produce $SWIFT_BIN" >&2
-    exit 1
-fi
-
-echo "    assembling .app bundle at $APP_BUNDLE"
-rm -rf "$APP_BUNDLE"
-mkdir -p "$APP_BUNDLE/Contents/MacOS"
-mkdir -p "$APP_BUNDLE/Contents/Resources"
-
-# Copy the compiled executable. The Rust core is statically linked into it now
-# (refactor/apple-shared-dedup) -- no separate libquasar_client_core.dylib to stage alongside it.
-cp "$SWIFT_BIN" "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
-
-# Brand fonts (ATSApplicationFontsPath=Fonts in Info.plist registers them at launch).
-cp -R "$REPO_ROOT/shells/macos/Resources/Fonts" "$APP_BUNDLE/Contents/Resources/Fonts"
-# App icon (CFBundleIconFile=Photon in Info.plist).
-cp "$REPO_ROOT/assets/branding/photon-icon/Photon.icns" "$APP_BUNDLE/Contents/Resources/Photon.icns"
-mkdir -p "$APP_BUNDLE/Contents/Resources/ThirdPartyLicenses"
-cp "$REPO_ROOT/docs/licenses/gstreamer-macos.md" \
-    "$APP_BUNDLE/Contents/Resources/ThirdPartyLicenses/GStreamer-macOS.md"
-
-# Stamp and copy Info.plist with the correct version.
-cp "$INFO_PLIST_SRC" "$APP_BUNDLE/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $CARGO_VERSION" \
-    "$APP_BUNDLE/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" \
-    "$APP_BUNDLE/Contents/Info.plist"
-# CFBundleVersion: use BUILD_NUM if set in CI, otherwise the Cargo version.
-BUNDLE_BUILD="${BUILD_NUM:-$CARGO_VERSION}"
-/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUNDLE_BUILD" \
-    "$APP_BUNDLE/Contents/Info.plist"
-
-echo "    CFBundleShortVersionString = $CARGO_VERSION"
-echo "    CFBundleVersion            = $BUNDLE_BUILD"
-
-echo "    staging self-contained GStreamer runtime"
-# PHOTON_RELEASE_STAGING=1 (exported above): a release stages exactly the pinned GStreamer; only
-# dev builds accept a newer installed version.
-bash "$REPO_ROOT/scripts/build/stage-gstreamer-macos.sh" "$APP_BUNDLE"
-
-# ── STEP 4: Codesign (hardened runtime + entitlements) ────────────────────────────────────
+# ── STEP 3: Codesign (hardened runtime + entitlements) ────────────────────────────────────
 # Sign inner code first, then the .app bundle (inside-out order is required by codesign).
 #
-# refactor/apple-shared-dedup (#144) statically links quasar-client-core into the executable via
-# the apple-shared xcframework -- there is no more standalone libquasar_client_core.dylib in the
-# bundle to sign separately. What DOES still need signing here is everything
+# The Rust core is statically linked into the executable, so there is no separate core dylib to
+# sign. What needs signing here, again with a secure timestamp, is everything
 # stage-gstreamer-macos.sh staged: the GStreamer/libnice runtime under Frameworks/, the plugin
 # set under PlugIns/gstreamer (stock or, when PHOTON_PATCHED_APPLEMEDIA=1, Photon's patched
 # libgstapplemedia.dylib in that same set -- it is just another file this loop finds), and the
 # plugin scanner under Helpers/.
 echo ""
-echo "==> STEP 4: codesign (hardened runtime, entitlements)"
+echo "==> STEP 3: re-sign with a secure timestamp (hardened runtime, entitlements)"
 echo "    entitlements: $ENTITLEMENTS"
 
 while IFS= read -r nested_code; do
@@ -351,6 +268,7 @@ codesign \
     --options runtime \
     --timestamp \
     --force \
+    --identifier "$BUNDLE_ID" \
     --entitlements "$ENTITLEMENTS" \
     --deep \
     "$APP_BUNDLE"
@@ -360,17 +278,17 @@ echo "    signed: $APP_BUNDLE"
 codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 echo "    codesign verify: OK"
 
-# ── STEP 5: Create a zip archive for notarytool submission ────────────────────────────────
+# ── STEP 4: Create a zip archive for notarytool submission ────────────────────────────────
 # notarytool accepts .zip, .pkg, or .dmg.  We notarize the .app as a zip first (faster
 # turnaround than a .dmg); the staple target is the .app inside the final .dmg.
 NOTARY_ZIP="$BUILD_DIR/${APP_NAME}-${CARGO_VERSION}-${ARCH}-notarize.zip"
 echo ""
-echo "==> STEP 5: creating zip for notarytool ($NOTARY_ZIP)"
+echo "==> STEP 4: creating zip for notarytool ($NOTARY_ZIP)"
 ditto -c -k --keepParent "$APP_BUNDLE" "$NOTARY_ZIP"
 
-# ── STEP 6: Submit for notarization and wait ─────────────────────────────────────────────
+# ── STEP 5: Submit for notarization and wait ─────────────────────────────────────────────
 echo ""
-echo "==> STEP 6: notarytool submit --wait"
+echo "==> STEP 5: notarytool submit --wait"
 if [[ "$NOTARY_METHOD" == "profile" ]]; then
     # notarytool resolves --keychain-profile from the DEFAULT keychain unless told
     # otherwise. CI stores the profile in a temporary keychain, so it must pass
@@ -391,9 +309,9 @@ else
         --wait 2>&1 | sed 's/^/    /'
 fi
 
-# ── STEP 7: Staple the notarization ticket to the .app ────────────────────────────────────
+# ── STEP 6: Staple the notarization ticket to the .app ────────────────────────────────────
 echo ""
-echo "==> STEP 7: xcrun stapler staple"
+echo "==> STEP 6: xcrun stapler staple"
 xcrun stapler staple "$APP_BUNDLE"
 echo "    stapled: $APP_BUNDLE"
 
@@ -401,9 +319,9 @@ echo "    stapled: $APP_BUNDLE"
 xcrun stapler validate "$APP_BUNDLE"
 echo "    stapler validate: OK"
 
-# ── STEP 8: Create the .dmg ─────────────────────────────────────────────────────────────
+# ── STEP 7: Create the .dmg ─────────────────────────────────────────────────────────────
 echo ""
-echo "==> STEP 8: hdiutil create .dmg"
+echo "==> STEP 7: hdiutil create .dmg"
 # Scratch image: writeable HFS+ for populating, then convert to read-only UDIF compressed.
 SCRATCH_DMG="$BUILD_DIR/${APP_NAME}-scratch.dmg"
 hdiutil create \
@@ -417,11 +335,11 @@ hdiutil create \
 mv -f "$SCRATCH_DMG" "$DMG_PATH"
 echo "    created: $DMG_PATH"
 
-# ── STEP 9: Codesign the .dmg ───────────────────────────────────────────────────────────
+# ── STEP 8: Codesign the .dmg ───────────────────────────────────────────────────────────
 # Signing the .dmg is optional but strongly recommended: Gatekeeper quarantines the .dmg
 # itself if it is unsigned; signing it prevents a second Gatekeeper dialog on mount.
 echo ""
-echo "==> STEP 9: codesign the .dmg"
+echo "==> STEP 8: codesign the .dmg"
 codesign \
     --sign "$DEVELOPER_ID" \
     --timestamp \

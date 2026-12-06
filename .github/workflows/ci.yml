@@ -48,9 +48,8 @@ jobs:
       - name: test
         run: cargo test --workspace
       - name: All scripts pass shellcheck (BLD-08)
-        # -x: follow `source`d files (scripts/dev/dev-app.sh, package-macos.sh and
-        # typecheck-macos-shell.sh all `source scripts/lib/macos-gstreamer-link-flags.sh`; without
-        # -x shellcheck can't resolve that relative to $REPO_ROOT and downgrades to an SC1091 info
+        # -x: follow `source`d files (scripts under scripts/ source scripts/lib/*.sh; without -x
+        # shellcheck can't resolve that relative to $REPO_ROOT and downgrades to an SC1091 info
         # note instead of actually checking it -- but an unresolved source is still a reported
         # issue, and shellcheck exits non-zero on any reported issue regardless of severity).
         run: shellcheck -x scripts/*/*.sh
