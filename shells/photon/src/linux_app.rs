@@ -27,11 +27,11 @@
 //! runs (U11; a Wayland client cannot place its window, only size it), the scroll containers'
 //! smoothing (`app.rs`'s `ScrollSmoothing`), and the driver's screenshot, frame and scroll traces.
 
+use quasar_client_core::timing::Instant;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
 
 use gpui::{prelude::*, Context, Window};
 use photon::model::platform::{CoreReviewer, PlayerRuntimes, SystemClock};
@@ -682,7 +682,7 @@ fn audio_platform() -> Arc<dyn photon::model::audio::Audio> {
 /// AppKit ones (the window capture, the Dock, the traces).
 #[cfg(feature = "automation")]
 mod pilot {
-    use std::time::Duration;
+    use quasar_client_core::timing::Duration;
 
     use gpui::{Context, Window};
     use photon::screens::Focus;

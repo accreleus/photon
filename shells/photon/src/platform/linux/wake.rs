@@ -174,7 +174,7 @@ impl crate::awake::AssertionApi for WakeAssertion {
 #[cfg(test)]
 mod tests {
     use crate::awake::{AssertionApi as _, KeepAwake};
-    use std::time::{Duration, Instant};
+    use quasar_client_core::timing::{Duration, Instant};
 
     /// KDE's PowerDevil's inhibitions (`org.kde.Solid.PowerManagement.PolicyAgent.
     /// ListInhibitions`, `[app, reason]` pairs): `None` where there is no such service.

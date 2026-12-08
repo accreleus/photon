@@ -3,10 +3,10 @@
 //! model's focus requests as the screens' focus handles. The macOS view (`src/app.rs`) and the
 //! iOS/tvOS view (`apple-mobile`) each hold an [`AppModel`] and implement [`ModelView`].
 
+use quasar_client_core::timing::Duration;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
 use gpui::{
     px, AnyWindowHandle, App, AsyncApp, BackgroundExecutor, Bounds, Context, FocusHandle,

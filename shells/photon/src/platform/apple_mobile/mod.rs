@@ -32,12 +32,12 @@
 //! - glass: no blur, so every surface is `glass-fallback`, the plain tint ([`blur_available`]);
 //! - the PyroWave decoder: none, so WebRTC only ([`pyrowave_decoder`]).
 
+use quasar_client_core::timing::{Duration, Instant};
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use gpui::{Bounds, Pixels, Window};
 use quasar_client_core::input::{GamepadSnapshot, VideoGeometry};

@@ -6,9 +6,9 @@
 //! phase, the waits and the act deadlines. What only the view can do (move focus, capture the
 //! window) goes through [`PilotHost`]. The headless test drives it the same way with no window.
 
+use quasar_client_core::timing::{Duration, Instant};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
-use std::time::{Duration, Instant};
 
 use quasar_client_core::input_capture::{CaptureState, Disposition};
 use quasar_client_core::player::{ActiveSession, PlaybackPhase, PlayerProblem, PlayerState};
@@ -2272,8 +2272,8 @@ fn stats(state: &PlayerState, session: &ActiveSession) -> Value {
 
 /// The wall clock in unix milliseconds: the clock bench mode's present times are on.
 fn unix_ms_now() -> f64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    quasar_client_core::timing::SystemTime::now()
+        .duration_since(quasar_client_core::timing::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs_f64() * 1000.0)
         .unwrap_or(0.0)
 }

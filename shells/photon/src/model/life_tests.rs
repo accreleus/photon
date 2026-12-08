@@ -702,7 +702,7 @@ fn backgrounding_waits_for_the_detach_within_the_budget() {
     let (mut rig, runtime) = backgrounding_rig(&store);
     let backgrounding = rig.model.entered_background();
     runtime.run_jobs();
-    let started = std::time::Instant::now();
+    let started = quasar_client_core::timing::Instant::now();
     assert_eq!(backgrounding.wait().session, Release::LeftRunning);
     assert!(
         started.elapsed() < Duration::from_millis(100),
@@ -713,7 +713,7 @@ fn backgrounding_waits_for_the_detach_within_the_budget() {
     let store = Store::new();
     let (mut rig, _runtime) = backgrounding_rig(&store);
     let backgrounding = rig.model.entered_background();
-    let started = std::time::Instant::now();
+    let started = quasar_client_core::timing::Instant::now();
     let outcome = std::thread::spawn(move || backgrounding.wait())
         .join()
         .unwrap();

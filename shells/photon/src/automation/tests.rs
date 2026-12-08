@@ -2,6 +2,7 @@
 //! (`model::fixture`), with no window: requests in, answers and events out, in order. And one
 //! round trip over the socket, and what the socket refuses.
 
+use quasar_client_core::timing::{Duration, Instant};
 use std::any::Any;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
@@ -9,7 +10,6 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{mpsc, Arc};
-use std::time::{Duration, Instant};
 
 use quasar_client_core::media_candidate::NativeSurface;
 use quasar_client_core::storage::StoreError;

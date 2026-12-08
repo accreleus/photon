@@ -5,9 +5,9 @@
 //! None of these is GPUI: the model never sees a window, an element or a focus handle. Geometry
 //! crosses as [`Rect`] in GPUI's logical points; focus requests as [`FocusTarget`].
 
+use quasar_client_core::timing::Duration;
 use std::any::Any;
 use std::rc::Rc;
-use std::time::Duration;
 
 use quasar_client_core::control_http::{CertificateReview, ReviewError};
 use quasar_client_core::media_candidate::{NativeSurface, TrustPolicy};
@@ -53,8 +53,9 @@ impl Clock for SystemClock {
     }
 
     fn monotonic_ms(&self) -> u64 {
-        static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-        let origin = ORIGIN.get_or_init(std::time::Instant::now);
+        static ORIGIN: std::sync::OnceLock<quasar_client_core::timing::Instant> =
+            std::sync::OnceLock::new();
+        let origin = ORIGIN.get_or_init(quasar_client_core::timing::Instant::now);
         u64::try_from(origin.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 }
@@ -77,9 +78,11 @@ pub trait RuntimeFactory {
     fn media_engine(&self) -> bool;
 }
 
+#[cfg(not(target_family = "wasm"))] // core's blocking transport; the browser build brings its own (#23)
 /// Builds the real runtime: core's `ControlTransport` and player.
 pub struct PlayerRuntimes;
 
+#[cfg(not(target_family = "wasm"))] // core's blocking transport; the browser build brings its own (#23)
 impl RuntimeFactory for PlayerRuntimes {
     fn open(
         &self,
@@ -103,9 +106,11 @@ pub trait Reviewer: Send + Sync {
     fn review(&self, base_url: &str) -> Result<CertificateReview, ReviewError>;
 }
 
+#[cfg(not(target_family = "wasm"))] // core's blocking transport; the browser build brings its own (#23)
 /// core's review (`control_http::review_certificate`): network.
 pub struct CoreReviewer;
 
+#[cfg(not(target_family = "wasm"))] // core's blocking transport; the browser build brings its own (#23)
 impl Reviewer for CoreReviewer {
     fn review(&self, base_url: &str) -> Result<CertificateReview, ReviewError> {
         quasar_client_core::control_http::review_certificate(base_url)

@@ -10,9 +10,9 @@
 //! A job is never run on the caller's thread (the UI thread): if the storage thread could not be
 //! started, or quitting has begun, the job is refused, logged, and the caller is told.
 
+use quasar_client_core::timing::{Duration, Instant};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
 
 type Job = Box<dyn FnOnce() + Send>;
 
@@ -37,7 +37,7 @@ impl LocalJobs {
     pub fn start() -> Self {
         let (jobs, inbox) = mpsc::channel::<Job>();
         let (finished_tx, finished) = mpsc::channel::<()>();
-        let spawned = std::thread::Builder::new()
+        let spawned = quasar_client_core::thread::Builder::new()
             .name("photon-storage".into())
             .spawn(move || {
                 for job in inbox {

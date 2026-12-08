@@ -36,7 +36,7 @@
 //! available on any phone held upright through [`TouchPrefs::split`], so it can be used (and
 //! checked) without a foldable.
 
-use std::time::{Duration, Instant};
+use quasar_client_core::timing::{Duration, Instant};
 
 use quasar_client_core::input::{GamepadButton, GamepadSnapshot, InputPlatform, RawInput};
 

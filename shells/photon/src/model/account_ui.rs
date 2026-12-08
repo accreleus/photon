@@ -167,7 +167,9 @@ impl AppModel {
     /// Wait for the preferences queued so far to be written (tests read the file next).
     #[cfg(test)]
     pub(crate) fn flush_local_prefs(&self) {
-        assert!(self.local.flush(std::time::Duration::from_secs(5)));
+        assert!(self
+            .local
+            .flush(quasar_client_core::timing::Duration::from_secs(5)));
     }
 
     /// The number the next preferences save takes, and the newest written (tests).

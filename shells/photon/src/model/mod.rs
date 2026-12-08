@@ -66,12 +66,12 @@ pub mod fixture;
 #[cfg(test)]
 mod tests;
 
+use quasar_client_core::timing::{Duration, Instant};
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use quasar_client_core::add_server::{self, AddressStep, ReopenStep, ReviewStep};
 use quasar_client_core::control_http::{CertificateReview, ReviewError};
