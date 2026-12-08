@@ -952,6 +952,7 @@ where
                             first_frame.store(false, Ordering::SeqCst);
                             first_frame_settled = false;
                             video_watch.reset();
+                            recovery_seen_in_flight = false;
                         }
                         websocket = Some(socket);
                         close_observed = false;
@@ -1299,6 +1300,9 @@ where
                             telemetry::VIDEO_SILENT_RESTART_AFTER.as_millis(),
                         );
                     }
+                } else {
+                    // Skipped ticks see nothing of an attempt; the next one must start over.
+                    recovery_seen_in_flight = false;
                 }
                 // `drain` decides what the controller may see; see `PresentHealth::drain`.
                 playout.sample(present_health.drain());
