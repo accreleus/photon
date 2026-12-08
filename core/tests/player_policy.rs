@@ -10226,7 +10226,7 @@ fn fixture_json(pack: &str, name: &str) -> serde_json::Value {
 /// like an ordinary hang-up produced a two-tab displacement loop.
 #[test]
 fn every_close_code_in_the_packs_drives_the_policy_to_a_phase() {
-    for pack in ["git-730d128", "git-ab2f4ac", "p9-02"] {
+    for pack in ["git-0914984", "git-ab2f4ac", "p9-02"] {
         let control = fixture_json(pack, "control.json");
         let codes = control["websocket_close_codes"]
             .as_object()
@@ -10475,7 +10475,7 @@ fn exhausted_recovery_names_the_last_close_code_in_the_failure() {
 /// host that is no longer rendering is an input the user did not make.
 #[test]
 fn every_input_message_in_the_packs_reaches_the_engine_through_the_policy() {
-    for pack in ["git-730d128", "git-ab2f4ac", "p9-02"] {
+    for pack in ["git-0914984", "git-ab2f4ac", "p9-02"] {
         let input = fixture_json(pack, "input.json");
         let messages = input["messages"].as_array().expect("input messages");
 

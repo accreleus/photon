@@ -224,6 +224,8 @@ fn every_serializable_key() -> BTreeSet<String> {
         "wt_audio_target_ms",
         "wt_audio_underruns",
         "wt_capture_to_present_ms",
+        // Amendment 100: WebTransport only; a WebRTC session never posts it.
+        "wt_decode_errors",
         // Amendment 85: WebTransport only; a WebRTC session never posts it.
         "wt_fec_repaired",
         "wt_keyframe_requests",
