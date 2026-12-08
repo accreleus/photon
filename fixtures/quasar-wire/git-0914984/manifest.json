@@ -2,8 +2,8 @@
   "schema_version": 1,
   "compatibility": "current",
   "protocol": {
-    "label": "git-730d128",
-    "revision": "730d128a2cafbe6b0098eacde34b0a3caedba9fc"
+    "label": "git-0914984",
+    "revision": "09149847a35f420470decafe7b75de2f767ab70f"
   },
   "quasar": {
     "revision": "9474865c635a7a8f7ec9897c76b9f56f7dcce52b"

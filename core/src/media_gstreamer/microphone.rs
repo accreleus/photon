@@ -539,7 +539,7 @@ mod tests {
     fn the_microphone_mline_is_the_one_the_host_receives_on() {
         initialize_gstreamer().unwrap();
         let with_mic = gst_sdp::SDPMessage::parse_buffer(
-            include_str!("../../../fixtures/quasar-wire/git-730d128/sdp/audio-mic.sdp")
+            include_str!("../../../fixtures/quasar-wire/git-0914984/sdp/audio-mic.sdp")
                 .replace('\n', "\r\n")
                 .as_bytes(),
         )
@@ -553,7 +553,7 @@ mod tests {
         );
 
         let without_mic = gst_sdp::SDPMessage::parse_buffer(
-            include_str!("../../../fixtures/quasar-wire/git-730d128/sdp/audio-no-mic.sdp")
+            include_str!("../../../fixtures/quasar-wire/git-0914984/sdp/audio-no-mic.sdp")
                 .replace('\n', "\r\n")
                 .as_bytes(),
         )
@@ -580,7 +580,7 @@ mod tests {
     #[test]
     fn a_reordered_microphone_mline_still_resolves_to_opus() {
         initialize_gstreamer().unwrap();
-        let offer = include_str!("../../../fixtures/quasar-wire/git-730d128/sdp/audio-mic.sdp")
+        let offer = include_str!("../../../fixtures/quasar-wire/git-0914984/sdp/audio-mic.sdp")
             .replace(
                 "m=audio 9 UDP/TLS/RTP/SAVPF 111\na=",
                 "m=audio 9 UDP/TLS/RTP/SAVPF 13 111\na=",
@@ -612,7 +612,7 @@ mod tests {
         );
         initialize_gstreamer().unwrap();
         let offer_sdp = negotiable_offer(include_str!(
-            "../../../fixtures/quasar-wire/git-730d128/sdp/audio-mic.sdp"
+            "../../../fixtures/quasar-wire/git-0914984/sdp/audio-mic.sdp"
         ));
         let pipeline = gst::Pipeline::new();
         let webrtc = gst::ElementFactory::make("webrtcbin")
@@ -661,7 +661,7 @@ mod tests {
         pipeline.set_state(gst::State::Null).unwrap();
 
         let expected = normalize_sdp(include_str!(
-            "../../../fixtures/quasar-wire/git-730d128/sdp/audio-mic-answer.sdp"
+            "../../../fixtures/quasar-wire/git-0914984/sdp/audio-mic-answer.sdp"
         ))
         .unwrap();
         let directions: Vec<_> = signature
@@ -697,7 +697,7 @@ mod tests {
         );
         initialize_gstreamer().unwrap();
         let offer_sdp = negotiable_offer(include_str!(
-            "../../../fixtures/quasar-wire/git-730d128/sdp/audio-mic.sdp"
+            "../../../fixtures/quasar-wire/git-0914984/sdp/audio-mic.sdp"
         ));
         let pipeline = gst::Pipeline::new();
         let webrtc = gst::ElementFactory::make("webrtcbin")
@@ -775,7 +775,7 @@ mod tests {
         );
         initialize_gstreamer().unwrap();
         let offer_sdp = negotiable_offer(include_str!(
-            "../../../fixtures/quasar-wire/git-730d128/sdp/audio-mic.sdp"
+            "../../../fixtures/quasar-wire/git-0914984/sdp/audio-mic.sdp"
         ));
         let pipeline = gst::Pipeline::new();
         let webrtc = gst::ElementFactory::make("webrtcbin")
@@ -847,7 +847,7 @@ mod tests {
         );
         initialize_gstreamer().unwrap();
         let offer_sdp = negotiable_offer(include_str!(
-            "../../../fixtures/quasar-wire/git-730d128/sdp/audio-mic.sdp"
+            "../../../fixtures/quasar-wire/git-0914984/sdp/audio-mic.sdp"
         ));
         let pipeline = gst::Pipeline::new();
         let webrtc = gst::ElementFactory::make("webrtcbin")

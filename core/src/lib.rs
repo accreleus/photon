@@ -132,7 +132,7 @@ pub mod ffi_media;
 /// Sent to the server in the P9-01 login handshake
 /// (`contract_version`). Kept in lock-step with `/protocol.pin` and the submodule's tag by
 /// the CI `protocol-pin` drift check.
-pub const CONTRACT_VERSION: &str = "git-730d128";
+pub const CONTRACT_VERSION: &str = "git-0914984";
 
 /// Client semver as the wire carries it: `client_version` in the P9-01 login handshake, the
 /// `X-Quasar-Client-Version` header and the capability report. `control-api.md` makes it a strict

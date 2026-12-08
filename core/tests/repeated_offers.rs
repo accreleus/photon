@@ -389,7 +389,7 @@ fn the_transcripts_cover_repeat_and_superseded_offers() {
 #[test]
 fn a_replaced_transport_changes_only_its_session_and_credentials() {
     let fixture = std::fs::read_to_string(
-        repository_root().join("fixtures/quasar-wire/git-730d128/sdp/audio-mic.sdp"),
+        repository_root().join("fixtures/quasar-wire/git-0914984/sdp/audio-mic.sdp"),
     )
     .unwrap();
     let first = offer_transcript::transcript_offer_sdp(&fixture, 1, 0);

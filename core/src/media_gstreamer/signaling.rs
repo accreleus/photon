@@ -1090,13 +1090,13 @@ mod tests {
             "webrtcbin"
         );
         let baseline =
-            include_str!("../../../fixtures/quasar-wire/git-730d128/sdp/video-h264-abr-fec.sdp");
+            include_str!("../../../fixtures/quasar-wire/git-0914984/sdp/video-h264-abr-fec.sdp");
         for profile in ["42e02a", "4d402a", "64002a"] {
             let offer = negotiable_offer(&baseline.replace("42e02a", profile));
             assert!(answer_for(&offer).contains(&format!("profile-level-id={profile}")));
         }
         let offer = negotiable_offer(include_str!(
-            "../../../fixtures/quasar-wire/git-730d128/sdp/video-h265.sdp"
+            "../../../fixtures/quasar-wire/git-0914984/sdp/video-h265.sdp"
         ));
         assert!(answer_for(&offer).contains("H265/90000"));
     }
@@ -1111,8 +1111,8 @@ mod tests {
             "webrtcbin"
         );
         for offer in [
-            include_str!("../../../fixtures/quasar-wire/git-730d128/sdp/video-h264-basic.sdp"),
-            include_str!("../../../fixtures/quasar-wire/git-730d128/sdp/audio-no-mic.sdp"),
+            include_str!("../../../fixtures/quasar-wire/git-0914984/sdp/video-h264-basic.sdp"),
+            include_str!("../../../fixtures/quasar-wire/git-0914984/sdp/audio-no-mic.sdp"),
         ] {
             let answer = answer_for(&negotiable_offer(offer));
             crate::wire::require_answer_fingerprint(&answer)
@@ -1324,7 +1324,7 @@ mod tests {
         pipeline.set_state(gst::State::Ready).unwrap();
 
         let offer_sdp = negotiable_offer(include_str!(
-            "../../../fixtures/quasar-wire/git-730d128/sdp/video-h264-abr-fec.sdp"
+            "../../../fixtures/quasar-wire/git-0914984/sdp/video-h264-abr-fec.sdp"
         ));
         let (answers_tx, answers_rx) = mpsc::channel::<Result<String, String>>();
 
@@ -1462,7 +1462,7 @@ mod tests {
             "webrtcbin",
         );
         let offer = negotiable_offer(include_str!(
-            "../../../fixtures/quasar-wire/git-730d128/sdp/video-h264-abr-fec.sdp"
+            "../../../fixtures/quasar-wire/git-0914984/sdp/video-h264-abr-fec.sdp"
         ));
         let answer = answer_for(&offer);
         let lowered = answer.to_ascii_lowercase();

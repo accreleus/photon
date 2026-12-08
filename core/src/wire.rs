@@ -527,9 +527,9 @@ mod tests {
 
     const FP: &str = "14:B7:E6:80:0F:8B:9F:14:3A:AF:9C:1C:F9:F1:A2:F1:6E:1E:AF:74:99:0D:8A:6A:0A:1E:AA:0E:AA:0E:AA:0E";
     const VIDEO_ANSWER: &str =
-        include_str!("../../fixtures/quasar-wire/git-730d128/sdp/video-h264-answer.sdp");
+        include_str!("../../fixtures/quasar-wire/git-0914984/sdp/video-h264-answer.sdp");
     const AUDIO_ANSWER: &str =
-        include_str!("../../fixtures/quasar-wire/git-730d128/sdp/audio-mic-answer.sdp");
+        include_str!("../../fixtures/quasar-wire/git-0914984/sdp/audio-mic-answer.sdp");
 
     /// The checked-in answers are semantic fixtures: they omit per-session DTLS credentials. Put a
     /// fingerprint after the `a=mid:` of the section at `index`, as webrtcbin does.

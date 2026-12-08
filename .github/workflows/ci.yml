@@ -58,14 +58,14 @@ jobs:
       # The fixtures claim to be derived from `protocol/` and from named Quasar source files.
       # Checking that claim needs the Quasar source at the revision the manifest pins, so it is
       # checked out here rather than vendored.
-      # Only the current pack (`git-730d128`, named in protocol.pin) is re-derived; the previous
+      # Only the current pack (`git-0914984`, named in protocol.pin) is re-derived; the previous
       # packs (`git-ab2f4ac`, `p9-02`) are frozen records and are not checked against it.
       # While accreleus/quasar is unreadable to this job's token the derive step reports SKIPPED,
       # so it is local-only evidence (run `check-wire-fixtures.sh` with QUASAR_SOURCE_ROOT set).
       - name: Read the pinned Quasar revision
         id: quasar-pin
         run: |
-          revision="$(python3 -c "import json,sys;print(json.load(open('fixtures/quasar-wire/git-730d128/manifest.json'))['quasar']['revision'])")"
+          revision="$(python3 -c "import json,sys;print(json.load(open('fixtures/quasar-wire/git-0914984/manifest.json'))['quasar']['revision'])")"
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
           echo "manifest pins quasar@$revision"
       # `continue-on-error` because Quasar may be private to the token this workflow runs with.

@@ -13,7 +13,7 @@ use quasar_client_core::{
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-const CURRENT: &str = "git-730d128";
+const CURRENT: &str = "git-0914984";
 const PREVIOUS: &str = "git-ab2f4ac";
 // The release before PREVIOUS. Kept because the additive boundary it defines (no `ice_servers`, no
 // microphone m-line, no `4410`, no H.265/AV1) is still true of a host that old.

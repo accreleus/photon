@@ -3158,7 +3158,7 @@ pub(crate) mod tests {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         runtime.block_on(async {
             let offer_sdp = negotiable_offer(include_str!(
-                "../../../fixtures/quasar-wire/git-730d128/sdp/video-h264-abr-fec.sdp"
+                "../../../fixtures/quasar-wire/git-0914984/sdp/video-h264-abr-fec.sdp"
             ));
             let (port, frames) =
                 spawn_signal_server_with_delayed_offer(Duration::from_millis(300), offer_sdp).await;
