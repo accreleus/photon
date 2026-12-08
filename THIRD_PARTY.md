@@ -90,3 +90,25 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
   `tracing`: MIT.
 
 The MIT crates' notices are the MIT text above with each crate's copyright line.
+
+## GPUI web backend and wgpu renderer (browser build)
+
+- **What:** `third_party/gpui_web/` and `third_party/gpui_wgpu/`, vendored with the local changes
+  their `PHOTON.md` lists; used only by `shells/photon-web`.
+- **Source:** `pierreaubert/sotf-3rdparties` at `233ef4e2dccd42e50ed1d5d63c729cbfe8506722`
+  (`gpui/crates/gpui_web`, `gpui/crates/gpui_wgpu`), a fork of Zed's GPUI.
+- **Licence:** Apache-2.0 (`LICENSE-APACHE` in each directory).
+
+## IBM Plex Sans (browser build)
+
+- **What:** `shells/photon-web/assets/fonts/IBMPlexSans-{Regular,SemiBold}.ttf`, the body face the
+  browser build draws with (a canvas cannot reach the platform UI face). Taken from the same
+  GPUI fork's `gpui/assets/fonts/ibm-plex-sans/`.
+- **Licence:** SIL Open Font License 1.1 (`shells/photon-web/assets/fonts/IBMPlexSans-LICENSE.txt`).
+
+## wasm_thread (browser build)
+
+- **What:** `third_party/wasm_thread/`, with the local changes its `PHOTON.md` lists; used only by
+  `shells/photon-web`.
+- **Source:** crates.io `wasm_thread` 0.3.3 (`chemicstry/wasm_thread`).
+- **Licence:** Apache-2.0 OR MIT (`LICENSE-APACHE`, `LICENSE-MIT` in the directory).
