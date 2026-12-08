@@ -23,7 +23,7 @@
 #   4. snapshots: every screen rendered offscreen into a temporary directory, dark (`<name>.png`)
 #      and light (`<name>-light.png`, `--all-light`; session surfaces dark in both, which the
 #      renderer asserts); the count must be the renderer's own list, each PNG 2240x1400 (a `-wNNN`
-#      fixture: NNN*2 wide, the strip at a narrower window), and every dark PNG must have its
+#      fixture: NNN*2 wide, the strip at a narrower window; `-hNNN` NNN*2 tall, a phone), and every dark PNG must have its
 #      light one. A few screens are drawn again and must be byte-identical (the encoding is
 #      deterministic). The committed set in docs/evidence/gpui-screens must be current: every
 #      committed PNG byte-identical to the render, or within ±1 per channel
@@ -126,10 +126,11 @@ check_snapshots() {
         echo "ERROR: photon-snapshots wrote $count PNGs, its list has $listed" >&2
         return 1
     fi
-    local name width want
+    local name name_w width height want
     while IFS= read -r png; do
         dims="$(sips -g pixelWidth -g pixelHeight "$png" 2>/dev/null | awk '/pixel(Width|Height)/{print $2}' | paste -sd x -)"
         # A `<name>-wNNN` fixture is drawn in a window NNN points wide (snapshot.rs `window_width`),
+        # a `-hNNN` one (after any `-wNNN`, as `-phone-w852-h393`) NNN points tall (`window_height`),
         # its light file `<name>-wNNN-light` too.
         name="$(basename "$png" .png)"
         name="${name%-light}"
@@ -138,17 +139,24 @@ check_snapshots() {
             bad=1
         fi
         width=1120
-        if [[ "$name" =~ -w([0-9]+)$ ]]; then
+        height=700
+        if [[ "$name" =~ -h([0-9]+)$ ]]; then
+            height="${BASH_REMATCH[1]}"
+            name_w="${name%-h*}"
+        else
+            name_w="$name"
+        fi
+        if [[ "$name_w" =~ -w([0-9]+)$ ]]; then
             width="${BASH_REMATCH[1]}"
         fi
-        want="$((width * 2))x1400"
+        want="$((width * 2))x$((height * 2))"
         if [[ "$dims" != "$want" ]]; then
             echo "ERROR: $(basename "$png") is ${dims:-unreadable}, expected $want" >&2
             bad=1
         fi
     done < <(find "$out" -name '*.png' | sort)
     [[ "$bad" == 0 ]] || return 1
-    echo "    $count snapshots (every screen dark and light), each 1400 px tall at its window's width (2240 unless -wNNN)"
+    echo "    $count snapshots (every screen dark and light), each at its window's size x2 (2240x1400 unless -wNNN, -hNNN)"
     # The same screen drawn twice is the same file (a PNG that changes byte for byte with no
     # change to the screen would rewrite the committed set every time).
     local again="$out/again" shot
