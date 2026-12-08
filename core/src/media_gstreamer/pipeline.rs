@@ -306,7 +306,13 @@ impl PeerPipeline {
                         sdp_mline_index: Some(index),
                     };
                     if let Ok(mut cache) = ice_cache.lock() {
-                        cache.push(candidate.clone());
+                        // A restart that does gather can report a candidate again: keep one.
+                        if !cache.iter().any(|known| {
+                            known.candidate == candidate.candidate
+                                && known.sdp_mline_index == candidate.sdp_mline_index
+                        }) {
+                            cache.push(candidate.clone());
+                        }
                     }
                     let actions = ice_driver
                         .lock()

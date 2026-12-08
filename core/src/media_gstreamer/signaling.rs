@@ -652,6 +652,10 @@ pub(super) fn send_frame(
 /// and the answer carries no candidates of its own (they are trickled), so without this the host
 /// has no address to check after a restart, and its ICE stays `Failed` until the peer is rebuilt
 /// (#61). A host that already has them ignores the repeats. Returns how many went out.
+///
+/// The frames go out on the answer's channel right behind it. They carry no answer epoch: the
+/// writer counts an epoch-tagged frame as an answer. If a socket swap drops the answer, the
+/// candidates are only stray trickles that the next exchange repeats.
 pub(super) fn resend_local_candidates(
     peer: PeerConnectionId,
     signal_tx: &mpsc::UnboundedSender<OutgoingSignal>,
