@@ -389,6 +389,10 @@ pub(super) struct PeerStats {
     /// stat exists in webrtcbin, so this is the same byte counter the browser's `getStats()`
     /// bitrate readout is derived from).
     pub(super) bytes_received: Option<u64>,
+    /// The NTP time of the sender's latest RTCP sender report (`remote-outbound-rtp`
+    /// `remote-timestamp`): it advances while the path to the host is alive, even when the host
+    /// sends no media (a static screen) (#42).
+    pub(super) sender_report_at: Option<f64>,
 }
 
 impl PeerStats {
@@ -416,7 +420,11 @@ impl PeerStats {
                 continue;
             };
             let kind = stats_section(&entry);
-            if kind.contains("inbound") && kind.contains("remote") {
+            if kind.contains("outbound") && kind.contains("remote") {
+                out.sender_report_at = out
+                    .sender_report_at
+                    .or_else(|| number(&entry, "remote-timestamp"));
+            } else if kind.contains("inbound") && kind.contains("remote") {
                 // The host's view of what we sent it — where RTT lives for a receive-only client.
                 out.rtt_ms = out
                     .rtt_ms
@@ -489,13 +497,16 @@ pub(super) fn number(entry: &gst::Structure, field: &str) -> Option<f64> {
 /// for an ICE restart itself (#42).
 pub(super) const VIDEO_SILENT_RESTART_AFTER: Duration = Duration::from_secs(5);
 
-/// Watches the video peer's `inbound-rtp` `packets-received` for a mid-session silence that the
-/// peer's own state does not report. After a network drop libnice can keep the pair `Completed`
-/// with nothing arriving, and then nothing else asks for recovery: the picture freezes while the
-/// phase reads `playing` (#42). Says so once for each silence; packets arriving again re-arm it.
+/// Watches the video peer for a mid-session silence the peer's own state does not report: no RTP
+/// (`inbound-rtp` `packets-received`) and no new RTCP sender report from the host
+/// (`remote-outbound-rtp` `remote-timestamp`). After a network drop libnice can keep the pair
+/// `Completed` with nothing arriving, and then nothing else asks for recovery: the picture
+/// freezes while the phase reads `playing` (#42). A static screen sends no media but still sends
+/// reports, so it is not a silence; without report data the watch stays off rather than guess.
+/// Says so once for each silence; anything arriving again re-arms it.
 #[derive(Debug, Default)]
 pub(super) struct VideoSilence {
-    last: Option<u64>,
+    last: Option<(u64, u64)>,
     since: Option<Duration>,
     reported: bool,
 }
@@ -503,12 +514,14 @@ pub(super) struct VideoSilence {
 impl VideoSilence {
     /// One reading at `now` (the engine's elapsed time). `true` once a silence has lasted
     /// [`VIDEO_SILENT_RESTART_AFTER`].
-    pub(super) fn observe(&mut self, packets_received: Option<u64>, now: Duration) -> bool {
-        let Some(packets) = packets_received else {
+    pub(super) fn observe(&mut self, stats: &PeerStats, now: Duration) -> bool {
+        let (Some(packets), Some(report)) = (stats.packets_received, stats.sender_report_at) else {
+            self.since = None;
             return false;
         };
-        if self.last != Some(packets) {
-            self.last = Some(packets);
+        let reading = (packets, report.to_bits());
+        if self.last != Some(reading) {
+            self.last = Some(reading);
             self.since = Some(now);
             self.reported = false;
             return false;
@@ -520,6 +533,18 @@ impl VideoSilence {
         }
         false
     }
+
+    /// The restart could not be asked for (held, or one already out): count the silence again
+    /// from `now`, so it is asked for once that clears.
+    pub(super) fn rearm(&mut self, now: Duration) {
+        self.since = Some(now);
+        self.reported = false;
+    }
+
+    /// Forget everything (the video starts over, e.g. a re-attach that renegotiates it).
+    pub(super) fn reset(&mut self) {
+        *self = Self::default();
+    }
 }
 
 #[cfg(test)]
@@ -527,27 +552,50 @@ mod tests {
     use super::*;
 
     #[test]
-    fn video_silence_is_reported_once_after_five_seconds_and_rearms_on_packets() {
+    fn video_silence_needs_both_media_and_reports_to_stop() {
         let mut silence = VideoSilence::default();
         let at = Duration::from_millis;
-        assert!(!silence.observe(None, at(0)), "no stats yet is not silence");
-        assert!(!silence.observe(Some(100), at(0)));
-        assert!(!silence.observe(Some(200), at(1_000)));
-        assert!(!silence.observe(Some(200), at(5_999)));
+        let read = |packets: u64, report: f64| PeerStats {
+            packets_received: Some(packets),
+            sender_report_at: Some(report),
+            ..PeerStats::default()
+        };
         assert!(
-            silence.observe(Some(200), at(6_000)),
-            "five seconds without a packet"
+            !silence.observe(&PeerStats::default(), at(0)),
+            "no stats is not silence"
+        );
+        assert!(!silence.observe(&read(100, 1.0), at(0)));
+        // A static screen: no media, but the host's reports keep coming. Not a silence.
+        for (step, report) in [2.0, 3.0, 4.0, 5.0, 6.0, 7.0].into_iter().enumerate() {
+            assert!(!silence.observe(&read(100, report), at(1_000 * (step as u64 + 1))));
+        }
+        // Nothing at all from here on.
+        assert!(!silence.observe(&read(100, 7.0), at(10_999)));
+        assert!(
+            silence.observe(&read(100, 7.0), at(11_000)),
+            "five seconds of nothing"
         );
         assert!(
-            !silence.observe(Some(200), at(12_000)),
+            !silence.observe(&read(100, 7.0), at(20_000)),
             "said once per silence"
         );
+        silence.rearm(at(20_000));
         assert!(
-            !silence.observe(Some(201), at(13_000)),
+            silence.observe(&read(100, 7.0), at(25_000)),
+            "asked again after a re-arm"
+        );
+        assert!(
+            !silence.observe(&read(101, 7.0), at(26_000)),
             "packets again re-arm it"
         );
-        assert!(!silence.observe(Some(201), at(17_999)));
-        assert!(silence.observe(Some(201), at(18_000)));
+        let without_reports = PeerStats {
+            packets_received: Some(101),
+            ..PeerStats::default()
+        };
+        assert!(
+            !silence.observe(&without_reports, at(40_000)),
+            "no report data: off"
+        );
     }
     /// The shipped host replies `{"t":"pong","id":N,"ts":<host wall clock>}` — no `tc`, and a `ts`
     /// on a clock this machine shares nothing with. The round trip has to come from the client's

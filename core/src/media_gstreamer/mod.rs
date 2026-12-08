@@ -949,6 +949,7 @@ where
                         if reattach && !video_kept {
                             first_frame.store(false, Ordering::SeqCst);
                             first_frame_settled = false;
+                            video_silence.reset();
                         }
                         websocket = Some(socket);
                         close_observed = false;
@@ -1252,14 +1253,18 @@ where
                 audio.poll_stats();
                 // #42: video that stops arriving while its peer still reads connected. Only once
                 // it has played: before that the first-frame watchdogs own the restart.
-                if first_frame.load(Ordering::SeqCst)
-                    && video_silence.observe(video.stats().packets_received, started.elapsed())
+                if websocket.is_some()
+                    && first_frame.load(Ordering::SeqCst)
+                    && video_silence.observe(&video.stats(), started.elapsed())
                 {
                     let issued = video.request_restart_ice()?;
                     crate::log_line!(
-                        "photon-gstreamer: no video packets for {} ms while connected; restart_issued={issued}",
+                        "photon-gstreamer: no video packets or sender reports for {} ms while connected; restart_issued={issued}",
                         telemetry::VIDEO_SILENT_RESTART_AFTER.as_millis(),
                     );
+                    if !issued {
+                        video_silence.rearm(started.elapsed());
+                    }
                 }
                 // `drain` decides what the controller may see; see `PresentHealth::drain`.
                 playout.sample(present_health.drain());
