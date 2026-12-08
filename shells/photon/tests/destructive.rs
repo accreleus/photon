@@ -93,13 +93,16 @@ fn main() {
     let mut drawn = 0;
     for form in Form::ALL {
         for dock in [Dock::Bottom, Dock::Top, Dock::Left, Dock::Right] {
-            for level in [Level::Pill, Level::Bar] {
+            // The pill, the bar, and the bar with a section's shelf open.
+            for level in [Level::Pill, Level::Bar, Level::Shelf] {
                 let mut session = base.clone();
                 let hud = session.hud.as_mut().expect("a HUD");
                 hud.level = level;
-                hud.tab = None;
+                hud.tab = (level == Level::Shelf).then_some(photon::model::hud::HudTab::Games);
                 hud.prefs.dock = dock;
                 hud.prefs.items.exit = true;
+                hud.below = false;
+                assert_eq!(hud.dock(), dock, "the case draws the dock it names");
                 let ink = end_ink(&mut cx, &Screen::Session(session), form);
                 match ink {
                     Some(ink) if ink == tokens::DANGER_TEXT => drawn += 1,
@@ -120,5 +123,5 @@ fn main() {
         failures.len(),
         failures.join("\n")
     );
-    assert_eq!(drawn, Form::ALL.len() * 4 * 2, "every case drawn");
+    assert_eq!(drawn, Form::ALL.len() * 4 * 3, "every case drawn");
 }
