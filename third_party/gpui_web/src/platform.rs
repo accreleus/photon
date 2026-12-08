@@ -341,6 +341,9 @@ impl Platform for WebPlatform {
                     );
                     *wgpu_context.borrow_mut() = Some(context);
                     *prepared_window.borrow_mut() = Some(PreparedWebWindow { canvas, surface });
+                    // PHOTON: a lost device is never recovered here (the renderer's `recover`
+                    // needs a blocking adapter request): tell the page (`gpui:device-lost`), once.
+                    watch_device_lost(&browser_window, wgpu_context.clone());
                     on_finish_launching();
                 }
                 Err(error) => {
@@ -824,6 +827,36 @@ fn cursor_restore_listeners(
 /// PHOTON: a `CustomEvent` named `name` with `detail` on `document`, so the embedding page can
 /// follow graphics start-up (a page that falls back to another document when the canvas cannot
 /// draw).
+/// PHOTON: every half second, whether the GPU device was lost; the first time, the page hears
+/// `gpui:device-lost` and the watch ends.
+fn watch_device_lost(
+    browser_window: &web_sys::Window,
+    context: std::rc::Rc<std::cell::RefCell<Option<gpui_wgpu::WgpuContext>>>,
+) {
+    use wasm_bindgen::closure::Closure;
+    use wasm_bindgen::JsCast;
+    let window = browser_window.clone();
+    let id = std::rc::Rc::new(std::cell::Cell::new(None::<i32>));
+    let id_in = std::rc::Rc::clone(&id);
+    let tick = Closure::<dyn Fn()>::new(move || {
+        let lost = context
+            .try_borrow()
+            .is_ok_and(|context| context.as_ref().is_some_and(|c| c.device_lost()));
+        if lost {
+            if let Some(id) = id_in.take() {
+                window.clear_interval_with_handle(id);
+            }
+            dispatch_page_event(&window, "gpui:device-lost", "the GPU device was lost");
+        }
+    });
+    if let Ok(handle) = browser_window
+        .set_interval_with_callback_and_timeout_and_arguments_0(tick.as_ref().unchecked_ref(), 500)
+    {
+        id.set(Some(handle));
+    }
+    tick.forget();
+}
+
 fn dispatch_page_event(browser_window: &web_sys::Window, name: &str, detail: &str) {
     let Some(document) = browser_window.document() else {
         return;
