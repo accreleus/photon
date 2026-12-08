@@ -7781,6 +7781,7 @@ impl Player {
         self.next_attempt_at_ms = None;
         if let Some(session) = self.state.session.as_mut() {
             session.next_attempt_at_ms = None;
+            session.swap_target = None;
         }
         self.swapping_to = None;
         self.swap_from = None;

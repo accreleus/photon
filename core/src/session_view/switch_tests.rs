@@ -120,6 +120,19 @@ fn core_still_following_the_swap_holds_the_scene_though_the_phase_reads_playing(
 }
 
 #[test]
+fn a_swap_core_follows_past_the_switch_timeout_times_the_switch_out() {
+    let mut switch = accepted();
+    let mut following = session(PlaybackPhase::Playing, OLD, None);
+    following.swap_target = Some(NEW);
+    let timeout = switch_timeout_ms(&following);
+    let held = switch.observe(Some(&following), T0 + timeout - 1);
+    assert_eq!(stage(&held), Some(&SwitchStage::Switching));
+    let late = switch.observe(Some(&following), T0 + timeout);
+    assert_eq!(stage(&late), Some(&SwitchStage::TimedOut));
+    assert!(!switch.in_flight());
+}
+
+#[test]
 fn a_swap_core_dropped_with_the_old_app_on_is_still_a_switch_that_did_not_happen() {
     let mut switch = accepted();
     let mut following = session(PlaybackPhase::Playing, OLD, None);
