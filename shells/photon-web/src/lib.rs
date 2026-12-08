@@ -14,10 +14,13 @@ compile_error!("the `fake-engine` feature is for builds with debug assertions on
 #[cfg(feature = "fixtures")]
 mod fixture;
 mod fonts;
+mod input;
 mod live;
+mod media;
 mod page;
 mod seed;
 mod transport;
+mod video;
 
 use std::rc::Rc;
 

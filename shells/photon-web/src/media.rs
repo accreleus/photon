@@ -1,0 +1,484 @@
+//! The browser media engine (#23): core's `MediaCandidate` over the page's WebRTC.
+//!
+//! Core's player, and so its candidate, runs on a worker thread; `RTCPeerConnection` and the
+//! signaling `WebSocket` exist only on the page's thread (`web/media.js`). The candidate is a
+//! proxy over one shared bridge:
+//!
+//! - commands go into the bridge's queue and the page's thread performs them (`media.js` pumps
+//!   [`photon_media_pump`] every few milliseconds); input sent from the page's thread itself (the
+//!   game input path, through core's `InputSink`) is performed at once;
+//! - what happened comes back through [`photon_media_event`] and is drained by the player.
+//!
+//! Every rule stays core's: what an event means, when to restart ICE, when the stream is revealed.
+//! The engine only performs the signaling protocol and reports, as core's GStreamer engine does.
+
+use std::collections::VecDeque;
+use std::sync::PoisonError;
+
+use quasar_client_core::media_candidate::{
+    CandidateCommand, CandidateEvent, CandidateFailure, CandidateIdentity, CandidateKind,
+    CandidateOutput, CandidateRuntime, FailureKind, MeasurementClock, MeasurementSource,
+    MediaCandidate, MetricName, MetricSample, PeerConnection, ReattachMode, SdpRole, TrackKind,
+};
+use quasar_client_core::player::{IceServerConfig, SignalingCoordinates};
+use quasar_client_core::sync::Mutex;
+use quasar_client_core::wire::{normalize_sdp, SignalingErrorCode};
+use serde_json::{json, Value};
+use wasm_bindgen::prelude::wasm_bindgen;
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = photonMedia, js_name = attach)]
+    fn js_attach(json: &str);
+    #[wasm_bindgen(js_namespace = photonMedia, js_name = reattach)]
+    fn js_reattach(json: &str);
+    #[wasm_bindgen(js_namespace = photonMedia, js_name = restartIce)]
+    fn js_restart_ice(generation: u32, pc: &str);
+    #[wasm_bindgen(js_namespace = photonMedia, js_name = input)]
+    fn js_input(generation: u32, text: &str);
+    #[wasm_bindgen(js_namespace = photonMedia, js_name = holdAudio)]
+    fn js_hold_audio(generation: u32, held: bool);
+    #[wasm_bindgen(js_namespace = photonMedia, js_name = stop)]
+    fn js_stop(generation: u32);
+    #[wasm_bindgen(js_namespace = photonMedia, js_name = place)]
+    pub(crate) fn js_place(visible: bool, x: f64, y: f64, width: f64, height: f64);
+    #[wasm_bindgen(js_namespace = photonMedia, js_name = lockPointer)]
+    pub(crate) fn js_lock_pointer();
+    #[wasm_bindgen(js_namespace = photonMedia, js_name = unlockPointer)]
+    pub(crate) fn js_unlock_pointer();
+}
+
+/// What the page's thread does for the candidate.
+#[derive(Debug)]
+enum PageCommand {
+    Attach(String),
+    Reattach(String),
+    RestartIce(u32, &'static str),
+    Input(u32, String),
+    HoldAudio(u32, bool),
+    Stop(u32),
+}
+
+impl PageCommand {
+    fn perform(self) {
+        match self {
+            PageCommand::Attach(json) => js_attach(&json),
+            PageCommand::Reattach(json) => js_reattach(&json),
+            PageCommand::RestartIce(generation, pc) => js_restart_ice(generation, pc),
+            PageCommand::Input(generation, text) => js_input(generation, &text),
+            PageCommand::HoldAudio(generation, held) => js_hold_audio(generation, held),
+            PageCommand::Stop(generation) => js_stop(generation),
+        }
+    }
+}
+
+/// The one bridge between the candidate (any thread) and the page's media.
+struct Bridge {
+    commands: VecDeque<PageCommand>,
+    events: VecDeque<(u32, CandidateEvent)>,
+    /// Figures from the page's `getStats`, stamped by the candidate's clock when drained.
+    metrics: VecDeque<(u32, MetricName, f64)>,
+    generation: u32,
+}
+
+static BRIDGE: Mutex<Bridge> = Mutex::new(Bridge {
+    commands: VecDeque::new(),
+    events: VecDeque::new(),
+    metrics: VecDeque::new(),
+    generation: 0,
+});
+
+/// The receiver's figures `media.js` measured over its last half second.
+fn metrics_of(stats: &Value) -> Vec<(MetricName, f64)> {
+    let number = |key: &str| stats.get(key).and_then(Value::as_f64);
+    let mut out = Vec::new();
+    // One sample per decoded frame: core reads the stream's rate from their count.
+    let frames = number("frames").unwrap_or(0.0).clamp(0.0, 1000.0) as usize;
+    out.extend(std::iter::repeat_n(
+        (MetricName::FramesDecoded, 1.0),
+        frames,
+    ));
+    if let Some(interval) = number("intervalMs").filter(|ms| ms.is_finite() && *ms > 0.0) {
+        out.push((MetricName::PresentIntervalMs, interval));
+    }
+    if let Some(kbps) = number("kbps").filter(|kbps| kbps.is_finite() && *kbps >= 0.0) {
+        out.push((MetricName::ReceivedBitrateKbps, kbps));
+    }
+    if let Some(decode) = number("decodeMs").filter(|ms| ms.is_finite() && *ms >= 0.0) {
+        out.push((MetricName::DecodeMs, decode));
+    }
+    if let Some(lost) = number("lost").filter(|lost| *lost > 0.0) {
+        out.push((MetricName::PacketsLost, lost));
+    }
+    out
+}
+
+fn on_page_thread() -> bool {
+    web_sys::window().is_some()
+}
+
+fn queue(command: PageCommand) {
+    if on_page_thread() {
+        // Everything queued before it first, in order.
+        photon_media_pump();
+        command.perform();
+    } else {
+        BRIDGE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .commands
+            .push_back(command);
+    }
+}
+
+/// Perform what the candidate queued. Called by `media.js` on the page's thread.
+#[wasm_bindgen]
+pub fn photon_media_pump() {
+    loop {
+        let next = BRIDGE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .commands
+            .pop_front();
+        match next {
+            Some(command) => command.perform(),
+            None => return,
+        }
+    }
+}
+
+fn peer(name: &str) -> PeerConnection {
+    if name == "audio" {
+        PeerConnection::Audio
+    } else {
+        PeerConnection::Video
+    }
+}
+
+/// The event `media.js` reported (`[generation, kind, ...fields]`), as core's.
+fn event_of(kind: &str, fields: &[Value]) -> Option<CandidateEvent> {
+    let text = |index: usize| {
+        fields
+            .get(index)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    };
+    Some(match kind {
+        "opened" => CandidateEvent::SignalingOpened,
+        "sdp" => {
+            let role = if text(1) == "host_offer" {
+                SdpRole::HostOffer
+            } else {
+                SdpRole::ClientAnswer
+            };
+            match normalize_sdp(text(2)) {
+                Ok(signature) => CandidateEvent::SdpObserved {
+                    peer: peer(text(0)),
+                    role,
+                    signature,
+                },
+                Err(error) => CandidateEvent::Diagnostic {
+                    message: format!("an SDP could not be read: {error}"),
+                },
+            }
+        }
+        "trickle" => CandidateEvent::TrickleIce {
+            peer: peer(text(0)),
+        },
+        "connected" => CandidateEvent::PeerConnected {
+            peer: peer(text(0)),
+        },
+        "interrupted" => CandidateEvent::Interrupted {
+            peer: peer(text(0)),
+        },
+        "recovered" => CandidateEvent::Recovered {
+            peer: peer(text(0)),
+        },
+        "track" => CandidateEvent::TrackReady {
+            track: if text(0) == "audio" {
+                TrackKind::Audio
+            } else {
+                TrackKind::Video
+            },
+        },
+        "frame" => CandidateEvent::FirstFrame,
+        "channel" => CandidateEvent::InputChannelReady {
+            ordered: fields.first().and_then(Value::as_bool).unwrap_or(true),
+            reliable: fields.get(1).and_then(Value::as_bool).unwrap_or(true),
+        },
+        "close" => CandidateEvent::CloseObserved {
+            code: fields
+                .first()
+                .and_then(Value::as_u64)
+                .and_then(|code| u16::try_from(code).ok())
+                .unwrap_or(1006),
+        },
+        "error" => CandidateEvent::SignalingError {
+            peer: peer(text(0)),
+            code: fields
+                .get(1)
+                .and_then(Value::as_str)
+                .map(|code| SignalingErrorCode::from(code.to_owned())),
+            message: text(2).to_owned(),
+        },
+        "bye" => CandidateEvent::Diagnostic {
+            message: "the host said bye".into(),
+        },
+        "failed" => CandidateEvent::Failed {
+            kind: if text(0) == "transport" {
+                FailureKind::Transport
+            } else {
+                FailureKind::Pipeline
+            },
+            message: text(1).to_owned(),
+        },
+        _ => return None,
+    })
+}
+
+/// One event from `media.js`. Events of an earlier session are dropped.
+#[wasm_bindgen]
+pub fn photon_media_event(json: &str) {
+    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(json) else {
+        return;
+    };
+    let Some(generation) = items
+        .first()
+        .and_then(Value::as_u64)
+        .and_then(|g| u32::try_from(g).ok())
+    else {
+        return;
+    };
+    let Some(kind) = items.get(1).and_then(Value::as_str) else {
+        return;
+    };
+    if kind == "rtt" {
+        let Some(ms) = items
+            .get(2)
+            .and_then(Value::as_f64)
+            .filter(|ms| ms.is_finite() && *ms >= 0.0)
+        else {
+            return;
+        };
+        let mut bridge = BRIDGE.lock().unwrap_or_else(PoisonError::into_inner);
+        if generation == bridge.generation {
+            bridge
+                .metrics
+                .push_back((generation, MetricName::InputRttMs, ms));
+        }
+        return;
+    }
+    if kind == "stats" {
+        let Some(stats) = items.get(2) else {
+            return;
+        };
+        let mut bridge = BRIDGE.lock().unwrap_or_else(PoisonError::into_inner);
+        if generation == bridge.generation {
+            for (name, value) in metrics_of(stats) {
+                bridge.metrics.push_back((generation, name, value));
+            }
+        }
+        return;
+    }
+    let Some(event) = event_of(kind, &items[2..]) else {
+        return;
+    };
+    let mut bridge = BRIDGE.lock().unwrap_or_else(PoisonError::into_inner);
+    if generation == bridge.generation {
+        bridge.events.push_back((generation, event));
+    }
+}
+
+fn ice_servers(servers: &[IceServerConfig]) -> Value {
+    Value::Array(
+        servers
+            .iter()
+            .map(|server| {
+                let mut entry = json!({ "urls": server.urls });
+                if let Some(username) = &server.username {
+                    entry["username"] = json!(username);
+                }
+                if let Some(credential) = &server.credential {
+                    entry["credential"] = json!(credential);
+                }
+                entry
+            })
+            .collect(),
+    )
+}
+
+fn socket_url(signaling: &SignalingCoordinates) -> Result<String, CandidateFailure> {
+    quasar_client_core::signaling::authenticated_websocket_url(&signaling.url, &signaling.token)
+        .map_err(CandidateFailure::Contract)
+}
+
+/// Core's candidate in the browser build.
+#[derive(Default)]
+pub struct BrowserCandidate {
+    /// The session this candidate attached, by the bridge's generation; `None` before an attach.
+    attached: Option<u32>,
+    /// The clock the player measures by (`configure`), for the page's figures.
+    clock: Option<std::sync::Arc<dyn MeasurementClock>>,
+}
+
+impl BrowserCandidate {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn generation(&self) -> Option<u32> {
+        self.attached
+    }
+}
+
+impl MediaCandidate for BrowserCandidate {
+    fn identity(&self) -> CandidateIdentity {
+        CandidateIdentity::Live {
+            kind: CandidateKind::Gstreamer,
+            dependency_revision: "browser-webrtc".into(),
+            presentation_path: "video-element".into(),
+        }
+    }
+
+    fn configure(&mut self, runtime: CandidateRuntime) -> Result<(), CandidateFailure> {
+        self.clock = Some(runtime.clock);
+        Ok(())
+    }
+
+    fn execute(&mut self, command: CandidateCommand) -> Result<(), CandidateFailure> {
+        match command {
+            CandidateCommand::Attach(session) => {
+                let url = socket_url(&session.signaling)?;
+                let generation = {
+                    let mut bridge = BRIDGE.lock().unwrap_or_else(PoisonError::into_inner);
+                    bridge.generation = bridge.generation.wrapping_add(1);
+                    bridge.events.clear();
+                    bridge.metrics.clear();
+                    bridge.generation
+                };
+                self.attached = Some(generation);
+                let attach = json!({
+                    "gen": generation,
+                    "url": url,
+                    "iceServers": ice_servers(&session.signaling.ice_servers),
+                    "requestOffer": session.reattach,
+                });
+                queue(PageCommand::Attach(attach.to_string()));
+            }
+            CandidateCommand::Reattach { signaling, mode } => {
+                let Some(generation) = self.generation() else {
+                    return Err(CandidateFailure::Contract("reattach before attach".into()));
+                };
+                let reattach = json!({
+                    "gen": generation,
+                    "url": socket_url(&signaling)?,
+                    "requestOffer": !matches!(mode, ReattachMode::InPlace),
+                });
+                queue(PageCommand::Reattach(reattach.to_string()));
+                BRIDGE
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .events
+                    .push_back((generation, CandidateEvent::Reattached));
+            }
+            CandidateCommand::SendInput(payload) => {
+                if let (Some(generation), Ok(text)) =
+                    (self.generation(), String::from_utf8(payload))
+                {
+                    queue(PageCommand::Input(generation, text));
+                }
+            }
+            CandidateCommand::RestartIce(peer) => {
+                if let Some(generation) = self.generation() {
+                    let pc = match peer {
+                        PeerConnection::Video => "video",
+                        PeerConnection::Audio => "audio",
+                    };
+                    queue(PageCommand::RestartIce(generation, pc));
+                }
+            }
+            CandidateCommand::HoldStreamAudio(held) => {
+                if let Some(generation) = self.generation() {
+                    queue(PageCommand::HoldAudio(generation, held));
+                }
+            }
+            CandidateCommand::SetMicrophone { enabled, .. } => {
+                if let Some(generation) = self.generation() {
+                    let error = enabled.then(|| "the browser build has no microphone yet".into());
+                    BRIDGE
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .events
+                        .push_back((
+                            generation,
+                            CandidateEvent::MicrophoneChanged {
+                                enabled: false,
+                                error,
+                            },
+                        ));
+                }
+            }
+            CandidateCommand::SetAudioOutput { .. } => {
+                if let Some(generation) = self.generation() {
+                    BRIDGE
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .events
+                        .push_back((
+                            generation,
+                            CandidateEvent::AudioOutputChanged {
+                                device: None,
+                                error: None,
+                            },
+                        ));
+                }
+            }
+            CandidateCommand::SourceSwapped { .. } => {
+                // A swap keeps the peer connections and sends no offer (P2-02): the picture just
+                // changes. Nothing to do here.
+            }
+            CandidateCommand::Stop => {
+                if let Some(generation) = self.attached.take() {
+                    queue(PageCommand::Stop(generation));
+                    BRIDGE
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .events
+                        .push_back((generation, CandidateEvent::Stopped));
+                }
+            }
+            // The browser presents and paces the picture itself.
+            CandidateCommand::HoldIceRestarts { .. }
+            | CandidateCommand::SetPresentPacing(_)
+            | CandidateCommand::PresentTick
+            | CandidateCommand::ReconfigureSurface { .. }
+            | CandidateCommand::RebindSurface(_)
+            | CandidateCommand::SetBenchTap(_) => {}
+        }
+        Ok(())
+    }
+
+    fn drain(&mut self) -> CandidateOutput {
+        let mut bridge = BRIDGE.lock().unwrap_or_else(PoisonError::into_inner);
+        let current = bridge.generation;
+        let events = bridge
+            .events
+            .drain(..)
+            .filter(|(generation, _)| *generation == current)
+            .map(|(_, event)| event)
+            .collect();
+        let at = self.clock.as_ref().map_or(0, |clock| clock.now_ns());
+        let metrics = bridge
+            .metrics
+            .drain(..)
+            .filter(|(generation, _, _)| *generation == current)
+            .map(|(_, name, value)| MetricSample {
+                name,
+                source: MeasurementSource::CandidateInternal,
+                observed_at_ns: at,
+                value,
+            })
+            .collect();
+        CandidateOutput { events, metrics }
+    }
+}

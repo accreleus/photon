@@ -30,13 +30,23 @@ impl RuntimeFactory for WebRuntimes {
         let control = Arc::new(XhrControlPlane::new(server_url.to_owned()));
         // Artwork is fetched without the token: its 401 is no sign-out.
         let artwork = Arc::new(XhrControlPlane::new(server_url.to_owned()).without_sign_out());
-        let runtime = PlayerRuntime::over(control, trust, device_key)?.with_artwork(artwork);
+        // The browser's WebRTC (`media`), or core's fake engine in a `fake-engine` build.
+        #[cfg(feature = "fake-engine")]
+        let runtime = PlayerRuntime::over(control, trust, device_key)?;
+        #[cfg(not(feature = "fake-engine"))]
+        let runtime = PlayerRuntime::over_with(
+            control,
+            trust,
+            device_key,
+            Box::new(crate::media::BrowserCandidate::new()),
+        )?;
+        let runtime = runtime.with_artwork(artwork);
         Ok(Rc::new(runtime) as Rc<dyn Runtime>)
     }
 
-    /// None yet (a browser engine is the next stage): only with feature `fake-engine`.
+    /// The browser's own (`media`), or core's fake one.
     fn media_engine(&self) -> bool {
-        photon::runtime::has_media_engine()
+        true
     }
 }
 
@@ -100,8 +110,8 @@ impl LiveView {
             clock,
             runtimes: Rc::new(WebRuntimes),
             reviewer: Arc::new(NoReview),
-            video: Rc::new(photon::platform::Video::new(cx)),
-            input: Rc::new(photon::platform::Input),
+            video: Rc::new(crate::video::WebVideo::new(cx)),
+            input: crate::input::WebInput::install(),
             device: Rc::new(WebDevice),
             lifecycle: Lifecycle::DESKTOP,
             dev_login: false,

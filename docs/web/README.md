@@ -93,7 +93,39 @@ session screens against fake-quasar, so everything up to the media path is check
 | End session (one press) | Pass: back to the app detail with the "Session complete" card; the card names the game switched to although the switch failed: open |
 | Errors | None (no console errors, no wasm traps) |
 
-## What stage 1 does not reach yet
+## The browser media engine (WebRTC)
+
+`shells/photon-web/src/media.rs` is core's `MediaCandidate` for the browser. Core's player, and so
+its candidate, runs on a worker; `RTCPeerConnection` and the signaling `WebSocket` exist only on
+the page's thread, so the candidate is a proxy: commands go through a shared queue that
+`web/media.js` pumps every 4 ms (input sent from the page's thread is performed at once), and what
+happened comes back as core's `CandidateEvent`s (socket open, SDP signatures through core's
+`normalize_sdp`, trickle, peer connected/interrupted/recovered, tracks, first frame through
+`requestVideoFrameCallback`, the input channel, close codes, host `error` frames). Every rule stays
+core's (ICE restarts, close codes, reveal). The engine performs `signaling.md` (host offers, client
+answers, `pc` video/audio, trickle both ways, `restart_ice` on a reattach) and feeds core's stream
+health from `getStats` every 500 ms (frames decoded, frame interval, bitrate, decode time, packets
+lost) and the input channel's ping/pong (input round trip).
+
+- Picture: the stream in `<video id="play-video">` under the transparent canvas, placed where the
+  session view lays its video region out (`src/video.rs`, the `VideoSurface` the macOS host fills
+  with its `CAMetalLayer` view). The player attaches headless; the browser decodes and presents.
+- Sound: an `<audio>` element on the audio peer connection; held silent on core's
+  `HoldStreamAudio`; started again on the next gesture if autoplay refused it.
+- Input: core's router (photon's `game_input`) fed from the page's keyboard, mouse and wheel,
+  reported as Linux's (`KeyboardEvent.code` → evdev, `BTN_*`); what the router keeps for the game
+  is stopped in the capture phase, so GPUI never sees it. The browser's pointer lock; a press while
+  captured asks again when the first request came outside a gesture.
+- Not yet: the microphone (reported as unavailable), controllers (Gamepad API), WebTransport
+  (`MediaSession.webtransport` is not taken: the session plays WebRTC).
+
+Measured against a lab server (the 0.6.8 control plane), Chrome 158,
+through `serve-play.py` with `?devsignal` (the lab's signaling refuses other origins until `/play`
+is served by the lab itself): launch to moving picture about 3 s; 2560×1440 AV1 at 90 fps
+decoded by the browser; sound plays; HUD figures from the engine's metrics; End session returns to
+the library with the session summary (90/90 fps p50/p95). No console errors.
+
+## What stage 1 does not reach yet (before the media engine)
 
 A release build has no media engine: the library says "Streams cannot be played here yet" and offers
 no Launch (the fake-engine build above reaches every screen). What is missing is a `MediaCandidate` for the browser: core's `SignalingDriver` (sans-IO, already
