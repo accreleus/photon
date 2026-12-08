@@ -106,6 +106,15 @@ impl<T: HttpTransport> Client<T> {
         self.decode(resp, &[200])
     }
 
+    /// `GET /v1/settings/descriptor` (amendment 109) — which settings the server describes for the
+    /// caller, as raw JSON. Kept raw so the player can skip a group, field or option it does not
+    /// know one at a time instead of losing the whole document to one strict decode. An older
+    /// server answers `404` ([`ApiError::NotFound`]).
+    pub fn settings_descriptor(&self) -> Result<Value, ApiError> {
+        let resp = self.send(HttpMethod::Get, "/v1/settings/descriptor", true, None)?;
+        self.decode(resp, &[200])
+    }
+
     /// `PATCH /v1/me/region-input` — partial merge one level deep: an absent field is unchanged,
     /// `null` clears it, `keyboard` is replaced whole. The response carries
     /// `parked_session_stopped`.
@@ -555,7 +564,7 @@ mod tests {
                 }),
             )
         };
-        let client = client((0..15).map(|_| gate()).collect());
+        let client = client((0..16).map(|_| gate()).collect());
         let patch = serde_json::json!({});
         let results: Vec<(&str, Result<(), ApiError>)> = vec![
             ("list_devices", client.list_devices().map(drop)),
@@ -578,6 +587,10 @@ mod tests {
                     .map(drop),
             ),
             ("region_input", client.region_input().map(drop)),
+            (
+                "settings_descriptor",
+                client.settings_descriptor().map(drop),
+            ),
             (
                 "update_region_input",
                 client.update_region_input(&patch).map(drop),
@@ -649,6 +662,7 @@ mod tests {
             "ui_preferences",
             "update_ui_preferences",
             "region_input",
+            "settings_descriptor",
             "update_region_input",
             "profile_preferences",
             "update_profile_preferences",

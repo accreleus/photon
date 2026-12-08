@@ -35,6 +35,7 @@
 //! problem, hold back the server's end reason and end background media. Only a `426` still goes to
 //! the slot, because it ends the session anyway (P06-017).
 
+use super::settings::{DescribedSettings, SettingsDescriptor};
 use super::{
     control_problem, map_api_error, project_session, AuthenticationState, ControlFailure, Player,
     PlayerProblem, ProblemKind, ServerSessionState, SessionRecord,
@@ -743,6 +744,9 @@ pub struct AccountState {
     pub devices: AccountResource<Vec<DeviceRecord>>,
     pub ui_preferences: AccountResource<UiPreferences>,
     pub region_input: AccountResource<RegionInput>,
+    /// `GET /v1/settings/descriptor`: which settings the server describes (amendment 109). Quiet:
+    /// a failure stays here, and the shell then draws its built-in settings.
+    pub settings_descriptor: AccountResource<DescribedSettings>,
     pub profile_preferences: AccountResource<ProfilePreferences>,
     pub play_history: AccountResource<Vec<PlayHistoryEntry>>,
     /// `GET /v1/me/storage`; a failure stays here and never reaches the problem slot.
@@ -763,6 +767,7 @@ impl Default for AccountState {
             devices: AccountResource::default(),
             ui_preferences: AccountResource::default(),
             region_input: AccountResource::default(),
+            settings_descriptor: AccountResource::default(),
             profile_preferences: AccountResource::default(),
             play_history: AccountResource::default(),
             storage: AccountResource::default(),
@@ -771,6 +776,19 @@ impl Default for AccountState {
             session_display: AccountResource::default(),
             session_verdict: AccountResource::default(),
         }
+    }
+}
+
+impl AccountState {
+    /// The descriptor a shell draws its described settings from, or `None` when it draws its
+    /// built-in settings: nothing loaded yet, an older server (`404`), or a failure (client rule
+    /// 9). A reload in flight keeps showing the one held, so a visit does not flicker.
+    pub fn described_settings(&self) -> Option<&SettingsDescriptor> {
+        let resource = &self.settings_descriptor;
+        if resource.status == AccountStatus::Failed {
+            return None;
+        }
+        resource.value.as_ref()?.descriptor()
     }
 }
 
@@ -804,6 +822,9 @@ pub enum AccountAction {
     LoadRegionInput,
     /// Change only the fields the edit names; `Clear` unsets one.
     UpdateRegionInput(RegionInputPatch),
+    /// `GET /v1/settings/descriptor`. Quiet: a failure is kept on the resource only. An unchanged
+    /// `revision` keeps the model already held.
+    LoadSettingsDescriptor,
     LoadProfilePreferences,
     /// Change only the fields the edit names; `default_profile_id: Clear` removes the preference.
     UpdateProfilePreferences(ProfilePreferencesPatch),
@@ -849,6 +870,7 @@ impl Player {
             AccountAction::UpdateUiPreferences(edit) => self.update_ui_preferences(edit),
             AccountAction::LoadRegionInput => self.load_region_input(),
             AccountAction::UpdateRegionInput(edit) => self.update_region_input(edit),
+            AccountAction::LoadSettingsDescriptor => self.load_settings_descriptor(),
             AccountAction::LoadProfilePreferences => self.load_profile_preferences(),
             AccountAction::UpdateProfilePreferences(edit) => self.update_profile_preferences(edit),
             AccountAction::LoadPlayHistory => self.load_play_history(),
@@ -1182,6 +1204,50 @@ impl Player {
             Err(error) => {
                 let problem = self.report_account_failure(error);
                 self.state.account.region_input.fail(problem);
+            }
+        }
+    }
+
+    fn load_settings_descriptor(&mut self) {
+        if !self.account_signed_in("loading the settings descriptor") {
+            return;
+        }
+        let resource = &mut self.state.account.settings_descriptor;
+        resource.start(AccountStatus::Loading);
+        match self.control.load_settings_descriptor() {
+            Ok(None) => resource.settle(DescribedSettings::NotServed),
+            Ok(Some(document)) => {
+                // Cached by revision: the same revision is the same content, so the model already
+                // held stays as it is rather than being read again.
+                let held = resource
+                    .value
+                    .as_ref()
+                    .and_then(DescribedSettings::descriptor)
+                    .filter(|held| {
+                        SettingsDescriptor::revision_of(&document) == Some(held.revision.as_str())
+                    })
+                    .cloned();
+                let parsed = match held {
+                    Some(held) => Ok(held),
+                    None => SettingsDescriptor::parse(&document),
+                };
+                match parsed {
+                    Ok(descriptor) => resource.settle(DescribedSettings::Described(descriptor)),
+                    Err(error) => {
+                        crate::log_line!("player: {error}; the built-in settings stay");
+                        // Not the held model either: rule 9 draws the built-in settings after
+                        // any failure.
+                        resource.value = None;
+                        resource.fail(control_problem(&ControlFailure::other(
+                            error.to_string(),
+                            false,
+                        )));
+                    }
+                }
+            }
+            Err(error) => {
+                let problem = self.report_background_failure(error);
+                self.state.account.settings_descriptor.fail(problem);
             }
         }
     }
@@ -1720,6 +1786,17 @@ pub(super) fn load_region_input<T: HttpTransport>(
         .region_input()
         .map(project_region_input)
         .map_err(map_api_error)
+}
+
+/// The descriptor document, or `None` when the server is older and answers `404`.
+pub(super) fn load_settings_descriptor<T: HttpTransport>(
+    client: &ControlClient<T>,
+) -> Result<Option<Value>, ControlFailure> {
+    match client.settings_descriptor() {
+        Ok(document) => Ok(Some(document)),
+        Err(ApiError::NotFound) => Ok(None),
+        Err(error) => Err(map_api_error(error)),
+    }
 }
 
 pub(super) fn update_region_input<T: HttpTransport>(

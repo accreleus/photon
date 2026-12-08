@@ -72,6 +72,7 @@ use uuid::Uuid;
 mod account;
 mod legacy_lifecycle;
 pub mod lifecycle;
+mod settings;
 mod shell_rules;
 pub use account::PasswordChangeError;
 pub use account::{
@@ -87,6 +88,11 @@ pub use account::{
 use legacy_lifecycle::LegacyReveal;
 use lifecycle::SwapSignal;
 pub use lifecycle::{SessionEndReason, SessionLifecycle, SwapRefusal};
+pub use settings::{
+    BoundValue, DescribedSettings, DescriptorError, FieldKind, RegionInputField, SettingBinding,
+    SettingValue, SettingsDescriptor, SettingsEditError, SettingsField, SettingsGroup,
+    SettingsOption,
+};
 pub use shell_rules::{
     can_start_sessions, AfterSignIn, HostHold, PacingArm, PacingKey, PlayerScreen, PresentPacing,
     SignInEdge, FALLBACK_PRESENT_FPS,
@@ -2352,6 +2358,11 @@ pub trait ControlPlane: Send {
         _patch: &RegionInputPatch,
     ) -> Result<RegionInput, ControlFailure> {
         Err(unsupported_route("PATCH /v1/me/region-input"))
+    }
+    /// `GET /v1/settings/descriptor` (amendment 109), as raw JSON for the player to read
+    /// leniently. `Ok(None)` is the older server's `404`: it describes nothing.
+    fn load_settings_descriptor(&mut self) -> Result<Option<serde_json::Value>, ControlFailure> {
+        Err(unsupported_route("GET /v1/settings/descriptor"))
     }
     /// `GET /v1/me/profile-preferences`.
     fn load_profile_preferences(&mut self) -> Result<ProfilePreferences, ControlFailure> {
@@ -8788,6 +8799,10 @@ impl<T: HttpTransport + Send + 'static> ControlPlane for ControlClient<T> {
 
     fn load_region_input(&mut self) -> Result<RegionInput, ControlFailure> {
         account::load_region_input(self)
+    }
+
+    fn load_settings_descriptor(&mut self) -> Result<Option<serde_json::Value>, ControlFailure> {
+        account::load_settings_descriptor(self)
     }
 
     fn update_region_input(

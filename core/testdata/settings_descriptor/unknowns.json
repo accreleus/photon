@@ -1,0 +1,33 @@
+{
+  "revision": "unknowns-1",
+  "future_top_level_key": { "ignored": true },
+  "groups": [
+    {
+      "id": "input",
+      "title": "Input",
+      "fields": [
+        { "id": "input.flip_scroll", "resource": "region_input", "kind": "toggle", "label": "Flip scroll", "x_hint": "ignored" },
+        { "id": "input.haptics", "resource": "region_input", "kind": "toggle", "label": "Haptics" },
+        { "id": "input.nintendo_layout", "resource": "region_input", "kind": "slider", "label": "Nintendo layout" },
+        { "id": "audio.volume", "resource": "audio_output", "kind": "number", "label": "Volume", "constraints": { "min": 0, "max": 1 } }
+      ]
+    },
+    {
+      "id": "only-unknowns",
+      "title": "Nothing this build knows",
+      "fields": [
+        { "id": "audio.mute", "resource": "audio_output", "kind": "toggle", "label": "Mute" }
+      ]
+    },
+    {
+      "id": "accessibility",
+      "title": "Accessibility",
+      "description": "A group this build has no place for.",
+      "fields": [
+        { "id": "input.nintendo_layout", "resource": "region_input", "kind": "toggle", "label": "Swap face buttons", "read_only": true },
+        { "id": "region.region_format", "resource": "region_input", "kind": "choice", "label": "Formats",
+          "options": [ { "value": "en-GB", "label": "English (UK)" }, { "value": "en-GB", "label": "Duplicate" } ] }
+      ]
+    }
+  ]
+}
