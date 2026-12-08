@@ -332,6 +332,16 @@ class Session {
       video.requestVideoFrameCallback(each);
     } else {
       video.addEventListener("loadeddata", seen, { once: true });
+      // No per-frame callback: count the picture moving on, so a swap's proof is not vacuous.
+      let last = -1;
+      const tick = () => {
+        if (this.closed) return clearInterval(this.ticker);
+        if (video.currentTime !== last) {
+          last = video.currentTime;
+          this.presented += 1;
+        }
+      };
+      this.ticker = setInterval(tick, 16);
     }
   }
 

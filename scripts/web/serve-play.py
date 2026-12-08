@@ -269,11 +269,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         except OSError as error:
             return self.send_error(502, str(error))
         resource = (target.path or "/") + ("?" + target.query if target.query else "")
-        host = api.netloc
+        name = f"[{api.hostname}]" if ":" in api.hostname else api.hostname
+        host = name + (f":{api_port}" if api_port else "")
         lines = [f"GET {resource} HTTP/1.1", f"Host: {host}",
                  "Upgrade: websocket", "Connection: Upgrade",
                  f"Sec-WebSocket-Key: {self.headers.get('Sec-WebSocket-Key') or base64.b64encode(b'0' * 16).decode()}",
-                 "Sec-WebSocket-Version: 13", f"Origin: {api.scheme}://{api.netloc}"]
+                 "Sec-WebSocket-Version: 13", f"Origin: {api.scheme}://{host}"]
         if self.headers.get("Sec-WebSocket-Protocol"):
             lines.append(f"Sec-WebSocket-Protocol: {self.headers['Sec-WebSocket-Protocol']}")
         upstream.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
