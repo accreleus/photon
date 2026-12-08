@@ -58,6 +58,8 @@ pub mod media_candidate;
 pub mod media_fake;
 pub mod player;
 pub mod session_view;
+/// What each action is: its role, tone, target and words, from `design/semantics.json` (#13).
+pub mod ui;
 // #101 — the windowed reduction of the engine's metric stream that the latency HUD renders.
 /// The library's artwork (`artwork`): tile and hero crops, served widths, and a cache that fetches,
 /// keeps and decodes images off the caller's thread.

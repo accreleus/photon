@@ -110,33 +110,36 @@ impl State {
     }
 }
 
-pub use quasar_client_core::session_view::{CardAction, CardKind};
+pub use quasar_client_core::session_view::CardKind;
+use quasar_client_core::ui::ActionId;
 
-/// The shell's half of a card: core decides the actions, their words and the primary
-/// ([`CardKind::actions`]); this maps each to its control and names the state the card is.
+/// The shell's half of a card: core decides the actions (registry [`ActionId`]s), their words and
+/// the primary ([`CardKind::actions`]); this maps each to its control and names the state the
+/// card is.
 pub trait CardKindUi {
-    /// The card's controls and their words, the primary first.
-    fn controls(self, retryable: bool) -> Vec<(&'static str, &'static str)>;
+    /// The card's controls and their actions, the primary first.
+    fn controls(self, retryable: bool) -> Vec<(&'static str, ActionId)>;
     /// The control focus goes to when the card shows.
     fn primary_control(self, retryable: bool) -> &'static str;
     /// The named state the card is.
     fn state(self) -> State;
 }
 
-/// The control each card action is.
-pub fn action_control(action: CardAction) -> &'static str {
+/// The control each card action is: Try again / Launch again, Take back, and the way out
+/// (Back to game, Back to library, Leave).
+pub fn action_control(action: ActionId) -> &'static str {
     match action {
-        CardAction::Retry => elements::LOADER_FAILURE_RETRY,
-        CardAction::TakeBack => elements::LOADER_FAILURE_TAKE_BACK,
-        CardAction::Back => elements::LOADER_FAILURE_BACK,
+        ActionId::LaunchRetry => elements::LOADER_FAILURE_RETRY,
+        ActionId::SessionTakeBack => elements::LOADER_FAILURE_TAKE_BACK,
+        _ => elements::LOADER_FAILURE_BACK,
     }
 }
 
 impl CardKindUi for CardKind {
-    fn controls(self, retryable: bool) -> Vec<(&'static str, &'static str)> {
+    fn controls(self, retryable: bool) -> Vec<(&'static str, ActionId)> {
         self.actions(retryable)
             .into_iter()
-            .map(|(action, label)| (action_control(action), label))
+            .map(|action| (action_control(action), action))
             .collect()
     }
 

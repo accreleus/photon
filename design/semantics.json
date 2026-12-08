@@ -1,0 +1,111 @@
+{
+  "$comment": "Photon's action registry (L0 of #13): what each action is, never how it is drawn. A button's role comes from the action it performs, not from the view that draws it. core's build.rs generates `core::ui` (ActionId, ActionSpec, the registry) from this file; the GPUI kit (`shells/photon/src/kit.rs`) maps a role and tone onto the design tokens. Labels live here and nowhere else. Decisions: docs/design/decisions.md.",
+  "roles": {
+    "neutral": "An ordinary action: nothing is lost by pressing it.",
+    "destructive": "Ends, removes or revokes something: drawn in the danger colour everywhere it appears."
+  },
+  "tones": {
+    "primary": "The one main action of its group (the neutral Play pair).",
+    "secondary": "Any other action (the quiet pill)."
+  },
+  "targets": {
+    "none": "Acts on what is on screen.",
+    "device": "Acts on one device row (its id).",
+    "server": "Acts on one saved server row (its id)."
+  },
+  "actions": [
+    {
+      "id": "session.end",
+      "role": "destructive",
+      "tone": "secondary",
+      "target": "none",
+      "confirm": false,
+      "labels": { "default": "End session" },
+      "note": "In session: ends it at one press on every form (decision 1)."
+    },
+    {
+      "id": "account.sign_out",
+      "role": "destructive",
+      "tone": "secondary",
+      "target": "none",
+      "confirm": true,
+      "labels": { "default": "Sign out", "here": "Sign out of {this}" },
+      "note": "Decision 3."
+    },
+    {
+      "id": "account.session_end",
+      "role": "destructive",
+      "tone": "secondary",
+      "target": "none",
+      "confirm": true,
+      "labels": { "default": "End", "pending": "Ending…", "confirm": "End session" },
+      "note": "Account > My sessions: keeps its confirm dialog, it stops a game on another device (decision 4)."
+    },
+    {
+      "id": "device.revoke",
+      "role": "destructive",
+      "tone": "secondary",
+      "target": "device",
+      "confirm": false,
+      "labels": { "default": "Revoke", "pending": "Revoking…" }
+    },
+    {
+      "id": "server.remove",
+      "role": "destructive",
+      "tone": "secondary",
+      "target": "server",
+      "confirm": true,
+      "labels": { "default": "Remove" }
+    },
+    {
+      "id": "session.leave_card",
+      "role": "neutral",
+      "tone": "secondary",
+      "target": "none",
+      "confirm": false,
+      "labels": { "default": "Leave" },
+      "note": "The taken-over card: back home, the other device keeps playing."
+    },
+    {
+      "id": "session.take_back",
+      "role": "neutral",
+      "tone": "primary",
+      "target": "none",
+      "confirm": false,
+      "labels": { "default": "Take back" }
+    },
+    {
+      "id": "card.back_to_game",
+      "role": "neutral",
+      "tone": "secondary",
+      "target": "none",
+      "confirm": false,
+      "labels": { "default": "Back to game" }
+    },
+    {
+      "id": "card.back_to_library",
+      "role": "neutral",
+      "tone": "secondary",
+      "target": "none",
+      "confirm": false,
+      "labels": { "default": "Back to library" }
+    },
+    {
+      "id": "launch.retry",
+      "role": "neutral",
+      "tone": "primary",
+      "target": "none",
+      "confirm": false,
+      "labels": { "default": "Try again", "relaunch": "Launch again" }
+    },
+    {
+      "id": "launch.cancel",
+      "role": "neutral",
+      "tone": "secondary",
+      "target": "none",
+      "confirm": false,
+      "labels": { "default": "Cancel" },
+      "note": "The loader's and the stall's exit: stops the session, not red (decision 5, pending owner confirmation)."
+    }
+  ]
+}

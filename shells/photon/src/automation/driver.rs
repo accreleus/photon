@@ -1655,12 +1655,23 @@ impl Driver {
         let elements: Vec<Value> = elements::elements(&screen)
             .into_iter()
             .map(|element| {
-                json!({
+                let mut value = json!({
                     "id": element.id,
                     "kind": element.kind.as_str(),
                     "label": element.label,
                     "enabled": element.enabled,
-                })
+                });
+                // A kit control says, as drawn, which registry action it is and its role
+                // (#13): read from the frame drawn last, not from a second table.
+                if let Some((action, label)) = crate::theme::drawn_action(&element.id) {
+                    value["action"] = json!(action.as_str());
+                    value["role"] = json!(match action.spec().role() {
+                        quasar_client_core::ui::Role::Destructive => "destructive",
+                        quasar_client_core::ui::Role::Neutral => "neutral",
+                    });
+                    value["drawn_label"] = json!(label);
+                }
+                value
             })
             .collect();
         let stats = match (player.as_ref(), session) {
