@@ -1,0 +1,28 @@
+{
+  "revision": "3f9c2a1e",
+  "groups": [
+    {
+      "id": "region",
+      "title": "Region",
+      "description": "Used by your games from your next launch.",
+      "fields": [
+        { "id": "region.timezone", "resource": "region_input", "kind": "timezone", "label": "Time zone",
+          "options": [ { "value": "Africa/Abidjan", "label": "Africa/Abidjan" }, { "value": "Europe/London", "label": "Europe/London" } ] },
+        { "id": "region.language", "resource": "region_input", "kind": "choice", "label": "Language",
+          "constraints": { "pattern": "^[a-z]{2,3}-[A-Z]{2}$" } }
+      ]
+    },
+    {
+      "id": "input",
+      "title": "Input",
+      "fields": [
+        { "id": "input.match_cursor", "resource": "region_input", "kind": "choice", "label": "Match cursor speed",
+          "options": [ { "value": "auto", "label": "Automatic" }, { "value": "on", "label": "On" }, { "value": "off", "label": "Off" } ] },
+        { "id": "input.mouse_sensitivity", "resource": "region_input", "kind": "number", "label": "Mouse sensitivity",
+          "constraints": { "min": 0.25, "max": 4 } },
+        { "id": "input.raw_mouse", "resource": "region_input", "kind": "toggle", "label": "Raw mouse input",
+          "help": "Asks the browser for unadjusted pointer movement." }
+      ]
+    }
+  ]
+}

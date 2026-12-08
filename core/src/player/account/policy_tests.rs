@@ -109,6 +109,8 @@ struct Server {
     ui_patches: Vec<UiPreferences>,
     region: RegionInput,
     region_patches: Vec<RegionInputPatch>,
+    /// The settings descriptor served; `None` answers as an older server does (`404`).
+    descriptor: Option<serde_json::Value>,
     profile_preferences: ProfilePreferences,
     profile_patches: Vec<ProfilePreferencesPatch>,
     /// Pages of session history, served in order; the cursor of page `n` is `"page-n"`.
@@ -325,6 +327,10 @@ impl ControlPlane for Scripted {
         let mut answer = server.region.clone();
         answer.parked_session_stopped = patch.timezone.is_some();
         Ok(answer)
+    }
+    fn load_settings_descriptor(&mut self) -> Result<Option<serde_json::Value>, ControlFailure> {
+        self.call("load_settings_descriptor")?;
+        Ok(self.server().descriptor.clone())
     }
     fn load_profile_preferences(&mut self) -> Result<ProfilePreferences, ControlFailure> {
         self.call("load_profile_preferences")?;
@@ -1061,6 +1067,113 @@ fn play_history_loads_and_fails() {
         state.account.play_history.value.is_some(),
         "the last good value stays"
     );
+}
+
+// --- settings descriptor -------------------------------------------------------------------
+
+fn descriptor(revision: &str, label: &str) -> serde_json::Value {
+    serde_json::json!({ "revision": revision, "groups": [ { "id": "input", "title": "Input",
+        "fields": [ { "id": "input.raw_mouse", "resource": "region_input", "kind": "toggle",
+                      "label": label } ] } ] })
+}
+
+fn described_label(state: &PlayerState) -> Option<String> {
+    let described = state.account.settings_descriptor.value.as_ref()?;
+    Some(described.descriptor()?.groups[0].fields[0].label.clone())
+}
+
+#[test]
+fn an_older_server_describes_nothing_and_publishes_no_problem() {
+    let server = Scripted::default();
+    let mut player = signed_in(&server);
+    let state = act(&mut player, AccountAction::LoadSettingsDescriptor);
+    let resource = &state.account.settings_descriptor;
+    assert_eq!(resource.status, AccountStatus::Ready);
+    assert_eq!(resource.value, Some(DescribedSettings::NotServed));
+    assert!(state.problem.is_none());
+}
+
+#[test]
+fn the_descriptor_is_cached_by_its_revision() {
+    let server = Scripted::default();
+    server.server().descriptor = Some(descriptor("r1", "Raw mouse"));
+    let mut player = signed_in(&server);
+    let state = act(&mut player, AccountAction::LoadSettingsDescriptor);
+    assert_eq!(described_label(&state).as_deref(), Some("Raw mouse"));
+    // Same revision, so the same content: the held model stays.
+    server.server().descriptor = Some(descriptor("r1", "Changed without a new revision"));
+    let state = act(&mut player, AccountAction::LoadSettingsDescriptor);
+    assert_eq!(described_label(&state).as_deref(), Some("Raw mouse"));
+    // A new revision is read again.
+    server.server().descriptor = Some(descriptor("r2", "Raw input"));
+    let state = act(&mut player, AccountAction::LoadSettingsDescriptor);
+    assert_eq!(described_label(&state).as_deref(), Some("Raw input"));
+    // An older server now: back to the built-in settings.
+    server.server().descriptor = None;
+    let state = act(&mut player, AccountAction::LoadSettingsDescriptor);
+    assert_eq!(
+        state.account.settings_descriptor.value,
+        Some(DescribedSettings::NotServed)
+    );
+}
+
+#[test]
+fn a_failed_or_unreadable_descriptor_stays_off_the_problem_slot() {
+    let server = Scripted::default();
+    server.server().descriptor = Some(serde_json::json!({ "groups": [] }));
+    let mut player = signed_in(&server);
+    let state = act(&mut player, AccountAction::LoadSettingsDescriptor);
+    let resource = &state.account.settings_descriptor;
+    assert_eq!(resource.status, AccountStatus::Failed);
+    assert_eq!(resource.value, None);
+    assert!(state.problem.is_none());
+
+    server.server().descriptor = Some(descriptor("r1", "Raw mouse"));
+    act(&mut player, AccountAction::LoadSettingsDescriptor);
+    fail_with(&server, transient());
+    let state = act(&mut player, AccountAction::LoadSettingsDescriptor);
+    assert_eq!(
+        state.account.settings_descriptor.status,
+        AccountStatus::Failed
+    );
+    assert!(state.problem.is_none(), "the descriptor is quiet");
+}
+
+#[test]
+fn the_descriptor_route_maps_404_to_not_served_over_http() {
+    let client = |status: u16, body: &str| {
+        let mut client = crate::control::Client::new(
+            OneAnswer(std::cell::RefCell::new(Some(HttpResponse::new(
+                status,
+                body.as_bytes().to_vec(),
+            )))),
+            ClientConfig::new(),
+            CredentialTransport::from_base_url("https://quasar.example"),
+        );
+        client.adopt_access_token("tok", None);
+        client
+    };
+    let old = client(
+        404,
+        r#"{"error":{"code":"not_found","message":"no route"}}"#,
+    );
+    assert_eq!(super::load_settings_descriptor(&old), Ok(None));
+    let new = client(200, r#"{"revision":"r","groups":[]}"#);
+    assert_eq!(
+        super::load_settings_descriptor(&new),
+        Ok(Some(serde_json::json!({ "revision": "r", "groups": [] })))
+    );
+}
+
+/// A transport that answers one request.
+struct OneAnswer(std::cell::RefCell<Option<HttpResponse>>);
+
+impl crate::control::HttpTransport for OneAnswer {
+    fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
+        assert_eq!(request.method, HttpMethod::Get);
+        assert_eq!(request.path, "/v1/settings/descriptor");
+        Ok(self.0.borrow_mut().take().expect("one request"))
+    }
 }
 
 // --- storage -------------------------------------------------------------------------------

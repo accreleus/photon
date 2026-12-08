@@ -1,0 +1,326 @@
+//! The settings descriptor read against fixture documents (amendment 109's client rules).
+
+use super::*;
+use crate::player::{InputSettings, RegionSettings};
+use serde_json::json;
+
+fn fixture(name: &str) -> Value {
+    let text = match name {
+        "region_input" => include_str!("../../testdata/settings_descriptor/region_input.json"),
+        "unknowns" => include_str!("../../testdata/settings_descriptor/unknowns.json"),
+        _ => unreachable!("no fixture {name}"),
+    };
+    serde_json::from_str(text).expect("fixture parses")
+}
+
+fn ids(descriptor: &SettingsDescriptor) -> Vec<(String, Vec<&'static str>)> {
+    descriptor
+        .groups
+        .iter()
+        .map(|g| {
+            (
+                g.id.clone(),
+                g.fields.iter().map(|f| f.binding.id()).collect(),
+            )
+        })
+        .collect()
+}
+
+fn settings() -> RegionInput {
+    RegionInput {
+        region: RegionSettings {
+            timezone: Some("Pacific/Chatham".into()),
+            language: None,
+            region_format: None,
+        },
+        input: InputSettings {
+            mouse_sensitivity: Some(1.5),
+            raw_mouse: None,
+            ..InputSettings::default()
+        },
+        default_region: RegionSettings {
+            timezone: Some("UTC".into()),
+            language: Some("en-US".into()),
+            region_format: None,
+        },
+        default_input: InputSettings {
+            raw_mouse: Some(true),
+            ..InputSettings::default()
+        },
+        parked_session_stopped: false,
+    }
+}
+
+#[test]
+fn a_known_descriptor_reads_whole_in_the_servers_order() {
+    let descriptor = SettingsDescriptor::parse(&fixture("region_input")).unwrap();
+    assert_eq!(descriptor.revision, "3f9c2a1e");
+    assert_eq!(
+        ids(&descriptor),
+        vec![
+            ("region".into(), vec!["region.timezone", "region.language"]),
+            (
+                "input".into(),
+                vec![
+                    "input.match_cursor",
+                    "input.mouse_sensitivity",
+                    "input.raw_mouse"
+                ]
+            ),
+        ]
+    );
+    let region = descriptor.group("region").unwrap();
+    assert_eq!(region.title, "Region");
+    assert_eq!(
+        region.description.as_deref(),
+        Some("Used by your games from your next launch.")
+    );
+    let tz = &region.fields[0];
+    assert_eq!(tz.kind, FieldKind::Timezone);
+    assert_eq!(tz.options.len(), 2);
+    let language = &region.fields[1];
+    assert_eq!(
+        language.kind,
+        FieldKind::Choice {
+            pattern: Some("^[a-z]{2,3}-[A-Z]{2}$".into())
+        }
+    );
+    assert!(language.options.is_empty(), "the client keeps its own list");
+    let sensitivity = descriptor
+        .field(SettingBinding::RegionInput(
+            RegionInputField::MouseSensitivity,
+        ))
+        .unwrap();
+    assert_eq!(
+        sensitivity.kind,
+        FieldKind::Number {
+            min: 0.25,
+            max: 4.0
+        }
+    );
+    let raw = descriptor
+        .field(SettingBinding::RegionInput(RegionInputField::RawMouse))
+        .unwrap();
+    assert_eq!(
+        raw.help.as_deref(),
+        Some("Asks the browser for unadjusted pointer movement.")
+    );
+    assert!(descriptor.describes(SettingBinding::RegionInput(RegionInputField::Timezone)));
+    assert!(!descriptor.describes(SettingBinding::RegionInput(RegionInputField::FlipScroll)));
+}
+
+#[test]
+fn unknown_kinds_resources_and_ids_are_skipped_and_an_empty_group_with_them() {
+    let descriptor = SettingsDescriptor::parse(&fixture("unknowns")).unwrap();
+    assert_eq!(
+        ids(&descriptor),
+        vec![
+            // `input.haptics` (unknown id), the `slider` kind and `audio_output` are gone.
+            ("input".into(), vec!["input.flip_scroll"]),
+            // `only-unknowns` had nothing left to render (rule 3).
+            (
+                "accessibility".into(),
+                vec!["input.nintendo_layout", "region.region_format"]
+            ),
+        ]
+    );
+}
+
+#[test]
+fn an_unknown_group_keeps_its_fields_read_only_flag_and_unique_options() {
+    let descriptor = SettingsDescriptor::parse(&fixture("unknowns")).unwrap();
+    let group = descriptor.group("accessibility").unwrap();
+    assert_eq!(group.title, "Accessibility");
+    assert!(group.fields[0].read_only);
+    assert_eq!(
+        group.fields[1].options,
+        vec![SettingsOption {
+            value: "en-GB".into(),
+            label: "English (UK)".into()
+        }]
+    );
+}
+
+#[test]
+fn a_read_only_field_is_never_written() {
+    let descriptor = SettingsDescriptor::parse(&fixture("unknowns")).unwrap();
+    let field = &descriptor.group("accessibility").unwrap().fields[0];
+    assert_eq!(
+        field.edit(FieldUpdate::Set(SettingValue::Bool(true))),
+        Err(SettingsEditError::ReadOnly)
+    );
+    assert_eq!(
+        field.edit(FieldUpdate::Clear),
+        Err(SettingsEditError::ReadOnly)
+    );
+}
+
+#[test]
+fn a_kind_that_does_not_fit_the_bound_value_is_skipped() {
+    let document = json!({ "revision": "r", "groups": [ { "id": "g", "title": "G", "fields": [
+        { "id": "input.raw_mouse", "resource": "region_input", "kind": "text", "label": "Raw",
+          "constraints": { "max_length": 4 } },
+        { "id": "region.timezone", "resource": "region_input", "kind": "toggle", "label": "Zone" },
+        { "id": "input.mouse_sensitivity", "resource": "region_input", "kind": "number", "label": "No bounds" },
+        { "id": "region.language", "resource": "region_input", "kind": "text", "label": "Language",
+          "constraints": { "max_length": 5 } }
+    ] } ] });
+    let descriptor = SettingsDescriptor::parse(&document).unwrap();
+    assert_eq!(
+        ids(&descriptor),
+        vec![("g".into(), vec!["region.language"])]
+    );
+}
+
+#[test]
+fn a_document_without_a_revision_or_groups_is_unreadable() {
+    assert!(SettingsDescriptor::parse(&json!({ "groups": [] })).is_err());
+    assert!(SettingsDescriptor::parse(&json!({ "revision": "", "groups": [] })).is_err());
+    assert!(SettingsDescriptor::parse(&json!({ "revision": "r" })).is_err());
+    let empty = SettingsDescriptor::parse(&json!({ "revision": "r", "groups": [] })).unwrap();
+    assert!(empty.groups.is_empty());
+}
+
+#[test]
+fn a_value_already_shown_by_an_earlier_group_is_not_shown_twice() {
+    let document = json!({ "revision": "r", "groups": [
+        { "id": "a", "title": "A", "fields": [
+            { "id": "input.flip_scroll", "resource": "region_input", "kind": "toggle", "label": "Flip" } ] },
+        { "id": "b", "title": "B", "fields": [
+            { "id": "input.flip_scroll", "resource": "region_input", "kind": "toggle", "label": "Again" } ] },
+        { "id": "a", "title": "Repeat", "fields": [
+            { "id": "input.raw_mouse", "resource": "region_input", "kind": "toggle", "label": "Raw" } ] }
+    ] });
+    let descriptor = SettingsDescriptor::parse(&document).unwrap();
+    assert_eq!(
+        ids(&descriptor),
+        vec![("a".into(), vec!["input.flip_scroll"])]
+    );
+}
+
+#[test]
+fn current_values_come_from_the_typed_resource() {
+    let descriptor = SettingsDescriptor::parse(&fixture("region_input")).unwrap();
+    let shown = settings();
+    let tz = descriptor.group("region").unwrap().fields[0].read(&shown);
+    assert_eq!(tz.saved, Some(SettingValue::Text("Pacific/Chatham".into())));
+    let language = descriptor.group("region").unwrap().fields[1].read(&shown);
+    assert_eq!(language.saved, None);
+    assert_eq!(
+        language.effective(),
+        Some(&SettingValue::Text("en-US".into()))
+    );
+    let raw = descriptor
+        .field(SettingBinding::RegionInput(RegionInputField::RawMouse))
+        .unwrap()
+        .read(&shown);
+    assert_eq!(raw.effective(), Some(&SettingValue::Bool(true)));
+}
+
+#[test]
+fn a_saved_value_outside_the_options_is_kept_and_round_trips() {
+    let descriptor = SettingsDescriptor::parse(&fixture("region_input")).unwrap();
+    let tz = &descriptor.group("region").unwrap().fields[0];
+    let shown = settings();
+    let saved = tz.read(&shown).saved;
+    let saved = saved.as_ref().and_then(SettingValue::as_text);
+    let options = tz.options_with(saved);
+    assert_eq!(options.len(), 3);
+    assert_eq!(
+        options.last().unwrap(),
+        &SettingsOption {
+            value: "Pacific/Chatham".into(),
+            label: "Pacific/Chatham".into()
+        }
+    );
+    // Picking it again writes it back unchanged through the typed edit.
+    let patch = tz
+        .edit(FieldUpdate::Set(SettingValue::Text(
+            "Pacific/Chatham".into(),
+        )))
+        .unwrap();
+    assert_eq!(
+        patch.timezone,
+        Some(FieldUpdate::Set("Pacific/Chatham".to_owned()))
+    );
+    // Already a listed value: nothing is added.
+    assert_eq!(tz.options_with(Some("Europe/London")).len(), 2);
+}
+
+#[test]
+fn edits_become_the_typed_patch_and_respect_constraints() {
+    let descriptor = SettingsDescriptor::parse(&fixture("region_input")).unwrap();
+    let field = |f| {
+        descriptor
+            .field(SettingBinding::RegionInput(f))
+            .unwrap()
+            .clone()
+    };
+    let sensitivity = field(RegionInputField::MouseSensitivity);
+    assert_eq!(
+        sensitivity
+            .edit(FieldUpdate::Set(SettingValue::Number(2.0)))
+            .unwrap()
+            .mouse_sensitivity,
+        Some(FieldUpdate::Set(2.0))
+    );
+    for bad in [0.1, 4.5, f64::NAN] {
+        assert_eq!(
+            sensitivity.edit(FieldUpdate::Set(SettingValue::Number(bad))),
+            Err(SettingsEditError::OutOfRange)
+        );
+    }
+    assert_eq!(
+        sensitivity.edit(FieldUpdate::Set(SettingValue::Bool(true))),
+        Err(SettingsEditError::WrongType)
+    );
+    let matching = field(RegionInputField::MatchCursor);
+    let patch = matching
+        .edit(FieldUpdate::Set(SettingValue::Text("on".into())))
+        .unwrap();
+    assert_eq!(patch.match_cursor, Some(FieldUpdate::Set(MatchCursor::On)));
+    assert_eq!(
+        patch.to_json(),
+        json!({ "input": { "match_cursor": "on" } }),
+        "only the changed value is sent"
+    );
+    let cleared = field(RegionInputField::Timezone)
+        .edit(FieldUpdate::Clear)
+        .unwrap();
+    assert_eq!(cleared.to_json(), json!({ "region": { "timezone": null } }));
+}
+
+#[test]
+fn text_is_bounded_by_max_length_in_code_points() {
+    let document = json!({ "revision": "r", "groups": [ { "id": "g", "title": "G", "fields": [
+        { "id": "region.language", "resource": "region_input", "kind": "text", "label": "Language",
+          "constraints": { "max_length": 5 } } ] } ] });
+    let descriptor = SettingsDescriptor::parse(&document).unwrap();
+    let field = &descriptor.groups[0].fields[0];
+    assert!(field
+        .edit(FieldUpdate::Set(SettingValue::Text("ééééé".into())))
+        .is_ok());
+    assert_eq!(
+        field.edit(FieldUpdate::Set(SettingValue::Text("en-GBx".into()))),
+        Err(SettingsEditError::TooLong)
+    );
+}
+
+#[test]
+fn display_strings_that_break_the_contract_drop_what_carries_them() {
+    let document = json!({ "revision": "r", "groups": [
+        { "id": "blank", "title": "   ", "fields": [
+            { "id": "input.flip_scroll", "resource": "region_input", "kind": "toggle", "label": "Flip" } ] },
+        { "id": "ok", "title": "Ok", "description": "bell\u{7}", "fields": [
+            { "id": "input.raw_mouse", "resource": "region_input", "kind": "toggle", "label": "" },
+            { "id": "input.nintendo_layout", "resource": "region_input", "kind": "toggle", "label": "Nintendo" } ] },
+        { "id": "Bad Id", "title": "Bad", "fields": [
+            { "id": "region.timezone", "resource": "region_input", "kind": "timezone", "label": "Zone" } ] }
+    ] });
+    let descriptor = SettingsDescriptor::parse(&document).unwrap();
+    assert_eq!(
+        ids(&descriptor),
+        vec![("ok".into(), vec!["input.nintendo_layout"])]
+    );
+    assert_eq!(descriptor.groups[0].description, None);
+}
