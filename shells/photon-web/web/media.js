@@ -561,6 +561,7 @@ const media = {
   attach(json) {
     session?.stop();
     const attach = JSON.parse(json);
+    console.info(`photon-web: media attach ${attach.gen}${attach.wt ? " (WebTransport)" : ""}`);
     session = attach.wt ? new WebTransportSession(attach) : new Session(attach);
     place();
   },
@@ -581,6 +582,7 @@ const media = {
     if (session && session.gen === gen) session.watchSwap();
   },
   stop(gen) {
+    console.info(`photon-web: media stop ${gen}`);
     if (session && session.gen === gen) {
       session.stop();
       session = null;
