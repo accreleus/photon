@@ -19,12 +19,11 @@ use gpui::{
     div, linear_color_stop, linear_gradient, prelude::*, relative, Animation, AnimationExt,
     AnyElement, FontWeight, SharedString,
 };
-use gpui_ui_kit::ButtonVariant;
+use quasar_client_core::ui::{ActionId, Tone};
 
 use super::home_view::stage_art;
-use super::{
-    disclosure_button, ringed_button, secondary_button, secondary_button_at, Cb, Session, Ui,
-};
+use super::kit::{self, At, Plain};
+use super::{Cb, Session, Ui};
 use crate::elements;
 use crate::model::loader::{countdown_line, LoaderView, StepState, ToastVariant, RAIL_LABELS};
 use crate::screens::{FailurePanel, ToastPanel};
@@ -218,7 +217,12 @@ fn activate(ui: &Ui, id: &'static str) -> Cb {
 
 /// The loader, over the session's video region: opaque until the handoff, so nothing of the
 /// compositor shows before the app has presented, and gone in the frame the stream is revealed.
-pub(super) fn loader(session: &Session, view: &LoaderView, ui: &Ui) -> AnyElement {
+pub(super) fn loader(
+    session: &Session,
+    view: &LoaderView,
+    ui: &Ui,
+    cx: &mut gpui::App,
+) -> AnyElement {
     let mut inner = block(ui).child(title(view.title.clone()));
     if let Some(waiting) = &view.waiting {
         // A refusal core retries on its own clock: one status line, what it waits for and the
@@ -250,12 +254,12 @@ pub(super) fn loader(session: &Session, view: &LoaderView, ui: &Ui) -> AnyElemen
                     .aria_label(stall.title)
                     .child(status_line(view)),
             )
-            .child(div().flex().child(disclosure_button(
-                elements::LOADER_DETAILS,
+            .child(div().flex().child(kit::disclosure(
+                Plain::new(elements::LOADER_DETAILS).glass(),
                 view.details_label(),
                 view.details_open,
-                activate(ui, elements::LOADER_DETAILS),
                 ui,
+                cx,
             )))
             .children(view.details_open.then(|| {
                 words(stall.message, tokens::T_SM, tokens::TEXT_3).id(SharedString::from(format!(
@@ -267,33 +271,30 @@ pub(super) fn loader(session: &Session, view: &LoaderView, ui: &Ui) -> AnyElemen
         inner = inner.child(status_line(view));
     }
     // Neutral buttons: the stage's only voice is the art's (§1.3).
-    let cancel = ringed_button(
-        elements::LOADER_CANCEL,
-        view.cancel_label(),
-        if view.stall.is_some() {
-            ButtonVariant::Secondary
-        } else {
-            ButtonVariant::Ghost
+    // At rest Cancel sits on the glass, so it stays legible over bright art.
+    let cancel = kit::action_button(
+        ActionId::LaunchCancel,
+        {
+            let cancel = At::new(elements::LOADER_CANCEL).words(view.cancel_words());
+            if view.stall.is_none() {
+                cancel.glass()
+            } else {
+                cancel
+            }
         },
-        activate(ui, elements::LOADER_CANCEL),
         ui,
+        cx,
     );
-    // At rest Cancel sits on a subtle glass pill, so it stays legible over bright art.
-    let cancel = div()
-        .rounded(len(tokens::R_MD))
-        .when(view.stall.is_none(), |pill| {
-            pill.bg(color(tokens::GLASS_CONTROL))
-        })
-        .child(cancel);
     inner = inner.child(
         actions_row()
             .child(cancel)
             .children(view.can_keep_waiting.then(|| {
-                secondary_button(
-                    elements::LOADER_KEEP_WAITING,
+                kit::button(
+                    Plain::new(elements::LOADER_KEEP_WAITING).glass(),
                     "Keep waiting",
-                    activate(ui, elements::LOADER_KEEP_WAITING),
+                    Tone::Secondary,
                     ui,
+                    cx,
                 )
             })),
     );
@@ -403,7 +404,7 @@ fn scene(session: &Session, ui: &Ui) -> gpui::Stateful<gpui::Div> {
 }
 
 /// A row holding one secondary action on the content edge.
-fn quiet_row(button: gpui::Div) -> gpui::Div {
+fn quiet_row(button: impl IntoElement) -> gpui::Div {
     div().flex().child(button)
 }
 
@@ -427,20 +428,11 @@ pub(super) fn failure(
         false,
     );
     let mut actions = actions_row().items_center();
-    for (index, (id, label)) in card.actions().into_iter().enumerate() {
-        // One button style set: the primary in the Play pair (it looks primary), the other a
-        // secondary on its pill, at the primary's height (council round 2).
-        actions = actions.child(if index == 0 {
-            super::play_view::primary(id, label, ui, cx)
-        } else {
-            secondary_button_at(
-                id,
-                label,
-                activate(ui, id),
-                Some(crate::theme::metrics::PLAY_H),
-                ui,
-            )
-        });
+    for (id, action) in card.action_ids() {
+        // One button set, at the Play pair's size (council round 2): the registry says which is
+        // the primary, and the card which words it shows.
+        let at = At::new(id).words(card.failure.kind.words(action)).tall();
+        actions = actions.child(kit::action_button(action, at.glass(), ui, cx));
     }
     let mut body = div()
         .id(SharedString::from(format!("{}.failure", elements::LOADER)))
@@ -473,12 +465,12 @@ pub(super) fn failure(
                 .pt(len(tokens::S2))
                 .border_t_1()
                 .border_color(color(tokens::LINE))
-                .child(quiet_row(disclosure_button(
-                    elements::LOADER_FAILURE_DETAILS,
+                .child(quiet_row(kit::disclosure(
+                    Plain::new(elements::LOADER_FAILURE_DETAILS).glass(),
                     card.details_label(),
                     card.details_open,
-                    activate(ui, elements::LOADER_FAILURE_DETAILS),
                     ui,
+                    cx,
                 ))),
         );
     if card.details_open {
@@ -508,12 +500,12 @@ pub(super) fn failure(
                     .bg(color(tokens::SURF_INSET))
                     .text_color(color(tokens::TEXT_2))
             }))
-            .child(quiet_row(secondary_button_at(
-                elements::LOADER_FAILURE_COPY,
+            .child(quiet_row(kit::button(
+                Plain::new(elements::LOADER_FAILURE_COPY).glass(),
                 card.copy_label(),
-                activate(ui, elements::LOADER_FAILURE_COPY),
-                Some(tokens::CONTROL_H),
+                Tone::Secondary,
                 ui,
+                cx,
             )));
     }
     scene(session, ui)
@@ -623,12 +615,12 @@ pub(super) fn toast(panel: &ToastPanel, ui: &Ui, cx: &mut gpui::App) -> AnyEleme
         ));
     }
     if toast.detail.is_some() {
-        buttons = buttons.child(disclosure_button(
-            elements::TOAST_DETAILS,
+        buttons = buttons.child(kit::disclosure(
+            Plain::new(elements::TOAST_DETAILS).glass(),
             panel.details_label(),
             panel.details_open,
-            activate(ui, elements::TOAST_DETAILS),
             ui,
+            cx,
         ));
     }
     // Under Details, line by line: a code the server led with in mono, its words after it.
@@ -684,7 +676,7 @@ pub(super) fn toast(panel: &ToastPanel, ui: &Ui, cx: &mut gpui::App) -> AnyEleme
         elements::TOAST_DISMISS,
         ui,
         gpui_ui_kit::Button::new(elements::TOAST_DISMISS, "\u{00d7}")
-            .variant(ButtonVariant::Ghost)
+            .variant(gpui_ui_kit::ButtonVariant::Ghost)
             .aria_label("Dismiss")
             .on_click({
                 let press = activate(ui, elements::TOAST_DISMISS);
@@ -726,7 +718,11 @@ pub(super) fn toast(panel: &ToastPanel, ui: &Ui, cx: &mut gpui::App) -> AnyEleme
 /// the game, the figures (label, then the value in mono), the web client's one line of advice,
 /// and Dismiss. Not modal: focus stays on the control that launched the session (§3.3), and
 /// its Dismiss, or leaving the page, takes it away.
-pub(super) fn summary(summary: &crate::model::lifecycle::EndSummary, ui: &Ui) -> AnyElement {
+pub(super) fn summary(
+    summary: &crate::model::lifecycle::EndSummary,
+    ui: &Ui,
+    cx: &mut gpui::App,
+) -> AnyElement {
     let mut figures = div().flex().flex_col().gap(len(tokens::S1));
     for item in summary.figures() {
         figures = figures.child(
@@ -785,11 +781,12 @@ pub(super) fn summary(summary: &crate::model::lifecycle::EndSummary, ui: &Ui) ->
                 tokens::T_SM,
                 tokens::TEXT_2,
             ))
-            .child(quiet_row(secondary_button(
-                elements::SUMMARY_DISMISS,
+            .child(quiet_row(kit::button(
+                Plain::new(elements::SUMMARY_DISMISS).glass(),
                 "Dismiss summary",
-                activate(ui, elements::SUMMARY_DISMISS),
+                Tone::Secondary,
                 ui,
+                cx,
             ))),
         )
         .into_any_element()

@@ -8,11 +8,11 @@ use crate::theme::Elevation as _;
 use std::rc::Rc;
 
 use gpui::{div, prelude::*, px, AnyElement, App, FontWeight};
-use gpui_ui_kit::ButtonVariant;
+use quasar_client_core::ui::Tone as ButtonTone;
 
 use super::home_view::{rail, stage, stage_art, stage_title};
 use super::library_view::{control, ringed};
-use super::{play_view, problem, ringed_button, warning, Game, GameStatus, Ui, CANNOT_PLAY_TITLE};
+use super::{kit, play_view, problem, warning, Game, GameStatus, Ui, CANNOT_PLAY_TITLE};
 use crate::elements;
 use crate::model::game::{SettingsAction, Tone, SECTION_GAP, SECTION_MIN_W};
 use crate::model::launch_options::OptionRow;
@@ -996,8 +996,7 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
 
 /// What stands for the page while it cannot show the app: "Loading…", the library that did not
 /// load with Try again, or the app that is not in it with Back to library.
-fn placeholder(game: &Game, ui: &Ui) -> AnyElement {
-    let activate = Rc::clone(&ui.actions.activate);
+fn placeholder(game: &Game, ui: &Ui, cx: &mut App) -> AnyElement {
     let heading = |text: String| {
         div()
             .text_size(text_len(tokens::T_H3))
@@ -1029,22 +1028,22 @@ fn placeholder(game: &Game, ui: &Ui) -> AnyElement {
                     .text_color(color(tokens::TEXT_2))
                     .child("The server didn't return your catalogue."),
             )
-            .child(ringed_button(
-                elements::GAME_RETRY,
+            .child(kit::button(
+                kit::Plain::new(elements::GAME_RETRY),
                 "Try again",
-                ButtonVariant::Primary,
-                Rc::new(move |window, cx| activate(elements::GAME_RETRY, window, cx)),
+                ButtonTone::Primary,
                 ui,
+                cx,
             ))
             .into_any_element(),
         GameStatus::Missing | GameStatus::Ready => state
             .child(heading(game.name.clone()))
-            .child(ringed_button(
-                elements::GAME_MISSING,
+            .child(kit::button(
+                kit::Plain::new(elements::GAME_MISSING),
                 "Back to library",
-                ButtonVariant::Secondary,
-                Rc::new(move |window, cx| activate(elements::GAME_MISSING, window, cx)),
+                ButtonTone::Secondary,
                 ui,
+                cx,
             ))
             .into_any_element(),
     }
@@ -1064,7 +1063,7 @@ pub fn game_page(game: &Game, lead: Vec<AnyElement>, ui: &Ui, cx: &mut App) -> A
             .flex_col()
             .gap(len(tokens::S4))
             .children(lead)
-            .child(placeholder(game, ui))
+            .child(placeholder(game, ui, cx))
             .into_any_element();
     }
     let mut body = div()

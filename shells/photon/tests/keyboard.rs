@@ -80,9 +80,23 @@ fn rig(screen: Screen) -> Rig {
             actions.submit_address = count(&c.submit_address);
             actions.sign_in = count(&c.sign_in);
             actions.back = count(&c.back);
-            actions.trust_certificate = count(&c.trust);
-            actions.confirm_remove = count(&c.confirm_remove);
             actions.cancel_remove = count(&c.cancel_remove);
+            // The dialogs' and forms' buttons are kit buttons: a press reaches the model as its
+            // element id, counted here as the callback it stands for.
+            let pressed = c.clone();
+            actions.activate = Rc::new(move |id: &str, _: &mut Window, _: &mut App| {
+                let cell = match id {
+                    photon::elements::ADD_SERVER_SUBMIT => &pressed.submit_address,
+                    photon::elements::SIGN_IN_SUBMIT => &pressed.sign_in,
+                    photon::elements::CERTIFICATE_BACK => &pressed.back,
+                    photon::elements::LAN_BACK => &pressed.back,
+                    photon::elements::CERTIFICATE_TRUST => &pressed.trust,
+                    photon::elements::REMOVE_CONFIRM => &pressed.confirm_remove,
+                    photon::elements::REMOVE_CANCEL => &pressed.cancel_remove,
+                    _ => return,
+                };
+                cell.set(cell.get() + 1);
+            });
             let remember = Rc::clone(&c.remember);
             actions.remember_changed = Rc::new(move |_, _, _| remember.set(remember.get() + 1));
             let focus = Focus::new(app);

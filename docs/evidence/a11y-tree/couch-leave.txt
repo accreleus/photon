@@ -23,6 +23,6 @@ button     "Night Train"  #home.favourites.a0000000-0000-4000-8000-000000000003.
 button     "Play Rally Forever"  #home.favourites.a0000000-0000-4000-8000-000000000001.launch
 button     "Rally Forever"  #home.favourites.a0000000-0000-4000-8000-000000000001.open
 button     "Browse the library"  #home.open-library
-dialog     "Leave Couch mode?"  #couch-leave  [modal]
 button     "Leave Couch mode"  #couch.leave
 button     "Stay"  #couch.stay
+dialog     "Leave Couch mode?"  #couch-leave  [modal]

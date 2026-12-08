@@ -1,5 +1,5 @@
+button     "Sign in"  #sign-in.submit
+button     "Change server"  #sign-in.change-server
 textbox    "Email"  #sign-in.email
 textbox    "Password"  #sign-in.password
 checkbox   "Remember password on this Mac"  #sign-in.remember  [checked=false]
-button     "Sign in"  #sign-in.submit
-button     "Change server"  #sign-in.change-server

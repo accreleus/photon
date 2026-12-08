@@ -444,10 +444,7 @@ fn this_devices_card_offers_the_sign_out_not_a_revoke() {
         .collect();
     let this = account::device_id(uuid::Uuid::from_u128(1), "sign-out");
     let other = account::device_id(uuid::Uuid::from_u128(2), "revoke");
-    assert!(buttons.contains(&(
-        this,
-        account::sign_out_here(crate::device::Form::Mac).to_owned()
-    )));
+    assert!(buttons.contains(&(this, account::sign_out_here(crate::device::Form::Mac))));
     assert!(buttons.contains(&(other, "Revoke".to_owned())));
     assert!(!buttons
         .iter()
@@ -1243,7 +1240,7 @@ fn signing_out_of_this_mac_from_its_card_confirms_then_signs_out() {
     rig.model.activate(&here).unwrap();
     assert_eq!(
         account_of(&rig).dialog.map(|d| d.title),
-        Some(account::sign_out_here(rig.model.form()).to_owned())
+        Some(account::sign_out_here(rig.model.form()))
     );
     assert_eq!(
         rig.model.take_focus(),
@@ -1440,7 +1437,7 @@ fn the_cards_name_the_device_by_its_form() {
         for words in [
             Section::Appearance.sub_line(form),
             Section::Audio.sub_line(form),
-            account::sign_out_here(form),
+            account::sign_out_here(form).as_str(),
         ] {
             assert!(!words.contains("Mac"), "{form:?}: {words}");
             assert!(words.contains(form.noun()), "{form:?}: {words}");

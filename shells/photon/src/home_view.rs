@@ -8,26 +8,25 @@
 //! way are built, between two spacers, from where its scroll container laid out last (its
 //! `ScrollHandle`, which the view reads for the art too).
 
-use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
     div, img, linear_color_stop, linear_gradient, prelude::*, px, Animation, AnimationExt as _,
     AnyElement, App, FontWeight, ImageSource, ObjectFit, SharedString,
 };
-use gpui_ui_kit::{ButtonVariant, EmptyState};
+use gpui_ui_kit::EmptyState;
+use quasar_client_core::ui::Tone as ButtonTone;
 
 use super::library_view::{control, cover, ringed};
 use super::{
-    cover_gradient, play_view, problem, rail_index, ringed_button, warning, Featured, HeroPanel,
-    Home, HomeTile, Rail, TileArt, Ui, CANNOT_PLAY_TITLE, COVER_GRADIENT_ANGLE,
+    cover_gradient, kit, play_view, problem, rail_index, warning, Featured, HeroPanel, Home,
+    HomeTile, Rail, TileArt, Ui, CANNOT_PLAY_TITLE, COVER_GRADIENT_ANGLE,
 };
 use crate::elements;
 use crate::model::home::{
     tile_left, tiles_near, track_width, Kicker, Tone, RAIL_HEAD_H, RAIL_PAD, SECTION_GAP,
     SKELETON_TILES, TILE_ART_H, TILE_GAP, TILE_W,
 };
-use crate::model::nav::Route;
 use crate::screens::RailKind;
 use crate::theme::PointerHover as _;
 use crate::theme::{self, color, len, metrics, text_len, tokens};
@@ -609,13 +608,12 @@ pub fn home_page(home: &Home, lead: Vec<AnyElement>, ui: &Ui, cx: &mut App) -> A
             .gap(len(tokens::S4))
             .child(EmptyState::new(status.clone()));
         if home.retry {
-            let activate = Rc::clone(&ui.actions.activate);
-            state = state.child(ringed_button(
-                elements::HOME_RETRY,
+            state = state.child(kit::button(
+                kit::Plain::new(elements::HOME_RETRY),
                 "Retry",
-                ButtonVariant::Primary,
-                Rc::new(move |window, cx| activate(elements::HOME_RETRY, window, cx)),
+                ButtonTone::Primary,
                 ui,
+                cx,
             ));
         }
         return page.child(state).into_any_element();
@@ -647,19 +645,18 @@ pub fn home_page(home: &Home, lead: Vec<AnyElement>, ui: &Ui, cx: &mut App) -> A
         list = list.child(padded(rail(each, home.can_launch, ui, cx)));
     }
     if home.has_foot() {
-        let navigate = Rc::clone(&ui.actions.navigate);
         list = list.child(padded(
             div()
                 .flex_none()
                 .h(len(crate::model::home::FOOT_H))
                 .flex()
                 .items_center()
-                .child(ringed_button(
-                    elements::HOME_OPEN_LIBRARY,
+                .child(kit::button(
+                    kit::Plain::new(elements::HOME_OPEN_LIBRARY),
                     "Browse the library",
-                    ButtonVariant::Secondary,
-                    Rc::new(move |window, cx| navigate(Route::Library, window, cx)),
+                    ButtonTone::Secondary,
                     ui,
+                    cx,
                 )),
         ));
     }

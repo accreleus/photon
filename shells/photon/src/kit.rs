@@ -12,18 +12,58 @@
 //! account page and the library already were. The toolkit's own `Button` reads its colours from
 //! the toolkit theme, a second colour source this kit exists to remove.
 //!
+//! Controls that are not registry actions (Open, Continue, Back, Save, Close) take the same body
+//! through [`button`] and [`disclosure`]: always neutral, never a role.
+//!
 //! While drawing, the kit records each action control's element id, action, role, words and ink
 //! (`theme::record_action`, snapshot and automation builds): the guardrail tests and the automation
 //! element export read what was drawn, not a second table.
+
+use std::rc::Rc;
 
 use gpui::{prelude::*, App, FontWeight, SharedString};
 use quasar_client_core::ui::{ActionId, LabelContext, Role, TargetKind, Tone};
 use uuid::Uuid;
 
-use super::library_view::{control, ringed};
+use super::game_view::panel_control;
+use super::library_view::{control_expanded, ringed};
 use super::Ui;
+use crate::glyphs::Glyph;
 use crate::theme::PointerHover as _;
 use crate::theme::{self, color, len, metrics, text_len, tokens};
+
+/// How a control is shaped and where it sits, beyond what its action says. Views set these on
+/// the target; none of them is a colour or a role.
+#[derive(Debug, Clone, Default)]
+pub struct Shape {
+    tall: bool,
+    glass: bool,
+    cycle: Option<Rc<Vec<String>>>,
+}
+
+/// The shape options every target takes.
+macro_rules! shape_options {
+    () => {
+        /// At the Play pair's size (`PLAY_H`, `PLAY_MIN_W`): a card's buttons.
+        pub fn tall(mut self) -> Self {
+            self.shape.tall = true;
+            self
+        }
+
+        /// A neutral control over a session surface (the loader, the stage): on the glass's
+        /// control fill and hairline, so it reads over any art. A destructive one is unchanged.
+        pub fn glass(mut self) -> Self {
+            self.shape.glass = true;
+            self
+        }
+
+        /// In a modal panel whose Tab and Shift-Tab walk `cycle` (element ids, in order).
+        pub fn cycle(mut self, cycle: &Rc<Vec<String>>) -> Self {
+            self.shape.cycle = Some(Rc::clone(cycle));
+            self
+        }
+    };
+}
 
 /// Where an action acts: the control's element id, and what the action is pressed for.
 pub trait Target {
@@ -39,24 +79,30 @@ pub trait Target {
     fn state(&self) -> (bool, bool) {
         (true, false)
     }
+    /// Its size and place.
+    fn shape(&self) -> Shape {
+        Shape::default()
+    }
 }
 
 /// An action on what is on screen, drawn as the control `element`.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct At {
-    element: &'static str,
+    element: SharedString,
     words: LabelContext,
     enabled: bool,
     pending: bool,
+    shape: Shape,
 }
 
 impl At {
-    pub fn new(element: &'static str) -> Self {
+    pub fn new(element: impl Into<SharedString>) -> Self {
         At {
-            element,
+            element: element.into(),
             words: LabelContext::Default,
             enabled: true,
             pending: false,
+            shape: Shape::default(),
         }
     }
 
@@ -78,13 +124,15 @@ impl At {
         self.pending = pending;
         self
     }
+
+    shape_options!();
 }
 
 impl Target for At {
     const KIND: TargetKind = TargetKind::None;
 
     fn element_id(&self) -> SharedString {
-        SharedString::from(self.element)
+        self.element.clone()
     }
 
     fn words(&self) -> LabelContext {
@@ -93,6 +141,10 @@ impl Target for At {
 
     fn state(&self) -> (bool, bool) {
         (self.enabled, self.pending)
+    }
+
+    fn shape(&self) -> Shape {
+        self.shape.clone()
     }
 }
 
@@ -104,7 +156,9 @@ macro_rules! row_target {
         pub struct $name {
             id: Uuid,
             element: SharedString,
+            words: LabelContext,
             pending: bool,
+            shape: Shape,
         }
 
         impl $name {
@@ -112,7 +166,9 @@ macro_rules! row_target {
                 $name {
                     id,
                     element: element.into(),
+                    words: LabelContext::Default,
                     pending: false,
+                    shape: Shape::default(),
                 }
             }
 
@@ -121,11 +177,19 @@ macro_rules! row_target {
                 self.id
             }
 
+            /// The action's words in `context` (a confirm dialog's).
+            pub fn words(mut self, context: LabelContext) -> Self {
+                self.words = context;
+                self
+            }
+
             /// In flight on this row: its pending words, not pressable.
             pub fn pending(mut self, pending: bool) -> Self {
                 self.pending = pending;
                 self
             }
+
+            shape_options!();
         }
 
         impl Target for $name {
@@ -135,8 +199,16 @@ macro_rules! row_target {
                 self.element.clone()
             }
 
+            fn words(&self) -> LabelContext {
+                self.words
+            }
+
             fn state(&self) -> (bool, bool) {
                 (!self.pending, self.pending)
+            }
+
+            fn shape(&self) -> Shape {
+                self.shape.clone()
             }
         }
     };
@@ -152,6 +224,34 @@ row_target!(
     ServerRow,
     Server
 );
+
+/// A control that is not a registry action (Open, Continue, Back, Save, Close): drawn as the
+/// control `element`, always neutral. What it is called, and how prominent, the caller says to
+/// [`button`] and [`disclosure`]; a role it cannot, so it can never be destructive.
+#[derive(Debug, Clone)]
+pub struct Plain {
+    element: SharedString,
+    enabled: bool,
+    shape: Shape,
+}
+
+impl Plain {
+    pub fn new(element: impl Into<SharedString>) -> Self {
+        Plain {
+            element: element.into(),
+            enabled: true,
+            shape: Shape::default(),
+        }
+    }
+
+    /// Not pressable.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    shape_options!();
+}
 
 /// A drawn action control: placed by a view, never restyled.
 pub struct ActionButton(gpui::Div);
@@ -175,27 +275,42 @@ pub struct Style {
 }
 
 /// The style an action resolves to. A destructive action is drawn in the danger colour whatever
-/// its tone; a neutral one in the Play pair (primary) or the quiet control (secondary).
+/// its tone; a neutral one by its tone ([`tone_style`]).
 pub fn style(id: ActionId) -> Style {
     let spec = id.spec();
-    match (spec.role(), spec.tone()) {
-        (Role::Destructive, _) => Style {
+    match spec.role() {
+        Role::Destructive => Style {
             fill: tokens::DANGER_BG,
             line: Some(tokens::DANGER_LINE),
             ink: tokens::DANGER_TEXT,
             hover_fill: None,
             hover_line: Some(tokens::DANGER),
         },
-        (Role::Neutral, Tone::Primary) => Style {
+        Role::Neutral => tone_style(spec.tone(), false),
+    }
+}
+
+/// How a neutral control of `tone` looks: the Play pair (primary) or the quiet control
+/// (secondary), the latter on the glass's fill and hairline when `glass`.
+pub fn tone_style(tone: Tone, glass: bool) -> Style {
+    match (tone, glass) {
+        (Tone::Primary, _) => Style {
             fill: tokens::PLAY_FILL,
             line: None,
             ink: tokens::PLAY_INK,
             hover_fill: Some(tokens::TEXT),
             hover_line: None,
         },
-        (Role::Neutral, Tone::Secondary) => Style {
+        (Tone::Secondary, false) => Style {
             fill: tokens::SURF_CONTROL,
             line: Some(tokens::LINE_2),
+            ink: tokens::TEXT,
+            hover_fill: None,
+            hover_line: Some(tokens::LINE_3),
+        },
+        (Tone::Secondary, true) => Style {
+            fill: tokens::GLASS_CONTROL,
+            line: Some(tokens::GLASS_BORDER),
             ink: tokens::TEXT,
             hover_fill: None,
             hover_line: Some(tokens::LINE_3),
@@ -251,14 +366,87 @@ pub fn action_button<T: Target>(id: ActionId, target: T, ui: &Ui, cx: &mut App) 
         target.words()
     };
     let label = label(id, words, ui);
-    let look = style(id);
+    let mut look = style(id);
+    let shape = target.shape();
+    if shape.glass && id.spec().role() == Role::Neutral {
+        look = tone_style(id.spec().tone(), true);
+    }
     record(&element, id, &label, look.ink);
+    draw(&element, &label, look, enabled, None, &shape, ui, cx)
+}
+
+/// Draw a control that is not a registry action, `label` in `tone`. Always neutral.
+pub fn button(
+    target: Plain,
+    label: impl Into<SharedString>,
+    tone: Tone,
+    ui: &Ui,
+    cx: &mut App,
+) -> ActionButton {
+    let label = label.into();
+    let look = tone_style(tone, target.shape.glass);
+    theme::record_ink(&target.element, look.ink);
+    draw(
+        &target.element,
+        &label,
+        look,
+        target.enabled,
+        None,
+        &target.shape,
+        ui,
+        cx,
+    )
+}
+
+/// Draw a Details toggle (§3.2): a secondary control with its chevron, ▸ closed and ▾ open, and
+/// `aria-expanded` saying the same to VoiceOver.
+pub fn disclosure(
+    target: Plain,
+    label: impl Into<SharedString>,
+    open: bool,
+    ui: &Ui,
+    cx: &mut App,
+) -> ActionButton {
+    let label = label.into();
+    let look = tone_style(Tone::Secondary, target.shape.glass);
+    theme::record_ink(&target.element, look.ink);
+    draw(
+        &target.element,
+        &label,
+        look,
+        target.enabled,
+        Some(open),
+        &target.shape,
+        ui,
+        cx,
+    )
+}
+
+/// The one body every kit button is drawn as: `look`'s tokens around `label` (and, for a
+/// disclosure, its chevron: `open` is `Some`), pressed through the model's element-id dispatch.
+#[allow(clippy::too_many_arguments)]
+fn draw(
+    element: &str,
+    label: &str,
+    look: Style,
+    enabled: bool,
+    open: Option<bool>,
+    shape: &Shape,
+    ui: &Ui,
+    cx: &mut App,
+) -> ActionButton {
     let body = gpui::div()
         .flex()
         .items_center()
         .justify_center()
-        .min_h(len(tokens::CONTROL_H))
-        .px(len(tokens::S4))
+        .gap(len(tokens::S2))
+        .min_h(len(if shape.tall {
+            metrics::PLAY_H
+        } else {
+            tokens::CONTROL_H
+        }))
+        .when(shape.tall, |body| body.min_w(len(metrics::PLAY_MIN_W)))
+        .px(len(if shape.tall { tokens::S5 } else { tokens::S4 }))
         .rounded(len(tokens::R_MD))
         .text_size(text_len(tokens::T_BASE))
         .font_weight(FontWeight::MEDIUM)
@@ -281,11 +469,24 @@ pub fn action_button<T: Target>(id: ActionId, target: T, ui: &Ui, cx: &mut App) 
             })
         })
         .when(!enabled, |body| body.opacity(metrics::DISABLED_OPACITY))
-        .child(label.clone());
-    ActionButton(ringed(
-        &element,
-        tokens::R_MD,
-        ui,
-        control(&element, &label, body, false, enabled, ui, cx),
-    ))
+        .when_some(open, |body, open| {
+            body.child(theme::glyph(
+                if open {
+                    Glyph::ChevronDown
+                } else {
+                    Glyph::ChevronRight
+                },
+                tokens::HUD_ICON,
+                tokens::HUD_ICON_STROKE,
+                tokens::TEXT_2,
+            ))
+        })
+        .child(label.to_owned());
+    let pressed = match &shape.cycle {
+        Some(cycle) => panel_control(element, label, body, false, enabled, cycle, ui, cx),
+        None => control_expanded(element, label, body, false, open, enabled, ui, cx),
+    };
+    // The toolkit's own buttons carried this context so a form's Return (`PhotonForm`) is left
+    // to the focused button; the kit's do the same.
+    ActionButton(ringed(element, tokens::R_MD, ui, pressed).key_context("ToolkitButton"))
 }

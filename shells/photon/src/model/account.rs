@@ -13,6 +13,7 @@ use quasar_client_core::player::{
     MatchCursor, PlayerProblem, ProfilesState, RegionInput, RegionInputPatch, ServerSessionState,
     SessionRecord, SteamDialogs,
 };
+use quasar_client_core::ui::{ActionId, LabelContext};
 use uuid::Uuid;
 
 use super::audio::SavedOutput;
@@ -405,8 +406,17 @@ pub enum ButtonKind {
     Primary,
     /// A quiet button.
     Quiet,
-    /// A destructive action (danger text).
-    Danger,
+}
+
+impl ButtonKind {
+    /// The tone the kit draws it in.
+    pub fn tone(self) -> quasar_client_core::ui::Tone {
+        use quasar_client_core::ui::Tone;
+        match self {
+            ButtonKind::Primary => Tone::Primary,
+            ButtonKind::Quiet => Tone::Secondary,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -416,6 +426,15 @@ pub struct Btn {
     pub label: String,
     pub kind: ButtonKind,
     pub enabled: bool,
+    /// The registry action this button is, when it is one: its role, tone and words are the
+    /// registry's (`kit::action_button`), not `kind`'s.
+    pub action: Option<ActionId>,
+    /// Which of the action's labels it shows.
+    #[cfg_attr(feature = "automation", serde(skip))]
+    pub words: LabelContext,
+    /// The device it acts on, for an action on a device row.
+    #[cfg_attr(feature = "automation", serde(skip))]
+    pub row: Option<Uuid>,
 }
 
 impl Btn {
@@ -425,13 +444,36 @@ impl Btn {
             label: label.into(),
             kind,
             enabled: true,
+            action: None,
+            words: LabelContext::Default,
+            row: None,
         }
+    }
+
+    /// A button that is registry action `action`, in `words`: its label is the registry's.
+    fn action(id: impl Into<String>, action: ActionId, words: LabelContext, form: Form) -> Btn {
+        Btn {
+            action: Some(action),
+            words,
+            ..Btn::new(id, action_label(action, words, form), ButtonKind::Quiet)
+        }
+    }
+
+    /// Acting on the device row `device`.
+    fn on_device(mut self, device: Uuid) -> Btn {
+        self.row = Some(device);
+        self
     }
 
     fn enabled(mut self, enabled: bool) -> Btn {
         self.enabled = enabled;
         self
     }
+}
+
+/// An action's words in `words`, with `{this}` filled in for the form ("this Mac").
+fn action_label(action: ActionId, words: LabelContext, form: Form) -> String {
+    action.spec().label_in(words).replace("{this}", form.noun())
 }
 
 /// One choice of a segmented control or a picker's list.
@@ -819,8 +861,8 @@ pub fn device_label(device: &DeviceRecord) -> String {
 
 /// The web client's minimum (`PasswordCard`: "Use at least 12 characters.").
 /// This device's card's control, and its confirmation's title, in `form`'s words.
-pub fn sign_out_here(form: Form) -> &'static str {
-    crate::form_text!(form, "Sign out of {this}")
+pub fn sign_out_here(form: Form) -> String {
+    action_label(ActionId::AccountSignOut, LabelContext::Here, form)
 }
 
 pub const PASSWORD_MIN: usize = 12;
@@ -2455,17 +2497,24 @@ fn devices(input: &AccountInput) -> Vec<Block> {
         let busy = input.ui.revoking == Some(device.id);
         // Core never revokes the device in use: its card offers what it can do, the sign-out.
         let leave = if device.current {
-            Btn::new(
+            Btn::action(
                 device_id(device.id, "sign-out"),
-                sign_out_here(input.form),
-                ButtonKind::Danger,
+                ActionId::AccountSignOut,
+                LabelContext::Here,
+                input.form,
             )
         } else {
-            Btn::new(
+            Btn::action(
                 device_id(device.id, "revoke"),
-                if busy { "Revoking…" } else { "Revoke" },
-                ButtonKind::Danger,
+                ActionId::DeviceRevoke,
+                if busy {
+                    LabelContext::Pending
+                } else {
+                    LabelContext::Default
+                },
+                input.form,
             )
+            .on_device(device.id)
             .enabled(!busy)
         };
         blocks.push(Block::Item {
@@ -2648,10 +2697,15 @@ fn sessions(input: &AccountInput) -> Vec<Block> {
             );
         }
         buttons.push(
-            Btn::new(
+            Btn::action(
                 session_id(session.id, "end"),
-                if ending { "Ending…" } else { "End" },
-                ButtonKind::Danger,
+                ActionId::AccountSessionEnd,
+                if ending {
+                    LabelContext::Pending
+                } else {
+                    LabelContext::Default
+                },
+                input.form,
             )
             .enabled(!ending),
         );
@@ -2714,13 +2768,19 @@ fn dialog(input: &AccountInput) -> Option<Dialog> {
                 list: Vec::new(),
                 buttons: vec![
                     Btn::new(CONFIRM_CANCEL, "Cancel", ButtonKind::Quiet),
-                    Btn::new(CONFIRM_OK, "Revoke device", ButtonKind::Danger),
+                    Btn::action(
+                        CONFIRM_OK,
+                        ActionId::DeviceRevoke,
+                        LabelContext::Confirm,
+                        input.form,
+                    )
+                    .on_device(*id),
                 ],
                 focus: CONFIRM_CANCEL.into(),
             }
         }
         DialogState::SignOutHere => Dialog {
-            title: sign_out_here(input.form).into(),
+            title: sign_out_here(input.form),
             body: vec![
                 input.form.words(
                     "This signs {this} out and forgets its sign-in here. Signing in again needs \
@@ -2734,7 +2794,12 @@ fn dialog(input: &AccountInput) -> Option<Dialog> {
             list: Vec::new(),
             buttons: vec![
                 Btn::new(CONFIRM_CANCEL, "Cancel", ButtonKind::Quiet),
-                Btn::new(CONFIRM_OK, "Sign out", ButtonKind::Danger),
+                Btn::action(
+                    CONFIRM_OK,
+                    ActionId::AccountSignOut,
+                    LabelContext::Default,
+                    input.form,
+                ),
             ],
             focus: CONFIRM_CANCEL.into(),
         },
@@ -2754,7 +2819,12 @@ fn dialog(input: &AccountInput) -> Option<Dialog> {
                 list: Vec::new(),
                 buttons: vec![
                     Btn::new(CONFIRM_CANCEL, "Cancel", ButtonKind::Quiet),
-                    Btn::new(CONFIRM_OK, "End session", ButtonKind::Danger),
+                    Btn::action(
+                        CONFIRM_OK,
+                        ActionId::AccountSessionEnd,
+                        LabelContext::Confirm,
+                        input.form,
+                    ),
                 ],
                 focus: CONFIRM_CANCEL.into(),
             }

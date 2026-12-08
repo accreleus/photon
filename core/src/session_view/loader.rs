@@ -1087,10 +1087,17 @@ pub struct LoaderView {
 impl LoaderView {
     /// Cancel's words: "Cancel and go back" beside a stall (`SessionLoader`), else "Cancel".
     pub fn cancel_label(&self) -> &'static str {
+        crate::ui::ActionId::LaunchCancel
+            .spec()
+            .label_in(self.cancel_words())
+    }
+
+    /// Which of `launch.cancel`'s labels the loader shows.
+    pub fn cancel_words(&self) -> crate::ui::LabelContext {
         if self.stall.is_some() {
-            "Cancel and go back"
+            crate::ui::LabelContext::Stalled
         } else {
-            "Cancel"
+            crate::ui::LabelContext::Default
         }
     }
 
