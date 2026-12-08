@@ -37,8 +37,8 @@ ADR-0004 removed per-platform UI copies; this removes per-client lifecycle guess
 
 1. **Quasar owns the lifecycle facts and serves them typed** (amendment 108, `control-api.md`
    §Session lifecycle fields): `revision`, `launch_phase`, `ready_to_reveal` with
-   `reveal_reason`, `needs_user`, a closed `end_reason`, `failure_code`, `app_launch_state`,
-   `generation` and `last_swap`, per-route `reconnectable`, and `budgets` (the server's start
+   `reveal_reason`, `needs_user`, a closed `end_reason`, `failure_code`, `generation` and
+   `last_swap`, per-route `reconnectable`, and `budgets` (the server's start
    watchdog, swap timeout, the agent's boot timeout and reveal cap). Additive: the session state
    machine is unchanged.
 2. **The native client reads them on the poll it already runs.** Core reads the session record it
@@ -51,20 +51,25 @@ ADR-0004 removed per-platform UI copies; this removes per-client lifecycle guess
 4. **Older servers go through one legacy module.** A record without `revision` carries no
    `SessionLifecycle`, and core falls back to `player::legacy_lifecycle`, the only place the
    pre-amendment rules live: `state_detail` is read there and nowhere else in core's decisions
-   (host loss, app booting and presented, swap progress, a quit game), the end reason comes from
+   (host loss, app booting and presented, swap progress), the end reason comes from
    `stop_reason` and `app_launch_state`, and the reveal gate keeps its fail-open rules and the
-   client's own reveal cap. The module and the session view's older-server branches are deleted
-   once the oldest supported server implements amendment 108.
+   client's own reveal cap. The session view has older-server branches of its own that take this
+   path's facts; one of them, the loader's live status (`loader::status_phase`), still matches
+   `state_detail` prose to name the stalled phase and its copy, as the web client does. The module
+   and those branches are deleted once the oldest supported server implements amendment 108.
 5. **Core owns one session presentation model** (`core::session_view`): the launch loader's
    steps, stalls, waits and failure cards (`session_view::loader`), the game switcher
    (`session_view::switch`), and the card a session that ended badly holds, with its actions
-   (`CardKind`). For a typed server the reveal is the server's `ready_to_reveal` (its reveal
-   deadline is the backstop; the client keeps no reveal clock of its own), and a phase's stall
-   budget is two thirds of the server's own clock for that phase. Shells draw what core decided;
-   no shell decides lifecycle.
+   (`CardKind`). For a typed server the reveal gate is the server's `ready_to_reveal` (its reveal
+   deadline is the backstop; the client keeps no app-reveal clock of its own; the loader's 180 s
+   cap only stops waiting for an input channel once the picture is up and the reveal allowed),
+   and a phase's stall budget is two thirds of the server's own clock for that phase. Shells draw
+   what core decided; no shell decides lifecycle.
 6. **What stays client-owned**: signaling and its re-attach, decode, presentation timing, and the
    media recovery ladder (keyframe request, `restart_ice`, new peer connections, fail). These are
-   facts only the client observes. So are the stall budgets for the host queue and the stream's
+   facts only the client observes. So is the launch watchdog's bound on each stage (admission,
+   signaling, first decode, presentation), which still fails a launch that stalls; on a typed
+   server its admission grace for a booting host is the server's `start_timeout_s`. So are the stall budgets for the host queue and the stream's
    transport, which have no server clock, and device-local state (credentials, TLS pins, device
    key, server list, per-device UX choices that have no server field).
 
@@ -85,9 +90,9 @@ ADR-0004 removed per-platform UI copies; this removes per-client lifecycle guess
 - One behaviour for reveal, stall, failure, end, game switch and leave on every form (macOS,
   iOS/iPadOS, tvOS, Linux; others when their gate opens). The web client can adopt the same
   server fields and drop its string matching.
-- On a typed server the authority for "this launch failed" and "this session ended" is the
-  server's `failure_code`, `launch_phase` and `end_reason`; the client's stall timers only time
-  copy.
+- On a typed server, why a launch failed or a session ended is the server's `failure_code` and
+  `end_reason`, and the loader's stall copy follows the server's `launch_phase` and clocks. The
+  client's launch watchdog remains for the stages only it can see.
 - Core carries two paths until older servers age out; the legacy one is isolated so deleting it
   is one module and the branches that name it.
 - The client's media recovery stays its own; amendment 108 does not cover it, and the server
