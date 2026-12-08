@@ -280,10 +280,10 @@ fn a_swap_is_followed_by_its_own_id() {
         with_swap(FIRST_SWAP, TARGET, "other").swap_signal(fence, TARGET),
         SwapSignal::Refused(SwapRefusal::Other)
     );
-    // A swap to another app is not this one.
+    // A swap to another app is not this one: it is waited past, not taken as this one's end.
     assert_eq!(
         with_swap(FIRST_SWAP, Uuid::from_u128(0xb003), "in_progress").swap_signal(fence, TARGET),
-        SwapSignal::Refused(SwapRefusal::Other)
+        SwapSignal::NotYet
     );
 }
 
