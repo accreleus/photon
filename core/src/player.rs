@@ -60,12 +60,13 @@ use crate::media_candidate::{
 };
 use crate::signaling::CloseCode;
 use crate::stream_health::{StreamHealth, StreamHealthAggregator};
+use crate::sync::Mutex;
 use crate::timing::{Duration, Instant};
 use crate::wire::SignalingErrorCode;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, MutexGuard, PoisonError};
 use uuid::Uuid;
 
 mod account;
@@ -9695,7 +9696,7 @@ mod wire_projection_tests {
 
     // --- ControlClient-level transport projection (ACC-41) -------------------------------
 
-    struct ScriptedHttp(std::sync::Mutex<Vec<crate::control::HttpResponse>>);
+    struct ScriptedHttp(crate::sync::Mutex<Vec<crate::control::HttpResponse>>);
 
     impl HttpTransport for ScriptedHttp {
         fn execute(
@@ -9740,7 +9741,7 @@ mod wire_projection_tests {
         }
         let response = crate::control::HttpResponse::new(201, serde_json::to_vec(&body).unwrap());
         let mut client = ControlClient::new(
-            ScriptedHttp(std::sync::Mutex::new(vec![response])),
+            ScriptedHttp(crate::sync::Mutex::new(vec![response])),
             crate::control::ClientConfig::new(),
             crate::control::CredentialTransport::from_base_url("https://quasar.test"),
         );
@@ -9797,7 +9798,7 @@ mod wire_projection_tests {
         });
         let response = crate::control::HttpResponse::new(200, serde_json::to_vec(&body).unwrap());
         let mut client = ControlClient::new(
-            ScriptedHttp(std::sync::Mutex::new(vec![response])),
+            ScriptedHttp(crate::sync::Mutex::new(vec![response])),
             crate::control::ClientConfig::new(),
             crate::control::CredentialTransport::from_base_url("https://quasar.test"),
         );

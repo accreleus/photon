@@ -80,6 +80,8 @@ pub mod signaling;
 /// over a shell's vault and list-store adapters.
 pub mod storage;
 pub mod stream_health;
+/// Mutex and RwLock that never block a browser page's thread (#23).
+pub mod sync;
 #[cfg(test)]
 mod test_rng;
 /// `std::thread` with threads a browser can start (#23).

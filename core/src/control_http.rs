@@ -31,9 +31,10 @@
 // items use would warn.
 #![cfg_attr(target_family = "wasm", allow(unused_imports, dead_code))]
 
+use crate::sync::Mutex;
 use crate::timing::{Duration, Instant};
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, PoisonError};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider};

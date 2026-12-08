@@ -6,9 +6,10 @@
 //! answers are made up). Every name, address and fingerprint here is a documentation one
 //! (`*.example`, `192.0.2.0/24`).
 
+use quasar_client_core::sync::Mutex;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, PoisonError};
 
 use quasar_client_core::control::{
     ApiError, CertificateOffer, HttpMethod, HttpRequest, HttpResponse, HttpTransport,

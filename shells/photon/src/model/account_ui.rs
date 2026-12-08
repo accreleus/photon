@@ -8,8 +8,9 @@
 //! another change in its section or the next visit; an accepted change gives way to core's value
 //! at the next publish.
 
+use quasar_client_core::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, PoisonError};
 
 use quasar_client_core::player::{
     AccountAction, AccountStatus, FieldUpdate, MatchCursor, PasswordChange, PasswordChangeFailure,

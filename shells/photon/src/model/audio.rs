@@ -18,7 +18,8 @@
 //! Nothing here is GPUI or a platform API: the platform supplies [`Audio`]; tests and the offline
 //! stack supply [`FakeAudio`].
 
-use std::sync::{Arc, Mutex};
+use quasar_client_core::sync::Mutex;
+use std::sync::Arc;
 
 use crate::device::Form;
 

@@ -10,9 +10,10 @@
 //! A job is never run on the caller's thread (the UI thread): if the storage thread could not be
 //! started, or quitting has begun, the job is refused, logged, and the caller is told.
 
+use quasar_client_core::sync::Mutex;
 use quasar_client_core::timing::{Duration, Instant};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Mutex, PoisonError};
+use std::sync::PoisonError;
 
 type Job = Box<dyn FnOnce() + Send>;
 

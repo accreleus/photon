@@ -436,7 +436,7 @@ fn apple_platform_name() -> &'static str {
     allow(dead_code)
 )]
 pub(crate) fn cache_unless_empty<T: Clone>(
-    cell: &std::sync::Mutex<Option<T>>,
+    cell: &crate::sync::Mutex<Option<T>>,
     is_empty: impl Fn(&T) -> bool,
     probe: impl FnOnce() -> T,
 ) -> T {
@@ -894,8 +894,8 @@ impl Capabilities {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sync::Mutex;
     use std::cell::Cell;
-    use std::sync::Mutex;
 
     #[test]
     fn an_empty_probe_is_retried_rather_than_cached() {

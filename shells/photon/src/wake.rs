@@ -6,9 +6,10 @@
 //! Raises coalesce: however many come before the waiter runs, it wakes once and reads the latest
 //! snapshot. std only, so any executor can await it (GPUI's foreground executor on the view).
 
+use quasar_client_core::sync::Mutex;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, PoisonError};
 use std::task::{Context, Poll, Waker};
 
 #[derive(Clone, Default)]

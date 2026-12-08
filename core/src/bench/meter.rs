@@ -6,8 +6,9 @@
 //! timeout, and the same `bench.window` payload keys, so a native window and a browser window can
 //! sit in one table.
 
+use crate::sync::Mutex;
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, PoisonError};
 
 use serde::Serialize;
 use serde_json::{json, Map, Value};
