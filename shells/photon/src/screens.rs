@@ -1822,6 +1822,9 @@ pub struct Focus {
     pub hud_anchored: Rc<std::cell::Cell<bool>>,
     /// The shelf section last drawn: a new one opens scrolled to its top.
     pub hud_section: Rc<std::cell::Cell<Option<crate::model::hud::ShelfKey>>>,
+    /// Switch game's row of covers (every form but the TV's): it scrolls across, the focused
+    /// cover kept in view.
+    pub hud_games: gpui::ScrollHandle,
 }
 
 /// Where `kind`'s scroll handle is in [`Focus::home_rails`].
@@ -1862,6 +1865,7 @@ impl Focus {
             hud_reveal: Rc::default(),
             hud_anchored: Rc::default(),
             hud_section: Rc::default(),
+            hud_games: gpui::ScrollHandle::new(),
         }
     }
 }

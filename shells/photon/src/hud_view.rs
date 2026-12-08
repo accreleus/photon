@@ -1246,17 +1246,98 @@ fn note(text: impl Into<SharedString>) -> gpui::Div {
         .child(text.into())
 }
 
-/// Switch game (`GamesPane`): the library, the app playing first and not pickable.
+/// Switch game (`GamesPane`): the library, the app playing first and not pickable. On every form
+/// but the TV's one row of covers across, without their names (the accessible label carries the
+/// name, the one playing ringed; owner decision 2 of #13), scrolling across with the focused cover
+/// kept in view. The TV keeps its named grid, read from across the room.
 fn games(hud: &HudView, ui: &Ui, cx: &mut App) -> gpui::Div {
-    let mut row = wrap_row().gap(len(tokens::S3));
-    for game in &hud.games {
-        row = row.child(game_tile(game, ui, cx));
+    let note = note("Keeps this session and its stream: no reconnect, same resolution.");
+    if ui.form == crate::device::Form::Tv {
+        let mut grid = wrap_row().gap(len(tokens::S3));
+        for game in &hud.games {
+            grid = grid.child(game_tile(game, ui, cx));
+        }
+        return section(beside(hud), "Switch game", note, grid);
     }
-    section(
-        beside(hud),
-        "Switch game",
-        note("Keeps this session and its stream: no reconnect, same resolution."),
-        row,
+    let scroll = &ui.focus.hud_games;
+    // The covers are the scroll's own children, so a cover's index is its item.
+    if let Some(index) = hud
+        .games
+        .iter()
+        .position(|game| ui.ring.shows_on(&game.id()))
+    {
+        scroll.scroll_to_item(index);
+    }
+    let mut row = div()
+        .id("hud.games.row")
+        .flex()
+        .flex_none()
+        .gap(len(tokens::S2))
+        // Room for the ring round the playing cover and the focus ring, which the scroll
+        // would otherwise clip.
+        .p(len(tokens::S1))
+        .track_scroll(scroll)
+        .overflow_x_scroll();
+    for game in &hud.games {
+        row = row.child(game_cover(game, ui, cx));
+    }
+    section(beside(hud), "Switch game", note, div().min_w_0().child(row))
+}
+
+/// One game of Switch game's row: its cover alone, ringed when it is the one playing (which is
+/// not pickable); its name only in its accessible label.
+fn game_cover(
+    game: &crate::model::hud::GameRow,
+    ui: &Ui,
+    cx: &mut App,
+) -> gpui::Stateful<gpui::Div> {
+    let id = game.id();
+    let cover = div()
+        .relative()
+        .flex_none()
+        .w(len(m::GAME_TILE_W))
+        .h(len(m::GAME_TILE_H))
+        .rounded(len(tokens::R_CONTROL))
+        .overflow_hidden()
+        .child(super::library_view::cover(
+            &id,
+            game.app_id,
+            &game.name,
+            ui.art.get(&game.app_id),
+            m::GAME_TILE_W,
+            m::GAME_TILE_H,
+            tokens::T_BASE,
+            tokens::R_CONTROL,
+        ));
+    let body = div()
+        .flex_none()
+        .p(len(m::GAME_RING_GAP))
+        .rounded(len(tokens::R_CONTROL + m::GAME_RING_GAP))
+        .border(px(m::GAME_RING))
+        .border_color(if game.current {
+            color(tokens::TEXT)
+        } else {
+            theme::clear(tokens::TEXT)
+        })
+        .when(!game.current, |body| {
+            body.hover_pointer(|style| style.border_color(color(tokens::LINE_3)))
+        })
+        .child(cover);
+    let label = if game.current {
+        format!("{} · Playing", game.name)
+    } else {
+        format!("Switch to {}", game.name)
+    };
+    let radius = tokens::R_CONTROL + m::GAME_RING_GAP;
+    anchored(
+        &id,
+        ui,
+        ringed(
+            &id,
+            radius,
+            ui,
+            control(&id, &label, body, game.current, !game.current, ui, cx),
+        ),
     )
 }
 
