@@ -3423,6 +3423,9 @@ enum ItemLook {
     Plain,
     /// The search field: a control surface with its hint.
     Field,
+    /// A destructive menu item (Sign out, owner decision 3 of #13): the danger colour at rest and
+    /// on hover.
+    Danger,
 }
 
 /// One control of the strip: a destination, the back button, the search field, the account
@@ -3477,13 +3480,17 @@ fn strip_item(
         label: label.into(),
         props: props.clone(),
     });
+    let danger = look == ItemLook::Danger;
     let text = if selected {
         tokens::TEXT
-    } else if enabled {
-        tokens::TEXT_3
-    } else {
+    } else if !enabled {
         tokens::TEXT_4
+    } else if danger {
+        tokens::DANGER_TEXT
+    } else {
+        tokens::TEXT_3
     };
+    crate::theme::record_ink(id, text);
     let mut item = div()
         .id(id)
         .flex()
@@ -3513,10 +3520,16 @@ fn strip_item(
             .track_focus_element(&handle)
             .cursor_pointer()
             .when(!selected, |item| {
-                item.hover_pointer(|style| {
-                    style
-                        .bg(color(tokens::GLASS_CONTROL))
-                        .text_color(color(tokens::TEXT))
+                item.hover_pointer(move |style| {
+                    if danger {
+                        style
+                            .bg(color(tokens::DANGER_BG))
+                            .text_color(color(tokens::DANGER_TEXT))
+                    } else {
+                        style
+                            .bg(color(tokens::GLASS_CONTROL))
+                            .text_color(color(tokens::TEXT))
+                    }
                 })
             })
             .on_click(move |_, window, cx| click(window, cx))
@@ -3937,12 +3950,13 @@ fn account_menu(frame: &Frame, ui: &Ui, cx: &mut App) -> gpui::Div {
             ui,
             cx,
         ))
-        .child(bar_item(
+        .child(strip_item(
             elements::FRAME_SIGN_OUT,
             "Sign out",
             "Sign out",
             false,
             true,
+            ItemLook::Danger,
             Rc::clone(&actions.sign_out),
             ui,
             cx,

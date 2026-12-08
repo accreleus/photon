@@ -1,10 +1,11 @@
-//! A destructive action is never drawn neutral (issue #13, owner decision 1): the HUD's End
-//! session is drawn in the danger colour on every form, every dock, on the rest pill and on the
-//! bar. Every HUD fixture is drawn offscreen (the snapshot renderer's headless path) once per
+//! A destructive action is never drawn neutral (issue #13, owner decisions 1 and 3): the HUD's
+//! End session is drawn in the danger colour on every form, every dock, on the rest pill, the bar
+//! and with a shelf open; the account menu's Sign out on every form. Every HUD fixture is drawn offscreen (the snapshot renderer's headless path) once per
 //! form × dock × level, and the colour token the HUD recorded for `session.end` while drawing it
 //! (`theme::record_ink`) must be `DANGER_TEXT`. A form that drew it in the neutral ink, or did not
 //! draw it at all, fails.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use gpui::{
@@ -34,8 +35,8 @@ impl Render for View {
     }
 }
 
-/// The colour token `session.end` was drawn in for `screen` on `form`, if it was drawn.
-fn end_ink(cx: &mut HeadlessAppContext, screen: &Screen, form: Form) -> Option<u32> {
+/// The colour token each action control was drawn in for `screen` on `form`, by element id.
+fn inks(cx: &mut HeadlessAppContext, screen: &Screen, form: Form) -> BTreeMap<String, u32> {
     let _ = photon::theme::take_inks();
     let screen = screen.clone();
     let handle = cx
@@ -61,8 +62,11 @@ fn end_ink(cx: &mut HeadlessAppContext, screen: &Screen, form: Form) -> Option<u
     cx.update_window(any, |_, window, _| window.remove_window())
         .expect("close the window");
     photon::theme::take_inks()
-        .get(elements::SESSION_END)
-        .copied()
+}
+
+/// The colour token `session.end` was drawn in for `screen` on `form`, if it was drawn.
+fn end_ink(cx: &mut HeadlessAppContext, screen: &Screen, form: Form) -> Option<u32> {
+    inks(cx, screen, form).get(elements::SESSION_END).copied()
 }
 
 fn main() {
@@ -124,4 +128,26 @@ fn main() {
         failures.join("\n")
     );
     assert_eq!(drawn, Form::ALL.len() * 4 * 3, "every case drawn");
+
+    // Sign out (owner decision 3): the account menu's item, open, on every form.
+    let menu = photon::fixtures::all()
+        .into_iter()
+        .find(|fixture| fixture.name == "frame-account-menu")
+        .expect("the account menu fixture")
+        .screen;
+    let mut failures = Vec::new();
+    for form in Form::ALL {
+        match inks(&mut cx, &menu, form).get(elements::FRAME_SIGN_OUT) {
+            Some(&ink) if ink == tokens::DANGER_TEXT => {}
+            Some(ink) => failures.push(format!(
+                "{form:?}: Sign out drawn in {ink:#010x}, not the danger colour"
+            )),
+            None => failures.push(format!("{form:?}: Sign out not drawn")),
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "Sign out drawn neutral or not at all:\n{}",
+        failures.join("\n")
+    );
 }
