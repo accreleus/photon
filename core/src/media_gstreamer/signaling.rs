@@ -696,6 +696,11 @@ pub(super) fn apply_answer_actions(
                 local_description_set = true;
             }
             SignalingAction::SendAnswer { sdp, .. } if local_description_set => {
+                crate::log_line!(
+                    "photon-gstreamer: {} answer epoch={epoch} {}",
+                    peer.as_str(),
+                    sdp_brief(&sdp)
+                );
                 signal_tx
                     .send(OutgoingSignal {
                         message: Message::Text(serde_json::to_string(&SignalingFrame::Answer {
@@ -752,9 +757,33 @@ pub(crate) struct RecoveryState {
     /// out the host's `takeover_rate_limited` window, and every restart would spend it. See
     /// [`crate::media_candidate::CandidateCommand::HoldIceRestarts`].
     pub(super) held_until: Arc<Mutex<Option<Instant>>>,
+    /// When the last recovery completed, while its attempts are still owed (#36 follow-up). A
+    /// completed recovery returns its attempts only once the peer has stayed up for
+    /// [`Self::budget_restored_after`]; until then the next outage continues the same count. So a
+    /// link that flaps `Failed` → `Connected` → `Failed` runs out of attempts and reaches
+    /// `RecoveryExhausted` instead of re-arming for ever.
+    pub(super) restored_at: Arc<Mutex<Option<Instant>>>,
+    /// See [`Self::restored_at`]. [`RECOVERY_BUDGET_RESTORED_AFTER`] outside tests.
+    pub(super) budget_restored_after: Duration,
 }
 
+/// How long a peer must stay up after a recovery before that recovery's attempts are returned
+/// (#36 follow-up). Longer than one whole ladder of attempts, so a link that comes back for a few
+/// seconds between drops cannot reset its own budget.
+pub(super) const RECOVERY_BUDGET_RESTORED_AFTER: Duration = Duration::from_secs(30);
+
 impl RecoveryState {
+    /// Return a completed recovery's attempts if the peer has stayed up long enough since.
+    pub(super) fn restore_budget_if_stable(&self) {
+        let Ok(mut restored_at) = self.restored_at.lock() else {
+            return;
+        };
+        if restored_at.is_some_and(|at| at.elapsed() >= self.budget_restored_after) {
+            *restored_at = None;
+            self.attempts.store(0, Ordering::SeqCst);
+        }
+    }
+
     /// Whether a hold is in force now.
     pub(super) fn held(&self) -> bool {
         self.held_until
@@ -774,8 +803,35 @@ impl RecoveryState {
             attempts: Arc::new(AtomicU64::new(0)),
             deferred: Arc::new(AtomicBool::new(false)),
             held_until: Arc::new(Mutex::new(None)),
+            restored_at: Arc::new(Mutex::new(None)),
+            budget_restored_after: RECOVERY_BUDGET_RESTORED_AFTER,
         }
     }
+}
+
+/// What tells one negotiation from another, for the log: the `o=` session id and version, the
+/// first ICE ufrag, the first fingerprint's last bytes and the first `a=ssrc`. Nothing secret
+/// (no `ice-pwd`), and short enough for every offer and answer.
+pub(super) fn sdp_brief(sdp: &str) -> String {
+    let first = |prefix: &str| {
+        sdp.lines()
+            .find_map(|line| line.trim().strip_prefix(prefix))
+            .unwrap_or("-")
+            .trim()
+            .to_owned()
+    };
+    let origin = first("o=");
+    let origin: Vec<&str> = origin.split_whitespace().collect();
+    let fingerprint = first("a=fingerprint:");
+    let tail = fingerprint.len().saturating_sub(8);
+    format!(
+        "o={}/{} ufrag={} fp=..{} ssrc={}",
+        origin.get(1).unwrap_or(&"-"),
+        origin.get(2).unwrap_or(&"-"),
+        first("a=ice-ufrag:"),
+        fingerprint.get(tail..).unwrap_or("-"),
+        first("a=ssrc:").split_whitespace().next().unwrap_or("-"),
+    )
 }
 
 /// Read the `a=mid:` of one m-line out of a webrtcbin SDP property.
@@ -828,11 +884,11 @@ pub(super) fn arm_recovery_attempt(
     pending_remote_ice: &Arc<Mutex<Vec<IceCandidate>>>,
     observer: Option<&Arc<dyn SessionObserver>>,
     telemetry: Option<&CandidateTelemetry>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     if !recovery.signaling_available.load(Ordering::SeqCst) {
         // No socket to ask on. Remember the drop rather than lose it; see `deferred`.
         recovery.deferred.store(true, Ordering::SeqCst);
-        return Ok(());
+        return Ok(false);
     }
     if recovery.held() {
         // Policy is waiting out `takeover_rate_limited` on this peer and will ask for the restart
@@ -843,7 +899,22 @@ pub(super) fn arm_recovery_attempt(
             "photon-gstreamer: {} restart_ice held while the host's takeover window passes",
             peer.as_str()
         );
-        return Ok(());
+        return Ok(false);
+    }
+    recovery.restore_budget_if_stable();
+    if recovery.attempts.load(Ordering::SeqCst) as u32 >= recovery.config.ice_restart_attempts {
+        // A link that keeps dropping inside the window a recovery's attempts are owed for has
+        // spent the budget (#36 follow-up). Send nothing; the deadline, due now, makes the next
+        // service tick report `RecoveryExhausted` once, as a ladder that ran out does.
+        if let Ok(mut deadline) = recovery.deadline.lock() {
+            *deadline = Some(Instant::now());
+        }
+        crate::log_line!(
+            "photon-gstreamer: {} dropped again within {} s of its last recovery; no attempts left",
+            peer.as_str(),
+            recovery.budget_restored_after.as_secs(),
+        );
+        return Ok(false);
     }
     let attempt = recovery.attempts.fetch_add(1, Ordering::SeqCst) + 1;
     remote_description_set.store(false, Ordering::SeqCst);
@@ -908,7 +979,7 @@ pub(super) fn arm_recovery_attempt(
         recovery.config.ice_restart_timeout.as_millis(),
         backoff.as_millis(),
     );
-    Ok(())
+    Ok(true)
 }
 
 /// Observe the transport's nominated ICE pair directly. GStreamer's aggregate connection and ICE
@@ -979,7 +1050,11 @@ pub(super) fn complete_recovery(
     if let Ok(mut deadline) = recovery.deadline.lock() {
         *deadline = None;
     }
-    let attempts = recovery.attempts.swap(0, Ordering::SeqCst);
+    // The attempts stay spent until the peer has stayed up (#36 follow-up); see `restored_at`.
+    let attempts = recovery.attempts.load(Ordering::SeqCst);
+    if let Ok(mut restored_at) = recovery.restored_at.lock() {
+        *restored_at = Some(Instant::now());
+    }
     let elapsed_ms = recovery
         .started
         .lock()
@@ -1723,12 +1798,13 @@ mod tests {
         );
     }
 
-    /// A recovery that succeeds returns the whole budget, so a later, unrelated outage gets a
-    /// full allowance rather than inheriting the last one's.
+    /// A recovery that succeeds returns the whole budget once the peer has stayed up, so a later,
+    /// unrelated outage gets a full allowance rather than inheriting the last one's.
     #[test]
-    fn completing_recovery_returns_the_budget() {
+    fn completing_recovery_returns_the_budget_once_the_peer_stays_up() {
         let config = crate::media_candidate::CandidateConfig::default();
-        let (pipeline, mut signal_rx, _output) = recovery_fixture(config);
+        let (mut pipeline, mut signal_rx, output) = recovery_fixture(config);
+        pipeline.recovery.budget_restored_after = Duration::ZERO;
 
         assert!(pipeline.request_restart_ice().unwrap());
         assert!(complete_recovery(
@@ -1737,10 +1813,64 @@ mod tests {
             pipeline.telemetry.as_ref(),
             &pipeline.recovery,
         ));
-        assert_eq!(pipeline.recovery.attempts.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            pipeline.recovery.attempts.load(Ordering::SeqCst),
+            1,
+            "owed until the peer has stayed up"
+        );
 
         assert!(pipeline.request_restart_ice().unwrap());
         assert_eq!(restart_frames(&mut signal_rx), 2);
+        let attempts: Vec<u32> = std::mem::take(&mut output.lock().unwrap().events)
+            .iter()
+            .filter_map(|event| match event {
+                CandidateEvent::RecoveryAttempt { attempt, .. } => Some(*attempt),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(attempts, vec![1, 1], "a full allowance again");
+    }
+
+    /// #36 follow-up: a link that flaps `Failed` → `Connected` → `Failed` inside the window a
+    /// recovery's attempts are owed for spends one budget, then reports `RecoveryExhausted`
+    /// instead of re-arming for ever.
+    #[test]
+    fn a_link_that_keeps_flapping_runs_out_of_attempts() {
+        let config = crate::media_candidate::CandidateConfig {
+            ice_restart_attempts: 2,
+            ..Default::default()
+        };
+        let (pipeline, mut signal_rx, output) = recovery_fixture(config);
+        let reconnect = || {
+            assert!(peer_connected(
+                PeerConnectionId::Audio,
+                &pipeline.observer,
+                pipeline.telemetry.as_ref(),
+                &pipeline.recovery,
+            ));
+        };
+
+        assert!(pipeline.request_restart_ice().unwrap());
+        reconnect();
+        assert!(pipeline.request_restart_ice().unwrap());
+        reconnect();
+        assert!(
+            !pipeline.request_restart_ice().unwrap(),
+            "the third drop inside the window has nothing left to spend"
+        );
+        assert_eq!(restart_frames(&mut signal_rx), 2, "exactly the budget");
+        let terminal = pipeline.service().unwrap_err();
+        assert!(terminal.to_string().contains("2 attempts"), "{terminal}");
+        assert!(
+            output.lock().unwrap().events.iter().any(|event| matches!(
+                event,
+                CandidateEvent::RecoveryExhausted {
+                    peer: PeerConnection::Audio,
+                    attempts: 2
+                }
+            )),
+            "policy hears it ran out"
+        );
     }
 
     /// #34: a `Connected` while a recovery attempt is out completes it (budget returned, the
@@ -1766,7 +1896,9 @@ mod tests {
             &pipeline.recovery,
         ));
         assert!(!pipeline.recovery.active.load(Ordering::SeqCst));
-        assert_eq!(pipeline.recovery.attempts.load(Ordering::SeqCst), 0);
+        // Spent until the peer has stayed up for a while (#36 follow-up).
+        assert_eq!(pipeline.recovery.attempts.load(Ordering::SeqCst), 1);
+        assert!(pipeline.recovery.restored_at.lock().unwrap().is_some());
         assert!(pipeline.recovery.deadline.lock().unwrap().is_none());
         let events = output.lock().unwrap().events.clone();
         assert!(
