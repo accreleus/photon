@@ -1316,19 +1316,14 @@ impl PeerPipeline {
         )
     }
 
-    /// Media reached this peer connection (#64): see [`RecoveryState::media_heard`].
-    pub(super) fn media_heard(&self) {
-        self.recovery.media_heard();
-    }
-
     /// #64: if this peer connection reported `Failed` and has heard no media for longer than the
     /// host's ICE outlives an outage ([`RecoveryState::host_ice_lost`]), end its recovery now
     /// instead of waiting out the `restart_ice` attempts still left: the deadline is made due, so
     /// the next [`Self::service`] reports `RecoveryExhausted` and policy rebuilds the peer
     /// connections. Covers an attempt already in flight, and a `Connected` from libnice that
     /// completed one with nothing arriving. Not while signaling is being replaced (the
-    /// re-attach's open asks again, and this runs then) or while a `takeover_rate_limited`
-    /// window is held. Returns whether it did.
+    /// re-attach's open resumes it, and the next tick decides) or while a `takeover_rate_limited`
+    /// window is held. Returns whether it decided so now (once per decision).
     pub(super) fn end_recovery_if_host_ice_lost(&self) -> bool {
         if !self.recovery.signaling_available.load(Ordering::SeqCst)
             || self.recovery.held()
@@ -1336,11 +1331,12 @@ impl PeerPipeline {
         {
             return false;
         }
+        let newly = !self.recovery.rebuild_due.swap(true, Ordering::SeqCst);
         self.recovery.active.store(true, Ordering::SeqCst);
         if let Ok(mut deadline) = self.recovery.deadline.lock() {
             *deadline = Some(Instant::now());
         }
-        true
+        newly
     }
 
     /// Send no `restart_ice` of this peer's own accord for `duration` (ACC-40). See
@@ -1366,8 +1362,10 @@ impl PeerPipeline {
     /// event and from the terminal error this returns (review item 8).
     pub(super) fn escalate_recovery(&self) -> anyhow::Result<()> {
         let spent = self.recovery.attempts.load(Ordering::SeqCst) as u32;
-        // #64: once the host's ICE has failed too, the attempts left cannot help either.
-        let host_ice_lost = self.recovery.host_ice_lost();
+        // #64: once the host's ICE has failed too, the attempts left cannot help either. The
+        // latch carries a decision the engine already took, whatever was heard since.
+        let host_ice_lost =
+            self.recovery.rebuild_due.load(Ordering::SeqCst) || self.recovery.host_ice_lost();
         if host_ice_lost || spent >= self.recovery.config.ice_restart_attempts {
             if let Some(telemetry) = &self.telemetry {
                 telemetry.event(CandidateEvent::RecoveryExhausted {
@@ -1441,6 +1439,7 @@ impl PeerPipeline {
         }
         self.recovery.active.store(false, Ordering::SeqCst);
         self.recovery.offer_received();
+        self.recovery.rebuild_due.store(false, Ordering::SeqCst);
         self.recovery.attempts.store(0, Ordering::SeqCst);
         if let Ok(mut restored_at) = self.recovery.restored_at.lock() {
             *restored_at = None;
