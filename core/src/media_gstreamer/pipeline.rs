@@ -76,6 +76,11 @@ pub(super) struct PeerPipeline {
     /// the window in which asking the host to restart ICE makes it re-offer into an outstanding
     /// `create-answer`.
     pub(super) answer_sent: Arc<AtomicBool>,
+    /// Every local candidate this peer gathered, for a restart answer to send again (#61).
+    pub(super) local_candidates: Arc<Mutex<Vec<IceCandidate>>>,
+    /// Answers sent on this peer connection: the first one's candidates are trickled as they
+    /// are gathered, every later one's are sent again from `local_candidates` (#61).
+    pub(super) answers_sent: Arc<AtomicU64>,
 }
 
 /// Configure a `webrtcbin` element's STUN/TURN servers from the coordinates the control plane
@@ -282,6 +287,8 @@ impl PeerPipeline {
         let remote_description_set = Arc::new(AtomicBool::new(false));
         let pending_remote_ice = Arc::new(Mutex::new(Vec::new()));
         let recovery = RecoveryState::new(config);
+        let local_candidates: Arc<Mutex<Vec<IceCandidate>>> = Arc::new(Mutex::new(Vec::new()));
+        let ice_cache = local_candidates.clone();
         let ice_tx = signal_tx.clone();
         let ice_driver = driver.clone();
         let ice_fatal = fatal_tx.clone();
@@ -298,6 +305,9 @@ impl PeerPipeline {
                         sdp_mid: mid_for_mline(_webrtc, "local-description", index),
                         sdp_mline_index: Some(index),
                     };
+                    if let Ok(mut cache) = ice_cache.lock() {
+                        cache.push(candidate.clone());
+                    }
                     let actions = ice_driver
                         .lock()
                         .map_err(|_| anyhow::anyhow!("signaling driver lock poisoned"))?
@@ -391,6 +401,8 @@ impl PeerPipeline {
             offer_in_flight: Arc::new(AtomicBool::new(false)),
             queued_offer: Arc::new(Mutex::new(None)),
             answer_sent: Arc::new(AtomicBool::new(false)),
+            local_candidates,
+            answers_sent: Arc::new(AtomicU64::new(0)),
             peer,
             pipeline,
             webrtc,
@@ -849,6 +861,8 @@ impl PeerPipeline {
             offer_in_flight: self.offer_in_flight.clone(),
             queued_offer: self.queued_offer.clone(),
             answer_sent: self.answer_sent.clone(),
+            local_candidates: self.local_candidates.clone(),
+            answers_sent: self.answers_sent.clone(),
         }
     }
 
