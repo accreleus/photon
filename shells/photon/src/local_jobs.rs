@@ -98,7 +98,7 @@ impl LocalJobs {
     /// quitting has begun).
     pub fn flush(&self, budget: Duration) -> bool {
         self.mark()
-            .is_some_and(|done| done.recv_timeout(budget).is_ok())
+            .is_some_and(|done| quasar_client_core::thread::recv_timeout(&done, budget).is_ok())
     }
 
     /// Queue a marker behind every job queued so far: the receiver hears once they have all run,
@@ -118,12 +118,8 @@ impl LocalJobs {
     /// whether the queue drained in time. For quitting only.
     pub fn finish(&self, budget: Duration) -> bool {
         self.close();
-        match self
-            .finished
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .recv_timeout(budget)
-        {
+        let finished = self.finished.lock().unwrap_or_else(PoisonError::into_inner);
+        match quasar_client_core::thread::recv_timeout(&finished, budget) {
             Ok(()) | Err(RecvTimeoutError::Disconnected) => true,
             Err(RecvTimeoutError::Timeout) => false,
         }

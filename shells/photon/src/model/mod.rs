@@ -792,7 +792,7 @@ impl Backgrounding {
                     let left = self
                         .session_deadline
                         .saturating_duration_since(Instant::now());
-                    if detached.recv_timeout(left).is_err() {
+                    if quasar_client_core::thread::recv_timeout(&detached, left).is_err() {
                         crate::log_line!(
                             "photon: the detach had not run on the worker within the budget"
                         );
@@ -805,7 +805,7 @@ impl Backgrounding {
                 let left = self
                     .session_deadline
                     .saturating_duration_since(Instant::now());
-                match released.recv_timeout(left) {
+                match quasar_client_core::thread::recv_timeout(&released, left) {
                     Ok(SessionRelease {
                         had_session: false,
                         hold: HostHold::Free,
@@ -826,9 +826,9 @@ impl Backgrounding {
                 }
             }
         };
-        let storage_written = self
-            .storage
-            .is_some_and(|written| written.recv_timeout(self.budget.storage).is_ok());
+        let storage_written = self.storage.is_some_and(|written| {
+            quasar_client_core::thread::recv_timeout(&written, self.budget.storage).is_ok()
+        });
         let outcome = Backgrounded {
             session,
             storage_written,
