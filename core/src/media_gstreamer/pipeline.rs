@@ -367,6 +367,11 @@ impl PeerPipeline {
                     }
                     gst_webrtc::WebRTCPeerConnectionState::Disconnected
                     | gst_webrtc::WebRTCPeerConnectionState::Failed => {
+                        if state == gst_webrtc::WebRTCPeerConnectionState::Failed {
+                            // #64: whether a `restart_ice` can still help is the outage's length
+                            // (`RecoveryState::host_ice_lost`), decided where the ladder arms.
+                            state_recovery.ice_failed.store(true, Ordering::SeqCst);
+                        }
                         if !state_recovery.active.swap(true, Ordering::SeqCst) {
                             arm_recovery_attempt(
                                 peer,
@@ -1311,6 +1316,33 @@ impl PeerPipeline {
         )
     }
 
+    /// Media reached this peer connection (#64): see [`RecoveryState::media_heard`].
+    pub(super) fn media_heard(&self) {
+        self.recovery.media_heard();
+    }
+
+    /// #64: if this peer connection reported `Failed` and has heard no media for longer than the
+    /// host's ICE outlives an outage ([`RecoveryState::host_ice_lost`]), end its recovery now
+    /// instead of waiting out the `restart_ice` attempts still left: the deadline is made due, so
+    /// the next [`Self::service`] reports `RecoveryExhausted` and policy rebuilds the peer
+    /// connections. Covers an attempt already in flight, and a `Connected` from libnice that
+    /// completed one with nothing arriving. Not while signaling is being replaced (the
+    /// re-attach's open asks again, and this runs then) or while a `takeover_rate_limited`
+    /// window is held. Returns whether it did.
+    pub(super) fn end_recovery_if_host_ice_lost(&self) -> bool {
+        if !self.recovery.signaling_available.load(Ordering::SeqCst)
+            || self.recovery.held()
+            || !self.recovery.host_ice_lost()
+        {
+            return false;
+        }
+        self.recovery.active.store(true, Ordering::SeqCst);
+        if let Ok(mut deadline) = self.recovery.deadline.lock() {
+            *deadline = Some(Instant::now());
+        }
+        true
+    }
+
     /// Send no `restart_ice` of this peer's own accord for `duration` (ACC-40). See
     /// [`crate::media_candidate::CandidateCommand::HoldIceRestarts`].
     pub(super) fn hold_restarts(&self, duration: Duration) {
@@ -1334,16 +1366,23 @@ impl PeerPipeline {
     /// event and from the terminal error this returns (review item 8).
     pub(super) fn escalate_recovery(&self) -> anyhow::Result<()> {
         let spent = self.recovery.attempts.load(Ordering::SeqCst) as u32;
-        if spent >= self.recovery.config.ice_restart_attempts {
+        // #64: once the host's ICE has failed too, the attempts left cannot help either.
+        let host_ice_lost = self.recovery.host_ice_lost();
+        if host_ice_lost || spent >= self.recovery.config.ice_restart_attempts {
             if let Some(telemetry) = &self.telemetry {
                 telemetry.event(CandidateEvent::RecoveryExhausted {
                     peer: candidate_peer(self.peer),
                     attempts: spent,
                 });
             }
-            self.diagnose(format!(
-                "ICE recovery exhausted after {spent} attempts; reattach is a policy decision"
-            ));
+            self.diagnose(if host_ice_lost {
+                format!(
+                    "ICE failed with no media for {} s after {spent} attempts; the host cannot restart ICE, so new peer connections are a policy decision",
+                    self.recovery.host_ice_lost_after.as_secs()
+                )
+            } else {
+                format!("ICE recovery exhausted after {spent} attempts; reattach is a policy decision")
+            });
             return Err(anyhow::Error::new(RecoveryExhaustedStop {
                 peer: self.peer,
                 attempts: spent,

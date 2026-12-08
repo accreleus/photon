@@ -812,12 +812,34 @@ pub(crate) struct RecoveryState {
     /// it holding an offer no answer matched. On one socket a request can only be lost with the
     /// socket, so sending it again cannot help either.
     pub(super) restart_unanswered: Arc<AtomicBool>,
+    /// This peer connection reported `Failed` and no media has been heard on it since (#64).
+    /// libnice reports `Failed` for short drops too, and repairs those by itself, so this alone
+    /// does not decide anything; see [`Self::host_ice_lost`].
+    pub(super) ice_failed: Arc<AtomicBool>,
+    /// When media was last heard on this peer connection: the engine's tick sets it while the
+    /// video branch's RTP count moves (#64). `None` until it first does, and never set for the
+    /// audio peer, whose recovery keeps the `restart_ice` ladder.
+    pub(super) media_heard_at: Arc<Mutex<Option<Instant>>>,
+    /// See [`Self::host_ice_lost`]. [`HOST_ICE_LOST_AFTER`] outside tests.
+    pub(super) host_ice_lost_after: Duration,
 }
 
 /// How long a peer must stay up after a recovery before that recovery's attempts are returned
 /// (#36 follow-up). Longer than one whole ladder of attempts, so a link that comes back for a few
 /// seconds between drops cannot reset its own budget.
 pub(super) const RECOVERY_BUDGET_RESTORED_AFTER: Duration = Duration::from_secs(30);
+
+/// How long a peer connection that reported `Failed` may go without media before its recovery
+/// skips `restart_ice` and goes straight to new peer connections (#64, accreleus/quasar#1775).
+///
+/// The host's ICE fails on consent expiry, about 29 s into an outage, and the host never restarts
+/// ICE (its `webrtcbin` ignores `ice-restart` and keeps its credentials), so after that only new
+/// peer connections recover. Before it, libnice repairs a short drop on its own: the 10 s lab
+/// drops report `Failed` on this side and still come back in place, which is why `Failed` alone
+/// does not decide. A little under the host's window, so a drop that outlasts it is not first
+/// spent on `restart_ice` attempts that cannot work; a drop that ends between the two pays for
+/// one rebuild it might not have needed, which still recovers.
+pub(super) const HOST_ICE_LOST_AFTER: Duration = Duration::from_secs(25);
 
 impl RecoveryState {
     /// Return a completed recovery's attempts if the peer has stayed up long enough since.
@@ -853,7 +875,32 @@ impl RecoveryState {
             restored_at: Arc::new(Mutex::new(None)),
             budget_restored_after: RECOVERY_BUDGET_RESTORED_AFTER,
             restart_unanswered: Arc::new(AtomicBool::new(false)),
+            ice_failed: Arc::new(AtomicBool::new(false)),
+            media_heard_at: Arc::new(Mutex::new(None)),
+            host_ice_lost_after: HOST_ICE_LOST_AFTER,
         }
+    }
+
+    /// Media arrived on this peer connection: whatever `Failed` it reported is behind it (#64).
+    pub(super) fn media_heard(&self) {
+        if let Ok(mut heard) = self.media_heard_at.lock() {
+            *heard = Some(Instant::now());
+        }
+        self.ice_failed.store(false, Ordering::SeqCst);
+    }
+
+    /// The peer connection reported `Failed` and has heard no media for
+    /// [`Self::host_ice_lost_after`]: the host's ICE has failed too, `restart_ice` on this peer
+    /// connection cannot bring it back, and only new peer connections can (#64). `false` before
+    /// any media was heard: the first-frame watchdogs own a peer that never played.
+    pub(super) fn host_ice_lost(&self) -> bool {
+        self.ice_failed.load(Ordering::SeqCst)
+            && self
+                .media_heard_at
+                .lock()
+                .ok()
+                .and_then(|heard| *heard)
+                .is_some_and(|heard| heard.elapsed() >= self.host_ice_lost_after)
     }
 
     /// An `offer` or an `error` for this peer arrived, its recovery completed, or the socket was
@@ -952,6 +999,23 @@ pub(super) fn arm_recovery_attempt(
         crate::log_line!(
             "photon-gstreamer: {} restart_ice held while the host's takeover window passes",
             peer.as_str()
+        );
+        return Ok(false);
+    }
+    if recovery.host_ice_lost() {
+        // #64: no `restart_ice` can repair this peer connection now. Send nothing and count
+        // nothing; the deadline, due now, makes the next service tick report
+        // `RecoveryExhausted`, and policy's next rung is new peer connections.
+        if let Ok(mut deadline) = recovery.deadline.lock() {
+            *deadline = Some(Instant::now());
+        }
+        if let Some(observer) = observer {
+            observer.on_conn_event(ConnEvent::IceDrop(peer));
+        }
+        crate::log_line!(
+            "photon-gstreamer: {} ICE failed with no media for {} s; no restart_ice, new peer connections next",
+            peer.as_str(),
+            recovery.host_ice_lost_after.as_secs(),
         );
         return Ok(false);
     }
@@ -1923,6 +1987,165 @@ mod tests {
             )),
             "policy needs an explicit exhaustion signal: {events:?}"
         );
+    }
+
+    /// What the peer-connection-state handler does on `Failed` (#64), then on any drop.
+    fn report_failed(pipeline: &PeerPipeline) -> bool {
+        pipeline.recovery.ice_failed.store(true, Ordering::SeqCst);
+        if pipeline.recovery.active.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        arm_recovery_attempt(
+            pipeline.peer,
+            &pipeline.recovery,
+            &pipeline.signal_tx,
+            &pipeline.driver,
+            &pipeline.remote_description_set,
+            &pipeline.pending_remote_ice,
+            None,
+            None,
+        )
+        .unwrap()
+    }
+
+    fn exhaustions(output: &Arc<Mutex<CandidateOutput>>) -> Vec<u32> {
+        std::mem::take(&mut output.lock().unwrap().events)
+            .iter()
+            .filter_map(|event| match event {
+                CandidateEvent::RecoveryExhausted { attempts, .. } => Some(*attempts),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// #64 (accreleus/quasar#1775): a peer connection that reports `Failed` after its media has
+    /// been silent for longer than the host's ICE outlives an outage sends no `restart_ice` (the
+    /// host cannot restart ICE) and reports `RecoveryExhausted` at the next service, with its
+    /// whole budget unspent, so policy rebuilds the peer connections at once.
+    #[test]
+    fn failed_after_the_hosts_window_goes_straight_to_new_peer_connections() {
+        let config = crate::media_candidate::CandidateConfig {
+            ice_restart_attempts: 3,
+            ..Default::default()
+        };
+        let (mut pipeline, mut signal_rx, output) = recovery_fixture(config);
+        pipeline.recovery.host_ice_lost_after = Duration::ZERO;
+        pipeline.media_heard();
+
+        assert!(!report_failed(&pipeline), "no attempt is issued");
+        assert_eq!(restart_frames(&mut signal_rx), 0, "no restart_ice is sent");
+        assert_eq!(pipeline.recovery.attempts.load(Ordering::SeqCst), 0);
+
+        let terminal = pipeline.service().unwrap_err();
+        assert!(
+            terminal
+                .downcast_ref::<super::super::pipeline::RecoveryExhaustedStop>()
+                .is_some(),
+            "a stop policy answers with new peer connections, not a failure: {terminal:?}"
+        );
+        assert_eq!(exhaustions(&output), vec![0]);
+        assert_eq!(restart_frames(&mut signal_rx), 0);
+    }
+
+    /// #64, the other branch: libnice reports `Failed` for short drops too and repairs them, and
+    /// the host's ICE is still alive then. A `Failed` with media heard recently keeps the
+    /// `restart_ice` ladder, its budget and its one-unanswered-request rule.
+    #[test]
+    fn failed_inside_the_hosts_window_keeps_the_restart_ice_ladder() {
+        let config = crate::media_candidate::CandidateConfig {
+            ice_restart_attempts: 2,
+            ice_restart_timeout: Duration::from_millis(1),
+            ice_restart_backoff: Duration::ZERO,
+            ..Default::default()
+        };
+        let (pipeline, mut signal_rx, output) = recovery_fixture(config);
+        pipeline.media_heard();
+
+        assert!(report_failed(&pipeline), "the first rung is a restart_ice");
+        assert_eq!(restart_frames(&mut signal_rx), 1);
+        assert!(!pipeline.end_recovery_if_host_ice_lost());
+        std::thread::sleep(Duration::from_millis(5));
+        pipeline.service().unwrap();
+        assert_eq!(
+            restart_frames(&mut signal_rx),
+            0,
+            "the second attempt rides on the unanswered first"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        pipeline.service().unwrap_err();
+        assert_eq!(
+            exhaustions(&output),
+            vec![2],
+            "the budget is spent as before"
+        );
+    }
+
+    /// #64: a `Disconnected` (no `Failed`) after a long silence is transient loss: the ladder.
+    #[test]
+    fn a_long_silence_without_failed_keeps_the_restart_ice_ladder() {
+        let (mut pipeline, mut signal_rx, _output) =
+            recovery_fixture(crate::media_candidate::CandidateConfig::default());
+        pipeline.recovery.host_ice_lost_after = Duration::ZERO;
+        pipeline.media_heard();
+
+        assert!(pipeline.request_restart_ice().unwrap());
+        assert_eq!(restart_frames(&mut signal_rx), 1);
+        assert!(!pipeline.end_recovery_if_host_ice_lost());
+    }
+
+    /// #64: media heard after a `Failed` (libnice reported it late, after the path came back)
+    /// clears it, and a `Failed` on a peer that never played leaves it to the first-frame
+    /// watchdogs.
+    #[test]
+    fn media_after_failed_or_none_at_all_does_not_rebuild() {
+        let (mut pipeline, _signal_rx, _output) =
+            recovery_fixture(crate::media_candidate::CandidateConfig::default());
+        pipeline.recovery.host_ice_lost_after = Duration::ZERO;
+
+        pipeline.recovery.ice_failed.store(true, Ordering::SeqCst);
+        assert!(!pipeline.recovery.host_ice_lost(), "never played");
+
+        pipeline.media_heard();
+        assert!(!pipeline.recovery.host_ice_lost(), "media since the Failed");
+        pipeline.recovery.ice_failed.store(true, Ordering::SeqCst);
+        assert!(pipeline.recovery.host_ice_lost());
+    }
+
+    /// #64: the outage can outlast the host's window after the ladder has started, or after
+    /// libnice's `Connected` completed an attempt with nothing arriving. The engine's tick ends
+    /// the recovery then, whatever attempts remain; not while signaling is being replaced or a
+    /// `takeover_rate_limited` window is held.
+    #[test]
+    fn the_tick_ends_a_recovery_once_the_hosts_window_has_passed() {
+        let config = crate::media_candidate::CandidateConfig {
+            ice_restart_attempts: 5,
+            ..Default::default()
+        };
+        let (mut pipeline, mut signal_rx, output) = recovery_fixture(config);
+        pipeline.media_heard();
+        assert!(report_failed(&pipeline));
+        assert_eq!(restart_frames(&mut signal_rx), 1);
+        // libnice's `Connected` completes the attempt, but nothing arrives.
+        assert!(complete_recovery(
+            pipeline.peer,
+            &(Arc::new(SilentObserver) as Arc<dyn SessionObserver>),
+            None,
+            &pipeline.recovery,
+        ));
+        pipeline.service().unwrap();
+
+        pipeline.recovery.host_ice_lost_after = Duration::ZERO;
+        pipeline.hold_restarts(Duration::from_secs(60));
+        assert!(!pipeline.end_recovery_if_host_ice_lost(), "held");
+        pipeline.release_restart_hold();
+        pipeline.suspend_signaling();
+        assert!(!pipeline.end_recovery_if_host_ice_lost(), "no socket");
+        pipeline.resume_signaling();
+
+        assert!(pipeline.end_recovery_if_host_ice_lost());
+        pipeline.service().unwrap_err();
+        assert_eq!(exhaustions(&output), vec![0]);
+        assert_eq!(restart_frames(&mut signal_rx), 0);
     }
 
     /// #49 / quasar#1774: requests made while the path is down queue in the socket and reach the
