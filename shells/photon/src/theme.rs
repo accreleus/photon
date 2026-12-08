@@ -850,6 +850,28 @@ pub fn take_rings() -> std::collections::BTreeSet<String> {
     RINGS.with(|rings| std::mem::take(&mut *rings.borrow_mut()))
 }
 
+// The colour token each action control was drawn in since the last `take_inks`, by element id
+// (snapshot builds only): `tests/destructive.rs` asserts a destructive action is never drawn
+// neutral on any form.
+#[cfg(feature = "snapshots")]
+thread_local! {
+    static INKS: std::cell::RefCell<std::collections::BTreeMap<String, u32>> = Default::default();
+}
+
+/// Record that the control `id` was drawn in the colour token `ink` (snapshot builds only).
+pub fn record_ink(id: &str, ink: u32) {
+    #[cfg(feature = "snapshots")]
+    INKS.with(|inks| inks.borrow_mut().insert(id.to_owned(), ink));
+    #[cfg(not(feature = "snapshots"))]
+    let _ = (id, ink);
+}
+
+/// The colour tokens action controls were drawn in since the last call, by id, and forget them.
+#[cfg(feature = "snapshots")]
+pub fn take_inks() -> std::collections::BTreeMap<String, u32> {
+    INKS.with(|inks| std::mem::take(&mut *inks.borrow_mut()))
+}
+
 // Where each ringed control was laid out in the frame drawn last, by element id (automation
 // builds only): the pilot's `pointer` clicks the centre of one with real mouse events, so a click
 // goes through GPUI's hit test as a person's does (owner review 2026-11-26: the avatar menu's

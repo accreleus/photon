@@ -80,6 +80,13 @@ path = "tests/element_ids.rs"
 harness = false
 required-features = ["snapshots"]
 
+# A destructive action is never drawn neutral: End session on every form × dock × level.
+[[test]]
+name = "destructive"
+path = "tests/destructive.rs"
+harness = false
+required-features = ["snapshots"]
+
 # VoiceOver evidence: the key screens' accessibility tree dumped and checked (names, roles,
 # reading order, alerts and statuses) against `docs/evidence/a11y-tree`.
 [[test]]
