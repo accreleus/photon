@@ -846,8 +846,8 @@ where
     // is diagnosis, not telemetry, and it belongs in a log an operator turned on deliberately.
     let audio_trace = std::env::var_os("QUASAR_AUDIO_TRACE").is_some_and(|value| value != "0");
     let mut ticker = tokio::time::interval(STATS_POLL_INTERVAL);
-    // The video branch's RTP count at the last tick (#64): a change is media heard.
-    let mut last_video_packets: Option<u64> = None;
+    // What the ticks have seen of the video peer's media (#64).
+    let mut video_heard = signaling::MediaHeard::default();
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut next_playout_eval = crate::playout::EVAL_INTERVAL;
     // NEEDS CORE #3: the last (elapsed, cumulative bytes) reading webrtcbin's `get-stats` reported
@@ -1280,21 +1280,22 @@ where
                         send_input(&input_channel, &ping);
                     }
                 }
-                // #64: media on the video branch, socket or no socket, so an outage's length
-                // survives an in-place re-attach. A peer that reported `Failed` and has heard
-                // nothing for longer than the host's ICE lasts goes to new peer connections now,
-                // in this tick's `service`, rather than through `restart_ice` attempts that
-                // cannot work.
-                if let Some(flow) = video.video_flow() {
-                    if flow.rtp_packets > 0 && last_video_packets != Some(flow.rtp_packets) {
-                        video.media_heard();
-                    }
-                    last_video_packets = Some(flow.rtp_packets);
-                }
-                if video.end_recovery_if_host_ice_lost() {
+                // #64: media on the video peer (RTP or input pongs), socket or no socket, so an
+                // outage's length survives an in-place re-attach. A peer that reported `Failed`
+                // and has heard nothing for longer than the host's ICE lasts goes to new peer
+                // connections now, in this tick's `service`, rather than through `restart_ice`
+                // attempts that cannot work.
+                video_heard.observe(
+                    video.video_flow().map(|flow| flow.rtp_packets),
+                    input_probe.answered(),
+                    &video.recovery,
+                );
+                if video_heard.may_end_recovery(&video.recovery)
+                    && video.end_recovery_if_host_ice_lost()
+                {
                     crate::log_line!(
                         "photon-gstreamer: video ICE failed and nothing heard for {} s; new peer connections",
-                        signaling::HOST_ICE_LOST_AFTER.as_secs(),
+                        video.recovery.host_ice_lost_after.as_secs(),
                     );
                 }
                 video.service()?;

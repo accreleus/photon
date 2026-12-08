@@ -817,9 +817,14 @@ pub(crate) struct RecoveryState {
     /// does not decide anything; see [`Self::host_ice_lost`].
     pub(super) ice_failed: Arc<AtomicBool>,
     /// When media was last heard on this peer connection: the engine's tick sets it while the
-    /// video branch's RTP count moves (#64). `None` until it first does, and never set for the
-    /// audio peer, whose recovery keeps the `restart_ice` ladder.
+    /// video branch's RTP count or the input channel's pongs move ([`MediaHeard`], #64). `None`
+    /// until it first does, and never set for the audio peer, whose recovery keeps the
+    /// `restart_ice` ladder.
     pub(super) media_heard_at: Arc<Mutex<Option<Instant>>>,
+    /// The engine decided this recovery ends in new peer connections (#64). Latched so the
+    /// service tick that escalates acts on that decision even if media is heard in between, and
+    /// so the decision is logged once. Cleared when a recovery completes or signaling resumes.
+    pub(super) rebuild_due: Arc<AtomicBool>,
     /// See [`Self::host_ice_lost`]. [`HOST_ICE_LOST_AFTER`] outside tests.
     pub(super) host_ice_lost_after: Duration,
 }
@@ -840,6 +845,40 @@ pub(super) const RECOVERY_BUDGET_RESTORED_AFTER: Duration = Duration::from_secs(
 /// spent on `restart_ice` attempts that cannot work; a drop that ends between the two pays for
 /// one rebuild it might not have needed, which still recovers.
 pub(super) const HOST_ICE_LOST_AFTER: Duration = Duration::from_secs(25);
+
+/// What the engine's tick has seen of the video peer's media (#64): the branch's RTP count and
+/// the input channel's pongs. Either moving is media heard on that peer connection: a static
+/// screen sends no RTP but its pongs keep coming, as [`super::telemetry::VideoWatch`] also
+/// assumes. Kept by the engine loop, socket or no socket, so an outage's length survives an
+/// in-place re-attach.
+#[derive(Debug, Default)]
+pub(super) struct MediaHeard {
+    packets: Option<u64>,
+    pongs: u64,
+}
+
+impl MediaHeard {
+    /// One tick's reading: tell `recovery` if anything arrived since the last one.
+    pub(super) fn observe(&mut self, packets: Option<u64>, pongs: u64, recovery: &RecoveryState) {
+        let packets_moved = packets.is_some_and(|now| now > 0 && self.packets != Some(now));
+        let pongs_moved = pongs != self.pongs;
+        if packets.is_some() {
+            self.packets = packets;
+        }
+        self.pongs = pongs;
+        if packets_moved || pongs_moved {
+            recovery.media_heard();
+        }
+    }
+
+    /// Whether this tick may end a recovery in new peer connections (#64): a recovery is in
+    /// flight, or the input channel has answered before, so its silence means something. A peer
+    /// that has had neither (no channel yet, a recovery completed on `Connected`) is left to
+    /// the ladder and the silence watch, which needs the same proof.
+    pub(super) fn may_end_recovery(&self, recovery: &RecoveryState) -> bool {
+        self.pongs > 0 || recovery.active.load(Ordering::SeqCst)
+    }
+}
 
 impl RecoveryState {
     /// Return a completed recovery's attempts if the peer has stayed up long enough since.
@@ -877,6 +916,7 @@ impl RecoveryState {
             restart_unanswered: Arc::new(AtomicBool::new(false)),
             ice_failed: Arc::new(AtomicBool::new(false)),
             media_heard_at: Arc::new(Mutex::new(None)),
+            rebuild_due: Arc::new(AtomicBool::new(false)),
             host_ice_lost_after: HOST_ICE_LOST_AFTER,
         }
     }
@@ -1006,6 +1046,7 @@ pub(super) fn arm_recovery_attempt(
         // #64: no `restart_ice` can repair this peer connection now. Send nothing and count
         // nothing; the deadline, due now, makes the next service tick report
         // `RecoveryExhausted`, and policy's next rung is new peer connections.
+        recovery.rebuild_due.store(true, Ordering::SeqCst);
         if let Ok(mut deadline) = recovery.deadline.lock() {
             *deadline = Some(Instant::now());
         }
@@ -1181,6 +1222,8 @@ pub(super) fn complete_recovery(
     }
     // A drop the socket outage swallowed has come back on its own: nothing is owed.
     recovery.deferred.store(false, Ordering::SeqCst);
+    // A rebuild decided on is re-decided by the next tick if nothing arrives (#64).
+    recovery.rebuild_due.store(false, Ordering::SeqCst);
     // The path is back. A request the host never answered (absorbed, or ignored) must not keep
     // the next outage from asking at all (#49 review).
     recovery.offer_received();
@@ -2030,7 +2073,7 @@ mod tests {
         };
         let (mut pipeline, mut signal_rx, output) = recovery_fixture(config);
         pipeline.recovery.host_ice_lost_after = Duration::ZERO;
-        pipeline.media_heard();
+        pipeline.recovery.media_heard();
 
         assert!(!report_failed(&pipeline), "no attempt is issued");
         assert_eq!(restart_frames(&mut signal_rx), 0, "no restart_ice is sent");
@@ -2059,7 +2102,7 @@ mod tests {
             ..Default::default()
         };
         let (pipeline, mut signal_rx, output) = recovery_fixture(config);
-        pipeline.media_heard();
+        pipeline.recovery.media_heard();
 
         assert!(report_failed(&pipeline), "the first rung is a restart_ice");
         assert_eq!(restart_frames(&mut signal_rx), 1);
@@ -2086,7 +2129,7 @@ mod tests {
         let (mut pipeline, mut signal_rx, _output) =
             recovery_fixture(crate::media_candidate::CandidateConfig::default());
         pipeline.recovery.host_ice_lost_after = Duration::ZERO;
-        pipeline.media_heard();
+        pipeline.recovery.media_heard();
 
         assert!(pipeline.request_restart_ice().unwrap());
         assert_eq!(restart_frames(&mut signal_rx), 1);
@@ -2105,7 +2148,7 @@ mod tests {
         pipeline.recovery.ice_failed.store(true, Ordering::SeqCst);
         assert!(!pipeline.recovery.host_ice_lost(), "never played");
 
-        pipeline.media_heard();
+        pipeline.recovery.media_heard();
         assert!(!pipeline.recovery.host_ice_lost(), "media since the Failed");
         pipeline.recovery.ice_failed.store(true, Ordering::SeqCst);
         assert!(pipeline.recovery.host_ice_lost());
@@ -2122,7 +2165,7 @@ mod tests {
             ..Default::default()
         };
         let (mut pipeline, mut signal_rx, output) = recovery_fixture(config);
-        pipeline.media_heard();
+        pipeline.recovery.media_heard();
         assert!(report_failed(&pipeline));
         assert_eq!(restart_frames(&mut signal_rx), 1);
         // libnice's `Connected` completes the attempt, but nothing arrives.
@@ -2143,6 +2186,88 @@ mod tests {
         pipeline.resume_signaling();
 
         assert!(pipeline.end_recovery_if_host_ice_lost());
+        assert!(
+            !pipeline.end_recovery_if_host_ice_lost(),
+            "decided once, logged once"
+        );
+        pipeline.service().unwrap_err();
+        // `resume_signaling` returned the attempt; none was spent after it.
+        assert_eq!(exhaustions(&output), vec![0]);
+        assert_eq!(restart_frames(&mut signal_rx), 0);
+    }
+
+    fn heard_ago(pipeline: &PeerPipeline, ago: Duration) {
+        *pipeline.recovery.media_heard_at.lock().unwrap() =
+            Some(Instant::now().checked_sub(ago).expect("uptime"));
+    }
+
+    /// #64: the cut-off is the outage's length against [`HOST_ICE_LOST_AFTER`], 25 s.
+    #[test]
+    fn the_hosts_window_is_twenty_five_seconds_of_silence() {
+        let (pipeline, _signal_rx, _output) =
+            recovery_fixture(crate::media_candidate::CandidateConfig::default());
+        assert_eq!(pipeline.recovery.host_ice_lost_after, HOST_ICE_LOST_AFTER);
+        assert_eq!(HOST_ICE_LOST_AFTER, Duration::from_secs(25));
+        pipeline.recovery.ice_failed.store(true, Ordering::SeqCst);
+        heard_ago(&pipeline, Duration::from_secs(24));
+        assert!(!pipeline.recovery.host_ice_lost(), "inside the window");
+        heard_ago(&pipeline, Duration::from_secs(26));
+        assert!(pipeline.recovery.host_ice_lost(), "past it");
+    }
+
+    /// #64 review: a static screen sends no RTP, but its input pongs are media heard on the video
+    /// peer connection. After `Failed` then libnice's `Connected` on such a screen, the pongs
+    /// clear the `Failed` and nothing is rebuilt.
+    #[test]
+    fn pongs_on_a_static_screen_are_media_heard() {
+        let (mut pipeline, _signal_rx, _output) =
+            recovery_fixture(crate::media_candidate::CandidateConfig::default());
+        pipeline.recovery.host_ice_lost_after = Duration::from_secs(1);
+        let mut heard = MediaHeard::default();
+        heard.observe(Some(500), 10, &pipeline.recovery);
+        heard_ago(&pipeline, Duration::from_secs(30));
+        pipeline.recovery.ice_failed.store(true, Ordering::SeqCst);
+
+        // RTP still, a pong arrived: heard.
+        heard.observe(Some(500), 11, &pipeline.recovery);
+        assert!(!pipeline.recovery.ice_failed.load(Ordering::SeqCst));
+        assert!(!pipeline.end_recovery_if_host_ice_lost());
+
+        // Neither moves: not heard.
+        pipeline.recovery.ice_failed.store(true, Ordering::SeqCst);
+        heard_ago(&pipeline, Duration::from_secs(30));
+        heard.observe(Some(500), 11, &pipeline.recovery);
+        assert!(pipeline.recovery.host_ice_lost());
+        assert!(
+            heard.may_end_recovery(&pipeline.recovery),
+            "pongs were seen"
+        );
+    }
+
+    /// #64 review: with no pong ever seen and no recovery in flight, silence proves nothing (the
+    /// silence watch needs the same proof), so the tick does not end anything.
+    #[test]
+    fn no_pongs_and_no_recovery_in_flight_ends_nothing() {
+        let (pipeline, _signal_rx, _output) =
+            recovery_fixture(crate::media_candidate::CandidateConfig::default());
+        let mut heard = MediaHeard::default();
+        heard.observe(Some(500), 0, &pipeline.recovery);
+        assert!(!heard.may_end_recovery(&pipeline.recovery));
+        pipeline.recovery.active.store(true, Ordering::SeqCst);
+        assert!(heard.may_end_recovery(&pipeline.recovery));
+    }
+
+    /// #64 review: once the engine decided on new peer connections, media heard before the
+    /// escalating service (the same tick) does not turn it back into a `restart_ice`.
+    #[test]
+    fn a_decided_rebuild_is_not_undone_by_media_before_the_service() {
+        let (mut pipeline, mut signal_rx, output) =
+            recovery_fixture(crate::media_candidate::CandidateConfig::default());
+        pipeline.recovery.host_ice_lost_after = Duration::ZERO;
+        pipeline.recovery.media_heard();
+        pipeline.recovery.ice_failed.store(true, Ordering::SeqCst);
+        assert!(pipeline.end_recovery_if_host_ice_lost());
+        pipeline.recovery.media_heard();
         pipeline.service().unwrap_err();
         assert_eq!(exhaustions(&output), vec![0]);
         assert_eq!(restart_frames(&mut signal_rx), 0);
