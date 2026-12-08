@@ -59,7 +59,7 @@ pub use generated::{
     ProfilesResponse, ProfilesResponseConfidence, Role, Session, SessionEnvelope, SessionList,
     SessionState, SignalingCoords, SignalingEnvelope, StatsRequest, StatsRequestClient,
     StatsRequestSamplesItem, StatsRequestSamplesItemClientHealth, Stream, StreamExternalOwner,
-    Transport, TransportOptions, User,
+    Transport, TransportOptions, TransportPreference, User,
 };
 
 #[cfg(test)]

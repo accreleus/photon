@@ -185,7 +185,31 @@ async function compile(url) {
   return WebAssembly.compile(await response.arrayBuffer());
 }
 
+// --- the WebTransport developer switch ----------------------------------------------------------------
+// `?transport=webtransport` asks for WebTransport for this tab (as the web client's switch does);
+// `?transport=webrtc` drops it. Off by default: the session plays WebRTC.
+const TRANSPORT_KEY = "quasar.play.transport";
+if (params.get("transport") === "webtransport") sessionStorage.setItem(TRANSPORT_KEY, "webtransport");
+else if (params.has("transport")) sessionStorage.removeItem(TRANSPORT_KEY);
+
+/** With the switch on: whether this browser can play WebTransport media (WebTransport with
+ *  datagrams, WebCodecs H.264 and Opus); its answer, or null. */
+async function probeWebTransport() {
+  if (sessionStorage.getItem(TRANSPORT_KEY) !== "webtransport") return null;
+  if (typeof WebTransport !== "function" || typeof VideoDecoder !== "function" || typeof AudioDecoder !== "function") return null;
+  try {
+    const [video, audio] = await Promise.all([
+      VideoDecoder.isConfigSupported({ codec: "avc1.64002a", optimizeForLatency: true }),
+      AudioDecoder.isConfigSupported({ codec: "opus", sampleRate: 48000, numberOfChannels: 2 }),
+    ]);
+    return video.supported && audio.supported ? { h264: true, opus: true } : null;
+  } catch {
+    return null;
+  }
+}
+
 async function boot() {
+  const webTransport = probeWebTransport();
   // Everything the player needs starts at once: the module compiles and the faces download while
   // the renderer probe runs (each was preloaded by play.html already).
   const glueLoad = import(GLUE);
@@ -209,6 +233,8 @@ async function boot() {
     const [glue, fonts] = await Promise.all([glueLoad, fontsLoad]);
     if (leaving) return;
     globalThis.photonFonts = fonts;
+    const probe = await webTransport;
+    if (probe) globalThis.photonWebTransport = probe;
     media.install(glue);
     await glue.default({ module_or_path: module });
     media.start(glue);
