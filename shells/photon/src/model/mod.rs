@@ -2685,7 +2685,7 @@ impl AppModel {
             self.touch_off();
         }
         if self.mask_identity {
-            present::mask_identity(screen)
+            present::mask_identity(screen, self.identities())
         } else {
             screen
         }
@@ -2701,6 +2701,35 @@ impl AppModel {
 
     pub fn masks_identity(&self) -> bool {
         self.mask_identity
+    }
+
+    /// `text` as the privacy mode draws it: with the live server's and every saved server's
+    /// address replaced while the mode is on, unchanged otherwise (#39).
+    pub fn masked(&self, text: &str) -> String {
+        if self.mask_identity {
+            self.identities().hide(text)
+        } else {
+            text.to_owned()
+        }
+    }
+
+    /// The server addresses the privacy mode hides wherever a text quotes one: the live
+    /// runtime's, and every saved or set-aside server's (#39).
+    fn identities(&self) -> present::Identities {
+        let mut identities = present::Identities::default();
+        if let Some(runtime) = self.runtime() {
+            identities.learn(runtime.base_url());
+        }
+        let set_aside = self
+            .storage
+            .as_ref()
+            .map(|storage| storage.set_aside())
+            .unwrap_or_default();
+        for server in self.saved_servers().iter().chain(&set_aside) {
+            identities.learn(&server.url);
+            identities.learn(&server.name);
+        }
+        identities
     }
 
     // --- artwork and the automation driver -------------------------------------------------------

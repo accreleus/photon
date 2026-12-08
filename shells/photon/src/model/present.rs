@@ -190,14 +190,17 @@ pub const HIDDEN_SERVER: &str = "server hidden";
 /// What a masked text field shows (an address or an e-mail being typed).
 pub const HIDDEN_FIELD: &str = "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}";
 
-/// `screen` with every account, e-mail and server address it would draw masked: the fields that
-/// hold one are replaced outright, and any other text that quotes one (a problem, a notice, a
-/// certificate's names) has it replaced. For screenshots that must not show who or where.
-pub(super) fn mask_identity(screen: Screen) -> Screen {
-    // Everything identifying that the screen itself carries, longest first so a host inside its
-    // URL is replaced as part of the URL.
-    let mut known: Vec<String> = Vec::new();
-    let mut learn = |text: &str| {
+/// Every account, e-mail and server address a text may quote, to be replaced by
+/// [`HIDDEN_SERVER`]. Each one is known with its host and its bare host as well, so a host inside
+/// a URL is replaced as part of the URL.
+#[derive(Debug, Default)]
+pub(super) struct Identities {
+    known: Vec<String>,
+}
+
+impl Identities {
+    pub(super) fn learn(&mut self, text: &str) {
+        let known = &mut self.known;
         let text = text.trim();
         if text.len() >= 3 && !known.iter().any(|k| k == text) {
             known.push(text.to_owned());
@@ -212,7 +215,26 @@ pub(super) fn mask_identity(screen: Screen) -> Screen {
                 known.push(bare.to_owned());
             }
         }
-    };
+    }
+
+    /// `text` with every known identity replaced, longest first.
+    pub(super) fn hide(&self, text: &str) -> String {
+        let mut known: Vec<&String> = self.known.iter().collect();
+        known.sort_by_key(|k| std::cmp::Reverse(k.len()));
+        known.iter().fold(text.to_owned(), |text, k| {
+            text.replace(k.as_str(), HIDDEN_SERVER)
+        })
+    }
+}
+
+/// `screen` with every account, e-mail and server address it would draw masked: the fields that
+/// hold one are replaced outright, and any other text that quotes one (a problem, a notice, a
+/// certificate's names, a banner over the picture) has it replaced. `identities` are the ones
+/// the model knows (the live server and the saved ones, #39): a session screen draws no server
+/// field to learn one from, yet its problem can quote the request URL. For screenshots that must
+/// not show who or where.
+pub(super) fn mask_identity(screen: Screen, mut identities: Identities) -> Screen {
+    let mut learn = |text: &str| identities.learn(text);
     match &screen {
         Screen::Servers(servers) => {
             for row in servers.rows.iter().chain(&servers.set_aside) {
@@ -243,12 +265,7 @@ pub(super) fn mask_identity(screen: Screen) -> Screen {
         }
         Screen::Session(_) => {}
     }
-    known.sort_by_key(|k| std::cmp::Reverse(k.len()));
-    let hide = |text: &str| {
-        known.iter().fold(text.to_owned(), |text, k| {
-            text.replace(k.as_str(), HIDDEN_SERVER)
-        })
-    };
+    let hide = |text: &str| identities.hide(text);
     let hide_opt = |text: &Option<String>| text.as_deref().map(hide);
     let field = |text: &str| {
         if text.is_empty() {
@@ -335,6 +352,12 @@ pub(super) fn mask_identity(screen: Screen) -> Screen {
         Screen::Session(mut session) => {
             session.problem = hide_opt(&session.problem);
             session.detail = hide_opt(&session.detail);
+            if let Some(hud) = session.hud.as_mut() {
+                for alert in &mut hud.alerts {
+                    alert.title = hide(&alert.title);
+                    alert.message = hide(&alert.message);
+                }
+            }
             if let Some(card) = session.failure.as_mut() {
                 card.failure.detail = hide_opt(&card.failure.detail);
                 card.failure.message = hide(&card.failure.message);
@@ -939,5 +962,38 @@ fn session_screen(state: &PlayerState, session: &ActiveSession, captured: bool) 
         cues: Default::default(),
         touch: None,
         room: Default::default(),
+    }
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+
+    /// #39: a transport error quotes the request URL. With the server the model knows learned,
+    /// the address goes, whichever form it was saved in; the rest of the sentence stays.
+    #[test]
+    fn a_problem_quoting_the_request_url_hides_the_server() {
+        let error = "transport error: error sending request for url \
+                     (https://quasar.example:8443/v1/sessions/abc): tcp connect error";
+        for saved in [
+            "https://quasar.example:8443",
+            "https://quasar.example:8443/",
+            "quasar.example",
+        ] {
+            let mut identities = Identities::default();
+            identities.learn(saved);
+            let hidden = identities.hide(error);
+            assert!(!hidden.contains("quasar.example"), "{saved}: {hidden}");
+            assert!(
+                hidden.starts_with("transport error: error sending request"),
+                "{hidden}"
+            );
+            assert!(hidden.contains(HIDDEN_SERVER), "{hidden}");
+        }
+        assert_eq!(
+            Identities::default().hide(error),
+            error,
+            "nothing known, nothing changed"
+        );
     }
 }
