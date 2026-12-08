@@ -46,7 +46,7 @@ export function canvasElement() {
     canvas.id = "play-wt";
     Object.assign(canvas.style, {
       position: "fixed", inset: "0", zIndex: "0", width: "100%", height: "100%",
-      display: "none", background: "#000",
+      display: "none", background: "#000", objectFit: "contain",
     });
     const video = document.getElementById("play-video");
     document.body.insertBefore(canvas, video ?? document.body.firstChild);
@@ -121,16 +121,16 @@ export class WtSession {
   async connect() {
     if (this.closed) return;
     this.attempts += 1;
-    const hashes = this.coords.certHashes.map((h) => ({ algorithm: h.algorithm, value: base64Bytes(h.value) }));
     let wt;
     try {
+      const hashes = this.coords.certHashes.map((h) => ({ algorithm: h.algorithm, value: base64Bytes(h.value) }));
       wt = new WebTransport(this.coords.url, hashes.length ? { serverCertificateHashes: hashes } : {});
     } catch (error) {
       return this.fallBack("connect_failed", `WebTransport: ${error?.message ?? error}`);
     }
     this.connection = wt;
     wt.closed.then(
-      (info) => this.connectionClosed(wt, `closed (${info?.closeCode ?? "no code"}${info?.reason ? `: ${info.reason}` : ""})`),
+      (info) => this.connectionClosed(wt, `closed (${info?.closeCode ?? "no code"}${info?.reason ? `: ${info.reason}` : ""})`, info?.closeCode),
       (error) => this.connectionClosed(wt, `failed: ${error?.message ?? error}`),
     );
     let timer = 0;
@@ -152,6 +152,7 @@ export class WtSession {
       this.datagramWriter = (dg.writable ?? dg.createWritable()).getWriter();
       const hello = this.glue.photon_wt_open(this.gen, this.coords.token, this.coords.sessionId);
       await this.writer.write(hello.slice());
+      if (this.closed || this.stopping || wt !== this.connection) return;
       void this.readControl(wt, stream.readable.getReader());
       void this.readDatagrams(wt, dg.readable.getReader());
       clearInterval(this.ticker);
@@ -195,15 +196,22 @@ export class WtSession {
     }
   }
 
-  connectionClosed(wt, why) {
-    if (this.closed || wt !== this.connection) return;
+  connectionClosed(wt, why, code) {
+    if (this.closed || this.stopping || wt !== this.connection) return;
+    // Taken over or ended (§Bye and error): the close can beat the bye; either way, stop.
+    if (code === 4410 || code === 4404) {
+      void this.stop();
+      this.emit("close", code);
+      return;
+    }
     this.glue.photon_wt_transport_closed(this.gen, `the connection ${why}`);
     // No machine yet (the connection died before hello): no `closed` will come.
     if (!this.up && this.connection === wt && !this.writer) this.fallBack("connect_failed", `the connection ${why}`);
   }
 
   writeControl(bytes) {
-    this.writer?.write(bytes).catch(() => {});
+    if (!this.writer) return;
+    this.lastWrite = this.writer.write(bytes).catch(() => {});
   }
 
   writeDatagram(bytes) {
@@ -212,6 +220,7 @@ export class WtSession {
 
   /** A `hello_ack`: the first says the transport is up, in the terms the loader reads. */
   configured(ack) {
+    if (this.closed || this.stopping) return;
     const video = ack.video ?? {};
     this.media.configure({
       configId: ack.config_id,
@@ -222,7 +231,8 @@ export class WtSession {
       fps: video.fps,
       colorSpace: video.color_space ?? undefined,
     });
-    if (this.up) return;
+    // An unusable configuration falls back at once (decoder-unsupported).
+    if (this.up || this.closed || this.stopping) return;
     this.up = true;
     this.media.audioConfig(ack.audio
       ? { channels: ack.audio.channels, sampleRate: ack.audio.sample_rate, ptimeMs: ack.audio.ptime_ms }
@@ -317,9 +327,11 @@ export class WtSession {
     if (this.closed) return;
     const needsSignaling = performance.now() - this.attachedAt > SIGNALING_FRESH_MS;
     console.warn(`photon-web: WebTransport falls back to WebRTC (${reason}): ${cause}`);
-    this.stop(protocol ? 4400 : 0);
-    this.emit("wt-fallback", reason, cause, needsSignaling);
-    this.onFallBack(needsSignaling);
+    // Close first: no WebRTC before the WebTransport session is closed (§Falling back to WebRTC).
+    void this.stop(protocol ? 4400 : 0).then(() => {
+      this.emit("wt-fallback", reason, cause, needsSignaling);
+      this.onFallBack(needsSignaling);
+    });
   }
 
   input(text) {
@@ -331,9 +343,10 @@ export class WtSession {
     this.media.holdAudio(held);
   }
 
-  /** End it: `bye` (when connected), then close; the picture and sound go. Idempotent. */
+  /** End it: `bye` (when connected), then close; the picture and sound go. Idempotent; settles
+   *  once the connection is closed. */
   stop(code = 0) {
-    if (this.closed || this.stopping) return;
+    if (this.closed || this.stopping) return Promise.resolve();
     this.stopping = true;
     // The machine's bye goes out through `sendControl`; its `closed` then finds us closed.
     try {
@@ -346,11 +359,13 @@ export class WtSession {
     removeEventListener("pointerdown", this.resume, { capture: true });
     removeEventListener("keydown", this.resume, { capture: true });
     clearInterval(this.statsTimer);
-    const writer = this.writer;
-    const flushed = writer ? Promise.race([writer.ready.catch(() => {}), new Promise((r) => setTimeout(r, BYE_FLUSH_MS))]) : Promise.resolve();
-    void flushed.then(() => this.drop(code));
+    // The bye (the last control write) gets a moment to leave before the close.
+    const flushed = this.lastWrite
+      ? Promise.race([this.lastWrite, new Promise((r) => setTimeout(r, BYE_FLUSH_MS))])
+      : Promise.resolve();
     this.media.stop();
     const canvas = document.getElementById("play-wt");
     if (canvas) canvas.style.display = "none";
+    return flushed.then(() => this.drop(code));
   }
 }

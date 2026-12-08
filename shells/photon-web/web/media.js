@@ -514,6 +514,7 @@ class WebTransportSession {
     this.wt = null;
     if (needsSignaling) {
       this.awaitingSignaling = true;
+      place();
       return;
     }
     session = new Session({ ...this.attach, wt: undefined });
@@ -594,7 +595,7 @@ const media = {
    *  outside a user gesture is refused by the browser; the next press asks again. */
   lockPointer() {
     wantLock = true;
-    const canvas = document.querySelector("body > canvas");
+    const canvas = document.querySelector("body > canvas:not(#play-wt)");
     if (!canvas || document.pointerLockElement === canvas) return;
     try {
       const request = canvas.requestPointerLock({ unadjustedMovement: true });
@@ -624,7 +625,8 @@ function place() {
   const onWebTransport = session instanceof WebTransportSession;
   const video = videoElement();
   const canvas = document.getElementById("play-wt");
-  const shown = onWebTransport ? canvas : video;
+  // Between a fallback and its fresh signaling neither has a picture.
+  const shown = onWebTransport ? (session.awaitingSignaling ? null : canvas) : video;
   for (const element of [video, canvas]) {
     if (element && element !== shown) element.style.display = "none";
   }

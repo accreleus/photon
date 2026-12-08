@@ -159,7 +159,26 @@ test("a recovery frame is dropped after configure but decoded once the decoder h
   decoders[0].decodeQueueSize = 5;
   const dec = decoders[0];
   dec.init.output(new FakeFrame(dec.chunks[0].timestamp));
+});
+
+test("after a late skip a recovery frame ends the wait and deltas decode again", async () => {
+  const { media, decoders, advance } = rig();
+  media.configure(cfg());
+  await tick();
+  media.unit(u({ keyframe: true }));
+  const dec = decoders[0];
+  dec.init.output(new FakeFrame(dec.chunks[0].timestamp));
+  dec.decodeQueueSize = 5;
   media.unit(u());
+  advance(60);
+  media.unit(u()); // the skip: waiting now
+  dec.decodeQueueSize = 0;
+  const before = dec.chunks.length;
+  media.unit(u()); // a plain delta: dropped
+  assert.equal(dec.chunks.length, before);
+  media.unit(u({ recovery: true }));
+  media.unit(u());
+  assert.equal(dec.chunks.length, before + 2, "the recovery frame and the delta after it");
 });
 
 test("a backlog skips deltas to the next keyframe with need-keyframe late", async () => {

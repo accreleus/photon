@@ -187,9 +187,11 @@ export function createWtMedia(deps) {
     }
   }
 
-  function wantKey(reason) {
+  /** Wait for a keyframe. A skip (`late`) keeps the decoder and its picture, so a recovery frame
+   *  can still end the wait; a configure or a decoder error (`keepPicture` false) cannot. */
+  function wantKey(reason, keepPicture = reason === "late") {
     needKey = true;
-    decodedSinceConfigure = false;
+    if (!keepPicture) decodedSinceConfigure = false;
     askedKey = reason !== undefined;
     if (reason) {
       stats.keyframeWaits++;
@@ -290,7 +292,10 @@ export function createWtMedia(deps) {
       if (u.keyframe && !skipArmed) rearmAt ??= timestamp;
       if (needKey && !u.keyframe) {
         // A recovery frame refreshes the picture, but only on a decoder that has a picture to refresh.
-        if (!(u.recovery && decodedSinceConfigure)) {
+        // §Loss recovery 6: for the wait it is a keyframe: given as a delta, it ends the wait.
+        if (u.recovery && decodedSinceConfigure) {
+          needKey = false;
+        } else {
           stats.framesDropped++;
           if (!askedKey) {
             askedKey = true;
@@ -305,7 +310,7 @@ export function createWtMedia(deps) {
       const chunk = new EncodedVideoChunk({
         type: u.keyframe ? "key" : "delta",
         timestamp,
-        data: u.data.slice(), // u.data may view a SharedArrayBuffer
+        data: u.data, // already copied out of the module's shared memory (wt.js)
       });
       decodeStarts.set(timestamp, now());
       decoder.decode(chunk);

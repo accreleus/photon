@@ -97,7 +97,7 @@ test("the module's hello_ack announces the transport in the loader's terms", asy
   const { events } = session(t, g);
   connections.at(-1).up();
   await settle();
-  globalThis.photonWt.configured(7, JSON.stringify({ config_id: 0, video: { codec: "h264", width: 64, height: 64, fps: 60 }, audio: { channels: 2, sample_rate: 48000, ptime_ms: 10 } }));
+  globalThis.photonWt.configured(7, JSON.stringify({ config_id: 0, video: { codec: "h264", description_b64: "AWQAKv/hAAA=", width: 64, height: 64, fps: 60 }, audio: { channels: 2, sample_rate: 48000, ptime_ms: 10 } }));
   const kinds = events.map((e) => e[0]);
   for (const k of ["opened", "connected", "track", "channel"]) assert.ok(kinds.includes(k), k);
 });
@@ -123,6 +123,7 @@ test("a refusal falls back once, reported before WebRTC is attached", async (t) 
   await settle();
   globalThis.photonWt.closed(7, JSON.stringify({ fallback: "auth_failed", retry: false, cause: "x" }));
   globalThis.photonWt.closed(7, JSON.stringify({ fallback: "auth_failed", retry: false, cause: "x" }));
+  await settle();
   assert.deepEqual(events.filter((e) => e[0] === "wt-fallback").map((e) => e.slice(1, 2)), [["auth_failed"]]);
   assert.deepEqual(fallBacks, [false]);
 });
@@ -131,6 +132,8 @@ test("a connection that never comes up falls back as connect_timeout", async (t)
   const g = glue();
   const { events } = session(t, g);
   t.mock.timers.tick(10000);
+  await settle();
+  t.mock.timers.tick(100);
   await settle();
   assert.ok(events.some((e) => e[0] === "wt-fallback" && e[1] === "connect_timeout"), JSON.stringify(events));
 });

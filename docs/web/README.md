@@ -262,6 +262,10 @@ default: without the switch nothing changes.
   `TransportFallback`) and attaches the session's WebRTC signaling at once, or waits for fresh
   signaling when the launch's token is older than 45 s. A takeover or an ended session stops
   instead (4410 / 4404, as on signaling).
+- **Known limits.** The machine ticks on a page timer, which a hidden tab slows to about once a
+  second: feedback and pings stall there and the stream may be called lost and fall back to
+  WebRTC (a worker clock, as the web client's, is the fix). A pad sample that carries buttons
+  rides the control stream whether or not a button changed. No microphone, no PyroWave.
 
 ## What stage 1 does not reach yet (before the media engine)
 
