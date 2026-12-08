@@ -8,8 +8,8 @@
 # Writes a web root fragment to DIR (default target/play-web, under the repo):
 #
 #   DIR/play.html                     the document (no-cache; no inline script)
-#   DIR/play/assets/<name>-<hash>.*   everything it loads, content-hashed (immutable), each .js and
-#                                     .wasm with precompressed .br and .gz siblings
+#   DIR/play/assets/<name>-<hash>.*   everything it loads, content-hashed (immutable), each .js,
+#                                     .wasm and .ttf with precompressed .br and .gz siblings
 #
 # Copy DIR's contents into the server's web root (beside the React app's index.html), or serve
 # DIR with scripts/web/serve-play.py.
@@ -150,6 +150,18 @@ sed -e "s#@GLUE@#/play/assets/$GLUE_NAME#g" "$CRATE/web/worker.js" > "$STAGE/wor
 WORKER_NAME="worker-$(hash_of "$STAGE/worker.js").js"
 cp "$STAGE/worker.js" "$ASSETS/$WORKER_NAME"
 
+# The faces the canvas draws with (src/fonts.rs): photon's own, and IBM Plex Sans for the body.
+FONT_URLS=()
+FONT_PRELOADS=""
+for face in "$REPO_ROOT"/shells/photon/resources/fonts/{Sora-Regular,Sora-SemiBold,GeistMono-Regular,GeistMono-Medium,GeistMono-SemiBold,Michroma-Regular}.ttf \
+            "$CRATE"/assets/fonts/IBMPlexSans-{Regular,SemiBold}.ttf; do
+    [ -f "$face" ] || die "no font $face"
+    name="font-$(basename "$face" .ttf)-$(hash_of "$face").ttf"
+    cp "$face" "$ASSETS/$name"
+    FONT_URLS+=("/play/assets/$name")
+    FONT_PRELOADS+="<link rel=\"preload\" href=\"/play/assets/$name\" as=\"fetch\" crossorigin>"
+done
+
 ROUTES_NAME="routes-$(hash_of "$CRATE/web/routes.js").js"
 MEDIA_NAME="media-$(hash_of "$CRATE/web/media.js").js"
 cp "$CRATE/web/media.js" "$ASSETS/$MEDIA_NAME"
@@ -158,19 +170,20 @@ cp "$CRATE/web/routes.js" "$ASSETS/$ROUTES_NAME"
 sed -e "s#@GLUE@#/play/assets/$GLUE_NAME#g" -e "s#@WASM@#/play/assets/$WASM_NAME#g" \
     -e "s#@ROUTES@#/play/assets/$ROUTES_NAME#g" -e "s#@WORKER@#/play/assets/$WORKER_NAME#g" \
     -e "s#@FIXTURES@#$FIXTURES_FLAG#g" -e "s#@MEDIA@#/play/assets/$MEDIA_NAME#g" \
-    "$CRATE/web/bootstrap.js" > "$STAGE/bootstrap.js"
+    -e "s#@FONTS@#${FONT_URLS[*]}#g" "$CRATE/web/bootstrap.js" > "$STAGE/bootstrap.js"
 BOOT_NAME="bootstrap-$(hash_of "$STAGE/bootstrap.js").js"
 cp "$STAGE/bootstrap.js" "$ASSETS/$BOOT_NAME"
 
 sed -e "s#@GLUE@#/play/assets/$GLUE_NAME#g" -e "s#@WASM@#/play/assets/$WASM_NAME#g" \
-    -e "s#@BOOTSTRAP@#/play/assets/$BOOT_NAME#g" "$CRATE/web/play.html" > "$OUT/play.html"
+    -e "s#@BOOTSTRAP@#/play/assets/$BOOT_NAME#g" -e "s#@FONT_PRELOADS@#$FONT_PRELOADS#g" \
+    "$CRATE/web/play.html" > "$OUT/play.html"
 
 # Nothing may be left unfilled, and nothing may be inline script.
-! grep -q '@[A-Z]*@' "$OUT/play.html" "$ASSETS/$BOOT_NAME" "$ASSETS/$WORKER_NAME" || die "an unfilled placeholder is left"
+! grep -q '@[A-Z_]*@' "$OUT/play.html" "$ASSETS/$BOOT_NAME" "$ASSETS/$WORKER_NAME" || die "an unfilled placeholder is left"
 if grep -i '<script' "$OUT/play.html" | grep -qv ' src='; then die "play.html has an inline script"; fi
 
 echo "==> precompress"
-for file in "$ASSETS"/*.js "$ASSETS"/*.wasm; do
+for file in "$ASSETS"/*.js "$ASSETS"/*.wasm "$ASSETS"/*.ttf; do
     brotli -q 11 -f -o "$file.br" "$file"
     gzip -9 -n -k -f "$file"
 done
@@ -178,7 +191,7 @@ done
 # --- report ------------------------------------------------------------------------------------
 size() { wc -c < "$1" | tr -d ' '; }
 printf '%-40s %12s %12s %12s\n' file raw gzip brotli
-for file in "$ASSETS"/*.wasm "$ASSETS"/*.js; do
+for file in "$ASSETS"/*.wasm "$ASSETS"/*.js "$ASSETS"/*.ttf; do
     printf '%-40s %12s %12s %12s\n' "$(basename "$file")" "$(size "$file")" "$(size "$file.gz")" "$(size "$file.br")"
 done
 echo "build-play: wrote $OUT (play.html, play/assets/)"

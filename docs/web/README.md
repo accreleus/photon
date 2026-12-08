@@ -17,7 +17,7 @@ decided and what was measured. Measured on this repo's Mac (Apple M5 Pro, macOS 
 | W4 | **Locks never block the page's thread** (`core::sync`, PR #27). | A contended std lock waits with `memory.atomic.wait32`, which browsers refuse on the page thread: the module trapped on about 1 cold start in 5 (artwork cache). Spinning on `try_lock` there fixed it (0 in 20). |
 | W5 | **The bootstrap decides every navigation; the module only reports.** | One place owns fallback, sign-in and the `/play` ↔ `/app` mapping, testable without a browser (`web/routes.test.mjs`). |
 | W6 | **Sign-in is the web app's.** The module reads `quasar.auth.token` from `localStorage` or `sessionStorage`, seeds in-memory storage with this origin, and photon restores it as a stored sign-in. Nothing is written back; nothing outlives the page. | Out of scope: login, setup, account. |
-| W7 | **Fonts compiled in** (photon's six faces plus IBM Plex Sans for the body, which a canvas cannot take from the platform). | `theme::load_fonts` reads the app bundle; a browser has none. 1.1 MB of the module; fetching them as separate hashed assets is a follow-up. |
+| W7 | **Fonts are separate assets** (photon's six faces plus IBM Plex Sans for the body, which a canvas cannot take from the platform): `play/assets/font-*-<hash>.ttf`, precompressed and immutable, preloaded by `play.html` and fetched by the bootstrap while the module compiles, handed to the module before it starts (`src/fonts.rs`). | `theme::load_fonts` reads the app bundle; a browser has none. Compiled in, they were 1.1 MB of the module (0.32 MB brotli), downloaded again with every build. Separate, a new build leaves them cached, and they download in parallel with the module, never after it. |
 
 ## Bundle (release, `wasm-opt -Oz`)
 
