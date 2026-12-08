@@ -39,9 +39,9 @@
 //! thread-safe by construction — so the element crosses safely and the paintable is only ever
 //! touched where it may be. Decoded frames never cross this boundary at all.
 
+use crate::timing::Instant;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
 
 use super::*;
 
@@ -1803,12 +1803,12 @@ impl super::wayland_present::PresentHooks for WaylandScanout {
         if let Some(latency) = &self.latency {
             if let Ok(mut instrument) = latency.lock() {
                 let age = if presented.monotonic {
-                    std::time::Duration::from_nanos(
+                    crate::timing::Duration::from_nanos(
                         super::wayland_present::monotonic_now_ns()
                             .saturating_sub(presented.presented_ns),
                     )
                 } else {
-                    std::time::Duration::ZERO
+                    crate::timing::Duration::ZERO
                 };
                 instrument.on_scanout(presented.presented_ns as f64 / 1e9, age);
                 if let Some(g2g_ms) = g2g_ms {
@@ -1832,7 +1832,7 @@ impl super::wayland_present::PresentHooks for WaylandScanout {
         }
         if let Some(latency) = &self.latency {
             if let Ok(mut instrument) = latency.lock() {
-                instrument.on_scanout(0.0, std::time::Duration::ZERO);
+                instrument.on_scanout(0.0, crate::timing::Duration::ZERO);
             }
         }
         if let Some(telemetry) = &self.telemetry {
@@ -2311,7 +2311,7 @@ mod tests {
     #[test]
     fn the_health_window_opens_on_the_first_frame_and_reports_after_a_second() {
         let base = Instant::now();
-        let at = |ms: u64| base + std::time::Duration::from_millis(ms);
+        let at = |ms: u64| base + crate::timing::Duration::from_millis(ms);
         let mut window = VideoHealthWindow::default();
         // The first frame opens the window against the decoder count it sees then.
         assert!(window.frame(at(0), None, None, 10, 0).is_none());
@@ -2353,7 +2353,7 @@ mod tests {
         assert!(window.frame(base, None, None, 0, 0).is_none());
         let line = window
             .frame(
-                base + std::time::Duration::from_millis(2500),
+                base + crate::timing::Duration::from_millis(2500),
                 None,
                 None,
                 3,
@@ -2698,8 +2698,8 @@ mod tests {
     /// that hangs reports a CI timeout instead of naming the bug.
     #[test]
     fn bringing_the_runtime_up_from_two_threads_cannot_deadlock() {
+        use crate::timing::Duration;
         use std::sync::mpsc;
-        use std::time::Duration;
 
         let (done_tx, done_rx) = mpsc::channel();
         for _ in 0..2 {

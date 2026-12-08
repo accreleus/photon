@@ -2,7 +2,7 @@
 //! its display link runs at, what follows a sign-in, in which order, what happens to a session
 //! when the app leaves the foreground, and whether this client can start a session at all.
 
-use std::time::{Duration, Instant};
+use crate::timing::{Duration, Instant};
 
 use super::{
     ActiveSession, AuthenticationState, Player, PlayerAction, PlayerState, MAX_STOP_ATTEMPTS,

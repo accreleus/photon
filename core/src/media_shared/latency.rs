@@ -74,10 +74,10 @@ impl FirstFrameClock {
     }
 }
 
+use crate::timing::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::collections::VecDeque;
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
 use std::sync::OnceLock;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 

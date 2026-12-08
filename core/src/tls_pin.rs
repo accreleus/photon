@@ -503,8 +503,8 @@ mod tests {
 
     fn now() -> UnixTime {
         UnixTime::since_unix_epoch(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+            crate::timing::SystemTime::now()
+                .duration_since(crate::timing::UNIX_EPOCH)
                 .unwrap(),
         )
     }
@@ -765,7 +765,7 @@ mod tests {
         let (ca, leaf) = issued_pair("photon.test");
         let verifier = ca_verifier(&ca);
         // Two years on: the CA is still within its window, the leaf's thirty days are long gone.
-        let later = UnixTime::since_unix_epoch(std::time::Duration::from_secs(
+        let later = UnixTime::since_unix_epoch(crate::timing::Duration::from_secs(
             now().as_secs() + 60 * 60 * 24 * 730,
         ));
 

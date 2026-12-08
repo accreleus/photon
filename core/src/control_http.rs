@@ -26,9 +26,14 @@
 //! says whether it was a refused certificate or an unreachable server: the fix for the first is a
 //! trust decision, for the second a retry.
 
+// In the browser build (#23) the blocking transport and the certificate review are compiled out
+// (the browser's own trust decides there); the types the shell names stay, and what only those
+// items use would warn.
+#![cfg_attr(target_family = "wasm", allow(unused_imports, dead_code))]
+
+use crate::timing::{Duration, Instant};
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider};
@@ -103,6 +108,7 @@ pub enum TransportSetupError {
 ///
 /// A player built over it must not outlive a change of trust: a shell that pins a certificate,
 /// revokes one or changes the address builds a new transport and a new player.
+#[cfg(not(target_family = "wasm"))] // blocking reqwest has no browser backend (#23)
 pub struct ControlTransport {
     /// `scheme://host[:port]`, no trailing slash; the core's paths (`/v1/…`) append to it.
     base: String,
@@ -115,6 +121,7 @@ pub struct ControlTransport {
 
 /// Hand-written: a derived `Debug` would print the client, which owns the TLS configuration (the
 /// pin) and is where a bearer token would sit if one were ever attached at this layer.
+#[cfg(not(target_family = "wasm"))] // blocking reqwest has no browser backend (#23)
 impl fmt::Debug for ControlTransport {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -125,6 +132,7 @@ impl fmt::Debug for ControlTransport {
     }
 }
 
+#[cfg(not(target_family = "wasm"))] // blocking reqwest has no browser backend (#23)
 impl ControlTransport {
     /// Build the transport for `server_url` under `trust`.
     ///
@@ -210,12 +218,14 @@ impl ControlTransport {
     }
 }
 
+#[cfg(not(target_family = "wasm"))] // blocking reqwest has no browser backend (#23)
 impl TransportBaseUrl for ControlTransport {
     fn transport_base_url(&self) -> String {
         self.base.clone()
     }
 }
 
+#[cfg(not(target_family = "wasm"))] // blocking reqwest has no browser backend (#23)
 impl HttpTransport for ControlTransport {
     fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
         let limit = *self
@@ -249,6 +259,7 @@ impl HttpTransport for ControlTransport {
     }
 }
 
+#[cfg(not(target_family = "wasm"))] // blocking reqwest has no browser backend (#23)
 impl ControlTransport {
     fn clear_failure(&self) {
         *self
@@ -259,6 +270,7 @@ impl ControlTransport {
 }
 
 /// Why [`send`] produced no response.
+#[cfg(not(target_family = "wasm"))] // blocking reqwest has no browser backend (#23)
 enum SendError {
     /// Below HTTP: DNS, connect, TLS, timeout, or the connection failing mid-body.
     Transport(TransportFailure),
@@ -270,6 +282,7 @@ enum SendError {
 ///
 /// The cap is enforced while reading, one bounded read past it at most, so a server that streams
 /// without end (or sends no `Content-Length`, or a false one) costs `max_body_bytes`, never more.
+#[cfg(not(target_family = "wasm"))] // blocking reqwest has no browser backend (#23)
 fn send(
     client: &reqwest::blocking::Client,
     base: &str,
@@ -316,6 +329,7 @@ fn send(
 }
 
 /// Read `response`'s body into memory, refusing it once it passes `limit` bytes.
+#[cfg(not(target_family = "wasm"))] // blocking reqwest has no browser backend (#23)
 fn read_capped(response: reqwest::blocking::Response, limit: usize) -> Result<Vec<u8>, SendError> {
     use std::io::Read;
     let mut body = Vec::new();
@@ -345,6 +359,7 @@ fn read_capped(response: reqwest::blocking::Response, limit: usize) -> Result<Ve
 
 /// Follow a redirect only when [`server_url::is_allowed_redirect`] allows it from the original
 /// request, for at most [`server_url::MAX_REDIRECTS`] hops; otherwise stop and return the `3xx`.
+#[cfg(not(target_family = "wasm"))] // blocking reqwest has no browser backend (#23)
 fn redirect_policy() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(|attempt| {
         // `previous()` holds the original request and every hop already followed.
@@ -362,6 +377,7 @@ fn redirect_policy() -> reqwest::redirect::Policy {
 
 /// Tell a refused certificate from everything else. The rustls error is looked for in the cause
 /// chain first; the rendered text is the fallback, because hyper sometimes flattens it.
+#[cfg(not(target_family = "wasm"))] // blocking reqwest has no browser backend (#23)
 fn classify(error: &reqwest::Error) -> TransportFailure {
     let mut rendered = error.to_string();
     let mut certificate = false;
@@ -484,6 +500,7 @@ impl ReviewError {
 ///    dropped afterwards; it never carries anything but this one request. The offer is refused
 ///    unless its fingerprint equals the leaf the handshake presented, because a pin of any other
 ///    certificate could never match.
+#[cfg(not(target_family = "wasm"))] // blocking reqwest has no browser backend (#23)
 pub fn review_certificate(server_url: &str) -> Result<CertificateReview, ReviewError> {
     let system_roots =
         tls_pin::client_config(&TrustPolicy::system_roots_only()).map_err(ReviewError::Rejected)?;
@@ -493,6 +510,7 @@ pub fn review_certificate(server_url: &str) -> Result<CertificateReview, ReviewE
 /// [`review_certificate`] with step 1's TLS configuration given. The public-root store is the
 /// only thing a test cannot reproduce locally (no public CA issues for `127.0.0.1`), so tests pass
 /// a configuration whose only root is their own CA; everything else is the same code.
+#[cfg(not(target_family = "wasm"))] // blocking reqwest has no browser backend (#23)
 fn review_with_system_roots(
     server_url: &str,
     system_roots: rustls::ClientConfig,
@@ -596,8 +614,8 @@ fn utc(unix: i64) -> String {
 }
 
 fn unix_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    crate::timing::SystemTime::now()
+        .duration_since(crate::timing::UNIX_EPOCH)
         .ok()
         .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
         .unwrap_or(i64::MAX)
@@ -609,6 +627,7 @@ fn unix_now() -> i64 {
 /// the code it was ported from did (`shells/linux/src/tls.rs` handshook a raw `TcpStream`). Through
 /// an `HTTPS_PROXY` the review would fail with the proxy's error and blame the server, or, through
 /// an intercepting proxy, offer the proxy's certificate for pinning.
+#[cfg(not(target_family = "wasm"))] // blocking reqwest has no browser backend (#23)
 fn review_client(tls: rustls::ClientConfig) -> Result<reqwest::blocking::Client, ReviewError> {
     reqwest::blocking::Client::builder()
         .no_proxy()
@@ -621,11 +640,13 @@ fn review_client(tls: rustls::ClientConfig) -> Result<reqwest::blocking::Client,
 }
 
 /// The throwaway transport for the offer request. Never handed to a control client.
+#[cfg(not(target_family = "wasm"))] // blocking reqwest has no browser backend (#23)
 struct OfferTransport {
     base: String,
     client: reqwest::blocking::Client,
 }
 
+#[cfg(not(target_family = "wasm"))] // blocking reqwest has no browser backend (#23)
 impl HttpTransport for OfferTransport {
     fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
         send(

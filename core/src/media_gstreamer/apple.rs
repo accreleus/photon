@@ -1590,8 +1590,8 @@ pub(crate) fn attach_video_tail(ctx: VideoTailContext) -> anyhow::Result<Vec<gst
             // Bench mode: the marker crop, read as the frame goes to the pacer (`bench_read`).
             if let Some(tap) = super::bench_tap() {
                 super::bench_read::offer(&tap, &surface, || {
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
+                    crate::timing::SystemTime::now()
+                        .duration_since(crate::timing::UNIX_EPOCH)
                         .map(|elapsed| elapsed.as_secs_f64() * 1000.0)
                         .unwrap_or(0.0)
                 });

@@ -35,6 +35,9 @@ artwork = ["http-client", "dep:image"]
 # harness built `--release` for measurement runs must still build. It never reaches a shipped app:
 # nothing but the harness and that debug-only shell feature turns it on.
 fake-engine = []
+# The browser build's worker threads (`crate::thread` over `wasm_thread`, #23). Only meaningful on
+# wasm32 built with atomics and shared memory (`shells/photon-web`); compiles nothing elsewhere.
+web-threads = ["dep:wasm_thread"]
 
 # NCR-05 GStreamer candidate: the Apple engine on macOS, and on iOS and tvOS over the official
 # GStreamer XCFramework's static archive (the same adapter; on iOS and tvOS its plugins are
@@ -292,6 +295,24 @@ wayland-client = { version = "0.31", optional = true }
 wayland-backend = { version = "0.3", optional = true, features = ["client_system"] }
 wayland-protocols = { version = "0.32", optional = true, features = ["client"] }
 libc = { version = "0.2", optional = true }
+
+# --- the browser build (wasm32-unknown-unknown, #23) -------------------------------------------
+# `crate::timing`'s clock (`performance.now()` / `Date.now()`), and the browser's entropy for
+# `ring` (rustls, always compiled for `tls_pin`) and `uuid`, plus the browser clock rustls-pki-types
+# reads. Nothing here is compiled for any native target.
+[target.'cfg(target_family = "wasm")'.dependencies]
+web-time = "1"
+getrandom02 = { package = "getrandom", version = "0.2", features = ["js"] }
+getrandom04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
+uuid = { version = "1", features = ["js"] }
+# `crate::thread`: Web Worker threads over shared memory (the version `gpui_web` uses), feature
+# `web-threads` only: the crate needs nightly features (a build with atomics, `shells/photon-web`).
+wasm_thread = { version = "0.3", features = ["es_modules"], optional = true }
+# `crate::logging` writes to the browser console there (stderr goes nowhere).
+web-sys = { version = "0.3", features = ["console"] }
+wasm-bindgen = "0.2"
+ring = { version = "0.17", features = ["wasm32_unknown_unknown_js"] }
+rustls-pki-types = { version = "1", features = ["web"] }
 
 # `build.rs` generates `core::ui`'s action registry from `design/semantics.json`.
 [build-dependencies]

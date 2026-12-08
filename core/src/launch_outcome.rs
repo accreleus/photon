@@ -9,7 +9,7 @@
 //! `error.code` plus the optional `error.reason`, and `reason` is an open string, so a value this
 //! build does not know is read as absent.
 
-use std::time::Duration;
+use crate::timing::Duration;
 
 use crate::player::ControlFailure;
 

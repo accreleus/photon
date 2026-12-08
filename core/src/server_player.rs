@@ -128,11 +128,11 @@ pub const fn platform_has_media_engine() -> bool {
 
 /// Per-process jitter seed, so clients refused together do not retry together.
 fn process_jitter_seed() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    crate::timing::SystemTime::now()
+        .duration_since(crate::timing::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_nanos() as u64)
         .unwrap_or(0)
-        ^ u64::from(std::process::id())
+        ^ u64::from(crate::thread::process_id())
 }
 
 #[cfg(test)]
@@ -323,10 +323,13 @@ mod tests {
             transport_fallback: None,
         });
         assert_eq!(in_session.heartbeat_interval(), SESSION_HEARTBEAT_INTERVAL);
-        assert_eq!(IDLE_HEARTBEAT_INTERVAL, std::time::Duration::from_secs(2));
+        assert_eq!(
+            IDLE_HEARTBEAT_INTERVAL,
+            crate::timing::Duration::from_secs(2)
+        );
         assert_eq!(
             SESSION_HEARTBEAT_INTERVAL,
-            std::time::Duration::from_millis(500)
+            crate::timing::Duration::from_millis(500)
         );
     }
 }

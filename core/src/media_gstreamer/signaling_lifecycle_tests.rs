@@ -483,8 +483,8 @@ fn drain_until(
     seen: &mut Vec<CandidateEvent>,
     done: impl Fn(&[CandidateEvent]) -> bool,
 ) -> bool {
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while std::time::Instant::now() < deadline {
+    let deadline = crate::timing::Instant::now() + Duration::from_secs(5);
+    while crate::timing::Instant::now() < deadline {
         seen.extend(candidate.drain().events);
         if done(seen) {
             return true;
