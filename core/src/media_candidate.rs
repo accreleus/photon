@@ -344,8 +344,9 @@ pub enum SdpRole {
 }
 
 /// What a replacement signaling socket asks the host for once it opens (`signaling.md`,
-/// §Mid-session reconnection). The engine keeps its peer connections either way; this says only
-/// whether it sends `restart_ice` on the new socket.
+/// §Mid-session reconnection). The engine keeps its peer connections for [`Self::InPlace`] and
+/// [`Self::RequestOffers`], which say only whether it sends `restart_ice` on the new socket;
+/// [`Self::Rebuild`] replaces them.
 ///
 /// The policy decides, because only the policy knows why the old socket went away.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -369,6 +370,16 @@ pub enum ReattachMode {
         /// Ask for an audio offer.
         audio: bool,
     },
+    /// "PeerConnection loss" (#49): the engine's in-place ICE ladder ran out
+    /// ([`CandidateEvent::RecoveryExhausted`]), so the peer connections it has cannot be repaired.
+    /// The engine drops them, builds new ones, and sends `restart_ice` for each on the new socket.
+    /// The host then serves it as a new peer (amendment 27): it replaces each `pc`'s transport
+    /// and sends one further offer, so ICE and DTLS start fresh. A `restart_ice` on the old peer
+    /// connections cannot do that: the host re-offers with the same credentials.
+    ///
+    /// An engine whose peer connections cannot be rebuilt asks for offers for both, as
+    /// [`Self::REQUEST_ALL`].
+    Rebuild,
 }
 
 impl ReattachMode {
@@ -382,6 +393,7 @@ impl ReattachMode {
     pub fn requests(self, peer: PeerConnection) -> bool {
         match (self, peer) {
             (ReattachMode::InPlace, _) => false,
+            (ReattachMode::Rebuild, _) => true,
             (ReattachMode::RequestOffers { video, .. }, PeerConnection::Video) => video,
             (ReattachMode::RequestOffers { audio, .. }, PeerConnection::Audio) => audio,
         }
@@ -424,8 +436,8 @@ pub enum CandidateCommand {
         peer: PeerConnection,
         duration_ms: u64,
     },
-    /// Re-point the attached engine at replacement signaling coordinates, keeping its peer
-    /// connections. `mode` says whether the new socket asks the host for offers.
+    /// Re-point the attached engine at replacement signaling coordinates. `mode` says whether
+    /// the new socket asks the host for offers, and whether the peer connections are rebuilt.
     Reattach {
         signaling: SignalingCoordinates,
         mode: ReattachMode,

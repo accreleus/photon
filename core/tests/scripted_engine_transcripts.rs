@@ -381,6 +381,12 @@ fn the_scripted_engine_classifies_closes_and_fences_epochs_as_the_reattach_trans
         let mut engine = ScriptedEngine::playing();
         let mut last_close: Option<CloseCode> = None;
         for step in steps(transcript) {
+            // The engine stops once its ladder has run out, its socket with it; what replaces it
+            // is a rebuild on a new socket (#49, "PeerConnection loss").
+            if step.as_str() == Some("ice_failed") {
+                engine.socket_open = false;
+                continue;
+            }
             if step.as_str() == Some("socket_open") {
                 let terminal = matches!(
                     last_close,

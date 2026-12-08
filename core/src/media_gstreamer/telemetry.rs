@@ -513,6 +513,13 @@ pub(super) const KEYFRAME_STALL_AFTER: Duration = Duration::from_secs(1);
 /// picture under a `playing` phase.
 pub(super) const VIDEO_SILENT_RESTART_AFTER: Duration = Duration::from_secs(15);
 
+/// How long keyframe requests may go unanswered (packets arrive, the decoder still makes
+/// nothing) before the engine escalates to the next rung, an ICE restart through the bounded
+/// ladder, and how often it asks again while that lasts (#49, review note on #50). A sender
+/// that ignores PLI/FIR would otherwise leave the picture frozen under `playing` for good.
+/// Five requests: one lost RTCP packet, or a slow encoder, is not a sender ignoring them.
+pub(super) const KEYFRAME_IGNORED_AFTER: Duration = Duration::from_secs(5);
+
 /// What [`VideoWatch::observe`] asks of the engine.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct VideoWatchAction {
@@ -520,6 +527,9 @@ pub(super) struct VideoWatchAction {
     pub(super) keyframe: bool,
     /// Nothing arrives at all while the peer reads connected: ask for an ICE restart.
     pub(super) restart: bool,
+    /// Keyframe requests have gone unanswered for [`KEYFRAME_IGNORED_AFTER`]: escalate to an ICE
+    /// restart through the ladder.
+    pub(super) keyframe_ignored: bool,
     /// Packets arrived and the decoder made frames of them since the last reading: the path
     /// works, whatever the peer's state says. A recovery in flight is complete.
     pub(super) flowing: bool,
@@ -533,7 +543,8 @@ pub(super) struct VideoWatchAction {
 /// next keyframe only when asked. RTP flows, the decoder outputs nothing, and the picture stays
 /// frozen. So when packets keep reaching the branch and no frame leaves the decoder for
 /// [`KEYFRAME_STALL_AFTER`], the engine asks for a keyframe (RTCP PLI/FIR), and again each
-/// [`KEYFRAME_STALL_AFTER`] until a frame comes out.
+/// [`KEYFRAME_STALL_AFTER`] until a frame comes out. A sender that ignores the requests for
+/// [`KEYFRAME_IGNORED_AFTER`] gets the next rung, an ICE restart through the ladder (#49).
 ///
 /// **A path with nothing on it.** libnice can keep a pair `Completed` while nothing arrives.
 /// When neither RTP nor an input-channel pong has arrived for [`VIDEO_SILENT_RESTART_AFTER`],
@@ -554,6 +565,8 @@ pub(super) struct VideoWatch {
     decoding_since: Option<Duration>,
     /// When anything (a packet or a pong) last arrived.
     heard_since: Option<Duration>,
+    /// When the first keyframe request of the current stall went out, or the last escalation.
+    keyframe_asked_since: Option<Duration>,
 }
 
 impl VideoWatch {
@@ -583,11 +596,21 @@ impl VideoWatch {
         if flow.decoded != last.decoded || !packets_arrived {
             // Frames are coming out, or there is nothing to decode: no stall to repair.
             self.decoding_since = Some(now);
+            if flow.decoded != last.decoded {
+                self.keyframe_asked_since = None;
+            }
         } else {
             let since = *self.decoding_since.get_or_insert(now);
             if now.saturating_sub(since) >= KEYFRAME_STALL_AFTER {
                 action.keyframe = true;
                 self.decoding_since = Some(now);
+                // The sender has had a whole interval of requests and sent nothing decodable:
+                // the next rung. Counted again from here, so it asks again an interval later.
+                let asked = *self.keyframe_asked_since.get_or_insert(now);
+                if now.saturating_sub(asked) >= KEYFRAME_IGNORED_AFTER {
+                    action.keyframe_ignored = true;
+                    self.keyframe_asked_since = Some(now);
+                }
             }
         }
         let heard_since = *self.heard_since.get_or_insert(now);
@@ -615,6 +638,48 @@ mod tests {
             access_units: decoded,
             decoded,
         })
+    }
+
+    /// #49, review note on #50: a sender that ignores keyframe requests gets the next rung. After
+    /// five seconds of unanswered requests the watch escalates to an ICE restart, and again five
+    /// seconds later while the stall lasts; a decoded frame ends it.
+    #[test]
+    fn ignored_keyframe_requests_escalate_to_a_restart() {
+        let mut watch = VideoWatch::default();
+        let at = Duration::from_secs;
+        watch.observe(flow(100, 10), 1, at(0));
+        let mut packets = 100;
+        let mut escalated_at = Vec::new();
+        for second in 1..=11 {
+            packets += 300;
+            let action = watch.observe(flow(packets, 10), 1 + second, at(second));
+            assert!(
+                action.keyframe,
+                "a keyframe is asked for each second ({second})"
+            );
+            assert!(!action.restart, "pongs keep coming: not a silence");
+            if action.keyframe_ignored {
+                escalated_at.push(second);
+            }
+        }
+        assert_eq!(
+            escalated_at,
+            vec![6, 11],
+            "five seconds after the first request, then each five"
+        );
+
+        // A frame decodes: the stall is over and the count starts again.
+        packets += 300;
+        let action = watch.observe(flow(packets, 11), 20, at(12));
+        assert!(!action.keyframe && !action.keyframe_ignored);
+        for second in 13..=17 {
+            packets += 300;
+            let action = watch.observe(flow(packets, 11), 20 + second, at(second));
+            assert!(
+                !action.keyframe_ignored,
+                "a new stall gets its full five seconds ({second})"
+            );
+        }
     }
 
     #[test]

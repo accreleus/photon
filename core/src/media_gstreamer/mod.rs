@@ -427,8 +427,7 @@ impl InteractiveSession {
         ));
         runtime.spawn(async move {
             let failure = match engine_task.await {
-                Ok(Ok(())) => None,
-                Ok(Err(error)) => Some(error.to_string()),
+                Ok(result) => engine_end_failure(result),
                 Err(join_error) if join_error.is_panic() => Some(format!(
                     "the media engine panicked: {}",
                     panic_message(join_error)
@@ -605,6 +604,23 @@ impl Drop for InteractiveSession {
 
 /// The server URLs of an `ice_servers` list, without the credentials: what decides whether a
 /// webrtcbin's server list is stale, as opposed to its TURN credentials having been re-minted.
+/// What an engine run that returned says to policy: `None` for a clean end, and for a stop that
+/// followed a reported `RecoveryExhausted` (#49), whose next rung policy has already started.
+fn engine_end_failure(result: anyhow::Result<()>) -> Option<String> {
+    match result {
+        Ok(()) => None,
+        Err(error) => {
+            if let Some(stop) = error.downcast_ref::<pipeline::RecoveryExhaustedStop>() {
+                crate::log_line!(
+                    "photon-gstreamer: engine stopped: {stop}; new peer connections are policy's next rung"
+                );
+                return None;
+            }
+            Some(error.to_string())
+        }
+    }
+}
+
 fn ice_server_urls(servers: &[crate::player::IceServerConfig]) -> Vec<&str> {
     servers
         .iter()
@@ -1041,6 +1057,9 @@ where
                     match &frame {
                         SignalingFrame::Offer { sdp, .. } => {
                             offer_seen[index] = true;
+                            if peer == PeerConnectionId::Audio { &audio } else { &video }
+                                .recovery
+                                .offer_received();
                             crate::log_line!(
                                 "photon-gstreamer: inbound {} offer early_ice_buffered={} {}",
                                 peer.as_str(),
@@ -1159,6 +1178,11 @@ where
                         video.signal_tx.send(Message::Text(serde_json::to_string(
                             &SignalingFrame::RestartIce { pc: Some(peer) },
                         )?).into())?;
+                        // The ladder does not ask again until this one has its offer (#49).
+                        if peer == PeerConnectionId::Audio { &audio } else { &video }
+                            .recovery
+                            .restart_unanswered
+                            .store(true, Ordering::SeqCst);
                         requested.push(peer.as_str());
                     }
                 }
@@ -1292,6 +1316,15 @@ where
                                 video.stats().pli_count,
                             );
                         }
+                    }
+                    if action.keyframe_ignored {
+                        // The ladder's next rung (#49): keyframe, ICE restart, new peer
+                        // connections (policy's, on `RecoveryExhausted`), fail.
+                        let issued = video.request_restart_ice()?;
+                        crate::log_line!(
+                            "photon-gstreamer: keyframe requests unanswered for {} ms; restart_issued={issued}",
+                            telemetry::KEYFRAME_IGNORED_AFTER.as_millis(),
+                        );
                     }
                     if action.restart {
                         let issued = video.request_restart_ice()?;
@@ -2175,10 +2208,15 @@ impl MediaCandidate for GstreamerCandidate {
                 // and deployments are told to issue ephemeral TURN credentials, so comparing the
                 // credentials too rebuilt the peer connections on every re-attach. On an in-place
                 // re-attach that ends the session the re-attach was meant to save (`signaling.md`).
-                let rebuild_for_servers = mode == ReattachMode::REQUEST_ALL
-                    && ice_server_urls(&attached.signaling.ice_servers)
-                        != ice_server_urls(&signaling.ice_servers);
+                let rebuild_for_servers =
+                    matches!(mode, ReattachMode::REQUEST_ALL | ReattachMode::Rebuild)
+                        && ice_server_urls(&attached.signaling.ice_servers)
+                            != ice_server_urls(&signaling.ice_servers);
+                // #49: the in-place ladder ran out, so these peer connections cannot be repaired;
+                // `signaling.md` "PeerConnection loss" replaces them.
+                let rebuild_lost = mode == ReattachMode::Rebuild;
                 let replaced = !rebuild_for_servers
+                    && !rebuild_lost
                     && self.session.as_ref().is_some_and(|session| {
                         session
                             .command_tx
@@ -2205,6 +2243,8 @@ impl MediaCandidate for GstreamerCandidate {
                     "photon-gstreamer: rebuilding media for {}",
                     if rebuild_for_servers {
                         "changed ICE server URLs"
+                    } else if rebuild_lost {
+                        "lost peer connections (new peer connections and restart_ice for each)"
                     } else {
                         "ended engine"
                     }
@@ -2458,6 +2498,28 @@ pub(crate) mod tests {
     use crate::signaling::peer_connection_of;
 
     include!("signaling_lifecycle_tests.rs");
+
+    /// #49: an engine that stopped after reporting `RecoveryExhausted` is not a failed session.
+    /// Its `Failed` used to reach policy right behind the exhaustion and end the session that
+    /// policy was about to rebuild; every other error still ends it.
+    #[test]
+    fn an_engine_stopped_by_an_exhausted_ladder_reports_no_failure() {
+        let stop = pipeline::RecoveryExhaustedStop {
+            peer: PeerConnectionId::Video,
+            attempts: 3,
+            timeout_ms: 8_000,
+        };
+        assert_eq!(
+            stop.to_string(),
+            "video ICE recovery failed after 3 attempts of 8000 ms each"
+        );
+        assert_eq!(engine_end_failure(Err(anyhow::Error::new(stop))), None);
+        assert_eq!(engine_end_failure(Ok(())), None);
+        assert_eq!(
+            engine_end_failure(Err(anyhow::anyhow!("pipeline went away"))).as_deref(),
+            Some("pipeline went away")
+        );
+    }
 
     #[test]
     fn pacing_asked_for_before_a_session_is_kept_for_its_attach() {

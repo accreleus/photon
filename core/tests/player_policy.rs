@@ -3173,6 +3173,7 @@ fn p06_013_reattach_transcripts() {
                     audio: true,
                 } => "restart_ice:audio",
                 ReattachMode::RequestOffers { .. } => "restart_ice:none (malformed)",
+                ReattachMode::Rebuild => "rebuild:video+audio",
             })
             .collect();
         let expected: Vec<&str> = expect["reattaches"]
@@ -14005,4 +14006,32 @@ mod typed_lifecycle {
         poll_from(&mut rig, 5_000, 6);
         assert_eq!(announced(&rig), 1);
     }
+}
+
+/// #49: each "PeerConnection loss" rebuild is one attempt of the ordinary reattach budget, so an
+/// engine whose rebuilt ladder keeps running out ends the session at the budget, as any other
+/// unrecoverable drop does, and every re-attach on the way was a rebuild.
+#[test]
+fn rebuilding_the_peer_connections_spends_the_reattach_budget() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+    let mut now = 1_000u64;
+    for _ in 0..40 {
+        rig.media.emit([CandidateEvent::RecoveryExhausted {
+            peer: PeerConnection::Video,
+            attempts: 3,
+        }]);
+        now += 10_000;
+        rig.tick(now);
+        if rig.phase().is_terminal() {
+            break;
+        }
+    }
+    assert_eq!(rig.phase(), PlaybackPhase::Failed);
+    let modes = rig.media.log.lock().unwrap().reattach_modes();
+    assert_eq!(
+        modes,
+        vec![ReattachMode::Rebuild; 5],
+        "one rebuild per attempt of the budget"
+    );
 }

@@ -765,6 +765,13 @@ pub(crate) struct RecoveryState {
     pub(super) restored_at: Arc<Mutex<Option<Instant>>>,
     /// See [`Self::restored_at`]. [`RECOVERY_BUDGET_RESTORED_AFTER`] outside tests.
     pub(super) budget_restored_after: Duration,
+    /// A `restart_ice` for this peer went out on the current socket and no `offer` for it has
+    /// arrived since (#49, accreleus/quasar#1774). Another request is not sent until one does or
+    /// the socket is replaced. Requests made while the path is down queue in the socket and reach
+    /// the host together when it comes back; the host made a fresh offer for each, so a burst left
+    /// it holding an offer no answer matched. On one socket a request can only be lost with the
+    /// socket, so sending it again cannot help either.
+    pub(super) restart_unanswered: Arc<AtomicBool>,
 }
 
 /// How long a peer must stay up after a recovery before that recovery's attempts are returned
@@ -805,7 +812,13 @@ impl RecoveryState {
             held_until: Arc::new(Mutex::new(None)),
             restored_at: Arc::new(Mutex::new(None)),
             budget_restored_after: RECOVERY_BUDGET_RESTORED_AFTER,
+            restart_unanswered: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// An `offer` for this peer arrived, or the socket was replaced: a later attempt may ask again.
+    pub(super) fn offer_received(&self) {
+        self.restart_unanswered.store(false, Ordering::SeqCst);
     }
 }
 
@@ -922,6 +935,11 @@ pub(super) fn arm_recovery_attempt(
         return Ok(false);
     }
     let attempt = recovery.attempts.fetch_add(1, Ordering::SeqCst) + 1;
+    // One request per socket until the host answers it with an offer (#49, quasar#1774). The
+    // attempt is still counted and timed, so the ladder runs out as it would have; it only does
+    // not add a request to a socket that has not answered the last one. The driver from the
+    // attempt that asked is kept, still waiting for that offer.
+    let unanswered = recovery.restart_unanswered.swap(true, Ordering::SeqCst);
     remote_description_set.store(false, Ordering::SeqCst);
     if let Ok(mut pending) = pending_remote_ice.lock() {
         pending.clear();
@@ -941,6 +959,7 @@ pub(super) fn arm_recovery_attempt(
     // stale answer would then be sent against a remote description it was never created for: the
     // exact failure the epoch exists to prevent, reintroduced by the recovery path.
     let restart_actions = match driver.lock() {
+        _ if unanswered => Vec::new(),
         Ok(mut driver) => {
             *driver = SignalingDriver::for_pc_continuing(peer, driver.offer_epoch());
             driver.request_restart_ice()
@@ -978,11 +997,16 @@ pub(super) fn arm_recovery_attempt(
         });
     }
     crate::log_line!(
-        "photon-gstreamer: {} recovery attempt {attempt}/{} timeout_ms={} backoff_ms={}",
+        "photon-gstreamer: {} recovery attempt {attempt}/{} timeout_ms={} backoff_ms={}{}",
         peer.as_str(),
         recovery.config.ice_restart_attempts,
         recovery.config.ice_restart_timeout.as_millis(),
         backoff.as_millis(),
+        if unanswered {
+            "; the last restart_ice is unanswered, so none is sent again on this socket"
+        } else {
+            ""
+        },
     );
     Ok(true)
 }
@@ -1777,10 +1801,22 @@ mod tests {
         std::thread::sleep(Duration::from_millis(5));
         let terminal = pipeline.service().unwrap_err();
 
-        assert_eq!(restart_frames(&mut signal_rx), 2, "exactly the budget");
+        // The second attempt is counted, but its request would only queue behind the first,
+        // which the host never answered (#49): one request on this socket.
+        assert_eq!(
+            restart_frames(&mut signal_rx),
+            1,
+            "one unanswered request per socket"
+        );
         assert!(
             terminal.to_string().contains("2 attempts"),
             "the terminal error must say how much was spent: {terminal}"
+        );
+        assert!(
+            terminal
+                .downcast_ref::<super::super::pipeline::RecoveryExhaustedStop>()
+                .is_some(),
+            "the engine's stop is told apart from a pipeline failure (#49): {terminal:?}"
         );
         let events = std::mem::take(&mut output.lock().unwrap().events);
         let attempts: Vec<u32> = events
@@ -1803,6 +1839,58 @@ mod tests {
         );
     }
 
+    /// #49 / quasar#1774: requests made while the path is down queue in the socket and reach the
+    /// host together, and the host made a fresh offer for each. So an attempt whose last request
+    /// has had no offer sends none; an offer for this peer, or a new socket, lets the next ask.
+    #[test]
+    fn an_unanswered_restart_is_not_asked_again_on_the_same_socket() {
+        let config = crate::media_candidate::CandidateConfig {
+            ice_restart_attempts: 5,
+            ice_restart_timeout: Duration::from_millis(1),
+            ice_restart_backoff: Duration::ZERO,
+            ..Default::default()
+        };
+        let (pipeline, mut signal_rx, output) = recovery_fixture(config);
+
+        assert!(pipeline.request_restart_ice().unwrap());
+        std::thread::sleep(Duration::from_millis(5));
+        pipeline.service().unwrap();
+        assert_eq!(
+            restart_frames(&mut signal_rx),
+            1,
+            "the second attempt waits for an offer"
+        );
+
+        // The host answers with an offer: the next attempt may ask again.
+        pipeline.recovery.offer_received();
+        std::thread::sleep(Duration::from_millis(5));
+        pipeline.service().unwrap();
+        assert_eq!(
+            restart_frames(&mut signal_rx),
+            1,
+            "asked again after the offer"
+        );
+
+        // The socket is replaced: a request on the old one died with it.
+        std::thread::sleep(Duration::from_millis(5));
+        pipeline.service().unwrap();
+        assert_eq!(restart_frames(&mut signal_rx), 0, "still unanswered");
+        pipeline.suspend_signaling();
+        pipeline.resume_signaling();
+        assert!(pipeline.request_restart_ice().unwrap());
+        assert_eq!(restart_frames(&mut signal_rx), 1, "a new socket asks again");
+
+        // Every attempt is still counted and reported, so the ladder runs out on time.
+        let attempts = output
+            .lock()
+            .unwrap()
+            .events
+            .iter()
+            .filter(|event| matches!(event, CandidateEvent::RecoveryAttempt { .. }))
+            .count();
+        assert_eq!(attempts, 5, "four on the first socket and one on the next");
+    }
+
     /// A recovery that succeeds returns the whole budget once the peer has stayed up, so a later,
     /// unrelated outage gets a full allowance rather than inheriting the last one's.
     #[test]
@@ -1823,6 +1911,8 @@ mod tests {
             1,
             "owed until the peer has stayed up"
         );
+        // The host answered the restart (#49: otherwise the next attempt would not ask again).
+        pipeline.recovery.offer_received();
 
         assert!(pipeline.request_restart_ice().unwrap());
         assert_eq!(restart_frames(&mut signal_rx), 2);
@@ -1862,6 +1952,8 @@ mod tests {
         };
         let (pipeline, mut signal_rx, output) = recovery_fixture(config);
         let reconnect = || {
+            // Each restart was answered with an offer, so the next drop may ask again (#49).
+            pipeline.recovery.offer_received();
             assert!(peer_connected(
                 PeerConnectionId::Audio,
                 &pipeline.observer,

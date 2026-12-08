@@ -1324,11 +1324,11 @@ impl PeerPipeline {
             self.diagnose(format!(
                 "ICE recovery exhausted after {spent} attempts; reattach is a policy decision"
             ));
-            return Err(anyhow::anyhow!(
-                "{} ICE recovery failed after {spent} attempts of {} ms each",
-                self.peer.as_str(),
-                self.recovery.config.ice_restart_timeout.as_millis(),
-            ));
+            return Err(anyhow::Error::new(RecoveryExhaustedStop {
+                peer: self.peer,
+                attempts: spent,
+                timeout_ms: self.recovery.config.ice_restart_timeout.as_millis(),
+            }));
         }
         arm_recovery_attempt(
             self.peer,
@@ -1348,6 +1348,8 @@ impl PeerPipeline {
         self.recovery
             .signaling_available
             .store(false, Ordering::SeqCst);
+        // A request on the old socket dies with it: the next socket may ask again.
+        self.recovery.offer_received();
         // An attempt in flight loses its request with the socket; it is owed again on the next.
         if self.recovery.active.swap(false, Ordering::SeqCst) {
             self.recovery.deferred.store(true, Ordering::SeqCst);
@@ -1379,6 +1381,7 @@ impl PeerPipeline {
             pending.clear();
         }
         self.recovery.active.store(false, Ordering::SeqCst);
+        self.recovery.offer_received();
         self.recovery.attempts.store(0, Ordering::SeqCst);
         if let Ok(mut restored_at) = self.recovery.restored_at.lock() {
             *restored_at = None;
@@ -2384,3 +2387,31 @@ mod tests {
         );
     }
 }
+
+/// The engine stopped because a peer's ICE ladder ran out, after it reported
+/// [`CandidateEvent::RecoveryExhausted`] (#49).
+///
+/// That is the in-place rungs' end, not the session's. The next rung, new peer connections on a
+/// fresh token (`signaling.md` §Mid-session reconnection, "PeerConnection loss"), is policy's,
+/// and policy has already started it from the event. So the engine's end is not reported as a
+/// failure: a `Failed` here used to end the session the policy was about to rebuild.
+#[derive(Debug)]
+pub(super) struct RecoveryExhaustedStop {
+    pub(super) peer: PeerConnectionId,
+    pub(super) attempts: u32,
+    pub(super) timeout_ms: u128,
+}
+
+impl std::fmt::Display for RecoveryExhaustedStop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} ICE recovery failed after {} attempts of {} ms each",
+            self.peer.as_str(),
+            self.attempts,
+            self.timeout_ms,
+        )
+    }
+}
+
+impl std::error::Error for RecoveryExhaustedStop {}
