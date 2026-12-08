@@ -816,7 +816,8 @@ impl RecoveryState {
         }
     }
 
-    /// An `offer` for this peer arrived, or the socket was replaced: a later attempt may ask again.
+    /// An `offer` or an `error` for this peer arrived, its recovery completed, or the socket was
+    /// replaced: a later attempt may ask again.
     pub(super) fn offer_received(&self) {
         self.restart_unanswered.store(false, Ordering::SeqCst);
     }
@@ -1076,6 +1077,9 @@ pub(super) fn complete_recovery(
     }
     // A drop the socket outage swallowed has come back on its own: nothing is owed.
     recovery.deferred.store(false, Ordering::SeqCst);
+    // The path is back. A request the host never answered (absorbed, or ignored) must not keep
+    // the next outage from asking at all (#49 review).
+    recovery.offer_received();
     if let Ok(mut deadline) = recovery.deadline.lock() {
         *deadline = None;
     }
@@ -1879,6 +1883,20 @@ mod tests {
         pipeline.resume_signaling();
         assert!(pipeline.request_restart_ice().unwrap());
         assert_eq!(restart_frames(&mut signal_rx), 1, "a new socket asks again");
+
+        // A recovery that completes clears it too: a request the host absorbed must not keep the
+        // next outage from asking at all.
+        pipeline
+            .recovery
+            .restart_unanswered
+            .store(true, Ordering::SeqCst);
+        complete_recovery(
+            PeerConnectionId::Audio,
+            &pipeline.observer,
+            pipeline.telemetry.as_ref(),
+            &pipeline.recovery,
+        );
+        assert!(!pipeline.recovery.restart_unanswered.load(Ordering::SeqCst));
 
         // Every attempt is still counted and reported, so the ladder runs out on time.
         let attempts = output
