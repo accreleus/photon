@@ -18,10 +18,11 @@ use std::sync::PoisonError;
 use quasar_client_core::media_candidate::{
     CandidateCommand, CandidateEvent, CandidateFailure, CandidateIdentity, CandidateKind,
     CandidateOutput, CandidateRuntime, FailureKind, MeasurementClock, MeasurementSource,
-    MediaCandidate, MetricName, MetricSample, PeerConnection, ReattachMode, SdpRole, TrackKind,
+    MediaCandidate, MetricName, MetricSample, PeerConnection, SdpRole, TrackKind,
 };
 use quasar_client_core::player::{IceServerConfig, SignalingCoordinates};
 use quasar_client_core::sync::Mutex;
+use quasar_client_core::timing::{Duration, Instant};
 use quasar_client_core::wire::{normalize_sdp, SignalingErrorCode};
 use serde_json::{json, Value};
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -76,8 +77,9 @@ impl PageCommand {
 struct Bridge {
     commands: VecDeque<PageCommand>,
     events: VecDeque<(u32, CandidateEvent)>,
-    /// Figures from the page's `getStats`, stamped by the candidate's clock when drained.
-    metrics: VecDeque<(u32, MetricName, f64)>,
+    /// Figures from the page's `getStats`: when they arrived, and how long before that each was
+    /// observed; stamped on the candidate's clock when drained.
+    metrics: VecDeque<(u32, MetricName, f64, Instant, Duration)>,
     generation: u32,
 }
 
@@ -88,27 +90,36 @@ static BRIDGE: Mutex<Bridge> = Mutex::new(Bridge {
     generation: 0,
 });
 
-/// The receiver's figures `media.js` measured over its last half second.
-fn metrics_of(stats: &Value) -> Vec<(MetricName, f64)> {
+/// The receiver's figures `media.js` measured over its last interval (`seconds`, about half a
+/// second), each with how long before the report it was observed.
+fn metrics_of(stats: &Value) -> Vec<(MetricName, f64, Duration)> {
     let number = |key: &str| stats.get(key).and_then(Value::as_f64);
+    let span = number("seconds")
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .map_or(Duration::ZERO, |s| Duration::from_secs_f64(s.min(10.0)));
     let mut out = Vec::new();
-    // One sample per decoded frame: core reads the stream's rate from their count.
-    let frames = number("frames").unwrap_or(0.0).clamp(0.0, 1000.0) as usize;
-    out.extend(std::iter::repeat_n(
-        (MetricName::FramesDecoded, 1.0),
-        frames,
-    ));
+    // One sample per decoded frame, spread evenly over the interval: core reads the stream's rate
+    // from how many fall in its newest second.
+    let frames = number("frames").unwrap_or(0.0).clamp(0.0, 1000.0) as u32;
+    for index in 0..frames {
+        out.push((
+            MetricName::FramesDecoded,
+            1.0,
+            span.mul_f64(f64::from(frames - index) / f64::from(frames)),
+        ));
+    }
+    // The presented frames' interval (`requestVideoFrameCallback`), what the HUD's rate shows.
     if let Some(interval) = number("intervalMs").filter(|ms| ms.is_finite() && *ms > 0.0) {
-        out.push((MetricName::PresentIntervalMs, interval));
+        out.push((MetricName::PresentIntervalMs, interval, Duration::ZERO));
     }
     if let Some(kbps) = number("kbps").filter(|kbps| kbps.is_finite() && *kbps >= 0.0) {
-        out.push((MetricName::ReceivedBitrateKbps, kbps));
+        out.push((MetricName::ReceivedBitrateKbps, kbps, Duration::ZERO));
     }
     if let Some(decode) = number("decodeMs").filter(|ms| ms.is_finite() && *ms >= 0.0) {
-        out.push((MetricName::DecodeMs, decode));
+        out.push((MetricName::DecodeMs, decode, Duration::ZERO));
     }
     if let Some(lost) = number("lost").filter(|lost| *lost > 0.0) {
-        out.push((MetricName::PacketsLost, lost));
+        out.push((MetricName::PacketsLost, lost, Duration::ZERO));
     }
     out
 }
@@ -165,6 +176,8 @@ fn event_of(kind: &str, fields: &[Value]) -> Option<CandidateEvent> {
     };
     Some(match kind {
         "opened" => CandidateEvent::SignalingOpened,
+        // The replacement socket a reattach opened is up.
+        "reattached" => CandidateEvent::Reattached,
         "sdp" => {
             let role = if text(1) == "host_offer" {
                 SdpRole::HostOffer
@@ -262,9 +275,13 @@ pub fn photon_media_event(json: &str) {
         };
         let mut bridge = BRIDGE.lock().unwrap_or_else(PoisonError::into_inner);
         if generation == bridge.generation {
-            bridge
-                .metrics
-                .push_back((generation, MetricName::InputRttMs, ms));
+            bridge.metrics.push_back((
+                generation,
+                MetricName::InputRttMs,
+                ms,
+                Instant::now(),
+                Duration::ZERO,
+            ));
         }
         return;
     }
@@ -274,8 +291,11 @@ pub fn photon_media_event(json: &str) {
         };
         let mut bridge = BRIDGE.lock().unwrap_or_else(PoisonError::into_inner);
         if generation == bridge.generation {
-            for (name, value) in metrics_of(stats) {
-                bridge.metrics.push_back((generation, name, value));
+            let now = Instant::now();
+            for (name, value, before) in metrics_of(stats) {
+                bridge
+                    .metrics
+                    .push_back((generation, name, value, now, before));
             }
         }
         return;
@@ -361,7 +381,13 @@ impl MediaCandidate for BrowserCandidate {
                     "gen": generation,
                     "url": url,
                     "iceServers": ice_servers(&session.signaling.ice_servers),
-                    "requestOffer": session.reattach,
+                    // Coordinates minted for a session already launched: ask for offers on open
+                    // (CONNECT-SPEC step 8), as the web client does.
+                    "offers": if session.reattach {
+                        json!({ "video": true, "audio": true })
+                    } else {
+                        Value::Null
+                    },
                 });
                 queue(PageCommand::Attach(attach.to_string()));
             }
@@ -372,14 +398,14 @@ impl MediaCandidate for BrowserCandidate {
                 let reattach = json!({
                     "gen": generation,
                     "url": socket_url(&signaling)?,
-                    "requestOffer": !matches!(mode, ReattachMode::InPlace),
+                    // Only the peers core names (`signaling.md`: a peer whose media never stopped
+                    // is not asked again); `Reattached` comes when the new socket opens.
+                    "offers": {
+                        "video": mode.requests(PeerConnection::Video),
+                        "audio": mode.requests(PeerConnection::Audio),
+                    },
                 });
                 queue(PageCommand::Reattach(reattach.to_string()));
-                BRIDGE
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .events
-                    .push_back((generation, CandidateEvent::Reattached));
             }
             CandidateCommand::SendInput(payload) => {
                 if let (Some(generation), Ok(text)) =
@@ -440,11 +466,14 @@ impl MediaCandidate for BrowserCandidate {
             CandidateCommand::Stop => {
                 if let Some(generation) = self.attached.take() {
                     queue(PageCommand::Stop(generation));
-                    BRIDGE
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .events
-                        .push_back((generation, CandidateEvent::Stopped));
+                    // A new generation, so nothing the stopped session still reports (a late
+                    // negotiation failure, a last stats sample) reaches the player after this.
+                    let mut bridge = BRIDGE.lock().unwrap_or_else(PoisonError::into_inner);
+                    bridge.generation = bridge.generation.wrapping_add(1);
+                    let next = bridge.generation;
+                    bridge.events.clear();
+                    bridge.metrics.clear();
+                    bridge.events.push_back((next, CandidateEvent::Stopped));
                 }
             }
             // The browser presents and paces the picture itself.
@@ -468,15 +497,19 @@ impl MediaCandidate for BrowserCandidate {
             .map(|(_, event)| event)
             .collect();
         let at = self.clock.as_ref().map_or(0, |clock| clock.now_ns());
+        let now = Instant::now();
         let metrics = bridge
             .metrics
             .drain(..)
-            .filter(|(generation, _, _)| *generation == current)
-            .map(|(_, name, value)| MetricSample {
-                name,
-                source: MeasurementSource::CandidateInternal,
-                observed_at_ns: at,
-                value,
+            .filter(|(generation, ..)| *generation == current)
+            .map(|(_, name, value, arrived, before)| {
+                let age = now.saturating_duration_since(arrived) + before;
+                MetricSample {
+                    name,
+                    source: MeasurementSource::CandidateInternal,
+                    observed_at_ns: at.saturating_sub(u64::try_from(age.as_nanos()).unwrap_or(0)),
+                    value,
+                }
             })
             .collect();
         CandidateOutput { events, metrics }
