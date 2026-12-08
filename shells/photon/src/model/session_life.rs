@@ -133,9 +133,6 @@ impl AppModel {
         });
     }
 
-    /// The app is back in the foreground (iOS, tvOS). A session left running when it went is
-    /// resumed on the next refresh within the grace, and reported ended after it
-    /// ([`Self::follow_suspended`]).
     /// The session this player would keep through a reload (`session id`, `app id`): one playing,
     /// or being brought back. The browser build records it as the page unloads.
     pub fn kept_session(&self) -> Option<(Uuid, Uuid)> {
@@ -168,6 +165,9 @@ impl AppModel {
         }
     }
 
+    /// The app is back in the foreground (iOS, tvOS). A session left running when it went is
+    /// resumed on the next refresh within the grace, and reported ended after it
+    /// ([`Self::follow_suspended`]).
     pub fn entering_foreground(&mut self) {
         if let Some(suspended) = self.life.suspended.as_mut() {
             suspended.back = true;

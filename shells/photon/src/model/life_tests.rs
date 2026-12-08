@@ -884,8 +884,11 @@ fn a_reloaded_page_rejoins_its_session_once_signed_in() {
     signing_in.authentication = quasar_client_core::player::AuthenticationState::SigningIn;
     let (mut rig, runtime) = playing_home_rig(&store, signing_in);
     let left = rig.clock.unix_ms() - 2_000;
-    rig.model
-        .resume_after_reload(uuid::Uuid::from_u128(SESSION), uuid::Uuid::from_u128(3), left);
+    rig.model.resume_after_reload(
+        uuid::Uuid::from_u128(SESSION),
+        uuid::Uuid::from_u128(3),
+        left,
+    );
     // Opening the saved server starts the lifecycle afresh: the rejoin outlives it.
     rig.model.reset_loading();
     rig.model.tick();

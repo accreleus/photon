@@ -180,6 +180,8 @@ pub fn keep_through_reload() {
         let Some(mut kept) =
             playing.and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
         else {
+            // Nothing plays: no earlier record may outlive this page.
+            let _ = storage.remove_item(REJOIN);
             return;
         };
         kept["at"] = serde_json::json!(js_sys::Date::now() as i64);
@@ -187,10 +189,23 @@ pub fn keep_through_reload() {
     });
     let _ = window.add_event_listener_with_callback("pagehide", unload.as_ref().unchecked_ref());
     unload.forget();
+    // Restored from the back/forward cache: this page lives on, so its own record is void.
+    let shown = Closure::<dyn FnMut()>::new(|| {
+        if let Some(storage) = tab_storage() {
+            let _ = storage.remove_item(REJOIN);
+        }
+    });
+    let _ = window.add_event_listener_with_callback("pageshow", shown.as_ref().unchecked_ref());
+    shown.forget();
 }
 
+/// How long after a page left its session is still rejoined: the server's peer-rejoin grace (one
+/// second, then ten) with room for the page to load. Later (a tab reopened, a return from
+/// another site), the session is gone, and Home offers whatever the server still lists.
+const REJOIN_WITHIN_MS: i64 = 15_000;
+
 /// The session the page before this one played as it unloaded (`session id`, `app id`, when it
-/// left, UNIX ms), once: read, then forgotten.
+/// left, UNIX ms), once and only within [`REJOIN_WITHIN_MS`]: read, then forgotten.
 pub fn take_rejoin() -> Option<(uuid::Uuid, uuid::Uuid, i64)> {
     let storage = tab_storage()?;
     let text = storage.get_item(REJOIN).ok().flatten();
@@ -199,5 +214,10 @@ pub fn take_rejoin() -> Option<(uuid::Uuid, uuid::Uuid, i64)> {
     let kept: serde_json::Value = serde_json::from_str(&text?).ok()?;
     let session = kept["s"].as_str()?.parse().ok()?;
     let app = kept["a"].as_str()?.parse().ok()?;
-    Some((session, app, kept["at"].as_i64()?))
+    let at = kept["at"].as_i64()?;
+    let age = js_sys::Date::now() as i64 - at;
+    if !(0..=REJOIN_WITHIN_MS).contains(&age) {
+        return None;
+    }
+    Some((session, app, at))
 }
