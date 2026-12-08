@@ -126,11 +126,13 @@ decoded by the browser; sound plays; HUD figures from the engine's metrics; End 
 the library with the session summary (90/90 fps p50/p95). No console errors.
 
 Served by the lab server itself at `/play` (the same bundle, from its web root, under its CSP and
-isolation headers), Chrome 158:
+isolation headers), Chrome 158, one run on 2026-12-09 against the same 0.6.8 control plane. The
+stream profile differs from the run above (the host chose 1080p H.264 this time); single values,
+not medians:
 
 | | |
 |---|---|
-| First frame / library usable | 91 ms / 200 ms after load (`data-photon-ready-ms`, `-library-ms`) |
+| First frame / library usable | 91 ms / 200 ms from navigation start (`data-photon-ready-ms`, `-library-ms`) |
 | Launch to moving picture | about 1.5–3 s |
 | Stream | 1920×1080 H.264 at 60 fps, 7–9 Mbps; sound plays |
 | Latency (HUD, summary) | 1 ms p50/p95 on the lab's LAN (input ping, or the ICE pair's round trip when the host sends no pong) |
