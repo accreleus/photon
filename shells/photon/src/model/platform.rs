@@ -106,11 +106,11 @@ pub trait Reviewer: Send + Sync {
     fn review(&self, base_url: &str) -> Result<CertificateReview, ReviewError>;
 }
 
-#[cfg(not(target_family = "wasm"))] // core's blocking transport; the browser build brings its own (#23)
 /// core's review (`control_http::review_certificate`): network.
+#[cfg(not(target_family = "wasm"))] // no certificate review in a browser: its own trust decides (#23)
 pub struct CoreReviewer;
 
-#[cfg(not(target_family = "wasm"))] // core's blocking transport; the browser build brings its own (#23)
+#[cfg(not(target_family = "wasm"))]
 impl Reviewer for CoreReviewer {
     fn review(&self, base_url: &str) -> Result<CertificateReview, ReviewError> {
         quasar_client_core::control_http::review_certificate(base_url)

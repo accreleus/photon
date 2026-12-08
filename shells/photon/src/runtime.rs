@@ -21,7 +21,8 @@
 //!
 //! The app model (`crate::model`) drives a runtime through the [`Runtime`] trait, so its tests can
 //! stand a scripted one in. [`PlayerRuntime`] is the real one, over core's `ControlTransport` or,
-//! for fixtures, any other [`ControlPlane`].
+//! for fixtures and the browser build (whose transport is its own, #23), any other
+//! [`ControlPlane`] through [`PlayerRuntime::over`].
 
 use quasar_client_core::thread::{self as worker_thread, JoinHandle};
 use quasar_client_core::timing::{Duration, Instant, SystemTime, UNIX_EPOCH};
