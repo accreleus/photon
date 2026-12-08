@@ -299,7 +299,8 @@ libc = { version = "0.2", optional = true }
 # --- the browser build (wasm32-unknown-unknown, #23) -------------------------------------------
 # `crate::timing`'s clock (`performance.now()` / `Date.now()`), and the browser's entropy for
 # `ring` (rustls, always compiled for `tls_pin`) and `uuid`, plus the browser clock rustls-pki-types
-# reads. Nothing here is compiled for any native target.
+# reads. Nothing here is compiled for any native target. The browser is the only wasm target:
+# WASI is not supported (it has std's clock and threads, and none of these crates' browser APIs).
 [target.'cfg(target_family = "wasm")'.dependencies]
 web-time = "1"
 getrandom02 = { package = "getrandom", version = "0.2", features = ["js"] }
