@@ -1,9 +1,10 @@
 // The /play document's bootstrap (#23). No inline script: the page loads this module, which
 // decides whether this browser runs the GPUI player at all, and falls back to the classic web
-// app (`/app`) on any failure. Every failure of the player itself is sticky (`localStorage`),
-// until `?classic=0` clears it: no renderer, graphics or a module that cannot start, a panic, a
-// wasm trap, a lost GPU device or WebGL context. Only a load that is merely interrupted (a network
-// error fetching the module) falls back for this visit alone.
+// app (`/app`) on any failure, and remembers it (`localStorage`) until `?classic=0` clears it:
+// for good when this browser cannot run the player (no renderer, graphics that cannot start, a
+// module it cannot compile or link); for this build, and at most a day, when the player failed
+// here (a panic, a wasm trap, a lost GPU device or WebGL context). A download that fails with a
+// network error falls back for this visit alone.
 //
 // @GLUE@, @WASM@, @WORKER@, @ROUTES@, @MEDIA@ and @FIXTURES@ are filled in by scripts/web/build-play.sh with the hashed
 // /play/assets/ URLs.
@@ -26,15 +27,25 @@ const fixture = "@FIXTURES@" === "1" && params.has("fixture");
 const stay = fixture || params.has("stay");
 let leaving = false;
 
-function setClassic(reason) {
+// How long a failure of this build keeps the classic view (`kind: "build"`): long enough that a
+// failing build does not fail on every load, short enough that a one-off (a GPU reset on resume)
+// does not keep the player away for good. A new build clears it at once.
+const BUILD_FAILURE_MS = 24 * 60 * 60 * 1000;
+
+/** The sticky flag. `kind`: "browser" (this browser cannot run the player: for good) or "build"
+ *  (this build failed here: until a new build, or [BUILD_FAILURE_MS]). */
+function setClassic(reason, kind = "browser") {
   try {
-    localStorage.setItem(CLASSIC_KEY, JSON.stringify({ reason, at: new Date().toISOString() }));
+    localStorage.setItem(CLASSIC_KEY, JSON.stringify({
+      reason, kind, build: GLUE, at: new Date().toISOString(),
+    }));
   } catch {
     // Storage refused (private mode): the fallback still happens, just not sticky.
   }
 }
 
-/** Fall back to the classic web app; for good when `sticky`. */
+/** Fall back to the classic web app; `sticky`: false (this visit), "browser" or "build"
+ *  ([setClassic]). */
 function fallBack(reason, sticky = false) {
   if (leaving) return;
   leaving = true;
@@ -45,7 +56,7 @@ function fallBack(reason, sticky = false) {
     document.documentElement.dataset.photonFailed = String(reason);
     return;
   }
-  if (sticky) setClassic(String(reason));
+  if (sticky) setClassic(String(reason), sticky);
   location.replace(classic);
 }
 
@@ -72,6 +83,16 @@ if (params.get("classic") === "0") {
 }
 let sticky = null;
 try { sticky = localStorage.getItem(CLASSIC_KEY); } catch { /* storage refused */ }
+if (sticky) {
+  // A build's own failure holds only for that build, and not for ever.
+  let flag = null;
+  try { flag = JSON.parse(sticky); } catch { /* an older, plain flag: for good */ }
+  const age = Date.now() - Date.parse(flag?.at ?? "");
+  if (flag?.kind === "build" && (flag.build !== GLUE || !(age >= 0 && age < BUILD_FAILURE_MS))) {
+    sticky = null;
+    try { localStorage.removeItem(CLASSIC_KEY); } catch { /* nothing stored */ }
+  }
+}
 if (sticky && !fixture) {
   leaving = true;
   location.replace(classic);
@@ -96,16 +117,15 @@ addEventListener("storage", (event) => {
 });
 
 // --- what the module and the renderer report -------------------------------------------------------
-// A panic, or a module that cannot open its window: this build fails the same way on the next load,
-// so the fallback is sticky (`?classic=0` clears it).
-document.addEventListener("photon:fail", (event) => fallBack(event.detail || "player failed", true));
-// A lost GPU device is not recovered: the classic view, for good (a GPU that is reset once is
-// likely to be again).
+// A panic, or a module that cannot open its window: this build would likely fail the same way on
+// the next load, so the fallback holds for this build (a day at most).
+document.addEventListener("photon:fail", (event) => fallBack(event.detail || "player failed", "build"));
+// A lost GPU device is not recovered here: the classic view, for this build (a day at most).
 document.addEventListener("gpui:device-lost", (event) =>
-  fallBack(`graphics device lost: ${event.detail}`, true));
+  fallBack(`graphics device lost: ${event.detail}`, "build"));
 document.addEventListener("photon:signed-out", () => signIn(true));
 document.addEventListener("gpui:graphics-unavailable", (event) =>
-  fallBack(`graphics unavailable: ${event.detail}`, true));
+  fallBack(`graphics unavailable: ${event.detail}`, "browser"));
 document.addEventListener("gpui:graphics-ready", (event) => {
   document.documentElement.dataset.photonBackend = String(event.detail);
 });
@@ -114,13 +134,13 @@ document.addEventListener("photon:ready", () => {
   if (status) status.textContent = "";
 });
 // A WebGL canvas that loses its context does not come back by itself.
-document.addEventListener("webglcontextlost", () => fallBack("graphics device lost", true), true);
+document.addEventListener("webglcontextlost", () => fallBack("graphics device lost", "build"), true);
 addEventListener("error", (event) => {
-  if (event.error instanceof WebAssembly.RuntimeError) fallBack(`wasm: ${event.error.message}`, true);
+  if (event.error instanceof WebAssembly.RuntimeError) fallBack(`wasm: ${event.error.message}`, "build");
 });
 addEventListener("unhandledrejection", (event) => {
-  if (event.reason instanceof WebAssembly.CompileError) fallBack(`wasm: ${event.reason.message}`, true);
-  else if (event.reason instanceof WebAssembly.RuntimeError) fallBack(`wasm: ${event.reason.message}`, true);
+  if (event.reason instanceof WebAssembly.CompileError) fallBack(`wasm: ${event.reason.message}`, "browser");
+  else if (event.reason instanceof WebAssembly.RuntimeError) fallBack(`wasm: ${event.reason.message}`, "build");
 });
 
 // --- the renderer probe ----------------------------------------------------------------------------
@@ -150,7 +170,7 @@ async function probeRenderer() {
 async function boot() {
   const renderer = await probeRenderer();
   if (!renderer) {
-    fallBack("no WebGPU or WebGL2", true);
+    fallBack("no WebGPU or WebGL2", "browser");
     return;
   }
   document.documentElement.dataset.photonProbe = renderer;
@@ -163,7 +183,7 @@ async function boot() {
   } catch (error) {
     // A module this browser cannot compile or link is for good; a failed download is not.
     const cannot = error instanceof WebAssembly.CompileError || error instanceof WebAssembly.LinkError;
-    fallBack(`could not start: ${error?.message ?? error}`, cannot);
+    fallBack(`could not start: ${error?.message ?? error}`, cannot && "browser");
   }
 }
 
