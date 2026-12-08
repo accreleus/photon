@@ -88,6 +88,9 @@ pub struct LiveView {
     first: bool,
     library_seen: bool,
     session_drawn: bool,
+    /// The session recorded for a reload ([`page::note_playing`]), and when it was last looked at.
+    kept: Option<(uuid::Uuid, uuid::Uuid)>,
+    kept_checked: Option<quasar_client_core::timing::Instant>,
     _refresh: Task<()>,
 }
 
@@ -119,14 +122,50 @@ impl LiveView {
             audio: Arc::new(photon::model::audio::NoAudio),
             present: Default::default(),
         };
-        let model = AppModel::new(platform, Ok(storage));
+        let mut model = AppModel::new(platform, Ok(storage));
+        // A reload in a session: rejoin it at once, inside the server's short grace.
+        if let Some((session, app, left)) = page::take_rejoin() {
+            photon::log_line!("photon-web: rejoining the session this tab played before reloading");
+            model.resume_after_reload(session, app, left);
+        }
+        page::keep_through_reload();
         LiveView {
             model,
             focus: Focus::new(cx),
             first: true,
             library_seen: false,
             session_drawn: false,
+            kept: None,
+            kept_checked: None,
             _refresh: view::refresh(cx),
+        }
+    }
+}
+
+impl LiveView {
+    /// Keep the tab's record of the session it plays current, for a reload. Looked at no more
+    /// than twice a second while a session is on screen, and once as it leaves.
+    fn note_kept(&mut self, session: bool) {
+        use quasar_client_core::timing::{Duration, Instant};
+        if !session && self.kept.is_none() {
+            return;
+        }
+        if session
+            && self
+                .kept_checked
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(500))
+        {
+            return;
+        }
+        self.kept_checked = Some(Instant::now());
+        let kept = if session {
+            self.model.kept_session()
+        } else {
+            None
+        };
+        if kept != self.kept {
+            self.kept = kept;
+            page::note_playing(kept);
         }
     }
 }
@@ -172,6 +211,7 @@ impl Render for LiveView {
             });
             page::mark_session(session);
         }
+        self.note_kept(session);
         let system = photon::theme::system_appearance(window);
         photon::theme::set_preference(cx, self.model.theme_choice());
         photon::theme::sync(cx, system, screen.is_session());

@@ -604,6 +604,9 @@ pub struct AppModel {
     sign_in_edge: SignInEdge,
     /// An app to launch once the library has loaded (debug builds' `PHOTON_DEV_APP_ID`).
     pending_launch: Option<Uuid>,
+    /// The session a reloaded page played (`session id`, `app id`, when it left, UNIX ms),
+    /// rejoined once the account is signed in ([`Self::resume_after_reload`]).
+    reload_rejoin: Option<(Uuid, Uuid, i64)>,
     pad_poll: PadPoll,
     /// The window is key (the platform says when it changes; assumed at start).
     window_key: bool,
@@ -1021,6 +1024,7 @@ impl AppModel {
             edits: 0,
             sign_in_edge: SignInEdge::default(),
             pending_launch: None,
+            reload_rejoin: None,
             pad_poll: PadPoll::default(),
             window_key: true,
             history: nav::History::new(START_ROUTE),
@@ -1802,6 +1806,7 @@ impl AppModel {
         // Back from the background with a session left running: resume it, or say it ended.
         // First, so the resume's ask is taken in below and its loader (or the card) is on this
         // refresh's screen.
+        self.follow_reload(&published.state);
         let resumed = self.follow_suspended(&published.state);
         if self.live.launch_held.replace(false) {
             self.launch_asked();

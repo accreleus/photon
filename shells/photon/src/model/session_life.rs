@@ -136,6 +136,38 @@ impl AppModel {
     /// The app is back in the foreground (iOS, tvOS). A session left running when it went is
     /// resumed on the next refresh within the grace, and reported ended after it
     /// ([`Self::follow_suspended`]).
+    /// The session this player would keep through a reload (`session id`, `app id`): one playing,
+    /// or being brought back. The browser build records it as the page unloads.
+    pub fn kept_session(&self) -> Option<(Uuid, Uuid)> {
+        let runtime = self.runtime()?;
+        lifecycle::kept_through_background(&runtime.snapshot().state)
+    }
+
+    /// The page was reloaded (the browser build) while `session_id` (of `app_id`) played, at
+    /// `left_unix_ms`. A reload ends the page's peer connections, and the server holds the session
+    /// only for its short peer-rejoin grace (`signaling.md` amendment 92): rejoin it as a return
+    /// from the background does, as soon as the account is signed in, without waiting for a
+    /// Continue playing.
+    pub fn resume_after_reload(&mut self, session_id: Uuid, app_id: Uuid, left_unix_ms: i64) {
+        self.reload_rejoin = Some((session_id, app_id, left_unix_ms));
+    }
+
+    /// A reload's rejoin becomes the session left running once the account is signed in: opening
+    /// the saved server before that starts the lifecycle afresh ([`Self::reset_loading`]).
+    pub(super) fn follow_reload(&mut self, state: &PlayerState) {
+        if state.authentication.account().is_none() {
+            return;
+        }
+        if let Some((session_id, app_id, left_unix_ms)) = self.reload_rejoin.take() {
+            self.life.suspended = Some(Suspended {
+                session_id,
+                app_id,
+                left_unix_ms,
+                back: true,
+            });
+        }
+    }
+
     pub fn entering_foreground(&mut self) {
         if let Some(suspended) = self.life.suspended.as_mut() {
             suspended.back = true;
