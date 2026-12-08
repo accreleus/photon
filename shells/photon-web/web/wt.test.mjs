@@ -14,6 +14,7 @@ writeFileSync(join(dir, "wt.js"), readFileSync(join(here, "wt.js"), "utf8")
 
 const elements = new Map();
 globalThis.document = {
+  documentElement: { dataset: {} },
   getElementById: (id) => elements.get(id) ?? null,
   createElement: () => ({ style: {}, getContext: () => ({ drawImage() {}, clearRect() {} }), width: 0, height: 0 }),
   body: { insertBefore(el) { elements.set(el.id, el); }, firstChild: null },

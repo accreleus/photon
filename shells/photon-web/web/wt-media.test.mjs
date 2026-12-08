@@ -347,3 +347,12 @@ test("audio packet_seq wraps at 16 bits", async () => {
   assert.equal(seqDiffForTest(65535, 0), -1);
   assert.equal(seqDiffForTest(5, 3), 2);
 });
+
+test("a keyframe that arrives during the support check is decoded once the decoder exists", async () => {
+  const { media, decoders, reports } = rig();
+  media.configure(cfg());
+  media.unit(u({ keyframe: true }));
+  await tick();
+  assert.equal(decoders[0].chunks.length, 1);
+  assert.deepEqual(kinds(reports), []);
+});
