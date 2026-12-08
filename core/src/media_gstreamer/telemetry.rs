@@ -595,10 +595,10 @@ impl VideoWatch {
         }
         if flow.decoded != last.decoded || !packets_arrived {
             // Frames are coming out, or there is nothing to decode: no stall to repair.
+            // Either way the stall, if there was one, is over: a later one gets its full
+            // interval of requests before it escalates (#49 review).
             self.decoding_since = Some(now);
-            if flow.decoded != last.decoded {
-                self.keyframe_asked_since = None;
-            }
+            self.keyframe_asked_since = None;
         } else {
             let since = *self.decoding_since.get_or_insert(now);
             if now.saturating_sub(since) >= KEYFRAME_STALL_AFTER {

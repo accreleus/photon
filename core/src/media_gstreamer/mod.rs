@@ -1088,6 +1088,11 @@ where
                                 code.as_ref().map_or("none", |code| code.as_str()),
                                 message
                             );
+                            // The host answered this peer, if not with an offer: a later attempt
+                            // may ask again (#49 review).
+                            if peer == PeerConnectionId::Audio { &audio } else { &video }
+                                .recovery
+                                .offer_received();
                         }
                         SignalingFrame::Bye => {
                             crate::log_line!("photon-gstreamer: signaling bye");
