@@ -23,11 +23,13 @@ decided and what was measured. Measured on this repo's Mac (Apple M5 Pro, macOS 
 
 | Build | `.wasm` raw | gzip -9 | brotli -q 11 |
 |---|---|---|---|
-| **Shipped**: threaded, live player, no fixtures | 9,859,465 | 3,808,680 | **2,629,080** |
+| **Shipped** (develop `34888c6d`, with the media engine): threaded, live player, no fixtures | 9,947,134 | 3,848,395 | **2,657,010** |
+| Threaded, live player, before the media engine | 9,859,465 | 3,808,680 | 2,629,080 |
 | Single-threaded, fixtures only (no live player linked) | 8,059,015 | 3,170,490 | 2,216,797 |
 | Threaded, fixtures only (same code as the row above) | 8,135,341 | 3,172,570 | 2,213,524 |
 
-Glue JS 116 KB (16 KB brotli); bootstrap, routes and worker script 10 KB together (3 KB brotli).
+Glue JS 121 KB (17 KB brotli); `media.js` 22 KB (6 KB brotli); bootstrap, routes and worker script
+13 KB together (4 KB brotli). The media engine added 88 KB raw, 28 KB brotli to the module.
 Threads cost nothing measurable in size (+0.9 % raw, −0.1 % brotli); the live player (core's
 player, the XHR transport, the artwork decoders) adds 1.8 MB raw, 0.4 MB brotli.
 
@@ -47,10 +49,26 @@ titles from the control plane (photon opens on Home). Milliseconds from navigati
 Single-threaded and threaded start at the same speed: the difference is noise. Both browsers chose
 WebGPU (`gpui:graphics-ready` → `BrowserWebGpu`) and were cross-origin isolated.
 
-Not measured yet: the React app's cold time to its library (there is no React build on this
-machine; to be taken on the lab server, both documents on the same origin and network), and any
-real network (on localhost the 2.6 MB download is ~10 ms; on a 50 Mbit/s link it is ~0.45 s plus
-compile).
+### Against the React app, on a lab server
+
+Both documents served by the same control plane (0.6.8), same origin, same sign-in, Chrome 158 on
+this Mac over the lab's LAN, cache bypassed on every load (no service worker registered),
+2026-12-09. Medians of 10 runs (React's visible tile: 2 runs; its library request: 6).
+
+| | `/app/library` (React) | `/play` (GPUI) |
+|---|---|---|
+| Transferred | 321 KB | 2,709 KB |
+| `DOMContentLoaded` | 25 ms | 39 ms |
+| Library request (`/v1/apps`) answered | 43 ms | not visible to the page (the player's worker makes it) |
+| First frame | n/a | 91 ms (79–97) |
+| Library usable | **47 ms**: the first tile visible (its initials; the title is the tile's hidden label, artwork later) | **207 ms** (198–217): titles on screen |
+
+The React app reaches a usable library about 160 ms sooner. The difference is the module: on a LAN
+the 2.7 MB download is short, and the cost is compiling and instantiating 9.9 MB of wasm, starting
+the worker, and the player's own sign-in and library calls before the first titles draw. Over a
+slower link the gap grows with the download (about 0.45 s more at 50 Mbit/s). Not yet tried:
+streaming compilation measured on its own, splitting the fonts (1.1 MB) out of the module, and
+starting the library request before the module is instantiated.
 
 ## Browsers
 
@@ -141,7 +159,7 @@ not medians:
 
 | | |
 |---|---|
-| First frame / library usable | 91 ms / 200 ms from navigation start (`data-photon-ready-ms`, `-library-ms`) |
+| First frame / library usable | 91 ms / 200 ms from navigation start (10 runs on develop `34888c6d`: 91 / 207 ms medians, above) | (`data-photon-ready-ms`, `-library-ms`) |
 | Launch to moving picture | about 1.5–3 s |
 | Stream | 1920×1080 H.264 at 60 fps, 7–9 Mbps; sound plays |
 | Latency (HUD, summary) | 1 ms p50/p95 on the lab's LAN (input ping, or the ICE pair's round trip when the host sends no pong) |
