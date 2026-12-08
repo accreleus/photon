@@ -38,8 +38,17 @@ fn take() -> Vec<Cow<'static, [u8]>> {
     let Ok(list) = list.dyn_into::<js_sys::Array>() else {
         return Vec::new();
     };
-    list.iter()
+    let faces: Vec<Cow<'static, [u8]>> = list
+        .iter()
         .filter(|face| face.is_instance_of::<js_sys::ArrayBuffer>())
         .map(|face| Cow::Owned(js_sys::Uint8Array::new(&face).to_vec()))
-        .collect()
+        .collect();
+    if faces.len() != list.length() as usize {
+        photon::log_line!(
+            "photon-web: {} of {} fonts were not bytes",
+            list.length() as usize - faces.len(),
+            list.length()
+        );
+    }
+    faces
 }
