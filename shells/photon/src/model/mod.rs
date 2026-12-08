@@ -2727,7 +2727,7 @@ impl AppModel {
             .unwrap_or_default();
         for server in self.saved_servers().iter().chain(&set_aside) {
             identities.learn(&server.url);
-            identities.learn(&server.name);
+            identities.learn_name(&server.name);
         }
         identities
     }
