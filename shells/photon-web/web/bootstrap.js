@@ -1,8 +1,9 @@
 // The /play document's bootstrap (#23). No inline script: the page loads this module, which
 // decides whether this browser runs the GPUI player at all, and falls back to the classic web
-// app (`/app`) on any failure. A failure that says this browser cannot run it (no renderer, the
-// graphics or the module cannot start) is sticky (`localStorage`), until `?classic=0` clears it;
-// one that may not happen again (a panic, a trap, a lost context) falls back for this visit only.
+// app (`/app`) on any failure. Every failure of the player itself is sticky (`localStorage`),
+// until `?classic=0` clears it: no renderer, graphics or a module that cannot start, a panic, a
+// wasm trap, a lost GPU device or WebGL context. Only a load that is merely interrupted (a network
+// error fetching the module) falls back for this visit alone.
 //
 // @GLUE@, @WASM@, @WORKER@, @ROUTES@, @MEDIA@ and @FIXTURES@ are filled in by scripts/web/build-play.sh with the hashed
 // /play/assets/ URLs.
@@ -95,7 +96,13 @@ addEventListener("storage", (event) => {
 });
 
 // --- what the module and the renderer report -------------------------------------------------------
-document.addEventListener("photon:fail", (event) => fallBack(event.detail || "player failed"));
+// A panic, or a module that cannot open its window: this build fails the same way on the next load,
+// so the fallback is sticky (`?classic=0` clears it).
+document.addEventListener("photon:fail", (event) => fallBack(event.detail || "player failed", true));
+// A lost GPU device is not recovered: the classic view, for good (a GPU that is reset once is
+// likely to be again).
+document.addEventListener("gpui:device-lost", (event) =>
+  fallBack(`graphics device lost: ${event.detail}`, true));
 document.addEventListener("photon:signed-out", () => signIn(true));
 document.addEventListener("gpui:graphics-unavailable", (event) =>
   fallBack(`graphics unavailable: ${event.detail}`, true));
@@ -107,13 +114,13 @@ document.addEventListener("photon:ready", () => {
   if (status) status.textContent = "";
 });
 // A WebGL canvas that loses its context does not come back by itself.
-document.addEventListener("webglcontextlost", () => fallBack("graphics device lost"), true);
+document.addEventListener("webglcontextlost", () => fallBack("graphics device lost", true), true);
 addEventListener("error", (event) => {
-  if (event.error instanceof WebAssembly.RuntimeError) fallBack(`wasm: ${event.error.message}`);
+  if (event.error instanceof WebAssembly.RuntimeError) fallBack(`wasm: ${event.error.message}`, true);
 });
 addEventListener("unhandledrejection", (event) => {
   if (event.reason instanceof WebAssembly.CompileError) fallBack(`wasm: ${event.reason.message}`, true);
-  else if (event.reason instanceof WebAssembly.RuntimeError) fallBack(`wasm: ${event.reason.message}`);
+  else if (event.reason instanceof WebAssembly.RuntimeError) fallBack(`wasm: ${event.reason.message}`, true);
 });
 
 // --- the renderer probe ----------------------------------------------------------------------------

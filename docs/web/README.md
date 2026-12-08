@@ -57,25 +57,29 @@ compile).
 | Browser | Result |
 |---|---|
 | Chrome 158 | Passes: fixtures, live Home → Library → app detail, sign-in and fallback redirects, classic link first in tab order. WebGPU. |
-| Safari 27.2 | Passes: fixture and live library, WebGPU, cross-origin isolated. Checked through `serve-play.py`'s `/__dev/report` (Safari cannot be automated here without the owner enabling remote automation). Interaction not yet exercised. |
-| Firefox | Not installed. Expected to pass or fall back: no WebGPU → the bootstrap's probe takes WebGL2 (gpui_web's fallback); no WebGL2 or a failed start → classic view. |
+| Safari 27.2 | Passes: fixture and live library, WebGPU, cross-origin isolated; rechecked 2026-12-09 on a lab server through the relay (signed in, library usable at 347 ms). Checked through `serve-play.py`'s `/__dev/report` (Safari cannot be automated here without the owner enabling remote automation). A streamed session not yet exercised. |
+| Firefox | Not installed on this Mac (no machine-wide installs here): not checked. Expected to pass or fall back: no WebGPU → the bootstrap's probe takes WebGL2 (gpui_web's fallback); no WebGL2, a failed start, a panic or a lost device → classic view, for good. |
 
 ## Fallback and sign-in
 
 - Probe: a real WebGPU adapter, else a WebGL2 context, else classic view.
-- Classic view, for good (`localStorage["quasar.play.classic"]` with the reason), when this browser
-  cannot run the player: no renderer, `gpui:graphics-unavailable`, a module it cannot compile or
-  link. For this visit only on a failure that may not repeat: a panic (on any thread: a worker's is
-  reported by the page's half-second watch), a wasm trap, a lost WebGL context, a failed download.
-  `?classic=0` clears the flag, `?classic=1` sets it. `?stay` keeps a failing page in place for
-  diagnosis.
+- Classic view, for good (`localStorage["quasar.play.classic"]` with the reason), on any failure
+  of the player itself: no renderer, `gpui:graphics-unavailable`, a module it cannot compile or
+  link, a panic (on any thread: a worker's is reported by the page's half-second watch), a wasm
+  trap, a lost WebGL context, a lost WebGPU device (`gpui:device-lost`: gpui_web's half-second
+  watch of the device-lost flag; the device is not recovered). A build that failed once fails the
+  same way on the next load, so the flag keeps it from failing again. For this visit only: a
+  failed download of the module. `?classic=0` clears the flag, `?classic=1` sets it. `?stay` keeps
+  a failing page in place for diagnosis.
 - `/play` → `/app`, `/play/library` → `/app/library`, `/play/game/:id` → `/app/game/:id`,
   `/play/session/:id` → `/app/session/:id`, anything else → `/app`.
 - No token, or the server answers 401 to one (the token is then dropped from both stores, so a
   sign-in page that returns to `next` at once cannot loop) → `/login?next=<this /play address>`;
   no usable token left after another tab's change (`storage` event) → the same.
-- Not handled yet: a WebGPU device lost after start (inside the module; logged by gpui_wgpu, no
-  page event).
+- Checked in Chrome 158: `gpui:device-lost` on a live page sends it to `/app` with the flag set
+  (`graphics device lost: …`); `/play` then goes straight to `/app`; `?classic=0` brings the player
+  back. A real GPU process loss could not be caused from the automation browser (`chrome://`
+  pages are refused), so gpui_web's watch itself is exercised only by review.
 
 ## Session screens with the fake engine (`build-play.sh --fake-engine`)
 
@@ -145,7 +149,8 @@ after `SourceSwapped` and answers `SwapContinuous`, or an "app swap" diagnostic 
 offer crosses the window. Without that answer core stays in its swap.
 
 Still open: rejoining a live session after a reload ("that session is no longer available to
-resume"), controllers, the microphone, WebTransport, Firefox and Safari, WebGPU device loss.
+resume", fixed: a reload now rejoins at once), controllers, the microphone, WebTransport, Firefox,
+a streamed session in Safari.
 
 ## What stage 1 does not reach yet (before the media engine)
 
