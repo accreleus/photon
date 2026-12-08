@@ -39,6 +39,8 @@ extern "C" {
     fn js_input(generation: u32, text: &str);
     #[wasm_bindgen(js_namespace = photonMedia, js_name = holdAudio)]
     fn js_hold_audio(generation: u32, held: bool);
+    #[wasm_bindgen(js_namespace = photonMedia, js_name = watchSwap)]
+    fn js_watch_swap(generation: u32);
     #[wasm_bindgen(js_namespace = photonMedia, js_name = stop)]
     fn js_stop(generation: u32);
     #[wasm_bindgen(js_namespace = photonMedia, js_name = place)]
@@ -57,6 +59,7 @@ enum PageCommand {
     RestartIce(u32, &'static str),
     Input(u32, String),
     HoldAudio(u32, bool),
+    WatchSwap(u32),
     Stop(u32),
 }
 
@@ -68,6 +71,7 @@ impl PageCommand {
             PageCommand::RestartIce(generation, pc) => js_restart_ice(generation, pc),
             PageCommand::Input(generation, text) => js_input(generation, &text),
             PageCommand::HoldAudio(generation, held) => js_hold_audio(generation, held),
+            PageCommand::WatchSwap(generation) => js_watch_swap(generation),
             PageCommand::Stop(generation) => js_stop(generation),
         }
     }
@@ -233,6 +237,13 @@ fn event_of(kind: &str, fields: &[Value]) -> Option<CandidateEvent> {
                 .and_then(Value::as_str)
                 .map(|code| SignalingErrorCode::from(code.to_owned())),
             message: text(2).to_owned(),
+        },
+        // The verdict on an announced app swap (MED-24): frames kept coming and nothing
+        // renegotiated, or why not. Core ends the swap on either; the diagnostic must start
+        // with "app swap".
+        "swap" if text(0) == "continuous" => CandidateEvent::SwapContinuous,
+        "swap" => CandidateEvent::Diagnostic {
+            message: format!("app swap {}", text(1)),
         },
         "bye" => CandidateEvent::Diagnostic {
             message: "the host said bye".into(),
@@ -461,7 +472,11 @@ impl MediaCandidate for BrowserCandidate {
             }
             CandidateCommand::SourceSwapped { .. } => {
                 // A swap keeps the peer connections and sends no offer (P2-02): the picture just
-                // changes. Nothing to do here.
+                // changes. Core stays in its swap until the engine proves the stream carried on
+                // (MED-24), so the page watches the next frames and answers "swap".
+                if let Some(generation) = self.attached {
+                    queue(PageCommand::WatchSwap(generation));
+                }
             }
             CandidateCommand::Stop => {
                 if let Some(generation) = self.attached.take() {

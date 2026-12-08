@@ -76,14 +76,24 @@ class Session {
     const peer = this.pcs.video;
     if (!peer || this.closed) return;
     let inbound = null;
+    let pairRtt = null;
     try {
       (await peer.getStats()).forEach((report) => {
         if (report.type === "inbound-rtp" && report.kind === "video") inbound = report;
+        if (report.type === "candidate-pair" && report.nominated && report.state === "succeeded"
+            && typeof report.currentRoundTripTime === "number") {
+          pairRtt = report.currentRoundTripTime * 1000;
+        }
       });
     } catch {
       return;
     }
-    if (!inbound || this.closed) return;
+    if (this.closed) return;
+    // A host that answers no input ping: the transport's own round trip stands in for it.
+    if (pairRtt !== null && !(performance.now() - (this.lastPong ?? -Infinity) < 3000)) {
+      emit(this.gen, "rtt", pairRtt);
+    }
+    if (!inbound) return;
     const now = {
       presented: this.presented,
       at: inbound.timestamp,
@@ -262,23 +272,35 @@ class Session {
           // The input round trip, for the HUD's latency (`protocol/input.md` ping/pong).
           clearInterval(this.pinger);
           let id = 0;
+          this.pings = new Map();
           this.pinger = setInterval(() => {
             if (channel.readyState === "open") {
-              channel.send(JSON.stringify({ t: "ping", id: ++id, tc: performance.now() }));
+              const tc = performance.now();
+              this.pings.set(++id, tc);
+              if (this.pings.size > 16) this.pings.delete(this.pings.keys().next().value);
+              channel.send(JSON.stringify({ t: "ping", id, tc }));
             }
           }, 1000);
         };
         channel.onmessage = (message) => {
-          if (typeof message.data !== "string") return;
           let reply;
           try {
-            reply = JSON.parse(message.data);
+            const text = typeof message.data === "string"
+              ? message.data
+              : new TextDecoder().decode(message.data);
+            reply = JSON.parse(text);
           } catch {
             return;
           }
-          if (reply.t === "pong" && typeof reply.tc === "number") {
-            emit(this.gen, "rtt", performance.now() - reply.tc);
-          } else if (reply.t === "ping") {
+          if (reply?.t === "pong") {
+            // The host need not echo `tc`: the id finds when it was sent.
+            const sent = this.pings?.get(reply.id) ?? (typeof reply.tc === "number" ? reply.tc : null);
+            this.pings?.delete(reply.id);
+            if (sent !== null) {
+              this.lastPong = performance.now();
+              emit(this.gen, "rtt", this.lastPong - sent);
+            }
+          } else if (reply?.t === "ping") {
             // The host may ping too: answer with our clock.
             channel.send(JSON.stringify({ t: "pong", id: reply.id, tc: reply.tc, ts: performance.now() }));
           }
@@ -317,6 +339,31 @@ class Session {
     this.send({ type: "restart_ice", pc });
   }
 
+  /** Core's swap continuity check (MED-24): two more presented frames within 3 s and no new
+   *  offer is "continuous"; anything else is a diagnostic. Core ends the swap on either. */
+  watchSwap() {
+    clearInterval(this.swapWatch);
+    const frames = this.presented;
+    const offers = this.offerEpoch.video + this.offerEpoch.audio;
+    const started = performance.now();
+    this.swapWatch = setInterval(() => {
+      if (this.closed) return clearInterval(this.swapWatch);
+      const renegotiated = this.offerEpoch.video + this.offerEpoch.audio - offers;
+      const seen = this.presented - frames;
+      let verdict = null;
+      if (renegotiated > 0) {
+        verdict = ["renegotiated", `renegotiated: ${renegotiated} offer(s) crossed the swap window`];
+      } else if (seen >= 2) {
+        verdict = ["continuous", ""];
+      } else if (performance.now() - started >= 3000) {
+        verdict = ["unproven", `presented ${seen} frame(s) in 3000 ms; continuity unproven`];
+      }
+      if (!verdict) return;
+      clearInterval(this.swapWatch);
+      emit(this.gen, "swap", ...verdict);
+    }, 50);
+  }
+
   reattach(url, offers) {
     const old = this.ws;
     this.connect(url, offers, true);
@@ -339,6 +386,7 @@ class Session {
 
   stop() {
     this.closed = true;
+    clearInterval(this.swapWatch);
     clearInterval(this.stats);
     clearInterval(this.pinger);
     try {
@@ -371,6 +419,9 @@ const media = {
   },
   holdAudio(gen, held) {
     if (session && session.gen === gen) session.holdAudio(held);
+  },
+  watchSwap(gen) {
+    if (session && session.gen === gen) session.watchSwap();
   },
   stop(gen) {
     if (session && session.gen === gen) {

@@ -251,19 +251,25 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         origin = self.headers.get("Origin", "")
         if origin not in (f"http://127.0.0.1:{port}", f"http://localhost:{port}"):
             return self.send_error(403, "this server's own pages only")
+        try:
+            target_port, api_port = target.port, api.port
+        except ValueError:
+            return self.send_error(403, "only the --api host")
         if (not self.api or target.scheme != "wss" or target.hostname != api.hostname
-                or target.port not in (None, api.port) or any(c in raw for c in "\r\n\x00 ")):
+                or target_port not in (None, api_port)
+                or any(c <= " " or c == "\x7f" for c in raw)):
             return self.send_error(403, "only the --api host")
         context = ssl.create_default_context(cafile=self.api_cafile) if self.api_cafile \
             else ssl.create_default_context()
-        port = target.port or 443
+        # Always --api's own port: a target that names none must not reach another one.
+        port = api_port or 443
         try:
             upstream = context.wrap_socket(socket.create_connection((target.hostname, port), timeout=10),
                                            server_hostname=target.hostname)
         except OSError as error:
             return self.send_error(502, str(error))
         resource = (target.path or "/") + ("?" + target.query if target.query else "")
-        host = target.hostname + (f":{target.port}" if target.port else "")
+        host = api.netloc
         lines = [f"GET {resource} HTTP/1.1", f"Host: {host}",
                  "Upgrade: websocket", "Connection: Upgrade",
                  f"Sec-WebSocket-Key: {self.headers.get('Sec-WebSocket-Key') or base64.b64encode(b'0' * 16).decode()}",
@@ -292,7 +298,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         # The signaling token rides in the relay's query: never into the log.
-        line = re.sub(r"(token(%3D|=))[^&\s\"]+", r"\1<redacted>", fmt % args)
+        line = re.sub(r"(token(%3D|=))[^&\s\"]+", r"\1<redacted>", fmt % args, flags=re.I)
         sys.stderr.write("serve-play: " + line + "\n")
 
 
