@@ -53,7 +53,7 @@ function play(element) {
 }
 
 class Session {
-  constructor({ gen, url, iceServers, requestOffer }) {
+  constructor({ gen, url, iceServers, offers }) {
     this.gen = gen;
     this.iceServers = iceServers ?? [];
     this.pcs = { video: null, audio: null };
@@ -66,7 +66,9 @@ class Session {
     this.firstFrame = false;
     this.last = null;
     this.stats = setInterval(() => this.sample(), 500);
-    this.connect(url, requestOffer);
+    this.up = { video: false, audio: false };
+    this.presented = 0;
+    this.connect(url, offers, false);
   }
 
   /** The video receiver's figures since the last look, for core's stream health and the HUD. */
@@ -81,8 +83,9 @@ class Session {
     } catch {
       return;
     }
-    if (!inbound) return;
+    if (!inbound || this.closed) return;
     const now = {
+      presented: this.presented,
       at: inbound.timestamp,
       frames: inbound.framesDecoded ?? 0,
       bytes: inbound.bytesReceived ?? 0,
@@ -94,17 +97,20 @@ class Session {
     if (!last || now.at <= last.at) return;
     const seconds = (now.at - last.at) / 1000;
     const frames = Math.max(0, now.frames - last.frames);
+    const presented = Math.max(0, now.presented - last.presented);
     emit(this.gen, "stats", {
+      seconds,
       frames,
-      intervalMs: frames > 0 ? (seconds * 1000) / frames : null,
+      intervalMs: presented > 0 ? (seconds * 1000) / presented : null,
       kbps: ((now.bytes - last.bytes) * 8) / 1000 / seconds,
       decodeMs: frames > 0 ? ((now.decode - last.decode) * 1000) / frames : null,
       lost: Math.max(0, now.lost - last.lost),
-      codec: inbound.codecId ? peer.__codecs?.[inbound.codecId] ?? null : null,
     });
   }
 
-  connect(url, requestOffer) {
+  /** Open the signaling socket. `offers`: the peers to ask for an offer once it is open
+   *  (`restart_ice`); `reattaching`: a replacement socket, reported to core when it opens. */
+  connect(url, offers, reattaching) {
     // `?devsignal` (scripts/web/serve-play.py only): through the local server, which sends it on
     // with the server's own origin. Never on the real server, which has no such route.
     if (new URLSearchParams(location.search).has("devsignal")) {
@@ -114,11 +120,9 @@ class Session {
     this.ws = ws;
     ws.onopen = () => {
       if (ws !== this.ws || this.closed) return;
-      emit(this.gen, "opened");
-      if (requestOffer) {
-        this.send({ type: "restart_ice", pc: "video" });
-        this.send({ type: "restart_ice", pc: "audio" });
-      }
+      emit(this.gen, reattaching ? "reattached" : "opened");
+      if (offers?.video) this.send({ type: "restart_ice", pc: "video" });
+      if (offers?.audio) this.send({ type: "restart_ice", pc: "audio" });
     };
     ws.onclose = (event) => {
       if (ws !== this.ws || this.closed) return;
@@ -178,7 +182,7 @@ class Session {
       this.send({ type: "answer", pc, sdp: answer.sdp });
       emit(this.gen, "sdp", pc, "client_answer", answer.sdp);
     } catch (error) {
-      emit(this.gen, "failed", "pipeline", `${pc} negotiation failed: ${error}`);
+      if (!superseded()) emit(this.gen, "failed", "pipeline", `${pc} negotiation failed: ${error}`);
     }
   }
 
@@ -206,7 +210,9 @@ class Session {
         if (this.interrupted[pc]) {
           this.interrupted[pc] = false;
           emit(this.gen, "recovered", pc);
-        } else {
+        } else if (!this.up[pc]) {
+          // Once: `completed` follows `connected` in some browsers.
+          this.up[pc] = true;
           emit(this.gen, "connected", pc);
         }
       } else if (state === "disconnected" || state === "failed") {
@@ -284,16 +290,24 @@ class Session {
     return peer;
   }
 
-  /** The first decoded frame, from the video element. */
+  /** The first presented frame, and every one after it (`presented`, for the frame interval
+   *  the HUD shows), from the video element. */
   watchFrames(video) {
-    if (this.firstFrame) return;
+    if (this.watching) return;
+    this.watching = true;
     const seen = () => {
       if (this.firstFrame || this.closed) return;
       this.firstFrame = true;
       emit(this.gen, "frame");
     };
     if ("requestVideoFrameCallback" in video) {
-      video.requestVideoFrameCallback(() => seen());
+      const each = () => {
+        if (this.closed) return;
+        seen();
+        this.presented += 1;
+        video.requestVideoFrameCallback(each);
+      };
+      video.requestVideoFrameCallback(each);
     } else {
       video.addEventListener("loadeddata", seen, { once: true });
     }
@@ -303,9 +317,9 @@ class Session {
     this.send({ type: "restart_ice", pc });
   }
 
-  reattach(url, requestOffer) {
+  reattach(url, offers) {
     const old = this.ws;
-    this.connect(url, requestOffer);
+    this.connect(url, offers, true);
     try {
       old?.close(1000);
     } catch {
@@ -346,8 +360,8 @@ const media = {
     session = new Session(JSON.parse(json));
   },
   reattach(json) {
-    const { gen, url, requestOffer } = JSON.parse(json);
-    if (session && session.gen === gen) session.reattach(url, requestOffer);
+    const { gen, url, offers } = JSON.parse(json);
+    if (session && session.gen === gen) session.reattach(url, offers);
   },
   restartIce(gen, pc) {
     if (session && session.gen === gen) session.restartIce(pc);
@@ -463,10 +477,22 @@ function installInput(glue) {
     event.preventDefault();
     event.stopImmediatePropagation();
   };
+  // Keys the game was given and not yet released: macOS drops other keys' keyup while Command is
+  // held, and a lost focus or lock drops the rest, so they are released by hand then.
+  const held = new Set();
+  const releaseHeld = () => {
+    for (const code of held) send("key", code, 0, 0);
+    held.clear();
+  };
   const onKey = (event) => {
     const code = EVDEV[event.code];
     if (code === undefined) return;
-    keep(event, send("key", code, event.type === "keydown" ? 1 : 0, event.repeat ? 1 : 0));
+    const down = event.type === "keydown";
+    const taken = send("key", code, down ? 1 : 0, event.repeat ? 1 : 0);
+    if (taken && down) held.add(code);
+    if (!down) held.delete(code);
+    if (!down && (event.code === "MetaLeft" || event.code === "MetaRight")) releaseHeld();
+    keep(event, taken);
   };
   addEventListener("keydown", onKey, true);
   addEventListener("keyup", onKey, true);
@@ -493,14 +519,21 @@ function installInput(glue) {
     keep(event, send("wheel", dx, dy, lines ? 0 : 1));
   }, { capture: true, passive: false });
   addEventListener("contextmenu", (event) => {
-    if (document.pointerLockElement) event.preventDefault();
+    if (document.pointerLockElement || wantLock) event.preventDefault();
   }, true);
   document.addEventListener("pointerlockchange", () => {
     if (!document.pointerLockElement && wantLock) {
       wantLock = false;
+      releaseHeld();
       send("unlocked");
     }
   });
-  addEventListener("blur", () => send("blur"));
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) releaseHeld();
+  });
+  addEventListener("blur", () => {
+    releaseHeld();
+    send("blur");
+  });
   addEventListener("focus", () => send("focus"));
 }

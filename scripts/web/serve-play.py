@@ -31,6 +31,7 @@ import html
 import http.server
 import json
 import mimetypes
+import re
 import os
 import ssl
 import sys
@@ -243,9 +244,15 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         origin as its Origin, so a lab whose signaling refuses other origins can be tried from
         this machine. Only to --api's own host; the frames are relayed untouched."""
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-        target = urllib.parse.urlsplit((query.get("to") or [""])[0])
+        raw = (query.get("to") or [""])[0]
+        target = urllib.parse.urlsplit(raw)
         api = urllib.parse.urlsplit(self.api or "")
-        if not self.api or target.scheme != "wss" or target.hostname != api.hostname:
+        port = self.server.server_address[1]
+        origin = self.headers.get("Origin", "")
+        if origin not in (f"http://127.0.0.1:{port}", f"http://localhost:{port}"):
+            return self.send_error(403, "this server's own pages only")
+        if (not self.api or target.scheme != "wss" or target.hostname != api.hostname
+                or target.port not in (None, api.port) or any(c in raw for c in "\r\n\x00 ")):
             return self.send_error(403, "only the --api host")
         context = ssl.create_default_context(cafile=self.api_cafile) if self.api_cafile \
             else ssl.create_default_context()
@@ -255,8 +262,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                                            server_hostname=target.hostname)
         except OSError as error:
             return self.send_error(502, str(error))
-        resource = target.path + ("?" + target.query if target.query else "")
-        lines = [f"GET {resource} HTTP/1.1", f"Host: {target.netloc}",
+        resource = (target.path or "/") + ("?" + target.query if target.query else "")
+        host = target.hostname + (f":{target.port}" if target.port else "")
+        lines = [f"GET {resource} HTTP/1.1", f"Host: {host}",
                  "Upgrade: websocket", "Connection: Upgrade",
                  f"Sec-WebSocket-Key: {self.headers.get('Sec-WebSocket-Key') or base64.b64encode(b'0' * 16).decode()}",
                  "Sec-WebSocket-Version: 13", f"Origin: {api.scheme}://{api.netloc}"]
@@ -283,7 +291,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             upstream.close()
 
     def log_message(self, fmt, *args):
-        sys.stderr.write("serve-play: " + (fmt % args) + "\n")
+        # The signaling token rides in the relay's query: never into the log.
+        line = re.sub(r"(token(%3D|=))[^&\s\"]+", r"\1<redacted>", fmt % args)
+        sys.stderr.write("serve-play: " + line + "\n")
 
 
 def main():
