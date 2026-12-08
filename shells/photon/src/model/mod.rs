@@ -1862,6 +1862,8 @@ impl AppModel {
                 AfterSignIn::LoadLibrary => {
                     // A new sign-in: the game pages' throttles and settings start over.
                     self.game.signed_in_again();
+                    // The heartbeat waits for this load too (`LibraryUi::settled`).
+                    self.library.settled = false;
                     runtime.dispatch(PlayerAction::LoadLibrary {
                         now_unix_ms: self.clock.unix_ms(),
                     });

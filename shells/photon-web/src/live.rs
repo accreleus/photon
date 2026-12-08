@@ -154,7 +154,8 @@ const FOLLOW: std::time::Duration = std::time::Duration::from_millis(8);
 /// screen a frame later instead of up to a refresh later. The player raises the wake on its
 /// worker, and a worker cannot wake the page's executor (gpui_web's single-threaded dispatcher
 /// drains no mailbox), so the page looks every few milliseconds instead and ticks the model only
-/// when it was raised.
+/// when it was raised. A look is a lock and a flag; the media engine's own pump (`web/media.js`)
+/// runs every 4 ms, and a hidden tab's timers are slowed by the browser.
 fn follow(wake: photon::wake::Wake, cx: &mut Context<LiveView>) -> Task<()> {
     cx.spawn(async move |this, cx| loop {
         cx.background_executor().timer(FOLLOW).await;

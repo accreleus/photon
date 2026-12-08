@@ -57,7 +57,7 @@ pub(super) struct LibraryUi {
     pub(super) launching_since_ms: Option<i64>,
     /// The play history was asked for this runtime.
     pub(super) history_asked: bool,
-    /// The library's first load for this runtime has ended (loaded or failed). The heartbeat
+    /// The library's load for this sign-in (or Home's Retry) has ended (loaded or failed). The heartbeat
     /// waits for it: core's player runs one request at a time, and a beat queued ahead of the
     /// load (the server can take 100 ms over it) would hold the first titles back.
     pub(super) settled: bool,
