@@ -1255,11 +1255,15 @@ where
                 // it has played: before that the first-frame watchdogs own the restart.
                 if websocket.is_some()
                     && first_frame.load(Ordering::SeqCst)
-                    && video_silence.observe(&video.stats(), started.elapsed())
+                    && video_silence.observe(
+                        video.stats().packets_received,
+                        input_probe.answered(),
+                        started.elapsed(),
+                    )
                 {
                     let issued = video.request_restart_ice()?;
                     crate::log_line!(
-                        "photon-gstreamer: no video packets or sender reports for {} ms while connected; restart_issued={issued}",
+                        "photon-gstreamer: no video packets or input pongs for {} ms while connected; restart_issued={issued}",
                         telemetry::VIDEO_SILENT_RESTART_AFTER.as_millis(),
                     );
                     if !issued {

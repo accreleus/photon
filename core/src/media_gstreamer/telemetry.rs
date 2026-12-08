@@ -134,6 +134,9 @@ pub(super) struct InputLatencyState {
     pub(super) next_id: u64,
     /// Pings still awaiting a pong, oldest first.
     pub(super) in_flight: VecDeque<InFlightPing>,
+    /// Pongs matched to their ping so far: the input channel's own proof that the path to the
+    /// host is alive (#42).
+    pub(super) answered: u64,
 }
 
 /// One ping awaiting its pong.
@@ -178,6 +181,11 @@ impl InputLatencyProbe {
         ))
     }
 
+    /// Pongs answered so far.
+    pub(super) fn answered(&self) -> u64 {
+        self.inner.lock().map_or(0, |state| state.answered)
+    }
+
     /// Match a pong to its ping and return the round trip and the client wall clock at send.
     /// `None` for an id we never sent, or one already resolved or aged out of the backlog — a
     /// duplicate or very late reply must not invent a measurement.
@@ -187,6 +195,7 @@ impl InputLatencyProbe {
         let ping = state.in_flight.remove(position)?;
         // Everything older than the reply is never going to be answered.
         state.in_flight.drain(..position);
+        state.answered += 1;
         Some((ping.sent_at.elapsed(), ping.sent_wall_ms, ping.sent_mono_ms))
     }
 }
@@ -389,10 +398,6 @@ pub(super) struct PeerStats {
     /// stat exists in webrtcbin, so this is the same byte counter the browser's `getStats()`
     /// bitrate readout is derived from).
     pub(super) bytes_received: Option<u64>,
-    /// The NTP time of the sender's latest RTCP sender report (`remote-outbound-rtp`
-    /// `remote-timestamp`): it advances while the path to the host is alive, even when the host
-    /// sends no media (a static screen) (#42).
-    pub(super) sender_report_at: Option<f64>,
 }
 
 impl PeerStats {
@@ -420,11 +425,7 @@ impl PeerStats {
                 continue;
             };
             let kind = stats_section(&entry);
-            if kind.contains("outbound") && kind.contains("remote") {
-                out.sender_report_at = out
-                    .sender_report_at
-                    .or_else(|| number(&entry, "remote-timestamp"));
-            } else if kind.contains("inbound") && kind.contains("remote") {
+            if kind.contains("inbound") && kind.contains("remote") {
                 // The host's view of what we sent it — where RTT lives for a receive-only client.
                 out.rtt_ms = out
                     .rtt_ms
@@ -497,13 +498,13 @@ pub(super) fn number(entry: &gst::Structure, field: &str) -> Option<f64> {
 /// for an ICE restart itself (#42).
 pub(super) const VIDEO_SILENT_RESTART_AFTER: Duration = Duration::from_secs(5);
 
-/// Watches the video peer for a mid-session silence the peer's own state does not report: no RTP
-/// (`inbound-rtp` `packets-received`) and no new RTCP sender report from the host
-/// (`remote-outbound-rtp` `remote-timestamp`). After a network drop libnice can keep the pair
-/// `Completed` with nothing arriving, and then nothing else asks for recovery: the picture
-/// freezes while the phase reads `playing` (#42). A static screen sends no media but still sends
-/// reports, so it is not a silence; without report data the watch stays off rather than guess.
-/// Says so once for each silence; anything arriving again re-arms it.
+/// Watches the video peer for a mid-session silence its own state does not report: no RTP
+/// (`inbound-rtp` `packets-received`) and no pong on the input channel, which rides the same
+/// peer connection. After a network drop libnice can keep the pair `Completed` with nothing
+/// arriving, and then nothing else asks for recovery: the picture freezes while the phase reads
+/// `playing` (#42). A static screen sends no media but its pongs keep coming, so it is not a
+/// silence; until a pong has been seen the watch stays off rather than guess. Says so once for
+/// each silence; anything arriving again re-arms it.
 #[derive(Debug, Default)]
 pub(super) struct VideoSilence {
     last: Option<(u64, u64)>,
@@ -512,16 +513,16 @@ pub(super) struct VideoSilence {
 }
 
 impl VideoSilence {
-    /// One reading at `now` (the engine's elapsed time). `true` once a silence has lasted
+    /// One reading at `now` (the engine's elapsed time): the video peer's packets received and
+    /// the input channel's pongs answered. `true` once a silence has lasted
     /// [`VIDEO_SILENT_RESTART_AFTER`].
-    pub(super) fn observe(&mut self, stats: &PeerStats, now: Duration) -> bool {
-        let (Some(packets), Some(report)) = (stats.packets_received, stats.sender_report_at) else {
+    pub(super) fn observe(&mut self, packets: Option<u64>, pongs: u64, now: Duration) -> bool {
+        let Some(packets) = packets.filter(|_| pongs > 0) else {
             self.since = None;
             return false;
         };
-        let reading = (packets, report.to_bits());
-        if self.last != Some(reading) {
-            self.last = Some(reading);
+        if self.last != Some((packets, pongs)) {
+            self.last = Some((packets, pongs));
             self.since = Some(now);
             self.reported = false;
             return false;
@@ -552,50 +553,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn video_silence_needs_both_media_and_reports_to_stop() {
+    fn video_silence_needs_both_media_and_pongs_to_stop() {
         let mut silence = VideoSilence::default();
         let at = Duration::from_millis;
-        let read = |packets: u64, report: f64| PeerStats {
-            packets_received: Some(packets),
-            sender_report_at: Some(report),
-            ..PeerStats::default()
-        };
+        assert!(!silence.observe(None, 3, at(0)), "no stats is not silence");
+        assert!(!silence.observe(Some(100), 0, at(0)), "no pong yet: off");
         assert!(
-            !silence.observe(&PeerStats::default(), at(0)),
-            "no stats is not silence"
+            !silence.observe(Some(100), 0, at(9_000)),
+            "still off without pongs"
         );
-        assert!(!silence.observe(&read(100, 1.0), at(0)));
-        // A static screen: no media, but the host's reports keep coming. Not a silence.
-        for (step, report) in [2.0, 3.0, 4.0, 5.0, 6.0, 7.0].into_iter().enumerate() {
-            assert!(!silence.observe(&read(100, report), at(1_000 * (step as u64 + 1))));
+        assert!(!silence.observe(Some(100), 1, at(10_000)));
+        // A static screen: no media, but the input channel answers. Not a silence.
+        for step in 1..=6_u64 {
+            assert!(!silence.observe(Some(100), 1 + step, at(10_000 + step * 1_000)));
         }
         // Nothing at all from here on.
-        assert!(!silence.observe(&read(100, 7.0), at(10_999)));
+        assert!(!silence.observe(Some(100), 7, at(20_999)));
         assert!(
-            silence.observe(&read(100, 7.0), at(11_000)),
+            silence.observe(Some(100), 7, at(21_000)),
             "five seconds of nothing"
         );
         assert!(
-            !silence.observe(&read(100, 7.0), at(20_000)),
+            !silence.observe(Some(100), 7, at(30_000)),
             "said once per silence"
         );
-        silence.rearm(at(20_000));
+        silence.rearm(at(30_000));
         assert!(
-            silence.observe(&read(100, 7.0), at(25_000)),
+            silence.observe(Some(100), 7, at(35_000)),
             "asked again after a re-arm"
         );
         assert!(
-            !silence.observe(&read(101, 7.0), at(26_000)),
+            !silence.observe(Some(101), 7, at(36_000)),
             "packets again re-arm it"
         );
-        let without_reports = PeerStats {
-            packets_received: Some(101),
-            ..PeerStats::default()
-        };
-        assert!(
-            !silence.observe(&without_reports, at(40_000)),
-            "no report data: off"
-        );
+    }
+
+    #[test]
+    fn a_matched_pong_counts_as_answered() {
+        let probe = InputLatencyProbe::default();
+        let ping = probe.next_ping(Duration::from_secs(1)).expect("ping");
+        let sent: serde_json::Value = serde_json::from_str(&ping).unwrap();
+        assert_eq!(probe.answered(), 0);
+        assert!(probe.resolve_ping(sent["id"].as_u64().unwrap()).is_some());
+        assert_eq!(probe.answered(), 1);
+        assert!(probe.resolve_ping(sent["id"].as_u64().unwrap()).is_none());
+        assert_eq!(probe.answered(), 1, "a duplicate is not counted");
     }
     /// The shipped host replies `{"t":"pong","id":N,"ts":<host wall clock>}` — no `tc`, and a `ts`
     /// on a clock this machine shares nothing with. The round trip has to come from the client's
