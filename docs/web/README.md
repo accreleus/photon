@@ -262,6 +262,13 @@ default: without the switch nothing changes.
   `TransportFallback`) and attaches the session's WebRTC signaling at once, or waits for fresh
   signaling when the launch's token is older than 45 s. A takeover or an ended session stops
   instead (4410 / 4404, as on signaling).
+- **Measured** on a lab server (0.6.8 control plane, the agent of accreleus/quasar#1774), Chrome
+  158 on this Mac, `serve-play.py` in front, 2026-12-09: the session planned onto WebTransport
+  (`transport_reason` null, no fallback); click to first picture 2.7–3.2 s; 1280×720 H.264 at
+  59/60 fps p50/p95, about 5 Mbps; 1,044 frames presented of 1,050 decoded over 19 s, 6 dropped,
+  no keyframe waits after the first; Opus playing (1,751 packets, none concealed); input over the
+  control stream; round trip 3–16 ms; End session returns the summary card. The agent logged its
+  feedback loop closing at the first estimate and no NACKs or losses.
 - **Known limits.** The machine ticks on a page timer, which a hidden tab slows to about once a
   second: feedback and pings stall there and the stream may be called lost and fall back to
   WebRTC (a worker clock, as the web client's, is the fix). A pad sample that carries buttons
