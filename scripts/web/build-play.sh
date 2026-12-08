@@ -151,11 +151,13 @@ WORKER_NAME="worker-$(hash_of "$STAGE/worker.js").js"
 cp "$STAGE/worker.js" "$ASSETS/$WORKER_NAME"
 
 ROUTES_NAME="routes-$(hash_of "$CRATE/web/routes.js").js"
+MEDIA_NAME="media-$(hash_of "$CRATE/web/media.js").js"
+cp "$CRATE/web/media.js" "$ASSETS/$MEDIA_NAME"
 cp "$CRATE/web/routes.js" "$ASSETS/$ROUTES_NAME"
 
 sed -e "s#@GLUE@#/play/assets/$GLUE_NAME#g" -e "s#@WASM@#/play/assets/$WASM_NAME#g" \
     -e "s#@ROUTES@#/play/assets/$ROUTES_NAME#g" -e "s#@WORKER@#/play/assets/$WORKER_NAME#g" \
-    -e "s#@FIXTURES@#$FIXTURES_FLAG#g" \
+    -e "s#@FIXTURES@#$FIXTURES_FLAG#g" -e "s#@MEDIA@#/play/assets/$MEDIA_NAME#g" \
     "$CRATE/web/bootstrap.js" > "$STAGE/bootstrap.js"
 BOOT_NAME="bootstrap-$(hash_of "$STAGE/bootstrap.js").js"
 cp "$STAGE/bootstrap.js" "$ASSETS/$BOOT_NAME"

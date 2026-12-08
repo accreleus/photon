@@ -1,0 +1,506 @@
+// The browser media engine's page half (#23): WebRTC and the signaling socket, which only the
+// page's thread can hold (RTCPeerConnection is not available in workers).
+//
+// Core's player runs on a worker; its media candidate (`src/media.rs`) hands commands to this
+// module through `globalThis.photonMedia` and gets events back through the module's
+// `photon_media_event` export. Every rule (when to restart ICE, what a close code means, when the
+// stream is revealed) is core's: this file only performs the protocol (`protocol/signaling.md`:
+// the host offers, the client answers, trickle ICE both ways, `pc` "video" or "audio") and reports
+// what happened.
+
+/** @type {(json: string) => void} */
+let emitToCore = () => {};
+let session = null;
+/** Game input holds the pointer: a press while it is not locked asks again (a gesture now). */
+let wantLock = false;
+
+/** Report one event to core: `[generation, kind, ...fields]`. */
+function emit(gen, kind, ...fields) {
+  try {
+    emitToCore(JSON.stringify([gen, kind, ...fields]));
+  } catch (error) {
+    console.error("photon-web: a media event was not delivered", error);
+  }
+}
+
+function videoElement() {
+  return /** @type {HTMLVideoElement} */ (document.getElementById("play-video"));
+}
+
+function audioElement() {
+  let audio = /** @type {HTMLAudioElement | null} */ (document.getElementById("play-audio"));
+  if (!audio) {
+    audio = document.createElement("audio");
+    audio.id = "play-audio";
+    audio.autoplay = true;
+    document.body.appendChild(audio);
+  }
+  return audio;
+}
+
+/** Start playback, and again on the next user gesture if the browser refused it (autoplay). */
+function play(element) {
+  const attempt = element.play();
+  if (attempt && attempt.catch) {
+    attempt.catch(() => {
+      const retry = () => {
+        element.play().catch(() => {});
+      };
+      addEventListener("pointerdown", retry, { once: true, capture: true });
+      addEventListener("keydown", retry, { once: true, capture: true });
+    });
+  }
+}
+
+class Session {
+  constructor({ gen, url, iceServers, requestOffer }) {
+    this.gen = gen;
+    this.iceServers = iceServers ?? [];
+    this.pcs = { video: null, audio: null };
+    this.offerEpoch = { video: 0, audio: 0 };
+    this.inbound = { video: Promise.resolve(), audio: Promise.resolve() };
+    this.interrupted = { video: false, audio: false };
+    this.channel = null;
+    this.closed = false;
+    this.audioHeld = false;
+    this.firstFrame = false;
+    this.last = null;
+    this.stats = setInterval(() => this.sample(), 500);
+    this.connect(url, requestOffer);
+  }
+
+  /** The video receiver's figures since the last look, for core's stream health and the HUD. */
+  async sample() {
+    const peer = this.pcs.video;
+    if (!peer || this.closed) return;
+    let inbound = null;
+    try {
+      (await peer.getStats()).forEach((report) => {
+        if (report.type === "inbound-rtp" && report.kind === "video") inbound = report;
+      });
+    } catch {
+      return;
+    }
+    if (!inbound) return;
+    const now = {
+      at: inbound.timestamp,
+      frames: inbound.framesDecoded ?? 0,
+      bytes: inbound.bytesReceived ?? 0,
+      decode: inbound.totalDecodeTime ?? 0,
+      lost: inbound.packetsLost ?? 0,
+    };
+    const last = this.last;
+    this.last = now;
+    if (!last || now.at <= last.at) return;
+    const seconds = (now.at - last.at) / 1000;
+    const frames = Math.max(0, now.frames - last.frames);
+    emit(this.gen, "stats", {
+      frames,
+      intervalMs: frames > 0 ? (seconds * 1000) / frames : null,
+      kbps: ((now.bytes - last.bytes) * 8) / 1000 / seconds,
+      decodeMs: frames > 0 ? ((now.decode - last.decode) * 1000) / frames : null,
+      lost: Math.max(0, now.lost - last.lost),
+      codec: inbound.codecId ? peer.__codecs?.[inbound.codecId] ?? null : null,
+    });
+  }
+
+  connect(url, requestOffer) {
+    // `?devsignal` (scripts/web/serve-play.py only): through the local server, which sends it on
+    // with the server's own origin. Never on the real server, which has no such route.
+    if (new URLSearchParams(location.search).has("devsignal")) {
+      url = `ws://${location.host}/__dev/signal?to=${encodeURIComponent(url)}`;
+    }
+    const ws = new WebSocket(url);
+    this.ws = ws;
+    ws.onopen = () => {
+      if (ws !== this.ws || this.closed) return;
+      emit(this.gen, "opened");
+      if (requestOffer) {
+        this.send({ type: "restart_ice", pc: "video" });
+        this.send({ type: "restart_ice", pc: "audio" });
+      }
+    };
+    ws.onclose = (event) => {
+      if (ws !== this.ws || this.closed) return;
+      emit(this.gen, "close", event.code);
+    };
+    ws.onmessage = (event) => {
+      if (ws !== this.ws || this.closed) return;
+      let message;
+      try {
+        message = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      const pc = message.pc === "audio" ? "audio" : "video";
+      if (message.type === "offer" && typeof message.sdp === "string") {
+        const epoch = ++this.offerEpoch[pc];
+        emit(this.gen, "sdp", pc, "host_offer", message.sdp);
+        this.inOrder(pc, () => this.answer(pc, message.sdp, epoch));
+      } else if (message.type === "ice" && message.candidate) {
+        const candidate = message.candidate;
+        this.inOrder(pc, async () => {
+          try {
+            await this.peer(pc).addIceCandidate(candidate);
+          } catch {
+            // A trickle candidate that does not apply is not fatal.
+          }
+        });
+      } else if (message.type === "error") {
+        emit(this.gen, "error", pc, message.code ?? null, String(message.message ?? ""));
+      } else if (message.type === "bye") {
+        emit(this.gen, "bye");
+      }
+    };
+  }
+
+  send(message) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(message));
+  }
+
+  /** Run `job` after everything already queued for `pc`: offers and candidates in order. */
+  inOrder(pc, job) {
+    this.inbound[pc] = this.inbound[pc].then(async () => {
+      if (!this.closed) await job();
+    });
+  }
+
+  async answer(pc, sdp, epoch) {
+    const superseded = () => epoch !== this.offerEpoch[pc] || this.closed;
+    try {
+      const peer = this.peer(pc);
+      await peer.setRemoteDescription({ type: "offer", sdp });
+      if (superseded()) return;
+      const answer = await peer.createAnswer();
+      if (superseded()) return;
+      await peer.setLocalDescription(answer);
+      if (superseded()) return;
+      this.send({ type: "answer", pc, sdp: answer.sdp });
+      emit(this.gen, "sdp", pc, "client_answer", answer.sdp);
+    } catch (error) {
+      emit(this.gen, "failed", "pipeline", `${pc} negotiation failed: ${error}`);
+    }
+  }
+
+  /** The peer connection for `pc`; the audio one is made on its first offer or candidate. */
+  peer(pc) {
+    if (this.pcs[pc]) return this.pcs[pc];
+    const peer = new RTCPeerConnection({ iceServers: this.iceServers });
+    this.pcs[pc] = peer;
+    peer.onicecandidate = (event) => {
+      if (!event.candidate) return;
+      this.send({
+        type: "ice",
+        pc,
+        candidate: {
+          candidate: event.candidate.candidate,
+          sdpMid: event.candidate.sdpMid,
+          sdpMLineIndex: event.candidate.sdpMLineIndex,
+        },
+      });
+      emit(this.gen, "trickle", pc);
+    };
+    peer.oniceconnectionstatechange = () => {
+      const state = peer.iceConnectionState;
+      if (state === "connected" || state === "completed") {
+        if (this.interrupted[pc]) {
+          this.interrupted[pc] = false;
+          emit(this.gen, "recovered", pc);
+        } else {
+          emit(this.gen, "connected", pc);
+        }
+      } else if (state === "disconnected" || state === "failed") {
+        if (!this.interrupted[pc]) {
+          this.interrupted[pc] = true;
+          emit(this.gen, "interrupted", pc);
+        }
+      }
+    };
+    peer.onconnectionstatechange = () => {
+      // A DTLS failure (ICE still up) is not something an ICE restart mends.
+      if (peer.connectionState === "failed" && peer.iceConnectionState !== "failed") {
+        emit(this.gen, "failed", "transport", `${pc}: the peer connection failed (DTLS)`);
+      }
+    };
+    peer.ontrack = (event) => {
+      const stream = event.streams[0] ?? new MediaStream([event.track]);
+      if (pc === "video" && event.track.kind === "video") {
+        // As little playout delay as the browser allows: this is interactive.
+        try {
+          if ("playoutDelayHint" in event.receiver) event.receiver.playoutDelayHint = 0;
+          if ("jitterBufferTarget" in event.receiver) event.receiver.jitterBufferTarget = 0;
+        } catch {
+          // Not every browser takes them.
+        }
+        const video = videoElement();
+        video.muted = true;
+        video.srcObject = stream;
+        play(video);
+        this.watchFrames(video);
+        emit(this.gen, "track", "video");
+      } else if (event.track.kind === "audio") {
+        const audio = audioElement();
+        audio.srcObject = stream;
+        audio.muted = this.audioHeld;
+        play(audio);
+        emit(this.gen, "track", "audio");
+      }
+    };
+    if (pc === "video") {
+      peer.ondatachannel = (event) => {
+        if (event.channel.label !== "input") return;
+        const channel = event.channel;
+        channel.onopen = () => {
+          if (this.channel !== channel) return;
+          emit(this.gen, "channel", channel.ordered, channel.maxRetransmits === null);
+          // The input round trip, for the HUD's latency (`protocol/input.md` ping/pong).
+          clearInterval(this.pinger);
+          let id = 0;
+          this.pinger = setInterval(() => {
+            if (channel.readyState === "open") {
+              channel.send(JSON.stringify({ t: "ping", id: ++id, tc: performance.now() }));
+            }
+          }, 1000);
+        };
+        channel.onmessage = (message) => {
+          if (typeof message.data !== "string") return;
+          let reply;
+          try {
+            reply = JSON.parse(message.data);
+          } catch {
+            return;
+          }
+          if (reply.t === "pong" && typeof reply.tc === "number") {
+            emit(this.gen, "rtt", performance.now() - reply.tc);
+          } else if (reply.t === "ping") {
+            // The host may ping too: answer with our clock.
+            channel.send(JSON.stringify({ t: "pong", id: reply.id, tc: reply.tc, ts: performance.now() }));
+          }
+        };
+        this.channel = channel;
+        if (channel.readyState === "open") channel.onopen();
+      };
+    }
+    return peer;
+  }
+
+  /** The first decoded frame, from the video element. */
+  watchFrames(video) {
+    if (this.firstFrame) return;
+    const seen = () => {
+      if (this.firstFrame || this.closed) return;
+      this.firstFrame = true;
+      emit(this.gen, "frame");
+    };
+    if ("requestVideoFrameCallback" in video) {
+      video.requestVideoFrameCallback(() => seen());
+    } else {
+      video.addEventListener("loadeddata", seen, { once: true });
+    }
+  }
+
+  restartIce(pc) {
+    this.send({ type: "restart_ice", pc });
+  }
+
+  reattach(url, requestOffer) {
+    const old = this.ws;
+    this.connect(url, requestOffer);
+    try {
+      old?.close(1000);
+    } catch {
+      // Already closed.
+    }
+  }
+
+  input(text) {
+    if (this.channel && this.channel.readyState === "open") this.channel.send(text);
+  }
+
+  holdAudio(held) {
+    this.audioHeld = held;
+    const audio = document.getElementById("play-audio");
+    if (audio) audio.muted = held;
+  }
+
+  stop() {
+    this.closed = true;
+    clearInterval(this.stats);
+    clearInterval(this.pinger);
+    try {
+      this.ws?.close(1000);
+    } catch {
+      // Already closed.
+    }
+    for (const peer of Object.values(this.pcs)) peer?.close();
+    const video = videoElement();
+    video.srcObject = null;
+    const audio = document.getElementById("play-audio");
+    if (audio) audio.srcObject = null;
+  }
+}
+
+const media = {
+  attach(json) {
+    session?.stop();
+    session = new Session(JSON.parse(json));
+  },
+  reattach(json) {
+    const { gen, url, requestOffer } = JSON.parse(json);
+    if (session && session.gen === gen) session.reattach(url, requestOffer);
+  },
+  restartIce(gen, pc) {
+    if (session && session.gen === gen) session.restartIce(pc);
+  },
+  input(gen, text) {
+    if (session && session.gen === gen) session.input(text);
+  },
+  holdAudio(gen, held) {
+    if (session && session.gen === gen) session.holdAudio(held);
+  },
+  stop(gen) {
+    if (session && session.gen === gen) {
+      session.stop();
+      session = null;
+    }
+  },
+  /** Where the picture goes, in CSS pixels; `visible` false hides it. */
+  place(visible, x, y, width, height) {
+    const video = videoElement();
+    video.style.display = visible ? "block" : "none";
+    if (!visible) return;
+    Object.assign(video.style, {
+      inset: "auto",
+      left: `${x}px`,
+      top: `${y}px`,
+      width: `${width}px`,
+      height: `${height}px`,
+    });
+  },
+  /** The pointer lock game input asks for (on the canvas the picture is under). A request
+   *  outside a user gesture is refused by the browser; the next press asks again. */
+  lockPointer() {
+    wantLock = true;
+    const canvas = document.querySelector("body > canvas");
+    if (!canvas || document.pointerLockElement === canvas) return;
+    try {
+      const request = canvas.requestPointerLock({ unadjustedMovement: true });
+      request?.catch?.(() => canvas.requestPointerLock()?.catch?.(() => {}));
+    } catch {
+      try {
+        canvas.requestPointerLock();
+      } catch {
+        // No pointer lock: input still flows as absolute positions.
+      }
+    }
+  },
+  unlockPointer() {
+    wantLock = false;
+    if (document.pointerLockElement) document.exitPointerLock();
+  },
+  pointerLocked() {
+    return document.pointerLockElement != null;
+  },
+};
+
+/** Called by the bootstrap with the module's exports, before the module starts. */
+export function install(glue) {
+  emitToCore = (json) => glue.photon_media_event(json);
+  globalThis.photonMedia = media;
+}
+
+/** Called once the module has started: perform what the player's worker queued, every 4 ms. */
+export function start(glue) {
+  installInput(glue);
+  setInterval(() => {
+    try {
+      glue.photon_media_pump();
+    } catch (error) {
+      console.error("photon-web: the media pump failed", error);
+    }
+  }, 4);
+}
+
+// --- game input ------------------------------------------------------------------------------
+// The page's keyboard, mouse and wheel, handed to core's router (`src/input.rs`) ahead of the
+// canvas. What the router keeps for the game is stopped here, so GPUI never sees it.
+
+/** `KeyboardEvent.code` → Linux evdev keycode (`input-event-codes.h`). */
+const EVDEV = (() => {
+  const table = {
+    Escape: 1, Minus: 12, Equal: 13, Backspace: 14, Tab: 15, BracketLeft: 26, BracketRight: 27,
+    Enter: 28, ControlLeft: 29, Semicolon: 39, Quote: 40, Backquote: 41, ShiftLeft: 42,
+    Backslash: 43, Comma: 51, Period: 52, Slash: 53, ShiftRight: 54, NumpadMultiply: 55,
+    AltLeft: 56, Space: 57, CapsLock: 58, NumLock: 69, ScrollLock: 70, Numpad7: 71, Numpad8: 72,
+    Numpad9: 73, NumpadSubtract: 74, Numpad4: 75, Numpad5: 76, Numpad6: 77, NumpadAdd: 78,
+    Numpad1: 79, Numpad2: 80, Numpad3: 81, Numpad0: 82, NumpadDecimal: 83, IntlBackslash: 86,
+    F11: 87, F12: 88, NumpadEnter: 96, ControlRight: 97, NumpadDivide: 98, PrintScreen: 99,
+    AltRight: 100, Home: 102, ArrowUp: 103, PageUp: 104, ArrowLeft: 105, ArrowRight: 106,
+    End: 107, ArrowDown: 108, PageDown: 109, Insert: 110, Delete: 111, Pause: 119,
+    MetaLeft: 125, MetaRight: 126, ContextMenu: 127,
+  };
+  "QWERTYUIOP".split("").forEach((k, i) => { table[`Key${k}`] = 16 + i; });
+  "ASDFGHJKL".split("").forEach((k, i) => { table[`Key${k}`] = 30 + i; });
+  "ZXCVBNM".split("").forEach((k, i) => { table[`Key${k}`] = 44 + i; });
+  "1234567890".split("").forEach((k, i) => { table[`Digit${k}`] = 2 + i; });
+  for (let i = 1; i <= 10; i++) table[`F${i}`] = 58 + i;
+  return table;
+})();
+
+/** `MouseEvent.button` → Linux `BTN_*`. */
+const BUTTONS = { 0: 0x110, 1: 0x112, 2: 0x111, 3: 0x113, 4: 0x114 };
+
+function installInput(glue) {
+  const send = (kind, a = 0, b = 0, c = 0) => {
+    try {
+      return glue.photon_input(kind, a, b, c);
+    } catch {
+      return false;
+    }
+  };
+  const keep = (event, taken) => {
+    if (!taken) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  const onKey = (event) => {
+    const code = EVDEV[event.code];
+    if (code === undefined) return;
+    keep(event, send("key", code, event.type === "keydown" ? 1 : 0, event.repeat ? 1 : 0));
+  };
+  addEventListener("keydown", onKey, true);
+  addEventListener("keyup", onKey, true);
+  const onButton = (event) => {
+    if (event.pointerType && event.pointerType !== "mouse") return;
+    const button = BUTTONS[event.button];
+    if (button === undefined) return;
+    keep(event, send("button", button, event.type === "pointerdown" ? 1 : 0));
+    if (event.type === "pointerdown" && wantLock && !document.pointerLockElement) media.lockPointer();
+  };
+  addEventListener("pointerdown", onButton, true);
+  addEventListener("pointerup", onButton, true);
+  addEventListener("pointermove", (event) => {
+    if (event.pointerType && event.pointerType !== "mouse") return;
+    const taken = document.pointerLockElement
+      ? send("delta", event.movementX, event.movementY)
+      : send("move", event.clientX, event.clientY);
+    keep(event, taken);
+  }, true);
+  addEventListener("wheel", (event) => {
+    const lines = event.deltaMode === 1 ? 1 : event.deltaMode === 2 ? 3 : 0;
+    const dx = lines ? event.deltaX * lines : event.deltaX;
+    const dy = lines ? event.deltaY * lines : event.deltaY;
+    keep(event, send("wheel", dx, dy, lines ? 0 : 1));
+  }, { capture: true, passive: false });
+  addEventListener("contextmenu", (event) => {
+    if (document.pointerLockElement) event.preventDefault();
+  }, true);
+  document.addEventListener("pointerlockchange", () => {
+    if (!document.pointerLockElement && wantLock) {
+      wantLock = false;
+      send("unlocked");
+    }
+  });
+  addEventListener("blur", () => send("blur"));
+  addEventListener("focus", () => send("focus"));
+}

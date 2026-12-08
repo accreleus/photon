@@ -26,6 +26,11 @@ scripts/web/serve-play.py --api https://127.0.0.1:8443 --token dev-token
 # http://127.0.0.1:8090/login → "Sign in (dev token)" → /play
 ```
 
+Against a real server: `scripts/web/serve-play.py --api https://SERVER --api-cafile server.pem
+--token TOKEN`, and `/play?devsignal` routes the signaling socket through it with the server's own
+origin, for a server whose signaling refuses other origins (the real deployment serves `/play`
+itself, so none of this applies there).
+
 `serve-play.py` sends the real server's `/play` headers (the CSP, COOP/COEP/CORP, cache control,
 precompressed siblings) and proxies `/v1` and `/health`; `/login` and `/app` are stand-ins.
 
@@ -40,6 +45,9 @@ precompressed siblings) and proxies `/v1` and `/health`; `/login` and `/app` are
 | The web app's token → in-memory storage, signed in | `src/seed.rs` |
 | Core's `HttpTransport` over synchronous XHR on the player's worker | `src/transport.rs` |
 | The app model and photon's screens | `src/live.rs` |
+| The media engine: core's `MediaCandidate` proxied to the page's WebRTC | `src/media.rs`, `web/media.js` |
+| The picture's placement (`VideoSurface`) | `src/video.rs` |
+| Game input through core's router, pointer lock | `src/input.rs`, `web/media.js` |
 | Fixed screen states (`--fixtures`) | `src/fixture.rs` |
 
 The module never navigates: it emits `photon:ready`, `photon:fail` and `photon:signed-out` on

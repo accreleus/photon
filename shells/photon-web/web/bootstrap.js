@@ -4,11 +4,12 @@
 // graphics or the module cannot start) is sticky (`localStorage`), until `?classic=0` clears it;
 // one that may not happen again (a panic, a trap, a lost context) falls back for this visit only.
 //
-// @GLUE@, @WASM@, @WORKER@, @ROUTES@ and @FIXTURES@ are filled in by scripts/web/build-play.sh with the hashed
+// @GLUE@, @WASM@, @WORKER@, @ROUTES@, @MEDIA@ and @FIXTURES@ are filled in by scripts/web/build-play.sh with the hashed
 // /play/assets/ URLs.
 import {
   CLASSIC_KEY, classicPath, loginPath, webToken, TOKEN_KEY, EXPIRES_KEY, USER_KEY,
 } from "@ROUTES@";
+import * as media from "@MEDIA@";
 
 const GLUE = "@GLUE@";
 const WASM = "@WASM@";
@@ -149,7 +150,9 @@ async function boot() {
   if (leaving) return;
   try {
     const glue = await import(GLUE);
+    media.install(glue);
     await glue.default({ module_or_path: WASM });
+    media.start(glue);
   } catch (error) {
     // A module this browser cannot compile or link is for good; a failed download is not.
     const cannot = error instanceof WebAssembly.CompileError || error instanceof WebAssembly.LinkError;

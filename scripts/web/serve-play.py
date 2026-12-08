@@ -11,7 +11,8 @@ What it does, as the real server does:
 - a .br / .gz sibling when the request accepts it (`Content-Encoding`, `Vary: Accept-Encoding`).
 
 What it adds for local work, none of which the real server has:
-- --api URL: /v1/* and /health are proxied to URL (fake-quasar's https with its self-signed leaf is accepted),
+- --api URL: /v1/* and /health are proxied to URL (fake-quasar's https with its self-signed leaf is
+  accepted on this machine; any other --api is verified, against --api-cafile when given),
   so the page and the control plane share this origin as they do in production;
 - POST /__dev/report: what a `/play?report` page sends (measurements in a browser that cannot be
   automated), printed and appended to --report-log;
@@ -22,7 +23,10 @@ What it adds for local work, none of which the real server has:
 Local only: binds 127.0.0.1 (a secure context, so WebGPU works over plain http).
 """
 import argparse
+import base64
 import functools
+import select
+import socket
 import html
 import http.server
 import json
@@ -85,8 +89,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map,
                       ".wasm": "application/wasm", ".js": "text/javascript", ".mjs": "text/javascript"}
 
-    def __init__(self, *args, root, api, token, report, **kwargs):
+    def __init__(self, *args, root, api, token, report, api_cafile, **kwargs):
         self.root, self.api, self.token, self.report = root, api, token, report
+        self.api_cafile = api_cafile
         super().__init__(*args, directory=root, **kwargs)
 
     # --- routing ---------------------------------------------------------------------------
@@ -115,6 +120,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if host not in ("127.0.0.1", "localhost", "::1"):
             return self.send_error(421, "local names only")
         path = urllib.parse.urlsplit(self.path).path
+        if path == "/__dev/signal" and self.headers.get("Upgrade", "").lower() == "websocket":
+            return self.relay_signal()
         if path.startswith("/v1/") or path in ("/v1", "/health"):
             return self.proxy()
         if path == "/__dev/report" and self.command == "POST":
@@ -203,7 +210,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         request = urllib.request.Request(self.api.rstrip("/") + self.path, data=body, headers=headers,
                                          method=self.command)
         context = None
-        if urllib.parse.urlsplit(self.api).hostname in ("127.0.0.1", "localhost", "::1"):
+        if self.api_cafile:
+            # A lab server's own certificate, checked out of band before it was saved.
+            context = ssl.create_default_context(cafile=self.api_cafile)
+        elif urllib.parse.urlsplit(self.api).hostname in ("127.0.0.1", "localhost", "::1"):
             # fake-quasar's self-signed leaf on this machine; any other --api is verified.
             context = ssl._create_unverified_context()
         # Redirects are passed back as they are, never followed with the bearer token attached.
@@ -228,6 +238,50 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(data)
 
+    def relay_signal(self):
+        """`/play?devsignal`: the signaling socket through this server, sent on with the --api
+        origin as its Origin, so a lab whose signaling refuses other origins can be tried from
+        this machine. Only to --api's own host; the frames are relayed untouched."""
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        target = urllib.parse.urlsplit((query.get("to") or [""])[0])
+        api = urllib.parse.urlsplit(self.api or "")
+        if not self.api or target.scheme != "wss" or target.hostname != api.hostname:
+            return self.send_error(403, "only the --api host")
+        context = ssl.create_default_context(cafile=self.api_cafile) if self.api_cafile \
+            else ssl.create_default_context()
+        port = target.port or 443
+        try:
+            upstream = context.wrap_socket(socket.create_connection((target.hostname, port), timeout=10),
+                                           server_hostname=target.hostname)
+        except OSError as error:
+            return self.send_error(502, str(error))
+        resource = target.path + ("?" + target.query if target.query else "")
+        lines = [f"GET {resource} HTTP/1.1", f"Host: {target.netloc}",
+                 "Upgrade: websocket", "Connection: Upgrade",
+                 f"Sec-WebSocket-Key: {self.headers.get('Sec-WebSocket-Key') or base64.b64encode(b'0' * 16).decode()}",
+                 "Sec-WebSocket-Version: 13", f"Origin: {api.scheme}://{api.netloc}"]
+        if self.headers.get("Sec-WebSocket-Protocol"):
+            lines.append(f"Sec-WebSocket-Protocol: {self.headers['Sec-WebSocket-Protocol']}")
+        upstream.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
+        upstream.settimeout(None)
+        client = self.connection
+        client.settimeout(None)
+        self.close_connection = True
+        try:
+            while True:
+                readable, _, _ = select.select([client, upstream], [], [], 300)
+                if not readable:
+                    break
+                for source in readable:
+                    data = source.recv(65536)
+                    if not data:
+                        return
+                    (upstream if source is client else client).sendall(data)
+        except OSError:
+            return
+        finally:
+            upstream.close()
+
     def log_message(self, fmt, *args):
         sys.stderr.write("serve-play: " + (fmt % args) + "\n")
 
@@ -239,13 +293,14 @@ def main():
     parser.add_argument("--port", type=int, default=8090)
     parser.add_argument("--api", help="control plane to proxy /v1 to, e.g. https://127.0.0.1:PORT")
     parser.add_argument("--token", help="the bearer token the stand-in sign-in stores")
+    parser.add_argument("--api-cafile", help="trust this PEM for --api (a server with its own certificate)")
     parser.add_argument("--report-log", help="append what /play?report pages POST to this file")
     args = parser.parse_args()
     root = os.path.abspath(args.dir)
     if not os.path.isfile(os.path.join(root, "play.html")):
         sys.exit(f"serve-play: no play.html in {root} (run scripts/web/build-play.sh)")
     handler = functools.partial(Handler, root=root, api=args.api, token=args.token,
-                                report=args.report_log)
+                                report=args.report_log, api_cafile=args.api_cafile)
     server = http.server.ThreadingHTTPServer(("127.0.0.1", args.port), handler)
     print(f"serve-play: http://127.0.0.1:{args.port}/play  (root {root})", flush=True)
     server.serve_forever()
