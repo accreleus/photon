@@ -125,6 +125,26 @@ is served by the lab itself): launch to moving picture about 3 s; 2560×1440 AV1
 decoded by the browser; sound plays; HUD figures from the engine's metrics; End session returns to
 the library with the session summary (90/90 fps p50/p95). No console errors.
 
+Served by the lab server itself at `/play` (the same bundle, from its web root, under its CSP and
+isolation headers), Chrome 158:
+
+| | |
+|---|---|
+| First frame / library usable | 91 ms / 200 ms after load (`data-photon-ready-ms`, `-library-ms`) |
+| Launch to moving picture | about 1.5–3 s |
+| Stream | 1920×1080 H.264 at 60 fps, 7–9 Mbps; sound plays |
+| Latency (HUD, summary) | 1 ms p50/p95 on the lab's LAN (input ping, or the ICE pair's round trip when the host sends no pong) |
+| Pointer lock | engages on a click on the picture |
+| App switch | the "Switching to" screen clears and the new app plays; a switch to an app that fails rolls back with its toast |
+| End session | the summary (played, fps p50/p95, latency p50/p95, end reason) |
+
+An app swap ends when the engine proves the stream carried on (MED-24): the page watches the frames
+after `SourceSwapped` and answers `SwapContinuous`, or an "app swap" diagnostic when frames stop or an
+offer crosses the window. Without that answer core stays in its swap.
+
+Still open: rejoining a live session after a reload ("that session is no longer available to
+resume"), controllers, the microphone, WebTransport, Firefox and Safari, WebGPU device loss.
+
 ## What stage 1 does not reach yet (before the media engine)
 
 A release build has no media engine: the library says "Streams cannot be played here yet" and offers
