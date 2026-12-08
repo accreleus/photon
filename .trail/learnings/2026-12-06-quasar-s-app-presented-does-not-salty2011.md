@@ -8,12 +8,12 @@ scope: repo
 status: active
 src: agent
 touches:
-  - shells/photon/src/model/loader.rs
-  - core/src/player.rs
+  - core/src/player/legacy_lifecycle.rs
+  - core/src/player/lifecycle.rs
 ---
 
 ## Decided
-Until the typed lifecycle fields from the protocol proposal exist, client code matches Quasar's free-text session detail in exactly one place in core. Nothing in client code may treat "app presented" as "the game is running".
+A server with the typed lifecycle fields (amendment 108, a record with `revision`) is read typed: `ready_to_reveal`, `needs_user`, `end_reason`. For an older server, client code matches Quasar's free-text session detail in exactly one place in core (`legacy_lifecycle`). Nothing in client code may treat "app presented" as "the game is running".
 
 ## Watch out
 - The agent emits "app presented" when the game draws, but also when Steam needs the user (sign-in, Steam Guard, EULA), when its reveal cap fires, and when there is no launch helper.
@@ -21,4 +21,4 @@ Until the typed lifecycle fields from the protocol proposal exist, client code m
 - On a swap or reboot, a later generation reports "running" before "app booting". A "running and not booting means presented" fail-open must be evaluated per generation.
 - Audit a fresh worktree off origin/develop: an old local checkout can predate the public history and give wrong facts.
 
-In the code: shells/photon/src/model/loader.rs (failure_code host_lost branch, 180 s reveal cap), core/src/player.rs (app_booting from state_detail/app_launch_state); server: quasar node-agent launch_helper.rs / runner.rs (reveal paths), control-plane session/store.go (host_lost), agent_state.go (failure_code). See docs/adr/0006 and quasar-protocol PROPOSAL P-SESSION-LIFECYCLE (#84).
+In the code: core/src/player/legacy_lifecycle.rs (the only `state_detail` reader, host loss, the per-generation reveal fail-open); core/src/player/lifecycle.rs (the typed fields). See docs/adr/0006.
