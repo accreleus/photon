@@ -176,18 +176,12 @@ async function download(url) {
   return response;
 }
 
-/** Compile the module from its download as the bytes arrive (the server sends
- *  `application/wasm`), else from the whole download. */
+/** Compile the module from its download as the bytes arrive when it comes as
+ *  `application/wasm` (the server's type), else from the whole download. */
 async function compile(url) {
   const response = await download(url);
-  if (WebAssembly.compileStreaming) {
-    try {
-      return await WebAssembly.compileStreaming(response.clone());
-    } catch (error) {
-      if (error instanceof WebAssembly.CompileError) throw error;
-      // A wrong content type (a proxy, a local server): compile the bytes instead.
-    }
-  }
+  const streams = (response.headers.get("Content-Type") ?? "").startsWith("application/wasm");
+  if (streams && WebAssembly.compileStreaming) return WebAssembly.compileStreaming(response);
   return WebAssembly.compile(await response.arrayBuffer());
 }
 
@@ -208,7 +202,11 @@ async function boot() {
   document.documentElement.dataset.photonProbe = renderer;
   if (leaving) return;
   try {
-    const [glue, module, fonts] = await Promise.all([glueLoad, moduleLoad, fontsLoad]);
+    // The module first: a module this browser cannot compile is what decides a lasting fallback,
+    // whichever download failed first. A face that cannot be fetched fails the visit, as the
+    // module's own download would: the canvas has no other text to draw with.
+    const module = await moduleLoad;
+    const [glue, fonts] = await Promise.all([glueLoad, fontsLoad]);
     if (leaving) return;
     globalThis.photonFonts = fonts;
     media.install(glue);
