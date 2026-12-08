@@ -824,9 +824,6 @@ fn cursor_restore_listeners(
     handles
 }
 
-/// PHOTON: a `CustomEvent` named `name` with `detail` on `document`, so the embedding page can
-/// follow graphics start-up (a page that falls back to another document when the canvas cannot
-/// draw).
 /// PHOTON: every half second, whether the GPU device was lost; the first time, the page hears
 /// `gpui:device-lost` and the watch ends.
 fn watch_device_lost(
@@ -853,10 +850,15 @@ fn watch_device_lost(
         .set_interval_with_callback_and_timeout_and_arguments_0(tick.as_ref().unchecked_ref(), 500)
     {
         id.set(Some(handle));
+    } else {
+        log::warn!("could not watch for a lost GPU device");
     }
     tick.forget();
 }
 
+/// PHOTON: a `CustomEvent` named `name` with `detail` on `document`, so the embedding page can
+/// follow graphics start-up (a page that falls back to another document when the canvas cannot
+/// draw).
 fn dispatch_page_event(browser_window: &web_sys::Window, name: &str, detail: &str) {
     let Some(document) = browser_window.document() else {
         return;

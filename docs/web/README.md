@@ -63,14 +63,19 @@ compile).
 ## Fallback and sign-in
 
 - Probe: a real WebGPU adapter, else a WebGL2 context, else classic view.
-- Classic view, for good (`localStorage["quasar.play.classic"]` with the reason), on any failure
-  of the player itself: no renderer, `gpui:graphics-unavailable`, a module it cannot compile or
-  link, a panic (on any thread: a worker's is reported by the page's half-second watch), a wasm
-  trap, a lost WebGL context, a lost WebGPU device (`gpui:device-lost`: gpui_web's half-second
-  watch of the device-lost flag; the device is not recovered). A build that failed once fails the
-  same way on the next load, so the flag keeps it from failing again. For this visit only: a
-  failed download of the module. `?classic=0` clears the flag, `?classic=1` sets it. `?stay` keeps
-  a failing page in place for diagnosis.
+- The classic view is remembered in `localStorage["quasar.play.classic"]` (`reason`, `kind`,
+  `build`, `at`):
+  - for good (`kind: "browser"`) when this browser cannot run the player: no renderer,
+    `gpui:graphics-unavailable`, a module it cannot compile or link;
+  - for this build and at most a day (`kind: "build"`) when the player failed here: a panic (on
+    any thread: a worker's is reported by the page's half-second watch), a wasm trap, a lost WebGL
+    context, a lost WebGPU device (`gpui:device-lost`: gpui_web's half-second watch of the
+    device-lost flag; the device is not recovered). A new build, or a day, clears it, so a fixed
+    deploy or a one-off GPU reset does not keep the player away;
+  - for this visit only on a download that fails with a network error.
+
+  `?classic=0` clears the flag, `?classic=1` sets it. `?stay` keeps a failing page in place for
+  diagnosis.
 - `/play` → `/app`, `/play/library` → `/app/library`, `/play/game/:id` → `/app/game/:id`,
   `/play/session/:id` → `/app/session/:id`, anything else → `/app`.
 - No token, or the server answers 401 to one (the token is then dropped from both stores, so a
