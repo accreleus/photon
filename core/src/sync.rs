@@ -4,8 +4,10 @@
 //! (the player, the artwork decoders, the storage queue) can be contended on the page's thread.
 //! std's lock then waits with `memory.atomic.wait32`, which a browser refuses on its page thread:
 //! the module traps ("Atomics.wait cannot be called in this context"). On the page thread these
-//! spin on `try_lock` instead; every critical section here is short, so the spin is too. Worker
-//! threads, and every native build, use std's own locks.
+//! spin on `try_lock` instead; every critical section here is short, so the spin is too (bounded:
+//! past two seconds it panics, and the page falls back to the classic view). A `Condvar` wait
+//! still blocks: never wait on one on the page's thread. Worker threads, and every native build,
+//! use std's own locks.
 //!
 //! The guards are std's, so `std::sync::Condvar` works with them as before. Core and the shell
 //! take their locks from here (`scripts/check/check-core-wasm.sh` refuses std's elsewhere).
@@ -31,13 +33,33 @@ mod page {
         PAGE_THREAD.with(|page| *page)
     }
 
+    /// The longest the page's thread spins for one lock. Every critical section shared with it is
+    /// short; a lock held this long is a deadlock (its holder waits on something only the page's
+    /// thread does, or this thread holds it already), and a panic (the bootstrap falls back to the
+    /// classic view) beats a frozen tab.
+    const SPIN_LIMIT: crate::timing::Duration = crate::timing::Duration::from_secs(2);
+
     /// Spin on `attempt` until it stops answering `WouldBlock`.
+    #[track_caller]
     fn spin<G>(mut attempt: impl FnMut() -> TryLockResult<G>) -> LockResult<G> {
+        let started = crate::timing::Instant::now();
+        let mut tries: u32 = 0;
         loop {
             match attempt() {
                 Ok(guard) => return Ok(guard),
                 Err(TryLockError::Poisoned(poisoned)) => return Err(poisoned),
-                Err(TryLockError::WouldBlock) => std::hint::spin_loop(),
+                Err(TryLockError::WouldBlock) => {
+                    std::hint::spin_loop();
+                    tries = tries.wrapping_add(1);
+                    // Read the clock now and then, not on every turn.
+                    if tries % 1024 == 0 && started.elapsed() > SPIN_LIMIT {
+                        panic!(
+                            "a lock was held for over {SPIN_LIMIT:?} while the page's thread waited \
+                             for it (at {})",
+                            std::panic::Location::caller()
+                        );
+                    }
+                }
             }
         }
     }
@@ -57,6 +79,7 @@ mod page {
     }
 
     impl<T: ?Sized> Mutex<T> {
+        #[track_caller]
         pub fn lock(&self) -> LockResult<MutexGuard<'_, T>> {
             if on_page_thread() {
                 spin(|| self.0.try_lock())
@@ -109,6 +132,7 @@ mod page {
     }
 
     impl<T: ?Sized> RwLock<T> {
+        #[track_caller]
         pub fn read(&self) -> LockResult<RwLockReadGuard<'_, T>> {
             if on_page_thread() {
                 spin(|| self.0.try_read())
@@ -117,6 +141,7 @@ mod page {
             }
         }
 
+        #[track_caller]
         pub fn write(&self) -> LockResult<RwLockWriteGuard<'_, T>> {
             if on_page_thread() {
                 spin(|| self.0.try_write())
@@ -139,6 +164,16 @@ mod page {
 
         pub fn is_poisoned(&self) -> bool {
             self.0.is_poisoned()
+        }
+
+        pub fn clear_poison(&self) {
+            self.0.clear_poison();
+        }
+    }
+
+    impl<T> From<T> for RwLock<T> {
+        fn from(value: T) -> Self {
+            RwLock::new(value)
         }
     }
 
