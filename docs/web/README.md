@@ -17,13 +17,13 @@ decided and what was measured. Measured on this repo's Mac (Apple M5 Pro, macOS 
 | W4 | **Locks never block the page's thread** (`core::sync`, PR #27). | A contended std lock waits with `memory.atomic.wait32`, which browsers refuse on the page thread: the module trapped on about 1 cold start in 5 (artwork cache). Spinning on `try_lock` there fixed it (0 in 20). |
 | W5 | **The bootstrap decides every navigation; the module only reports.** | One place owns fallback, sign-in and the `/play` ↔ `/app` mapping, testable without a browser (`web/routes.test.mjs`). |
 | W6 | **Sign-in is the web app's.** The module reads `quasar.auth.token` from `localStorage` or `sessionStorage`, seeds in-memory storage with this origin, and photon restores it as a stored sign-in. Nothing is written back; nothing outlives the page. | Out of scope: login, setup, account. |
-| W7 | **Fonts are separate assets** (photon's six faces plus IBM Plex Sans for the body, which a canvas cannot take from the platform): `play/assets/font-*-<hash>.ttf`, precompressed and immutable, preloaded by `play.html` and fetched by the bootstrap while the module compiles, handed to the module before it starts (`src/fonts.rs`). | `theme::load_fonts` reads the app bundle; a browser has none. Compiled in, they were 1.1 MB of the module (0.32 MB brotli), downloaded again with every build. Separate, a new build leaves them cached, and they download in parallel with the module, never after it. |
+| W7 | **Fonts are separate assets** (photon's six faces plus IBM Plex Sans in two weights for the body, which a canvas cannot take from the platform): `play/assets/font-*-<hash>.ttf`, precompressed and immutable, preloaded by `play.html` and fetched by the bootstrap while the module compiles, handed to the module before it starts (`src/fonts.rs`). | `theme::load_fonts` reads the app bundle; a browser has none. Compiled in, they were 1.1 MB of the module (0.32 MB brotli), downloaded again with every build. Separate, a new build leaves them cached, and they download in parallel with the module, never after it. |
 
 ## Bundle (release, `wasm-opt -Oz`)
 
 | Build | `.wasm` raw | gzip -9 | brotli -q 11 |
 |---|---|---|---|
-| **Shipped** (develop `e8560d30`, fonts as separate assets, #54): threaded, live player, no fixtures | 8,862,141 | 3,345,271 | **2,341,142** |
+| **Shipped** (develop `e8560d30`, fonts as separate assets, #54): threaded, live player, no fixtures. Module only: the eight faces are another 1,090,936 raw / 424,383 brotli | 8,862,141 | 3,345,271 | **2,341,142** |
 | The same with the fonts compiled in (develop `34888c6d`) | 9,947,134 | 3,848,395 | 2,657,010 |
 | Threaded, live player, before the media engine | 9,859,465 | 3,808,680 | 2,629,080 |
 | Single-threaded, fixtures only (no live player linked) | 8,059,015 | 3,170,490 | 2,216,797 |
@@ -89,27 +89,32 @@ out on screen (checked every animation frame), so it is later than the table abo
 | `DOMContentLoaded` | 42 ms | 46 ms |
 | Transferred (every resource's `transferSize`) | 443 KB | 2,887 KB |
 
-What moved it, measured locally (`serve-play.py` in front of the same control plane, 10 cold loads
-each, the same harness): library usable **205 ms (125–226) → 127 ms (120–139)**. The control plane
-answers each call in about 3 ms; the time was the client's own:
+What moved it: the same DevTools harness against `serve-play.py` on this Mac, in front of the same
+control plane (assets over loopback, so faster than the lab-served row above), 10 cold loads each:
+library usable **205 ms → 127 ms** median (range 125–226 → 120–139). The control plane answers
+each call in about 3 ms; the time was the client's own:
 
-- **#55: the web model followed the player only at its 100 ms refresh.** Signed in, then the
-  library, each waited up to a refresh (the bimodal 125 / 215 ms). The web view now follows the
+- **#55: the web model followed the player only at its 100 ms refresh.** The sign-in and then the
+  library each reached the screen up to a refresh late, so loads clustered at about 125 ms and
+  about 215 ms. The web view now follows the
   player's publishes (`photon::wake::Wake`, looked at every 8 ms: a worker cannot wake gpui_web's
   single-threaded executor).
 - **#55: the Steam warm heartbeat went first.** Its first beat was queued at sign-in, ahead of the
-  library load, on a player that runs one request at a time; it now waits for the load (every
-  shell).
-- **#54: fonts are separate assets** (W7). The module is 8.86 MB raw, 2.34 MB brotli (from 9.95 /
-  2.66); the eight faces are 424 KB brotli beside it, downloaded in parallel and kept across
-  builds. Cold start itself did not move: the data segment cost nothing measurable to compile, and
-  the total is about the same.
+  library load, on a player that runs one request at a time; it now waits for the load, in the
+  shared model, so on every platform.
+- **#54 did not move it: fonts are separate assets** (W7). The module is 8.86 MB raw, 2.34 MB
+  brotli (from 9.95 / 2.66); the eight faces are 424 KB brotli beside it, so a cold load now
+  downloads 2.77 MB, about 0.1 MB more (each file is compressed alone; inside the module they
+  shared brotli's window). They download in parallel with the module and stay cached when a new
+  build ships. The data segment cost nothing measurable to compile.
 - **Tried and dropped: asking for the player's first reads from the bootstrap** (`/v1/me`,
   `/v1/sessions`, `/v1/apps` fetched as the page loads, handed to the player's transport). It
   worked and saved nothing (138 ms against 127): what is left is the player's worker starting
   after the first frame, two follow-ups and two frames, not the requests.
 
-Not reached: a clearly smaller first transfer. The module is most of it (2.34 MB brotli); the
+Not reached: a clearly smaller first transfer (the target was one well under the 2.7 MB before;
+it is 2.89 MB now, headers included). The module is most of
+it (2.34 MB brotli); the
 next cuts are the module itself (core's generated API types, the artwork decoders) and fetching
 only the faces the first screen draws.
 
