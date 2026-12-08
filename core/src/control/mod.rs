@@ -228,7 +228,7 @@ pub trait HttpTransport {
     /// leaving the foreground, releasing its session) that cannot wait out the transport's
     /// default. Defaulted to "no per-request bound": a transport with no timeout of its own to
     /// shorten (a test double) ignores it.
-    fn set_request_limit(&self, _limit: Option<std::time::Duration>) {}
+    fn set_request_limit(&self, _limit: Option<crate::timing::Duration>) {}
 }
 
 /// A shared reference is a transport too — `execute` only needs `&self`.
@@ -236,7 +236,7 @@ impl<T: HttpTransport + ?Sized> HttpTransport for &T {
     fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
         (**self).execute(request)
     }
-    fn set_request_limit(&self, limit: Option<std::time::Duration>) {
+    fn set_request_limit(&self, limit: Option<crate::timing::Duration>) {
         (**self).set_request_limit(limit);
     }
 }
@@ -250,7 +250,7 @@ impl<T: HttpTransport + ?Sized> HttpTransport for std::sync::Arc<T> {
     fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
         (**self).execute(request)
     }
-    fn set_request_limit(&self, limit: Option<std::time::Duration>) {
+    fn set_request_limit(&self, limit: Option<crate::timing::Duration>) {
         (**self).set_request_limit(limit);
     }
 }
@@ -477,7 +477,7 @@ impl<T: HttpTransport> Client<T> {
     }
 
     /// [`HttpTransport::set_request_limit`] on this client's transport.
-    pub fn set_request_limit(&self, limit: Option<std::time::Duration>) {
+    pub fn set_request_limit(&self, limit: Option<crate::timing::Duration>) {
         self.transport.set_request_limit(limit);
     }
 

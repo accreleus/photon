@@ -169,8 +169,8 @@
 //! - **Menu hold.** Holding Start (W3C 9) on pad 0 for [`MENU_HOLD`] summons the HUD (macOS: pad
 //!   0, 0.5 s; tvOS the same hold). The Start press itself is still forwarded.
 
+use crate::timing::{Duration, Instant};
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::{Duration, Instant};
 
 use crate::input::{
     GamepadButton, GamepadSnapshot, InputEvent, InputPlatform, RawInput, VideoGeometry,

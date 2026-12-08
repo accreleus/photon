@@ -4,11 +4,11 @@
 //! candidate. Only a versioned opaque surface descriptor crosses the boundary.
 
 use crate::player::{MediaSession, SignalingCoordinates, StreamDescription};
+use crate::timing::{Duration, Instant};
 use crate::wire::SdpSignature;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 pub const NATIVE_SURFACE_ABI_VERSION: u32 = 1;

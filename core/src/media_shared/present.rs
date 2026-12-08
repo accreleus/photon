@@ -36,7 +36,7 @@
 //! what lets `FrameAgeMs`, `QueueToPresentMs` and `GlassToGlassMs` be measured at the point of
 //! presentation rather than inferred.
 
-use std::time::Instant;
+use crate::timing::Instant;
 
 use crate::media::MediaError;
 

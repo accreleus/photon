@@ -82,6 +82,10 @@ pub mod storage;
 pub mod stream_health;
 #[cfg(test)]
 mod test_rng;
+/// `std::thread` with threads a browser can start (#23).
+pub mod thread;
+/// `std::time` with a clock that also works in a browser (#23).
+pub mod timing;
 /// Per-server transport trust for the signaling socket (#102).
 pub mod tls_pin;
 /// ST-01 — the client's discrete trace events (`POST /v1/sessions/{id}/trace/events`).

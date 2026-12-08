@@ -1396,7 +1396,7 @@ mod tests {
 
         for exchange_index in 0..2 {
             let answer = answers_rx
-                .recv_timeout(std::time::Duration::from_secs(10))
+                .recv_timeout(crate::timing::Duration::from_secs(10))
                 .unwrap_or_else(|_| {
                     panic!(
                         "exchange {exchange_index}: no answer within 10s — a promise was abandoned"

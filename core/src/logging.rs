@@ -7,11 +7,20 @@
 //! `eprintln!` fails clippy.
 
 use std::fmt;
+#[cfg(not(target_family = "wasm"))]
 use std::io::Write as _;
 
-/// Write `args` and a newline to stderr. A write that fails is dropped, never a panic.
+/// Write `args` and a newline to stderr. A write that fails is dropped, never a panic. In a
+/// browser, where stderr goes nowhere, the line goes to the console.
 pub fn line(args: fmt::Arguments<'_>) {
-    let _ = writeln!(std::io::stderr(), "{args}");
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let _ = writeln!(std::io::stderr(), "{args}");
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        web_sys::console::log_1(&wasm_bindgen::JsValue::from_str(&args.to_string()));
+    }
 }
 
 /// `eprintln!` that cannot panic: formats like it and writes through [`line`](crate::logging::line).
@@ -27,8 +36,8 @@ macro_rules! log_line {
 
 #[cfg(test)]
 mod tests {
+    use crate::timing::Duration;
     use std::process::{Command, Stdio};
-    use std::time::Duration;
 
     /// Set in the child process [`a_line_to_a_broken_stderr_is_dropped`] starts.
     const CHILD: &str = "QUASAR_LOGGING_BROKEN_STDERR_CHILD";

@@ -60,12 +60,12 @@ use crate::media_candidate::{
 };
 use crate::signaling::CloseCode;
 use crate::stream_health::{StreamHealth, StreamHealthAggregator};
+use crate::timing::{Duration, Instant};
 use crate::wire::SignalingErrorCode;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 mod account;

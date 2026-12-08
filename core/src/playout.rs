@@ -26,7 +26,7 @@
 //! healthy" drifted apart in the first place. `fixtures/quasar-thresholds/playout.json` carries
 //! the values with their provenance, because `quasar` is not a build dependency of Photon.
 
-use std::time::Duration;
+use crate::timing::Duration;
 
 /// Default receiver playout target (ms) — the #108 measured smoothness knee.
 pub const DEFAULT_PLAYOUT_MS: u32 = 100;

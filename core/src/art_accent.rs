@@ -254,10 +254,10 @@ mod tests {
     fn a_large_image_is_sampled_not_read_whole() {
         // 2240 × 1400 (a hero at 2x): the strided sample still finds the hue, quickly.
         let image = solid(2240, 1400, [40, 90, 220]);
-        let started = std::time::Instant::now();
+        let started = crate::timing::Instant::now();
         let accent = ArtAccent::extract(2240, 1400, &image).expect("accent");
         assert!((accent.hue - 264.0).abs() < 8.0, "{accent:?}");
-        assert!(started.elapsed() < std::time::Duration::from_millis(50));
+        assert!(started.elapsed() < crate::timing::Duration::from_millis(50));
         // A size that does not fit u32 arithmetic is refused, not wrapped.
         assert_eq!(ArtAccent::extract(70_000, 70_000, &image), None);
     }

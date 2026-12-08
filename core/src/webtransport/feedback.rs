@@ -2,8 +2,8 @@
 //! 93 and 96): every `pkt_seq`'s arrival time, reported every 50 ms while datagrams arrive.
 //! Under PyroWave this is what the agent's rate follows (`codec-pyrowave.md` §Rate).
 
+use crate::timing::{Duration, Instant};
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
 
 use base64::Engine;
 use serde_json::{json, Value};

@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# scripts/check/check-core-wasm.sh — `core` for the browser (wasm32-unknown-unknown, #23).
+#
+#   scripts/check/check-core-wasm.sh
+#
+# The browser build (`shells/photon-web`) links core, so core stays wasm-clean:
+#   1. clippy -D warnings for wasm32-unknown-unknown, no default features, then with `artwork`
+#      (the features the browser build uses; `web-threads` needs a build with atomics and is
+#      checked by `scripts/web/build-play.sh`)
+#   2. no `std::time::Instant` / `SystemTime` outside `core/src/timing.rs`: std's clock panics
+#      in a browser, so core takes its clock from `crate::timing`. A file that must speak std's
+#      type (file modification times) says so on the line with `// std-clock: <why>`.
+#
+# Needs the `wasm32-unknown-unknown` target for the pinned toolchain:
+#   rustup target add wasm32-unknown-unknown --toolchain 1.100.0
+set -euo pipefail
+
+: "${CARGO_INCREMENTAL:=0}"
+export CARGO_INCREMENTAL
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+TOOLCHAIN="${PHOTON_RUST_TOOLCHAIN:-1.100.0}"
+
+echo "==> [core-wasm 1] clippy, wasm32-unknown-unknown"
+(cd "$REPO_ROOT/core" &&
+    cargo +"$TOOLCHAIN" clippy --locked --target wasm32-unknown-unknown --no-default-features --lib -- -D warnings &&
+    cargo +"$TOOLCHAIN" clippy --locked --target wasm32-unknown-unknown --no-default-features --features artwork --lib -- -D warnings)
+
+echo "==> [core-wasm 2] std's clock only through crate::timing"
+if hits=$(grep -rnE 'std::time::(\{[^}]*\b(Instant|SystemTime)\b|Instant|SystemTime)' "$REPO_ROOT/core/src" \
+    | grep -v '^[^:]*core/src/timing.rs:' | grep -v '// std-clock:'); then
+    echo "$hits" >&2
+    echo "std::time::Instant/SystemTime outside core/src/timing.rs (use crate::timing)" >&2
+    exit 1
+fi
+echo "core-wasm: ok"

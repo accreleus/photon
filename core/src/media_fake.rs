@@ -36,9 +36,9 @@ use crate::media_candidate::{
     CandidateOutput, CandidateRuntime, MeasurementSource, MediaCandidate, MetricName, MetricSample,
     PeerConnection, SdpRole, TrackKind,
 };
+use crate::timing::Duration;
 use crate::wire::SdpSignature;
 use std::collections::VecDeque;
-use std::time::Duration;
 
 /// Bench mode's synthetic frames: this size, the marker at the top-left, 4 px a cell.
 const BENCH_FRAME: (usize, usize) = (256, 144);
@@ -555,8 +555,8 @@ impl FakeEngine {
         let end = start + (now.saturating_sub(start) / interval) * interval;
         let interval_ms = 1000.0 / f64::from(fps.max(1));
         if self.bench.is_some() && self.bench_epoch.is_none() {
-            let unix_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+            let unix_ms = crate::timing::SystemTime::now()
+                .duration_since(crate::timing::UNIX_EPOCH)
                 .map(|elapsed| elapsed.as_secs_f64() * 1000.0)
                 .unwrap_or(0.0);
             self.bench_epoch = Some((now, unix_ms));

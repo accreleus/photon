@@ -142,11 +142,11 @@ pub(crate) use apple as platform;
 #[cfg(all(target_os = "linux", feature = "gstreamer-linux"))]
 pub(crate) use linux as platform;
 
+use crate::timing::{Duration, Instant};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc as std_mpsc, Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use gst::glib;

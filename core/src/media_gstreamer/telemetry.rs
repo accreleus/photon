@@ -197,8 +197,8 @@ fn mono_now_ms() -> f64 {
 }
 
 fn unix_now_ms() -> f64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    crate::timing::SystemTime::now()
+        .duration_since(crate::timing::UNIX_EPOCH)
         .map_or(0.0, |elapsed| elapsed.as_secs_f64() * 1000.0)
 }
 

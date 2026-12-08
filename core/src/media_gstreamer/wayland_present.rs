@@ -214,7 +214,7 @@ pub(crate) fn fit_picture(frame: (u32, u32), area: SurfaceBox) -> SurfaceBox {
 }
 
 /// `CLOCK_MONOTONIC` now, in nanoseconds: the clock `wp_presentation` reports in (checked at
-/// connect), and the one `std::time::Instant` reads on Linux.
+/// connect), and the one `crate::timing::Instant` reads on Linux.
 pub(crate) fn monotonic_now_ns() -> u64 {
     let mut now = libc::timespec {
         tv_sec: 0,
@@ -228,7 +228,7 @@ pub(crate) fn monotonic_now_ns() -> u64 {
 }
 
 /// An `Instant` in the past as `CLOCK_MONOTONIC` nanoseconds.
-pub(crate) fn instant_to_monotonic_ns(at: std::time::Instant) -> u64 {
+pub(crate) fn instant_to_monotonic_ns(at: crate::timing::Instant) -> u64 {
     let ago = at.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
     monotonic_now_ns().saturating_sub(ago)
 }
@@ -1133,7 +1133,7 @@ impl Drop for LocalPlayback {
 /// The local player's figures, logged every two seconds.
 #[derive(Default)]
 struct LocalStats {
-    window_started: Option<std::time::Instant>,
+    window_started: Option<crate::timing::Instant>,
     presented: u64,
     discarded: u64,
     latency_ms: Vec<f64>,
@@ -1155,7 +1155,7 @@ fn percentile(values: &mut [f64], p: f64) -> f64 {
 impl PresentHooks for LocalHooks {
     fn presented(&self, presented: Presented) {
         let mut stats = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let now = std::time::Instant::now();
+        let now = crate::timing::Instant::now();
         let started = *stats.window_started.get_or_insert(now);
         stats.presented += 1;
         if presented.monotonic {
@@ -1428,7 +1428,7 @@ mod tests {
     #[test]
     fn an_instant_maps_onto_the_monotonic_clock() {
         let before = monotonic_now_ns();
-        let at = std::time::Instant::now();
+        let at = crate::timing::Instant::now();
         let mapped = instant_to_monotonic_ns(at);
         let after = monotonic_now_ns();
         assert!(

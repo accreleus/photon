@@ -306,7 +306,7 @@ mod tests {
             });
             (thread, rx)
         };
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::thread::sleep(crate::timing::Duration::from_millis(20));
         assert!(done.try_recv().is_err(), "retire waited for the lock");
         committed.store(true, Ordering::SeqCst);
         drop(guard);

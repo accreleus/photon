@@ -559,6 +559,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "futures"
+version = "0.3.32"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b147ee9d1f6d097cef9ce628cd2ee62288d963e16fb287bd9286455b241382d"
+dependencies = [
+ "futures-channel",
+ "futures-core",
+ "futures-executor",
+ "futures-io",
+ "futures-sink",
+ "futures-task",
+ "futures-util",
+]
+
+[[package]]
 name = "futures-channel"
 version = "0.3.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -620,6 +635,7 @@ version = "0.3.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "389ca41296e6190b48053de0321d02a77f32f8a5d2461dd38762c0593805c6d6"
 dependencies = [
+ "futures-channel",
  "futures-core",
  "futures-io",
  "futures-macro",
@@ -674,8 +690,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "r-efi 6.0.0",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -1827,6 +1845,8 @@ dependencies = [
  "block2",
  "chrono",
  "futures-util",
+ "getrandom 0.2.17",
+ "getrandom 0.4.3",
  "gstreamer",
  "gstreamer-allocators",
  "gstreamer-app",
@@ -1847,6 +1867,7 @@ dependencies = [
  "rcgen",
  "regress",
  "reqwest",
+ "ring",
  "rustls",
  "rustls-pki-types",
  "serde",
@@ -1859,9 +1880,13 @@ dependencies = [
  "tokio-tungstenite",
  "url",
  "uuid",
+ "wasm-bindgen",
+ "wasm_thread",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
+ "web-sys",
+ "web-time",
  "webpki-roots 0.26.11",
  "wtransport",
  "x509-parser",
@@ -2962,6 +2987,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "23939e44bb9a5d7576fa2b563dc2e136628f1224e88a8deed09e04858b77871f"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "wasm_thread"
+version = "0.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b7516db7f32decdadb1c3b8deb1b7d78b9df7606c5cc2f6241737c2ab3a0258e"
+dependencies = [
+ "futures",
+ "js-sys",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]
