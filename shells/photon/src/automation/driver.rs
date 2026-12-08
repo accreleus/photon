@@ -1397,7 +1397,7 @@ impl Driver {
         if let Some(published) = &snapshot {
             self.follow_signals(&published.state, published.at, &published.steps_at);
         }
-        self.follow_problem(state, now);
+        self.follow_problem(model, state, now);
         self.follow_life(model, now);
         let (stale, live): (Vec<PendingAct>, Vec<PendingAct>) = std::mem::take(&mut self.acts)
             .into_iter()
@@ -1520,7 +1520,7 @@ impl Driver {
 
     /// A `problem` event when the player's problem appears or its classification changes, and
     /// `{"kind": "none"}` when it goes.
-    fn follow_problem(&mut self, state: Option<&PlayerState>, now: Instant) {
+    fn follow_problem(&mut self, model: &AppModel, state: Option<&PlayerState>, now: Instant) {
         let current = state
             .and_then(|state| state.problem.as_ref())
             .map(classification);
@@ -1532,7 +1532,7 @@ impl Driver {
             _ => fields([("kind", json!("none"))]),
         };
         if let Some(problem) = state.and_then(|state| state.problem.as_ref()) {
-            event.insert("message".into(), json!(problem.message));
+            event.insert("message".into(), json!(model.masked(&problem.message)));
         }
         self.problem = current;
         self.emit("problem", now, event);
@@ -1731,7 +1731,7 @@ impl Driver {
                     .and_then(|state| state.problem.as_ref())
                     .map_or(Value::Null, |problem| {
                         let mut value = classification(problem);
-                        value["message"] = json!(problem.message);
+                        value["message"] = json!(model.masked(&problem.message));
                         value
                     }),
             ),
