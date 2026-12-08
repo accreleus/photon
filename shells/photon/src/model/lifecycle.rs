@@ -131,7 +131,10 @@ pub fn action_control(action: ActionId) -> &'static str {
     match action {
         ActionId::LaunchRetry => elements::LOADER_FAILURE_RETRY,
         ActionId::SessionTakeBack => elements::LOADER_FAILURE_TAKE_BACK,
-        _ => elements::LOADER_FAILURE_BACK,
+        ActionId::CardBackToGame | ActionId::CardBackToLibrary | ActionId::SessionLeaveCard => {
+            elements::LOADER_FAILURE_BACK
+        }
+        other => unreachable!("{other} is not a card action"),
     }
 }
 
