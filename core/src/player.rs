@@ -6912,7 +6912,27 @@ impl Player {
     // --- server records -----------------------------------------------------------
 
     /// Take the end reason from a record that says the server is ending the session.
+    /// A game that closed by itself after it played (#35): the server failed the session with
+    /// `end_reason: app_exited`, and it is not `app_exited_early` (no video at all).
+    fn game_closed(&self, record: &SessionRecord) -> bool {
+        record.state == ServerSessionState::Failed
+            && self.watchdog.ever_played
+            && record
+                .end_reason
+                .or_else(|| record.launch.lifecycle.as_ref()?.end_reason)
+                == Some(SessionEndReason::AppExited)
+            && record.launch.failure_code.as_deref() != Some("app_exited_early")
+    }
+
     fn adopt_end_reason(&mut self, record: &SessionRecord) {
+        if self.game_closed(record) {
+            // A failed record that is the game's end says why too (the poll and the end-reason
+            // wait after a host `bye` both read it here).
+            self.state
+                .session_end_reason
+                .get_or_insert(SessionEndReason::AppExited);
+            return;
+        }
         if !matches!(
             record.state,
             ServerSessionState::Stopping | ServerSessionState::Stopped
@@ -7167,19 +7187,7 @@ impl Player {
         // ACC-129): the server fails the session with `end_reason: app_exited`, and a shell goes
         // back to the library as it does for `game_exited`. One that exited before any video
         // (`failure_code: app_exited_early`) stays a launch failure.
-        let game_closed = record.state == ServerSessionState::Failed
-            && self.watchdog.ever_played
-            && record
-                .end_reason
-                .or_else(|| record.launch.lifecycle.as_ref()?.end_reason)
-                == Some(SessionEndReason::AppExited)
-            && record.launch.failure_code.as_deref() != Some("app_exited_early");
-        if game_closed {
-            // `adopt_end_reason` reads only a stopped record; this failed one says why too.
-            self.state
-                .session_end_reason
-                .get_or_insert(SessionEndReason::AppExited);
-        }
+        let game_closed = self.game_closed(&record);
         if record.state == ServerSessionState::Failed && self.problem_slot_free() && !game_closed {
             let message = record
                 .error_message
