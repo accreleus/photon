@@ -1,0 +1,233 @@
+//! The generic settings-group host (#17): server-described groups on the Account page, read
+//! against the fixture descriptors core's own tests use.
+
+use super::*;
+use quasar_client_core::player::{DescribedSettings, SettingsDescriptor};
+
+fn fixture(name: &str) -> serde_json::Value {
+    let text = match name {
+        "region_input" => {
+            include_str!("../../../../core/testdata/settings_descriptor/region_input.json")
+        }
+        "unknowns" => include_str!("../../../../core/testdata/settings_descriptor/unknowns.json"),
+        _ => unreachable!("no fixture {name}"),
+    };
+    serde_json::from_str(text).unwrap()
+}
+
+fn described(name: &str) -> DescribedSettings {
+    DescribedSettings::Described(SettingsDescriptor::parse(&fixture(name)).unwrap())
+}
+
+fn state_with(descriptor: AccountResource<DescribedSettings>) -> PlayerState {
+    let mut state = account_state();
+    state.account.settings_descriptor = descriptor;
+    state
+}
+
+fn card(state: &PlayerState, section: Section) -> account::Account {
+    let ui = AccountUi {
+        section,
+        ..AccountUi::default()
+    };
+    page_for(&ui, state)
+}
+
+const TZ: &str = "account.described.region_input.region.timezone";
+const LANGUAGE: &str = "account.described.region_input.region.language";
+const MATCH: &str = "account.described.region_input.input.match_cursor";
+const SENSITIVITY: &str = "account.described.region_input.input.mouse_sensitivity";
+const RAW: &str = "account.described.region_input.input.raw_mouse";
+const NINTENDO: &str = "account.described.region_input.input.nintendo_layout";
+const FORMAT: &str = "account.described.region_input.region.region_format";
+
+#[test]
+fn a_known_group_replaces_the_built_in_controls_it_describes() {
+    let state = state_with(ready(described("region_input")));
+    let region = card(&state, Section::Region).card_ids();
+    assert_eq!(
+        region,
+        vec![
+            TZ.to_owned(),
+            LANGUAGE.into(),
+            account::REGION_FORMAT.into()
+        ],
+        "described first, then the built-in control for what is not described"
+    );
+    let input = card(&state, Section::Input);
+    let ids = input.card_ids();
+    for gone in [account::INPUT_RAW_MOUSE, "account.input.match.auto"] {
+        assert!(!ids.contains(&gone.to_owned()), "{gone} is replaced");
+    }
+    for kept in [
+        account::INPUT_FLIP_SCROLL,
+        account::INPUT_NINTENDO,
+        account::INPUT_SWAP_AB,
+    ] {
+        assert!(ids.contains(&kept.to_owned()), "{kept} stays built in");
+    }
+    for described in [
+        format!("{MATCH}:opt.0"),
+        format!("{SENSITIVITY}:down"),
+        format!("{SENSITIVITY}:up"),
+        RAW.to_owned(),
+    ] {
+        assert!(ids.contains(&described), "{described}");
+    }
+    // The described choice draws the server's labels; the value comes from the typed resource.
+    let choice = input
+        .card
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::Choice { label, options, .. } if label == "Match cursor speed" => Some(options),
+            _ => None,
+        })
+        .expect("the described choice");
+    let labels: Vec<_> = choice
+        .iter()
+        .map(|o| (o.label.as_str(), o.selected))
+        .collect();
+    assert_eq!(
+        labels,
+        vec![("Automatic", true), ("On", false), ("Off", false)]
+    );
+    // The language has no options: the client's own list names the install default.
+    let language = card(&state, Section::Region)
+        .card
+        .blocks
+        .into_iter()
+        .find_map(|b| match b {
+            Block::Picker { id, value, .. } if id == LANGUAGE => Some(value),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(language, "Install default (English (US))");
+}
+
+#[test]
+fn an_unknown_group_is_hosted_after_the_known_ones() {
+    let state = state_with(ready(described("unknowns")));
+    let input = card(&state, Section::Input);
+    let kickers: Vec<_> = input
+        .card
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            Block::Kicker { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        kickers,
+        vec!["Input", "Mouse", "Gamepad", "Accessibility"],
+        "the known group in place, the unknown one after the card's own controls"
+    );
+    let ids = input.card_ids();
+    let swap = ids
+        .iter()
+        .position(|id| id == account::INPUT_SWAP_AB)
+        .unwrap();
+    let nintendo = ids.iter().position(|id| id == NINTENDO).unwrap();
+    assert!(nintendo > swap);
+    assert!(!ids.contains(&account::INPUT_NINTENDO.to_owned()));
+    // Read-only: drawn, never pressable.
+    let switch = input
+        .card
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::Switch { switch, .. } if switch.id == NINTENDO => Some(switch.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(!switch.enabled);
+    // The region format is described in that group, so the Region card drops its built-in one.
+    let region = card(&state, Section::Region).card_ids();
+    assert_eq!(
+        region,
+        vec![
+            account::REGION_TIMEZONE.to_owned(),
+            account::REGION_LANGUAGE.into()
+        ]
+    );
+    assert!(ids.contains(&format!("{FORMAT}:opt.0")));
+}
+
+#[test]
+fn an_older_server_or_a_failure_keeps_the_built_in_settings() {
+    let built_in = card(&account_state(), Section::Input).card_ids();
+    let not_served = state_with(ready(DescribedSettings::NotServed));
+    assert_eq!(card(&not_served, Section::Input).card_ids(), built_in);
+    assert_eq!(
+        card(&not_served, Section::Region).card_ids(),
+        vec![
+            account::REGION_TIMEZONE.to_owned(),
+            account::REGION_LANGUAGE.into(),
+            account::REGION_FORMAT.into()
+        ]
+    );
+    let failed = state_with(AccountResource {
+        status: AccountStatus::Failed,
+        value: Some(described("region_input")),
+        failure: None,
+    });
+    assert_eq!(card(&failed, Section::Input).card_ids(), built_in);
+}
+
+#[test]
+fn a_saved_zone_outside_the_options_is_shown_and_picked_back() {
+    let store = Store::new();
+    let mut state = state_with(ready(described("region_input")));
+    let mut region = region_value();
+    region.region.timezone = Some("Pacific/Chatham".into());
+    state.account.region_input = ready(region);
+    let (mut rig, runtime) = playing_home_rig(&store, state);
+    assert!(rig.model.navigate(Route::Account));
+    rig.model.activate(&Section::Region.id()).unwrap();
+    rig.model.activate(TZ).unwrap();
+    let dialog = account_of(&rig).dialog.expect("the described list");
+    assert_eq!(dialog.title, "Time zone");
+    let rows: Vec<_> = dialog.list.iter().map(|o| o.label.as_str()).collect();
+    assert_eq!(
+        rows.len(),
+        4,
+        "install default, two options, the saved zone: {rows:?}"
+    );
+    assert!(rows[0].starts_with("Install default"));
+    let current = dialog.list.iter().position(|o| o.selected).unwrap();
+    assert_eq!(current, 3);
+    assert!(rows[3].contains("Chatham"));
+    rig.model.activate(&account::pick_id(1)).unwrap();
+    runtime.run_jobs();
+    assert!(runtime.player.borrow().dispatched.iter().any(|a| {
+        a.contains("UpdateRegionInput") && a.contains(r#"timezone: Some(Set("Africa/Abidjan"))"#)
+    }));
+}
+
+#[test]
+fn a_described_press_saves_through_the_typed_update() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, state_with(ready(described("region_input"))));
+    assert!(rig.model.navigate(Route::Account));
+    rig.model.activate(&Section::Input.id()).unwrap();
+    rig.model.activate(RAW).unwrap();
+    runtime.run_jobs();
+    let sent = |needle: &str| {
+        runtime
+            .player
+            .borrow()
+            .dispatched
+            .iter()
+            .any(|a| a.contains("UpdateRegionInput") && a.contains(needle))
+    };
+    assert!(
+        sent("raw_mouse: Some(Set(true))"),
+        "{:?}",
+        runtime.player.borrow().dispatched
+    );
+    assert!(
+        !sent("match_cursor: Some"),
+        "only the changed value is sent"
+    );
+}

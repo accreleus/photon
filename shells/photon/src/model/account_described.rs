@@ -1,0 +1,360 @@
+//! The generic settings-group host (#17, amendment 109): the Account page's rows for a group the
+//! server describes, built from the field kinds core knows. Layout and placement stay the
+//! client's: the Region card hosts the `region` group, the Input card the `input` group and,
+//! after its own controls, every group this build does not know by id. A described field's
+//! control replaces the built-in one for the same value (client rule 5); a value the descriptor
+//! does not list keeps its built-in control.
+//!
+//! Values are read from core's typed Region and Input resource (as shown, a save in flight laid
+//! over it), never from the descriptor, and a change becomes the typed `RegionInputPatch` the
+//! built-in controls already save through.
+
+use super::{
+    name_of, note, sensitivity_step, show_sensitivity, switch_block, zone_label, Block, Btn,
+    ButtonKind, Opt, PickerRows, Section, Tone, LANGUAGES, REGION_FORMATS, TIMEZONES,
+};
+use quasar_client_core::player::{
+    BoundValue, FieldKind, FieldUpdate, RegionInput, RegionInputField, SettingBinding,
+    SettingValue, SettingsDescriptor, SettingsField, SettingsGroup,
+};
+
+/// Every described control's element id starts with this.
+pub const DESCRIBED: &str = "account.described.";
+
+/// The group ids this build gives a place of its own; any other is hosted after them.
+pub const KNOWN_GROUPS: [&str; 2] = ["region", "input"];
+
+/// A segmented control holds at most this many options; a longer list is a picker.
+const SEGMENTS: usize = 4;
+
+/// The element id of a described field's main control: `account.described.<resource>.<id>`.
+/// Field ids are dotted names but never hold `:`, so an operation follows a `:`.
+pub fn field_id(binding: SettingBinding) -> String {
+    format!("{DESCRIBED}{}.{}", binding.resource(), binding.id())
+}
+
+fn op_id(binding: SettingBinding, op: &str) -> String {
+    format!("{}:{op}", field_id(binding))
+}
+
+/// What a press on a described control asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Press {
+    /// A switch flips; a picker opens.
+    Main(SettingBinding),
+    Down(SettingBinding),
+    Up(SettingBinding),
+    /// The segmented control's option at this index of [`choices`].
+    Option(SettingBinding, usize),
+}
+
+/// The press an element id names, or `None` when it is not a described control.
+pub fn parse_press(id: &str) -> Option<Press> {
+    let rest = id.strip_prefix(DESCRIBED)?;
+    let (path, op) = match rest.split_once(':') {
+        Some((path, op)) => (path, Some(op)),
+        None => (rest, None),
+    };
+    let (resource, field) = path.split_once('.')?;
+    let binding = SettingBinding::parse(resource, field)?;
+    Some(match op {
+        None => Press::Main(binding),
+        Some("down") => Press::Down(binding),
+        Some("up") => Press::Up(binding),
+        Some(op) => Press::Option(binding, op.strip_prefix("opt.")?.parse().ok()?),
+    })
+}
+
+/// The card a group is hosted on.
+pub fn section_of_group(id: &str) -> Section {
+    match id {
+        "region" => Section::Region,
+        _ => Section::Input,
+    }
+}
+
+/// The card the described control for `binding` is on.
+pub fn section_of(descriptor: &SettingsDescriptor, binding: SettingBinding) -> Section {
+    descriptor
+        .groups
+        .iter()
+        .find(|g| g.fields.iter().any(|f| f.binding == binding))
+        .map_or(Section::Input, |g| section_of_group(&g.id))
+}
+
+/// The client's own list for a field the server gives no options for (`choice` without
+/// `options`, or `timezone` without them).
+fn own_list(binding: SettingBinding) -> Vec<(String, String)> {
+    let SettingBinding::RegionInput(field) = binding;
+    let pairs = |list: &[(&str, &str)]| {
+        list.iter()
+            .map(|(v, n)| ((*v).to_owned(), (*n).to_owned()))
+            .collect()
+    };
+    match field {
+        RegionInputField::Timezone => TIMEZONES
+            .iter()
+            .map(|tz| ((*tz).to_owned(), zone_label(tz)))
+            .collect(),
+        RegionInputField::Language => pairs(LANGUAGES),
+        RegionInputField::RegionFormat => pairs(REGION_FORMATS),
+        RegionInputField::MatchCursor => {
+            pairs(&[("auto", "Auto"), ("on", "Always on"), ("off", "Off")])
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn saved_text(bound: &BoundValue) -> Option<&str> {
+    bound.saved.as_ref().and_then(SettingValue::as_text)
+}
+
+/// The (value, label) pairs a choice or timezone field offers: the server's options, else the
+/// client's own list, with a saved value outside them kept at the end as itself (rule 6).
+pub fn choices(field: &SettingsField, saved: Option<&str>) -> Vec<(String, String)> {
+    let mut list: Vec<(String, String)> = if field.options.is_empty() {
+        own_list(field.binding)
+    } else {
+        field
+            .options_with(None)
+            .into_iter()
+            .map(|o| (o.value, o.label))
+            .collect()
+    };
+    if let Some(saved) = saved {
+        if !list.iter().any(|(v, _)| v == saved) {
+            list.push((saved.to_owned(), shown_name(field.binding, saved)));
+        }
+    }
+    list
+}
+
+/// A value the lists lack, as the client would name it.
+fn shown_name(binding: SettingBinding, value: &str) -> String {
+    match binding {
+        SettingBinding::RegionInput(RegionInputField::Timezone) => zone_label(value),
+        SettingBinding::RegionInput(RegionInputField::Language) => name_of(LANGUAGES, value),
+        SettingBinding::RegionInput(RegionInputField::RegionFormat) => {
+            name_of(REGION_FORMATS, value)
+        }
+        _ => value.to_owned(),
+    }
+}
+
+fn label_of(field: &SettingsField, saved: Option<&str>, value: &str) -> String {
+    choices(field, saved)
+        .into_iter()
+        .find(|(v, _)| v == value)
+        .map_or_else(|| shown_name(field.binding, value), |(_, label)| label)
+}
+
+/// What a picker shows when the caller has saved nothing: the install default it falls back to.
+fn unset_label(field: &SettingsField, bound: &BoundValue) -> String {
+    let saved = saved_text(bound);
+    match bound.default.as_ref().and_then(SettingValue::as_text) {
+        Some(default) => format!("Install default ({})", label_of(field, saved, default)),
+        None if field.binding == SettingBinding::RegionInput(RegionInputField::RegionFormat) => {
+            "Same as language".to_owned()
+        }
+        None => "Install default".to_owned(),
+    }
+}
+
+fn show_number(binding: SettingBinding, value: f64) -> String {
+    match binding {
+        SettingBinding::RegionInput(RegionInputField::MouseSensitivity) => show_sensitivity(value),
+        _ => {
+            let text = format!("{:.2}", (value * 100.0).round() / 100.0);
+            text.trim_end_matches('0').trim_end_matches('.').to_owned()
+        }
+    }
+}
+
+/// One step from `value`, kept within the field's bounds. Mouse sensitivity steps as the
+/// built-in control does (eighths of a power of two); any other number in twentieths of its range.
+fn step(binding: SettingBinding, value: f64, min: f64, max: f64, up: bool) -> f64 {
+    let next = match binding {
+        SettingBinding::RegionInput(RegionInputField::MouseSensitivity) => {
+            sensitivity_step(value, up)
+        }
+        _ => {
+            let by = (max - min) / 20.0;
+            if up {
+                value + by
+            } else {
+                value - by
+            }
+        }
+    };
+    next.clamp(min, max)
+}
+
+/// The number shown when neither a saved value nor a default is known: the range's bottom, or
+/// 1 when the range holds it (the built-in sensitivity's own default).
+fn number_fallback(min: f64, max: f64) -> f64 {
+    if (min..=max).contains(&1.0) {
+        1.0
+    } else {
+        min
+    }
+}
+
+/// The rows of one described group. `heading`: the group's title goes above its rows (a group
+/// sharing a card with other controls); the card's own group goes without one.
+pub fn group_blocks(
+    group: &SettingsGroup,
+    shown: Option<&RegionInput>,
+    busy: bool,
+    heading: bool,
+) -> Vec<Block> {
+    let mut blocks = Vec::new();
+    if heading {
+        blocks.push(Block::Kicker {
+            text: group.title.clone(),
+        });
+    }
+    if let Some(description) = &group.description {
+        blocks.push(note(description.clone(), Tone::Muted));
+    }
+    for field in &group.fields {
+        blocks.push(field_block(field, shown, busy));
+    }
+    blocks
+}
+
+fn field_block(field: &SettingsField, shown: Option<&RegionInput>, busy: bool) -> Block {
+    let bound = shown.map(|s| field.read(s)).unwrap_or_default();
+    let enabled = !busy && shown.is_some() && !field.read_only;
+    let binding = field.binding;
+    match &field.kind {
+        FieldKind::Toggle => switch_block(
+            &field_id(binding),
+            &field.label,
+            bound
+                .effective()
+                .and_then(SettingValue::as_bool)
+                .unwrap_or(false),
+            enabled,
+            field.help.as_deref(),
+        ),
+        FieldKind::Number { min, max } => {
+            let value = bound
+                .effective()
+                .and_then(SettingValue::as_number)
+                .unwrap_or_else(|| number_fallback(*min, *max));
+            Block::Stepper {
+                label: field.label.clone(),
+                value: show_number(binding, value),
+                down: Btn::new(op_id(binding, "down"), "Less", ButtonKind::Quiet)
+                    .enabled(enabled && value > *min),
+                up: Btn::new(op_id(binding, "up"), "More", ButtonKind::Quiet)
+                    .enabled(enabled && value < *max),
+            }
+        }
+        FieldKind::Choice { .. } | FieldKind::Timezone => {
+            let saved = saved_text(&bound);
+            let list = choices(field, saved);
+            let segmented = matches!(field.kind, FieldKind::Choice { .. })
+                && list.len() <= SEGMENTS
+                && !list.is_empty();
+            if segmented {
+                let current = bound.effective().and_then(SettingValue::as_text);
+                Block::Choice {
+                    label: field.label.clone(),
+                    options: list
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, (value, label))| Opt {
+                            id: op_id(binding, &format!("opt.{index}")),
+                            label,
+                            selected: current == Some(value.as_str()),
+                            enabled,
+                        })
+                        .collect(),
+                    hint: field.help.clone(),
+                }
+            } else {
+                Block::Picker {
+                    id: field_id(binding),
+                    label: field.label.clone(),
+                    value: match saved {
+                        Some(value) => label_of(field, saved, value),
+                        None => unset_label(field, &bound),
+                    },
+                    enabled,
+                    hint: field.help.clone(),
+                }
+            }
+        }
+        // No free-text entry on the Account page yet (only the password form types): the value
+        // is shown, and changed on another client.
+        FieldKind::Text { .. } => Block::Picker {
+            id: field_id(binding),
+            label: field.label.clone(),
+            value: saved_text(&bound)
+                .map(str::to_owned)
+                .unwrap_or_else(|| unset_label(field, &bound)),
+            enabled: false,
+            hint: field.help.clone(),
+        },
+    }
+}
+
+/// A described picker's rows: the install default first (a pick there clears the saved value),
+/// then the choices.
+pub fn picker_rows(field: &SettingsField, shown: Option<&RegionInput>) -> PickerRows {
+    let bound = shown.map(|s| field.read(s)).unwrap_or_default();
+    let saved = saved_text(&bound).map(str::to_owned);
+    let mut rows = vec![(None, unset_label(field, &bound))];
+    rows.extend(
+        choices(field, saved.as_deref())
+            .into_iter()
+            .map(|(value, label)| (Some(value), label)),
+    );
+    PickerRows {
+        title: field.label.clone(),
+        rows,
+        current: saved,
+    }
+}
+
+/// The change a press makes, from the shown values; `Ok(None)` when the press only opens a picker.
+pub fn press_update(
+    field: &SettingsField,
+    press: Press,
+    shown: &RegionInput,
+) -> Result<Option<FieldUpdate<SettingValue>>, String> {
+    let bound = field.read(shown);
+    let update = match (press, &field.kind) {
+        (Press::Main(_), FieldKind::Toggle) => {
+            let now = bound
+                .effective()
+                .and_then(SettingValue::as_bool)
+                .unwrap_or(false);
+            SettingValue::Bool(!now)
+        }
+        (Press::Main(_), _) => return Ok(None),
+        (Press::Down(_) | Press::Up(_), FieldKind::Number { min, max }) => {
+            let now = bound
+                .effective()
+                .and_then(SettingValue::as_number)
+                .unwrap_or_else(|| number_fallback(*min, *max));
+            SettingValue::Number(step(
+                field.binding,
+                now,
+                *min,
+                *max,
+                matches!(press, Press::Up(_)),
+            ))
+        }
+        (Press::Option(_, index), FieldKind::Choice { .. }) => {
+            let (value, _) = choices(field, saved_text(&bound))
+                .into_iter()
+                .nth(index)
+                .ok_or("no such option")?;
+            SettingValue::Text(value)
+        }
+        _ => return Err(format!("{} does not take that press", field.label)),
+    };
+    Ok(Some(FieldUpdate::Set(update)))
+}

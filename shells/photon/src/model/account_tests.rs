@@ -571,6 +571,7 @@ fn entering_account_reads_its_data_and_focuses_the_selected_section() {
         "LoadDevices",
         "LoadUiPreferences",
         "LoadRegionInput",
+        "LoadSettingsDescriptor",
         "LoadProfilePreferences",
         "LoadStorage",
         "LoadProfiles",
@@ -1675,3 +1676,6 @@ fn an_ipads_account_split_reads_its_width_in_token_points() {
     rig.model.set_viewport(700.0, 900.0);
     assert_eq!(account_of(&rig).layout, AccountLayout::Split);
 }
+
+#[path = "account_described_tests.rs"]
+mod described;

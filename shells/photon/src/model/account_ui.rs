@@ -13,13 +13,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError};
 
 use quasar_client_core::player::{
-    AccountAction, AccountStatus, FieldUpdate, MatchCursor, PasswordChange, PasswordChangeFailure,
-    PasswordChangeState, PlayerAction, PlayerProblem, PlayerState, ProblemKind,
-    ProfilePreferencesPatch, RegionInputPatch, SteamDialogs,
+    AccountAction, AccountStatus, FieldKind, FieldUpdate, MatchCursor, PasswordChange,
+    PasswordChangeFailure, PasswordChangeState, PlayerAction, PlayerProblem, PlayerState,
+    ProblemKind, ProfilePreferencesPatch, RegionInputPatch, SettingValue, SteamDialogs,
 };
 use quasar_client_core::storage::ListStore;
 use uuid::Uuid;
 
+use super::account::described::Press;
 use super::account::{
     self, account_page, keyboard_for, picker_rows, Account, AccountInput, DialogState, LocalPrefs,
     PasswordDraft, Pending, PickerKind, Section, Shown, ThemeChoice, Tone,
@@ -251,6 +252,7 @@ impl AppModel {
                 AccountAction::LoadDevices,
                 AccountAction::LoadUiPreferences,
                 AccountAction::LoadRegionInput,
+                AccountAction::LoadSettingsDescriptor,
                 AccountAction::LoadProfilePreferences,
                 AccountAction::LoadStorage,
             ] {
@@ -421,6 +423,9 @@ impl AppModel {
             self.account.theme = choice;
             self.save_local_prefs();
             return Ok(());
+        }
+        if let Some(press) = account::described::parse_press(id) {
+            return self.described_press(id, press);
         }
         if let Some(name) = id.strip_prefix("account.input.match.") {
             let value = match name {
@@ -676,6 +681,22 @@ impl AppModel {
                 )
             }
             PickerKind::AudioOutput => self.choose_output(value.as_deref()),
+            PickerKind::Described(binding) => {
+                let descriptor = state
+                    .account
+                    .described_settings()
+                    .ok_or("no described settings")?;
+                let field = descriptor
+                    .field(binding)
+                    .ok_or("that setting is not described")?;
+                let section = account::described::section_of(descriptor, binding);
+                let update = match value {
+                    Some(value) => FieldUpdate::Set(SettingValue::Text(value)),
+                    None => FieldUpdate::Clear,
+                };
+                let patch = field.edit(update).map_err(|e| e.to_string())?;
+                self.save_region(section, patch, SAVED.into())
+            }
             PickerKind::KeyboardVariant => {
                 let layout = self
                     .shown_region()
@@ -739,6 +760,42 @@ impl AppModel {
     }
 
     /// Region and input as the page shows them now.
+    /// A press on a server-described control (#17): a switch or step saves through the typed
+    /// Region and Input update; a list opens its picker.
+    fn described_press(&mut self, id: &str, press: Press) -> Result<(), String> {
+        let binding = match press {
+            Press::Main(b) | Press::Down(b) | Press::Up(b) | Press::Option(b, _) => b,
+        };
+        let runtime = self.runtime().ok_or("no runtime")?;
+        let state = runtime.snapshot().state;
+        let descriptor = state
+            .account
+            .described_settings()
+            .ok_or("no described settings")?;
+        let field = descriptor
+            .field(binding)
+            .ok_or("that setting is not described")?
+            .clone();
+        let section = account::described::section_of(descriptor, binding);
+        if field.read_only {
+            return Err(format!("{} is read-only", field.label));
+        }
+        let shown = self.shown_region().ok_or("settings not loaded")?;
+        match account::described::press_update(&field, press, &shown)? {
+            None if matches!(field.kind, FieldKind::Text { .. }) => {
+                Err(format!("{} cannot be typed here", field.label))
+            }
+            None => {
+                self.open_dialog(id, DialogState::Picker(PickerKind::Described(binding)));
+                Ok(())
+            }
+            Some(update) => {
+                let patch = field.edit(update).map_err(|e| e.to_string())?;
+                self.save_region(section, patch, SAVED.into())
+            }
+        }
+    }
+
     fn shown_region(&self) -> Option<quasar_client_core::player::RegionInput> {
         let runtime = self.runtime()?;
         let state = runtime.snapshot().state;
