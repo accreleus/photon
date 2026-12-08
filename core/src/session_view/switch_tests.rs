@@ -1,6 +1,7 @@
 //! The switcher's rules, with the web client's cases (`useSwapTransition`, `swapOutcome`), on a
 //! clock the tests move by hand.
 
+use crate::player::lifecycle;
 use crate::player::{ActiveSession, LaunchProgress, PlaybackPhase, ServerSessionState};
 use uuid::Uuid;
 
@@ -287,4 +288,89 @@ fn the_timeout_runs_through_a_blip() {
     let late = switch.observe(Some(&reattaching), T0 + SWITCH_TIMEOUT_MS);
     assert_eq!(stage(&late), Some(&SwitchStage::TimedOut));
     assert!(matches!(late.note, Some(SwitchNote::TakingLonger { .. })));
+}
+
+// --- a server with typed lifecycle fields (amendment 108) ----------------------------------------
+
+fn typed(mut session: ActiveSession, phase: lifecycle::LaunchPhase) -> ActiveSession {
+    session.progress.app_booting = phase == lifecycle::LaunchPhase::Booting;
+    session.progress.lifecycle = Some(lifecycle::at_phase(Some(phase)));
+    session
+}
+
+#[test]
+fn a_typed_boot_holds_the_scene_until_the_server_reveals_with_no_client_cap() {
+    let mut switch = accepted();
+    let boot = typed(booting(NEW, None), lifecycle::LaunchPhase::Booting);
+    switch.observe(Some(&boot), T0 + 8_000);
+    let held = switch.observe(Some(&boot), T0 + 8_000 + SWITCH_BOOT_HOLD_MAX_MS * 2);
+    assert_eq!(
+        stage(&held),
+        Some(&SwitchStage::Booting {
+            shader_percent: None
+        }),
+        "the server's reveal deadline ends the boot, not a client clock"
+    );
+    let ready = typed(
+        session(PlaybackPhase::Playing, NEW, Some("app booting")),
+        lifecycle::LaunchPhase::Ready,
+    );
+    let done = switch.observe(Some(&ready), T0 + 8_000 + SWITCH_BOOT_HOLD_MAX_MS * 2 + 500);
+    assert!(matches!(done.note, Some(SwitchNote::NowPlaying { .. })));
+}
+
+#[test]
+fn the_switch_is_given_up_inside_the_servers_swap_budget() {
+    let mut swapping = typed(
+        session(PlaybackPhase::Swapping, OLD, None),
+        lifecycle::LaunchPhase::Ready,
+    );
+    assert_eq!(
+        switch_timeout_ms(&swapping),
+        SWITCH_TIMEOUT_MS,
+        "120 s budget: 110 s"
+    );
+    swapping
+        .progress
+        .lifecycle
+        .as_mut()
+        .unwrap()
+        .budgets
+        .swap_ready_timeout_s = 60;
+    assert_eq!(switch_timeout_ms(&swapping), 50_000);
+    let mut switch = accepted();
+    assert_eq!(
+        stage(&switch.observe(Some(&swapping), T0 + 49_999)),
+        Some(&SwitchStage::Switching)
+    );
+    assert_eq!(
+        stage(&switch.observe(Some(&swapping), T0 + 50_000)),
+        Some(&SwitchStage::TimedOut)
+    );
+}
+
+#[test]
+fn a_typed_rollback_is_worded_from_last_swap_not_the_prose() {
+    let mut switch = accepted();
+    let mut back = typed(
+        session(
+            PlaybackPhase::Playing,
+            OLD,
+            Some("swap failed; rolled back: some prose"),
+        ),
+        lifecycle::LaunchPhase::Ready,
+    );
+    back.progress.lifecycle.as_mut().unwrap().last_swap = Some(lifecycle::LastSwap {
+        swap_id: Uuid::from_u128(9),
+        target_app_id: NEW,
+        outcome: lifecycle::SwapOutcome::RolledBack,
+        generation: 1,
+    });
+    let ended = switch.observe(Some(&back), T0 + 5_000);
+    assert_eq!(
+        stage(&ended),
+        Some(&SwitchStage::Failed {
+            message: "The switch failed and the previous app was restored.".to_owned()
+        })
+    );
 }

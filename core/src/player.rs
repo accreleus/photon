@@ -69,8 +69,9 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 mod account;
+mod legacy_lifecycle;
+pub mod lifecycle;
 mod shell_rules;
-mod state_detail;
 pub use account::PasswordChangeError;
 pub use account::{
     profile_preferences_patch, region_input_patch, ui_preferences_patch, AccountAction,
@@ -82,11 +83,13 @@ pub use account::{
     StripItems, StripPosition, StripPreset, UiPreferences, UiPreferencesEdit, UserProfile,
     VerdictFalsifier,
 };
+use legacy_lifecycle::LegacyReveal;
+use lifecycle::SwapSignal;
+pub use lifecycle::{SessionEndReason, SessionLifecycle, SwapRefusal};
 pub use shell_rules::{
     can_start_sessions, AfterSignIn, HostHold, PacingArm, PacingKey, PlayerScreen, PresentPacing,
     SignInEdge, FALLBACK_PRESENT_FPS,
 };
-pub use state_detail::StateDetail;
 
 /// How many times recovery re-attaches before the stream is declared failed.
 const MAX_REATTACH_ATTEMPTS: u8 = 5;
@@ -1076,21 +1079,21 @@ pub struct LaunchProgress {
     pub host_assigned: bool,
     /// The server's state is `running`. Sticky once seen.
     pub server_running: bool,
-    /// The app is launched but has not presented (`app_launch_state: starting`, or a `running`
-    /// record whose `state_detail` is `app booting`). From the latest record.
+    /// The app is launched but may not be shown yet ([`RecordLaunch::app_booting`]: the typed
+    /// `launch_phase: booting`, or an older server's `app booting`). From the latest record.
     pub app_booting: bool,
     /// Steam's shader progress while the app boots (amendment 39), 0-100. Only while booting and
     /// only for the one step the contract defines (`shaders`).
     pub shader_percent: Option<u8>,
-    /// The agent's reveal signal has arrived: what a loader waits for before it reveals the
+    /// The server lets the client show the stream: what a loader waits for before it reveals the
     /// stream, instead of the engine's first frame (which may be the compositor's own frame
-    /// before the app draws). It does not mean the game is running: the agent also sends `app
-    /// presented` when Steam needs the user, at its own reveal cap, and with no launch helper.
-    /// Set, once and for good, by the first `running` record that is not booting: `state_detail:
-    /// app presented`, or (fail-open, as the web client) a running session that never said `app
-    /// booting` at all, which is a no-app session or an older agent. After a `swapping` record
-    /// only the swap's end sets it (`app presented`, `swap complete`, rolled back, rejected). Also set when the app has kept the stream waiting
-    /// [`APP_PRESENT_REVEAL_MAX`] since the session first ran, so a stuck loader is impossible.
+    /// before the app draws). It does not mean the game is running (the server also reveals when
+    /// the launch needs the user, at a reveal cap, and at its deadline). Set, once and for good,
+    /// by the first record with `ready_to_reveal: true`. On an older server (`legacy_lifecycle`)
+    /// by the first `running` record that is not booting: `app presented`, or (fail-open, as the
+    /// web client) a running session that never said `app booting` at all; after a `swapping`
+    /// record only the swap's end; and when the app has kept the stream waiting
+    /// [`APP_PRESENT_REVEAL_MAX`] since the session first ran.
     pub app_presented: bool,
     /// A refused launch the player is retrying on its own clock (`capacity_exhausted` and the
     /// other paced refusals): what was refused and when the next attempt goes.
@@ -1102,6 +1105,10 @@ pub struct LaunchProgress {
     /// recovery `Reattach`), 0 before the first. A shell re-arms what the engine may have lost
     /// on a reattach (present pacing, `PacingKey`) even when the phase reads the same.
     pub attaches: u64,
+    /// The latest applied record's typed lifecycle (amendment 108): the launch phase, the reveal,
+    /// `needs_user`, the last swap and the server's budgets. Not a flag: it follows every applied
+    /// record. `None` while the server is older than the amendment (or before the first record).
+    pub lifecycle: Option<SessionLifecycle>,
 }
 
 /// A launch waiting out a refusal before it is sent again.
@@ -1795,37 +1802,19 @@ pub struct SessionRecord {
     pub launch: RecordLaunch,
 }
 
-impl SessionRecord {
-    /// What the record's `state_detail` says, read in the one place core reads it.
-    pub fn detail(&self) -> StateDetail {
-        StateDetail::read(self.state_detail.as_deref())
-    }
-}
-
 /// The launch-progress and failure fields of a session record a shell's loader shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RecordLaunch {
-    /// `app_launch_state: starting`, or `running` with `state_detail: app booting`.
+    /// The app of the current generation runs and may not be shown yet: `launch_phase: booting`,
+    /// or on an older server `app_launch_state: starting` or `running` with `app booting`.
     pub app_booting: bool,
     /// `launch_progress` at step `shaders`, 0-100, only while the app boots.
     pub shader_percent: Option<u8>,
     pub failure_code: Option<String>,
     pub app_log_tail: Option<String>,
-}
-
-/// Why the control plane ended a session, as far as the protocol says.
-///
-/// Neither value is a failure, so neither raises a problem: the player returns to the library as
-/// it does after any stop. The protocol keeps the two on different fields, and so does this type's
-/// derivation in `project_session`: `stop_reason` is a closed set holding only
-/// `entitlement_revoked` (amendment 24); a title that exits is `app_launch_state: game_exited` on
-/// a session that ends `stopped` (the 2026-08-02 game-exit amendment), not a `stop_reason`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SessionEndReason {
-    /// `app_launch_state: game_exited` — the game the user was playing quit. A normal end.
-    GameExited,
-    /// `stop_reason: entitlement_revoked` — the user lost access to the app mid-session.
-    EntitlementRevoked,
+    /// The server's typed lifecycle (amendment 108); `None` from an older server, whose record
+    /// core reads through its legacy rules (`legacy_lifecycle`).
+    pub lifecycle: Option<SessionLifecycle>,
 }
 
 /// What a launch asks for. A struct rather than a parameter list so adding a launch knob does not
@@ -2869,15 +2858,12 @@ pub struct Player {
     media_attached: bool,
     /// The engine has reported a presentable stream.
     media_ready: bool,
-    /// When this session's first `running` record arrived without the app having presented, on
-    /// the monotonic clock; cleared once it has. Arms [`APP_PRESENT_REVEAL_MAX`]. From `running`,
-    /// not from Play: admission, capacity waits and a cold host boot are not the app's boot.
-    app_wait_started_at_ms: Option<u64>,
-    /// A swap began (`swapping`) before the app presented (a resume landing mid-swap). Until the
-    /// swap ends (`app presented`, `swap complete`, rolled back or rejected), a plain `running`
-    /// read is not taken for a presented app: the incoming generation may not have said `app
-    /// booting` yet (node-agent #749, "later boots follow `Running`").
-    app_wait_new_generation: bool,
+    /// The older server's reveal gate and its clock (`legacy_lifecycle`); idle for a server with
+    /// typed lifecycle fields.
+    legacy_reveal: LegacyReveal,
+    /// The session id and `revision` of the last typed record applied: a record with a lower
+    /// revision for the same session is stale and dropped (amendment 108).
+    held_revision: Option<(Uuid, u64)>,
     decoded_codec_mime_type: Option<String>,
     decoded_h264_profile: Option<String>,
     current_stream_profile_id: Option<String>,
@@ -3014,8 +3000,12 @@ pub struct Player {
     swap_announced: bool,
     /// The app playing when the swap was asked for.
     swap_from: Option<Uuid>,
-    /// A record has shown the server acting on the swap (`state_detail: swapping`).
+    /// A record has shown the server acting on the swap (`last_swap.outcome: in_progress`, or an
+    /// older server's `state_detail: swapping`).
     swap_seen_swapping: bool,
+    /// The latest swap's id when this swap was asked for (`None` before any): the first
+    /// `last_swap` with another id is this swap.
+    swap_fence: Option<Uuid>,
     /// The mic setting the current session was launched with.
     launch_microphone: bool,
     /// Set by `reattach_to` to the intent a fresh launch of the same app would use, cleared the
@@ -3176,8 +3166,8 @@ impl Player {
             stream_audio_applied: None,
             media_attached: false,
             media_ready: false,
-            app_wait_started_at_ms: None,
-            app_wait_new_generation: false,
+            legacy_reveal: LegacyReveal::default(),
+            held_revision: None,
             decoded_codec_mime_type: None,
             decoded_h264_profile: None,
             current_stream_profile_id: None,
@@ -3229,6 +3219,7 @@ impl Player {
             swap_announced: false,
             swap_from: None,
             swap_seen_swapping: false,
+            swap_fence: None,
             launch_microphone: false,
             reattach_relaunch: None,
             rejoin_only: false,
@@ -4433,8 +4424,8 @@ impl Player {
         // numbered like one, so a shell tells it apart from the session it replaces even when
         // both are the same server session (a takeover taken back).
         self.launches_started += 1;
-        self.app_wait_started_at_ms = None;
-        self.app_wait_new_generation = false;
+        self.legacy_reveal = LegacyReveal::default();
+        self.held_revision = None;
         self.state.session = Some(ActiveSession {
             id: None,
             app_id: record.app_id,
@@ -4702,8 +4693,8 @@ impl Player {
         self.cancel.reset();
         self.launch_microphone = intent.microphone;
         self.launches_started += 1;
-        self.app_wait_started_at_ms = None;
-        self.app_wait_new_generation = false;
+        self.legacy_reveal = LegacyReveal::default();
+        self.held_revision = None;
         self.state.session = Some(ActiveSession {
             id: None,
             app_id: intent.app_id,
@@ -4994,6 +4985,13 @@ impl Player {
                 self.swapping_to = Some(app_id);
                 self.swap_announced = false;
                 self.swap_seen_swapping = false;
+                self.swap_fence = self
+                    .state
+                    .session
+                    .as_ref()
+                    .and_then(|session| session.progress.lifecycle.as_ref())
+                    .and_then(|lifecycle| lifecycle.last_swap)
+                    .map(|swap| swap.swap_id);
                 self.apply_playback_event(PlaybackEvent::SwapStarted);
             }
             Err(error) => self.record_control_failure(error),
@@ -6958,9 +6956,12 @@ impl Player {
                     "player: end-reason wait read {}: state={:?} end_reason={:?} state_detail={:?} ({remaining_ms} ms left)",
                     wait.reads, record.state, record.end_reason, record.state_detail
                 );
-                self.adopt_end_reason(&record);
-                self.state.session_end_reason.is_some()
-                    || !matches!(record.state, ServerSessionState::Running)
+                // A stale record (lower `revision`) says nothing new; the next read tries again.
+                !self.stale_record(&record) && {
+                    self.adopt_end_reason(&record);
+                    self.state.session_end_reason.is_some()
+                        || !matches!(record.state, ServerSessionState::Running)
+                }
             }
             // The session is gone, or this build is refused: no later read can say more.
             Err(error @ (ControlFailure::SessionGone | ControlFailure::Incompatible { .. })) => {
@@ -6996,40 +6997,46 @@ impl Player {
         EndReason::Settled
     }
 
-    /// Follow a pending swap on the server's record. Done (the target running, no longer
-    /// `swapping`, and the server has shown it acted): tell the engine, once, so it can prove the
-    /// stream carried on across it (`SwapContinuous`, MED-24); without this an engine never learns
-    /// the source changed. Rolled back, rejected, or the old app back after `swapping`: the swap is
-    /// over and the session plays on as it was. A record that is not `running` (the host lost, the
-    /// session ended) abandons it.
+    /// Follow a pending swap on the server's record. Done (the target running and the server
+    /// says the swap committed): tell the engine, once, so it can prove the stream carried on
+    /// across it (`SourceSwapped`, MED-24); without this an engine never learns the source
+    /// changed. Rolled back, rejected, or ended any other way: the swap is over and the session
+    /// plays on as it was. A record that is not `running` (the host lost, the session ended)
+    /// abandons it. Read from `last_swap`, or on an older server from `state_detail`
+    /// (`legacy_lifecycle::swap_signal`).
     fn follow_swap(&mut self, record: &SessionRecord) {
         let Some(target) = self.swapping_to else {
             return;
         };
-        let detail = record.detail();
         if record.state != ServerSessionState::Running {
             self.end_swap();
             return;
         }
-        if detail == StateDetail::Swapping {
-            self.swap_seen_swapping = true;
-            return;
+        let signal = match &record.launch.lifecycle {
+            Some(lifecycle) => lifecycle.swap_signal(self.swap_fence, target),
+            None => legacy_lifecycle::swap_signal(
+                record,
+                self.swap_seen_swapping,
+                self.swap_from,
+                target,
+            ),
+        };
+        match signal {
+            SwapSignal::NotYet => return,
+            SwapSignal::InProgress => {
+                self.swap_seen_swapping = true;
+                return;
+            }
+            SwapSignal::Refused(refusal) => {
+                crate::log_line!(
+                    "player: swap to {target} did not happen ({refusal:?}); playing on"
+                );
+                self.end_swap();
+                return;
+            }
+            SwapSignal::Completed => {}
         }
-        let refused = detail.swap_refused();
-        // The server has acted when it showed `swapping`, or the app moved, or it says so. A
-        // swap to the app already running must not read the first poll as done.
-        let acted = self.swap_seen_swapping
-            || Some(record.app_id) != self.swap_from
-            || detail == StateDetail::SwapComplete;
-        if refused || (self.swap_seen_swapping && record.app_id != target) {
-            crate::log_line!(
-                "player: swap to {target} did not happen ({}); playing on",
-                record.state_detail.as_deref().unwrap_or_default()
-            );
-            self.end_swap();
-            return;
-        }
-        if record.app_id != target || !acted || self.swap_announced || !self.media_attached {
+        if record.app_id != target || self.swap_announced || !self.media_attached {
             return;
         }
         let outcome = lock(&self.media).execute(CandidateCommand::SourceSwapped {
@@ -7051,17 +7058,13 @@ impl Player {
         self.apply_playback_event(PlaybackEvent::SwapCompleted);
     }
 
-    /// Fail-open rule 2 (#484 §3.3): an app that has held the reveal [`APP_PRESENT_REVEAL_MAX`]
-    /// since the session first ran no longer holds it.
+    /// An older server's fail-open rule 2 (#484 §3.3, `legacy_lifecycle`): an app that has held
+    /// the reveal [`APP_PRESENT_REVEAL_MAX`] since the session first ran no longer holds it. A
+    /// server with typed lifecycle fields runs this clock itself (its reveal deadline).
     fn advance_app_present_cap(&mut self) {
-        let Some(started) = self.app_wait_started_at_ms else {
-            return;
-        };
-        let cap = u64::try_from(APP_PRESENT_REVEAL_MAX.as_millis()).unwrap_or(u64::MAX);
-        if self.now_monotonic_ms.saturating_sub(started) < cap {
+        if !self.legacy_reveal.cap_reached(self.now_monotonic_ms) {
             return;
         }
-        self.app_wait_started_at_ms = None;
         if let Some(session) = self.state.session.as_mut() {
             if !session.progress.app_presented {
                 crate::log_line!(
@@ -7073,29 +7076,71 @@ impl Player {
         }
     }
 
+    /// Whether `record` is older than the one already applied for its session (a lower
+    /// `revision`, amendment 108). Holds the revision of every record it lets through. A record
+    /// from an older server has no revision and is never stale.
+    fn stale_record(&mut self, record: &SessionRecord) -> bool {
+        let Some(revision) = record.launch.lifecycle.as_ref().map(|l| l.revision) else {
+            return false;
+        };
+        let held = self
+            .held_revision
+            .filter(|(id, _)| *id == record.id)
+            .map(|(_, revision)| revision);
+        if !lifecycle::accepts(held, revision) {
+            crate::log_line!(
+                "player: dropped session record revision {revision} (holding {held:?})"
+            );
+            return true;
+        }
+        self.held_revision = Some((record.id, revision));
+        false
+    }
+
     fn apply_server_record(&mut self, record: SessionRecord) {
+        if self.stale_record(&record) {
+            return;
+        }
         self.current_stream_profile_id = record.stream_profile_id.clone();
         // The host is booting. That is the slowest leg of a cold launch and it is progress, so the
-        // admission budget grows once rather than the watchdog firing on a working launch.
+        // admission budget grows once rather than the watchdog firing on a working launch: by the
+        // server's own start watchdog when it says it (`budgets.start_timeout_s`; past it the
+        // server fails the session itself), else by [`BOOT_GRACE`].
         if record.state == ServerSessionState::Starting {
-            self.watchdog.boot_grace_ms = self
-                .watchdog
-                .boot_grace_ms
-                .max(BOOT_GRACE.as_millis() as u64);
+            let grace_ms = record
+                .launch
+                .lifecycle
+                .as_ref()
+                .map_or(BOOT_GRACE.as_millis() as u64, |lifecycle| {
+                    lifecycle.budgets.start_timeout_s.saturating_mul(1_000)
+                });
+            self.watchdog.boot_grace_ms = self.watchdog.boot_grace_ms.max(grace_ms);
         }
+        // A lost host: the typed `end_reason: host_lost` on the session the reaper failed, or an
+        // older server's `host_lost` detail, which it also writes on a session still `running`.
+        let (failed_host_lost, live_host_lost) = match &record.launch.lifecycle {
+            Some(lifecycle) => (
+                lifecycle.end_reason == Some(SessionEndReason::HostLost),
+                false,
+            ),
+            None => {
+                let host_lost = legacy_lifecycle::host_lost(&record);
+                (host_lost, host_lost)
+            }
+        };
         let terminal = record.state.is_terminal();
         self.adopt_end_reason(&record);
         // A session the server failed (`app_exited_early`, a host fault, ...) is a launch or
         // stream failure the user must see, carrying the server's own words. The offline reaper's
-        // failure is a lost host: it says so only in `state_detail` (`host_lost`; it never sets a
-        // `failure_code`), so it is read there, in the one place core reads that text.
+        // failure is a lost host (`end_reason: host_lost`; an older server says so only in
+        // `state_detail`).
         if record.state == ServerSessionState::Failed && self.problem_slot_free() {
             let message = record
                 .error_message
                 .clone()
                 .filter(|m| !m.trim().is_empty())
                 .unwrap_or_else(|| "the server could not run this session".to_string());
-            let kind = if record.detail() == StateDetail::HostLost {
+            let kind = if failed_host_lost {
                 ProblemKind::HostLost
             } else {
                 ProblemKind::Control
@@ -7108,9 +7153,6 @@ impl Player {
             }));
             self.set_problem(problem);
         }
-        // `host_lost` is a state_detail convention, not a state: the session is still "running"
-        // server-side while its host is gone.
-        let host_lost = record.detail() == StateDetail::HostLost;
         let event = match &record.state {
             // An unrecognized server state is treated as "still settling", exactly like `pending`:
             // an additive server release must not strand or fail the session.
@@ -7147,29 +7189,16 @@ impl Player {
             progress.server_running |= record.state == ServerSessionState::Running;
             progress.app_booting = record.launch.app_booting;
             progress.shader_percent = record.launch.shader_percent;
-            // The reveal gate (#484 §3.2), sticky: `app presented`, or a running session that is
-            // not booting (no app, or an agent too old to say `app booting`: fail-open rule 1).
-            // Once a swap has begun, only its end presents: `app presented`, `swap complete`, or a
-            // rollback/rejection (the old app is still up and nothing more will be said).
-            if record.state == ServerSessionState::Running && !progress.app_presented {
-                self.app_wait_started_at_ms
-                    .get_or_insert(self.now_monotonic_ms);
-                let detail = record.detail();
-                let presented = match detail {
-                    StateDetail::AppPresented | StateDetail::SwapComplete => true,
-                    _ if detail.swap_refused() => true,
-                    StateDetail::Swapping => {
-                        self.app_wait_new_generation = true;
-                        false
-                    }
-                    _ => !record.launch.app_booting && !self.app_wait_new_generation,
+            // The reveal gate, sticky: the server's `ready_to_reveal`, or an older server's gate
+            // on the client's clock (`legacy_lifecycle::LegacyReveal`).
+            if !progress.app_presented {
+                let presented = match &record.launch.lifecycle {
+                    Some(lifecycle) => lifecycle.ready_to_reveal,
+                    None => self.legacy_reveal.observe(&record, self.now_monotonic_ms),
                 };
-                if presented {
-                    progress.app_presented = true;
-                    self.app_wait_started_at_ms = None;
-                    self.app_wait_new_generation = false;
-                }
+                progress.app_presented |= presented;
             }
+            progress.lifecycle = record.launch.lifecycle.clone();
             session.stream = Some(record.stream);
             session.state_detail = record.state_detail;
             session.server_state = Some(record.state);
@@ -7177,7 +7206,7 @@ impl Player {
         // A record that has ended (`stopped`/`failed`) is final whatever its `state_detail` still
         // says: reading `host_lost` on it as a live host loss would schedule reattach mints for a
         // session that no longer exists.
-        if host_lost && !terminal {
+        if live_host_lost && !terminal {
             self.begin_host_lost();
         } else {
             self.apply_playback_event(event);
@@ -7489,7 +7518,9 @@ impl Player {
                         record.end_reason,
                         record.state_detail
                     );
-                    self.adopt_end_reason(&record);
+                    if !self.stale_record(&record) {
+                        self.adopt_end_reason(&record);
+                    }
                 }
                 self.stop_sent = true;
                 self.server_cleanup_pending = false;
@@ -7725,6 +7756,7 @@ impl Player {
         self.swap_from = None;
         self.swap_announced = false;
         self.swap_seen_swapping = false;
+        self.swap_fence = None;
         // A stale-resume fallback is only ever valid for the reattach that armed it; any fresh
         // `launch`/`reattach_to` runs through here first and must not inherit the last one's.
         self.reattach_relaunch = None;
@@ -9219,21 +9251,6 @@ fn advertised_stream(item: &crate::api::AppListItem) -> StreamDescription {
 /// A revoked entitlement outranks a game exit: it says why the user lost the session, while
 /// `game_exited` is only the last thing the in-container app reported before it ended. Unknown
 /// values of either field read as absent, as the protocol requires.
-fn session_end_reason(session: &crate::control::Session) -> Option<SessionEndReason> {
-    use crate::api::generated::{SessionAppLaunchState, SessionStopReason};
-    if matches!(
-        session.stop_reason,
-        Some(SessionStopReason::EntitlementRevoked)
-    ) {
-        return Some(SessionEndReason::EntitlementRevoked);
-    }
-    matches!(
-        session.app_launch_state,
-        Some(SessionAppLaunchState::GameExited)
-    )
-    .then_some(SessionEndReason::GameExited)
-}
-
 fn unsupported_transport_problem(transport: &str) -> PlayerProblem {
     PlayerProblem::new(
         ProblemKind::UnsupportedTransport,
@@ -9248,8 +9265,12 @@ fn transport_is_webrtc(transport: Option<&str>) -> bool {
 }
 
 fn project_session(session: crate::control::Session) -> SessionRecord {
-    let end_reason = session_end_reason(&session);
-    let launch = record_launch(&session);
+    let lifecycle = SessionLifecycle::from_wire(&session);
+    let end_reason = match &lifecycle {
+        Some(lifecycle) => lifecycle.end_reason,
+        None => legacy_lifecycle::end_reason(&session),
+    };
+    let launch = record_launch(&session, lifecycle);
     let state = match session.state {
         ApiSessionState::Pending => ServerSessionState::Pending,
         ApiSessionState::Assigned => ServerSessionState::Assigned,
@@ -9323,16 +9344,18 @@ fn project_session(session: crate::control::Session) -> SessionRecord {
     }
 }
 
-/// The record's launch fields (U7). `app booting` is the agent's detail on a `running` record
-/// (`control-api.md` #484 §3.2) as well as `app_launch_state: starting`; the shader figure counts
-/// only while booting, as the web client reads it (`launchProgress.ts`).
-fn record_launch(session: &crate::control::Session) -> RecordLaunch {
-    use crate::api::generated::{LaunchProgressStep, SessionAppLaunchState};
-    let app_booting = matches!(
-        session.app_launch_state,
-        Some(SessionAppLaunchState::Starting)
-    ) || (session.state == ApiSessionState::Running
-        && StateDetail::read(session.state_detail.as_deref()) == StateDetail::AppBooting);
+/// The record's launch fields (U7). The app boots while `launch_phase` is `booting`; an older
+/// server says so in `app_launch_state` and `state_detail` (`legacy_lifecycle::app_booting`). The
+/// shader figure counts only while booting, as the web client reads it (`launchProgress.ts`).
+fn record_launch(
+    session: &crate::control::Session,
+    lifecycle: Option<SessionLifecycle>,
+) -> RecordLaunch {
+    use crate::api::generated::LaunchProgressStep;
+    let app_booting = match &lifecycle {
+        Some(lifecycle) => lifecycle.app_booting(),
+        None => legacy_lifecycle::app_booting(session),
+    };
     let shader_percent = session
         .launch_progress
         .as_ref()
@@ -9349,6 +9372,7 @@ fn record_launch(session: &crate::control::Session) -> RecordLaunch {
             .app_log_tail
             .clone()
             .filter(|tail| !tail.trim().is_empty()),
+        lifecycle,
     }
 }
 

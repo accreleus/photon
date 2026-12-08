@@ -17,6 +17,7 @@
 
 use super::CardKind;
 use crate::launch_outcome::{HomeInUseReason, LaunchOutcomeKind};
+use crate::player::lifecycle::{self, Budgets};
 use crate::player::{
     ActiveSession, LaunchProgress, LaunchWait, PlaybackPhase, PlayerProblem, ProblemKind,
     ServerSessionState, APP_PRESENT_REVEAL_MAX,
@@ -244,8 +245,29 @@ pub enum LaunchPhase {
 }
 
 impl LaunchPhase {
-    /// The per-phase budget (`PHASE_STALL_MS`). Generous on purpose: a false "stuck" on a cold
-    /// image pull would be the new defect.
+    /// The phase's stall budget for a session whose server runs `budgets` (amendment 108): two
+    /// thirds of the server's own clock for the phase, so the copy says "still starting" well
+    /// before the server gives up. The game's start is the server's start watchdog
+    /// (`start_timeout_s`); the app's boot is the agent's reveal cap or boot budget, the shorter.
+    /// The host's queue and the stream's transport have no server clock and keep [`Self::stall_ms`],
+    /// as does every phase on an older server (`budgets` `None`).
+    pub fn stall_budget_ms(self, budgets: Option<&Budgets>) -> u64 {
+        let two_thirds = |seconds: u64| seconds.saturating_mul(1_000) / 3 * 2;
+        let server_clock = budgets.and_then(|budgets| match self {
+            LaunchPhase::Game => Some(budgets.start_timeout_s),
+            LaunchPhase::App => budgets
+                .reveal_cap_s
+                .into_iter()
+                .chain(budgets.app_boot_timeout_s)
+                .min(),
+            LaunchPhase::Host | LaunchPhase::Stream => None,
+        });
+        server_clock.map_or(self.stall_ms(), two_thirds)
+    }
+
+    /// The per-phase budget (`PHASE_STALL_MS`), on a server older than amendment 108 or for a
+    /// phase without a server clock. Generous on purpose: a false "stuck" on a cold image pull
+    /// would be the new defect.
     pub fn stall_ms(self) -> u64 {
         match self {
             LaunchPhase::Host => 30_000,
@@ -282,8 +304,9 @@ impl LaunchPhase {
     }
 }
 
-/// The phase the live status names (`statusPhase`). The status knows things no signal does
-/// (image pull, app boot); an unrecognised one is the initial state.
+/// The phase the live status names (`statusPhase`), for a server older than amendment 108 only:
+/// its prose knows things no signal does (image pull, app boot); an unrecognised one is the
+/// initial state. A newer server's phase is typed ([`stall_phase`]).
 pub fn status_phase(status: &str) -> LaunchPhase {
     if status.contains("scheduling host") {
         return LaunchPhase::Host;
@@ -322,6 +345,28 @@ pub fn stall_phase_for_step(step: usize) -> LaunchPhase {
         0 => LaunchPhase::Host,
         1 | 2 => LaunchPhase::Stream,
         _ => LaunchPhase::App,
+    }
+}
+
+/// The phase a stall is reported against: the server's `launch_phase` (queued and assigned are the
+/// host's, preparing the game's, booting the app's), or on an older server the app's boot and the
+/// live status's prose ([`status_phase`]). A host phase, and a phase the server does not name, is
+/// re-pointed by the rail's step ([`stall_phase_for_step`]): once the transport is the rung that
+/// waits, the stall is the stream's.
+pub fn stall_phase(session: &ActiveSession, step: usize) -> LaunchPhase {
+    let named = match &session.progress.lifecycle {
+        Some(server) => match server.launch_phase {
+            Some(lifecycle::LaunchPhase::Preparing) => LaunchPhase::Game,
+            Some(lifecycle::LaunchPhase::Booting) => LaunchPhase::App,
+            _ => LaunchPhase::Host,
+        },
+        None if session.progress.app_booting => LaunchPhase::App,
+        None => status_phase(&status_line(session)),
+    };
+    if named == LaunchPhase::Host {
+        stall_phase_for_step(step)
+    } else {
+        named
     }
 }
 
@@ -403,6 +448,8 @@ pub struct StallInputs {
     pub session_running: bool,
     /// The video peer connection is up (`iceState` connected); `false` is "no ICE state yet".
     pub ice_up: bool,
+    /// The phase's stall budget ([`LaunchPhase::stall_budget_ms`]).
+    pub phase_budget_ms: u64,
     pub phase_elapsed_ms: u64,
     /// 0 until the control plane reported the session running.
     pub transport_elapsed_ms: u64,
@@ -418,7 +465,7 @@ pub fn resolve_stall(input: &StallInputs) -> Option<StallVerdict> {
         title,
         message,
     };
-    let budget = input.phase.stall_ms();
+    let budget = input.phase_budget_ms;
     if !input.ws_open
         && !input.ice_up
         && (input.session_running || input.phase == LaunchPhase::Stream)
@@ -836,6 +883,8 @@ const APP_NEVER_PRESENTED_GENERIC: &str = "The app produced no video within the 
      Nothing is running, so it is safe to launch again.";
 const APP_NEVER_PRESENTED_MARKER: &str = "(app_never_presented)";
 const VIDEO_REFUSED_MARKER: &str = "cannot decode the negotiated codec";
+/// The `failure_code` of a session whose host rejected this device's answer (amendment 108).
+const ANSWER_REJECTED_CODE: &str = "answer_rejected";
 const APP_LOG_TAIL_DELIMITER: &str = "--- app log tail ---\n";
 
 /// The failure card for a session that ended with `problem`, or `None` when the end is not a
@@ -874,7 +923,7 @@ pub fn failure_card(problem: &PlayerProblem) -> Option<Failure> {
             false,
         )),
         // Core's own host-lost recovery giving up, or the offline reaper failing the session
-        // (core reads its `host_lost` detail): the same card, with the server's words as the
+        // (`end_reason: host_lost`): the same card, with the server's words as the
         // detail when it was the server that said so.
         ProblemKind::HostLost => Some(host_lost(
             problem
@@ -969,13 +1018,16 @@ fn server_failure_card(problem: &PlayerProblem) -> Failure {
             kind: Default::default(),
         };
     }
-    if let Some(text) = message.filter(|m| m.contains(VIDEO_REFUSED_MARKER)) {
+    // `failure_code: answer_rejected` (amendment 108): the host could not use this device's
+    // answer, most often a codec it cannot decode. An older server says so only in its message.
+    let answer_rejected = server.failure_code.as_deref() == Some(ANSWER_REJECTED_CODE);
+    if answer_rejected || message.is_some_and(|m| m.contains(VIDEO_REFUSED_MARKER)) {
         return Failure {
             title: "This device cannot play the stream".to_owned(),
             message: "This device refused the host's video, most likely because it cannot decode \
                       it."
             .to_owned(),
-            detail: Some(text.to_owned()),
+            detail: message.map(str::to_owned),
             log_tail: None,
             retryable: false,
             kind: Default::default(),
@@ -1153,19 +1205,10 @@ impl Loader {
 
         // The two clocks. The phase clock restarts on every phase change (and on Keep waiting),
         // so a stall is reported against the phase that actually stopped; the transport clock
-        // starts when the control plane first says running and does not follow the phase.
-        // App boot is core's flag (it read `app booting` in its one `state_detail` reader); the
-        // rest of the phase comes from the agent's prose, which only picks the stall's copy.
-        let from_status = if progress.app_booting {
-            LaunchPhase::App
-        } else {
-            status_phase(&status_line(session))
-        };
-        let phase = if from_status == LaunchPhase::Host {
-            stall_phase_for_step(steps.step)
-        } else {
-            from_status
-        };
+        // starts when the control plane first says running and does not follow the phase. The
+        // phase is the server's (`stall_phase`), and so is the budget when it runs a clock for it.
+        let phase = stall_phase(session, steps.step);
+        let budgets = progress.lifecycle.as_ref().map(|server| &server.budgets);
         let key = (phase, self.wait_again);
         if waiting.is_some() || self.phase_key != Some(key) {
             self.phase_key = (waiting.is_none()).then_some(key);
@@ -1190,6 +1233,7 @@ impl Loader {
                 host_assigned: progress.host_assigned,
                 session_running: progress.server_running,
                 ice_up: progress.peer_connected,
+                phase_budget_ms: phase.stall_budget_ms(budgets),
                 phase_elapsed_ms: now_ms.saturating_sub(self.phase_started_ms),
                 transport_elapsed_ms: self
                     .transport_started_ms

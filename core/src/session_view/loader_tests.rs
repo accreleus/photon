@@ -207,6 +207,7 @@ fn inputs(phase: LaunchPhase, elapsed: u64) -> StallInputs {
         host_assigned: false,
         session_running: false,
         ice_up: false,
+        phase_budget_ms: phase.stall_ms(),
         phase_elapsed_ms: elapsed,
         transport_elapsed_ms: 0,
     }
@@ -952,6 +953,7 @@ fn a_stall_is_one_sentence_with_its_explanation_under_details() {
         host_assigned: true,
         session_running: true,
         ice_up: false,
+        phase_budget_ms: LaunchPhase::Stream.stall_ms(),
         phase_elapsed_ms: 0,
         transport_elapsed_ms: TRANSPORT_STALL_MS,
     })
@@ -971,4 +973,109 @@ fn the_countdown_figure_is_apart_from_its_words() {
         countdown_parts(75),
         ("Trying again in", Some("1:15".to_owned()))
     );
+}
+
+// --- a server with typed lifecycle fields (amendment 108) ----------------------------------------
+
+#[test]
+fn the_stall_phase_is_the_servers_launch_phase_not_the_prose() {
+    use crate::player::lifecycle::{at_phase, LaunchPhase as Server};
+    let at = |phase, signals: [bool; 4], prose: &str| {
+        let mut session = session(ServerSessionState::Running, running(signals));
+        session.state_detail = Some(prose.to_owned());
+        session.progress.lifecycle = Some(at_phase(Some(phase)));
+        let steps = derive_steps(&session.progress, session.server_state.as_ref(), "x");
+        stall_phase(&session, steps.step)
+    };
+    // The prose names a phase the typed field does not: the field wins.
+    assert_eq!(
+        at(Server::Preparing, [false; 4], "media pipeline up"),
+        LaunchPhase::Game
+    );
+    assert_eq!(
+        at(Server::Booting, [true; 4], "scheduling host"),
+        LaunchPhase::App
+    );
+    assert_eq!(
+        at(Server::Queued, [false; 4], "pulling image"),
+        LaunchPhase::Host
+    );
+    // Ready with the media path not up: the transport is what waits.
+    assert_eq!(
+        at(Server::Ready, [true, false, false, false], "pulling image"),
+        LaunchPhase::Stream
+    );
+}
+
+#[test]
+fn stall_copy_is_timed_from_the_servers_budgets() {
+    use crate::player::lifecycle::Budgets;
+    let budgets = Budgets {
+        start_timeout_s: 90,
+        swap_ready_timeout_s: 120,
+        app_boot_timeout_s: Some(300),
+        reveal_cap_s: Some(180),
+    };
+    assert_eq!(LaunchPhase::Game.stall_budget_ms(Some(&budgets)), 60_000);
+    assert_eq!(LaunchPhase::App.stall_budget_ms(Some(&budgets)), 120_000);
+    let no_agent = Budgets {
+        app_boot_timeout_s: None,
+        reveal_cap_s: None,
+        ..budgets
+    };
+    assert_eq!(
+        LaunchPhase::App.stall_budget_ms(Some(&no_agent)),
+        LaunchPhase::App.stall_ms(),
+        "no agent clock: the client's budget"
+    );
+    for phase in [LaunchPhase::Host, LaunchPhase::Stream] {
+        assert_eq!(phase.stall_budget_ms(Some(&budgets)), phase.stall_ms());
+    }
+    for phase in [
+        LaunchPhase::Host,
+        LaunchPhase::Game,
+        LaunchPhase::Stream,
+        LaunchPhase::App,
+    ] {
+        assert_eq!(
+            phase.stall_budget_ms(None),
+            phase.stall_ms(),
+            "older server"
+        );
+    }
+}
+
+#[test]
+fn a_typed_game_start_stalls_at_two_thirds_of_the_start_watchdog() {
+    use crate::player::lifecycle::{at_phase, LaunchPhase as Server};
+    let mut preparing = session(
+        ServerSessionState::Starting,
+        LaunchProgress {
+            host_assigned: true,
+            ..LaunchProgress::default()
+        },
+    );
+    preparing.progress.lifecycle = Some(at_phase(Some(Server::Preparing)));
+    let mut loader = Loader::new(T0, 1);
+    assert_eq!(loader.observe(&preparing, "x", T0).stall, None);
+    assert_eq!(loader.observe(&preparing, "x", T0 + 59_999).stall, None);
+    let stalled = loader
+        .observe(&preparing, "x", T0 + 60_000)
+        .stall
+        .expect("a stall");
+    assert_eq!(stalled.title, "Still starting the game");
+}
+
+#[test]
+fn an_answer_rejected_failure_is_the_cannot_play_card() {
+    let mut failed = problem(ProblemKind::Control, "the host refused the answer");
+    failed.server_failure = Some(Box::new(ServerFailure {
+        failure_code: Some("answer_rejected".into()),
+        app_log_tail: None,
+        state_detail: None,
+    }));
+    let card = failure_card(&failed).expect("a card");
+    assert_eq!(card.title, "This device cannot play the stream");
+    assert!(!card.retryable);
+    assert_eq!(card.detail.as_deref(), Some("the host refused the answer"));
 }
