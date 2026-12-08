@@ -246,6 +246,8 @@ impl ListStore for FileListStore {
             .write_all(bytes)
             .and_then(|()| file.sync_all())
             .and_then(|()| {
+                // The browser build's `File` (no file system) has no `Drop`.
+                #[cfg_attr(target_family = "wasm", allow(clippy::drop_non_drop))]
                 drop(file);
                 fs::rename(&temporary, &self.path)
             });
@@ -316,8 +318,8 @@ impl FileListStore {
 }
 
 fn unix_nanos() -> u128 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    quasar_client_core::timing::SystemTime::now()
+        .duration_since(quasar_client_core::timing::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos())
 }
 

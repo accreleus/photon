@@ -20,8 +20,8 @@
 //!   opens the focused game's actions (spec section 4's controller map). They are positions, not
 //!   labels: [`UiPad::swap_ab`] leaves them where they are.
 
+use quasar_client_core::timing::{Duration, Instant};
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
 
 use quasar_client_core::input::{GamepadButton, GamepadSnapshot};
 

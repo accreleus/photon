@@ -309,9 +309,10 @@ impl AppModel {
         self.live.launched.set(true);
         self.live.launch_held.set(true);
         let snapshot = runtime.snapshot();
-        self.live
-            .launching
-            .set(Some((snapshot.publishes, std::time::Instant::now())));
+        self.live.launching.set(Some((
+            snapshot.publishes,
+            quasar_client_core::timing::Instant::now(),
+        )));
         *self.live.asked.borrow_mut() = Some(Asked {
             app_id,
             choice: LaunchChoice::ServerDefault,

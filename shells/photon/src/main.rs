@@ -39,7 +39,7 @@ fn main() {
     };
 
     // Where the automation driver's clock starts (`app_started`, README "Automation (pilot)").
-    let started = std::time::Instant::now();
+    let started = quasar_client_core::timing::Instant::now();
 
     // `--automation <unix-socket>`: also serve the automation driver there (debug builds with the
     // `automation` feature only).
@@ -125,7 +125,7 @@ fn main() {
     // any Photon thread exists. A no-op outside a bundle.
     quasar_client_core::ffi_media::prepare_media_runtime();
     // Where the automation driver's clock starts (`app_started`, README "Automation (pilot)").
-    let started = std::time::Instant::now();
+    let started = quasar_client_core::timing::Instant::now();
 
     // `--probe-media-runtime`: build every negotiated decode branch from the GStreamer this
     // process loads (the bundled one inside Photon.app), print `ok: …` or `error: …`, exit 0/1.

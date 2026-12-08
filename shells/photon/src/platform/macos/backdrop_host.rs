@@ -26,10 +26,10 @@
 //! one (`maskedCorners`): a surface whose rounded corners differ in radius gets the largest on
 //! all of them. Every glass surface here rounds its corners alike (the HUD's inward corners).
 
+use quasar_client_core::timing::{Duration, Instant};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
 
 use dispatch2::{DispatchQueue, MainThreadBound};
 use gpui::{Bounds, CustomDraw, CustomDrawId, Pixels};

@@ -7,9 +7,9 @@
 //! state changed so the hint and the overlay follow it. Platform-free so the headless tests
 //! (`tests/capture.rs`) drive the same code the event monitor does (`macos_input.rs`).
 
+use quasar_client_core::timing::Instant;
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Instant;
 
 use quasar_client_core::input::{GamepadSnapshot, RawInput, VideoGeometry};
 use quasar_client_core::input_capture::{
@@ -359,7 +359,7 @@ impl<T: InputTarget> GameInput<T> {
 
     /// How often to poll pads now, or `None` for not at all: core's rule
     /// ([`InputRouter::poll_interval`]).
-    pub fn poll_interval(&self) -> Option<std::time::Duration> {
+    pub fn poll_interval(&self) -> Option<quasar_client_core::timing::Duration> {
         self.router.poll_interval()
     }
 
@@ -460,7 +460,7 @@ impl<T: InputTarget> Drop for GameInput<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+    use quasar_client_core::timing::Duration;
 
     /// ⌃⌥⇧ going down together recalls the release hint, once; one of them alone (a game's
     /// Shift), more modifier changes while they stay held, or a key press do not.

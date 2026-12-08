@@ -19,7 +19,19 @@
 //! The token is restored with `PlayerAction::RestoreSession` and never printed. Optional
 //! `PHOTON_DEV_APP_ID` launches that app once the library has loaded.
 
-use quasar_client_core::control_http::{review_certificate, CertificateReview};
+#[cfg(not(target_family = "wasm"))]
+use quasar_client_core::control_http::review_certificate;
+use quasar_client_core::control_http::CertificateReview;
+#[cfg(target_family = "wasm")]
+use quasar_client_core::control_http::ReviewError;
+
+/// A browser has no certificate review: its own trust decides (#23).
+#[cfg(target_family = "wasm")]
+fn review_certificate(_api: &str) -> Result<CertificateReview, ReviewError> {
+    Err(ReviewError::Unreachable(
+        "a browser cannot review a server certificate".into(),
+    ))
+}
 use quasar_client_core::media_candidate::{ServerPin, TrustPolicy};
 use quasar_client_core::server_url;
 use quasar_client_core::tls_pin;

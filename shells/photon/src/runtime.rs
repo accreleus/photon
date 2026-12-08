@@ -23,14 +23,16 @@
 //! stand a scripted one in. [`PlayerRuntime`] is the real one, over core's `ControlTransport` or,
 //! for fixtures, any other [`ControlPlane`].
 
+use quasar_client_core::thread::{self as worker_thread, JoinHandle};
+use quasar_client_core::timing::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::cell::RefCell;
 use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
-use std::thread::JoinHandle;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use quasar_client_core::control::{HttpTransport, TransportBaseUrl};
-use quasar_client_core::control_http::{ControlTransport, TransportFailure};
+#[cfg(not(target_family = "wasm"))]
+use quasar_client_core::control_http::ControlTransport;
+use quasar_client_core::control_http::TransportFailure;
 use quasar_client_core::media_candidate::{MediaCandidate, NativeSurface, TrustPolicy};
 use quasar_client_core::player::SessionToken;
 use quasar_client_core::player::{
@@ -294,6 +296,7 @@ pub trait ControlPlane: HttpTransport + TransportBaseUrl + Send + Sync + 'static
     fn measure_warm_rtt_ms(&self) -> Option<i64>;
 }
 
+#[cfg(not(target_family = "wasm"))] // core's blocking transport; the browser build brings its own (#23)
 impl ControlPlane for ControlTransport {
     fn base_url(&self) -> String {
         ControlTransport::base_url(self).to_owned()
@@ -554,6 +557,7 @@ impl PlayerRuntime {
     ///
     /// `device_key` identifies this installation to the server (`core::storage` keeps it in the
     /// Keychain); `None` when the Keychain could not be read, and then core omits it.
+    #[cfg(not(target_family = "wasm"))] // the browser build uses `over` with its own transport
     pub fn new(
         server_url: &str,
         trust: TrustPolicy,
@@ -609,7 +613,7 @@ impl PlayerRuntime {
         let worker_published = Arc::clone(&published);
         let worker_transport = Arc::clone(&transport);
         let worker_wake = Arc::clone(&wake);
-        let worker = std::thread::Builder::new()
+        let worker = worker_thread::Builder::new()
             .name("photon-player".into())
             .spawn(move || {
                 run_worker(
@@ -753,7 +757,7 @@ impl PlayerRuntime {
         if self.is_finished() {
             return true;
         }
-        match self.finished.recv_timeout(budget) {
+        match worker_thread::recv_timeout(&self.finished, budget) {
             Ok(()) | Err(RecvTimeoutError::Disconnected) => {
                 // The worker signals as its last act, so this join is immediate.
                 if let Some(handle) = self.worker.borrow_mut().take() {
@@ -873,7 +877,8 @@ fn run_worker(
     let mut beat = Instant::now() + player.state().heartbeat_interval();
     loop {
         beat = beat.min(Instant::now() + player.state().heartbeat_interval());
-        let job = inbox.recv_timeout(beat.saturating_duration_since(Instant::now()));
+        let job =
+            worker_thread::recv_timeout(&inbox, beat.saturating_duration_since(Instant::now()));
         // Once shutdown has begun, whatever was queued before it is dropped unrun: only the
         // teardown runs. The same when the runtime is gone without one (its `Drop` queues one,
         // but a live session must be sent `Stop` either way).

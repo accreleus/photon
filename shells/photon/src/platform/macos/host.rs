@@ -3,10 +3,10 @@
 //! ([`Input`]), the device facts ([`DeviceInfo`]), and what glass needs of the window around each
 //! paint ([`GlassBackdrops`]). Moved out of the binary's `app.rs` unchanged.
 
+use quasar_client_core::timing::{Duration, Instant};
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
 
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;

@@ -3,13 +3,13 @@
 //! [`ScriptedRuntime`] until the test releases it, so "a late result arrives after the person
 //! moved on" is a sequence the test writes out, not a race.
 
+use quasar_client_core::timing::Duration;
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::Duration;
 
 use quasar_client_core::control::{
     ApiError, HttpMethod, HttpRequest, HttpResponse, HttpTransport, TransportBaseUrl,
@@ -413,7 +413,7 @@ struct ScriptedRuntime {
     shut_down: Cell<bool>,
     finished: Cell<bool>,
     /// Every `wait_finished` quitting made: when, and with what budget.
-    waits: RefCell<Vec<(std::time::Instant, Duration)>>,
+    waits: RefCell<Vec<(quasar_client_core::timing::Instant, Duration)>>,
     /// Every surface attached, as the model handed it over.
     attached: RefCell<Vec<NativeSurface>>,
     /// Every capability report queued: the facts and the decoders it was asked for.
@@ -532,7 +532,7 @@ impl Runtime for ScriptedRuntime {
     fn wait_finished(&self, budget: Duration) -> bool {
         self.waits
             .borrow_mut()
-            .push((std::time::Instant::now(), budget));
+            .push((quasar_client_core::timing::Instant::now(), budget));
         self.log.borrow_mut().push(format!("{}.wait", self.name));
         self.finished.get()
     }
@@ -604,7 +604,7 @@ impl RuntimeFactory for ScriptedRuntimes {
                 state: Arc::new(PlayerState::default()),
                 publishes: 0,
                 changes: 0,
-                at: std::time::Instant::now(),
+                at: quasar_client_core::timing::Instant::now(),
                 steps_at: Default::default(),
                 advertised: None,
             }),
@@ -933,7 +933,7 @@ impl Rig {
 
     /// Wait (bounded) for the storage thread, then act on what it sent.
     fn local(&mut self) {
-        let started = std::time::Instant::now();
+        let started = quasar_client_core::timing::Instant::now();
         while started.elapsed() < Duration::from_secs(5) {
             if self.model.drain() {
                 return;
@@ -2160,14 +2160,14 @@ fn a_slow_release_does_not_block_the_caller() {
     rig.model.tick();
     store.slow.store(true, Ordering::SeqCst);
     rig.model.sign_out(); // a slow Keychain delete queued
-    let started = std::time::Instant::now();
+    let started = quasar_client_core::timing::Instant::now();
     let backgrounding = rig.model.entered_background();
     assert!(
         started.elapsed() < Duration::from_millis(100),
         "the UI thread waited {:?}",
         started.elapsed()
     );
-    let started = std::time::Instant::now();
+    let started = quasar_client_core::timing::Instant::now();
     let outcome = std::thread::spawn(move || backgrounding.wait())
         .join()
         .unwrap();
@@ -2222,7 +2222,7 @@ fn a_signed_out_app_has_nothing_to_release() {
     let backgrounding = rig.model.entered_background();
     assert_eq!(runtime.launch_cancels.get(), 0);
     assert!(runtime.jobs.borrow().is_empty(), "something to wait on");
-    let started = std::time::Instant::now();
+    let started = quasar_client_core::timing::Instant::now();
     let outcome = backgrounding.wait();
     assert_eq!(
         outcome,
@@ -2287,7 +2287,7 @@ impl Server {
     }
 
     fn wait_for_the_launch(&self) {
-        let started = std::time::Instant::now();
+        let started = quasar_client_core::timing::Instant::now();
         while !self.launch_inside.load(Ordering::SeqCst) {
             assert!(
                 started.elapsed() < Duration::from_secs(5),
@@ -2403,7 +2403,7 @@ fn rig_over_a_real_player(
     );
     rig.background(); // the Keychain reads; the runtime is built and restores its sign-in
     let runtime = rig.model.runtime().expect("a runtime");
-    let started = std::time::Instant::now();
+    let started = quasar_client_core::timing::Instant::now();
     while !matches!(
         runtime.snapshot().state.authentication,
         AuthenticationState::SignedIn { .. }
@@ -2467,7 +2467,7 @@ fn a_release_that_fails_once_is_retried_inside_the_budget() {
     let launched = launch_and_hold(runtime.as_ref(), &server);
     let backgrounding = rig.model.entered_background();
     launched.send(()).unwrap();
-    let started = std::time::Instant::now();
+    let started = quasar_client_core::timing::Instant::now();
     let outcome = backgrounding.wait();
     assert_eq!(outcome.session, Release::Released, "{outcome:?}");
     assert_eq!(
@@ -2493,7 +2493,7 @@ fn a_release_that_never_lands_is_reported_as_not_released() {
     let launched = launch_and_hold(runtime.as_ref(), &server);
     let backgrounding = rig.model.entered_background();
     launched.send(()).unwrap();
-    let started = std::time::Instant::now();
+    let started = quasar_client_core::timing::Instant::now();
     let outcome = backgrounding.wait();
     assert_eq!(outcome.session, Release::NotReleased, "{outcome:?}");
     assert!(
@@ -2524,7 +2524,7 @@ fn quitting_waits_within_the_platforms_budget() {
             .local
             .run(move || std::thread::sleep(storage_hold))
             .unwrap();
-        let started = std::time::Instant::now();
+        let started = quasar_client_core::timing::Instant::now();
         rig.model.quit_handle().quit();
         let waits = runtime.waits.borrow().clone();
         assert_eq!(waits.len(), 1, "{lifecycle:?}");
@@ -2614,7 +2614,7 @@ fn the_fixture_control_plane_signs_in_and_loads_the_library() {
     runtime.dispatch(PlayerAction::LoadLibrary {
         now_unix_ms: FixedClock.unix_ms(),
     });
-    let started = std::time::Instant::now();
+    let started = quasar_client_core::timing::Instant::now();
     loop {
         let state = runtime.snapshot().state;
         if let LibraryState::Ready { items, .. } = &state.library {
@@ -3117,7 +3117,7 @@ fn settle_art(
     id: uuid::Uuid,
     asset: &quasar_client_core::artwork::ArtAsset,
 ) -> super::TileArt {
-    let started = std::time::Instant::now();
+    let started = quasar_client_core::timing::Instant::now();
     loop {
         let shown = rig.model.tile_art(id, Some(asset), 128, true);
         if !matches!(shown, super::TileArt::Loading) || started.elapsed() > Duration::from_secs(5) {
@@ -3870,7 +3870,7 @@ fn a_600_title_library_is_organised_inside_a_frame_and_drawn_in_part() {
     ];
     for (name, choices) in cases {
         let runs = 5;
-        let started = std::time::Instant::now();
+        let started = quasar_client_core::timing::Instant::now();
         let mut library = None;
         for _ in 0..runs {
             library = Some(library_of(
@@ -6321,7 +6321,7 @@ fn a_game_focus_rests_on_has_its_stage_art_decoded_ahead() {
         .advance(Duration::from_millis(super::art::STAGE_REST_MS));
     rig.host.run_timers();
     rig.model.drain();
-    let started = std::time::Instant::now();
+    let started = quasar_client_core::timing::Instant::now();
     while !held(&mut rig) && started.elapsed() < Duration::from_secs(5) {
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -6361,7 +6361,7 @@ fn a_game_focus_rests_on_has_its_stage_art_decoded_ahead() {
         .advance(Duration::from_millis(super::art::SCROLLING_MS));
     rig.host.run_timers();
     rig.model.drain();
-    let started = std::time::Instant::now();
+    let started = quasar_client_core::timing::Instant::now();
     while !held(&mut rig) && started.elapsed() < Duration::from_secs(5) {
         std::thread::sleep(Duration::from_millis(2));
     }

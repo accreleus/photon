@@ -7,7 +7,7 @@
 //! [`super::spatial`] (where an arrow moves focus) and [`super::ui_input`] (a pad's presses as UI
 //! input). This file only connects them to the model.
 
-use std::time::{Duration, Instant};
+use quasar_client_core::timing::{Duration, Instant};
 
 use quasar_client_core::player::{AuthenticationState, LibraryState};
 use uuid::Uuid;

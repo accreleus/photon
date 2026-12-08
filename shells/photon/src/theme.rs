@@ -7,9 +7,9 @@
 //! both from the token values and sets them, so a kit button is the repo's accent colour and a
 //! kit card has the repo's panel radius, not a stock theme's.
 
+use quasar_client_core::timing::Duration;
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use gpui::{
     canvas, px, rgba, App, Bounds, BoxShadow, Corners, Hsla, IntoElement, Pixels, Point, Rgba,

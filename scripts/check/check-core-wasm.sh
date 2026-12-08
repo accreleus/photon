@@ -34,4 +34,8 @@ if hits=$(grep -rnE 'std::time::(\{[^}]*\b(Instant|SystemTime)\b|Instant|SystemT
     echo "std::time::Instant/SystemTime outside core/src/timing.rs (use crate::timing)" >&2
     exit 1
 fi
+echo "==> [core-wasm 3] shells/photon (stub platform), wasm32-unknown-unknown"
+(cd "$REPO_ROOT/shells/photon" &&
+    cargo +"$TOOLCHAIN" clippy --locked --target wasm32-unknown-unknown --no-default-features \
+        --features platform-stub,fixtures --lib -- -D warnings)
 echo "core-wasm: ok"

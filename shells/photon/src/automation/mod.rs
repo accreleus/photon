@@ -24,10 +24,10 @@ pub mod server;
 #[cfg(test)]
 mod tests;
 
+use quasar_client_core::timing::Instant;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
-use std::time::Instant;
 
 pub use driver::{Driver, Outgoing, PilotHost, WindowInfo};
 pub use protocol::{ConnId, FrameTraceSpec};
@@ -130,7 +130,10 @@ impl Pilot {
 
     /// How long the pump waits for a request before its next turn: 16 ms (`turn`), or
     /// [`protocol::QUIET_TURN`] while the pilot is quiet (an idle measure, `quiet`).
-    pub fn turn_interval(&self, turn: std::time::Duration) -> std::time::Duration {
+    pub fn turn_interval(
+        &self,
+        turn: quasar_client_core::timing::Duration,
+    ) -> quasar_client_core::timing::Duration {
         if self.driver.quiet_turns() {
             protocol::QUIET_TURN
         } else {
