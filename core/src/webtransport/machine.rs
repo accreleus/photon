@@ -38,6 +38,8 @@ pub const SILENCE_LOST: Duration = Duration::from_secs(5);
 const MAX_HELD_DATAGRAMS: usize = 8192;
 /// The round trip assumed until the first pong.
 const INITIAL_RTT: Duration = Duration::from_millis(20);
+/// The longest round trip a pong may report: a longer one is not a path this stream plays on.
+const MAX_RTT: Duration = Duration::from_secs(5);
 
 /// Why a connection ended, as the native session names it ([`Close::fallback_reason`] maps it
 /// onto `control-api.md` §Transport fallback).
@@ -144,6 +146,8 @@ pub struct Machine {
     last_rx: Instant,
     next_ping: Instant,
     ping_id: u64,
+    /// The newest ping a pong answered: an older or unasked-for pong is not a sample.
+    ponged: u64,
 }
 
 impl Machine {
@@ -167,6 +171,7 @@ impl Machine {
             last_rx: now,
             next_ping: now,
             ping_id: 0,
+            ponged: 0,
         };
         (machine, frame_control(&hello))
     }
@@ -246,8 +251,18 @@ impl Machine {
         let mut out = Vec::new();
         // Nothing is sent before hello_ack (§Before hello); a datagram that overtook it is held
         // like any frame of an unknown configuration.
-        if self.phase == Phase::Closed {
-            return out;
+        match self.phase {
+            Phase::Closed => return out,
+            // The agent sends nothing before hello_ack (§Before hello); a video datagram that
+            // overtook it is held like any frame of a configuration not seen yet, the rest
+            // dropped. None of it is reported in feedback.
+            Phase::Hello(_) => {
+                if d.first() == Some(&CH_VIDEO) {
+                    self.video_datagram(d, now, &mut out);
+                }
+                return out;
+            }
+            Phase::Streaming => {}
         }
         self.stats.datagrams += 1;
         self.stats.bytes += d.len() as u64;
@@ -375,11 +390,11 @@ impl Machine {
         if ack.is_pyrowave() {
             return Err(Close::Protocol("PyroWave was not offered".into()));
         }
-        if ack.wt_proto != WT_PROTO {
-            return Err(Close::Refused {
-                code: "unsupported_version".into(),
-                message: Some(format!("wt_proto {}", ack.wt_proto)),
-            });
+        if ack.wt_proto > WT_PROTO {
+            return Err(Close::Protocol(format!(
+                "wt_proto {} is higher than offered",
+                ack.wt_proto
+            )));
         }
         let same = self
             .config
@@ -401,6 +416,19 @@ impl Machine {
         };
         if let Phase::Hello(_) = self.phase {
             match incoming {
+                Incoming::HelloAck(ack) if ack.wt_proto < WT_PROTO => {
+                    // §Version: an answer this client cannot use: `bye`, then fall back.
+                    let bye = json!({"type": "bye", "reason": "client_closed"});
+                    out.push(self.control(&bye));
+                    let message = Some(format!("wt_proto {}", ack.wt_proto));
+                    self.close(
+                        Close::Refused {
+                            code: "unsupported_version".into(),
+                            message,
+                        },
+                        out,
+                    );
+                }
                 Incoming::HelloAck(ack) => {
                     if let Err(close) = self.configure(&ack) {
                         return self.close(close, out);
@@ -444,17 +472,29 @@ impl Machine {
                     json!({"type": "pong", "id": id, "ts": ts, "tw": tw, "tc": self.ms(now)});
                 out.push(self.control(&pong));
             }
-            Incoming::Pong { tc, tw, .. } => {
-                // `tc` is the agent's echo of ours; an absurd value is dropped, not trusted.
-                let rtt_ms = (self.ms(now) - tc).max(0.0);
-                if let Ok(rtt) = Duration::try_from_secs_f64(rtt_ms / 1000.0) {
+            Incoming::Pong { id, tc, tw, .. } => {
+                // A pong to a ping this machine sent, newer than the last one answered; `tc` is
+                // the agent's echo of ours, and an absurd one is dropped, not trusted.
+                if id == 0 || id > self.ping_id || id <= self.ponged {
+                    return;
+                }
+                let rtt_ms = self.ms(now) - tc;
+                let Ok(rtt) = Duration::try_from_secs_f64(rtt_ms.max(0.0) / 1000.0) else {
+                    return;
+                };
+                if rtt > MAX_RTT {
+                    return;
+                }
+                self.ponged = id;
+                {
                     // As the web client smooths it: a spike at most doubles, a dip averages in.
                     let sample = rtt.max(Duration::from_millis(1));
                     self.rtt = if sample > self.rtt {
-                        sample.min(self.rtt * 2)
+                        sample.min(self.rtt.saturating_mul(2))
                     } else {
-                        (self.rtt * 7 + sample) / 8
-                    };
+                        (self.rtt.saturating_mul(7) + sample) / 8
+                    }
+                    .min(MAX_RTT);
                     out.push(Output::Pong {
                         rtt,
                         agent_wall_ms: tw,
@@ -786,5 +826,100 @@ mod tests {
             out.last(),
             Some(Output::Closed(Close::Protocol(_)))
         ));
+    }
+
+    #[test]
+    fn absurd_unasked_and_stale_pongs_are_not_samples() {
+        let now = Instant::now();
+        let mut m = up(now);
+        m.tick(now); // ping 1
+        let pong = |id: u64, tc: f64| {
+            frame_control(&json!({"type": "pong", "id": id, "tc": tc, "ts": 0.0, "tw": 0.0}))
+        };
+        for _ in 0..100 {
+            assert!(m.control_bytes(&pong(1, -1e22), now).is_empty());
+        }
+        assert!(m.control_bytes(&pong(7, 0.0), now).is_empty(), "never sent");
+        assert_eq!(m.rtt(), INITIAL_RTT);
+        let at = now + Duration::from_millis(30);
+        assert_eq!(m.control_bytes(&pong(1, 0.0), at).len(), 1);
+        assert!(
+            m.control_bytes(&pong(1, 0.0), at).is_empty(),
+            "answered already"
+        );
+    }
+
+    #[test]
+    fn a_lower_wt_proto_says_bye_and_falls_back() {
+        let now = Instant::now();
+        let (mut m, _) = Machine::new("tok", "sess", now);
+        let out = m.control_bytes(
+            &frame_control(&json!({
+                "type": "hello_ack", "wt_proto": 0, "config_id": 0,
+                "video": {"codec": "h264", "width": 64, "height": 64, "fps": 60},
+            })),
+            now,
+        );
+        assert_eq!(controls(&out)[0]["type"], "bye");
+        let Some(Output::Closed(close)) = out.last() else {
+            panic!("{out:?}")
+        };
+        assert_eq!(close.fallback_reason(), Some("unsupported_version"));
+    }
+
+    #[test]
+    fn before_hello_ack_only_video_is_held() {
+        let now = Instant::now();
+        let (mut m, _) = Machine::new("tok", "sess", now);
+        let mut audio = vec![CH_AUDIO];
+        audio.extend([0u8; 18]);
+        audio.extend([1, 2]);
+        assert!(m.datagram(&audio, now).is_empty());
+        assert!(
+            m.tick(now + Duration::from_millis(60)).is_empty(),
+            "no feedback, no ping"
+        );
+        assert_eq!(m.stats().datagrams, 0);
+    }
+
+    #[test]
+    fn garbage_never_panics_and_a_closed_machine_is_silent() {
+        let now = Instant::now();
+        let mut m = up(now);
+        for d in [
+            &[][..],
+            &[CH_VIDEO][..],
+            &[CH_AUDIO, 1, 2][..],
+            &[CH_FEC; 9][..],
+            &[0x00][..],
+        ] {
+            m.datagram(d, now);
+        }
+        let mut bad = (70_000u32).to_le_bytes().to_vec();
+        bad.extend([b'{'; 8]);
+        let out = m.control_bytes(&bad, now);
+        assert!(matches!(
+            out.last(),
+            Some(Output::Closed(Close::Protocol(_)))
+        ));
+        assert!(m.control_bytes(&ack(1), now).is_empty());
+        assert!(m.input(json!({"t": "k"}), true).is_empty());
+        assert!(m.keyframe_request("loss").is_empty());
+        assert!(m.transport_closed("gone").is_empty());
+        assert!(m.bye().is_empty());
+    }
+
+    #[test]
+    fn a_frame_held_past_a_second_asks_for_a_keyframe() {
+        let now = Instant::now();
+        let mut m = up(now);
+        // config 1 has no hello_ack yet: held.
+        m.datagram(&video(10, 1, 1, 0, 1, true), now);
+        let sent = controls(&m.tick(now + UNKNOWN_CONFIG_HOLD));
+        assert!(
+            sent.iter()
+                .any(|v| v["type"] == "keyframe_request" && v["reason"] == "decode_error"),
+            "{sent:?}"
+        );
     }
 }
