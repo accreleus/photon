@@ -86,7 +86,7 @@ if [ -z "${AR_wasm32_unknown_unknown:-}" ]; then
 fi
 
 # --- the bootstrap's own tests -----------------------------------------------------------------
-node --test "$CRATE/web/routes.test.mjs" "$CRATE/web/media.test.mjs" >/dev/null || die "the page scripts' tests failed (node --test shells/photon-web/web/*.test.mjs)"
+node --test "$CRATE/web/routes.test.mjs" "$CRATE/web/media.test.mjs" "$CRATE/web/wt-media.test.mjs" "$CRATE/web/wt.test.mjs" >/dev/null || die "the page scripts' tests failed (node --test shells/photon-web/web/*.test.mjs)"
 
 # --- compile -----------------------------------------------------------------------------------
 CARGO_FLAGS=(--locked --target wasm32-unknown-unknown --lib)
@@ -163,8 +163,15 @@ for face in "$REPO_ROOT"/shells/photon/resources/fonts/{Sora-Regular,Sora-SemiBo
 done
 
 ROUTES_NAME="routes-$(hash_of "$CRATE/web/routes.js").js"
-MEDIA_NAME="media-$(hash_of "$CRATE/web/media.js").js"
-cp "$CRATE/web/media.js" "$ASSETS/$MEDIA_NAME"
+# The WebTransport path, loaded by media.js only for a session planned onto it.
+WT_MEDIA_NAME="wt-media-$(hash_of "$CRATE/web/wt-media.js").js"
+cp "$CRATE/web/wt-media.js" "$ASSETS/$WT_MEDIA_NAME"
+sed -e "s#@WT_MEDIA@#/play/assets/$WT_MEDIA_NAME#g" "$CRATE/web/wt.js" > "$STAGE/wt.js"
+WT_NAME="wt-$(hash_of "$STAGE/wt.js").js"
+cp "$STAGE/wt.js" "$ASSETS/$WT_NAME"
+sed -e "s#@WT@#/play/assets/$WT_NAME#g" "$CRATE/web/media.js" > "$STAGE/media.js"
+MEDIA_NAME="media-$(hash_of "$STAGE/media.js").js"
+cp "$STAGE/media.js" "$ASSETS/$MEDIA_NAME"
 cp "$CRATE/web/routes.js" "$ASSETS/$ROUTES_NAME"
 
 sed -e "s#@GLUE@#/play/assets/$GLUE_NAME#g" -e "s#@WASM@#/play/assets/$WASM_NAME#g" \
@@ -179,7 +186,8 @@ sed -e "s#@GLUE@#/play/assets/$GLUE_NAME#g" -e "s#@WASM@#/play/assets/$WASM_NAME
     "$CRATE/web/play.html" > "$OUT/play.html"
 
 # Nothing may be left unfilled, and nothing may be inline script.
-! grep -q '@[A-Z_]*@' "$OUT/play.html" "$ASSETS/$BOOT_NAME" "$ASSETS/$WORKER_NAME" || die "an unfilled placeholder is left"
+! grep -q '@[A-Z_]*@' "$OUT/play.html" "$ASSETS/$BOOT_NAME" "$ASSETS/$WORKER_NAME" \
+    "$ASSETS/$MEDIA_NAME" "$ASSETS/$WT_NAME" || die "an unfilled placeholder is left"
 if grep -i '<script' "$OUT/play.html" | grep -qv ' src='; then die "play.html has an inline script"; fi
 
 echo "==> precompress"

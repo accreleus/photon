@@ -248,6 +248,13 @@ fn event_of(kind: &str, fields: &[Value]) -> Option<CandidateEvent> {
         "bye" => CandidateEvent::Diagnostic {
             message: "the host said bye".into(),
         },
+        // WebTransport closed with a reason to fall back (`web/wt.js`); the page attaches the
+        // session's signaling next, or waits for fresh signaling (`needs_signaling`).
+        "wt-fallback" => CandidateEvent::TransportFallback {
+            reason: text(0).to_owned(),
+            cause: text(1).to_owned(),
+            needs_signaling: fields.get(2).and_then(Value::as_bool).unwrap_or(false),
+        },
         "failed" => CandidateEvent::Failed {
             kind: if text(0) == "transport" {
                 FailureKind::Transport
@@ -399,6 +406,17 @@ impl MediaCandidate for BrowserCandidate {
                     } else {
                         Value::Null
                     },
+                    // Planned onto WebTransport (and claimed by this browser): the page connects
+                    // there first and falls back to the signaling above on its own (`web/wt.js`).
+                    "wt": session.webtransport.as_ref().map(|wt| json!({
+                        "url": wt.url,
+                        "token": wt.token,
+                        "sessionId": session.session_id.to_string(),
+                        "certHashes": wt.cert_hashes.iter().map(|(algorithm, value)| json!({
+                            "algorithm": algorithm,
+                            "value": value,
+                        })).collect::<Vec<_>>(),
+                    })),
                 });
                 queue(PageCommand::Attach(attach.to_string()));
             }

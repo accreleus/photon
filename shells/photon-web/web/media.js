@@ -11,6 +11,13 @@
 /** @type {(json: string) => void} */
 let emitToCore = () => {};
 let session = null;
+/** The module's exports (`install`), for the WebTransport path's calls into core's machine. */
+let moduleExports = null;
+/** The WebTransport path (`wt.js`), loaded the first time a session is planned onto it.
+ *  @WT@ is filled in by scripts/web/build-play.sh. */
+const WT = "@WT@";
+/** Where the picture is placed (`place`), for whichever element shows it. */
+let placed = { visible: false, x: 0, y: 0, width: 0, height: 0 };
 /** Game input holds the pointer: a press while it is not locked asks again (a gesture now). */
 let wantLock = false;
 
@@ -468,10 +475,93 @@ class Session {
   }
 }
 
+/** A session planned onto WebTransport (`wt.js`), and the WebRTC it falls back to: the same
+ *  attach, so the session's signaling is ready (`control-api.md` §Transport fallback). */
+class WebTransportSession {
+  constructor(attach) {
+    this.gen = attach.gen;
+    this.attach = attach;
+    this.wt = null;
+    this.stopped = false;
+    this.heldAudio = false;
+    /** After a fallback whose signaling token was too old: waiting for core's `Reattach`. */
+    this.awaitingSignaling = false;
+    import(WT).then(
+      (module) => {
+        if (this.stopped) return;
+        this.wt = new module.WtSession({
+          gen: this.gen,
+          wt: attach.wt,
+          glue: moduleExports,
+          emit: (kind, ...fields) => emit(this.gen, kind, ...fields),
+          fallBack: (needsSignaling) => this.fallBack(needsSignaling),
+        });
+        this.wt.holdAudio(this.heldAudio);
+        place();
+      },
+      (error) => {
+        if (this.stopped) return;
+        emit(this.gen, "wt-fallback", "internal", `the WebTransport path did not load: ${error}`, false);
+        this.fallBack(false);
+      },
+    );
+  }
+
+  /** WebTransport is closed and reported: the session's WebRTC, now or once core has minted
+   *  fresh signaling (`reattach`). */
+  fallBack(needsSignaling) {
+    if (this.stopped || session !== this) return;
+    this.wt = null;
+    if (needsSignaling) {
+      this.awaitingSignaling = true;
+      return;
+    }
+    session = new Session({ ...this.attach, wt: undefined });
+    place();
+  }
+
+  reattach(url, offers) {
+    if (!this.awaitingSignaling || session !== this) return;
+    session = new Session({ ...this.attach, wt: undefined, url, offers });
+    place();
+  }
+
+  restartIce() {}
+
+  input(text) {
+    this.wt?.input(text);
+  }
+
+  holdAudio(held) {
+    this.heldAudio = held;
+    this.wt?.holdAudio(held);
+  }
+
+  watchSwap() {
+    // An app swap keeps the session's transport; WebTransport's own reconfiguration (a new
+    // hello_ack) carries it, and its frames keep coming: continuous unless they stop.
+    const before = this.wt?.media.counters().presented ?? 0;
+    setTimeout(() => {
+      if (this.stopped || session !== this) return;
+      const after = this.wt?.media.counters().presented ?? 0;
+      if (after - before >= 2) emit(this.gen, "swap", "continuous");
+      else emit(this.gen, "swap", "frames", "no frames for 3 s after the swap");
+    }, 3000);
+  }
+
+  stop() {
+    this.stopped = true;
+    this.wt?.stop();
+    this.wt = null;
+  }
+}
+
 const media = {
   attach(json) {
     session?.stop();
-    session = new Session(JSON.parse(json));
+    const attach = JSON.parse(json);
+    session = attach.wt ? new WebTransportSession(attach) : new Session(attach);
+    place();
   },
   reattach(json) {
     const { gen, url, offers } = JSON.parse(json);
@@ -497,16 +587,8 @@ const media = {
   },
   /** Where the picture goes, in CSS pixels; `visible` false hides it. */
   place(visible, x, y, width, height) {
-    const video = videoElement();
-    video.style.display = visible ? "block" : "none";
-    if (!visible) return;
-    Object.assign(video.style, {
-      inset: "auto",
-      left: `${x}px`,
-      top: `${y}px`,
-      width: `${width}px`,
-      height: `${height}px`,
-    });
+    placed = { visible, x, y, width, height };
+    place();
   },
   /** The pointer lock game input asks for (on the canvas the picture is under). A request
    *  outside a user gesture is refused by the browser; the next press asks again. */
@@ -535,7 +617,31 @@ const media = {
 };
 
 /** Called by the bootstrap with the module's exports, before the module starts. */
+/** Show the picture where the session view laid it out (`placed`): the `<video>` for WebRTC, the
+ *  WebTransport path's canvas (`wt.js`) for WebTransport; the other hidden. */
+function place() {
+  const { visible, x, y, width, height } = placed;
+  const onWebTransport = session instanceof WebTransportSession;
+  const video = videoElement();
+  const canvas = document.getElementById("play-wt");
+  const shown = onWebTransport ? canvas : video;
+  for (const element of [video, canvas]) {
+    if (element && element !== shown) element.style.display = "none";
+  }
+  if (!shown) return;
+  shown.style.display = visible ? "block" : "none";
+  if (!visible) return;
+  Object.assign(shown.style, {
+    inset: "auto",
+    left: `${x}px`,
+    top: `${y}px`,
+    width: `${width}px`,
+    height: `${height}px`,
+  });
+}
+
 export function install(glue) {
+  moduleExports = glue;
   emitToCore = (json) => glue.photon_media_event(json);
   globalThis.photonMedia = media;
 }
