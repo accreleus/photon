@@ -32,6 +32,11 @@ print_stdout = "warn"
 # the measurements and why the player is threaded.
 threads = ["quasar-client-core/web-threads"]
 default = ["threads"]
+# Core's fake media engine (no network, no decoder: loader steps then synthetic frame metrics),
+# so launch, the loader, the session's overlays and End session run against fake-quasar before a
+# browser media engine exists. Debug-assertion builds only (photon refuses it otherwise):
+# `build-play.sh --fake-engine` builds the `web-check` profile.
+fake-engine = ["photon/fake-engine"]
 # The fixed screen states (`?fixture=NAME`), for measurements and the browser checks.
 fixtures = ["photon/fixtures"]
 
@@ -72,6 +77,11 @@ sotf-gpui-toolkit-gpui-wgpu = { path = "../../third_party/gpui_wgpu" }
 
 [patch."https://github.com/pierreaubert/gpui-toolkit"]
 gpui-ui-kit = { path = "../../third_party/gpui_ui_kit" }
+
+# Release optimisation with debug assertions on: what `--fake-engine` builds (never shipped).
+[profile.web-check]
+inherits = "release"
+debug-assertions = true
 
 [profile.release]
 opt-level = "z"

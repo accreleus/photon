@@ -77,11 +77,26 @@ compile).
 - Not handled yet: a WebGPU device lost after start (inside the module; logged by gpui_wgpu, no
   page event).
 
+## Session screens with the fake engine (`build-play.sh --fake-engine`)
+
+Core's fake media engine (loader steps, then synthetic frame metrics; no network, no video) runs the
+session screens against fake-quasar, so everything up to the media path is checked in a browser
+(Chrome 158, subagent walk, 2026-12-09):
+
+| Step | Result |
+|---|---|
+| Home → Details → app detail → Play | Pass |
+| Loader ("Starting …", Connecting, four steps, Cancel) | Pass; the session followed within a few seconds |
+| In-session HUD (collapsed pill: codec, fps, latency, bitrate, End session in red; expands to the title and controls) | Pass; `<html data-photon-session>` is set, the canvas is transparent |
+| Switch game: one row of covers, current one ringed, art fills in | Opens: pass. Closing it again (its icon, Escape, a click outside) did not work with synthetic input: open |
+| Switch to another cover | "Switching to …" loader, then "Couldn't switch": fake-quasar does not script a switch; open (needs the lab server) |
+| End session (one press) | Pass: back to the app detail with the "Session complete" card; the card names the game switched to although the switch failed: open |
+| Errors | None (no console errors, no wasm traps) |
+
 ## What stage 1 does not reach yet
 
-The browser build has no media engine: the library says "Streams cannot be played here yet" and
-offers no Launch, so launch, loader, in-session, switcher and End session are not reachable live.
-What is missing is a `MediaCandidate` for the browser: core's `SignalingDriver` (sans-IO, already
+A release build has no media engine: the library says "Streams cannot be played here yet" and offers
+no Launch (the fake-engine build above reaches every screen). What is missing is a `MediaCandidate` for the browser: core's `SignalingDriver` (sans-IO, already
 compiled in) driving an `RTCPeerConnection` and the signaling WebSocket on the page's thread (WebRTC
 is not available in workers), with the player's worker-side candidate proxying `CandidateCommand`s
 to it and draining its events; the `<video id="play-video">` under a transparent canvas (gpui_web

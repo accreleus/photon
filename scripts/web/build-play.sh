@@ -2,7 +2,8 @@
 # scripts/web/build-play.sh — the /play document (#23): Photon's GPUI player for the browser, in
 # the layout Quasar's control plane serves (accreleus/quasar#1766).
 #
-#   scripts/web/build-play.sh [--out DIR] [--debug] [--fixtures] [--names] [--single-thread]
+#   scripts/web/build-play.sh [--out DIR] [--debug] [--fixtures] [--fake-engine] [--names]
+#                             [--single-thread]
 #
 # Writes a web root fragment to DIR (default target/play-web, under the repo):
 #
@@ -19,6 +20,9 @@
 # --debug     an unoptimised build (no wasm-opt), for stack traces
 # --fixtures  also compile the fixed screen states (`/play?fixture=NAME`), for the browser checks
 #             and the measurements; never for a release
+# --fake-engine  core's fake media engine (launch, loader, session overlays against fake-quasar,
+#             no video): the `web-check` profile, release optimisation with debug assertions;
+#             never for a release
 # --names     keep the wasm name section (function names in a stack trace), for diagnosis
 # --single-thread  no atomics, no build-std (into target/play-web-single by default): for the
 #             threaded/single-threaded measurement only; the live player needs threads
@@ -42,10 +46,11 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --out) OUT="$2"; shift 2 ;;
         --debug) PROFILE=debug; shift ;;
-        --fixtures) FEATURES=(--features fixtures); FIXTURES_FLAG=1; shift ;;
+        --fixtures) FEATURES+=(--features fixtures); FIXTURES_FLAG=1; shift ;;
         --single-thread) THREADS=0; shift ;;
         --names) NAMES=(-g); shift ;;
-        -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+        --fake-engine) FEATURES+=(--features fake-engine); PROFILE=web-check; shift ;;
+        -h|--help) sed -n '2,34p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -59,7 +64,7 @@ LOCKED_BINDGEN="$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/version = |"/,
 command -v wasm-bindgen >/dev/null || die "wasm-bindgen-cli $LOCKED_BINDGEN is not installed (cargo install wasm-bindgen-cli --version $LOCKED_BINDGEN --locked)"
 HAVE_BINDGEN="$(wasm-bindgen --version | awk '{ print $2 }')"
 [ "$HAVE_BINDGEN" = "$LOCKED_BINDGEN" ] || die "wasm-bindgen-cli is $HAVE_BINDGEN, the lock has $LOCKED_BINDGEN"
-if [ "$PROFILE" = release ]; then command -v wasm-opt >/dev/null || die "binaryen's wasm-opt is not installed"; fi
+if [ "$PROFILE" != debug ]; then command -v wasm-opt >/dev/null || die "binaryen's wasm-opt is not installed"; fi
 command -v brotli >/dev/null || die "brotli is not installed"
 command -v node >/dev/null || die "node is not installed (the bootstrap's tests)"
 
@@ -77,7 +82,10 @@ node --test "$CRATE/web/routes.test.mjs" >/dev/null || die "the bootstrap's rout
 
 # --- compile -----------------------------------------------------------------------------------
 CARGO_FLAGS=(--locked --target wasm32-unknown-unknown --lib)
-[ "$PROFILE" = release ] && CARGO_FLAGS+=(--release)
+case "$PROFILE" in
+    release) CARGO_FLAGS+=(--release) ;;
+    web-check) CARGO_FLAGS+=(--profile web-check) ;;
+esac
 if [ "$THREADS" = 1 ]; then
     rustup component list --installed --toolchain "$TOOLCHAIN" | grep -q '^rust-src' ||
         die "no rust-src for $TOOLCHAIN (std is rebuilt with atomics): rustup component add rust-src --toolchain $TOOLCHAIN"
@@ -96,7 +104,7 @@ else
     [ "$OUT" = "$REPO_ROOT/target/play-web" ] && OUT="$REPO_ROOT/target/play-web-single"
     CARGO_FLAGS+=(--no-default-features --target-dir "$TARGET_DIR")
 fi
-echo "==> cargo build ($PROFILE, $([ "$THREADS" = 1 ] && echo threaded || echo single-threaded)${FEATURES:+, fixtures})"
+echo "==> cargo build ($PROFILE, $([ "$THREADS" = 1 ] && echo threaded || echo single-threaded)${FEATURES[*]:+, ${FEATURES[*]}})"
 (cd "$CRATE" && cargo +"$TOOLCHAIN" build "${CARGO_FLAGS[@]}" ${FEATURES[@]+"${FEATURES[@]}"})
 WASM_IN="$TARGET_DIR/wasm32-unknown-unknown/$PROFILE/photon_web.wasm"
 
@@ -105,7 +113,7 @@ trap 'rm -rf "$STAGE"' EXIT
 
 echo "==> wasm-bindgen"
 wasm-bindgen --target web --no-typescript --out-dir "$STAGE" --out-name photon "$WASM_IN"
-if [ "$PROFILE" = release ]; then
+if [ "$PROFILE" != debug ]; then
     echo "==> wasm-opt -Oz"
     OPT_FEATURES=(--enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext
         --enable-mutable-globals --enable-reference-types --enable-multivalue)

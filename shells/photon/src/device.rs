@@ -31,6 +31,9 @@ pub enum Decoders {
     /// No media engine is linked (iOS and tvOS without `media-gstreamer-apple-mobile`): nothing is
     /// decodable (`Capabilities::without_decoders`).
     Nothing,
+    /// The browser's own decoders behind WebRTC (the browser build, `shells/photon-web`): H.264,
+    /// the protocol's floor, which every browser it targets decodes in hardware.
+    Browser,
 }
 
 /// The engine's hardware decode probe (`media_gstreamer::linux::hardware_decode_support`), given
@@ -84,6 +87,9 @@ impl Decoders {
         );
         match self {
             Decoders::VideoToolbox | Decoders::Hardware(_) => report,
+            Decoders::Browser => report
+                .with_hevc(false)
+                .with_render_path("browser+webrtc+video-element"),
             Decoders::Nothing => report.without_decoders(),
         }
     }
@@ -101,7 +107,7 @@ impl Decoders {
             Decoders::VideoToolbox => CodecMap::videotoolbox_floor(),
             // H.264 is the floor a hardware engine is offered on (the protocol's baseline); what
             // else decodes is the probe's answer, in the report.
-            Decoders::Hardware(_) => CodecMap {
+            Decoders::Hardware(_) | Decoders::Browser => CodecMap {
                 h264: true,
                 hevc: false,
                 av1: false,
@@ -311,6 +317,7 @@ mod tests {
             Decoders::VideoToolbox,
             Decoders::Hardware(HardwareProbe(probe)),
             Decoders::Nothing,
+            Decoders::Browser,
         ] {
             let report = decoders
                 .report(facts.clone(), Measurements::unmeasured())
