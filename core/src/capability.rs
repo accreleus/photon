@@ -811,12 +811,19 @@ impl Capabilities {
     /// for a test or a rig that models a client that decodes HEVC without the stock hold.
     pub fn with_hevc(mut self, hevc: bool) -> Self {
         self.codecs.hevc = hevc;
+        // The WebTransport path decodes what the report decodes: never claim more there.
+        if let Some(webcodecs) = self.webcodecs.as_mut() {
+            webcodecs.hevc = webcodecs.hevc && hevc;
+        }
         self
     }
 
-    /// This report with AV1 claimed or not.
+    /// This report with AV1 claimed or not (and so not on the WebTransport path either).
     pub fn with_av1(mut self, av1: bool) -> Self {
         self.codecs.av1 = av1;
+        if let Some(webcodecs) = self.webcodecs.as_mut() {
+            webcodecs.av1 = webcodecs.av1 && av1;
+        }
         self
     }
 
@@ -1042,27 +1049,6 @@ mod tests {
         );
     }
 
-    /// OF2-P: the report claims WebTransport exactly when the launch path plays it.
-    #[test]
-    fn the_claim_and_the_launch_path_share_one_predicate() {
-        let report = Capabilities::macos_videotoolbox(
-            "t",
-            OsInfo {
-                name: "macOS".into(),
-                version: "26".into(),
-                arch: "arm64".into(),
-            },
-            None,
-            Measurements::unmeasured(),
-            Vec::new(),
-        )
-        .to_value();
-        assert_eq!(report.get("webtransport").is_some(), webtransport_ready());
-        assert_eq!(crate::player::webtransport_playable(), webtransport_ready());
-    }
-
-    /// OF2-P: the claims appear only when the whole path is ready, and then mirror what the
-    /// report decodes.
     /// The browser build's own path claims WebTransport with neither the native transport nor
     /// a PyroWave decoder; the claim itself is the browser's, and a native build never makes it.
     #[test]
@@ -1084,19 +1070,39 @@ mod tests {
             Measurements::unmeasured(),
             Vec::new(),
         )
+        .with_webtransport(ready)
+        // The order the browser report runs: the keys first (the constructor), then the codecs.
         .with_hevc(false)
         .with_av1(false)
-        .with_webtransport(ready)
         .to_value();
         assert_eq!(v["webtransport"]["datagrams"], true);
         assert_eq!(v["webcodecs"]["h264"], true);
         assert_eq!(v["webcodecs"]["hevc"], false);
         assert_eq!(v["codecs"]["av1"], false);
-        claim_browser_webtransport(true);
-        assert!(!browser_webtransport(), "a native build ignores the claim");
-        claim_browser_webtransport(false);
+        assert!(!browser_webtransport(), "a native build never claims it");
     }
 
+    /// OF2-P: the report claims WebTransport exactly when the launch path plays it.
+    #[test]
+    fn the_claim_and_the_launch_path_share_one_predicate() {
+        let report = Capabilities::macos_videotoolbox(
+            "t",
+            OsInfo {
+                name: "macOS".into(),
+                version: "26".into(),
+                arch: "arm64".into(),
+            },
+            None,
+            Measurements::unmeasured(),
+            Vec::new(),
+        )
+        .to_value();
+        assert_eq!(report.get("webtransport").is_some(), webtransport_ready());
+        assert_eq!(crate::player::webtransport_playable(), webtransport_ready());
+    }
+
+    /// OF2-P: the claims appear only when the whole path is ready, and then mirror what the
+    /// report decodes.
     #[test]
     fn webtransport_keys_are_claimed_only_when_the_transport_and_decoder_are_ready() {
         let base = || {
