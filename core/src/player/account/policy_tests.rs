@@ -446,6 +446,7 @@ fn playing(player: &mut Player) {
         progress: Default::default(),
         decoded_codec: None,
         transport_fallback: None,
+        swap_target: None,
     });
 }
 

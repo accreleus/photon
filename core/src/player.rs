@@ -1065,6 +1065,11 @@ pub struct ActiveSession {
     pub microphone_available: bool,
     /// How far the launch has come, signal by signal, for a shell's loader (U7).
     pub progress: LaunchProgress,
+    /// The app a Switch game this player asked for is going to, from the request until the swap
+    /// is over (completed, refused, rolled back or abandoned). The phase alone cannot say so: it
+    /// reads `Playing` again at the next status poll while the old app plays on, and a switcher
+    /// reading only the phase took that for a switch that did not happen (#32).
+    pub swap_target: Option<Uuid>,
 }
 
 /// What a launch has reached on its way to the first frame, from real signals only: the engine's
@@ -4460,6 +4465,7 @@ impl Player {
             },
             decoded_codec: None,
             transport_fallback: None,
+            swap_target: None,
         });
         self.set_session_id(record.id);
         match self.control.mint_signaling(session_id) {
@@ -4729,6 +4735,7 @@ impl Player {
             },
             decoded_codec: None,
             transport_fallback: None,
+            swap_target: None,
         });
         self.submit_launch(&intent);
     }
@@ -4995,6 +5002,9 @@ impl Player {
             Ok(()) => {
                 self.swap_from = self.state.session.as_ref().map(|session| session.app_id);
                 self.swapping_to = Some(app_id);
+                if let Some(session) = self.state.session.as_mut() {
+                    session.swap_target = Some(app_id);
+                }
                 self.swap_announced = false;
                 self.swap_seen_swapping = false;
                 self.swap_fence = self
@@ -7065,6 +7075,9 @@ impl Player {
     /// Leave a swap that will not complete: the session keeps its app and plays on.
     fn end_swap(&mut self) {
         self.swapping_to = None;
+        if let Some(session) = self.state.session.as_mut() {
+            session.swap_target = None;
+        }
         self.swap_from = None;
         self.swap_announced = false;
         self.swap_seen_swapping = false;

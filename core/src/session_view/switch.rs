@@ -296,7 +296,11 @@ impl Switch {
                 self.update(SwitchStage::Switching, elapsed, None)
             }
             Step::Accepted => {
-                if session.phase == PlaybackPhase::Swapping {
+                // Core follows the swap until it is over; the phase reads `Playing` again at the
+                // next status poll while the old app plays on (#32).
+                if session.phase == PlaybackPhase::Swapping
+                    || session.swap_target == Some(self.target)
+                {
                     if elapsed >= timeout {
                         return self.time_out(now_ms);
                     }

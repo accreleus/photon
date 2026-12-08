@@ -31,6 +31,7 @@ fn session(state: ServerSessionState, progress: LaunchProgress) -> ActiveSession
         progress,
         decoded_codec: None,
         transport_fallback: None,
+        swap_target: None,
     }
 }
 

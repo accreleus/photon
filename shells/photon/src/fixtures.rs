@@ -2708,6 +2708,7 @@ fn loader_fixture(name: &'static str, load: Load) -> Fixture {
         progress,
         decoded_codec: None,
         transport_fallback: None,
+        swap_target: None,
     };
     let mut loader = Loader::new(T0, 7);
     // The transport clock starts at the first observation of a running session.

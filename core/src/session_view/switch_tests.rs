@@ -32,6 +32,7 @@ fn session(phase: PlaybackPhase, app_id: Uuid, detail: Option<&str>) -> ActiveSe
         },
         decoded_codec: None,
         transport_fallback: None,
+        swap_target: None,
     }
 }
 
@@ -95,6 +96,40 @@ fn the_scene_holds_from_the_press_until_core_has_the_new_app_then_says_now_playi
         SwitchUpdate::default(),
         "the note is raised once"
     );
+}
+
+#[test]
+fn core_still_following_the_swap_holds_the_scene_though_the_phase_reads_playing() {
+    // #32: the status poll moves the phase back to `Playing` while the old app plays on and core
+    // still follows the swap; that is not a switch that did not happen.
+    let mut switch = accepted();
+    let mut following = session(PlaybackPhase::Playing, OLD, None);
+    following.swap_target = Some(NEW);
+    for at in [1_000, 3_000, 4_500] {
+        let held = switch.observe(Some(&following), T0 + at);
+        assert_eq!(stage(&held), Some(&SwitchStage::Switching), "at {at} ms");
+        assert_eq!(held.note, None);
+    }
+    assert!(switch.in_flight());
+    let done = switch.observe(
+        Some(&session(PlaybackPhase::Playing, NEW, None)),
+        T0 + 5_000,
+    );
+    assert_eq!(done.view, None);
+    assert!(done.note.is_some_and(|note| !note.is_problem()));
+}
+
+#[test]
+fn a_swap_core_dropped_with_the_old_app_on_is_still_a_switch_that_did_not_happen() {
+    let mut switch = accepted();
+    let mut following = session(PlaybackPhase::Playing, OLD, None);
+    following.swap_target = Some(NEW);
+    switch.observe(Some(&following), T0 + 1_000);
+    let ended = switch.observe(
+        Some(&session(PlaybackPhase::Playing, OLD, None)),
+        T0 + 2_000,
+    );
+    assert!(matches!(stage(&ended), Some(SwitchStage::Failed { .. })));
 }
 
 #[test]
