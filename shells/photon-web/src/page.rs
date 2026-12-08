@@ -140,3 +140,64 @@ pub fn watch() {
 pub fn signed_out() {
     emit("photon:signed-out", "");
 }
+
+/// The session this tab plays (`sessionStorage`, this tab only), and the one it played when it
+/// unloaded: a reload rejoins it within the server's peer-rejoin grace.
+const PLAYING: &str = "photon.play.playing";
+const REJOIN: &str = "photon.play.rejoin";
+
+fn tab_storage() -> Option<web_sys::Storage> {
+    web_sys::window()?.session_storage().ok().flatten()
+}
+
+/// Record the session on screen (`session id`, `app id`), or that none is.
+pub fn note_playing(kept: Option<(uuid::Uuid, uuid::Uuid)>) {
+    let Some(storage) = tab_storage() else {
+        return;
+    };
+    let _ = match kept {
+        Some((session, app)) => storage.set_item(
+            PLAYING,
+            &serde_json::json!({ "s": session, "a": app }).to_string(),
+        ),
+        None => storage.remove_item(PLAYING),
+    };
+}
+
+/// As the page unloads (`pagehide`: a reload, a navigation), what it played becomes what the
+/// next page rejoins, stamped with the time it left.
+pub fn keep_through_reload() {
+    use wasm_bindgen::closure::Closure;
+    use wasm_bindgen::JsCast;
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let unload = Closure::<dyn FnMut()>::new(|| {
+        let Some(storage) = tab_storage() else {
+            return;
+        };
+        let playing = storage.get_item(PLAYING).ok().flatten();
+        let Some(mut kept) =
+            playing.and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        else {
+            return;
+        };
+        kept["at"] = serde_json::json!(js_sys::Date::now() as i64);
+        let _ = storage.set_item(REJOIN, &kept.to_string());
+    });
+    let _ = window.add_event_listener_with_callback("pagehide", unload.as_ref().unchecked_ref());
+    unload.forget();
+}
+
+/// The session the page before this one played as it unloaded (`session id`, `app id`, when it
+/// left, UNIX ms), once: read, then forgotten.
+pub fn take_rejoin() -> Option<(uuid::Uuid, uuid::Uuid, i64)> {
+    let storage = tab_storage()?;
+    let text = storage.get_item(REJOIN).ok().flatten();
+    let _ = storage.remove_item(REJOIN);
+    let _ = storage.remove_item(PLAYING);
+    let kept: serde_json::Value = serde_json::from_str(&text?).ok()?;
+    let session = kept["s"].as_str()?.parse().ok()?;
+    let app = kept["a"].as_str()?.parse().ok()?;
+    Some((session, app, kept["at"].as_i64()?))
+}

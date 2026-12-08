@@ -871,3 +871,28 @@ fn a_media_services_reset_rebuilds_a_live_streams_audio_output() {
     assert!(!rig.model.audio_services_reset());
     assert_eq!(count_dispatched(&runtime, "SetAudioOutput"), before + 1);
 }
+
+// --- a reload (the browser build) ---------------------------------------------------------------
+
+/// A reloaded page rejoins the session it played (core's `RejoinTo`) without a Continue playing,
+/// once the saved sign-in has landed: the server holds it only for its short peer-rejoin grace.
+#[test]
+fn a_reloaded_page_rejoins_its_session_once_signed_in() {
+    use crate::model::platform::Clock as _;
+    let store = Store::new();
+    let mut signing_in = home_state(&NAMES);
+    signing_in.authentication = quasar_client_core::player::AuthenticationState::SigningIn;
+    let (mut rig, runtime) = playing_home_rig(&store, signing_in);
+    let left = rig.clock.unix_ms() - 2_000;
+    rig.model
+        .resume_after_reload(uuid::Uuid::from_u128(SESSION), uuid::Uuid::from_u128(3), left);
+    // Opening the saved server starts the lifecycle afresh: the rejoin outlives it.
+    rig.model.reset_loading();
+    rig.model.tick();
+    assert_eq!(reattached(&runtime), 0, "not before the sign-in lands");
+    runtime.publish(home_state(&NAMES));
+    rig.model.tick();
+    assert_eq!(reattached(&runtime), 1);
+    rig.model.tick();
+    assert_eq!(reattached(&runtime), 1, "once");
+}
