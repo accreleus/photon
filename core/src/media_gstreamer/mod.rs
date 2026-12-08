@@ -822,6 +822,7 @@ where
     let mut first_frame_deferrals = 0_u32;
     let mut startup_video_restart_timer = Box::pin(tokio::time::sleep(STARTUP_VIDEO_RESTART_AFTER));
     let mut first_frame_settled = false;
+    let mut video_silence = telemetry::VideoSilence::default();
     let mut first_frame_timeout = Box::pin(tokio::time::sleep(config.first_frame_timeout));
     // #168: per-second audio-path tracing, off unless asked for. A line per second per session
     // is diagnosis, not telemetry, and it belongs in a log an operator turned on deliberately.
@@ -1249,6 +1250,17 @@ where
                 // measured on one side only.
                 video.poll_stats();
                 audio.poll_stats();
+                // #42: video that stops arriving while its peer still reads connected. Only once
+                // it has played: before that the first-frame watchdogs own the restart.
+                if first_frame.load(Ordering::SeqCst)
+                    && video_silence.observe(video.stats().packets_received, started.elapsed())
+                {
+                    let issued = video.request_restart_ice()?;
+                    crate::log_line!(
+                        "photon-gstreamer: no video packets for {} ms while connected; restart_issued={issued}",
+                        telemetry::VIDEO_SILENT_RESTART_AFTER.as_millis(),
+                    );
+                }
                 // `drain` decides what the controller may see; see `PresentHealth::drain`.
                 playout.sample(present_health.drain());
                 let series = present_health.series();

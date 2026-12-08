@@ -485,9 +485,70 @@ pub(super) fn number(entry: &gst::Structure, field: &str) -> Option<f64> {
     None
 }
 
+/// How long the video peer may receive no RTP at all, once it has played, before the engine asks
+/// for an ICE restart itself (#42).
+pub(super) const VIDEO_SILENT_RESTART_AFTER: Duration = Duration::from_secs(5);
+
+/// Watches the video peer's `inbound-rtp` `packets-received` for a mid-session silence that the
+/// peer's own state does not report. After a network drop libnice can keep the pair `Completed`
+/// with nothing arriving, and then nothing else asks for recovery: the picture freezes while the
+/// phase reads `playing` (#42). Says so once for each silence; packets arriving again re-arm it.
+#[derive(Debug, Default)]
+pub(super) struct VideoSilence {
+    last: Option<u64>,
+    since: Option<Duration>,
+    reported: bool,
+}
+
+impl VideoSilence {
+    /// One reading at `now` (the engine's elapsed time). `true` once a silence has lasted
+    /// [`VIDEO_SILENT_RESTART_AFTER`].
+    pub(super) fn observe(&mut self, packets_received: Option<u64>, now: Duration) -> bool {
+        let Some(packets) = packets_received else {
+            return false;
+        };
+        if self.last != Some(packets) {
+            self.last = Some(packets);
+            self.since = Some(now);
+            self.reported = false;
+            return false;
+        }
+        let since = *self.since.get_or_insert(now);
+        if !self.reported && now.saturating_sub(since) >= VIDEO_SILENT_RESTART_AFTER {
+            self.reported = true;
+            return true;
+        }
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_silence_is_reported_once_after_five_seconds_and_rearms_on_packets() {
+        let mut silence = VideoSilence::default();
+        let at = Duration::from_millis;
+        assert!(!silence.observe(None, at(0)), "no stats yet is not silence");
+        assert!(!silence.observe(Some(100), at(0)));
+        assert!(!silence.observe(Some(200), at(1_000)));
+        assert!(!silence.observe(Some(200), at(5_999)));
+        assert!(
+            silence.observe(Some(200), at(6_000)),
+            "five seconds without a packet"
+        );
+        assert!(
+            !silence.observe(Some(200), at(12_000)),
+            "said once per silence"
+        );
+        assert!(
+            !silence.observe(Some(201), at(13_000)),
+            "packets again re-arm it"
+        );
+        assert!(!silence.observe(Some(201), at(17_999)));
+        assert!(silence.observe(Some(201), at(18_000)));
+    }
     /// The shipped host replies `{"t":"pong","id":N,"ts":<host wall clock>}` — no `tc`, and a `ts`
     /// on a clock this machine shares nothing with. The round trip has to come from the client's
     /// own send instant, matched by id, or it is not a round trip at all.
