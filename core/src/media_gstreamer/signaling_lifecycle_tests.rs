@@ -661,3 +661,77 @@ fn a_code_less_error_frame_closes_with_1011_and_policy_sees_the_close() {
         .any(|event| matches!(event, CandidateEvent::Failed { .. })));
     candidate.execute(CandidateCommand::Stop).unwrap();
 }
+
+/// #49, `signaling.md` "PeerConnection loss": once the engine's in-place ladder has run out,
+/// policy re-attaches with [`ReattachMode::Rebuild`]. The engine replaces its peer connections
+/// (a new session owner, so new `webrtcbin`s) rather than re-pointing the old ones, and the new
+/// socket asks for an offer for each peer.
+#[test]
+#[allow(clippy::result_large_err)] // Upstream accept_hdr_async fixes the callback error type.
+fn a_rebuild_reattach_replaces_the_peer_connections_and_asks_for_both_offers() {
+    initialize_gstreamer().unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (port, attached_rx, replaced_rx) = runtime.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (attached_tx, attached_rx) = std_mpsc::sync_channel(1);
+        let (replaced_tx, replaced_rx) = std_mpsc::sync_channel(1);
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut first = tokio_tungstenite::accept_async(stream).await.unwrap();
+            attached_tx.send(()).unwrap();
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut replacement = tokio_tungstenite::accept_hdr_async(
+                stream,
+                |request: &tokio_tungstenite::tungstenite::handshake::server::Request, response| {
+                    assert_eq!(request.uri().query(), Some("token=replacement"));
+                    Ok(response)
+                },
+            )
+            .await
+            .unwrap();
+            let mut peers = std::collections::BTreeSet::new();
+            while let Some(Ok(message)) = replacement.next().await {
+                if let Message::Text(text) = message {
+                    if let SignalingFrame::RestartIce { pc } =
+                        serde_json::from_str::<SignalingFrame>(&text).unwrap()
+                    {
+                        peers.insert(pc.unwrap_or(PeerConnectionId::Video).as_str());
+                        if peers.len() == 2 {
+                            replaced_tx.send(peers.clone()).unwrap();
+                        }
+                    }
+                }
+            }
+            drop(first.close(None).await);
+        });
+        (port, attached_rx, replaced_rx)
+    });
+    let mut candidate = lifecycle_candidate(port);
+    attached_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let original = candidate.session.as_ref().unwrap().command_tx.clone();
+    candidate
+        .execute(CandidateCommand::Reattach {
+            signaling: crate::player::SignalingCoordinates {
+                url: format!("ws://127.0.0.1:{port}/signal"),
+                token: "replacement".into(),
+                ice_servers: vec![],
+            },
+            mode: ReattachMode::Rebuild,
+        })
+        .unwrap();
+    assert!(
+        !original.same_channel(&candidate.session.as_ref().unwrap().command_tx),
+        "a rebuild must replace the session that owned the lost peer connections"
+    );
+    let peers = replaced_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(peers.into_iter().collect::<Vec<_>>(), vec!["audio", "video"]);
+    let events = candidate.drain().events;
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, CandidateEvent::Failed { .. })),
+        "a rebuild is not a failure: {events:?}"
+    );
+    candidate.execute(CandidateCommand::Stop).unwrap();
+}

@@ -2907,6 +2907,11 @@ pub struct Player {
     /// host for nothing ([`ReattachMode::InPlace`]). Cleared by anything that says the media path
     /// itself needs help, which makes the next replacement socket request offers instead.
     signaling_only_recovery: bool,
+    /// The engine's in-place ICE ladder ran out (`RecoveryExhausted`) and no re-attach has
+    /// played since: its peer connections cannot be repaired, so the next replacement socket
+    /// comes with new ones ([`ReattachMode::Rebuild`], `signaling.md` "PeerConnection loss",
+    /// #49). Cleared when a re-attach plays (`Reattached`, `Recovered`) and per session.
+    peer_connections_lost: bool,
     /// The engine has reported ICE trouble (`Interrupted`, `RecoveryAttempt`) and not yet that the
     /// media path recovered. Tracked apart from the phase because the session poll walks a
     /// `Reconnecting` session back to `Playing` while the engine is still restarting ICE. A
@@ -3201,6 +3206,7 @@ impl Player {
             report_failed_at_ms: None,
             report_stored: false,
             signaling_only_recovery: false,
+            peer_connections_lost: false,
             media_recovery_in_flight: [false; 2],
             signaling_episodes: 0,
             signaling_episode_open: false,
@@ -5502,6 +5508,7 @@ impl Player {
             }
             CandidateEvent::Recovered { peer } => {
                 self.media_recovery_in_flight[peer_slot(peer)] = false;
+                self.peer_connections_lost = false;
                 self.takeover_retry_succeeded(peer);
                 self.media_attached = true;
                 self.clear_recovery_budget();
@@ -5516,6 +5523,8 @@ impl Player {
                 let video_kept = self.signaling_episode_open
                     && !self.media_recovery_in_flight[peer_slot(PeerConnection::Video)];
                 self.signaling_came_back();
+                // The re-attach plays, on rebuilt peer connections or kept ones.
+                self.peer_connections_lost = false;
                 // `Reattached` speaks for the video peer (its socket is up and its frames arrive).
                 // An audio peer that was asked for an offer is done when it reports `Recovered`
                 // or `PeerConnected`, not before.
@@ -5555,7 +5564,10 @@ impl Player {
             }
             // The engine spent its whole in-place budget. That is the handoff point: the expensive
             // ladder (fresh token, `Reattach`) is policy's, and the engine has stopped rather than
-            // re-minting behind our back.
+            // re-minting behind our back. Its peer connections are past repair (#49): a
+            // `restart_ice` on them gets an offer with the same credentials, so the replacement
+            // socket comes with new ones (`signaling.md` "PeerConnection loss"). Each such
+            // re-attach is one attempt of the ordinary reattach budget.
             CandidateEvent::RecoveryExhausted { peer, attempts } => {
                 self.diagnostics.record_recovery(RecoveryRecord {
                     at_monotonic_ms: self.now_monotonic_ms,
@@ -5563,6 +5575,7 @@ impl Player {
                     attempt: attempts,
                     exhausted: true,
                 });
+                self.peer_connections_lost = true;
                 self.begin_full_drop()
             }
             CandidateEvent::Disconnected => self.begin_full_drop(),
@@ -6384,9 +6397,13 @@ impl Player {
     /// In an in-place episode, nothing, unless a peer's media recovery was in flight when the
     /// socket dropped: its requests went with the socket, so the contract's "SHOULD send one
     /// `restart_ice` on the new socket" applies to that peer, and only to it. Outside one, the
-    /// media path is gone and both peers need offers.
+    /// media path is gone and both peers need offers; after the engine's ICE ladder ran out, on
+    /// new peer connections ([`ReattachMode::Rebuild`], #49).
     fn reattach_mode(&self) -> ReattachMode {
         if !self.signaling_episode_open {
+            if self.peer_connections_lost {
+                return ReattachMode::Rebuild;
+            }
             return ReattachMode::REQUEST_ALL;
         }
         let [video, audio] = self.media_recovery_in_flight;
@@ -7797,6 +7814,7 @@ impl Player {
         self.decoded_h264_profile = None;
         self.current_stream_profile_id = None;
         self.signaling_only_recovery = false;
+        self.peer_connections_lost = false;
         self.media_recovery_in_flight = [false; 2];
         // The episode bound is per session, like the reattach budget.
         self.signaling_episodes = 0;

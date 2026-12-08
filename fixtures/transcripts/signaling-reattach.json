@@ -1,7 +1,7 @@
 {
   "source": "protocol/signaling.md at ab2f4ac: Mid-session reconnection ('Transient media-path loss', 'Signaling loss with the media path intact' (#128), 'PeerConnection loss') and the WebSocket close-code table",
   "pack": "quasar-wire/git-ab2f4ac",
-  "about": "Hand-authored transcripts of a playing session losing its signaling socket or its media path, and what the client does next. They are replayed through the player policy over a scripted engine (core/tests/player_policy.rs, p06_013_reattach_transcripts). Steps: 'playing' launches and reaches the first frame; {\"close\": N} is the signaling socket closing with code N; 'ice_disconnected' is the engine's own ICE ladder reporting an attempt (a media recovery in flight); 'ice_recovered' is that recovery succeeding; 'ice_interrupted' is an engine with no ladder of its own reporting a transient ICE drop; 'ice_failed' is the engine's ladder giving up; a step suffixed ':audio' is about the audio peer, otherwise video; 'wait' lets every scheduled retry run; 'socket_open' is the engine reporting the replacement socket up (Reattached); 'frame' is a new first frame. While the socket is down the GStreamer engine cannot send restart_ice, so an ICE drop then emits nothing (only a 'ice_recovered' if ICE comes back by itself); a drop that did not come back is asked for on the new socket, which the engine reports as 'ice_disconnected' after the re-attach. The GStreamer engine reports an in-place re-attach that kept video with 'socket_open' alone, and one that asked for a video offer with 'socket_open' and 'frame' once the frame arrives. Expectations: 'phase' is the playback phase after the last step. 'reattaches' lists, in order, what each replacement socket sends when it opens: 'nothing' (an in-place re-attach that keeps both peer connections and sends no restart_ice) or 'restart_ice:<peers>' (restart_ice for those peers). 'restart_ice_on_open_socket' counts restart_ice requests sent on the socket that was already open. 'mints' counts signaling tokens minted after the session started playing. 'media_kept' says the engine was never stopped. A changed ice_servers list is the engine's concern, not the policy's, and is covered by the GStreamer lifecycle tests.",
+  "about": "Hand-authored transcripts of a playing session losing its signaling socket or its media path, and what the client does next. They are replayed through the player policy over a scripted engine (core/tests/player_policy.rs, p06_013_reattach_transcripts). Steps: 'playing' launches and reaches the first frame; {\"close\": N} is the signaling socket closing with code N; 'ice_disconnected' is the engine's own ICE ladder reporting an attempt (a media recovery in flight); 'ice_recovered' is that recovery succeeding; 'ice_interrupted' is an engine with no ladder of its own reporting a transient ICE drop; 'ice_failed' is the engine's ladder giving up; a step suffixed ':audio' is about the audio peer, otherwise video; 'wait' lets every scheduled retry run; 'socket_open' is the engine reporting the replacement socket up (Reattached); 'frame' is a new first frame. While the socket is down the GStreamer engine cannot send restart_ice, so an ICE drop then emits nothing (only a 'ice_recovered' if ICE comes back by itself); a drop that did not come back is asked for on the new socket, which the engine reports as 'ice_disconnected' after the re-attach. The GStreamer engine reports an in-place re-attach that kept video with 'socket_open' alone, and one that asked for a video offer with 'socket_open' and 'frame' once the frame arrives. Expectations: 'phase' is the playback phase after the last step. 'reattaches' lists, in order, what each replacement socket sends when it opens: 'nothing' (an in-place re-attach that keeps both peer connections and sends no restart_ice), 'restart_ice:<peers>' (restart_ice for those peers), or 'rebuild:video+audio' (new peer connections and restart_ice for each: 'PeerConnection loss', after the engine's ladder gave up). 'restart_ice_on_open_socket' counts restart_ice requests sent on the socket that was already open. 'mints' counts signaling tokens minted after the session started playing. 'media_kept' says the engine was never stopped. A changed ice_servers list is the engine's concern, not the policy's, and is covered by the GStreamer lifecycle tests.",
   "transcripts": [
     {
       "name": "socket-loss-with-media-intact-reattaches-in-place",
@@ -14,9 +14,19 @@
       "expect": { "phase": "Reconnecting", "reattaches": [], "restart_ice_on_open_socket": 1, "mints": 0, "media_kept": true }
     },
     {
-      "name": "ice-failed-reattaches-and-asks-for-offers",
+      "name": "ice-failed-rebuilds-the-peer-connections",
       "steps": ["playing", "ice_failed", "wait"],
-      "expect": { "phase": "Connecting", "reattaches": ["restart_ice:video+audio"], "restart_ice_on_open_socket": 0, "mints": 1, "media_kept": true }
+      "expect": { "phase": "Connecting", "reattaches": ["rebuild:video+audio"], "restart_ice_on_open_socket": 0, "mints": 1, "media_kept": true }
+    },
+    {
+      "name": "a-rebuild-that-played-is-not-repeated-on-the-next-drop",
+      "steps": ["playing", "ice_failed", "wait", "socket_open", "frame", { "close": 4401 }, "wait"],
+      "expect": { "phase": "Connecting", "reattaches": ["rebuild:video+audio", "restart_ice:video+audio"], "restart_ice_on_open_socket": 0, "mints": 2, "media_kept": true }
+    },
+    {
+      "name": "a-rebuild-whose-ladder-runs-out-again-rebuilds-again",
+      "steps": ["playing", "ice_failed", "wait", "ice_failed", "wait"],
+      "expect": { "phase": "Connecting", "reattaches": ["rebuild:video+audio", "rebuild:video+audio"], "restart_ice_on_open_socket": 0, "mints": 2, "media_kept": true }
     },
     {
       "name": "socket-loss-during-a-media-recovery-asks-for-that-peer",
