@@ -231,6 +231,38 @@ A reload in a session rejoins it at once (the server holds it about 11 s: `signa
 amendment 92). Still open: controllers, the microphone, WebTransport, Firefox, a streamed session
 in Safari.
 
+## The WebTransport media path (developer switch)
+
+`/play?transport=webtransport` (kept for the tab; `?transport=webrtc` drops it) plays a session
+over WebTransport (`protocol/transport-webtransport.md`) when the server plans it there. Off by
+default: without the switch nothing changes.
+
+- **Claim.** The bootstrap probes `WebTransport` (with datagrams) and WebCodecs (H.264, Opus); the
+  module then claims WebTransport through core (`capability::claim_browser_webtransport`): the
+  browser sends a capability report (H.264 only, with the `webtransport`/`webcodecs`/`webgpu`
+  keys) and its launches ask for `transport: "webtransport"`, so a launch profile whose transport
+  is `webtransport_opt_in` (or `webtransport`) plans it there. Each page load reports a new device
+  (the web build's device key lives in memory).
+- **Rules: core's.** `core::webtransport::machine` is the native session's connection rules without
+  the connection (handshake, `config_id` holding, reassembly with NACK and FEC, feedback every
+  50 ms, ping every second, audio de-duplication, 5 s silence). It runs on the page's thread
+  (`src/wt.rs`), fed by `web/wt.js`, which owns the `WebTransport` object: certificate hashes,
+  the control stream, the datagram reader, a 4 ms tick, the `session_not_ready` retry.
+- **Picture and sound.** `web/wt-media.js`: WebCodecs `VideoDecoder` (codec string from the
+  `hello_ack` record, keyframe gating, decode errors reported to the machine as `decoded` resets
+  and keyframe requests, the decode backlog rule), the newest frame drawn once per animation frame
+  on `<canvas id="play-wt">` under the GPUI canvas, placed like the `<video>`; `AudioDecoder` Opus
+  into an `AudioContext` with a 40 ms lead. Both load only when a session is planned onto
+  WebTransport.
+- **Input.** core's router as for WebRTC; presses and releases on the control stream, motion as
+  datagrams; the input channel's own ping stays off this transport (the control stream's pings
+  carry the round trip).
+- **Fallback.** Connect failure or timeout, a refused `hello`, a decoder that cannot configure, a
+  lost stream: the page closes WebTransport, reports `transport.fallback` (core's
+  `TransportFallback`) and attaches the session's WebRTC signaling at once, or waits for fresh
+  signaling when the launch's token is older than 45 s. A takeover or an ended session stops
+  instead (4410 / 4404, as on signaling).
+
 ## What stage 1 does not reach yet (before the media engine)
 
 Before the media engine, a release build had none: the library said "Streams cannot be played here yet" and offers

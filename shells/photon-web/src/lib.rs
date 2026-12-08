@@ -21,6 +21,7 @@ mod page;
 mod seed;
 mod transport;
 mod video;
+mod wt;
 
 use std::rc::Rc;
 
