@@ -822,6 +822,8 @@ where
     let mut first_frame_deferrals = 0_u32;
     let mut startup_video_restart_timer = Box::pin(tokio::time::sleep(STARTUP_VIDEO_RESTART_AFTER));
     let mut first_frame_settled = false;
+    let mut video_watch = telemetry::VideoWatch::default();
+    let mut keyframe_requests = 0_u64;
     let mut first_frame_timeout = Box::pin(tokio::time::sleep(config.first_frame_timeout));
     // #168: per-second audio-path tracing, off unless asked for. A line per second per session
     // is diagnosis, not telemetry, and it belongs in a log an operator turned on deliberately.
@@ -948,6 +950,7 @@ where
                         if reattach && !video_kept {
                             first_frame.store(false, Ordering::SeqCst);
                             first_frame_settled = false;
+                            video_watch.reset();
                         }
                         websocket = Some(socket);
                         close_observed = false;
@@ -1034,12 +1037,13 @@ where
                     let peer = frame.peer();
                     let index = usize::from(peer == PeerConnectionId::Audio);
                     match &frame {
-                        SignalingFrame::Offer { .. } => {
+                        SignalingFrame::Offer { sdp, .. } => {
                             offer_seen[index] = true;
                             crate::log_line!(
-                                "photon-gstreamer: inbound {} offer early_ice_buffered={}",
+                                "photon-gstreamer: inbound {} offer early_ice_buffered={} {}",
                                 peer.as_str(),
-                                early_ice_buffered[index]
+                                early_ice_buffered[index],
+                                signaling::sdp_brief(sdp),
                             );
                         }
                         SignalingFrame::Ice { .. } if !offer_seen[index] => {
@@ -1249,6 +1253,49 @@ where
                 // measured on one side only.
                 video.poll_stats();
                 audio.poll_stats();
+                // #42: the two ways a playing video stops while its peer still reads connected.
+                // Only once it has played: before that the first-frame watchdogs own recovery.
+                if websocket.is_some() && first_frame.load(Ordering::SeqCst) {
+                    let flow = video.video_flow();
+                    let action = video_watch.observe(flow, input_probe.answered(), started.elapsed());
+                    // Frames decoded from packets that arrived since the last tick prove the path
+                    // recovered. A restart the watch asked for while ICE kept reading `Connected`
+                    // raises no `connection-state` change and, on macOS, no selected-pair change,
+                    // so without this its ladder timed out over healthy video and ended the
+                    // session (#42 retest).
+                    if action.flowing
+                        && video.recovery.active.load(Ordering::SeqCst)
+                        && signaling::complete_recovery(
+                            PeerConnectionId::Video,
+                            &video.observer,
+                            video.telemetry.as_ref(),
+                            &video.recovery,
+                        )
+                    {
+                        crate::log_line!("photon-gstreamer: video recovery completed by decoded frames");
+                    }
+                    if action.keyframe {
+                        let handled = video.request_keyframe();
+                        keyframe_requests += 1;
+                        // The first of a stall, then one line in ten: it repeats each second.
+                        if keyframe_requests % 10 == 1 {
+                            crate::log_line!(
+                                "photon-gstreamer: video packets arrive but the decoder makes no frame; keyframe requested handled={handled} requests={keyframe_requests} pli_sent={:?} flow={flow:?}",
+                                video.stats().pli_count,
+                            );
+                        }
+                    }
+                    if action.restart {
+                        let issued = video.request_restart_ice()?;
+                        crate::log_line!(
+                            "photon-gstreamer: no video packets or input pongs for {} ms while connected; restart_issued={issued}",
+                            telemetry::VIDEO_SILENT_RESTART_AFTER.as_millis(),
+                        );
+                        if !issued {
+                            video_watch.rearm_silence(started.elapsed());
+                        }
+                    }
+                }
                 // `drain` decides what the controller may see; see `PresentHealth::drain`.
                 playout.sample(present_health.drain());
                 let series = present_health.series();

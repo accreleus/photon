@@ -63,6 +63,9 @@ pub(super) struct PeerPipeline {
     /// glass-to-glass number is produced at all, rather than one derived from whatever extension
     /// happens to occupy id 6.
     pub(super) abs_capture_time_ext_id: Arc<AtomicU32>,
+    /// The video branch's counts and keyframe pad once it has attached (#42). Always `None` on
+    /// the audio peer.
+    pub(super) video_flow: Arc<Mutex<Option<VideoFlow>>>,
     /// A `set-remote-description` -> `create-answer` exchange is running on this peer connection.
     /// See [`PeerPipeline::accept_offer`] for what starting a second one concurrently does.
     pub(super) offer_in_flight: Arc<AtomicBool>,
@@ -413,6 +416,7 @@ impl PeerPipeline {
             present_pacer: None,
             present_worker: None,
             abs_capture_time_ext_id: Arc::new(AtomicU32::new(ABS_CAPTURE_TIME_EXT_ABSENT)),
+            video_flow: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -469,13 +473,21 @@ impl PeerPipeline {
         let video_observer = this.observer.clone();
         let video_pacer = present_pacer.clone();
         let video_capture_ext_id = this.abs_capture_time_ext_id.clone();
+        let video_flow = this.video_flow.clone();
         this.webrtc.connect_pad_added(move |_webrtc, pad| {
             #[cfg(debug_assertions)]
             super::audio_trace::note(&pipeline, "video", pad);
             if let Err(error) = run_gstreamer_callback(|| {
-                if pad.direction() != gst::PadDirection::Src
-                    || attached.swap(true, Ordering::SeqCst)
-                {
+                if pad.direction() != gst::PadDirection::Src {
+                    return Ok(());
+                }
+                if attached.swap(true, Ordering::SeqCst) {
+                    // The branch stays on the first pad. Say so: media that moved to another pad
+                    // would stop reaching the decoder, and this line is the only trace of it.
+                    crate::log_line!(
+                        "photon-gstreamer: video src pad {} added after the branch attached; not linked",
+                        pad.name()
+                    );
                     return Ok(());
                 }
                 observe_selected_pair_changes(
@@ -494,7 +506,7 @@ impl PeerPipeline {
                 if let Ok(mut instrument) = latency.lock() {
                     instrument.reset_origin();
                 }
-                attach_video_branch(
+                let flow = attach_video_branch(
                     &pipeline,
                     pad,
                     codec,
@@ -508,6 +520,9 @@ impl PeerPipeline {
                     },
                     video_fatal.clone(),
                 )?;
+                if let Ok(mut slot) = video_flow.lock() {
+                    *slot = Some(flow);
+                }
                 if let Some(telemetry) = &video_telemetry {
                     telemetry.event(CandidateEvent::TrackReady {
                         track: TrackKind::Video,
@@ -1224,6 +1239,22 @@ impl PeerPipeline {
             .emit_by_name::<()>("get-stats", &[&None::<gst::Pad>, &promise]);
     }
 
+    /// The video branch's counts, once it has attached (#42).
+    pub(super) fn video_flow(&self) -> Option<FlowReading> {
+        self.video_flow
+            .lock()
+            .ok()?
+            .as_ref()
+            .map(VideoFlow::reading)
+    }
+
+    /// Ask the sender for a keyframe through RTCP (PLI/FIR). `false` before the video branch has
+    /// attached, or if nothing upstream handled the request.
+    pub(super) fn request_keyframe(&self) -> bool {
+        let flow = self.video_flow.lock().ok().and_then(|slot| slot.clone());
+        flow.is_some_and(|flow| flow.request_keyframe())
+    }
+
     pub(super) fn stats(&self) -> PeerStats {
         self.stats
             .lock()
@@ -1246,13 +1277,8 @@ impl PeerPipeline {
         if self.recovery.active.swap(true, Ordering::SeqCst) {
             return Ok(false);
         }
-        if self.recovery.attempts.load(Ordering::SeqCst) as u32
-            >= self.recovery.config.ice_restart_attempts
-        {
-            // Budget already spent; leave `active` set so the deadline path reports exhaustion
-            // exactly once rather than racing this caller to it.
-            return Ok(false);
-        }
+        // With the budget spent this sends nothing and leaves `active` set with a deadline due
+        // now, so the service tick reports exhaustion exactly once.
         arm_recovery_attempt(
             self.peer,
             &self.recovery,
@@ -1262,8 +1288,7 @@ impl PeerPipeline {
             &self.pending_remote_ice,
             Some(&self.observer),
             self.telemetry.as_ref(),
-        )?;
-        Ok(true)
+        )
     }
 
     /// Send no `restart_ice` of this peer's own accord for `duration` (ACC-40). See
@@ -1315,6 +1340,7 @@ impl PeerPipeline {
             None,
             self.telemetry.as_ref(),
         )
+        .map(|_| ())
     }
 
     /// Retire signaling state without altering the native PeerConnection or presentation.
@@ -1354,6 +1380,9 @@ impl PeerPipeline {
         }
         self.recovery.active.store(false, Ordering::SeqCst);
         self.recovery.attempts.store(0, Ordering::SeqCst);
+        if let Ok(mut restored_at) = self.recovery.restored_at.lock() {
+            *restored_at = None;
+        }
         if let Ok(mut deadline) = self.recovery.deadline.lock() {
             *deadline = None;
         }

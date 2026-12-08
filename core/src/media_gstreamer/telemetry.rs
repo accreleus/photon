@@ -134,6 +134,9 @@ pub(super) struct InputLatencyState {
     pub(super) next_id: u64,
     /// Pings still awaiting a pong, oldest first.
     pub(super) in_flight: VecDeque<InFlightPing>,
+    /// Pongs matched to their ping so far: the input channel's own proof that the path to the
+    /// host is alive (#42).
+    pub(super) answered: u64,
 }
 
 /// One ping awaiting its pong.
@@ -178,6 +181,11 @@ impl InputLatencyProbe {
         ))
     }
 
+    /// Pongs answered so far.
+    pub(super) fn answered(&self) -> u64 {
+        self.inner.lock().map_or(0, |state| state.answered)
+    }
+
     /// Match a pong to its ping and return the round trip and the client wall clock at send.
     /// `None` for an id we never sent, or one already resolved or aged out of the backlog — a
     /// duplicate or very late reply must not invent a measurement.
@@ -187,6 +195,7 @@ impl InputLatencyProbe {
         let ping = state.in_flight.remove(position)?;
         // Everything older than the reply is never going to be answered.
         state.in_flight.drain(..position);
+        state.answered += 1;
         Some((ping.sent_at.elapsed(), ping.sent_wall_ms, ping.sent_mono_ms))
     }
 }
@@ -485,9 +494,244 @@ pub(super) fn number(entry: &gst::Structure, field: &str) -> Option<f64> {
     None
 }
 
+/// How long the video branch may receive RTP while its decoder produces nothing before the
+/// engine asks the sender for a keyframe, and how often it asks again while that lasts (#42).
+/// One stats tick: at any frame rate the decoder outputs many frames a second, so a whole tick
+/// of packets with no frame is a decoder waiting for a reference it never got.
+pub(super) const KEYFRAME_STALL_AFTER: Duration = Duration::from_secs(1);
+
+/// How long the video peer may receive nothing at all (no RTP on the branch and no pong on the
+/// input channel), once it has played, before the engine asks for an ICE restart itself (#42).
+///
+/// Longer than a short network drop on purpose. Neither `webrtcbin` restarts ICE (the host
+/// re-sends its offer with the same credentials, and so does this side's answer), so a restart
+/// cannot repair a pair; libnice does, and reports it as `Failed` then `Connected`. Asked for at
+/// 5 s, the restarts ran during the drop itself, spent the ladder while nothing could answer,
+/// and twice in three live 10 s drops ended a session whose video had come back. At 15 s a drop
+/// that libnice recovers from never reaches it, and a peer stuck reading `Completed` with nothing
+/// arriving still gets the ladder, and policy its `RecoveryExhausted`, instead of a frozen
+/// picture under a `playing` phase.
+pub(super) const VIDEO_SILENT_RESTART_AFTER: Duration = Duration::from_secs(15);
+
+/// What [`VideoWatch::observe`] asks of the engine.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct VideoWatchAction {
+    /// Packets arrive and the decoder makes nothing of them: ask the sender for a keyframe.
+    pub(super) keyframe: bool,
+    /// Nothing arrives at all while the peer reads connected: ask for an ICE restart.
+    pub(super) restart: bool,
+    /// Packets arrived and the decoder made frames of them since the last reading: the path
+    /// works, whatever the peer's state says. A recovery in flight is complete.
+    pub(super) flowing: bool,
+}
+
+/// Watches the playing video branch for the two ways it stops without its peer's state saying
+/// so (#42).
+///
+/// **A decoder with nothing to decode from.** After a network drop the sender's frames resume
+/// as deltas against references the receiver lost, and the sender does not know: it sends the
+/// next keyframe only when asked. RTP flows, the decoder outputs nothing, and the picture stays
+/// frozen. So when packets keep reaching the branch and no frame leaves the decoder for
+/// [`KEYFRAME_STALL_AFTER`], the engine asks for a keyframe (RTCP PLI/FIR), and again each
+/// [`KEYFRAME_STALL_AFTER`] until a frame comes out.
+///
+/// **A path with nothing on it.** libnice can keep a pair `Completed` while nothing arrives.
+/// When neither RTP nor an input-channel pong has arrived for [`VIDEO_SILENT_RESTART_AFTER`],
+/// the engine asks for one ICE restart through the bounded ladder. A static screen sends no
+/// media but its pongs keep coming, so it is not a silence; until a pong has been seen the
+/// check stays off rather than guess. Reported once per silence; anything arriving re-arms it.
+///
+/// The counts are the branch's own (`VideoFlow`), never `get-stats`, whose `inbound-rtp`
+/// section can be a stale stream's after an SSRC change.
+#[derive(Debug, Default)]
+pub(super) struct VideoWatch {
+    last: Option<(FlowReading, u64)>,
+    /// When packets last arrived with the decoder keeping up, or the last keyframe request.
+    decoding_since: Option<Duration>,
+    /// When anything (a packet or a pong) last arrived.
+    heard_since: Option<Duration>,
+    silence_reported: bool,
+}
+
+impl VideoWatch {
+    /// One reading at `now` (the engine's elapsed time): the branch's counts and the input
+    /// channel's pongs answered.
+    pub(super) fn observe(
+        &mut self,
+        flow: Option<FlowReading>,
+        pongs: u64,
+        now: Duration,
+    ) -> VideoWatchAction {
+        let mut action = VideoWatchAction::default();
+        let Some(flow) = flow else {
+            *self = Self::default();
+            return action;
+        };
+        let Some((last, last_pongs)) = self.last.replace((flow, pongs)) else {
+            self.decoding_since = Some(now);
+            self.heard_since = Some(now);
+            return action;
+        };
+        let packets_arrived = flow.rtp_packets != last.rtp_packets;
+        action.flowing = packets_arrived && flow.decoded != last.decoded;
+        if packets_arrived || pongs != last_pongs {
+            self.heard_since = Some(now);
+            self.silence_reported = false;
+        }
+        if flow.decoded != last.decoded || !packets_arrived {
+            // Frames are coming out, or there is nothing to decode: no stall to repair.
+            self.decoding_since = Some(now);
+        } else {
+            let since = *self.decoding_since.get_or_insert(now);
+            if now.saturating_sub(since) >= KEYFRAME_STALL_AFTER {
+                action.keyframe = true;
+                self.decoding_since = Some(now);
+            }
+        }
+        let heard_since = *self.heard_since.get_or_insert(now);
+        if pongs > 0
+            && !self.silence_reported
+            && now.saturating_sub(heard_since) >= VIDEO_SILENT_RESTART_AFTER
+        {
+            self.silence_reported = true;
+            action.restart = true;
+        }
+        action
+    }
+
+    /// The restart could not be asked for (held, or one already out): count the silence again
+    /// from `now`, so it is asked for once that clears.
+    pub(super) fn rearm_silence(&mut self, now: Duration) {
+        self.heard_since = Some(now);
+        self.silence_reported = false;
+    }
+
+    /// Forget everything (the video starts over, e.g. a re-attach that renegotiates it).
+    pub(super) fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn flow(rtp_packets: u64, decoded: u64) -> Option<FlowReading> {
+        Some(FlowReading {
+            rtp_packets,
+            access_units: decoded,
+            decoded,
+        })
+    }
+
+    #[test]
+    fn packets_the_decoder_makes_nothing_of_ask_for_a_keyframe_each_second() {
+        let mut watch = VideoWatch::default();
+        let at = Duration::from_millis;
+        assert_eq!(
+            watch.observe(flow(100, 10), 1, at(0)),
+            VideoWatchAction::default()
+        );
+        assert!(
+            !watch.observe(flow(400, 70), 2, at(1_000)).keyframe,
+            "decoding"
+        );
+        // A network drop ends: packets again, no frame out of them.
+        assert!(
+            !watch.observe(flow(400, 70), 3, at(2_000)).keyframe,
+            "nothing arrived"
+        );
+        assert!(
+            !watch.observe(flow(700, 70), 4, at(2_500)).keyframe,
+            "half a second is not a stall"
+        );
+        assert!(
+            watch.observe(flow(900, 70), 5, at(3_000)).keyframe,
+            "a second of packets"
+        );
+        assert!(
+            !watch.observe(flow(1_000, 70), 6, at(3_500)).keyframe,
+            "not before the next second"
+        );
+        assert!(
+            watch.observe(flow(1_200, 70), 7, at(4_000)).keyframe,
+            "asked again"
+        );
+        assert!(
+            !watch.observe(flow(1_500, 71), 8, at(5_000)).keyframe,
+            "a frame: repaired"
+        );
+        assert!(!watch.observe(flow(1_800, 130), 9, at(6_000)).keyframe);
+    }
+
+    #[test]
+    fn a_static_screen_is_neither_a_stall_nor_a_silence() {
+        let mut watch = VideoWatch::default();
+        let at = Duration::from_millis;
+        watch.observe(flow(100, 10), 1, at(0));
+        for step in 1..=10_u64 {
+            assert_eq!(
+                watch.observe(flow(100, 10), 1 + step, at(step * 1_000)),
+                VideoWatchAction::default(),
+                "no media, but the input channel answers"
+            );
+        }
+    }
+
+    #[test]
+    fn nothing_at_all_for_fifteen_seconds_asks_for_one_restart() {
+        let mut watch = VideoWatch::default();
+        let at = Duration::from_millis;
+        assert!(
+            !watch.observe(None, 3, at(0)).restart,
+            "no branch is not silence"
+        );
+        assert!(!watch.observe(flow(100, 10), 0, at(0)).restart);
+        assert!(
+            !watch.observe(flow(100, 10), 0, at(19_000)).restart,
+            "off until a pong has been seen"
+        );
+        assert!(!watch.observe(flow(100, 10), 1, at(20_000)).restart);
+        assert!(
+            !watch.observe(flow(100, 10), 1, at(30_000)).restart,
+            "a ten-second drop is libnice's to recover"
+        );
+        assert!(!watch.observe(flow(100, 10), 1, at(34_999)).restart);
+        assert!(
+            watch.observe(flow(100, 10), 1, at(35_000)).restart,
+            "fifteen seconds of nothing"
+        );
+        assert!(
+            !watch.observe(flow(100, 10), 1, at(45_000)).restart,
+            "said once per silence"
+        );
+        watch.rearm_silence(at(45_000));
+        assert!(
+            watch.observe(flow(100, 10), 1, at(60_000)).restart,
+            "asked again after a re-arm"
+        );
+        assert!(
+            !watch.observe(flow(101, 10), 1, at(61_000)).restart,
+            "packets re-arm it"
+        );
+        assert!(!watch.observe(flow(101, 10), 1, at(75_000)).restart);
+        assert!(
+            watch.observe(flow(101, 10), 1, at(76_000)).restart,
+            "a new silence"
+        );
+    }
+
+    #[test]
+    fn a_matched_pong_counts_as_answered() {
+        let probe = InputLatencyProbe::default();
+        let ping = probe.next_ping(Duration::from_secs(1)).expect("ping");
+        let sent: serde_json::Value = serde_json::from_str(&ping).unwrap();
+        assert_eq!(probe.answered(), 0);
+        assert!(probe.resolve_ping(sent["id"].as_u64().unwrap()).is_some());
+        assert_eq!(probe.answered(), 1);
+        assert!(probe.resolve_ping(sent["id"].as_u64().unwrap()).is_none());
+        assert_eq!(probe.answered(), 1, "a duplicate is not counted");
+    }
     /// The shipped host replies `{"t":"pong","id":N,"ts":<host wall clock>}` — no `tc`, and a `ts`
     /// on a clock this machine shares nothing with. The round trip has to come from the client's
     /// own send instant, matched by id, or it is not a round trip at all.
