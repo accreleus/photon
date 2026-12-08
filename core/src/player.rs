@@ -7163,7 +7163,24 @@ impl Player {
         // stream failure the user must see, carrying the server's own words. The offline reaper's
         // failure is a lost host (`end_reason: host_lost`; an older server says so only in
         // `state_detail`).
-        if record.state == ServerSessionState::Failed && self.problem_slot_free() {
+        // A game that closed by itself after it played is the game's end, not a failure (#35,
+        // ACC-129): the server fails the session with `end_reason: app_exited`, and a shell goes
+        // back to the library as it does for `game_exited`. One that exited before any video
+        // (`failure_code: app_exited_early`) stays a launch failure.
+        let game_closed = record.state == ServerSessionState::Failed
+            && self.watchdog.ever_played
+            && record
+                .end_reason
+                .or_else(|| record.launch.lifecycle.as_ref()?.end_reason)
+                == Some(SessionEndReason::AppExited)
+            && record.launch.failure_code.as_deref() != Some("app_exited_early");
+        if game_closed {
+            // `adopt_end_reason` reads only a stopped record; this failed one says why too.
+            self.state
+                .session_end_reason
+                .get_or_insert(SessionEndReason::AppExited);
+        }
+        if record.state == ServerSessionState::Failed && self.problem_slot_free() && !game_closed {
             let message = record
                 .error_message
                 .clone()
@@ -7199,6 +7216,7 @@ impl Player {
             }
             ServerSessionState::Stopping => PlaybackEvent::StopRequested,
             ServerSessionState::Stopped => PlaybackEvent::Stopped,
+            ServerSessionState::Failed if game_closed => PlaybackEvent::Stopped,
             ServerSessionState::Failed => PlaybackEvent::Failed,
         };
         // A launch learns its session id here. `set_session_id` takes the `held` lock only when
