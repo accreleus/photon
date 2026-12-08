@@ -13601,3 +13601,267 @@ fn a_reattach_says_the_hold_again_a_release_included() {
         "the second reattach says the hold"
     );
 }
+
+/// Amendment 108: a server that serves the lifecycle typed drives the reveal, the end and the swap
+/// from those fields, never from `state_detail` or the client's own reveal clock.
+mod typed_lifecycle {
+    use super::*;
+    use quasar_client_core::player::lifecycle::{
+        Budgets, LastSwap, LaunchPhase, Reconnectable, RevealReason, SwapOutcome,
+    };
+    use quasar_client_core::player::{
+        LaunchProgress, RecordLaunch, SessionLifecycle, SwapRefusal, APP_PRESENT_REVEAL_MAX,
+    };
+
+    fn progress(rig: &Rig) -> LaunchProgress {
+        rig.player
+            .state()
+            .session
+            .as_ref()
+            .expect("a session")
+            .progress
+            .clone()
+    }
+
+    fn lifecycle(revision: u64, phase: Option<LaunchPhase>) -> SessionLifecycle {
+        let ready = phase == Some(LaunchPhase::Ready);
+        SessionLifecycle {
+            revision,
+            generation: 1,
+            last_swap: None,
+            launch_phase: phase,
+            ready_to_reveal: ready,
+            reveal_reason: ready.then_some(RevealReason::AppDrawn),
+            needs_user: None,
+            end_reason: None,
+            failure_code: None,
+            reconnectable: Reconnectable {
+                signaling: true,
+                transport: false,
+            },
+            budgets: Budgets::default(),
+        }
+    }
+
+    fn typed(state: ServerSessionState, lifecycle: SessionLifecycle) -> SessionRecord {
+        SessionRecord {
+            launch: RecordLaunch {
+                app_booting: lifecycle.launch_phase == Some(LaunchPhase::Booting),
+                lifecycle: Some(lifecycle),
+                ..RecordLaunch::default()
+            },
+            ..record(state)
+        }
+    }
+
+    fn booting(revision: u64) -> SessionRecord {
+        typed(
+            ServerSessionState::Running,
+            lifecycle(revision, Some(LaunchPhase::Booting)),
+        )
+    }
+
+    fn ready(revision: u64) -> SessionRecord {
+        typed(
+            ServerSessionState::Running,
+            lifecycle(revision, Some(LaunchPhase::Ready)),
+        )
+    }
+
+    fn launch_on(first: SessionRecord, reads: Vec<SessionRecord>) -> Rig {
+        let mut control = FakeControl::new().with_launch(Ok(LaunchResult {
+            session: first,
+            signaling: signaling(),
+            webtransport: None,
+        }));
+        control.sessions.extend(reads.into_iter().map(Ok));
+        let mut rig = Rig::signed_in(control);
+        rig.launch();
+        rig
+    }
+
+    #[test]
+    fn the_reveal_is_the_servers_and_the_client_keeps_no_cap() {
+        let cap = APP_PRESENT_REVEAL_MAX.as_millis() as u64;
+        let mut reads: Vec<_> = (2..=6).map(booting).collect();
+        reads.push(ready(7));
+        let mut rig = launch_on(booting(1), reads);
+        rig.media.emit_playing();
+        rig.tick(100);
+        assert!(progress(&rig).app_booting);
+        // Well past the legacy cap: an older server's client would reveal here on its own clock.
+        for (step, at) in [cap, cap * 2, cap * 3, cap * 4].into_iter().enumerate() {
+            rig.tick(at);
+            assert!(
+                !progress(&rig).app_presented,
+                "read {step} at {at} ms: {:?}",
+                progress(&rig)
+            );
+        }
+        rig.tick(cap * 5);
+        let revealed = progress(&rig);
+        assert!(
+            revealed.app_presented && !revealed.app_booting,
+            "{revealed:?}"
+        );
+    }
+
+    #[test]
+    fn detail_prose_is_not_read_on_a_typed_record() {
+        // `app presented` in the prose of a record whose server has not revealed: no reveal.
+        let prose = |revision| SessionRecord {
+            state_detail: Some("app presented".into()),
+            ..booting(revision)
+        };
+        let mut rig = launch_on(prose(1), (2..=5).map(prose).collect());
+        for at in [100, 200, 300] {
+            rig.tick(at);
+            assert!(!progress(&rig).app_presented, "{:?}", progress(&rig));
+        }
+    }
+
+    #[test]
+    fn a_record_with_a_lower_revision_is_dropped() {
+        let mut rig = launch_on(ready(5), vec![booting(4), booting(3), booting(6)]);
+        rig.tick(100);
+        let after_stale = progress(&rig);
+        assert!(after_stale.app_presented, "{after_stale:?}");
+        assert!(!after_stale.app_booting, "revision 4 must not apply over 5");
+        assert_eq!(after_stale.lifecycle.as_ref().map(|l| l.revision), Some(5));
+        rig.tick(200);
+        assert_eq!(progress(&rig).lifecycle.map(|l| l.revision), Some(5));
+        rig.tick(300);
+        let newer = progress(&rig);
+        assert_eq!(newer.lifecycle.as_ref().map(|l| l.revision), Some(6));
+        assert!(newer.app_booting, "a higher revision applies: {newer:?}");
+    }
+
+    #[test]
+    fn a_host_lost_end_reason_is_the_host_lost_card() {
+        let mut failed = lifecycle(3, None);
+        failed.end_reason = Some(SessionEndReason::HostLost);
+        let failed = SessionRecord {
+            error_message: Some("the host went away".into()),
+            ..typed(ServerSessionState::Failed, failed)
+        };
+        let mut rig = launch_on(ready(1), vec![ready(2), failed]);
+        rig.tick(100);
+        rig.tick(200);
+        assert_eq!(rig.problem_kind(), Some(ProblemKind::HostLost));
+    }
+
+    #[test]
+    fn host_lost_prose_on_a_typed_live_record_is_not_a_host_loss() {
+        let prose = |revision| SessionRecord {
+            state_detail: Some("host_lost".into()),
+            ..ready(revision)
+        };
+        let mut rig = Rig::signed_in({
+            let mut control = running_control();
+            control.sessions.clear();
+            control.sessions.extend((1..=12).map(|r| Ok(prose(r))));
+            control
+        });
+        rig.play();
+        poll_from(&mut rig, 1_000, 6);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing);
+        assert_eq!(rig.problem_kind(), None);
+    }
+
+    fn poll_from(rig: &mut Rig, from: u64, polls: u64) {
+        for step in 1..=polls {
+            rig.tick(from + step * 1_000);
+        }
+    }
+
+    fn with_swap(
+        revision: u64,
+        app: Uuid,
+        swap: Option<(u128, Uuid, SwapOutcome)>,
+    ) -> SessionRecord {
+        let mut typed_lifecycle = lifecycle(revision, Some(LaunchPhase::Ready));
+        typed_lifecycle.last_swap = swap.map(|(id, target, outcome)| LastSwap {
+            swap_id: Uuid::from_u128(id),
+            target_app_id: target,
+            outcome,
+            generation: 1,
+        });
+        SessionRecord {
+            app_id: app,
+            ..typed(ServerSessionState::Running, typed_lifecycle)
+        }
+    }
+
+    fn swap_rig(before: SessionRecord, reads: Vec<SessionRecord>) -> Rig {
+        let mut control = running_control();
+        control.sessions.clear();
+        control.sessions.push_back(Ok(before));
+        control.sessions.extend(reads.into_iter().map(Ok));
+        let mut rig = Rig::signed_in(control);
+        rig.play();
+        rig
+    }
+
+    fn announced(rig: &Rig) -> usize {
+        rig.media
+            .log
+            .lock()
+            .unwrap()
+            .count(|c| matches!(c, CandidateCommand::SourceSwapped { .. }))
+    }
+
+    #[test]
+    fn a_completed_last_swap_finishes_the_swap_once() {
+        let next = Uuid::from_u128(0xB101);
+        let mut reads = vec![with_swap(
+            2,
+            app_id(),
+            Some((1, next, SwapOutcome::InProgress)),
+        )];
+        reads.extend((3..=14).map(|r| with_swap(r, next, Some((1, next, SwapOutcome::Completed)))));
+        let mut rig = swap_rig(with_swap(1, app_id(), None), reads);
+        rig.player.dispatch(PlayerAction::SwapApp { app_id: next });
+        assert_eq!(rig.phase(), PlaybackPhase::Swapping);
+        poll_from(&mut rig, 2_000, 8);
+        assert_eq!(announced(&rig), 1, "told once, after the server committed");
+        rig.media.emit([CandidateEvent::SwapContinuous]);
+        rig.tick(20_000);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing);
+        assert_eq!(rig.player.state().session.as_ref().unwrap().app_id, next);
+    }
+
+    #[test]
+    fn a_rolled_back_last_swap_ends_it_and_the_view_says_so() {
+        let next = Uuid::from_u128(0xB102);
+        let reads = (2..=14)
+            .map(|r| with_swap(r, app_id(), Some((1, next, SwapOutcome::RolledBack))))
+            .collect();
+        let mut rig = swap_rig(with_swap(1, app_id(), None), reads);
+        rig.player.dispatch(PlayerAction::SwapApp { app_id: next });
+        poll_from(&mut rig, 2_000, 6);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing, "not stuck swapping");
+        assert_eq!(announced(&rig), 0);
+        let session = rig.player.state().session.clone().unwrap();
+        assert_eq!(session.app_id, app_id());
+        assert_eq!(
+            session.swap_refusal(),
+            Some(SwapRefusal::RolledBack { reason: None })
+        );
+    }
+
+    #[test]
+    fn an_earlier_completed_swap_is_not_this_swap_done() {
+        // The session already swapped to `next` once (swap 1) and back; a new swap to `next`
+        // must wait for its own swap id, not finish on swap 1's `completed`.
+        let next = Uuid::from_u128(0xB103);
+        let earlier = Some((1, next, SwapOutcome::Completed));
+        let mut reads: Vec<_> = (2..=4).map(|r| with_swap(r, next, earlier)).collect();
+        reads.extend((5..=16).map(|r| with_swap(r, next, Some((2, next, SwapOutcome::Completed)))));
+        let mut rig = swap_rig(with_swap(1, app_id(), earlier), reads);
+        rig.player.dispatch(PlayerAction::SwapApp { app_id: next });
+        poll_from(&mut rig, 2_000, 3);
+        assert_eq!(announced(&rig), 0, "swap 1's outcome is fenced off");
+        poll_from(&mut rig, 5_000, 6);
+        assert_eq!(announced(&rig), 1);
+    }
+}

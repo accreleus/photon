@@ -306,10 +306,13 @@ impl ActiveSession {
             .map_or(FALLBACK_PRESENT_FPS, |stream| stream.fps as f32)
     }
 
-    /// What the latest record's `state_detail` says ([`super::StateDetail::read`], the one place
-    /// it is read): a shell asks this, never the text.
-    pub fn detail(&self) -> super::StateDetail {
-        super::StateDetail::read(self.state_detail.as_deref())
+    /// How the latest swap ended, when it ended without happening: the server's `last_swap`, or
+    /// an older server's `state_detail` (`legacy_lifecycle`). A view asks this, never the text.
+    pub fn swap_refusal(&self) -> Option<super::SwapRefusal> {
+        match &self.progress.lifecycle {
+            Some(lifecycle) => lifecycle.swap_refusal(),
+            None => super::legacy_lifecycle::swap_refusal(self.state_detail.as_deref()),
+        }
     }
 }
 

@@ -4,10 +4,11 @@
 //! The web client is the reference (`useSwapTransition.tsx`, `swapOutcome.ts`,
 //! `SessionSwapTransition.tsx`): the scene is held from the press until the server confirms the
 //! switch (core moves the session's app only then, once the engine proved the stream carried on),
-//! then, while the new app boots, until it presents, at most [`SWITCH_BOOT_HOLD_MAX_MS`]. A
+//! then, while the new app boots, until the server reveals it (an older server: until it presents, at
+//! most [`SWITCH_BOOT_HOLD_MAX_MS`]). A
 //! switch that ends without the new app says why, in the server's words when it gave some, on
 //! the scene for [`SWITCH_RESULT_MS`] and as a note that outlives it; a switch the server never
-//! finishes is given up on the screen at [`SWITCH_TIMEOUT_MS`] (it may still finish). A finished
+//! finishes is given up on the screen at [`switch_timeout_ms`] (it may still finish). A finished
 //! switch says "Now playing …" as soon as core has the new app and it is not booting (the web
 //! client waits for `swap complete` or, booting, `app presented`; core moves the app only once
 //! the engine proved the stream carried on, which is at least as strong). The notes' copy and the
@@ -15,15 +16,40 @@
 
 use uuid::Uuid;
 
-use crate::player::{ActiveSession, PlaybackPhase, StateDetail};
+use crate::player::{ActiveSession, PlaybackPhase, SwapRefusal};
 
 /// Past this from the press with no answer, the scene says the switch is taking longer
-/// (`CLIENT_SWAP_TIMEOUT_MS`: above the agent's longest swap, 99-105 s).
+/// (`CLIENT_SWAP_TIMEOUT_MS`: above the agent's longest swap, 99-105 s), on a server older than
+/// amendment 108. A newer server's budget sets it ([`switch_timeout_ms`]).
 pub const SWITCH_TIMEOUT_MS: u64 = 110_000;
 
+/// How far inside the server's swap budget the scene gives the switch up: the server ends the
+/// session at its budget, and the timed-out copy says so ("the session will end shortly").
+pub const SWITCH_TIMEOUT_LEAD_MS: u64 = 10_000;
+
 /// The most the scene stays up after the switch, waiting for the new app to present
-/// (`BOOT_HOLD_MAX_MS`). Fail-open.
+/// (`BOOT_HOLD_MAX_MS`), on a server older than amendment 108. Fail-open. A newer server reveals
+/// the new generation itself, at its reveal deadline at the latest, so the hold ends with its
+/// `launch_phase: ready` and the client keeps no clock for it.
 pub const SWITCH_BOOT_HOLD_MAX_MS: u64 = 180_000;
+
+/// When the scene gives a switch up on `session`: [`SWITCH_TIMEOUT_LEAD_MS`] inside the server's
+/// `budgets.swap_ready_timeout_s` (110 s at its 120 s default), or [`SWITCH_TIMEOUT_MS`] on an
+/// older server.
+pub fn switch_timeout_ms(session: &ActiveSession) -> u64 {
+    session
+        .progress
+        .lifecycle
+        .as_ref()
+        .map_or(SWITCH_TIMEOUT_MS, |server| {
+            server
+                .budgets
+                .swap_ready_timeout_s
+                .saturating_mul(1_000)
+                .saturating_sub(SWITCH_TIMEOUT_LEAD_MS)
+                .max(SWITCH_TIMEOUT_LEAD_MS)
+        })
+}
 
 /// How long a switch that ended without the new app stays on the scene (`DISMISS_AFTER_MS`).
 pub const SWITCH_RESULT_MS: u64 = 3_500;
@@ -249,6 +275,7 @@ impl Switch {
             self.step = Step::Done;
             return SwitchUpdate::default();
         };
+        let timeout = switch_timeout_ms(session);
         // In recovery (a blip while the source changes is likely): the lifecycle's alert has the
         // picture; the scene steps aside but the switch keeps its place and its clock, since core
         // keeps the swap through recovery and may still finish it.
@@ -256,34 +283,36 @@ impl Switch {
             session.phase,
             PlaybackPhase::Swapping | PlaybackPhase::Playing
         ) {
-            if matches!(self.step, Step::Asked | Step::Accepted) && elapsed >= SWITCH_TIMEOUT_MS {
+            if matches!(self.step, Step::Asked | Step::Accepted) && elapsed >= timeout {
                 return self.time_out(now_ms);
             }
             return SwitchUpdate::default();
         }
         match self.step.clone() {
             Step::Asked => {
-                if elapsed >= SWITCH_TIMEOUT_MS {
+                if elapsed >= timeout {
                     return self.time_out(now_ms);
                 }
                 self.update(SwitchStage::Switching, elapsed, None)
             }
             Step::Accepted => {
                 if session.phase == PlaybackPhase::Swapping {
-                    if elapsed >= SWITCH_TIMEOUT_MS {
+                    if elapsed >= timeout {
                         return self.time_out(now_ms);
                     }
                     return self.update(SwitchStage::Switching, elapsed, None);
                 }
                 if session.app_id != self.target {
-                    let message = match session.detail() {
-                        StateDetail::SwapRolledBack {
+                    let message = match session.swap_refusal() {
+                        Some(SwapRefusal::RolledBack {
                             reason: Some(reason),
-                        } => reason,
-                        StateDetail::SwapRolledBack { reason: None } => {
+                        }) => reason,
+                        Some(SwapRefusal::RolledBack { reason: None }) => {
                             "The switch failed and the previous app was restored.".to_owned()
                         }
-                        StateDetail::SwapRejected => "The switch could not be started.".to_owned(),
+                        Some(SwapRefusal::Rejected) => {
+                            "The switch could not be started.".to_owned()
+                        }
                         _ => "The switch did not happen; the game you were playing is still on."
                             .to_owned(),
                     };
@@ -299,7 +328,9 @@ impl Switch {
                 if !session.progress.app_booting {
                     return self.finish();
                 }
-                if now_ms.saturating_sub(at) >= SWITCH_BOOT_HOLD_MAX_MS {
+                if session.progress.lifecycle.is_none()
+                    && now_ms.saturating_sub(at) >= SWITCH_BOOT_HOLD_MAX_MS
+                {
                     // Fail-open: the stream shows; no news to announce.
                     self.step = Step::Done;
                     return SwitchUpdate::default();
