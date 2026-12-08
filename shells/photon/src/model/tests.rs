@@ -2059,6 +2059,7 @@ fn playing() -> PlayerState {
         progress: Default::default(),
         decoded_codec: None,
         transport_fallback: None,
+        swap_target: None,
     });
     // Its engine has attached (a session past launch has).
     if let Some(session) = state.session.as_mut() {

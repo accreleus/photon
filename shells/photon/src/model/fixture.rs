@@ -451,6 +451,7 @@ pub fn active_session(app_id: uuid::Uuid) -> quasar_client_core::player::ActiveS
         },
         decoded_codec: None,
         transport_fallback: None,
+        swap_target: None,
     }
 }
 

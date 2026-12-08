@@ -218,6 +218,7 @@ fn pending_session(app_id: Uuid) -> ActiveSession {
         progress: LaunchProgress::default(),
         decoded_codec: None,
         transport_fallback: None,
+        swap_target: None,
     }
 }
 

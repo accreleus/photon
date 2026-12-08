@@ -13831,6 +13831,47 @@ mod typed_lifecycle {
     }
 
     #[test]
+    fn the_session_names_the_swap_core_follows_until_it_is_over() {
+        // #32: the phase reads `Playing` again at the next poll while the old app plays on, so
+        // a shell learns that a swap is still followed from `swap_target`, not from the phase.
+        let next = Uuid::from_u128(0xB104);
+        let mut reads: Vec<_> = (2..=6)
+            .map(|r| with_swap(r, app_id(), Some((1, next, SwapOutcome::InProgress))))
+            .collect();
+        reads.extend((7..=20).map(|r| with_swap(r, next, Some((1, next, SwapOutcome::Completed)))));
+        let mut rig = swap_rig(with_swap(1, app_id(), None), reads);
+        let target = |rig: &Rig| rig.player.state().session.as_ref().unwrap().swap_target;
+        rig.player.dispatch(PlayerAction::SwapApp { app_id: next });
+        assert_eq!(target(&rig), Some(next));
+        poll_from(&mut rig, 2_000, 3);
+        assert_eq!(
+            target(&rig),
+            Some(next),
+            "still followed while the server swaps"
+        );
+        poll_from(&mut rig, 5_000, 6);
+        assert_eq!(announced(&rig), 1);
+        rig.media.emit([CandidateEvent::SwapContinuous]);
+        rig.tick(20_000);
+        assert_eq!(target(&rig), None);
+        assert_eq!(rig.player.state().session.as_ref().unwrap().app_id, next);
+    }
+
+    #[test]
+    fn a_refused_swap_clears_the_target() {
+        let next = Uuid::from_u128(0xB105);
+        let reads = (2..=14)
+            .map(|r| with_swap(r, app_id(), Some((1, next, SwapOutcome::RolledBack))))
+            .collect();
+        let mut rig = swap_rig(with_swap(1, app_id(), None), reads);
+        rig.player.dispatch(PlayerAction::SwapApp { app_id: next });
+        poll_from(&mut rig, 2_000, 4);
+        let session = rig.player.state().session.clone().unwrap();
+        assert_eq!(session.swap_target, None);
+        assert_eq!(session.app_id, app_id());
+    }
+
+    #[test]
     fn a_rolled_back_last_swap_ends_it_and_the_view_says_so() {
         let next = Uuid::from_u128(0xB102);
         let reads = (2..=14)
