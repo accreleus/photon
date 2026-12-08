@@ -13,7 +13,7 @@ touches:
 ---
 
 ## Decided
-A server with the typed lifecycle fields (amendment 108, a record with `revision`) is read typed: `ready_to_reveal`, `needs_user`, `end_reason`. For an older server, client code matches Quasar's free-text session detail in exactly one place in core (`legacy_lifecycle`). Nothing in client code may treat "app presented" as "the game is running".
+A server with the typed lifecycle fields (amendment 108, a record with `revision`) is read typed: `ready_to_reveal`, `end_reason`, `launch_phase`. For an older server, core's lifecycle decisions match Quasar's free-text session detail only in `legacy_lifecycle`; the loader's older-server status line (`session_view::loader::status_phase`) also matches it, for the stall phase's copy only. Nothing in client code may treat "app presented" as "the game is running".
 
 ## Watch out
 - The agent emits "app presented" when the game draws, but also when Steam needs the user (sign-in, Steam Guard, EULA), when its reveal cap fires, and when there is no launch helper.
