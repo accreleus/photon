@@ -31,7 +31,7 @@ decided and what was measured. Measured on this repo's Mac (Apple M5 Pro, macOS 
 Glue JS 121 KB (17 KB brotli); `media.js` 22 KB (6 KB brotli); bootstrap, routes and worker script
 13 KB together (4 KB brotli). The media engine added 88 KB raw, 28 KB brotli to the module.
 Threads cost nothing measurable in size (+0.9 % raw, −0.1 % brotli); the live player (core's
-player, the XHR transport, the artwork decoders) adds 1.8 MB raw, 0.4 MB brotli.
+player, the XHR transport, the artwork decoders) adds 1.7 MB raw, 0.4 MB brotli.
 
 ## Cold start (localhost, cache bypassed)
 
@@ -61,12 +61,14 @@ this Mac over the lab's LAN, cache bypassed on every load (no service worker reg
 | `DOMContentLoaded` | 25 ms | 39 ms |
 | Library request (`/v1/apps`) answered | 43 ms | not visible to the page (the player's worker makes it) |
 | First frame | n/a | 91 ms (79–97) |
-| Library usable | **47 ms**: the first tile visible (its initials; the title is the tile's hidden label, artwork later) | **207 ms** (198–217): titles on screen |
+| First library tile visible | **47 ms**: a tile showing its initials (the title is its hidden label; artwork later) | **207 ms** (198–217): tiles with their titles (`data-photon-library-ms`) |
 
-The React app reaches a usable library about 160 ms sooner. The difference is the module: on a LAN
+The React app shows its first tiles about 160 ms sooner (they show initials, where `/play` draws
+titles: not quite the same milestone, the closest both pages offer). The difference is the module: on a LAN
 the 2.7 MB download is short, and the cost is compiling and instantiating 9.9 MB of wasm, starting
 the worker, and the player's own sign-in and library calls before the first titles draw. Over a
-slower link the gap grows with the download (about 0.45 s more at 50 Mbit/s). Not yet tried:
+slower link the gap grows with the download: the 2.4 MB difference is about 0.38 s more at
+50 Mbit/s. (Transferred: every response's `transferSize`, headers included.) Not yet tried:
 streaming compilation measured on its own, splitting the fonts (1.1 MB) out of the module, and
 starting the library request before the module is instantiated.
 
@@ -154,12 +156,12 @@ the library with the session summary (90/90 fps p50/p95). No console errors.
 
 Served by the lab server itself at `/play` (the same bundle, from its web root, under its CSP and
 isolation headers), Chrome 158, one run on 2026-12-09 against the same 0.6.8 control plane. The
-stream profile differs from the run above (the host chose 1080p H.264 this time); single values,
-not medians:
+stream profile differs from the run above (the host chose 1080p H.264 this time); single values
+except where a row says otherwise:
 
 | | |
 |---|---|
-| First frame / library usable | 91 ms / 200 ms from navigation start (10 runs on develop `34888c6d`: 91 / 207 ms medians, above) | (`data-photon-ready-ms`, `-library-ms`) |
+| First frame / library usable (`data-photon-ready-ms`, `-library-ms`) | 91 ms / 207 ms from navigation start: medians of 10 runs on develop `34888c6d` (above) |
 | Launch to moving picture | about 1.5–3 s |
 | Stream | 1920×1080 H.264 at 60 fps, 7–9 Mbps; sound plays |
 | Latency (HUD, summary) | 1 ms p50/p95 on the lab's LAN (input ping, or the ICE pair's round trip when the host sends no pong) |
@@ -171,13 +173,13 @@ An app swap ends when the engine proves the stream carried on (MED-24): the page
 after `SourceSwapped` and answers `SwapContinuous`, or an "app swap" diagnostic when frames stop or an
 offer crosses the window. Without that answer core stays in its swap.
 
-Still open: rejoining a live session after a reload ("that session is no longer available to
-resume", fixed: a reload now rejoins at once), controllers, the microphone, WebTransport, Firefox,
-a streamed session in Safari.
+A reload in a session rejoins it at once (the server holds it about 11 s: `signaling.md`
+amendment 92). Still open: controllers, the microphone, WebTransport, Firefox, a streamed session
+in Safari.
 
 ## What stage 1 does not reach yet (before the media engine)
 
-A release build has no media engine: the library says "Streams cannot be played here yet" and offers
+Before the media engine, a release build had none: the library said "Streams cannot be played here yet" and offers
 no Launch (the fake-engine build above reaches every screen). What is missing is a `MediaCandidate` for the browser: core's `SignalingDriver` (sans-IO, already
 compiled in) driving an `RTCPeerConnection` and the signaling WebSocket on the page's thread (WebRTC
 is not available in workers), with the player's worker-side candidate proxying `CandidateCommand`s
