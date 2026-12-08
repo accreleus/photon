@@ -76,6 +76,7 @@ fn router(state: Arc<State>) -> Router {
             "/v1/me/region-input",
             get(region_input).patch(patch_region_input),
         )
+        .route("/v1/settings/descriptor", get(settings_descriptor))
         .route("/v1/me/play-history", get(play_history))
         .route("/v1/me/highlights", get(highlights))
         .route("/v1/me/steam-warm", put(no_content))
@@ -795,6 +796,15 @@ async fn region_input(Extract(state): Shared, headers: HeaderMap) -> Response {
     authed!(state, headers);
     let body = state.world().region_input.clone();
     json_response(200, body)
+}
+
+/// The optional `settings-descriptor.json` fixture, else `404` as an older server answers.
+async fn settings_descriptor(Extract(state): Shared, headers: HeaderMap) -> Response {
+    authed!(state, headers);
+    match &state.fixtures.settings_descriptor {
+        Some(body) => json_response(200, body.clone()),
+        None => error(&state, 404, "not_found"),
+    }
 }
 
 async fn patch_region_input(Extract(state): Shared, headers: HeaderMap, body: Bytes) -> Response {

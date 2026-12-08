@@ -59,6 +59,7 @@ Authenticated routes take `Authorization: Bearer <token>` and answer `401 unauth
 | `POST /v1/me/devices` | `200 {}` (the capability report, not kept) |
 | `GET /v1/me/profiles` | `profiles.json`: six launch profiles for the launch options panel, across H.264, HEVC and AV1, 30/60/120 fps and 720p to 4K: Balanced 1080p60 (recommended), Crisp 1440p60 (its H.264 rung ineligible, `bandwidth_too_low`), Smooth 1080p120 (risky, `display_refresh_too_low`), Sharp 4K60 (ineligible, `bandwidth_too_low`), Lite 720p60 and Saver 720p30 (H.264 only) |
 | `GET`/`PATCH /v1/me/profile-preferences`, `/v1/me/ui-preferences`, `/v1/me/region-input` | the fixture, merged one level deep with each `PATCH`; each `PATCH` is `500 internal` under the `preferences_fail` account scenario |
+| `GET /v1/settings/descriptor` | `settings-descriptor.json` when the fixtures directory has one (the checked-in one does not; copy the fixtures and add it, then pass `--fixtures`); otherwise `404 not_found`, as an older server answers |
 | `GET /v1/me/play-history`, `GET /v1/me/highlights` | the fixtures |
 | `PUT /v1/me/steam-warm` | `204` |
 | `PUT`/`DELETE /v1/me/favourites/{app_id}` | `204`; `/v1/apps` reflects it |
