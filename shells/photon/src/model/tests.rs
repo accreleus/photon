@@ -3550,6 +3550,43 @@ fn a_favourite_moves_at_once_and_a_refusal_rolls_back() {
     );
 }
 
+/// The first beat waits for the library's first load to end: core's player runs one request at
+/// a time, so a beat queued ahead of the load would hold the first titles back by the server's
+/// time over the warm call.
+#[test]
+fn the_first_steam_warm_beat_waits_for_the_library() {
+    use quasar_client_core::player::LibraryState;
+    let store = Store::new();
+    let mut rig = Rig::assembled(
+        &store,
+        TableReviewer::default().offering(A, 1),
+        Form::Mac,
+        TEST_LIFECYCLE,
+        (true, Decoders::VideoToolbox),
+    );
+    rig.add(A);
+    rig.runtime(0).sign_in_state();
+    rig.model.tick();
+    let runtime = rig.runtime(0);
+    let beats = |runtime: &ScriptedRuntime| {
+        runtime
+            .dispatched
+            .borrow()
+            .iter()
+            .filter(|action| action.contains("KeepSteamWarm"))
+            .count()
+    };
+    let mut state = signed_in();
+    state.library = LibraryState::Loading;
+    runtime.publish(state.clone());
+    rig.model.tick();
+    assert_eq!(beats(&runtime), 0, "signed in, the library still loading");
+    state.library = LibraryState::Failed;
+    runtime.publish(state);
+    rig.model.tick();
+    assert_eq!(beats(&runtime), 1, "a failed load ends the wait too");
+}
+
 /// The heartbeat (`PUT /v1/me/steam-warm`): once when the library opens, every 60 s while it
 /// stays open; nothing while the window is hidden (the web client's hidden tab), while a launch
 /// is out, or off the library's routes; coming back beats at once. A visible window that is not

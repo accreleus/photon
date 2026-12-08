@@ -57,6 +57,10 @@ pub(super) struct LibraryUi {
     pub(super) launching_since_ms: Option<i64>,
     /// The play history was asked for this runtime.
     pub(super) history_asked: bool,
+    /// The library's first load for this runtime has ended (loaded or failed). The heartbeat
+    /// waits for it: core's player runs one request at a time, and a beat queued ahead of the
+    /// load (the server can take 100 ms over it) would hold the first titles back.
+    pub(super) settled: bool,
     /// The window is visible (AppKit's occlusion state; assumed at start).
     pub(super) window_visible: bool,
     /// The last favourite toggle's sequence number (`PendingFavourite::seq`).
@@ -75,6 +79,7 @@ impl Default for LibraryUi {
             scroll: None,
             launching_since_ms: None,
             history_asked: false,
+            settled: false,
             window_visible: true,
             favourite_seq: 0,
         }
@@ -584,8 +589,15 @@ impl AppModel {
     /// web client's account and session pages are. It pauses while the page is hidden
     /// (`document.hidden`): here, while the window is not visible (covered, minimized, another
     /// Space); a window that is visible but not key still counts, as a visible background tab
-    /// does. A launch in flight holds it (`SteamWarmHeartbeat paused={launching}`).
-    pub(super) fn steam_warm_tick(&mut self) {
+    /// does. A launch in flight holds it (`SteamWarmHeartbeat paused={launching}`). The first
+    /// beat waits for the library's first load to end (`LibraryUi::settled`).
+    pub(super) fn steam_warm_tick(&mut self, state: &PlayerState) {
+        if matches!(
+            state.library,
+            LibraryState::Ready { .. } | LibraryState::Failed
+        ) {
+            self.library.settled = true;
+        }
         let now = self.clock.unix_ms();
         if let Some(since) = self.library.launching_since_ms {
             if now - since > LAUNCH_HOLD_MS {
@@ -593,6 +605,7 @@ impl AppModel {
             }
         }
         let open = self.library.window_visible
+            && self.library.settled
             && self.library.launching_since_ms.is_none()
             && matches!(
                 self.route(),

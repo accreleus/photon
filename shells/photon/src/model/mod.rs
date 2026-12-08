@@ -1812,7 +1812,7 @@ impl AppModel {
             self.launch_asked();
         }
         self.absorb_asked();
-        self.steam_warm_tick();
+        self.steam_warm_tick(&published.state);
         self.discover_tick();
         let loading = self.follow_loading(&published.state, published.publishes);
         let hud = self.follow_hud(&published.state, published.publishes);

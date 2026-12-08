@@ -34,6 +34,12 @@ impl Wake {
         }
     }
 
+    /// Whether it was raised since it last resolved or was taken, and clear that: for a UI thread
+    /// that looks instead of awaiting (the browser's, whose executor a worker cannot wake).
+    pub fn take_raised(&self) -> bool {
+        std::mem::take(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner).raised)
+    }
+
     /// Resolves once raised since the last time it resolved.
     pub fn raised(&self) -> Raised {
         Raised(self.clone())
@@ -64,6 +70,16 @@ mod tests {
     fn poll(future: &mut Raised) -> Poll<()> {
         let mut cx = Context::from_waker(Waker::noop());
         Pin::new(future).poll(&mut cx)
+    }
+
+    #[test]
+    fn a_raise_can_be_taken_without_waiting() {
+        let wake = Wake::default();
+        assert!(!wake.take_raised());
+        wake.raise();
+        wake.raise();
+        assert!(wake.take_raised());
+        assert!(!wake.take_raised());
     }
 
     #[test]

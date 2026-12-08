@@ -92,6 +92,7 @@ pub struct LiveView {
     kept: Option<(uuid::Uuid, uuid::Uuid)>,
     kept_checked: Option<quasar_client_core::timing::Instant>,
     _refresh: Task<()>,
+    _follow: Task<()>,
 }
 
 impl ModelView for LiveView {
@@ -123,6 +124,8 @@ impl LiveView {
             present: Default::default(),
         };
         let mut model = AppModel::new(platform, Ok(storage));
+        let wake = photon::wake::Wake::default();
+        model.set_wake(wake.clone());
         // A reload in a session: rejoin it at once, inside the server's short grace.
         if let Some((session, app, left)) = page::take_rejoin() {
             photon::log_line!("photon-web: rejoining the session this tab played before reloading");
@@ -138,8 +141,35 @@ impl LiveView {
             kept: None,
             kept_checked: None,
             _refresh: view::refresh(cx),
+            _follow: follow(wake, cx),
         }
     }
+}
+
+/// How often the page looks whether the player published (`follow`).
+const FOLLOW: std::time::Duration = std::time::Duration::from_millis(8);
+
+/// Follow the player's publishes as they happen rather than at the next 100 ms refresh, as the
+/// native shells do through [`photon::wake::Wake`]: a sign-in, then the library, each reach the
+/// screen a frame later instead of up to a refresh later. The player raises the wake on its
+/// worker, and a worker cannot wake the page's executor (gpui_web's single-threaded dispatcher
+/// drains no mailbox), so the page looks every few milliseconds instead and ticks the model only
+/// when it was raised.
+fn follow(wake: photon::wake::Wake, cx: &mut Context<LiveView>) -> Task<()> {
+    cx.spawn(async move |this, cx| loop {
+        cx.background_executor().timer(FOLLOW).await;
+        if !wake.take_raised() {
+            continue;
+        }
+        let alive = this.update(cx, |view, cx| {
+            if view.model.tick() {
+                cx.notify();
+            }
+        });
+        if alive.is_err() {
+            break;
+        }
+    })
 }
 
 impl LiveView {
