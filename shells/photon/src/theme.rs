@@ -875,6 +875,41 @@ pub fn take_inks() -> std::collections::BTreeMap<String, u32> {
     INKS.with(|inks| std::mem::take(&mut *inks.borrow_mut()))
 }
 
+// The registry action each kit control drew since the last `take_actions`, by element id, with
+// its words (automation and snapshot builds): the automation element export and the kit's
+// guardrail tests read what was drawn (#13).
+#[cfg(any(feature = "automation", feature = "snapshots"))]
+thread_local! {
+    static ACTIONS: std::cell::RefCell<
+        std::collections::BTreeMap<String, (quasar_client_core::ui::ActionId, String)>,
+    > = Default::default();
+}
+
+/// Record that the control `id` drew `action` with `label` (automation and snapshot builds).
+pub fn record_action(id: &str, action: quasar_client_core::ui::ActionId, label: &str) {
+    #[cfg(any(feature = "automation", feature = "snapshots"))]
+    ACTIONS.with(|actions| {
+        actions
+            .borrow_mut()
+            .insert(id.to_owned(), (action, label.to_owned()))
+    });
+    #[cfg(not(any(feature = "automation", feature = "snapshots")))]
+    let _ = (id, action, label);
+}
+
+/// The actions kit controls drew since the last call, by element id, and forget them.
+#[cfg(any(feature = "automation", feature = "snapshots"))]
+pub fn take_actions(
+) -> std::collections::BTreeMap<String, (quasar_client_core::ui::ActionId, String)> {
+    ACTIONS.with(|actions| std::mem::take(&mut *actions.borrow_mut()))
+}
+
+/// The action the control `id` drew in the frame drawn last, if it is a kit control.
+#[cfg(any(feature = "automation", feature = "snapshots"))]
+pub fn drawn_action(id: &str) -> Option<(quasar_client_core::ui::ActionId, String)> {
+    ACTIONS.with(|actions| actions.borrow().get(id).cloned())
+}
+
 // Where each ringed control was laid out in the frame drawn last, by element id (automation
 // builds only): the pilot's `pointer` clicks the centre of one with real mouse events, so a click
 // goes through GPUI's hit test as a person's does (owner review 2026-11-26: the avatar menu's
@@ -889,6 +924,7 @@ thread_local! {
 #[cfg(any(feature = "automation", feature = "snapshots"))]
 pub fn forget_placed() {
     PLACED.with(|placed| placed.borrow_mut().clear());
+    ACTIONS.with(|actions| actions.borrow_mut().clear());
 }
 
 /// Where the control `id` was laid out in the frame drawn last, in window coordinates.

@@ -1,9 +1,15 @@
-//! A destructive action is never drawn neutral (issue #13, owner decisions 1 and 3): the HUD's
-//! End session is drawn in the danger colour on every form, every dock, on the rest pill, the bar
-//! and with a shelf open; the account menu's Sign out on every form. Every HUD fixture is drawn offscreen (the snapshot renderer's headless path) once per
-//! form × dock × level, and the colour token the HUD recorded for `session.end` while drawing it
-//! (`theme::record_ink`) must be `DANGER_TEXT`. A form that drew it in the neutral ink, or did not
-//! draw it at all, fails.
+//! A destructive action is never drawn neutral (#13, owner decisions 1 and 3), and every registry
+//! action is drawn in the style its role resolves to.
+//!
+//! - The HUD's End session: every HUD fixture drawn offscreen (the snapshot renderer's headless
+//!   path) once per form × dock × level (pill, bar, shelf open); the colour token the HUD recorded
+//!   for `session.end` while drawing it must be `DANGER_TEXT`.
+//! - The account menu's Sign out, open, on every form: `DANGER_TEXT`.
+//! - Registry × form: every `ActionId` drawn through the kit (`kit::action_button`) on every form
+//!   records its action, its registry words and the ink `kit::style` resolves its role and tone to;
+//!   a destructive one `DANGER_TEXT`, a neutral one anything else.
+//!
+//! A form that drew one neutral, or did not draw it at all, fails.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -23,7 +29,8 @@ const W: f32 = 1120.0;
 const H: f32 = 700.0;
 
 struct View {
-    screen: Screen,
+    /// A screen, or (`None`) every registry action through the kit.
+    screen: Option<Screen>,
     ui: Ui,
     layout: photon::theme::Layout,
 }
@@ -31,14 +38,46 @@ struct View {
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         photon::theme::sync_layout(self.layout, window, cx);
-        screens::render(&self.screen, &self.ui, cx)
+        match &self.screen {
+            Some(screen) => screens::render(screen, &self.ui, cx),
+            None => every_action(&self.ui, cx),
+        }
     }
 }
 
-/// The colour token each action control was drawn in for `screen` on `form`, by element id.
-fn inks(cx: &mut HeadlessAppContext, screen: &Screen, form: Form) -> BTreeMap<String, u32> {
+/// Every registry action drawn through the kit, each at a control named by its own id.
+fn every_action(ui: &Ui, cx: &mut App) -> gpui::AnyElement {
+    use gpui::{div, prelude::*};
+    use photon::screens::kit::{self, At, DeviceRow, ServerRow};
+    use quasar_client_core::ui::{ActionId, TargetKind};
+    let mut row = div().flex().flex_wrap();
+    for &id in ActionId::ALL {
+        let row_id = uuid::Uuid::nil();
+        row = match id.spec().target() {
+            TargetKind::None => row.child(kit::action_button(id, At::new(id.as_str()), ui, cx)),
+            TargetKind::Device => row.child(kit::action_button(
+                id,
+                DeviceRow::new(row_id, id.as_str()),
+                ui,
+                cx,
+            )),
+            TargetKind::Server => row.child(kit::action_button(
+                id,
+                ServerRow::new(row_id, id.as_str()),
+                ui,
+                cx,
+            )),
+        };
+    }
+    row.into_any_element()
+}
+
+/// The colour token each action control was drawn in for `screen` (every registry action when
+/// `None`) on `form`, by element id.
+fn inks(cx: &mut HeadlessAppContext, screen: Option<&Screen>, form: Form) -> BTreeMap<String, u32> {
     let _ = photon::theme::take_inks();
-    let screen = screen.clone();
+    let _ = photon::theme::take_actions();
+    let screen = screen.cloned();
     let handle = cx
         .open_window(size(px(W), px(H)), move |_, app: &mut App| {
             let ui = Ui {
@@ -66,7 +105,9 @@ fn inks(cx: &mut HeadlessAppContext, screen: &Screen, form: Form) -> BTreeMap<St
 
 /// The colour token `session.end` was drawn in for `screen` on `form`, if it was drawn.
 fn end_ink(cx: &mut HeadlessAppContext, screen: &Screen, form: Form) -> Option<u32> {
-    inks(cx, screen, form).get(elements::SESSION_END).copied()
+    inks(cx, Some(screen), form)
+        .get(elements::SESSION_END)
+        .copied()
 }
 
 fn main() {
@@ -137,7 +178,7 @@ fn main() {
         .screen;
     let mut failures = Vec::new();
     for form in Form::ALL {
-        match inks(&mut cx, &menu, form).get(elements::FRAME_SIGN_OUT) {
+        match inks(&mut cx, Some(&menu), form).get(elements::FRAME_SIGN_OUT) {
             Some(&ink) if ink == tokens::DANGER_TEXT => {}
             Some(ink) => failures.push(format!(
                 "{form:?}: Sign out drawn in {ink:#010x}, not the danger colour"
@@ -148,6 +189,38 @@ fn main() {
     assert!(
         failures.is_empty(),
         "Sign out drawn neutral or not at all:\n{}",
+        failures.join("\n")
+    );
+
+    // Registry × form: each action's role, words and resolved style, as drawn.
+    use photon::screens::kit;
+    use quasar_client_core::ui::{ActionId, Role};
+    let mut failures = Vec::new();
+    for form in Form::ALL {
+        let inks = inks(&mut cx, None, form);
+        let actions = photon::theme::take_actions();
+        for &id in ActionId::ALL {
+            let element = id.as_str();
+            match (inks.get(element), actions.get(element)) {
+                (Some(&ink), Some((drawn, label))) => {
+                    let destructive = id.spec().role() == Role::Destructive;
+                    if *drawn != id
+                        || ink != kit::style(id).ink
+                        || (ink == tokens::DANGER_TEXT) != destructive
+                        || label.as_str() != id.spec().label()
+                    {
+                        failures.push(format!(
+                            "{form:?} {id}: drawn as {drawn} {label:?} in {ink:#010x}"
+                        ));
+                    }
+                }
+                _ => failures.push(format!("{form:?} {id}: not drawn through the kit")),
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "registry actions drawn off their role:\n{}",
         failures.join("\n")
     );
 }

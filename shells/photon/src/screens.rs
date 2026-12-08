@@ -28,6 +28,7 @@ use gpui_ui_kit::{
     ButtonVariant, Card, Checkbox, Dialog, DialogSize, FocusTrap, Input, InputKind,
     KeyboardShortcutLabel,
 };
+use quasar_client_core::ui::ActionId;
 use uuid::Uuid;
 
 use crate::device::Form;
@@ -48,6 +49,8 @@ mod home_view;
 mod hud_view;
 #[path = "keyboard_view.rs"]
 mod keyboard_view;
+#[path = "kit.rs"]
+pub mod kit;
 #[path = "library_view.rs"]
 mod library_view;
 #[path = "loader_view.rs"]
@@ -1550,6 +1553,15 @@ impl FailurePanel {
     /// A takeover offers Take back and Leave, a lost host Launch again and Back to library, a
     /// rejoin that ran out Launch again and Back to game (core's `session_view::CardKind`).
     pub fn actions(&self) -> Vec<(&'static str, &'static str)> {
+        let kind = self.failure.kind;
+        kind.controls(self.failure.retryable)
+            .into_iter()
+            .map(|(id, action)| (id, kind.label(action)))
+            .collect()
+    }
+
+    /// The card's controls and the registry action each is, the primary first.
+    pub fn action_ids(&self) -> Vec<(&'static str, quasar_client_core::ui::ActionId)> {
         self.failure.kind.controls(self.failure.retryable)
     }
 
@@ -3430,9 +3442,9 @@ enum ItemLook {
     Plain,
     /// The search field: a control surface with its hint.
     Field,
-    /// A destructive menu item (Sign out, owner decision 3 of #13): the danger colour at rest and
-    /// on hover.
-    Danger,
+    /// A registry action's menu item (Sign out): its colour is the action's, from the kit (a
+    /// destructive one in the danger colour at rest and on hover, #13).
+    Action(quasar_client_core::ui::ActionId),
 }
 
 /// One control of the strip: a destination, the back button, the search field, the account
@@ -3487,17 +3499,21 @@ fn strip_item(
         label: label.into(),
         props: props.clone(),
     });
-    let danger = look == ItemLook::Danger;
+    let action = match look {
+        ItemLook::Action(action) => Some(action),
+        ItemLook::Plain | ItemLook::Field => None,
+    };
     let text = if selected {
         tokens::TEXT
     } else if !enabled {
         tokens::TEXT_4
-    } else if danger {
-        tokens::DANGER_TEXT
     } else {
-        tokens::TEXT_3
+        action.map_or(tokens::TEXT_3, |action| kit::ink(action, tokens::TEXT_3))
     };
-    crate::theme::record_ink(id, text);
+    match action {
+        Some(action) => kit::record(id, action, label, text),
+        None => crate::theme::record_ink(id, text),
+    }
     let mut item = div()
         .id(id)
         .flex()
@@ -3527,16 +3543,13 @@ fn strip_item(
             .track_focus_element(&handle)
             .cursor_pointer()
             .when(!selected, |item| {
-                item.hover_pointer(move |style| {
-                    if danger {
-                        style
-                            .bg(color(tokens::DANGER_BG))
-                            .text_color(color(tokens::DANGER_TEXT))
-                    } else {
-                        style
-                            .bg(color(tokens::GLASS_CONTROL))
-                            .text_color(color(tokens::TEXT))
-                    }
+                item.hover_pointer(move |style| match action {
+                    Some(action) => style
+                        .bg(color(kit::hover_fill(action, tokens::GLASS_CONTROL)))
+                        .text_color(color(kit::ink(action, tokens::TEXT))),
+                    None => style
+                        .bg(color(tokens::GLASS_CONTROL))
+                        .text_color(color(tokens::TEXT)),
                 })
             })
             .on_click(move |_, window, cx| click(window, cx))
@@ -3959,11 +3972,11 @@ fn account_menu(frame: &Frame, ui: &Ui, cx: &mut App) -> gpui::Div {
         ))
         .child(strip_item(
             elements::FRAME_SIGN_OUT,
-            "Sign out",
-            "Sign out",
+            ActionId::AccountSignOut.spec().label(),
+            ActionId::AccountSignOut.spec().label(),
             false,
             true,
-            ItemLook::Danger,
+            ItemLook::Action(ActionId::AccountSignOut),
             Rc::clone(&actions.sign_out),
             ui,
             cx,

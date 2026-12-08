@@ -6,6 +6,7 @@ use crate::model::lifecycle::CardKindUi;
 use quasar_client_core::player::{
     RecordLaunch, ServerSessionState, SessionRecord, StreamDescription,
 };
+use quasar_client_core::ui::ActionId;
 
 fn record(n: u128, app: u128) -> SessionRecord {
     SessionRecord {
@@ -64,25 +65,32 @@ fn a_takeover_offers_take_back_and_leave_and_a_lost_host_the_web_clients_way_out
     assert_eq!(
         CardKind::TakenOver.controls(false),
         vec![
-            (elements::LOADER_FAILURE_TAKE_BACK, "Take back"),
-            (elements::LOADER_FAILURE_BACK, "Leave"),
+            (
+                elements::LOADER_FAILURE_TAKE_BACK,
+                ActionId::SessionTakeBack
+            ),
+            (elements::LOADER_FAILURE_BACK, ActionId::SessionLeaveCard),
         ]
     );
     assert_eq!(
         CardKind::HostLost.controls(true),
         vec![
-            (elements::LOADER_FAILURE_RETRY, "Launch again"),
-            (elements::LOADER_FAILURE_BACK, "Back to library"),
+            (elements::LOADER_FAILURE_RETRY, ActionId::LaunchRetry),
+            (elements::LOADER_FAILURE_BACK, ActionId::CardBackToLibrary),
         ]
     );
     assert_eq!(
         CardKind::RejoinExpired.controls(true)[0],
-        (elements::LOADER_FAILURE_RETRY, "Launch again")
+        (elements::LOADER_FAILURE_RETRY, ActionId::LaunchRetry)
+    );
+    assert_eq!(
+        CardKind::HostLost.label(ActionId::LaunchRetry),
+        "Launch again"
     );
     // U7's card is unchanged.
     assert_eq!(
         CardKind::Failure.controls(false),
-        vec![(elements::LOADER_FAILURE_BACK, "Back to game")]
+        vec![(elements::LOADER_FAILURE_BACK, ActionId::CardBackToGame)]
     );
 }
 

@@ -24,6 +24,7 @@ use crate::model::hud::{
 };
 use crate::theme::PointerHover as _;
 use crate::theme::{self, color, hud as m, len, metrics, text_len, tokens};
+use quasar_client_core::ui::ActionId;
 
 /// Which of the HUD layer's parts a box holds: all of them over the picture, or (the split
 /// layout, the HUD drawn in the pad's pane: `HudView::below`) the picture's (the swap scene, the
@@ -749,9 +750,9 @@ fn activate_owned(ui: &Ui, id: String) -> Cb {
 struct Look {
     selected: bool,
     disabled: bool,
-    /// A destructive action (End session): drawn in the danger colour at rest and on hover, on
-    /// every form and dock (owner decision 1, issue #13).
-    danger: bool,
+    /// The registry action the button is (End session): its colour is the action's, from the
+    /// kit (a destructive one is drawn in the danger colour on every form and dock, #13).
+    action: Option<ActionId>,
 }
 
 /// What the tooltip shows: the button's name and its shortcut.
@@ -790,14 +791,18 @@ fn icon_button(
         AccessibilityExt as _, AccessibilityNode, AriaProps, AriaRole, AriaState, Button,
     };
     let enabled = !look.disabled;
-    let ink = if look.danger {
-        tokens::DANGER_TEXT
-    } else if look.selected {
+    let neutral = if look.selected {
         tokens::TEXT
     } else {
         tokens::TEXT_2
     };
-    crate::theme::record_ink(id, ink);
+    let ink = look
+        .action
+        .map_or(neutral, |action| super::kit::ink(action, neutral));
+    match look.action {
+        Some(action) => super::kit::record(id, action, label, ink),
+        None => crate::theme::record_ink(id, ink),
+    }
     let shared = SharedString::from(id.to_owned());
     // The accessible name carries the shortcut the tooltip shows.
     let name = accessible_name(label, tip);
@@ -849,11 +854,9 @@ fn icon_button(
             .track_focus_element(&handle)
             .cursor_pointer()
             .hover_pointer(move |style| {
-                style.bg(color(if look.danger {
-                    tokens::DANGER_BG
-                } else {
-                    tokens::GLASS_CONTROL
-                }))
+                style.bg(color(look.action.map_or(tokens::GLASS_CONTROL, |action| {
+                    super::kit::hover_fill(action, tokens::GLASS_CONTROL)
+                })))
             })
             .on_click(move |_, window, cx| press(window, cx))
             .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
@@ -1000,7 +1003,7 @@ fn action(hud: &HudView, id: &str, ui: &Ui, cx: &mut App) -> (gpui::Div, &'stati
             .filter(|_| hud.mic.pending.is_none())
             .unwrap_or(mic_label(&hud.mic)),
         elements::HUD_FULLSCREEN => crate::chord_text!("Full screen ({})", Fullscreen),
-        _ => "End session",
+        _ => ActionId::SessionEnd.spec().label(),
     };
     let button = match id {
         elements::HUD_CAPTURE => icon_button(
@@ -1037,7 +1040,7 @@ fn action(hud: &HudView, id: &str, ui: &Ui, cx: &mut App) -> (gpui::Div, &'stati
             Look {
                 selected: hud.mic.on,
                 disabled: !hud.mic.state.pressable(),
-                danger: false,
+                action: None,
             },
             activate(ui, elements::HUD_MIC),
             ui,
@@ -1057,12 +1060,12 @@ fn action(hud: &HudView, id: &str, ui: &Ui, cx: &mut App) -> (gpui::Div, &'stati
         _ => icon_button(
             elements::HUD_EXIT,
             Glyph::Exit,
-            "End session",
-            "End session",
+            ActionId::SessionEnd.spec().label(),
+            ActionId::SessionEnd.spec().label(),
             // Destructive on every form and dock (owner decision 1, issue #13): one press ends
             // the session, so it reads as the one red control on the bar and the pill.
             Look {
-                danger: true,
+                action: Some(ActionId::SessionEnd),
                 ..Look::default()
             },
             Rc::clone(&ui.actions.end_session),
