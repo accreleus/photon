@@ -5966,6 +5966,38 @@ fn a_session_launched_without_a_microphone_says_so_instead_of_doing_nothing() {
 }
 
 #[test]
+fn a_status_poll_that_fails_once_raises_a_problem_the_next_answer_clears() {
+    // #38: a poll lost to a transport error (the network away, the control plane restarting)
+    // raised a problem that stayed over a session playing on long after the next poll answered.
+    let mut control = running_control();
+    control.sessions.clear();
+    control
+        .sessions
+        .extend((0..3).map(|_| Ok(record(ServerSessionState::Running))));
+    control.sessions.push_back(Err(ControlFailure::Other {
+        message: "server error 503 (agent_not_connected)".into(),
+        retryable: true,
+        retry_after_secs: None,
+    }));
+    control
+        .sessions
+        .extend((0..12).map(|_| Ok(record(ServerSessionState::Running))));
+    let mut rig = Rig::signed_in(control);
+    rig.play();
+    let mut seen = false;
+    for step in 1..=10 {
+        rig.tick(1_000 + step * 1_000);
+        seen |= rig.problem_kind() == Some(ProblemKind::Control);
+    }
+    assert!(
+        seen,
+        "the failed poll is reported while it is the latest word"
+    );
+    assert_eq!(rig.problem_kind(), None, "the next answer clears it");
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+}
+
+#[test]
 fn swapping_the_app_keeps_media_continuous() {
     // POL-12: swap keeps the same PeerConnection, tracks and DataChannel — there must be no
     // renegotiation, no teardown, and no new attach.

@@ -3023,6 +3023,11 @@ pub struct Player {
     /// The latest swap's id when this swap was asked for (`None` before any): the first
     /// `last_swap` with another id is this swap.
     swap_fence: Option<Uuid>,
+    /// The problem a failed status poll raised (a transport error, a `503` while the control
+    /// plane restarts), while it is still the one shown. The next poll that answers clears it:
+    /// the poll that failed has been answered, and a problem left up over a session that plays
+    /// on is stale (#38).
+    poll_problem: Option<PlayerProblem>,
     /// The mic setting the current session was launched with.
     launch_microphone: bool,
     /// Set by `reattach_to` to the intent a fresh launch of the same app would use, cleared the
@@ -3237,6 +3242,7 @@ impl Player {
             swap_from: None,
             swap_seen_swapping: false,
             swap_fence: None,
+            poll_problem: None,
             launch_microphone: false,
             reattach_relaunch: None,
             rejoin_only: false,
@@ -5131,8 +5137,29 @@ impl Player {
         };
 
         match self.control.session(session_id) {
-            Ok(record) => self.apply_server_record(record),
-            Err(error) => self.record_control_failure(error),
+            Ok(record) => {
+                if self
+                    .poll_problem
+                    .take()
+                    .is_some_and(|raised| self.state.problem.as_ref() == Some(&raised))
+                {
+                    self.state.problem = None;
+                }
+                self.apply_server_record(record);
+            }
+            Err(error) => {
+                let transient = matches!(
+                    error,
+                    ControlFailure::Other {
+                        retryable: true,
+                        ..
+                    }
+                );
+                self.record_control_failure(error);
+                if transient {
+                    self.poll_problem = self.state.problem.clone();
+                }
+            }
         }
         if self.session_is_terminal() {
             self.shutdown_media();
