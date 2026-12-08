@@ -334,9 +334,12 @@ impl PeerPipeline {
                 );
                 match state {
                     gst_webrtc::WebRTCPeerConnectionState::Connected => {
-                        if !state_recovery.active.load(Ordering::SeqCst) {
-                            state_observer.on_conn_event(ConnEvent::Connected(peer));
-                        }
+                        peer_connected(
+                            peer,
+                            &state_observer,
+                            state_telemetry.as_ref(),
+                            &state_recovery,
+                        );
                         if let Some(telemetry) = &state_telemetry {
                             telemetry.event(CandidateEvent::PeerConnected {
                                 peer: candidate_peer(peer),

@@ -944,6 +944,27 @@ pub(super) fn observe_selected_pair_changes(
     Ok(())
 }
 
+/// The peer connection reported `Connected` (a `connection-state` notification). Outside a
+/// recovery that is the peer's first connect. During one it is the peer coming back: GStreamer
+/// notifies only a change, so this is a transition out of `Failed` or `Disconnected`, and so
+/// proof that the peer reconnected. Completing the recovery here stops its timeout from counting
+/// a reconnected peer as still failing. On GStreamer 1.28 on macOS the selected-pair signal never
+/// fired at all, so three attempts ran out and a ten-second network drop ended the session (#34).
+/// A restart during which the aggregate state stays `Connected` raises no notification; the
+/// selected-pair change still covers it. Returns whether a recovery was completed.
+pub(super) fn peer_connected(
+    peer: PeerConnectionId,
+    observer: &Arc<dyn SessionObserver>,
+    telemetry: Option<&CandidateTelemetry>,
+    recovery: &RecoveryState,
+) -> bool {
+    if complete_recovery(peer, observer, telemetry, recovery) {
+        return true;
+    }
+    observer.on_conn_event(ConnEvent::Connected(peer));
+    false
+}
+
 pub(super) fn complete_recovery(
     peer: PeerConnectionId,
     observer: &Arc<dyn SessionObserver>,
@@ -1720,6 +1741,44 @@ mod tests {
 
         assert!(pipeline.request_restart_ice().unwrap());
         assert_eq!(restart_frames(&mut signal_rx), 2);
+    }
+
+    /// #34: a `Connected` while a recovery attempt is out completes it (budget returned, the
+    /// peer reported restored); outside a recovery it is the plain first connect.
+    #[test]
+    fn a_peer_that_reconnects_during_an_attempt_completes_the_recovery() {
+        let config = crate::media_candidate::CandidateConfig::default();
+        let (pipeline, mut signal_rx, output) = recovery_fixture(config);
+
+        assert!(!peer_connected(
+            PeerConnectionId::Audio,
+            &pipeline.observer,
+            pipeline.telemetry.as_ref(),
+            &pipeline.recovery,
+        ));
+
+        assert!(pipeline.request_restart_ice().unwrap());
+        assert_eq!(pipeline.recovery.attempts.load(Ordering::SeqCst), 1);
+        assert!(peer_connected(
+            PeerConnectionId::Audio,
+            &pipeline.observer,
+            pipeline.telemetry.as_ref(),
+            &pipeline.recovery,
+        ));
+        assert!(!pipeline.recovery.active.load(Ordering::SeqCst));
+        assert_eq!(pipeline.recovery.attempts.load(Ordering::SeqCst), 0);
+        assert!(pipeline.recovery.deadline.lock().unwrap().is_none());
+        let events = output.lock().unwrap().events.clone();
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                CandidateEvent::Recovered {
+                    peer: crate::media_candidate::PeerConnection::Audio
+                }
+            )),
+            "policy hears the peer recovered: {events:?}"
+        );
+        assert_eq!(restart_frames(&mut signal_rx), 1);
     }
 
     /// A TLS server on loopback with a fresh self-signed certificate, returning the port and the
