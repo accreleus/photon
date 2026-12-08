@@ -10,6 +10,13 @@
 #   2. no `std::time::Instant` / `SystemTime` in `core/src` outside `core/src/timing.rs`: std's clock panics
 #      in a browser, so core takes its clock from `crate::timing`. A file that must speak std's
 #      type (file modification times) says so on the line with `// std-clock: <why>`.
+#   3. no std `Mutex` / `RwLock` in browser-built code outside `core/src/sync.rs`: a contended
+#      std lock traps on the browser's page thread, so core and the shell take their locks from
+#      `core::sync` (the native-only media, WebTransport and platform backends are exempt).
+#      Line-based: a `use std::sync::{` list wrapped over lines is not seen. The `web-threads`
+#      wrapper itself is compiled by `scripts/check/check-photon-web.sh`.
+#   4. the shell's model and screens (`shells/photon`, stub platform, with `fixtures`) for the
+#      same target: clippy -D warnings, as the browser build links them
 #
 # Needs the `wasm32-unknown-unknown` target for the pinned toolchain:
 #   rustup target add wasm32-unknown-unknown --toolchain 1.100.0
