@@ -157,6 +157,11 @@ pub fn fake_live_session() -> SessionRecord {
 
 /// The Account page on `ui`'s section over the made-up account.
 pub fn account_frame(ui: &AccountUi) -> Screen {
+    account_frame_on(ui, crate::device::Form::Mac)
+}
+
+/// The Account page as `form` builds it (its device names, its TV rows).
+fn account_frame_on(ui: &AccountUi, form: crate::device::Form) -> Screen {
     let state = fake_account_state();
     let library = LibraryState::Ready {
         items: fake_items(),
@@ -173,7 +178,7 @@ pub fn account_frame(ui: &AccountUi) -> Screen {
         hud_notice: None,
         swap_ab: false,
         launch_fullscreen: true,
-        form: crate::device::Form::Mac,
+        form,
         couch: false,
         now_ms: NOW_MS,
         stream_live: false,
@@ -249,6 +254,14 @@ pub fn account_fixtures() -> Vec<Fixture> {
         account_frame(&revoke),
         Focused::Element(account::CONFIRM_CANCEL),
     ));
+    // Sign out of this Mac, asked first (the Devices page's own card).
+    let mut sign_out = on(Section::Devices);
+    sign_out.dialog = Some(DialogState::SignOutHere);
+    out.push(fixture(
+        "account-signout-confirm",
+        account_frame(&sign_out),
+        Focused::Element(account::CONFIRM_CANCEL),
+    ));
     let mut end = on(Section::Sessions);
     end.dialog = Some(DialogState::EndSession(Uuid::from_u128(0x5E55)));
     out.push(fixture(
@@ -300,4 +313,20 @@ pub fn account_fixtures() -> Vec<Fixture> {
         Focused::Element("account.section.devices"),
     ));
     out
+}
+
+/// The Account fixtures a form variant draws (`fixtures::form_variants`): the devices and
+/// sessions sections and the sign-out confirm, built for `form` rather than the Mac.
+pub fn account_screen_on(base: &str, form: crate::device::Form) -> Option<Screen> {
+    let ui = match base {
+        "account-devices" => on(Section::Devices),
+        "account-sessions" => on(Section::Sessions),
+        "account-signout-confirm" => {
+            let mut ui = on(Section::Devices);
+            ui.dialog = Some(DialogState::SignOutHere);
+            ui
+        }
+        _ => return None,
+    };
+    Some(account_frame_on(&ui, form))
 }

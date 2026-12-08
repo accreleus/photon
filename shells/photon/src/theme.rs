@@ -1607,3 +1607,8 @@ mod beam_readers_tests;
 #[cfg(test)]
 #[path = "motion_audit_tests.rs"]
 mod motion_audit_tests;
+
+// The kit's guardrails over the view sources (#13).
+#[cfg(test)]
+#[path = "guardrails_tests.rs"]
+mod guardrails_tests;

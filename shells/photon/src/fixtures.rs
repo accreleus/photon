@@ -923,6 +923,11 @@ pub const WINDOW_W: f32 = 1120.0;
 pub const WINDOW_H: f32 = 700.0;
 
 pub fn all() -> Vec<Fixture> {
+    with_form_variants(base_fixtures())
+}
+
+/// Every fixture drawn in its own form (the Mac's, or Couch mode's TV).
+fn base_fixtures() -> Vec<Fixture> {
     let entry = |address: &str, error: Option<&str>| {
         Screen::AddServer(AddServer {
             address: address.to_owned(),
@@ -2111,6 +2116,120 @@ pub fn all() -> Vec<Fixture> {
     .chain(account::account_fixtures())
     .chain(couch_fixtures())
     .collect()
+}
+
+/// The fixtures drawn again on another form (#13: the screens the owner's decisions touch, on
+/// every form): (base fixture, the form suffixes it is drawn at). A suffix is `-pad`, `-phone`
+/// or `-tv`, then optionally the window (`-wNNN`, `-hNNN`: see [`form`]). The screens are the
+/// HUD (pill, bar, shelf), the loader and its failure cards, the library and the Account's
+/// devices and sessions.
+///
+/// A phone is held landscape throughout (852 x 393 points, an iPhone 15). Every combination exists on every form (the TV has an Account page too).
+const FORM_VARIANTS: &[(&str, &[&str])] = &[
+    ("hud-pill-bottom", SESSION_FORMS),
+    ("hud-bar", SESSION_FORMS),
+    ("hud-shelf-games", SESSION_FORMS),
+    ("loader-step-2", SESSION_FORMS),
+    ("loader-stalled", SESSION_FORMS),
+    ("loader-failure", SESSION_FORMS),
+    ("lifecycle-taken-over", SESSION_FORMS),
+    ("lifecycle-host-lost", SESSION_FORMS),
+    ("library-loaded", PAGE_FORMS),
+    ("account-devices", PAGE_FORMS),
+    ("account-sessions", PAGE_FORMS),
+    ("account-signout-confirm", PAGE_FORMS),
+];
+
+/// Pad, a phone held landscape, TV.
+const SESSION_FORMS: &[&str] = &["-pad", "-phone-w852-h393", "-tv"];
+/// Pad, a phone held landscape (upright, the Account's sidebar leaves its page one column wide:
+/// the touch forms are landscape, `screens::centered`), TV.
+const PAGE_FORMS: &[&str] = &["-pad", "-phone-w852-h393", "-tv"];
+
+/// `fixtures` and, after them, [`FORM_VARIANTS`]: each a copy of its base under a new name.
+fn with_form_variants(mut fixtures: Vec<Fixture>) -> Vec<Fixture> {
+    let mut variants = Vec::new();
+    for (base, suffixes) in FORM_VARIANTS {
+        let found = fixtures
+            .iter()
+            .find(|f| f.name == *base)
+            .unwrap_or_else(|| panic!("no fixture {base} to draw on another form"));
+        for suffix in *suffixes {
+            let name: &'static str = Box::leak(format!("{base}{suffix}").into_boxed_str());
+            // Account's rows and device names are the form's, so the page is built again for it.
+            let screen = account::account_screen_on(base, form(name))
+                .unwrap_or_else(|| found.screen.clone());
+            variants.push(Fixture {
+                name,
+                screen,
+                focused: found.focused,
+                art: found.art,
+            });
+        }
+    }
+    fixtures.extend(variants);
+    fixtures
+}
+
+/// The segment of `name` that follows its last `-` and starts with `mark` (`w`, `h`), as a
+/// number.
+fn size_suffix(name: &str, mark: char) -> Option<f32> {
+    let (_, tail) = name.rsplit_once('-')?;
+    tail.strip_prefix(mark)?.parse().ok()
+}
+
+/// A name without its `-hNNN` and then `-wNNN` window suffixes.
+fn without_window(name: &str) -> &str {
+    let mut name = name;
+    for mark in ['h', 'w'] {
+        if size_suffix(name, mark).is_some() {
+            name = name.rsplit_once('-').map_or(name, |(head, _)| head);
+        }
+    }
+    name
+}
+
+/// The window width a fixture is drawn at: its `-wNNN` suffix (`...-phone-w852-h393`).
+pub fn window_width(name: &str) -> Option<f32> {
+    size_suffix(without_height(name), 'w')
+}
+
+/// The window height a fixture is drawn at: its `-hNNN` suffix.
+pub fn window_height(name: &str) -> Option<f32> {
+    size_suffix(name, 'h')
+}
+
+fn without_height(name: &str) -> &str {
+    if size_suffix(name, 'h').is_some() {
+        name.rsplit_once('-').map_or(name, |(head, _)| head)
+    } else {
+        name
+    }
+}
+
+/// The form a fixture is drawn in: Couch mode's `couch-*` and a `-tv` name the TV form, `-pad`
+/// an iPad, `-phone` an iPhone (each before any window suffix), anything else the Mac.
+pub fn form(name: &str) -> crate::device::Form {
+    use crate::device::Form;
+    if is_couch(name) {
+        return Form::Tv;
+    }
+    let stem = without_window(name);
+    if stem.ends_with("-tv") {
+        Form::Tv
+    } else if stem.ends_with("-pad") {
+        Form::Pad
+    } else if stem.ends_with("-phone") {
+        Form::Phone
+    } else {
+        Form::Mac
+    }
+}
+
+/// Whether the fixture is a form variant (`-pad`, `-phone`, `-tv`): dark only, not in the
+/// committed light set.
+pub fn is_form_variant(name: &str) -> bool {
+    !is_couch(name) && form(name) != crate::device::Form::Mac
 }
 
 /// What the couch sign-in fixture's password holds (made up; drawn masked).

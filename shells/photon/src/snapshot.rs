@@ -184,7 +184,10 @@ pub fn committed_light(fixture: &str) -> bool {
         "loader-step-2",
         "hud-bar",
     ];
-    KEY.contains(&fixture) || fixture.starts_with("account-")
+    // A form variant (`-pad`, `-phone`, `-tv`) is dark only: the set shows each screen on the
+    // other forms, not in both themes.
+    !fixtures::is_form_variant(fixture)
+        && (KEY.contains(&fixture) || fixture.starts_with("account-"))
 }
 
 /// Whether the light file of `stem` (a fixture's name, `-t135` after it for the largest-text
@@ -285,7 +288,9 @@ pub fn render_all(out_dir: &Path, only: Option<&str>, lights: Lights) -> Result<
                 let glass = !crate::glass::take_frame().is_empty();
                 // §6: session surfaces are dark in both themes, so their light file is the dark one;
                 // so is Couch mode's (the TV form is dark only).
-                if fixture.screen.is_session() || fixtures::is_couch(fixture.name) {
+                if fixture.screen.is_session()
+                    || fixtures::form(fixture.name) == crate::device::Form::Tv
+                {
                     match (system, &dark_image) {
                         (Appearance::Dark, _) => dark_image = Some(image.clone()),
                         (Appearance::Light, Some(dark)) if *dark != image => {
@@ -358,7 +363,8 @@ fn shoot(
     }
     let (width, height) = image.dimensions();
     let wide = window_width(name);
-    if (width, height) != (wide as u32 * PIXEL_SCALE, HEIGHT as u32 * PIXEL_SCALE) {
+    let tall = window_height(name);
+    if (width, height) != (wide as u32 * PIXEL_SCALE, tall as u32 * PIXEL_SCALE) {
         bail!("{name}: captured {width}x{height}");
     }
     let distinct_colors = distinct_colors(&image);
@@ -584,9 +590,13 @@ fn game_art(art: FixtureArt, game: &screens::Game) -> Result<Art> {
 /// The window a fixture is drawn in: [`WIDTH`], or `NNN` points for a name ending `-wNNN` (the
 /// strip at a narrower window: `scripts/check/check-photon-macos.sh` takes the width from it).
 pub fn window_width(name: &str) -> f32 {
-    name.rsplit_once("-w")
-        .and_then(|(_, points)| points.parse::<f32>().ok())
-        .unwrap_or(WIDTH)
+    fixtures::window_width(name).unwrap_or(WIDTH)
+}
+
+/// The window's height: [`HEIGHT`], or `NNN` points for a name ending `-hNNN` (after any `-wNNN`:
+/// a phone's `-phone-w852-h393`; the check script takes it from the name too).
+pub fn window_height(name: &str) -> f32 {
+    fixtures::window_height(name).unwrap_or(HEIGHT)
 }
 
 fn capture(
@@ -605,11 +615,14 @@ fn capture(
     let slot = std::rc::Rc::clone(&focus_slot);
     let wide = window_width(fixture.name);
     let keyboard = fixtures::keyboard(fixture.name);
-    let couch = fixtures::is_couch(fixture.name);
-    let layout = if couch {
-        crate::theme::Layout::of(crate::device::Form::Tv, wide, HEIGHT)
-    } else {
+    let tall = window_height(fixture.name);
+    let form = fixtures::form(fixture.name);
+    // Couch mode and a `-tv` form variant: the TV layout, its chrome, dark only.
+    let couch = form == crate::device::Form::Tv;
+    let layout = if form == crate::device::Form::Mac {
         crate::theme::Layout::DESKTOP
+    } else {
+        crate::theme::Layout::of(form, wide, tall)
     }
     .with_text(text);
     // Before the `Ui` is made: Couch mode's chrome reads lengths at this layout.
@@ -626,7 +639,7 @@ fn capture(
     // The open shelf's content depth, as the first draw measures it.
     let shelf: std::rc::Rc<std::cell::Cell<Option<f64>>> = Default::default();
     let measured = std::rc::Rc::clone(&shelf);
-    let handle = cx.open_window(size(px(wide), px(HEIGHT)), move |_, app: &mut App| {
+    let handle = cx.open_window(size(px(wide), px(tall)), move |_, app: &mut App| {
         // What the frame draws in, settled before the `Ui` (the beam's appearance) is made.
         let appearance = crate::theme::sync(app, system, session);
         let mut actions = Actions::inert();
@@ -636,12 +649,18 @@ fn capture(
         let ui = Ui {
             actions,
             focus: Focus::new(app),
-            chrome: if couch {
-                screens::Chrome::couch()
-            } else {
-                screens::Chrome::macos()
+            chrome: match form {
+                crate::device::Form::Tv => screens::Chrome::couch(),
+                // No traffic lights on a pad or a phone.
+                crate::device::Form::Pad | crate::device::Form::Phone => screens::Chrome::desktop(),
+                _ => screens::Chrome::macos(),
             },
-            form: crate::device::Form::Mac,
+            // Couch mode is the Mac's window with the TV's layout: its model is the Mac's.
+            form: if fixtures::is_couch(fixture.name) {
+                crate::device::Form::Mac
+            } else {
+                form
+            },
             ring: screens::Ring {
                 appearance,
                 strip_faded: match focused {
