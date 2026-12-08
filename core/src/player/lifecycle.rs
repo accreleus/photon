@@ -279,9 +279,11 @@ impl SessionLifecycle {
         let Some(swap) = self.swap_since(fence) else {
             return SwapSignal::NotYet;
         };
-        // A later swap to another app is not this one: this one is over without happening.
+        // A swap to another app is not this one (a record that lags the request, or another
+        // device's swap): wait for this one's own record. The switcher's timeout and the server's
+        // swap budget bound the wait.
         if swap.target_app_id != target {
-            return SwapSignal::Refused(SwapRefusal::Other);
+            return SwapSignal::NotYet;
         }
         match swap.outcome {
             SwapOutcome::InProgress => SwapSignal::InProgress,

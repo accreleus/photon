@@ -6898,8 +6898,9 @@ impl Player {
             return;
         }
         // Only a server-driven end carries a reason; a live record never overwrites one.
+        // First writer wins, as on the server: a later record never replaces a held reason.
         let before = self.state.session_end_reason;
-        self.state.session_end_reason = record.end_reason.or(before);
+        self.state.session_end_reason = before.or(record.end_reason);
         // Losing access is not an error, but the user must be told why the stream ended
         // (control-api.md: a client "reads the session to tell the user why"). Surfaced as a
         // non-retryable `SessionEnded` problem, which a shell shows as a notice (ACC-129).
@@ -7118,6 +7119,9 @@ impl Player {
         }
         // A lost host: the typed `end_reason: host_lost` on the session the reaper failed, or an
         // older server's `host_lost` detail, which it also writes on a session still `running`.
+        // A typed server writes `host_lost` only on the session it fails (amendment 108 erratum),
+        // so a typed live record never starts host-lost recovery from the record; the media
+        // path's own recovery covers a host that drops while the row still reads `running`.
         let (failed_host_lost, live_host_lost) = match &record.launch.lifecycle {
             Some(lifecycle) => (
                 lifecycle.end_reason == Some(SessionEndReason::HostLost),
@@ -7190,7 +7194,8 @@ impl Player {
             progress.app_booting = record.launch.app_booting;
             progress.shader_percent = record.launch.shader_percent;
             // The reveal gate, sticky: the server's `ready_to_reveal`, or an older server's gate
-            // on the client's clock (`legacy_lifecycle::LegacyReveal`).
+            // on the client's clock (`legacy_lifecycle::LegacyReveal`). A typed server's reveal
+            // deadline (180 s, every agent) is its backstop; the client keeps none of its own.
             if !progress.app_presented {
                 let presented = match &record.launch.lifecycle {
                     Some(lifecycle) => lifecycle.ready_to_reveal,

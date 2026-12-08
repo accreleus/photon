@@ -303,7 +303,14 @@ impl Switch {
                     return self.update(SwitchStage::Switching, elapsed, None);
                 }
                 if session.app_id != self.target {
-                    let message = match session.swap_refusal() {
+                    // Only this switch's own refusal is worded: a typed `last_swap` to another app
+                    // is someone else's swap.
+                    let ours = session.progress.lifecycle.as_ref().is_none_or(|server| {
+                        server
+                            .last_swap
+                            .is_none_or(|swap| swap.target_app_id == self.target)
+                    });
+                    let message = match session.swap_refusal().filter(|_| ours) {
                         Some(SwapRefusal::RolledBack {
                             reason: Some(reason),
                         }) => reason,
