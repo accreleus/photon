@@ -15,7 +15,7 @@ use quasar_client_core::control_http::{CertificateReview, ReviewError};
 use quasar_client_core::media_candidate::TrustPolicy;
 
 use crate::page;
-use crate::transport::{self, XhrControlPlane};
+use crate::transport::XhrControlPlane;
 
 /// Builds a server's runtime over `XMLHttpRequest`: core's own player on a worker thread.
 struct WebRuntimes;
@@ -28,7 +28,8 @@ impl RuntimeFactory for WebRuntimes {
         device_key: Option<String>,
     ) -> Result<Rc<dyn Runtime>, String> {
         let control = Arc::new(XhrControlPlane::new(server_url.to_owned()));
-        let artwork = Arc::new(XhrControlPlane::new(server_url.to_owned()));
+        // Artwork is fetched without the token: its 401 is no sign-out.
+        let artwork = Arc::new(XhrControlPlane::new(server_url.to_owned()).without_sign_out());
         let runtime = PlayerRuntime::over(control, trust, device_key)?.with_artwork(artwork);
         Ok(Rc::new(runtime) as Rc<dyn Runtime>)
     }
@@ -98,9 +99,6 @@ impl LiveView {
 
 impl Render for LiveView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if transport::take_signed_out() {
-            page::signed_out();
-        }
         if self.first {
             self.first = false;
             window.on_next_frame(|_, _| page::ready("live"));

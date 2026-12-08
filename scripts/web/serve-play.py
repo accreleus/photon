@@ -109,6 +109,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.route()
 
     def route(self):
+        # Only this machine's names: a page on another name (DNS rebinding) gets nothing,
+        # least of all /__dev/token.
+        host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]")
+        if host not in ("127.0.0.1", "localhost", "::1"):
+            return self.send_error(421, "local names only")
         path = urllib.parse.urlsplit(self.path).path
         if path.startswith("/v1/") or path in ("/v1", "/health"):
             return self.proxy()
@@ -201,8 +206,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if urllib.parse.urlsplit(self.api).hostname in ("127.0.0.1", "localhost", "::1"):
             # fake-quasar's self-signed leaf on this machine; any other --api is verified.
             context = ssl._create_unverified_context()
+        # Redirects are passed back as they are, never followed with the bearer token attached.
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *args, **kwargs):
+                return None
+
+        opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=context), NoRedirect)
         try:
-            with urllib.request.urlopen(request, context=context, timeout=60) as response:
+            with opener.open(request, timeout=60) as response:
                 status, rheaders, data = response.status, response.headers, response.read()
         except urllib.error.HTTPError as error:
             status, rheaders, data = error.code, error.headers, error.read()

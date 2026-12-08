@@ -40,6 +40,7 @@ pub fn start() {
         page::fail(&format!("panic: {info}"));
     }));
     photon::log_line!("photon-web: wasm start at {:.0} ms", page::now_ms());
+    page::watch();
     let platform = Rc::new(gpui_web::WebPlatform::new(true));
     let handle = gpui::Application::with_platform(platform).run_embedded(move |cx: &mut App| {
         photon::theme::install(cx);

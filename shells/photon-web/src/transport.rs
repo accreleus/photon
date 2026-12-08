@@ -38,6 +38,8 @@ pub fn take_signed_out() -> bool {
 #[derive(Debug)]
 pub struct XhrControlPlane {
     base: String,
+    /// A `401` here means the web token is dead (the player's transport, not the artwork's).
+    reports_sign_out: bool,
     limit: Mutex<Option<Duration>>,
     failure: Mutex<Option<TransportFailure>>,
 }
@@ -46,9 +48,16 @@ impl XhrControlPlane {
     pub fn new(base: String) -> Self {
         XhrControlPlane {
             base,
+            reports_sign_out: true,
             limit: Mutex::new(None),
             failure: Mutex::new(None),
         }
+    }
+
+    /// One whose `401`s do not send the person to sign-in.
+    pub fn without_sign_out(mut self) -> Self {
+        self.reports_sign_out = false;
+        self
     }
 
     fn note(&self, failure: Option<TransportFailure>) {
@@ -120,7 +129,7 @@ impl XhrControlPlane {
             .headers
             .iter()
             .any(|(name, _)| name.eq_ignore_ascii_case("authorization"));
-        if status == 401 && authorised {
+        if status == 401 && authorised && self.reports_sign_out {
             SIGNED_OUT.store(true, Ordering::Release);
         }
         Ok(HttpResponse {
