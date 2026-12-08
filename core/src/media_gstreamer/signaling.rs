@@ -219,6 +219,8 @@ pub(super) struct OfferApplier {
     pub(super) offer_in_flight: Arc<AtomicBool>,
     pub(super) queued_offer: Arc<Mutex<Option<(String, u64)>>>,
     pub(super) answer_sent: Arc<AtomicBool>,
+    pub(super) local_candidates: Arc<Mutex<Vec<IceCandidate>>>,
+    pub(super) answers_sent: Arc<AtomicU64>,
 }
 
 /// Serialize answer validation, native local-description scheduling and completion bookkeeping
@@ -480,6 +482,8 @@ impl OfferApplier {
                     let answer_webrtc = webrtc.clone();
                     let answer_applier = remote_applier.clone();
                     let answer_sent = remote_applier.answer_sent.clone();
+                    let answer_candidates = remote_applier.local_candidates.clone();
+                    let answers_sent = remote_applier.answers_sent.clone();
                     let answer_promise = gst::Promise::with_change_func(move |reply| {
                         complete_answer_for_epoch(
                             &answer_driver,
@@ -514,13 +518,17 @@ impl OfferApplier {
                                 // The driver fence remains held through native SLD scheduling and
                                 // answer_sent. Socket replacement and another offer cannot retire
                                 // this epoch between its validation and these effects.
-                                apply_answer_actions(
+                                let sent = apply_answer_actions(
                                     peer,
                                     epoch,
                                     &answer_webrtc,
                                     &answer_tx,
                                     actions,
-                                )
+                                )?;
+                                if sent && answers_sent.fetch_add(1, Ordering::SeqCst) > 0 {
+                                    resend_local_candidates(peer, &answer_tx, &answer_candidates)?;
+                                }
+                                Ok(sent)
                             },
                             |error| {
                                 let _ = answer_fatal.send(answer_failure(peer, error));
@@ -637,6 +645,34 @@ pub(super) fn send_frame(
     signal_tx
         .send(Message::Text(text).into())
         .map_err(|_| anyhow::anyhow!("signaling writer stopped"))
+}
+
+/// After an answer that is not the peer's first (an ICE restart, a re-offer), send every local
+/// candidate again. webrtcbin keeps its ICE credentials across a restart and gathers nothing new,
+/// and the answer carries no candidates of its own (they are trickled), so without this the host
+/// has no address to check after a restart, and its ICE stays `Failed` until the peer is rebuilt
+/// (#61). A host that already has them ignores the repeats. Returns how many went out.
+pub(super) fn resend_local_candidates(
+    peer: PeerConnectionId,
+    signal_tx: &mpsc::UnboundedSender<OutgoingSignal>,
+    cache: &Mutex<Vec<IceCandidate>>,
+) -> anyhow::Result<usize> {
+    let candidates = cache.lock().map(|cache| cache.clone()).unwrap_or_default();
+    for candidate in &candidates {
+        send_frame(
+            signal_tx,
+            SignalingFrame::Ice {
+                candidate: candidate.clone(),
+                pc: outbound_peer(peer),
+            },
+        )?;
+    }
+    crate::log_line!(
+        "photon-gstreamer: {} restart answer: {} local candidates sent again",
+        peer.as_str(),
+        candidates.len()
+    );
+    Ok(candidates.len())
 }
 
 pub(super) fn send_local_actions(
@@ -1662,6 +1698,48 @@ mod tests {
         )
         .unwrap();
         (pipeline, signal_rx, output)
+    }
+
+    /// #61: a restart answer is followed by every candidate the peer gathered, as `ice` frames
+    /// on the peer's own `pc`.
+    #[test]
+    fn a_restart_answer_sends_the_gathered_candidates_again() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let cache = Mutex::new(
+            ["candidate:1 1 UDP 2122260223 192.0.2.10 50000 typ host", "candidate:2 1 UDP 1686052607 198.51.100.7 50000 typ srflx raddr 192.0.2.10 rport 50000"]
+                .iter()
+                .map(|line| IceCandidate {
+                    candidate: (*line).to_owned(),
+                    sdp_mid: Some("video0".to_owned()),
+                    sdp_mline_index: Some(0),
+                })
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(
+            resend_local_candidates(PeerConnectionId::Video, &tx, &cache).unwrap(),
+            2
+        );
+        let mut sent = Vec::new();
+        while let Ok(OutgoingSignal {
+            message: Message::Text(text),
+            ..
+        }) = rx.try_recv()
+        {
+            match serde_json::from_str::<SignalingFrame>(&text).unwrap() {
+                SignalingFrame::Ice { candidate, pc } => {
+                    assert_eq!(pc, outbound_peer(PeerConnectionId::Video));
+                    sent.push(candidate.candidate);
+                }
+                other => panic!("unexpected frame {other:?}"),
+            }
+        }
+        assert_eq!(sent.len(), 2);
+        assert!(sent[0].contains("typ host") && sent[1].contains("typ srflx"));
+        assert_eq!(
+            resend_local_candidates(PeerConnectionId::Video, &tx, &Mutex::new(Vec::new())).unwrap(),
+            0,
+            "nothing gathered, nothing sent"
+        );
     }
 
     fn restart_frames(rx: &mut mpsc::UnboundedReceiver<OutgoingSignal>) -> usize {
