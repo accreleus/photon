@@ -120,8 +120,9 @@ fn an_unknown_group_is_hosted_after_the_known_ones() {
         .collect();
     assert_eq!(
         kickers,
-        vec!["Input", "Mouse", "Gamepad", "Accessibility"],
-        "the known group in place, the unknown one after the card's own controls"
+        vec!["Mouse", "Gamepad", "Accessibility"],
+        "the card's own group first under the card's title (#41), the unknown one after the \
+         card's own controls"
     );
     let ids = input.card_ids();
     let swap = ids
@@ -257,6 +258,49 @@ fn the_region_cards_own_group_says_its_description_once() {
     assert_eq!(
         card(&not_served, Section::Region).card.sub,
         Section::Region.sub_line(Form::Desktop),
+        "no descriptor: the built-in line"
+    );
+}
+
+/// #41, the Input card: its own described group is the card's, so the card says its title and
+/// description once. The group's rows go under the Mouse heading, not under a second "Input".
+#[test]
+fn the_input_cards_own_group_says_its_title_and_description_once() {
+    let mut descriptor = SettingsDescriptor::parse(&fixture("region_input")).unwrap();
+    let description = "Mouse and keyboard behaviour in your games.";
+    for group in &mut descriptor.groups {
+        if group.id == "input" {
+            group.description = Some(description.into());
+        }
+    }
+    let state = state_with(ready(DescribedSettings::Described(descriptor)));
+    let input = card(&state, Section::Input);
+    assert_eq!(input.card.sub, description);
+    let texts: Vec<&str> = input
+        .card
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::Note { text, .. } | Block::Kicker { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(!texts.contains(&description), "{texts:?}");
+    assert!(!texts.contains(&"Input"), "no second title: {texts:?}");
+    // Its rows come first, under the card's own title, ahead of the built-in Keyboard part.
+    let ids = input.card_ids();
+    let first_described = ids
+        .iter()
+        .position(|id| id.starts_with("account.described."));
+    assert!(first_described.is_some(), "{ids:?}");
+    if let Some(keyboard) = ids.iter().position(|id| id == account::INPUT_LAYOUT) {
+        assert!(first_described < Some(keyboard), "{ids:?}");
+    }
+
+    let not_served = state_with(AccountResource::default());
+    assert_eq!(
+        card(&not_served, Section::Input).card.sub,
+        Section::Input.sub_line(Form::Desktop),
         "no descriptor: the built-in line"
     );
 }

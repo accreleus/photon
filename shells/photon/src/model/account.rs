@@ -1618,13 +1618,16 @@ pub fn account_page(input: &AccountInput) -> Account {
     }
 }
 
-/// The card's sub-line: the built-in one, or for Region the description of the group the server
-/// describes it with, which the card then draws once (#41).
+/// The card's sub-line: the built-in one, or for Region and Input the description of the group
+/// the server describes the card with, which the card then draws once (#41).
 fn card_sub(input: &AccountInput, selected: Section) -> String {
-    let described = (selected == Section::Region)
-        .then(|| input.account.described_settings())
-        .flatten()
-        .and_then(|d| d.group("region"))
+    let group = match selected {
+        Section::Region => Some("region"),
+        Section::Input => Some("input"),
+        _ => None,
+    };
+    let described = group
+        .and_then(|id| input.account.described_settings()?.group(id))
         .and_then(described::card_sub);
     described.map_or_else(|| selected.sub_line(input.form).to_owned(), str::to_owned)
 }
@@ -2052,6 +2055,12 @@ fn input_section(input: &AccountInput) -> Vec<Block> {
             "your input settings",
         ));
     }
+    let described = input.account.described_settings();
+    // The card's own group first, right under the card's title and sub-line, which say its title
+    // and description (#41, `card_sub`); every built-in part after it keeps its own heading.
+    if let Some(group) = described.and_then(|d| d.group("input")) {
+        blocks.extend(described::group_blocks(group, shown.as_ref(), busy, false));
+    }
     if let Some(shown) = &shown {
         if let Some(install) = &shown.default_input.keyboard {
             blocks.push(Block::Kicker {
@@ -2087,13 +2096,9 @@ fn input_section(input: &AccountInput) -> Vec<Block> {
             });
         }
     }
-    let described = input.account.described_settings();
     // A value the descriptor lists is drawn by its described control (client rule 5).
     let built_in =
         |field| !described.is_some_and(|d| d.describes(SettingBinding::RegionInput(field)));
-    if let Some(group) = described.and_then(|d| d.group("input")) {
-        blocks.extend(described::group_blocks(group, shown.as_ref(), busy, true));
-    }
     let value = |pick: fn(&RegionInput) -> Option<bool>| shown.as_ref().and_then(pick);
     let mouse = [
         RegionInputField::MatchCursor,
