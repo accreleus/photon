@@ -189,15 +189,20 @@ async function compile(url) {
 // `?transport=webtransport` asks for WebTransport for this tab (as the web client's switch does);
 // `?transport=webrtc` drops it. Off by default: the session plays WebRTC.
 const TRANSPORT_KEY = "quasar.play.transport";
-if (params.get("transport") === "webtransport") sessionStorage.setItem(TRANSPORT_KEY, "webtransport");
-else if (params.has("transport")) sessionStorage.removeItem(TRANSPORT_KEY);
+try {
+  if (params.get("transport") === "webtransport") sessionStorage.setItem(TRANSPORT_KEY, "webtransport");
+  else if (params.has("transport")) sessionStorage.removeItem(TRANSPORT_KEY);
+} catch {
+  // No storage here (blocked): the switch is simply off.
+}
 
 /** With the switch on: whether this browser can play WebTransport media (WebTransport with
  *  datagrams, WebCodecs H.264 and Opus); its answer, or null. */
 async function probeWebTransport() {
-  if (sessionStorage.getItem(TRANSPORT_KEY) !== "webtransport") return null;
-  if (typeof WebTransport !== "function" || typeof VideoDecoder !== "function" || typeof AudioDecoder !== "function") return null;
   try {
+    if (sessionStorage.getItem(TRANSPORT_KEY) !== "webtransport") return null;
+    if (typeof WebTransport !== "function" || !("datagrams" in WebTransport.prototype)) return null;
+    if (typeof VideoDecoder !== "function" || typeof AudioDecoder !== "function") return null;
     const [video, audio] = await Promise.all([
       VideoDecoder.isConfigSupported({ codec: "avc1.64002a", optimizeForLatency: true }),
       AudioDecoder.isConfigSupported({ codec: "opus", sampleRate: 48000, numberOfChannels: 2 }),
