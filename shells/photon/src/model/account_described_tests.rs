@@ -231,3 +231,32 @@ fn a_described_press_saves_through_the_typed_update() {
         "only the changed value is sent"
     );
 }
+
+/// #41: the Region card's own group says its description once, as the card's sub-line, not again
+/// as the first block. A group sharing a card keeps its heading and description above its rows.
+#[test]
+fn the_region_cards_own_group_says_its_description_once() {
+    let state = state_with(ready(described("region_input")));
+    let region = card(&state, Section::Region);
+    let description = "Used by your games from your next launch.";
+    assert_eq!(region.card.sub, description);
+    let notes: Vec<&String> = region
+        .card
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::Note { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !notes.iter().any(|text| text.as_str() == description),
+        "{notes:?}"
+    );
+    let not_served = state_with(AccountResource::default());
+    assert_eq!(
+        card(&not_served, Section::Region).card.sub,
+        Section::Region.sub_line(Form::Desktop),
+        "no descriptor: the built-in line"
+    );
+}

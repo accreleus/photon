@@ -1610,12 +1610,23 @@ pub fn account_page(input: &AccountInput) -> Account {
         sections,
         card: Card {
             title: selected.label().to_owned(),
-            sub: selected.sub_line(input.form).to_owned(),
+            sub: card_sub(input, selected),
             blocks,
         },
         dialog: dialog(input),
         layout: AccountLayout::Split,
     }
+}
+
+/// The card's sub-line: the built-in one, or for Region the description of the group the server
+/// describes it with, which the card then draws once (#41).
+fn card_sub(input: &AccountInput, selected: Section) -> String {
+    let described = (selected == Section::Region)
+        .then(|| input.account.described_settings())
+        .flatten()
+        .and_then(|d| d.group("region"))
+        .and_then(described::card_sub);
+    described.map_or_else(|| selected.sub_line(input.form).to_owned(), str::to_owned)
 }
 
 fn note(text: impl Into<String>, tone: Tone) -> Block {

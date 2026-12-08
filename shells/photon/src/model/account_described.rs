@@ -199,8 +199,9 @@ fn number_fallback(min: f64, max: f64) -> f64 {
     }
 }
 
-/// The rows of one described group. `heading`: the group's title goes above its rows (a group
-/// sharing a card with other controls); the card's own group goes without one.
+/// The rows of one described group. `heading`: the group's title and description go above its
+/// rows (a group sharing a card with other controls); the card's own group goes without either,
+/// because the card's title and sub-line already say them (#41, [`card_sub`]).
 pub fn group_blocks(
     group: &SettingsGroup,
     shown: Option<&RegionInput>,
@@ -213,13 +214,23 @@ pub fn group_blocks(
             text: group.title.clone(),
         });
     }
-    if let Some(description) = &group.description {
+    if let Some(description) = group.description.as_ref().filter(|_| heading) {
         blocks.push(note(description.clone(), Tone::Muted));
     }
     for field in &group.fields {
         blocks.push(field_block(field, shown, busy));
     }
     blocks
+}
+
+/// The sub-line of a card whose own group the server describes: the group's description, the
+/// server's words for it, when it has one (#41).
+pub fn card_sub(group: &SettingsGroup) -> Option<&str> {
+    group
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
 }
 
 fn field_block(field: &SettingsField, shown: Option<&RegionInput>, busy: bool) -> Block {
