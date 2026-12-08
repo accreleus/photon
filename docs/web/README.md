@@ -268,7 +268,11 @@ default: without the switch nothing changes.
   59/60 fps p50/p95, about 5 Mbps; 1,044 frames presented of 1,050 decoded over 19 s, 6 dropped,
   no keyframe waits after the first; Opus playing (1,751 packets, none concealed); input over the
   control stream; round trip 3–16 ms; End session returns the summary card. The agent logged its
-  feedback loop closing at the first estimate and no NACKs or losses.
+  feedback loop closing at the first estimate and no NACKs or losses. A 75 s run hands-off: 60 fps
+  throughout, round trip 1 ms once settled, the page's timer never more than 20 ms late. A run
+  during another test's network cut on this Mac: the picture stopped 43 s in, the agent ended the
+  WebTransport media, the page called the stream lost and fell back to WebRTC
+  (`transport.fallback` `stream_lost`), and the picture came back on the `<video>`.
 - **Known limits.** The machine ticks on a page timer, which a hidden tab slows to about once a
   second: feedback and pings stall there and the stream may be called lost and fall back to
   WebRTC (a worker clock, as the web client's, is the fix). A pad sample that carries buttons

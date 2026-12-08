@@ -106,6 +106,8 @@ export class WtSession {
     this.lastStats = null;
     this.audioHeld = false;
     this.inputs = 0;
+    this.worstTick = 0;
+    this.lastTick = 0;
     this.media = createWtMedia({
       canvas: canvasElement(),
       report: (kind, ...fields) => this.mediaReport(kind, ...fields),
@@ -122,6 +124,7 @@ export class WtSession {
   async connect() {
     if (this.closed) return;
     this.attempts += 1;
+    console.info(`photon-web: WebTransport connect, attempt ${this.attempts}`);
     let wt;
     try {
       const hashes = this.coords.certHashes.map((h) => ({ algorithm: h.algorithm, value: base64Bytes(h.value) }));
@@ -157,8 +160,17 @@ export class WtSession {
       void this.readControl(wt, stream.readable.getReader());
       void this.readDatagrams(wt, dg.readable.getReader());
       clearInterval(this.ticker);
+      this.lastTick = performance.now();
       this.ticker = setInterval(() => {
-        if (!this.closed && wt === this.connection) this.glue.photon_wt_tick(this.gen);
+        if (this.closed || wt !== this.connection) return;
+        const at = performance.now();
+        const gap = at - this.lastTick;
+        this.lastTick = at;
+        if (gap > this.worstTick) this.worstTick = gap;
+        // The machine's clock is this timer: a long gap stalls feedback and pings (the agent reads
+        // that as congestion). Said once per stall, for diagnosis.
+        if (gap > 500) console.warn(`photon-web: the WebTransport tick stalled ${Math.round(gap)} ms (hidden: ${document.hidden})`);
+        this.glue.photon_wt_tick(this.gen);
       }, TICK_MS);
     } catch (error) {
       clearTimeout(timer);
@@ -189,11 +201,15 @@ export class WtSession {
     try {
       for (;;) {
         const { value, done } = await reader.read();
-        if (done || this.closed || wt !== this.connection) return;
+        if (done || this.closed || wt !== this.connection) {
+          if (!this.closed) console.warn(`photon-web: the WebTransport datagram reader ended (done: ${done})`);
+          return;
+        }
         this.glue.photon_wt_datagram(this.gen, value);
       }
-    } catch {
+    } catch (error) {
       // The connection's close says why (`connectionClosed`).
+      if (!this.closed) console.warn(`photon-web: the WebTransport datagram reader failed: ${error?.message ?? error}`);
     }
   }
 
@@ -279,6 +295,7 @@ export class WtSession {
     // For checks and diagnosis: what the path has done so far (`<html data-photon-wt>`).
     document.documentElement.dataset.photonWt = JSON.stringify({
       ...counters, inputs: this.inputs, datagrams: machine?.datagrams ?? 0, rttMs: machine?.rttMs ?? null,
+      worstTickMs: Math.round(this.worstTick), hidden: document.hidden,
     });
     if (!last || now.at <= last.at) return;
     const seconds = (now.at - last.at) / 1000;
@@ -317,6 +334,7 @@ export class WtSession {
   drop(code = 0, reason = "") {
     clearInterval(this.ticker);
     const wt = this.connection;
+    if (wt) console.info(`photon-web: closing the WebTransport connection (code ${code})`);
     this.connection = null;
     this.writer = null;
     this.datagramWriter = null;

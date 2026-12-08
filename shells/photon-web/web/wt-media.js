@@ -300,7 +300,7 @@ export function createWtMedia(deps) {
         wantKey("late");
       }
       const timestamp = chunkTimestampUs(u.ts90k);
-      if (u.keyframe && !skipArmed) rearmAt ??= timestamp;
+      if ((u.keyframe || (u.recovery && needKey)) && !skipArmed) rearmAt ??= timestamp;
       if (needKey && !u.keyframe) {
         // A recovery frame refreshes the picture, but only on a decoder that has a picture to refresh.
         // §Loss recovery 6: for the wait it is a keyframe: given as a delta, it ends the wait.
