@@ -2,7 +2,7 @@
 //! `/play` document Quasar's control plane serves beside the React app. See README.md.
 //!
 //! - `page`: what the module reports to the bootstrap (ready, fail, signed out);
-//! - `fonts`: the faces, compiled in;
+//! - `fonts`: the faces, fetched by the bootstrap as separate assets;
 //! - `fixture` (feature `fixtures`): `?fixture=NAME`, one fixed screen state;
 //! - `live`: the app model over this origin's control plane, signed in with the web app's token.
 #![cfg(target_family = "wasm")]

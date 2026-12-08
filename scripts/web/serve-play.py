@@ -88,7 +88,8 @@ DEV_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>
 class Handler(http.server.SimpleHTTPRequestHandler):
     server_version = "serve-play"
     extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map,
-                      ".wasm": "application/wasm", ".js": "text/javascript", ".mjs": "text/javascript"}
+                      ".wasm": "application/wasm", ".js": "text/javascript", ".mjs": "text/javascript",
+                      ".ttf": "font/ttf"}
 
     def __init__(self, *args, root, api, token, report, api_cafile, **kwargs):
         self.root, self.api, self.token, self.report = root, api, token, report

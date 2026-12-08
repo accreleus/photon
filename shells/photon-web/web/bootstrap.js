@@ -6,8 +6,8 @@
 // here (a panic, a wasm trap, a lost GPU device or WebGL context). A download that fails with a
 // network error falls back for this visit alone.
 //
-// @GLUE@, @WASM@, @WORKER@, @ROUTES@, @MEDIA@ and @FIXTURES@ are filled in by scripts/web/build-play.sh with the hashed
-// /play/assets/ URLs.
+// @GLUE@, @WASM@, @WORKER@, @ROUTES@, @MEDIA@, @FONTS@ and @FIXTURES@ are filled in by
+// scripts/web/build-play.sh with the hashed /play/assets/ URLs.
 import {
   CLASSIC_KEY, classicPath, loginPath, webToken, TOKEN_KEY, EXPIRES_KEY, USER_KEY,
 } from "@ROUTES@";
@@ -15,6 +15,8 @@ import * as media from "@MEDIA@";
 
 const GLUE = "@GLUE@";
 const WASM = "@WASM@";
+// The faces the canvas draws with: separate assets, so the module carries none (src/fonts.rs).
+const FONTS = "@FONTS@".split(" ").filter(Boolean);
 // The worker script every thread starts from; the module reads it from here.
 globalThis.photonPlay = Object.freeze({ worker: "@WORKER@" });
 
@@ -167,7 +169,37 @@ async function probeRenderer() {
   return null;
 }
 
+/** A download that answers with an error status fails like a network error. */
+async function download(url) {
+  const response = await fetch(url);
+  if (!response.ok) throw new TypeError(`${url}: HTTP ${response.status}`);
+  return response;
+}
+
+/** Compile the module from its download as the bytes arrive (the server sends
+ *  `application/wasm`), else from the whole download. */
+async function compile(url) {
+  const response = await download(url);
+  if (WebAssembly.compileStreaming) {
+    try {
+      return await WebAssembly.compileStreaming(response.clone());
+    } catch (error) {
+      if (error instanceof WebAssembly.CompileError) throw error;
+      // A wrong content type (a proxy, a local server): compile the bytes instead.
+    }
+  }
+  return WebAssembly.compile(await response.arrayBuffer());
+}
+
 async function boot() {
+  // Everything the player needs starts at once: the module compiles and the faces download while
+  // the renderer probe runs (each was preloaded by play.html already).
+  const glueLoad = import(GLUE);
+  const moduleLoad = compile(WASM);
+  const fontsLoad = Promise.all(FONTS.map(async (url) => (await download(url)).arrayBuffer()));
+  // Settled below or abandoned with the page: never an unhandled rejection (which would read as
+  // a module this browser cannot compile).
+  for (const pending of [glueLoad, moduleLoad, fontsLoad]) pending.catch(() => {});
   const renderer = await probeRenderer();
   if (!renderer) {
     fallBack("no WebGPU or WebGL2", "browser");
@@ -176,9 +208,11 @@ async function boot() {
   document.documentElement.dataset.photonProbe = renderer;
   if (leaving) return;
   try {
-    const glue = await import(GLUE);
+    const [glue, module, fonts] = await Promise.all([glueLoad, moduleLoad, fontsLoad]);
+    if (leaving) return;
+    globalThis.photonFonts = fonts;
     media.install(glue);
-    await glue.default({ module_or_path: WASM });
+    await glue.default({ module_or_path: module });
     media.start(glue);
   } catch (error) {
     // A module this browser cannot compile or link is for good; a failed download is not.
