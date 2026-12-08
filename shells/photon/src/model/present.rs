@@ -217,13 +217,43 @@ impl Identities {
         }
     }
 
-    /// `text` with every known identity replaced, longest first.
+    /// `text` with every known identity replaced, longest first, in any letter case: a saved
+    /// `https://Quasar.Example` is quoted by an HTTP error as `https://quasar.example`.
     pub(super) fn hide(&self, text: &str) -> String {
         let mut known: Vec<&String> = self.known.iter().collect();
         known.sort_by_key(|k| std::cmp::Reverse(k.len()));
-        known.iter().fold(text.to_owned(), |text, k| {
-            text.replace(k.as_str(), HIDDEN_SERVER)
-        })
+        known
+            .iter()
+            .fold(text.to_owned(), |text, k| replace_ignoring_case(&text, k))
+    }
+}
+
+/// `text` with every ASCII-case-insensitive occurrence of `needle` replaced by [`HIDDEN_SERVER`].
+fn replace_ignoring_case(text: &str, needle: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let needle = needle.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut rest = 0;
+    // ASCII lowercasing keeps every byte offset, so positions in `lower` are positions in `text`.
+    for (at, _) in lower.match_indices(needle.as_str()) {
+        if at < rest {
+            continue;
+        }
+        out.push_str(&text[rest..at]);
+        out.push_str(HIDDEN_SERVER);
+        rest = at + needle.len();
+    }
+    out.push_str(&text[rest..]);
+    out
+}
+
+impl Identities {
+    /// Learn a saved server's name only when it reads as an address (a host or a URL): a name
+    /// like `lab` would otherwise be cut out of every word that contains it.
+    pub(super) fn learn_name(&mut self, name: &str) {
+        if name.contains(['.', ':', '/']) {
+            self.learn(name);
+        }
     }
 }
 
@@ -345,7 +375,28 @@ pub(super) fn mask_identity(screen: Screen, mut identities: Identities) -> Scree
                     home.notice = hide_opt(&home.notice);
                 }
                 Page::Game(game) => game.notice = hide_opt(&game.notice),
-                Page::Account(_) => {}
+                Page::Account(account) => {
+                    // A resource that failed to load quotes its transport error, URL included.
+                    for block in &mut account.card.blocks {
+                        match block {
+                            super::account::Block::Note { text, .. } => *text = hide(text),
+                            super::account::Block::Identity {
+                                name, hint, line, ..
+                            } => {
+                                *name = hide(name);
+                                *hint = hide(hint);
+                                *line = hide(line);
+                            }
+                            super::account::Block::Facts { facts }
+                            | super::account::Block::Stats { stats: facts } => {
+                                for (_, value) in facts.iter_mut() {
+                                    *value = hide(value);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
             }
             Screen::Frame(frame)
         }
@@ -361,6 +412,7 @@ pub(super) fn mask_identity(screen: Screen, mut identities: Identities) -> Scree
             if let Some(card) = session.failure.as_mut() {
                 card.failure.detail = hide_opt(&card.failure.detail);
                 card.failure.message = hide(&card.failure.message);
+                card.failure.log_tail = hide_opt(&card.failure.log_tail);
             }
             Screen::Session(session)
         }
