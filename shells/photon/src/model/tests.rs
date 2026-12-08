@@ -1641,6 +1641,7 @@ fn the_capability_report_decodes_what_the_device_says() {
         Decoders::Nothing,
         Decoders::VideoToolbox,
         Decoders::Hardware(crate::device::HardwareProbe(h264_only)),
+        Decoders::Browser,
     ] {
         let store = Store::new();
         let mut rig = Rig::new(&store, TableReviewer::default().offering(A, 1));
@@ -1671,6 +1672,10 @@ fn the_capability_report_decodes_what_the_device_says() {
             Decoders::VideoToolbox | Decoders::Hardware(_) => {
                 assert!(report.codecs().h264);
                 assert_eq!(report.decode_heights()[0], 2160);
+            }
+            Decoders::Browser => {
+                assert!(report.codecs().h264);
+                assert!(!report.codecs().hevc);
             }
         }
     }

@@ -64,6 +64,21 @@ pub fn ready(what: &str) {
     emit("photon:ready", what);
 }
 
+/// A session is on screen (`<html data-photon-session>`), or no longer is.
+pub fn mark_session(on: bool) {
+    let Some(root) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.document_element())
+    else {
+        return;
+    };
+    let _ = if on {
+        root.set_attribute("data-photon-session", "")
+    } else {
+        root.remove_attribute("data-photon-session")
+    };
+}
+
 /// The library has its titles on screen (the "usable library" the measurements time).
 pub fn library_ready() {
     let Some(root) = web_sys::window()

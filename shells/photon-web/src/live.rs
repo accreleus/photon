@@ -34,8 +34,30 @@ impl RuntimeFactory for WebRuntimes {
         Ok(Rc::new(runtime) as Rc<dyn Runtime>)
     }
 
+    /// None yet (a browser engine is the next stage): only with feature `fake-engine`.
     fn media_engine(&self) -> bool {
-        false
+        photon::runtime::has_media_engine()
+    }
+}
+
+/// The browser as a device: the desktop form, and the browser's decoders behind WebRTC.
+struct WebDevice;
+
+impl photon::model::Device for WebDevice {
+    fn facts(&self) -> Option<photon::device::DeviceFacts> {
+        None
+    }
+
+    fn decoders(&self) -> photon::device::Decoders {
+        photon::device::Decoders::Browser
+    }
+
+    fn pyrowave_decoder(&self) -> photon::device::PyroWaveDecoder {
+        photon::device::PyroWaveDecoder::NotYet
+    }
+
+    fn form(&self) -> photon::device::Form {
+        photon::device::Form::Desktop
     }
 }
 
@@ -55,6 +77,7 @@ pub struct LiveView {
     focus: Focus,
     first: bool,
     library_seen: bool,
+    session_drawn: bool,
     _refresh: Task<()>,
 }
 
@@ -79,7 +102,7 @@ impl LiveView {
             reviewer: Arc::new(NoReview),
             video: Rc::new(photon::platform::Video::new(cx)),
             input: Rc::new(photon::platform::Input),
-            device: Rc::new(photon::platform::DeviceInfo),
+            device: Rc::new(WebDevice),
             lifecycle: Lifecycle::DESKTOP,
             dev_login: false,
             artwork: Some(view::artwork(None)),
@@ -92,6 +115,7 @@ impl LiveView {
             focus: Focus::new(cx),
             first: true,
             library_seen: false,
+            session_drawn: false,
             _refresh: view::refresh(cx),
         }
     }
@@ -124,6 +148,19 @@ impl Render for LiveView {
         if !self.library_seen && library_has_titles(&screen) {
             self.library_seen = true;
             window.on_next_frame(|_, _| page::library_ready());
+        }
+        // In a session the canvas is transparent where photon leaves the picture's region
+        // unpainted, so the page's <video> under it shows; elsewhere it is opaque. The page hides
+        // its classic link while a session is on screen.
+        let session = screen.is_session();
+        if session != self.session_drawn {
+            self.session_drawn = session;
+            window.set_background_appearance(if session {
+                gpui::WindowBackgroundAppearance::Transparent
+            } else {
+                gpui::WindowBackgroundAppearance::Opaque
+            });
+            page::mark_session(session);
         }
         let system = photon::theme::system_appearance(window);
         photon::theme::set_preference(cx, self.model.theme_choice());
