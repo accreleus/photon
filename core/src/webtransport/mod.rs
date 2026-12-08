@@ -4,13 +4,16 @@
 //!
 //! The pure parts compile everywhere and are unit-tested without a network: the wire format
 //! ([`wire`]), the PyroWave packing ([`packing`]) and receiver ([`pyrowave_rx`]), access-unit
-//! reassembly with NACK and FEC ([`reassembly`]), receiver feedback ([`feedback`]) and the audio
-//! de-duplication ([`audio`]). The connection itself ([`trust`], [`session`]) needs the
+//! reassembly with NACK and FEC ([`reassembly`]), receiver feedback ([`feedback`]), the audio
+//! de-duplication ([`audio`]), and the connection's rules without the connection ([`machine`]: a
+//! sans-IO state machine for a client that owns its I/O, the browser build). The connection
+//! itself ([`trust`], [`session`]) needs the
 //! `webtransport` feature; the scripted agent fake-quasar serves ([`agent`]) needs
 //! `webtransport-agent`.
 
 pub mod audio;
 pub mod feedback;
+pub mod machine;
 pub mod packing;
 pub mod pyrowave_rx;
 pub mod reassembly;
