@@ -824,6 +824,7 @@ where
     let mut first_frame_settled = false;
     let mut video_watch = telemetry::VideoWatch::default();
     let mut keyframe_requests = 0_u64;
+    let mut recovery_seen_in_flight = false;
     let mut first_frame_timeout = Box::pin(tokio::time::sleep(config.first_frame_timeout));
     // #168: per-second audio-path tracing, off unless asked for. A line per second per session
     // is diagnosis, not telemetry, and it belongs in a log an operator turned on deliberately.
@@ -1263,8 +1264,14 @@ where
                     // raises no `connection-state` change and, on macOS, no selected-pair change,
                     // so without this its ladder timed out over healthy video and ended the
                     // session (#42 retest).
+                    // Only once the attempt has been seen in flight for a whole tick, so the
+                    // frames counted are ones that arrived after it was armed, not the last of
+                    // the stream before the drop.
+                    let in_flight = video.recovery.active.load(Ordering::SeqCst);
+                    let armed_a_tick_ago = in_flight && recovery_seen_in_flight;
+                    recovery_seen_in_flight = in_flight;
                     if action.flowing
-                        && video.recovery.active.load(Ordering::SeqCst)
+                        && armed_a_tick_ago
                         && signaling::complete_recovery(
                             PeerConnectionId::Video,
                             &video.observer,
@@ -1291,9 +1298,6 @@ where
                             "photon-gstreamer: no video packets or input pongs for {} ms while connected; restart_issued={issued}",
                             telemetry::VIDEO_SILENT_RESTART_AFTER.as_millis(),
                         );
-                        if !issued {
-                            video_watch.rearm_silence(started.elapsed());
-                        }
                     }
                 }
                 // `drain` decides what the controller may see; see `PresentHealth::drain`.

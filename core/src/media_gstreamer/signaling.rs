@@ -902,6 +902,11 @@ pub(super) fn arm_recovery_attempt(
         return Ok(false);
     }
     recovery.restore_budget_if_stable();
+    // The peer is down again: whatever stretch it stayed up for ends here, so a later completion
+    // starts the 30 s over instead of counting time spent inside this outage.
+    if let Ok(mut restored_at) = recovery.restored_at.lock() {
+        *restored_at = None;
+    }
     if recovery.attempts.load(Ordering::SeqCst) as u32 >= recovery.config.ice_restart_attempts {
         // A link that keeps dropping inside the window a recovery's attempts are owed for has
         // spent the budget (#36 follow-up). Send nothing; the deadline, due now, makes the next
@@ -1829,6 +1834,21 @@ mod tests {
             })
             .collect();
         assert_eq!(attempts, vec![1, 1], "a full allowance again");
+    }
+
+    /// A completion on the engine's ticker can land while an attempt is being armed on a
+    /// GStreamer thread, and the arm then sets a deadline after the completion cleared it. A
+    /// deadline with nothing in flight is stale: servicing drops it rather than escalate a
+    /// recovery that is already over.
+    #[test]
+    fn a_deadline_left_by_a_raced_completion_is_dropped_not_escalated() {
+        let config = crate::media_candidate::CandidateConfig::default();
+        let (pipeline, mut signal_rx, _output) = recovery_fixture(config);
+        *pipeline.recovery.deadline.lock().unwrap() = Some(Instant::now());
+        pipeline.service().unwrap();
+        assert!(pipeline.recovery.deadline.lock().unwrap().is_none());
+        assert_eq!(restart_frames(&mut signal_rx), 0, "nothing escalated");
+        assert_eq!(pipeline.recovery.attempts.load(Ordering::SeqCst), 0);
     }
 
     /// #36 follow-up: a link that flaps `Failed` → `Connected` → `Failed` inside the window a

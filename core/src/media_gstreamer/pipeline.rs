@@ -1434,7 +1434,14 @@ impl PeerPipeline {
                 .and_then(|deadline| *deadline)
                 .is_some_and(|deadline| Instant::now() >= deadline)
         {
-            self.escalate_recovery()?;
+            if self.recovery.active.load(Ordering::SeqCst) {
+                self.escalate_recovery()?;
+            } else if let Ok(mut deadline) = self.recovery.deadline.lock() {
+                // A completion (the ticker's decoded frames, or a `Connected`) landed while an
+                // attempt was being armed on another thread, and the arm set its deadline after
+                // the completion cleared it. Nothing is in flight: the deadline is stale.
+                *deadline = None;
+            }
         }
         Ok(())
     }

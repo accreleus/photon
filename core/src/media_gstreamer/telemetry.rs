@@ -537,9 +537,13 @@ pub(super) struct VideoWatchAction {
 ///
 /// **A path with nothing on it.** libnice can keep a pair `Completed` while nothing arrives.
 /// When neither RTP nor an input-channel pong has arrived for [`VIDEO_SILENT_RESTART_AFTER`],
-/// the engine asks for one ICE restart through the bounded ladder. A static screen sends no
-/// media but its pongs keep coming, so it is not a silence; until a pong has been seen the
-/// check stays off rather than guess. Reported once per silence; anything arriving re-arms it.
+/// the engine asks for an ICE restart through the bounded ladder, and again each
+/// [`VIDEO_SILENT_RESTART_AFTER`] the silence lasts: a recovery that completed on a `Connected`
+/// with still nothing arriving must not leave a frozen picture under a `playing` phase. Each ask
+/// goes through the ladder, which ignores one while an attempt is out and reports
+/// `RecoveryExhausted` once its budget is spent. A static screen sends no media but its pongs
+/// keep coming, so it is not a silence; until a pong has been seen the check stays off rather
+/// than guess.
 ///
 /// The counts are the branch's own (`VideoFlow`), never `get-stats`, whose `inbound-rtp`
 /// section can be a stale stream's after an SSRC change.
@@ -550,7 +554,6 @@ pub(super) struct VideoWatch {
     decoding_since: Option<Duration>,
     /// When anything (a packet or a pong) last arrived.
     heard_since: Option<Duration>,
-    silence_reported: bool,
 }
 
 impl VideoWatch {
@@ -576,7 +579,6 @@ impl VideoWatch {
         action.flowing = packets_arrived && flow.decoded != last.decoded;
         if packets_arrived || pongs != last_pongs {
             self.heard_since = Some(now);
-            self.silence_reported = false;
         }
         if flow.decoded != last.decoded || !packets_arrived {
             // Frames are coming out, or there is nothing to decode: no stall to repair.
@@ -589,21 +591,12 @@ impl VideoWatch {
             }
         }
         let heard_since = *self.heard_since.get_or_insert(now);
-        if pongs > 0
-            && !self.silence_reported
-            && now.saturating_sub(heard_since) >= VIDEO_SILENT_RESTART_AFTER
-        {
-            self.silence_reported = true;
+        if pongs > 0 && now.saturating_sub(heard_since) >= VIDEO_SILENT_RESTART_AFTER {
+            // Counted again from here: the next ask comes a whole interval later.
+            self.heard_since = Some(now);
             action.restart = true;
         }
         action
-    }
-
-    /// The restart could not be asked for (held, or one already out): count the silence again
-    /// from `now`, so it is asked for once that clears.
-    pub(super) fn rearm_silence(&mut self, now: Duration) {
-        self.heard_since = Some(now);
-        self.silence_reported = false;
     }
 
     /// Forget everything (the video starts over, e.g. a re-attach that renegotiates it).
@@ -679,7 +672,7 @@ mod tests {
     }
 
     #[test]
-    fn nothing_at_all_for_fifteen_seconds_asks_for_one_restart() {
+    fn nothing_at_all_asks_for_a_restart_each_fifteen_seconds() {
         let mut watch = VideoWatch::default();
         let at = Duration::from_millis;
         assert!(
@@ -703,20 +696,19 @@ mod tests {
         );
         assert!(
             !watch.observe(flow(100, 10), 1, at(45_000)).restart,
-            "said once per silence"
-        );
-        watch.rearm_silence(at(45_000));
-        assert!(
-            watch.observe(flow(100, 10), 1, at(60_000)).restart,
-            "asked again after a re-arm"
+            "not before the next interval"
         );
         assert!(
-            !watch.observe(flow(101, 10), 1, at(61_000)).restart,
+            watch.observe(flow(100, 10), 1, at(50_000)).restart,
+            "still nothing after a recovery: asked again"
+        );
+        assert!(
+            !watch.observe(flow(101, 10), 1, at(51_000)).restart,
             "packets re-arm it"
         );
-        assert!(!watch.observe(flow(101, 10), 1, at(75_000)).restart);
+        assert!(!watch.observe(flow(101, 10), 1, at(65_000)).restart);
         assert!(
-            watch.observe(flow(101, 10), 1, at(76_000)).restart,
+            watch.observe(flow(101, 10), 1, at(66_000)).restart,
             "a new silence"
         );
     }
