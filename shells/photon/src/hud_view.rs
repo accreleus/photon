@@ -749,6 +749,9 @@ fn activate_owned(ui: &Ui, id: String) -> Cb {
 struct Look {
     selected: bool,
     disabled: bool,
+    /// A destructive action (End session): drawn in the danger colour at rest and on hover, on
+    /// every form and dock (owner decision 1, issue #13).
+    danger: bool,
 }
 
 /// What the tooltip shows: the button's name and its shortcut.
@@ -787,11 +790,14 @@ fn icon_button(
         AccessibilityExt as _, AccessibilityNode, AriaProps, AriaRole, AriaState, Button,
     };
     let enabled = !look.disabled;
-    let ink = if look.selected {
+    let ink = if look.danger {
+        tokens::DANGER_TEXT
+    } else if look.selected {
         tokens::TEXT
     } else {
         tokens::TEXT_2
     };
+    crate::theme::record_ink(id, ink);
     let shared = SharedString::from(id.to_owned());
     // The accessible name carries the shortcut the tooltip shows.
     let name = accessible_name(label, tip);
@@ -842,7 +848,13 @@ fn icon_button(
         body = body
             .track_focus_element(&handle)
             .cursor_pointer()
-            .hover_pointer(|style| style.bg(color(tokens::GLASS_CONTROL)))
+            .hover_pointer(move |style| {
+                style.bg(color(if look.danger {
+                    tokens::DANGER_BG
+                } else {
+                    tokens::GLASS_CONTROL
+                }))
+            })
             .on_click(move |_, window, cx| press(window, cx))
             .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
@@ -1025,6 +1037,7 @@ fn action(hud: &HudView, id: &str, ui: &Ui, cx: &mut App) -> (gpui::Div, &'stati
             Look {
                 selected: hud.mic.on,
                 disabled: !hud.mic.state.pressable(),
+                danger: false,
             },
             activate(ui, elements::HUD_MIC),
             ui,
@@ -1046,9 +1059,12 @@ fn action(hud: &HudView, id: &str, ui: &Ui, cx: &mut App) -> (gpui::Div, &'stati
             Glyph::Exit,
             "End session",
             "End session",
-            // Neutral at rest, as every other bar glyph (council round 1): the bar is not
-            // alarming, and End session asks nothing more than a press.
-            Look::default(),
+            // Destructive on every form and dock (owner decision 1, issue #13): one press ends
+            // the session, so it reads as the one red control on the bar and the pill.
+            Look {
+                danger: true,
+                ..Look::default()
+            },
             Rc::clone(&ui.actions.end_session),
             ui,
             cx,
