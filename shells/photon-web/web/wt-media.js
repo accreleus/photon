@@ -241,7 +241,9 @@ export function createWtMedia(deps) {
         report("decoder-unsupported", String(error?.message ?? error));
       }
       configs.set(cfg.configId, dcfg);
-      active = { id: cfg.configId, dcfg };
+      // Units that arrive while the support check runs wait for the decoder (the first keyframe
+      // comes within milliseconds of the hello_ack), instead of being dropped and asked for again.
+      active = { id: cfg.configId, dcfg, checking: !!dcfg, waiting: [] };
       closeDecoder();
       wantKey();
       if (!dcfg) return;
@@ -250,6 +252,9 @@ export function createWtMedia(deps) {
         .catch(() => ({ supported: false }))
         .then((support) => {
           if (stopped || gen !== generation) return;
+          const waiting = active.waiting;
+          active.checking = false;
+          active.waiting = [];
           if (!support || !support.supported) {
             report("decoder-unsupported", `${dcfg.codec} is not supported`);
             return;
@@ -259,7 +264,9 @@ export function createWtMedia(deps) {
           } catch (error) {
             decoder = null;
             report("decoder-unsupported", String(error?.message ?? error));
+            return;
           }
+          for (const u of waiting) unit(u);
         });
     } catch (error) {
       console.error("photon-web: video configure failed", error);
@@ -269,6 +276,10 @@ export function createWtMedia(deps) {
   function unit(u) {
     if (stopped) return;
     try {
+      if (active && active.checking && u.configId === active.id) {
+        if (active.waiting.length < 120) active.waiting.push(u);
+        return;
+      }
       if (!active || !decoder || u.configId !== active.id) {
         stats.framesDropped++; // no decoder for this configuration (yet)
         return;
@@ -589,7 +600,7 @@ export function createWtMedia(deps) {
   }
 
   function counters() {
-    return { ...stats };
+    return { ...stats, audioState: audioCtx?.state ?? null };
   }
 
   function stop() {

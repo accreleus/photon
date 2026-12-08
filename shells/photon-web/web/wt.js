@@ -105,6 +105,7 @@ export class WtSession {
     this.statsTimer = 0;
     this.lastStats = null;
     this.audioHeld = false;
+    this.inputs = 0;
     this.media = createWtMedia({
       canvas: canvasElement(),
       report: (kind, ...fields) => this.mediaReport(kind, ...fields),
@@ -275,6 +276,10 @@ export class WtSession {
     const now = { at: performance.now(), ...counters, bytes: machine?.bytes ?? 0, nacks: machine?.nacks ?? 0 };
     const last = this.lastStats;
     this.lastStats = now;
+    // For checks and diagnosis: what the path has done so far (`<html data-photon-wt>`).
+    document.documentElement.dataset.photonWt = JSON.stringify({
+      ...counters, inputs: this.inputs, datagrams: machine?.datagrams ?? 0, rttMs: machine?.rttMs ?? null,
+    });
     if (!last || now.at <= last.at) return;
     const seconds = (now.at - last.at) / 1000;
     const frames = Math.max(0, now.framesDecoded - last.framesDecoded);
@@ -335,7 +340,9 @@ export class WtSession {
   }
 
   input(text) {
-    if (!this.closed && this.up) this.glue.photon_wt_input(this.gen, text);
+    if (this.closed || !this.up) return;
+    this.inputs += 1;
+    this.glue.photon_wt_input(this.gen, text);
   }
 
   holdAudio(held) {
