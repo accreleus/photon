@@ -87,6 +87,9 @@ impl Decoders {
         );
         match self {
             Decoders::VideoToolbox | Decoders::Hardware(_) => report,
+            // Not sent yet: the browser host reports no device facts, so no report is built. It
+            // needs its own constructor (a browser platform, measured codecs and heights) before
+            // the facts are filled in; this one is the macOS report without HEVC.
             Decoders::Browser => report
                 .with_hevc(false)
                 .with_render_path("browser+webrtc+video-element"),

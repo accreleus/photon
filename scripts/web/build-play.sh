@@ -21,8 +21,8 @@
 # --fixtures  also compile the fixed screen states (`/play?fixture=NAME`), for the browser checks
 #             and the measurements; never for a release
 # --fake-engine  core's fake media engine (launch, loader, session overlays against fake-quasar,
-#             no video): the `web-check` profile, release optimisation with debug assertions;
-#             never for a release
+#             no video): the `web-check` profile (release optimisation with debug assertions), into
+#             target/play-web-check by default; never for a release
 # --names     keep the wasm name section (function names in a stack trace), for diagnosis
 # --single-thread  no atomics, no build-std (into target/play-web-single by default): for the
 #             threaded/single-threaded measurement only; the live player needs threads
@@ -39,6 +39,7 @@ OUT="$REPO_ROOT/target/play-web"
 PROFILE=release
 FEATURES=()
 FIXTURES_FLAG=0
+FAKE=0
 THREADS=1
 NAMES=()
 
@@ -49,13 +50,20 @@ while [ $# -gt 0 ]; do
         --fixtures) FEATURES+=(--features fixtures); FIXTURES_FLAG=1; shift ;;
         --single-thread) THREADS=0; shift ;;
         --names) NAMES=(-g); shift ;;
-        --fake-engine) FEATURES+=(--features fake-engine); PROFILE=web-check; shift ;;
+        --fake-engine) FEATURES+=(--features fake-engine); FAKE=1; shift ;;
         -h|--help) sed -n '2,34p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
 
 die() { echo "build-play: $*" >&2; exit 1; }
+
+# The fake engine needs debug assertions (photon refuses it otherwise): `web-check` unless
+# --debug, and never into the default (shippable) output.
+if [ "$FAKE" = 1 ]; then
+    [ "$PROFILE" = release ] && PROFILE=web-check
+    [ "$OUT" = "$REPO_ROOT/target/play-web" ] && OUT="$REPO_ROOT/target/play-web-check"
+fi
 
 # --- tools -------------------------------------------------------------------------------------
 rustup target list --installed --toolchain "$TOOLCHAIN" | grep -qx wasm32-unknown-unknown ||

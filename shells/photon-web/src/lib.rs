@@ -7,6 +7,10 @@
 //! - `live`: the app model over this origin's control plane, signed in with the web app's token.
 #![cfg(target_family = "wasm")]
 
+// The fake engine plays nothing: never in a build that could ship (photon refuses it too).
+#[cfg(all(feature = "fake-engine", not(debug_assertions)))]
+compile_error!("the `fake-engine` feature is for builds with debug assertions only");
+
 #[cfg(feature = "fixtures")]
 mod fixture;
 mod fonts;
