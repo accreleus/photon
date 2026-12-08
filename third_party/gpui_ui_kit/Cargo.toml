@@ -1,13 +1,14 @@
-# Vendored from pierreaubert/gpui-toolkit, crates/gpui-ui-kit, at eb292cf (the rev
-# shells/photon/Cargo.toml pins), for Photon's one local change: see PHOTON.md. The
+# Vendored from pierreaubert/gpui-toolkit, crates/gpui-ui-kit, at 7cf1a4d (the rev
+# shells/photon/Cargo.toml pins), for Photon's delta: see PHOTON.md. The
 # workspace-inherited fields and dependencies are written out; the toolkit's sibling crates name
 # the same git URL and rev Photon does, so they are the locked ones. Examples, tests and benches
 # are not copied.
 [package]
 name = "gpui-ui-kit"
-version = "0.11.1"
+version = "0.11.2"
 authors = ["Pierre F. Aubert pierre@spinorama.org"]
 edition = "2024"
+rust-version = "1.100"
 keywords = ["gpui", "ui", "visualization"]
 categories = ["gui", "visualization"]
 description = "A reusable UI component library for GPUI applications"
@@ -20,9 +21,9 @@ publish = false
 
 [dependencies]
 gpui = { package = "sotf-gpui-toolkit-gpui", git = "https://github.com/pierreaubert/sotf-3rdparties", default-features = false }
-gpui-builder = { git = "https://github.com/pierreaubert/gpui-toolkit", rev = "eb292cf5b114b190cd0bd053203d8fa9b44e75c6" }
-gpui-design = { git = "https://github.com/pierreaubert/gpui-toolkit", rev = "eb292cf5b114b190cd0bd053203d8fa9b44e75c6", features = ["gpui"] }
-gpui-d3rs = { git = "https://github.com/pierreaubert/gpui-toolkit", rev = "eb292cf5b114b190cd0bd053203d8fa9b44e75c6", default-features = false, features = ["gpui"] }
+gpui-builder = { git = "https://github.com/pierreaubert/gpui-toolkit", rev = "7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23" }
+gpui-design = { git = "https://github.com/pierreaubert/gpui-toolkit", rev = "7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23", features = ["gpui"] }
+gpui-d3rs = { git = "https://github.com/pierreaubert/gpui-toolkit", rev = "7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23", default-features = false, features = ["gpui"] }
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
 libm = "0.2"
@@ -30,7 +31,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
 qrcode = "0.14"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "pnm", "tiff", "webp"] }
-gpui-ui-kit-macros = { git = "https://github.com/pierreaubert/gpui-toolkit", rev = "eb292cf5b114b190cd0bd053203d8fa9b44e75c6" }
+gpui-ui-kit-macros = { git = "https://github.com/pierreaubert/gpui-toolkit", rev = "7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23" }
 web-time = "1.1"
 unicode-segmentation = "1"
 

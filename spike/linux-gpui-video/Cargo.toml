@@ -18,9 +18,9 @@ license = "MIT"
 [workspace]
 
 [dependencies]
-gpui = { package = "sotf-gpui-toolkit-gpui", git = "https://github.com/pierreaubert/sotf-3rdparties", rev = "233ef4e2dccd42e50ed1d5d63c729cbfe8506722", default-features = false }
-gpui_linux = { package = "sotf-gpui-toolkit-gpui-linux", git = "https://github.com/pierreaubert/sotf-3rdparties", rev = "233ef4e2dccd42e50ed1d5d63c729cbfe8506722" }
-gpui_wgpu = { package = "sotf-gpui-toolkit-gpui-wgpu", git = "https://github.com/pierreaubert/sotf-3rdparties", rev = "233ef4e2dccd42e50ed1d5d63c729cbfe8506722", features = ["font-kit"] }
+gpui = { package = "sotf-gpui-toolkit-gpui", git = "https://github.com/pierreaubert/sotf-3rdparties", rev = "05f47ae9a5cede49d35f85b311c63459c2722130", default-features = false }
+gpui_linux = { package = "sotf-gpui-toolkit-gpui-linux", git = "https://github.com/pierreaubert/sotf-3rdparties", rev = "05f47ae9a5cede49d35f85b311c63459c2722130" }
+gpui_wgpu = { package = "sotf-gpui-toolkit-gpui-wgpu", git = "https://github.com/pierreaubert/sotf-3rdparties", rev = "05f47ae9a5cede49d35f85b311c63459c2722130", features = ["font-kit"] }
 gst = { package = "gstreamer", version = "0.25", features = ["v1_26"] }
 gst-app = { package = "gstreamer-app", version = "0.25", features = ["v1_26"] }
 gst-video = { package = "gstreamer-video", version = "0.25", features = ["v1_26"] }

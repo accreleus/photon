@@ -1,6 +1,6 @@
 # Photon's vendored gpui-ios
 
-`pierreaubert/gpui-toolkit`, `crates/gpui-ios`, at **eb292cf** (`eb292cf5b114b190cd0bd053203d8fa9b44e75c6`,
+`pierreaubert/gpui-toolkit`, `crates/gpui-ios`, at **7cf1a4d** (`7cf1a4da358bb7885dfd4a8d6e24678c5c3d9f23`,
 the `rev` `shells/photon/apple-mobile/Cargo.toml` pins), used through
 `[patch."https://github.com/pierreaubert/gpui-toolkit"]` in `shells/photon/Cargo.toml`. `src/` and
 the toolkit's `LICENSE` (ISC) are copied as they were; this file is Photon's delta.
@@ -50,7 +50,8 @@ link's `preferredFrameRateRange` belong to the Swift host, not this crate.
 
 Items 2 to 4 are meant to be contributed to `pierreaubert/gpui-toolkit` later; nothing has been
 filed or pushed there yet. The patch is the diff of this directory against `crates/gpui-ios` at
-eb292cf, minus the manifest (item 1).
+7cf1a4d, minus the manifest (item 1). Re-vendored from eb292cf on 2026-12-06: the delta
+applied to the new source unchanged.
 
 ## Dropping it
 

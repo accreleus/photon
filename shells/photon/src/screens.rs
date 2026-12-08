@@ -25,8 +25,8 @@ use gpui::{
 };
 use gpui_ui_kit::{
     AccessibilityExt as _, AccessibilityNode, AlertVariant, AriaProps, AriaRole, Button,
-    ButtonVariant, Card, Checkbox, Dialog, DialogSize, FocusTrap, Input, InputKind,
-    KeyboardShortcutLabel,
+    ButtonVariant, Card, Checkbox, Dialog, DialogSize, FocusGroup, FocusMove, FocusTrap, Input,
+    InputKind, KeyboardShortcutLabel,
 };
 use uuid::Uuid;
 
@@ -2311,9 +2311,11 @@ fn form(
 /// `targets` in order, wrapping round; from a control outside them (a dialog's own handle) Down
 /// goes to the first. Otherwise `body` as it is.
 ///
-/// A local stand-in for the kit's `FocusGroup`, which cannot be sized (gpui-toolkit issue 125):
-/// wrapped round a whole screen it shrank the library's scroll area to its content. `fill` sizes
-/// this wrapper to its parent, for screens that fill the window.
+/// Not the kit's `FocusGroup`: that one can be sized now (gpui-toolkit issue 125, fixed), and a
+/// one-column grid of it would move with all four arrows, but it takes Tab, Home and End (the
+/// form's `FocusTrap` owns Tab) and adds its own focus handle, ring and flex layout. This keeps both axes and leaves Tab alone, with the kit's index step
+/// (`FocusGroup::target_index`, public since that fix). `fill` sizes this wrapper to its parent,
+/// for screens that fill the window.
 fn arrow_cycle(
     ui: &Ui,
     targets: Vec<FocusHandle>,
@@ -2326,18 +2328,17 @@ fn arrow_cycle(
     div()
         .when(fill, |cycle| cycle.size_full())
         .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
-            let step: isize = match event.keystroke.key.as_str() {
-                "down" | "right" => 1,
-                "up" | "left" => -1,
+            let movement = match event.keystroke.key.as_str() {
+                "down" | "right" => FocusMove::Next,
+                "up" | "left" => FocusMove::Previous,
                 _ => return,
             };
-            let count = targets.len() as isize;
-            let next = match targets.iter().position(|target| target.is_focused(window)) {
-                Some(index) => (index as isize + step).rem_euclid(count),
-                None if step > 0 => 0,
-                None => count - 1,
+            let current = targets.iter().position(|target| target.is_focused(window));
+            let Some(next) = FocusGroup::target_index(targets.len(), current, movement, true)
+            else {
+                return;
             };
-            window.focus(&targets[next as usize], cx);
+            window.focus(&targets[next], cx);
             cx.stop_propagation();
         })
         .child(body)

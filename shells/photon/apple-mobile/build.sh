@@ -29,8 +29,10 @@
 # --fake-engine (debug only): every player is built with core's fake engine instead (loader steps,
 # then synthetic frames, no network), for the `launch` seed. GStreamer is not linked.
 #
-# Rust: the stable toolchain (Photon's pinned 1.100.0 has no iOS/tvOS std installed on the build
-# Mac; the tvOS targets are tier 2 with a prebuilt std on current stable). Needs xcodegen.
+# Rust: Photon's pinned toolchain, 1.100.0 (the toolkit needs at least 1.100), with the
+# `aarch64-apple-ios-sim` / `aarch64-apple-tvos-sim` targets (and `aarch64-apple-ios` /
+# `aarch64-apple-tvos` for --device; `rustup target add --toolchain 1.100.0 …`).
+# PHOTON_MOBILE_TOOLCHAIN overrides it. Needs xcodegen.
 # Output: apple-mobile/xcode/build/<platform>/Build/Products/{Debug,Release}-<sdk>/Photon.app
 # (--device: xcode/build/<platform>-device/Build/Products/{Debug,Release}-<iphoneos|appletvos>/Photon.app)
 set -euo pipefail
@@ -82,7 +84,7 @@ case "$platform" in
     fi ;;
   *) echo "$usage" >&2; exit 2 ;;
 esac
-toolchain=${PHOTON_MOBILE_TOOLCHAIN:-stable}
+toolchain=${PHOTON_MOBILE_TOOLCHAIN:-1.100.0}
 # C code in the graph (ring) otherwise targets the SDK version, not the app's deployment target.
 export IPHONEOS_DEPLOYMENT_TARGET=17.0 TVOS_DEPLOYMENT_TARGET=17.0
 

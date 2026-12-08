@@ -5,8 +5,8 @@ use super::MarkdownTheme;
 use crate::accessibility::{AriaProps, AriaRole, apply_native_accessibility};
 use gpui::prelude::*;
 use gpui::{
-    App, ElementId, FontStyle, FontWeight, HighlightStyle, InteractiveText, SharedString,
-    StyledText, UnderlineStyle, Window, div, px,
+    App, ElementId, FontStyle, FontWeight, HighlightStyle, InteractiveText, StyledText,
+    UnderlineStyle, Window, div, px,
 };
 use pulldown_cmark::{Event, Options, Parser, Tag};
 use std::ops::Range;
@@ -115,7 +115,7 @@ impl RenderOnce for InlineMarkdown {
             if style.code {
                 highlight.background_color = Some(self.theme.code_background.into());
                 highlight.color = Some(self.theme.code_text.into());
-                fonts.push((range.clone(), SharedString::from("monospace")));
+                fonts.push((range.clone(), self.theme.code_font_family.clone()));
             }
             if style.strike {
                 highlight.strikethrough = Some(gpui::StrikethroughStyle {

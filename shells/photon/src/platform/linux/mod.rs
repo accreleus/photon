@@ -395,7 +395,7 @@ pub fn refresh_accessibility() -> bool {
 // --- drawing -------------------------------------------------------------------------------------
 
 /// No drop shadows: GPUI's Linux platform renders through the pinned `gpui_wgpu`
-/// (sotf-3rdparties 233ef4e), whose shadow pipeline draws them wrong (see `apple_mobile`'s
+/// (sotf-3rdparties 05f47ae), whose shadow pipeline draws them wrong (see `apple_mobile`'s
 /// `draws_shadows`: the WGSL `Shadow`'s size against gpui's, and the divide by the blur radius).
 /// The views draw the beam's ring with borders instead and lift no surface (`theme::Elevation`)
 /// until the renderer is fixed.

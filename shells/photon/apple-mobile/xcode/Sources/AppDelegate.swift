@@ -3,9 +3,9 @@ import UIKit
 
 // The SDK 27 apps must use the UIScene life cycle (an app without it traps at launch), so the
 // window lives in SceneDelegate and this delegate is the app's entry point and its audio session.
-// gpui-toolkit issue 119: gpui-ios's own `run_app` path has no scene life cycle; this host uses
-// foreign-parent mode, where the scene is the host's, and the toolkit patch the spike recorded
-// (apple-mobile/toolkit-patches/0001-scene-lifecycle-issue-119.patch) is only needed for `run_app`.
+// This host uses gpui-ios's foreign-parent mode, where the scene is the host's own; gpui-ios's
+// scene entry points for `run_app` hosts (`gpui_ios_scene_will_connect`, issue 119) are not
+// needed here.
 //
 // `import AVFoundation` here and `import GameController` in HostViewController also link those
 // frameworks for the Rust staticlib (the GameController reader, `platform::apple_gamepad`).

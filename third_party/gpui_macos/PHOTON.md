@@ -1,7 +1,7 @@
 # Photon's vendored gpui_macos
 
-`pierreaubert/sotf-3rdparties`, `gpui/crates/gpui_macos`, at **233ef4e** (the commit
-`shells/photon/Cargo.lock` pins for `gpui`), used through `[patch]` in `shells/photon/Cargo.toml`.
+`pierreaubert/sotf-3rdparties`, `gpui/crates/gpui_macos`, at **233ef4e**; the commit
+`shells/photon/Cargo.lock` pins for `gpui` is now 05f47ae, whose `gpui_macos` is identical to 233ef4e's, used through `[patch]` in `shells/photon/Cargo.toml`.
 `PATCHES.md` and `VENDORED.md` are the fork's own records against zed; this file is Photon's
 delta against the fork.
 

@@ -1,6 +1,6 @@
 # Photon's vendored gpui-ui-kit
 
-`pierreaubert/gpui-toolkit`, `crates/gpui-ui-kit`, at **eb292cf** (the `rev` `shells/photon/Cargo.toml`
+`pierreaubert/gpui-toolkit`, `crates/gpui-ui-kit`, at **7cf1a4d** (the `rev` `shells/photon/Cargo.toml`
 pins), used through `[patch."https://github.com/pierreaubert/gpui-toolkit"]` in that manifest.
 `src/` and `LICENSE` (ISC) are copied as they were; this file is Photon's delta.
 
