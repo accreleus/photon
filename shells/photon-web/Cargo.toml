@@ -1,0 +1,80 @@
+# Photon in a browser (#23): the GPUI shell's app model and screens over the fork's `gpui_web`
+# (WebGPU, WebGL2 fallback), served by Quasar's control plane at /play beside the React app.
+#
+# Its own workspace and its own Cargo.lock, seeded from `shells/photon/Cargo.lock` (so `gpui` is
+# the same commit, 233ef4e): the browser-only crates and the two patched fork crates below stay
+# out of the native shell's lock and builds. `cargo tree -i sotf-gpui-toolkit-gpui` must show one
+# source. Built with `scripts/web/build-play.sh`, never a plain `cargo build` (see README.md).
+[workspace]
+
+[package]
+name = "photon-web"
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/accreleus/photon"
+description = "Photon's GPUI player in a browser (wasm32, WebGPU), the /play document."
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[lints.clippy]
+all = "warn"
+print_stderr = "warn"
+print_stdout = "warn"
+
+[features]
+# Core's player and the other worker threads on Web Workers over shared memory (`core::thread`,
+# the vendored `wasm_thread`). Needs the atomics build `scripts/web/build-play.sh` makes, and a
+# cross-origin isolated page (the server sends COOP/COEP on /play). gpui_web's own
+# `multithreaded` executor stays off: the UI runs on the page's thread. `docs/web/README.md` has
+# the measurements and why the player is threaded.
+threads = ["quasar-client-core/web-threads"]
+default = ["threads"]
+# The fixed screen states (`?fixture=NAME`), for measurements and the browser checks.
+fixtures = ["photon/fixtures"]
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+photon = { path = "../photon", default-features = false, features = ["platform-stub"] }
+quasar-client-core = { path = "../../core", default-features = false, features = ["artwork"] }
+# Same spec as photon's: same URL, same package, no `rev` (one gpui source, the lock pins it).
+gpui = { package = "sotf-gpui-toolkit-gpui", git = "https://github.com/pierreaubert/sotf-3rdparties", default-features = false }
+gpui_web = { package = "sotf-gpui-toolkit-gpui-web", git = "https://github.com/pierreaubert/sotf-3rdparties", default-features = false }
+gpui-ui-kit = { git = "https://github.com/pierreaubert/gpui-toolkit", rev = "eb292cf5b114b190cd0bd053203d8fa9b44e75c6", default-features = false }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "Window", "Document", "Element", "HtmlElement", "HtmlVideoElement", "HtmlMediaElement",
+    "CssStyleDeclaration", "Performance", "console", "Location", "History", "Storage",
+    "StorageEvent", "XmlHttpRequest", "XmlHttpRequestResponseType", "Url", "UrlSearchParams",
+    "Navigator", "DedicatedWorkerGlobalScope", "WorkerGlobalScope", "CustomEvent", "CustomEventInit",
+] }
+console_error_panic_hook = "0.1"
+anyhow = "1"
+uuid = { version = "1", features = ["v4"] }
+serde_json = "1"
+
+[patch.crates-io]
+# As in shells/photon (the fork's fix for `block`).
+block = { git = "https://github.com/pierreaubert/sotf-3rdparties", rev = "5a4634af0916b5f53effa5ef6340efd90af32285" }
+# Threads that start under the /play policy (no eval, no blob: workers): third_party/wasm_thread/PHOTON.md.
+wasm_thread = { path = "../../third_party/wasm_thread" }
+
+# The fork's web backend and its wgpu renderer, vendored at the commit the lock pins for `gpui`
+# (233ef4e) with the browser fixes `third_party/gpui_web/PHOTON.md` and
+# `third_party/gpui_wgpu/PHOTON.md` list (clicks, a transparent canvas over the <video>, the shadow
+# stride). Patched here only, so the native shell's Linux build is not affected.
+[patch."https://github.com/pierreaubert/sotf-3rdparties"]
+sotf-gpui-toolkit-gpui-web = { path = "../../third_party/gpui_web" }
+sotf-gpui-toolkit-gpui-wgpu = { path = "../../third_party/gpui_wgpu" }
+
+[patch."https://github.com/pierreaubert/gpui-toolkit"]
+gpui-ui-kit = { path = "../../third_party/gpui_ui_kit" }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"

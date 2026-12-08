@@ -1320,6 +1320,11 @@ pub fn bundled_faces() -> [&'static str; 3] {
 /// Load every bundled face (`FONT_FILES`) into GPUI's text system. A face that cannot be read
 /// is logged and skipped: text set in it falls back to the platform face.
 pub fn load_fonts(cx: &mut App) {
+    // A browser has no file system: the browser host compiles the faces in
+    // (`shells/photon-web/src/fonts.rs`).
+    if cfg!(target_family = "wasm") {
+        return;
+    }
     let dir = font_dir();
     let mut faces: Vec<Cow<'static, [u8]>> = Vec::new();
     for file in tokens::FONT_FILES {

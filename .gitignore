@@ -45,3 +45,4 @@ build/
 
 # Licence notices gathered before a Flatpak build (photon-flatpak.sh notices).
 packaging/flatpak/generated/
+/shells/photon-web/target

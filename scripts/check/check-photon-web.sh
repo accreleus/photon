@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# scripts/check/check-photon-web.sh — the browser build (shells/photon-web, #23).
+#
+#   scripts/check/check-photon-web.sh
+#
+#   1. rustfmt --check
+#   2. clippy -D warnings for wasm32-unknown-unknown, threaded (the shipped build: atomics, so
+#      RUSTC_BOOTSTRAP=1 for the vendored wasm_thread's feature gate) with `fixtures`
+#   3. the bootstrap's route and token tests (node --test)
+#   4. serve-play.py compiles
+# scripts/check/check-core-wasm.sh covers core and the shell's model for the same target;
+# scripts/web/build-play.sh is the full build.
+set -euo pipefail
+
+: "${CARGO_INCREMENTAL:=0}"
+export CARGO_INCREMENTAL
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+TOOLCHAIN="${PHOTON_RUST_TOOLCHAIN:-1.100.0}"
+CRATE="$REPO_ROOT/shells/photon-web"
+
+echo "==> [photon-web 1] rustfmt"
+(cd "$CRATE" && cargo +"$TOOLCHAIN" fmt -- --check)
+
+echo "==> [photon-web 2] clippy, wasm32-unknown-unknown, threaded, fixtures"
+(cd "$CRATE" && RUSTC_BOOTSTRAP=1 cargo +"$TOOLCHAIN" clippy --locked --target wasm32-unknown-unknown \
+    --features fixtures --target-dir "$CRATE/target/check" -- -D warnings)
+
+echo "==> [photon-web 3] bootstrap tests"
+node --test "$CRATE/web/routes.test.mjs"
+
+echo "==> [photon-web 4] serve-play.py"
+python3 -c "import ast, sys; ast.parse(open(sys.argv[1]).read())" "$REPO_ROOT/scripts/web/serve-play.py"
+echo "photon-web: ok"
