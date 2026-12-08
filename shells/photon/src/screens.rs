@@ -1825,6 +1825,8 @@ pub struct Focus {
     /// Switch game's row of covers (every form but the TV's): it scrolls across, the focused
     /// cover kept in view.
     pub hud_games: gpui::ScrollHandle,
+    /// The cover the ring was on when the row was last drawn (its index).
+    pub hud_games_shown: Rc<std::cell::Cell<Option<usize>>>,
 }
 
 /// Where `kind`'s scroll handle is in [`Focus::home_rails`].
@@ -1866,6 +1868,7 @@ impl Focus {
             hud_anchored: Rc::default(),
             hud_section: Rc::default(),
             hud_games: gpui::ScrollHandle::new(),
+            hud_games_shown: Rc::default(),
         }
     }
 }

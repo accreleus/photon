@@ -1260,22 +1260,27 @@ fn games(hud: &HudView, ui: &Ui, cx: &mut App) -> gpui::Div {
         return section(beside(hud), "Switch game", note, grid);
     }
     let scroll = &ui.focus.hud_games;
-    // The covers are the scroll's own children, so a cover's index is its item.
-    if let Some(index) = hud
+    // The covers are the scroll's own children, so a cover's index is its item. Scrolled to
+    // only when the ring moves onto another cover: a wheel or trackpad then browses the row
+    // without being pulled back to the focused one each frame.
+    let ringed_on = hud
         .games
         .iter()
-        .position(|game| ui.ring.shows_on(&game.id()))
-    {
-        scroll.scroll_to_item(index);
+        .position(|game| ui.ring.shows_on(&game.id()));
+    if ui.focus.hud_games_shown.replace(ringed_on) != ringed_on {
+        if let Some(index) = ringed_on {
+            scroll.scroll_to_item(index);
+        }
     }
+    // Room for the focus ring round the first and last cover, which the scroll would clip
+    // (off the TV the ring has no bloom: its offset and line fit in S1).
+    let room = tokens::S1;
     let mut row = div()
-        .id("hud.games.row")
+        .id("hud-games-row")
         .flex()
-        .flex_none()
+        .w_full()
         .gap(len(tokens::S2))
-        // Room for the ring round the playing cover and the focus ring, which the scroll
-        // would otherwise clip.
-        .p(len(tokens::S1))
+        .p(len(room))
         .track_scroll(scroll)
         .overflow_x_scroll();
     for game in &hud.games {
@@ -1341,7 +1346,7 @@ fn game_cover(
     )
 }
 
-/// One game of Switch game (`GamesPane`'s `.qs`): its cover through the library's artwork cache
+/// One game of Switch game on the TV (`GamesPane`'s `.qs`): its cover through the library's artwork cache
 /// (the placeholder with its initials while there is none), its name beside it, and Playing on
 /// the one on screen, which is not pickable.
 fn game_tile(

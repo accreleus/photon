@@ -1780,6 +1780,16 @@ pub fn all() -> Vec<Fixture> {
                 Focused::Nothing,
             )
         },
+        // Switch game on a side dock: the row of covers in the stacked column scrolls across
+        // inside it rather than widening the shelf.
+        Fixture {
+            art: FixtureArt::Loaded,
+            ..fixture(
+                "hud-shelf-games-left",
+                hud_screen(hud_at(Level::Shelf, Some(HudTab::Games), Dock::Left), false),
+                Focused::Nothing,
+            )
+        },
         // The connection glyph at each level below excellent (`hud-pill-bottom`): bars and
         // colour, green, amber, red.
         fixture(
