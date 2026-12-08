@@ -3582,9 +3582,20 @@ fn the_first_steam_warm_beat_waits_for_the_library() {
     rig.model.tick();
     assert_eq!(beats(&runtime), 0, "signed in, the library still loading");
     state.library = LibraryState::Failed;
-    runtime.publish(state);
+    runtime.publish(state.clone());
     rig.model.tick();
     assert_eq!(beats(&runtime), 1, "a failed load ends the wait too");
+    state.library = LibraryState::Ready {
+        items: Vec::new(),
+        loaded_at_unix_ms: 0,
+    };
+    runtime.publish(state);
+    rig.model.tick();
+    assert_eq!(
+        beats(&runtime),
+        1,
+        "loaded: the period runs on, no second beat"
+    );
 }
 
 /// The heartbeat (`PUT /v1/me/steam-warm`): once when the library opens, every 60 s while it

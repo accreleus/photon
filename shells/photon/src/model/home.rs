@@ -885,6 +885,7 @@ impl AppModel {
         let runtime = self.runtime().ok_or_else(|| "no runtime".to_owned())?;
         self.home.asked = false;
         self.library.history_asked = false;
+        self.library.settled = false;
         runtime.dispatch(PlayerAction::LoadLibrary {
             now_unix_ms: self.clock.unix_ms(),
         });
