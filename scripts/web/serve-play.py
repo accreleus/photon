@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+"""Serve a /play build locally with the headers Quasar's control plane sends (#23, quasar#1766).
+
+    scripts/web/serve-play.py [--dir target/play-web] [--port 8090] [--api URL] [--token TOKEN]
+
+What it does, as the real server does:
+- /play, /play/ and any /play/* path that is not a file: play.html, `Cache-Control: no-cache`;
+- /play/assets/*: the file or 404, `Cache-Control: public, max-age=31536000, immutable`;
+- every /play response: the /play Content-Security-Policy (wasm-unsafe-eval, same-origin
+  workers), COOP same-origin, COEP require-corp, CORP same-origin;
+- a .br / .gz sibling when the request accepts it (`Content-Encoding`, `Vary: Accept-Encoding`).
+
+What it adds for local work, none of which the real server has:
+- --api URL: /v1/* and /health are proxied to URL (fake-quasar's https with its self-signed leaf is accepted),
+  so the page and the control plane share this origin as they do in production;
+- POST /__dev/report: what a `/play?report` page sends (measurements in a browser that cannot be
+  automated), printed and appended to --report-log;
+- /login and /app*: a stand-in page for the React app (says where the page was sent, and with
+  --token offers "sign in" which stores TOKEN in the web app's localStorage keys and returns to
+  `next`). Its script is a file, not inline.
+
+Local only: binds 127.0.0.1 (a secure context, so WebGPU works over plain http).
+"""
+import argparse
+import functools
+import html
+import http.server
+import json
+import mimetypes
+import os
+import ssl
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+CSP = ("default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; "
+       "img-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+       "script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; "
+       "connect-src 'self' ws: wss: https:; media-src 'self' blob:")
+IMMUTABLE = "public, max-age=31536000, immutable"
+NO_CACHE = "no-cache"
+
+DEV_LOGIN_JS = """
+const params = new URLSearchParams(location.search);
+const next = params.get("next") || "/play";
+document.getElementById("where").textContent = location.pathname + location.search;
+const button = document.getElementById("sign-in");
+button.addEventListener("click", async () => {
+  const response = await fetch("/__dev/token");
+  if (!response.ok) { button.textContent = "no --token given"; return; }
+  const { token } = await response.json();
+  const expires = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+  localStorage.setItem("quasar.auth.token", token);
+  localStorage.setItem("quasar.auth.expires_at", expires);
+  localStorage.setItem("quasar.auth.user", JSON.stringify({ email: "dev@example.invalid", role: "user" }));
+  location.assign(next.startsWith("/play") ? next : "/play");
+});
+document.getElementById("sign-out").addEventListener("click", () => {
+  for (const s of [localStorage, sessionStorage]) {
+    for (const k of ["quasar.auth.token", "quasar.auth.expires_at", "quasar.auth.user"]) s.removeItem(k);
+  }
+});
+document.getElementById("new-player").addEventListener("click", () => {
+  localStorage.removeItem("quasar.play.classic");
+  location.assign("/play?classic=0");
+});
+// `?auto=1`: sign in at once (a browser that cannot be automated, for measurements).
+if (params.get("auto") === "1") button.click();
+"""
+
+DEV_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Stand-in for the web app</title>
+<style>body{{font:15px/1.5 system-ui,sans-serif;background:#0b0d12;color:#c9d1e3;padding:32px}}button{{font:inherit;margin-right:8px}}</style></head>
+<body><h1>Stand-in for the React web app</h1>
+<p>serve-play.py answers <code id="where"></code> here; the real server serves the React app.</p>
+<p>{reason}</p>
+<p><button id="sign-in">Sign in (dev token) and go to /play</button>
+<button id="sign-out">Sign out</button>
+<button id="new-player">Clear the classic flag, open /play</button></p>
+<script src="/__dev/login.js"></script></body></html>"""
+
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    server_version = "serve-play"
+    extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map,
+                      ".wasm": "application/wasm", ".js": "text/javascript", ".mjs": "text/javascript"}
+
+    def __init__(self, *args, root, api, token, report, **kwargs):
+        self.root, self.api, self.token, self.report = root, api, token, report
+        super().__init__(*args, directory=root, **kwargs)
+
+    # --- routing ---------------------------------------------------------------------------
+    def do_GET(self):
+        self.route()
+
+    def do_HEAD(self):
+        self.route()
+
+    def do_POST(self):
+        self.route()
+
+    def do_PUT(self):
+        self.route()
+
+    def do_DELETE(self):
+        self.route()
+
+    def do_PATCH(self):
+        self.route()
+
+    def route(self):
+        path = urllib.parse.urlsplit(self.path).path
+        if path.startswith("/v1/") or path in ("/v1", "/health"):
+            return self.proxy()
+        if path == "/__dev/report" and self.command == "POST":
+            length = int(self.headers.get("Content-Length") or 0)
+            line = self.rfile.read(min(length, 65536)).decode("utf-8", "replace")
+            sys.stderr.write("serve-play: report " + line + "\n")
+            if self.report:
+                with open(self.report, "a", encoding="utf-8") as log:
+                    log.write(line + "\n")
+            return self.send_bytes(b"{}", "application/json", "no-store")
+        if self.command not in ("GET", "HEAD"):
+            return self.send_error(405)
+        if path == "/__dev/login.js":
+            return self.send_bytes(DEV_LOGIN_JS.encode(), "text/javascript", NO_CACHE)
+        if path == "/__dev/token":
+            if not self.token:
+                return self.send_error(404, "no --token")
+            return self.send_bytes(json.dumps({"token": self.token}).encode(), "application/json", "no-store")
+        if path in ("/play", "/play.html") or path.startswith("/play/"):
+            return self.serve_play(path)
+        if path == "/login" or path == "/app" or path.startswith("/app/") or path == "/":
+            reason = "Sent here to sign in." if path == "/login" else "This is where the classic view would be."
+            page = DEV_PAGE.format(reason=html.escape(reason)).encode()
+            return self.send_bytes(page, "text/html; charset=utf-8", NO_CACHE)
+        return self.send_error(404)
+
+    def serve_play(self, path):
+        local = os.path.normpath(os.path.join(self.root, path.lstrip("/")))
+        inside = local.startswith(os.path.join(self.root, "play") + os.sep)
+        is_file = inside and path != "/play.html" and os.path.isfile(local)
+        if path.startswith("/play/assets/") and not is_file:
+            return self.send_error(404)
+        if not is_file:
+            return self.send_file(os.path.join(self.root, "play.html"), NO_CACHE)
+        cache = IMMUTABLE if path.startswith("/play/assets/") else NO_CACHE
+        return self.send_file(local, cache)
+
+    # --- responses -------------------------------------------------------------------------
+    def play_headers(self):
+        self.send_header("Content-Security-Policy", CSP)
+        self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+        self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header("X-Content-Type-Options", "nosniff")
+
+    def send_file(self, name, cache):
+        ctype = self.extensions_map.get(os.path.splitext(name)[1]) or mimetypes.guess_type(name)[0] \
+            or "application/octet-stream"
+        accepts = self.headers.get("Accept-Encoding", "")
+        tokens = {part.split(";")[0].strip().lower() for part in accepts.split(",")}
+        encoding = None
+        for coding, ext in (("br", ".br"), ("gzip", ".gz")):
+            if coding in tokens and os.path.isfile(name + ext) and not name.endswith(".html"):
+                name, encoding = name + ext, coding
+                break
+        with open(name, "rb") as f:
+            body = f.read()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", cache)
+        self.send_header("Vary", "Accept-Encoding")
+        if encoding:
+            self.send_header("Content-Encoding", encoding)
+        self.play_headers()
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def send_bytes(self, body, ctype, cache):
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", cache)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def proxy(self):
+        if not self.api:
+            return self.send_error(502, "no --api given")
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length) if length else None
+        headers = {k: v for k, v in self.headers.items()
+                   if k.lower() not in ("host", "connection", "accept-encoding", "origin", "referer")}
+        request = urllib.request.Request(self.api.rstrip("/") + self.path, data=body, headers=headers,
+                                         method=self.command)
+        context = None
+        if urllib.parse.urlsplit(self.api).hostname in ("127.0.0.1", "localhost", "::1"):
+            # fake-quasar's self-signed leaf on this machine; any other --api is verified.
+            context = ssl._create_unverified_context()
+        try:
+            with urllib.request.urlopen(request, context=context, timeout=60) as response:
+                status, rheaders, data = response.status, response.headers, response.read()
+        except urllib.error.HTTPError as error:
+            status, rheaders, data = error.code, error.headers, error.read()
+        except OSError as error:
+            return self.send_error(502, str(error))
+        self.send_response(status)
+        for key, value in rheaders.items():
+            if key.lower() not in ("transfer-encoding", "connection", "content-length", "content-encoding"):
+                self.send_header(key, value)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    def log_message(self, fmt, *args):
+        sys.stderr.write("serve-play: " + (fmt % args) + "\n")
+
+
+def main():
+    repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--dir", default=os.path.join(repo, "target", "play-web"))
+    parser.add_argument("--port", type=int, default=8090)
+    parser.add_argument("--api", help="control plane to proxy /v1 to, e.g. https://127.0.0.1:PORT")
+    parser.add_argument("--token", help="the bearer token the stand-in sign-in stores")
+    parser.add_argument("--report-log", help="append what /play?report pages POST to this file")
+    args = parser.parse_args()
+    root = os.path.abspath(args.dir)
+    if not os.path.isfile(os.path.join(root, "play.html")):
+        sys.exit(f"serve-play: no play.html in {root} (run scripts/web/build-play.sh)")
+    handler = functools.partial(Handler, root=root, api=args.api, token=args.token,
+                                report=args.report_log)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", args.port), handler)
+    print(f"serve-play: http://127.0.0.1:{args.port}/play  (root {root})", flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

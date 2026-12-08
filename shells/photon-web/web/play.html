@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Quasar</title>
+<link rel="icon" href="data:,">
+<link rel="modulepreload" href="@GLUE@">
+<link rel="preload" href="@WASM@" as="fetch" type="application/wasm" crossorigin>
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0b0d12; }
+  /* gpui_web appends its canvas to <body>: above the session's video, below the classic link. */
+  body > canvas { position: fixed; inset: 0; z-index: 1; display: block; width: 100%; height: 100%;
+                  touch-action: none; user-select: none; outline: none; }
+  #play-video { position: fixed; inset: 0; z-index: 0; width: 100%; height: 100%; display: none;
+                background: #000; object-fit: contain; }
+  /* The real HTML way back to the classic web app: first in the document, so a keyboard or a
+     screen reader reaches it before the canvas. Quiet until focused or hovered. */
+  #classic-link { position: fixed; z-index: 3; bottom: 10px; left: 12px; padding: 6px 10px;
+                  font: 13px/1.2 system-ui, sans-serif; color: #c9d1e3; background: rgba(11, 13, 18, 0.72);
+                  border-radius: 6px; text-decoration: none; opacity: 0.55; }
+  #classic-link:hover, #classic-link:focus-visible { opacity: 1; outline: 2px solid #7aa7ff; outline-offset: 2px; }
+  html[data-photon-session] #classic-link { display: none; }
+  #play-status { position: fixed; z-index: 2; inset: 0; display: grid; place-items: center; margin: 0;
+                 font: 14px/1.4 system-ui, sans-serif; color: #8a93a6; pointer-events: none; }
+  html[data-photon-ready] #play-status { display: none; }
+</style>
+</head>
+<body>
+<a id="classic-link" href="/app">Use classic view</a>
+<p id="play-status" role="status">Loading…</p>
+<video id="play-video" playsinline autoplay></video>
+<script type="module" src="@BOOTSTRAP@"></script>
+</body>
+</html>

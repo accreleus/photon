@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# scripts/web/build-play.sh — the /play document (#23): Photon's GPUI player for the browser, in
+# the layout Quasar's control plane serves (accreleus/quasar#1766).
+#
+#   scripts/web/build-play.sh [--out DIR] [--debug] [--fixtures] [--names] [--single-thread]
+#
+# Writes a web root fragment to DIR (default target/play-web, under the repo):
+#
+#   DIR/play.html                     the document (no-cache; no inline script)
+#   DIR/play/assets/<name>-<hash>.*   everything it loads, content-hashed (immutable), each .js and
+#                                     .wasm with precompressed .br and .gz siblings
+#
+# Copy DIR's contents into the server's web root (beside the React app's index.html), or serve
+# DIR with scripts/web/serve-play.py.
+#
+# The build is threaded: core's player runs on a Web Worker over shared memory, so the module is
+# built with atomics, and std is rebuilt for that (`-Z build-std`) on the pinned stable toolchain
+# with RUSTC_BOOTSTRAP=1 (no nightly toolchain; docs/web/README.md has why and what it costs).
+# --debug     an unoptimised build (no wasm-opt), for stack traces
+# --fixtures  also compile the fixed screen states (`/play?fixture=NAME`), for the browser checks
+#             and the measurements; never for a release
+# --names     keep the wasm name section (function names in a stack trace), for diagnosis
+# --single-thread  no atomics, no build-std (into target/play-web-single by default): for the
+#             threaded/single-threaded measurement only; the live player needs threads
+#
+# Needs: the wasm32-unknown-unknown target and the llvm-tools component (its llvm-ar indexes
+# ring's C objects, which Apple's ar cannot) for the pinned toolchain, wasm-bindgen-cli at the
+# lock's wasm-bindgen version, binaryen's wasm-opt (release), brotli and gzip, node (tests).
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+CRATE="$REPO_ROOT/shells/photon-web"
+TOOLCHAIN="${PHOTON_RUST_TOOLCHAIN:-1.100.0}"
+OUT="$REPO_ROOT/target/play-web"
+PROFILE=release
+FEATURES=()
+THREADS=1
+NAMES=()
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --out) OUT="$2"; shift 2 ;;
+        --debug) PROFILE=debug; shift ;;
+        --fixtures) FEATURES=(--features fixtures); shift ;;
+        --single-thread) THREADS=0; shift ;;
+        --names) NAMES=(-g); shift ;;
+        -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+        *) echo "unknown argument: $1" >&2; exit 2 ;;
+    esac
+done
+
+die() { echo "build-play: $*" >&2; exit 1; }
+
+# --- tools -------------------------------------------------------------------------------------
+rustup target list --installed --toolchain "$TOOLCHAIN" | grep -qx wasm32-unknown-unknown ||
+    die "no wasm32-unknown-unknown for $TOOLCHAIN: rustup target add wasm32-unknown-unknown --toolchain $TOOLCHAIN"
+LOCKED_BINDGEN="$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/version = |"/, ""); print; exit }' "$CRATE/Cargo.lock")"
+command -v wasm-bindgen >/dev/null || die "wasm-bindgen-cli $LOCKED_BINDGEN is not installed (cargo install wasm-bindgen-cli --version $LOCKED_BINDGEN --locked)"
+HAVE_BINDGEN="$(wasm-bindgen --version | awk '{ print $2 }')"
+[ "$HAVE_BINDGEN" = "$LOCKED_BINDGEN" ] || die "wasm-bindgen-cli is $HAVE_BINDGEN, the lock has $LOCKED_BINDGEN"
+if [ "$PROFILE" = release ]; then command -v wasm-opt >/dev/null || die "binaryen's wasm-opt is not installed"; fi
+command -v brotli >/dev/null || die "brotli is not installed"
+command -v node >/dev/null || die "node is not installed (the bootstrap's tests)"
+
+# ring's C is compiled for wasm32 by clang; Apple's ar cannot index wasm objects, so the archive
+# would have no symbol table. Use LLVM's when the toolchain has one (llvm-tools), else Homebrew's.
+if [ -z "${AR_wasm32_unknown_unknown:-}" ]; then
+    for ar in "$(rustc +"$TOOLCHAIN" --print sysroot)/lib/rustlib/$(rustc +"$TOOLCHAIN" -vV | sed -n 's/^host: //p')/bin/llvm-ar" \
+              /opt/homebrew/opt/llvm/bin/llvm-ar /usr/local/opt/llvm/bin/llvm-ar "$(command -v llvm-ar || true)"; do
+        if [ -n "$ar" ] && [ -x "$ar" ]; then export AR_wasm32_unknown_unknown="$ar"; break; fi
+    done
+fi
+
+# --- the bootstrap's own tests -----------------------------------------------------------------
+node --test "$CRATE/web/routes.test.mjs" >/dev/null || die "the bootstrap's route tests failed (node --test shells/photon-web/web/routes.test.mjs)"
+
+# --- compile -----------------------------------------------------------------------------------
+CARGO_FLAGS=(--locked --target wasm32-unknown-unknown --lib)
+[ "$PROFILE" = release ] && CARGO_FLAGS+=(--release)
+if [ "$THREADS" = 1 ]; then
+    rustup component list --installed --toolchain "$TOOLCHAIN" | grep -q '^rust-src' ||
+        die "no rust-src for $TOOLCHAIN (std is rebuilt with atomics): rustup component add rust-src --toolchain $TOOLCHAIN"
+    TARGET_DIR="$CRATE/target/threads"
+    # Shared memory the page and its workers import; 1 GiB at most (the browser reserves it
+    # lazily). The TLS and heap exports are what wasm-bindgen's thread support needs.
+    export RUSTFLAGS="-C target-feature=+atomics,+bulk-memory,+mutable-globals \
+-C link-arg=--shared-memory -C link-arg=--max-memory=1073741824 -C link-arg=--import-memory \
+-C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size \
+-C link-arg=--export=__tls_align -C link-arg=--export=__tls_base -C link-arg=--export=__heap_base"
+    # std built with atomics: `-Z build-std` on the pinned stable compiler.
+    export RUSTC_BOOTSTRAP=1
+    CARGO_FLAGS+=(-Z build-std=std,panic_abort --target-dir "$TARGET_DIR")
+else
+    TARGET_DIR="$CRATE/target/single"
+    [ "$OUT" = "$REPO_ROOT/target/play-web" ] && OUT="$REPO_ROOT/target/play-web-single"
+    CARGO_FLAGS+=(--no-default-features --target-dir "$TARGET_DIR")
+fi
+echo "==> cargo build ($PROFILE, $([ "$THREADS" = 1 ] && echo threaded || echo single-threaded)${FEATURES:+, fixtures})"
+(cd "$CRATE" && cargo +"$TOOLCHAIN" build "${CARGO_FLAGS[@]}" ${FEATURES[@]+"${FEATURES[@]}"})
+WASM_IN="$TARGET_DIR/wasm32-unknown-unknown/$PROFILE/photon_web.wasm"
+
+STAGE="$(mktemp -d "${TMPDIR:-/tmp}/play-web.XXXXXX")"
+trap 'rm -rf "$STAGE"' EXIT
+
+echo "==> wasm-bindgen"
+wasm-bindgen --target web --no-typescript --out-dir "$STAGE" --out-name photon "$WASM_IN"
+if [ "$PROFILE" = release ]; then
+    echo "==> wasm-opt -Oz"
+    OPT_FEATURES=(--enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext
+        --enable-mutable-globals --enable-reference-types --enable-multivalue)
+    [ "$THREADS" = 1 ] && OPT_FEATURES+=(--enable-threads)
+    wasm-opt -Oz "${OPT_FEATURES[@]}" ${NAMES[@]+"${NAMES[@]}"} \
+        "$STAGE/photon_bg.wasm" -o "$STAGE/photon_bg.opt.wasm"
+    mv "$STAGE/photon_bg.opt.wasm" "$STAGE/photon_bg.wasm"
+fi
+
+# --- lay out play/ -----------------------------------------------------------------------------
+hash_of() { shasum -a 256 "$1" | cut -c1-16; }
+
+rm -rf "$OUT/play" "$OUT/play.html"
+ASSETS="$OUT/play/assets"
+mkdir -p "$ASSETS"
+
+WASM_NAME="photon-$(hash_of "$STAGE/photon_bg.wasm").wasm"
+cp "$STAGE/photon_bg.wasm" "$ASSETS/$WASM_NAME"
+# The glue's default wasm URL (relative to itself) is never used: the bootstrap passes the hashed
+# one. Point it at the hashed name anyway, so nothing asks for a file that is not there.
+sed "s#photon_bg\.wasm#$WASM_NAME#g" "$STAGE/photon.js" > "$STAGE/glue.js"
+GLUE_NAME="photon-$(hash_of "$STAGE/glue.js").js"
+cp "$STAGE/glue.js" "$ASSETS/$GLUE_NAME"
+
+sed -e "s#@GLUE@#/play/assets/$GLUE_NAME#g" "$CRATE/web/worker.js" > "$STAGE/worker.js"
+WORKER_NAME="worker-$(hash_of "$STAGE/worker.js").js"
+cp "$STAGE/worker.js" "$ASSETS/$WORKER_NAME"
+
+ROUTES_NAME="routes-$(hash_of "$CRATE/web/routes.js").js"
+cp "$CRATE/web/routes.js" "$ASSETS/$ROUTES_NAME"
+
+sed -e "s#@GLUE@#/play/assets/$GLUE_NAME#g" -e "s#@WASM@#/play/assets/$WASM_NAME#g" \
+    -e "s#@ROUTES@#/play/assets/$ROUTES_NAME#g" -e "s#@WORKER@#/play/assets/$WORKER_NAME#g" \
+    "$CRATE/web/bootstrap.js" > "$STAGE/bootstrap.js"
+BOOT_NAME="bootstrap-$(hash_of "$STAGE/bootstrap.js").js"
+cp "$STAGE/bootstrap.js" "$ASSETS/$BOOT_NAME"
+
+sed -e "s#@GLUE@#/play/assets/$GLUE_NAME#g" -e "s#@WASM@#/play/assets/$WASM_NAME#g" \
+    -e "s#@BOOTSTRAP@#/play/assets/$BOOT_NAME#g" "$CRATE/web/play.html" > "$OUT/play.html"
+
+# Nothing may be left unfilled, and nothing may be inline script.
+! grep -q '@[A-Z]*@' "$OUT/play.html" "$ASSETS/$BOOT_NAME" "$ASSETS/$WORKER_NAME" || die "an unfilled placeholder is left"
+if grep -i '<script' "$OUT/play.html" | grep -qv ' src='; then die "play.html has an inline script"; fi
+
+echo "==> precompress"
+for file in "$ASSETS"/*.js "$ASSETS"/*.wasm; do
+    brotli -q 11 -f -o "$file.br" "$file"
+    gzip -9 -n -k -f "$file"
+done
+
+# --- report ------------------------------------------------------------------------------------
+size() { wc -c < "$1" | tr -d ' '; }
+printf '%-40s %12s %12s %12s\n' file raw gzip brotli
+for file in "$ASSETS"/*.wasm "$ASSETS"/*.js; do
+    printf '%-40s %12s %12s %12s\n' "$(basename "$file")" "$(size "$file")" "$(size "$file.gz")" "$(size "$file.br")"
+done
+echo "build-play: wrote $OUT (play.html, play/assets/)"

@@ -1,0 +1,86 @@
+# The browser player (/play): first stage (#23)
+
+Photon's GPUI model and screens in a browser, served by Quasar's control plane at `/play` beside
+the React web app (accreleus/quasar#1766). How to build, serve and change it:
+[`shells/photon-web/README.md`](../../shells/photon-web/README.md). This page records what was
+decided and what was measured. Measured on this repo's Mac (Apple M5 Pro, macOS 27.2), against
+`scripts/web/serve-play.py` on `127.0.0.1` (the production `/play` headers) and `fake-quasar`
+(recorded fixtures) behind it, 2026-12-09.
+
+## Decisions
+
+| # | Decision | Why |
+|---|---|---|
+| W1 | **Threaded player, single-threaded UI.** Core's `Player` runs unchanged on a Web Worker over shared memory (`core::thread`); GPUI and the app model run on the page's thread; gpui_web's own `multithreaded` executor stays off. | Core's player is a blocking state machine around `HttpTransport` (10k lines; every launch, poll and sign-in is a sequence of blocking calls), and photon's model hands it closures (`Runtime::with_player`: restore, sign-in, sign-out). A single-threaded build would have to block the page on synchronous requests (a hung server freezes the tab; no timeout is allowed there), or serialise `PlayerState`, `PlayerAction` and those closures across `postMessage` into a second instance. Bundle size and start-up cost the same either way (below). |
+| W2 | **No nightly toolchain.** The threaded build rebuilds std with atomics (`-Z build-std`) on the pinned 1.100.0 with `RUSTC_BOOTSTRAP=1`, plus the `rust-src` and `llvm-tools` components. | Same compiler as CI; nothing installed outside rustup's components. Cost: the build relies on an unstable cargo flag on a stable compiler (`scripts/web/build-play.sh` is the one place it is used). |
+| W3 | **Threads start under the server's CSP as shipped.** `wasm_thread` is vendored with three patches (no `eval`, no `blob:` worker, a real same-origin `worker-<hash>.js`). | The `/play` policy has `'wasm-unsafe-eval'` but not `'unsafe-eval'`, and `worker-src 'self'`. Stock `wasm_thread` (and so gpui_web's `multithreaded`) `eval`s and starts `blob:` workers: blocked. No server change needed. |
+| W4 | **Locks never block the page's thread** (`core::sync`, PR #27). | A contended std lock waits with `memory.atomic.wait32`, which browsers refuse on the page thread: the module trapped on about 1 cold start in 5 (artwork cache). Spinning on `try_lock` there fixed it (0 in 20). |
+| W5 | **The bootstrap decides every navigation; the module only reports.** | One place owns fallback, sign-in and the `/play` ↔ `/app` mapping, testable without a browser (`web/routes.test.mjs`). |
+| W6 | **Sign-in is the web app's.** The module reads `quasar.auth.token` from `localStorage` or `sessionStorage`, seeds in-memory storage with this origin, and photon restores it as a stored sign-in. Nothing is written back; nothing outlives the page. | Out of scope: login, setup, account. |
+| W7 | **Fonts compiled in** (photon's six faces plus IBM Plex Sans for the body, which a canvas cannot take from the platform). | `theme::load_fonts` reads the app bundle; a browser has none. 1.1 MB of the module; fetching them as separate hashed assets is a follow-up. |
+
+## Bundle (release, `wasm-opt -Oz`)
+
+| Build | `.wasm` raw | gzip -9 | brotli -q 11 |
+|---|---|---|---|
+| **Shipped**: threaded, live player, no fixtures | 9,859,465 | 3,808,680 | **2,629,080** |
+| Single-threaded, fixtures only (no live player linked) | 8,059,015 | 3,170,490 | 2,216,797 |
+| Threaded, fixtures only (same code as the row above) | 8,135,341 | 3,172,570 | 2,213,524 |
+
+Glue JS 116 KB (16 KB brotli); bootstrap, routes and worker script 10 KB together (3 KB brotli).
+Threads cost nothing measurable in size (+0.9 % raw, −0.1 % brotli); the live player (core's
+player, the XHR transport, the artwork decoders) adds 1.8 MB raw, 0.4 MB brotli.
+
+## Cold start (localhost, cache bypassed)
+
+`data-photon-ready-ms`: first GPUI frame; `data-photon-library-ms`: Home or the library has its
+titles from the control plane (photon opens on Home). Milliseconds from navigation start.
+
+| Browser | Build | First frame | Library usable | Runs |
+|---|---|---|---|---|
+| Chrome 158 | threaded, live | median 93 (82–99) | median 217 (127–235) | 20 |
+| Chrome 158 | single-threaded, fixture `library-loaded` | 92–105 | n/a | 3 |
+| Safari 27.2 | threaded, live | 181–197 | 324–344 | 4 |
+| Safari 27.2 | threaded, fixture `library-loaded` | 274 (first load) | n/a | 1 |
+| Firefox | not installed on this Mac | | | |
+
+Single-threaded and threaded start at the same speed: the difference is noise. Both browsers chose
+WebGPU (`gpui:graphics-ready` → `BrowserWebGpu`) and were cross-origin isolated.
+
+Not measured yet: the React app's cold time to its library (there is no React build on this
+machine; to be taken on the lab server, both documents on the same origin and network), and any
+real network (on localhost the 2.6 MB download is ~10 ms; on a 50 Mbit/s link it is ~0.45 s plus
+compile).
+
+## Browsers
+
+| Browser | Result |
+|---|---|
+| Chrome 158 | Passes: fixtures, live Home → Library → app detail, sign-in and fallback redirects, classic link first in tab order. WebGPU. |
+| Safari 27.2 | Passes: fixture and live library, WebGPU, cross-origin isolated. Checked through `serve-play.py`'s `/__dev/report` (Safari cannot be automated here without the owner enabling remote automation). Interaction not yet exercised. |
+| Firefox | Not installed. Expected to pass or fall back: no WebGPU → the bootstrap's probe takes WebGL2 (gpui_web's fallback); no WebGL2 or a failed start → classic view. |
+
+## Fallback and sign-in
+
+- Probe: a real WebGPU adapter, else a WebGL2 context, else classic view.
+- Classic view (sticky, `localStorage["quasar.play.classic"]` with the reason) on: no renderer,
+  `gpui:graphics-unavailable`, a panic (`photon:fail` from the panic hook), a wasm trap, a lost
+  WebGL context. `?classic=0` clears it, `?classic=1` sets it. `?stay` keeps a failing page in
+  place for diagnosis.
+- `/play` → `/app`, `/play/library` → `/app/library`, `/play/game/:id` → `/app/game/:id`,
+  `/play/session/:id` → `/app/session/:id`, anything else → `/app`.
+- No token, or the server answers 401 to one → `/login?next=<this /play address>`; the token
+  cleared in another tab (`storage` event) → the same.
+- Not handled yet: a WebGPU device lost after start (inside the module; logged by gpui_wgpu, no
+  page event).
+
+## What stage 1 does not reach yet
+
+The browser build has no media engine: the library says "Streams cannot be played here yet" and
+offers no Launch, so launch, loader, in-session, switcher and End session are not reachable live.
+What is missing is a `MediaCandidate` for the browser: core's `SignalingDriver` (sans-IO, already
+compiled in) driving an `RTCPeerConnection` and the signaling WebSocket on the page's thread (WebRTC
+is not available in workers), with the player's worker-side candidate proxying `CandidateCommand`s
+to it and draining its events; the `<video id="play-video">` under a transparent canvas (gpui_web
+fixes W2 and G2 already make the canvas transparent); input over the data channel; and a
+`Decoders` answer for the capability report. See #23 for the tracked list.

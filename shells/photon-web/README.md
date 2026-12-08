@@ -1,0 +1,55 @@
+# photon-web: the player in a browser (/play)
+
+Photon's GPUI model and screens, compiled to `wasm32-unknown-unknown` and drawn by the fork's
+`gpui_web` (WebGPU, WebGL2 fallback). Quasar's control plane serves it at `/play` beside the React
+web app on the same origin (accreleus/quasar#1766). Issue #23 is the first stage; measurements and
+decisions are in [`docs/web/README.md`](../../docs/web/README.md).
+
+## Build and serve
+
+```sh
+rustup target add wasm32-unknown-unknown --toolchain 1.100.0
+rustup component add rust-src llvm-tools --toolchain 1.100.0
+scripts/web/build-play.sh              # release → target/play-web/{play.html,play/assets/…}
+scripts/web/build-play.sh --fixtures   # plus /play?fixture=NAME, for checks and measurements
+```
+
+Also needs `wasm-bindgen-cli` at the lock's `wasm-bindgen` version, binaryen's `wasm-opt`, `brotli`
+and `node`. The script checks for each and says what is missing.
+
+Deploy: copy `target/play-web/`'s contents into the server's web root, beside the React app's
+`index.html`. Locally:
+
+```sh
+shells/photon/target/debug/fake-quasar --port 8443 --token dev-token   # cargo build -p fake-quasar in shells/photon
+scripts/web/serve-play.py --api https://127.0.0.1:8443 --token dev-token
+# http://127.0.0.1:8090/login → "Sign in (dev token)" → /play
+```
+
+`serve-play.py` sends the real server's `/play` headers (the CSP, COOP/COEP/CORP, cache control,
+precompressed siblings) and proxies `/v1` and `/health`; `/login` and `/app` are stand-ins.
+
+## How it fits together
+
+| Piece | Where |
+|---|---|
+| The document, no inline script | `web/play.html` |
+| Renderer probe, sticky classic flag, `/play` ↔ `/app`, sign-in redirects | `web/bootstrap.js`, `web/routes.js` (`node --test web/routes.test.mjs`) |
+| A thread's worker script (a real file: the CSP allows no `blob:` worker) | `web/worker.js` |
+| Start-up, panic → classic view | `src/lib.rs`, `src/page.rs` |
+| The web app's token → in-memory storage, signed in | `src/seed.rs` |
+| Core's `HttpTransport` over synchronous XHR on the player's worker | `src/transport.rs` |
+| The app model and photon's screens | `src/live.rs` |
+| Fixed screen states (`--fixtures`) | `src/fixture.rs` |
+
+The module never navigates: it emits `photon:ready`, `photon:fail` and `photon:signed-out` on
+`document`, and `gpui_web` emits `gpui:graphics-ready` / `gpui:graphics-unavailable`; the
+bootstrap decides.
+
+Threads: core's player (and the artwork decoders) run on Web Workers over shared memory, through
+`core::thread` and the vendored `wasm_thread` (`third_party/wasm_thread/PHOTON.md`). The UI runs on
+the page's thread (gpui_web's `multithreaded` is off). The page's thread must never block: a
+contended lock there would trap, so nothing on it waits on the player.
+
+Gates: `scripts/check/check-photon-web.sh` (fmt, clippy for wasm, the bootstrap's tests) and
+`scripts/check/check-core-wasm.sh`.
