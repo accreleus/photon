@@ -336,6 +336,25 @@ pub fn webtransport_ready() -> bool {
     WEBTRANSPORT_CLAIMS && WebTransportReadiness::probe().ready()
 }
 
+/// The browser build's claim (`claim_browser_webtransport`).
+static BROWSER_WEBTRANSPORT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// The browser build claims WebTransport: its page proved `WebTransport` with datagrams and a
+/// WebCodecs decoder for every codec this report claims, and its developer switch asked for it
+/// (`?transport=webtransport`, as the web client's). The browser owns the connection, so this
+/// is a runtime claim rather than a compiled-in one; a native build ignores it. With it on, the
+/// report carries the WebTransport probe keys and a launch asks for WebTransport (the request's
+/// `transport`, a developer switch per amendment 58), so an `opt_in` profile plans it there.
+pub fn claim_browser_webtransport(on: bool) {
+    BROWSER_WEBTRANSPORT.store(on, std::sync::atomic::Ordering::Release);
+}
+
+/// Whether the browser build has claimed WebTransport (`claim_browser_webtransport`).
+pub fn browser_webtransport() -> bool {
+    cfg!(target_family = "wasm") && BROWSER_WEBTRANSPORT.load(std::sync::atomic::Ordering::Acquire)
+}
+
 /// `webtransport` (`control-api.md` §The device probe).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct WebTransportProbe {
@@ -371,6 +390,9 @@ pub struct WebTransportReadiness {
     pub transport: bool,
     /// The PyroWave decoder's pipelines built on this device's GPU.
     pub pyrowave_decoder: bool,
+    /// The browser build claimed WebTransport ([`claim_browser_webtransport`]): its page
+    /// carries the connection and decodes with WebCodecs, without PyroWave.
+    pub browser: bool,
 }
 
 impl WebTransportReadiness {
@@ -383,12 +405,14 @@ impl WebTransportReadiness {
                 target_os = "macos"
             )),
             pyrowave_decoder: pyrowave_decoder_ready(),
+            browser: browser_webtransport(),
         }
     }
 
-    /// The whole path runs here: the transport compiled in **and** the PyroWave decoder built.
+    /// The whole path runs here: the transport compiled in **and** the PyroWave decoder built,
+    /// or the browser build's own path.
     pub fn ready(&self) -> bool {
-        self.transport && self.pyrowave_decoder
+        (self.transport && self.pyrowave_decoder) || self.browser
     }
 }
 
@@ -790,6 +814,12 @@ impl Capabilities {
         self
     }
 
+    /// This report with AV1 claimed or not.
+    pub fn with_av1(mut self, av1: bool) -> Self {
+        self.codecs.av1 = av1;
+        self
+    }
+
     /// This report with the WebTransport and PyroWave probe keys, when `ready` says the whole
     /// path runs here: the transport compiled in **and** the PyroWave decoder built on this
     /// device. Anything less claims nothing, so the server keeps the device on WebRTC
@@ -1033,6 +1063,40 @@ mod tests {
 
     /// OF2-P: the claims appear only when the whole path is ready, and then mirror what the
     /// report decodes.
+    /// The browser build's own path claims WebTransport with neither the native transport nor
+    /// a PyroWave decoder; the claim itself is the browser's, and a native build never makes it.
+    #[test]
+    fn the_browser_claim_alone_carries_the_probe_keys() {
+        let ready = WebTransportReadiness {
+            transport: false,
+            pyrowave_decoder: false,
+            browser: true,
+        };
+        assert!(ready.ready());
+        let v = Capabilities::macos_videotoolbox(
+            "photon-test",
+            OsInfo {
+                name: "Web".into(),
+                version: "1".into(),
+                arch: "wasm32".into(),
+            },
+            None,
+            Measurements::unmeasured(),
+            Vec::new(),
+        )
+        .with_hevc(false)
+        .with_av1(false)
+        .with_webtransport(ready)
+        .to_value();
+        assert_eq!(v["webtransport"]["datagrams"], true);
+        assert_eq!(v["webcodecs"]["h264"], true);
+        assert_eq!(v["webcodecs"]["hevc"], false);
+        assert_eq!(v["codecs"]["av1"], false);
+        claim_browser_webtransport(true);
+        assert!(!browser_webtransport(), "a native build ignores the claim");
+        claim_browser_webtransport(false);
+    }
+
     #[test]
     fn webtransport_keys_are_claimed_only_when_the_transport_and_decoder_are_ready() {
         let base = || {
@@ -1052,14 +1116,17 @@ mod tests {
             WebTransportReadiness {
                 transport: false,
                 pyrowave_decoder: false,
+                browser: false,
             },
             WebTransportReadiness {
                 transport: true,
                 pyrowave_decoder: false,
+                browser: false,
             },
             WebTransportReadiness {
                 transport: false,
                 pyrowave_decoder: true,
+                browser: false,
             },
         ] {
             let v = base().with_webtransport(ready).to_value();
@@ -1069,6 +1136,7 @@ mod tests {
             .with_webtransport(WebTransportReadiness {
                 transport: true,
                 pyrowave_decoder: true,
+                browser: false,
             })
             .to_value();
         assert_eq!(

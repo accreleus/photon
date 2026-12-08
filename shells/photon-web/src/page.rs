@@ -221,3 +221,19 @@ pub fn take_rejoin() -> Option<(uuid::Uuid, uuid::Uuid, i64)> {
     }
     Some((session, app, at))
 }
+
+/// The developer switch for WebTransport (`?transport=webtransport`, kept for the tab by the
+/// bootstrap), with the page's own probe: `globalThis.photonWebTransport` is set only when the
+/// switch is on and this browser has `WebTransport` with datagrams, and WebCodecs decodes H.264
+/// and Opus. Then core claims WebTransport for this device (`capability::
+/// claim_browser_webtransport`): the capability report carries the probe keys and a launch asks
+/// for WebTransport.
+pub fn claim_webtransport() {
+    let wanted = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("photonWebTransport"))
+        .ok()
+        .is_some_and(|probe| probe.is_object());
+    if wanted {
+        photon::log_line!("photon-web: WebTransport claimed (developer switch)");
+    }
+    quasar_client_core::capability::claim_browser_webtransport(wanted);
+}

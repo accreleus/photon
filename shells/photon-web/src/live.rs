@@ -54,8 +54,21 @@ impl RuntimeFactory for WebRuntimes {
 struct WebDevice;
 
 impl photon::model::Device for WebDevice {
+    /// None, so no capability report, unless the browser claims WebTransport (the developer
+    /// switch, `page::claim_webtransport`): the server plans WebTransport only for a device
+    /// whose fresh probe says it can (`control-api.md` §The choice).
     fn facts(&self) -> Option<photon::device::DeviceFacts> {
-        None
+        quasar_client_core::capability::browser_webtransport().then(|| {
+            photon::device::DeviceFacts {
+                client_name: "Photon (browser)".into(),
+                os: quasar_client_core::capability::OsInfo {
+                    name: "Web".into(),
+                    version: String::new(),
+                    arch: "wasm32".into(),
+                },
+                display: None,
+            }
+        })
     }
 
     fn decoders(&self) -> photon::device::Decoders {

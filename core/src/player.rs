@@ -1871,6 +1871,12 @@ impl LaunchIntent {
         if self.pyrowave {
             request.pyrowave = Some(true);
         }
+        // The browser build's developer switch (`capability::claim_browser_webtransport`): ask
+        // for WebTransport, as the web client's `?transport=webtransport` does. Never on a
+        // native build.
+        if crate::capability::browser_webtransport() {
+            request.transport = Some(crate::api::TransportPreference::Webtransport);
+        }
         request
     }
 }

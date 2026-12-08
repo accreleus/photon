@@ -87,12 +87,18 @@ impl Decoders {
         );
         match self {
             Decoders::VideoToolbox | Decoders::Hardware(_) => report,
-            // Not sent yet: the browser host reports no device facts, so no report is built. It
-            // needs its own constructor (a browser platform, measured codecs and heights) before
-            // the facts are filled in; this one is the macOS report without HEVC.
-            Decoders::Browser => report
-                .with_hevc(false)
-                .with_render_path("browser+webrtc+video-element"),
+            // Sent only while the browser claims WebTransport (its developer switch): the browser
+            // host reports device facts then and only then. H.264 alone, the codec its
+            // WebTransport path is proved for, so the server never plans a codec the WebCodecs
+            // probe did not check. A browser report of its own (measured codecs and heights) is
+            // a follow-up.
+            Decoders::Browser => report.with_hevc(false).with_av1(false).with_render_path(
+                if quasar_client_core::capability::browser_webtransport() {
+                    "browser+webtransport+webcodecs-canvas"
+                } else {
+                    "browser+webrtc+video-element"
+                },
+            ),
             Decoders::Nothing => report.without_decoders(),
         }
     }
