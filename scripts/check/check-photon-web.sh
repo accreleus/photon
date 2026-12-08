@@ -27,7 +27,7 @@ echo "==> [photon-web 2] clippy, wasm32-unknown-unknown, threaded, fixtures"
     --features fixtures --target-dir "$CRATE/target/check" -- -D warnings)
 
 echo "==> [photon-web 3] bootstrap tests"
-node --test "$CRATE/web/routes.test.mjs"
+node --test "$CRATE/web/routes.test.mjs" "$CRATE/web/media.test.mjs"
 
 echo "==> [photon-web 4] serve-play.py"
 python3 -c "import ast, sys; ast.parse(open(sys.argv[1]).read())" "$REPO_ROOT/scripts/web/serve-play.py"

@@ -169,6 +169,11 @@ except where a row says otherwise:
 | App switch | the "Switching to" screen clears and the new app plays; a switch to an app that fails rolls back with its toast |
 | End session | the summary (played, fps p50/p95, latency p50/p95, end reason) |
 
+ICE restarts: one `restart_ice` per peer connection at a time. A request waits for its offer to
+be answered, or 10 s; requests in that window ride on it, and go as one more only if the wait runs
+out (accreleus/quasar#1774: a burst of three left a rejoined session unrecoverable). Of offers that
+cross, only the newest is answered. `web/media.test.mjs` checks both without a browser.
+
 An app swap ends when the engine proves the stream carried on (MED-24): the page watches the frames
 after `SourceSwapped` and answers `SwapContinuous`, or an "app swap" diagnostic when frames stop or an
 offer crosses the window. Without that answer core stays in its swap.
