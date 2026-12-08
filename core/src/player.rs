@@ -8343,6 +8343,9 @@ impl Player {
     fn set_problem(&mut self, problem: PlayerProblem) {
         self.state.problem = Some(problem);
         self.problem_is_informational = false;
+        // Any problem set from here on is not the failed poll's: only the poll's own branch
+        // remembers it again, after this (#38).
+        self.poll_problem = None;
     }
 
     /// Show `problem` without letting it hold back a later server reason for the session ending

@@ -5998,6 +5998,30 @@ fn a_status_poll_that_fails_once_raises_a_problem_the_next_answer_clears() {
 }
 
 #[test]
+fn a_status_poll_refused_for_good_keeps_its_problem() {
+    // Only a retryable poll failure is cleared by the next answer (#38).
+    let mut control = running_control();
+    control.sessions.clear();
+    control
+        .sessions
+        .extend((0..3).map(|_| Ok(record(ServerSessionState::Running))));
+    control.sessions.push_back(Err(ControlFailure::Other {
+        message: "refused".into(),
+        retryable: false,
+        retry_after_secs: None,
+    }));
+    control
+        .sessions
+        .extend((0..12).map(|_| Ok(record(ServerSessionState::Running))));
+    let mut rig = Rig::signed_in(control);
+    rig.play();
+    for step in 1..=10 {
+        rig.tick(1_000 + step * 1_000);
+    }
+    assert_eq!(rig.problem_kind(), Some(ProblemKind::Control));
+}
+
+#[test]
 fn swapping_the_app_keeps_media_continuous() {
     // POL-12: swap keeps the same PeerConnection, tracks and DataChannel — there must be no
     // renegotiation, no teardown, and no new attach.
