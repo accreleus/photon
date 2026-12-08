@@ -222,7 +222,7 @@ pub fn hover_fill(id: ActionId, neutral: u32) -> u32 {
     }
 }
 
-/// The action's words at `target`, with `{this}` filled in for the form ("this Mac").
+/// The action's words in `words`, with `{this}` filled in for the form ("this Mac").
 pub fn label(id: ActionId, words: LabelContext, ui: &Ui) -> String {
     id.spec().label_in(words).replace("{this}", ui.form.noun())
 }

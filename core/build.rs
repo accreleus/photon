@@ -25,8 +25,11 @@ fn word<'a>(value: &'a serde_json::Value, key: &str, action: &str) -> &'a str {
 
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    // `design/` is outside the crate: core is built in this workspace only (publish = false in
+    // spirit; it is never packaged on its own).
     let path = manifest.join("../design/semantics.json");
     println!("cargo:rerun-if-changed={}", path.display());
+    println!("cargo:rerun-if-changed=build.rs");
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
     let doc: serde_json::Value = serde_json::from_str(&text).expect("semantics.json parses");
@@ -45,6 +48,7 @@ fn main() {
 
     let mut contexts = BTreeSet::new();
     let mut ids = BTreeSet::new();
+    let mut variants_seen = BTreeSet::new();
     let mut variants = String::new();
     let mut names = String::new();
     let mut specs = String::new();
@@ -56,6 +60,10 @@ fn main() {
             "semantics.json: {id} listed twice"
         );
         let variant = camel(id);
+        assert!(
+            variants_seen.insert(variant.clone()),
+            "semantics.json: {id} names the same variant {variant} as another action"
+        );
         let (role, tone, target) = (
             word(action, "role", id),
             word(action, "tone", id),
@@ -94,7 +102,7 @@ fn main() {
             )
             .unwrap();
         }
-        let note = action["note"].as_str().unwrap_or("");
+        let note = action["note"].as_str().unwrap_or("").replace('\n', " ");
         writeln!(variants, "    /// `{id}`. {note}\n    {variant},").unwrap();
         writeln!(names, "            ActionId::{variant} => {id:?},").unwrap();
         writeln!(all, "        ActionId::{variant},").unwrap();
