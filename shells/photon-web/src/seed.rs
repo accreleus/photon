@@ -29,16 +29,17 @@ pub fn web_token() -> Option<SessionToken> {
         if token.is_empty() {
             continue;
         }
+        // As the bootstrap reads it (`routes.js` `webToken`): no or an unreadable expiry, or a
+        // past one, is no sign-in.
         let expires = store
             .get_item(EXPIRES_KEY)
             .ok()
             .flatten()
             .map(|text| js_sys::Date::parse(&text))
-            .filter(|ms| ms.is_finite())
-            .map(|ms| ms as i64);
+            .filter(|ms| ms.is_finite() && *ms > js_sys::Date::now())?;
         return Some(SessionToken {
             access_token: token,
-            expires_at_unix_ms: expires,
+            expires_at_unix_ms: Some(expires as i64),
         });
     }
     None

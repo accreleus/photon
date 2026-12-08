@@ -1,10 +1,14 @@
 // The /play document's bootstrap (#23). No inline script: the page loads this module, which
 // decides whether this browser runs the GPUI player at all, and falls back to the classic web
-// app (`/app`) on any failure, for good (a sticky flag), until `?classic=0` clears it.
+// app (`/app`) on any failure. A failure that says this browser cannot run it (no renderer, the
+// graphics or the module cannot start) is sticky (`localStorage`), until `?classic=0` clears it;
+// one that may not happen again (a panic, a trap, a lost context) falls back for this visit only.
 //
-// @GLUE@, @WASM@, @WORKER@ and @ROUTES@ are filled in by scripts/web/build-play.sh with the hashed
+// @GLUE@, @WASM@, @WORKER@, @ROUTES@ and @FIXTURES@ are filled in by scripts/web/build-play.sh with the hashed
 // /play/assets/ URLs.
-import { CLASSIC_KEY, classicPath, loginPath, webToken, TOKEN_KEY } from "@ROUTES@";
+import {
+  CLASSIC_KEY, classicPath, loginPath, webToken, TOKEN_KEY, EXPIRES_KEY, USER_KEY,
+} from "@ROUTES@";
 
 const GLUE = "@GLUE@";
 const WASM = "@WASM@";
@@ -14,7 +18,8 @@ globalThis.photonPlay = Object.freeze({ worker: "@WORKER@" });
 const here = location.pathname + location.search;
 const classic = classicPath(location.pathname);
 const params = new URLSearchParams(location.search);
-const fixture = params.has("fixture");
+// Fixture pages exist only in a `--fixtures` build; elsewhere the parameter means nothing.
+const fixture = "@FIXTURES@" === "1" && params.has("fixture");
 // `?stay`: never leave on a failure (diagnosis: the console keeps the error and its stack).
 const stay = fixture || params.has("stay");
 let leaving = false;
@@ -27,8 +32,8 @@ function setClassic(reason) {
   }
 }
 
-/** Fall back to the classic web app for good: any failure of the renderer or the module. */
-function fallBack(reason) {
+/** Fall back to the classic web app; for good when `sticky`. */
+function fallBack(reason, sticky = false) {
   if (leaving) return;
   leaving = true;
   console.warn(`photon-web: falling back to the classic view (${reason})`);
@@ -38,13 +43,22 @@ function fallBack(reason) {
     document.documentElement.dataset.photonFailed = String(reason);
     return;
   }
-  setClassic(String(reason));
+  if (sticky) setClassic(String(reason));
   location.replace(classic);
 }
 
-function signIn() {
+/** Sign in, then back here. `refused`: the server refused the token, which is dropped from both
+ *  stores first, so a sign-in page that returns at once to `next` when it sees one cannot loop. */
+function signIn(refused = false) {
   if (leaving || fixture) return;
   leaving = true;
+  if (refused) {
+    for (const store of [localStorage, sessionStorage]) {
+      try {
+        for (const key of [TOKEN_KEY, EXPIRES_KEY, USER_KEY]) store.removeItem(key);
+      } catch { /* storage refused */ }
+    }
+  }
   location.replace(loginPath(here));
 }
 
@@ -73,16 +87,17 @@ if (!leaving && !fixture && !webToken([localStorage, sessionStorage], Date.now()
   signIn();
 }
 // Signed out in another tab (the persistent store is shared; sessionStorage is per tab).
+// Only when no store holds a usable token any more (this tab's sessionStorage may).
 addEventListener("storage", (event) => {
-  if (event.key === TOKEN_KEY && !event.newValue) signIn();
-  if (event.key === null) signIn(); // localStorage.clear()
+  if (event.key !== TOKEN_KEY && event.key !== null) return; // null: localStorage.clear()
+  if (!webToken([localStorage, sessionStorage], Date.now())) signIn();
 });
 
 // --- what the module and the renderer report -------------------------------------------------------
 document.addEventListener("photon:fail", (event) => fallBack(event.detail || "player failed"));
-document.addEventListener("photon:signed-out", signIn);
+document.addEventListener("photon:signed-out", () => signIn(true));
 document.addEventListener("gpui:graphics-unavailable", (event) =>
-  fallBack(`graphics unavailable: ${event.detail}`));
+  fallBack(`graphics unavailable: ${event.detail}`, true));
 document.addEventListener("gpui:graphics-ready", (event) => {
   document.documentElement.dataset.photonBackend = String(event.detail);
 });
@@ -96,9 +111,8 @@ addEventListener("error", (event) => {
   if (event.error instanceof WebAssembly.RuntimeError) fallBack(`wasm: ${event.error.message}`);
 });
 addEventListener("unhandledrejection", (event) => {
-  if (event.reason instanceof WebAssembly.RuntimeError || event.reason instanceof WebAssembly.CompileError) {
-    fallBack(`wasm: ${event.reason.message}`);
-  }
+  if (event.reason instanceof WebAssembly.CompileError) fallBack(`wasm: ${event.reason.message}`, true);
+  else if (event.reason instanceof WebAssembly.RuntimeError) fallBack(`wasm: ${event.reason.message}`);
 });
 
 // --- the renderer probe ----------------------------------------------------------------------------
@@ -128,7 +142,7 @@ async function probeRenderer() {
 async function boot() {
   const renderer = await probeRenderer();
   if (!renderer) {
-    fallBack("no WebGPU or WebGL2");
+    fallBack("no WebGPU or WebGL2", true);
     return;
   }
   document.documentElement.dataset.photonProbe = renderer;
@@ -137,7 +151,9 @@ async function boot() {
     const glue = await import(GLUE);
     await glue.default({ module_or_path: WASM });
   } catch (error) {
-    fallBack(`could not start: ${error?.message ?? error}`);
+    // A module this browser cannot compile or link is for good; a failed download is not.
+    const cannot = error instanceof WebAssembly.CompileError || error instanceof WebAssembly.LinkError;
+    fallBack(`could not start: ${error?.message ?? error}`, cannot);
   }
 }
 

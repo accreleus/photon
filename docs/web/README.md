@@ -63,14 +63,17 @@ compile).
 ## Fallback and sign-in
 
 - Probe: a real WebGPU adapter, else a WebGL2 context, else classic view.
-- Classic view (sticky, `localStorage["quasar.play.classic"]` with the reason) on: no renderer,
-  `gpui:graphics-unavailable`, a panic (`photon:fail` from the panic hook), a wasm trap, a lost
-  WebGL context. `?classic=0` clears it, `?classic=1` sets it. `?stay` keeps a failing page in
-  place for diagnosis.
+- Classic view, for good (`localStorage["quasar.play.classic"]` with the reason), when this browser
+  cannot run the player: no renderer, `gpui:graphics-unavailable`, a module it cannot compile or
+  link. For this visit only on a failure that may not repeat: a panic (on any thread: a worker's is
+  reported by the page's half-second watch), a wasm trap, a lost WebGL context, a failed download.
+  `?classic=0` clears the flag, `?classic=1` sets it. `?stay` keeps a failing page in place for
+  diagnosis.
 - `/play` → `/app`, `/play/library` → `/app/library`, `/play/game/:id` → `/app/game/:id`,
   `/play/session/:id` → `/app/session/:id`, anything else → `/app`.
-- No token, or the server answers 401 to one → `/login?next=<this /play address>`; the token
-  cleared in another tab (`storage` event) → the same.
+- No token, or the server answers 401 to one (the token is then dropped from both stores, so a
+  sign-in page that returns to `next` at once cannot loop) → `/login?next=<this /play address>`;
+  no usable token left after another tab's change (`storage` event) → the same.
 - Not handled yet: a WebGPU device lost after start (inside the module; logged by gpui_wgpu, no
   page event).
 

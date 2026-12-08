@@ -34,6 +34,7 @@ TOOLCHAIN="${PHOTON_RUST_TOOLCHAIN:-1.100.0}"
 OUT="$REPO_ROOT/target/play-web"
 PROFILE=release
 FEATURES=()
+FIXTURES_FLAG=0
 THREADS=1
 NAMES=()
 
@@ -41,7 +42,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --out) OUT="$2"; shift 2 ;;
         --debug) PROFILE=debug; shift ;;
-        --fixtures) FEATURES=(--features fixtures); shift ;;
+        --fixtures) FEATURES=(--features fixtures); FIXTURES_FLAG=1; shift ;;
         --single-thread) THREADS=0; shift ;;
         --names) NAMES=(-g); shift ;;
         -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
@@ -138,6 +139,7 @@ cp "$CRATE/web/routes.js" "$ASSETS/$ROUTES_NAME"
 
 sed -e "s#@GLUE@#/play/assets/$GLUE_NAME#g" -e "s#@WASM@#/play/assets/$WASM_NAME#g" \
     -e "s#@ROUTES@#/play/assets/$ROUTES_NAME#g" -e "s#@WORKER@#/play/assets/$WORKER_NAME#g" \
+    -e "s#@FIXTURES@#$FIXTURES_FLAG#g" \
     "$CRATE/web/bootstrap.js" > "$STAGE/bootstrap.js"
 BOOT_NAME="bootstrap-$(hash_of "$STAGE/bootstrap.js").js"
 cp "$STAGE/bootstrap.js" "$ASSETS/$BOOT_NAME"

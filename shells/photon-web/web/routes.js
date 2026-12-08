@@ -7,6 +7,7 @@ export const CLASSIC_KEY = "quasar.play.classic";
 /** The web app's token stores (the React app's `auth/storage.ts`): exactly one holds a session. */
 export const TOKEN_KEY = "quasar.auth.token";
 export const EXPIRES_KEY = "quasar.auth.expires_at";
+export const USER_KEY = "quasar.auth.user";
 
 const ID = "[A-Za-z0-9._~-]+";
 

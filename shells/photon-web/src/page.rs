@@ -80,10 +80,45 @@ pub fn library_ready() {
     photon::log_line!("photon-web: library usable at {at:.0} ms after navigation start");
 }
 
-/// The renderer cannot run: the bootstrap falls back to the classic view.
+/// A worker thread's failure, for the page's thread to report ([`watch`]).
+static WORKER_FAILURE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The player cannot go on: the bootstrap falls back to the classic view. From a worker thread
+/// (which has no document) the page's thread reports it on its next look ([`watch`]).
 pub fn fail(why: &str) {
     web_sys::console::error_1(&JsValue::from_str(&format!("photon-web: {why}")));
-    emit("photon:fail", why);
+    if web_sys::window().is_some() {
+        emit("photon:fail", why);
+    } else {
+        let _ = WORKER_FAILURE.set(why.to_owned());
+    }
+}
+
+/// On the page's thread, every half second: report a worker thread's failure, and a token the
+/// server refused (`transport`), neither of which a worker can tell the page itself.
+pub fn watch() {
+    use wasm_bindgen::closure::Closure;
+    use wasm_bindgen::JsCast;
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let reported = std::cell::Cell::new(false);
+    let tick = Closure::<dyn Fn()>::new(move || {
+        if reported.get() {
+            return;
+        }
+        if let Some(why) = WORKER_FAILURE.get() {
+            reported.set(true);
+            emit("photon:fail", why);
+        } else if crate::transport::take_signed_out() {
+            reported.set(true);
+            signed_out();
+        }
+    });
+    let _ = window
+        .set_interval_with_callback_and_timeout_and_arguments_0(tick.as_ref().unchecked_ref(), 500);
+    // The page keeps it for its lifetime.
+    tick.forget();
 }
 
 /// The server refused the token: the bootstrap goes to sign-in.
