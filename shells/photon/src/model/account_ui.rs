@@ -759,7 +759,6 @@ impl AppModel {
         }
     }
 
-    /// Region and input as the page shows them now.
     /// A press on a server-described control (#17): a switch or step saves through the typed
     /// Region and Input update; a list opens its picker.
     fn described_press(&mut self, id: &str, press: Press) -> Result<(), String> {
@@ -796,6 +795,7 @@ impl AppModel {
         }
     }
 
+    /// Region and input as the page shows them now.
     fn shown_region(&self) -> Option<quasar_client_core::player::RegionInput> {
         let runtime = self.runtime()?;
         let state = runtime.snapshot().state;
