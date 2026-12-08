@@ -7,6 +7,7 @@
 //! `automation`) addresses elements by these ids and dispatches each to the same `AppModel`
 //! method the element's action calls. No GPUI here: [`elements`] reads the screen's props only.
 
+use quasar_client_core::ui::ActionId;
 use uuid::Uuid;
 
 use crate::model::account::Account;
@@ -607,7 +608,11 @@ fn elements_in(screen: &Screen, scope: Scope) -> Vec<Element> {
     match screen {
         Screen::Servers(servers) => {
             if servers.confirm_remove.is_some() {
-                out.push(element(REMOVE_CONFIRM, Button, "Remove"));
+                out.push(element(
+                    REMOVE_CONFIRM,
+                    Button,
+                    ActionId::ServerRemove.spec().label(),
+                ));
                 out.push(element(REMOVE_CANCEL, Button, "Cancel"));
                 return out;
             }
@@ -777,7 +782,7 @@ fn hud_elements(hud: &crate::model::hud::HudView) -> Vec<Element> {
             HUD_MIC => ("Microphone".to_owned(), hud.mic.state.pressable()),
             HUD_MIC_SETTINGS => (crate::model::audio::OPEN_SETTINGS.to_owned(), true),
             HUD_FULLSCREEN => ("Full screen".to_owned(), true),
-            SESSION_END => ("End session".to_owned(), true),
+            SESSION_END => (ActionId::SessionEnd.spec().label().to_owned(), true),
             HUD_CLOSE => ("Close the menu".to_owned(), true),
             HUD_MENU => ("Open the menu".to_owned(), true),
             HUD_ALERT_DISMISS => ("Dismiss the alert".to_owned(), true),
@@ -916,7 +921,11 @@ fn bar_elements(frame: &Frame) -> Vec<Element> {
     if frame.account_menu {
         out.push(element(FRAME_ACCOUNT_SETTINGS, Button, "Account settings"));
         out.push(element(FRAME_CHANGE_SERVER, Button, "Change server"));
-        out.push(element(FRAME_SIGN_OUT, Button, "Sign out"));
+        out.push(element(
+            FRAME_SIGN_OUT,
+            Button,
+            ActionId::AccountSignOut.spec().label(),
+        ));
     }
     out
 }

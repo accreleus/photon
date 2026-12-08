@@ -18,7 +18,7 @@ use gpui::{
 };
 use gpui_ui_kit::accessibility::apply_native_accessibility;
 use gpui_ui_kit::{AccessibilityExt as _, AccessibilityNode, AriaProps, AriaRole, AriaState};
-use gpui_ui_kit::{Button, ButtonVariant, EmptyState, Input};
+use gpui_ui_kit::{Button, EmptyState, Input};
 
 use super::{
     cover_glyph, cover_gradient, warning, AppRow, Choice, Empty, Library, Palette, Ui,
@@ -128,10 +128,30 @@ pub(super) fn control(
     ui: &Ui,
     cx: &mut App,
 ) -> gpui::Stateful<gpui::Div> {
+    control_expanded(id, label, content, selected, None, enabled, ui, cx)
+}
+
+/// [`control`] that also says whether what it discloses is `expanded` (`aria-expanded`): a
+/// Details toggle.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn control_expanded(
+    id: &str,
+    label: &str,
+    content: impl IntoElement,
+    selected: bool,
+    expanded: Option<bool>,
+    enabled: bool,
+    ui: &Ui,
+    cx: &mut App,
+) -> gpui::Stateful<gpui::Div> {
     let id = SharedString::from(id.to_owned());
     let props = AriaProps::with_role(AriaRole::Button)
         .maybe_state(!enabled, AriaState::Disabled)
-        .maybe_state(selected, AriaState::Selected(true));
+        .maybe_state(selected, AriaState::Selected(true))
+        .maybe_state(
+            expanded.is_some(),
+            AriaState::Expanded(expanded.unwrap_or(false)),
+        );
     cx.register_accessible(AccessibilityNode {
         element_id: id.clone().into(),
         label: label.to_owned().into(),
@@ -943,7 +963,7 @@ fn index(library: &Library, frame: &GridFrame, ui: &Ui, cx: &mut App) -> gpui::D
 }
 
 /// An empty state for a filter or a search, with the button that undoes it.
-fn empty(state: &Empty, ui: &Ui) -> gpui::Div {
+fn empty(state: &Empty, ui: &Ui, cx: &mut App) -> gpui::Div {
     let mut body = div()
         .flex()
         .flex_col()
@@ -964,13 +984,12 @@ fn empty(state: &Empty, ui: &Ui) -> gpui::Div {
                 .child(state.body.clone()),
         );
     if let Some(action) = &state.action {
-        let activate = Rc::clone(&ui.actions.activate);
-        body = body.child(super::ring(
-            elements::LIBRARY_EMPTY_ACTION,
+        body = body.child(super::kit::button(
+            super::kit::Plain::new(elements::LIBRARY_EMPTY_ACTION),
+            action.clone(),
+            quasar_client_core::ui::Tone::Secondary,
             ui,
-            Button::new(elements::LIBRARY_EMPTY_ACTION, action.clone())
-                .variant(ButtonVariant::Secondary)
-                .on_click(move |window, cx| activate(elements::LIBRARY_EMPTY_ACTION, window, cx)),
+            cx,
         ));
     }
     div().flex().justify_center().child(body)
@@ -1027,7 +1046,7 @@ fn library_column(library: &Library, with_head: bool, ui: &Ui, cx: &mut App) -> 
         page = page.child(head(library, ui, cx));
     }
     if let Some(state) = &library.empty {
-        return page.child(empty(state, ui));
+        return page.child(empty(state, ui, cx));
     }
     let frame = GridFrame::of(library, &ui.focus.library_scroll);
     let mut body = div()

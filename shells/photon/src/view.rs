@@ -13,7 +13,6 @@ use gpui::{
     ForegroundExecutor, Pixels, RenderImage, SharedString, Task, WeakEntity, Window,
 };
 use quasar_client_core::artwork::{backing_px, rows_wanted, Decoded};
-use uuid::Uuid;
 
 use crate::model::nav::Route;
 use crate::model::platform::{Host, Job};
@@ -22,8 +21,8 @@ use crate::model::{
     AppModel, ArtImage, Artwork, FocusTarget, Rect, ScrollRequest, UiCommand, PREFETCH_ROWS,
 };
 use crate::screens::{
-    Actions, Art, ArtSet, BoolCb, Cb, DirectionCb, Focus, GridFrame, IdCb, PaletteCb,
-    PaletteCommand, Ring, RouteCb, Screen, StrCb, TextCb, TileArt,
+    Actions, Art, ArtSet, BoolCb, Cb, DirectionCb, Focus, GridFrame, PaletteCb, PaletteCommand,
+    Ring, RouteCb, Screen, StrCb, TextCb, TileArt,
 };
 use crate::theme::tokens;
 
@@ -190,15 +189,6 @@ fn cb<V: ModelView>(cx: &mut Context<V>, run: impl Fn(&mut AppModel) + 'static) 
     Rc::new(move |window, app| listener(&(), window, app))
 }
 
-/// An action that runs a model method with an id, then redraws.
-fn id_cb<V: ModelView>(cx: &mut Context<V>, run: impl Fn(&mut AppModel, Uuid) + 'static) -> IdCb {
-    let listener = cx.listener(move |this: &mut V, id: &Uuid, _, cx| {
-        run(this.model(), *id);
-        cx.notify();
-    });
-    Rc::new(move |id, window, app| listener(&id, window, app))
-}
-
 /// A field's `on_text_change`: keep the text, and re-render so the kit input gets it back as its
 /// value (a controlled input keeps uncommitted edits only while its value is unchanged).
 fn field<V: ModelView>(
@@ -229,19 +219,12 @@ pub fn actions<V: ModelView>(model: &AppModel, drawn: &Rc<Screen>, cx: &mut Cont
     let remember: BoolCb = Rc::new(move |checked, window, app| remember(&checked, window, app));
     actions.remember_changed = remember;
     actions.submit_address = cb(cx, AppModel::submit_address);
-    actions.trust_certificate = cb(cx, AppModel::trust_certificate);
     actions.back = cb(cx, AppModel::back);
     actions.form_back = cb(cx, AppModel::form_escape);
-    actions.accept_lan = cb(cx, AppModel::accept_lan);
     actions.sign_in = cb(cx, AppModel::sign_in);
     actions.change_server = cb(cx, AppModel::change_server);
     actions.sign_out = cb(cx, AppModel::sign_out);
-    actions.add_server = cb(cx, AppModel::add_server);
-    actions.confirm_remove = cb(cx, AppModel::confirm_remove);
     actions.cancel_remove = cb(cx, AppModel::cancel_remove);
-    actions.open_server = id_cb(cx, AppModel::open_server);
-    actions.remove_server = id_cb(cx, AppModel::ask_remove);
-    actions.dismiss_not_remembered = cb(cx, AppModel::dismiss_not_remembered);
     if let Some(runtime) = model.runtime_actions() {
         let launch = runtime.launch;
         actions.launch = Rc::new(move |id, _, _| launch(id));

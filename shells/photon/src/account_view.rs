@@ -10,14 +10,15 @@ use gpui::{div, prelude::*, AnyElement, App, FontWeight, SharedString};
 use gpui_ui_kit::{Button, Input};
 
 use super::game_view::panel_control;
+use super::kit::{self, At, DeviceRow, Plain, ServerRow};
 use super::library_view::{control, ringed};
 use super::Ui;
 use crate::model::account::{
-    Account, AccountLayout, Block, Btn, ButtonKind, Card, Dialog, Field, Item, Opt, StorageRow,
-    Switch, Tone,
+    Account, AccountLayout, Block, Btn, Card, Dialog, Field, Item, Opt, StorageRow, Switch, Tone,
 };
 use crate::theme::PointerHover as _;
 use crate::theme::{self, color, len, metrics, text_len, tokens};
+use quasar_client_core::ui::{LabelContext, TargetKind};
 
 /// The page as its layout says (`model::account::AccountLayout`): the section list and the card
 /// side by side (the card scrolls), or on a compact width one at a time, the list and then the
@@ -468,19 +469,27 @@ fn block_view(block: &Block, ui: &Ui, cx: &mut App) -> AnyElement {
             .gap(len(tokens::S2))
             .child(label_text(label))
             .child(
-                div().flex().child(button_shape(
+                div().flex().child(ringed(
                     id,
-                    &format!("{label}: {value}"),
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(len(tokens::S3))
-                        .child(value.clone())
-                        .child(div().text_color(color(tokens::TEXT_3)).child("Change…")),
-                    ButtonKind::Quiet,
-                    *enabled,
+                    tokens::R_MD,
                     ui,
-                    cx,
+                    control(
+                        id,
+                        &format!("{label}: {value}"),
+                        picker_body(
+                            *enabled,
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(len(tokens::S3))
+                                .child(value.clone())
+                                .child(div().text_color(color(tokens::TEXT_3)).child("Change…")),
+                        ),
+                        false,
+                        *enabled,
+                        ui,
+                        cx,
+                    ),
                 )),
             )
             .children(hint.as_deref().map(hint_text))
@@ -500,7 +509,7 @@ fn block_view(block: &Block, ui: &Ui, cx: &mut App) -> AnyElement {
                     .flex()
                     .items_center()
                     .gap(len(tokens::S3))
-                    .child(button(down, ui, cx))
+                    .child(button(down, None, ui, cx))
                     .child(
                         div()
                             .min_w(len(tokens::S9))
@@ -510,13 +519,13 @@ fn block_view(block: &Block, ui: &Ui, cx: &mut App) -> AnyElement {
                             .text_color(color(tokens::TEXT))
                             .child(mixed(value, tokens::TEXT, ui)),
                     )
-                    .child(button(up, ui, cx)),
+                    .child(button(up, None, ui, cx)),
             )
             .into_any_element(),
         Block::Buttons { buttons } => {
             let mut row = div().flex().flex_wrap().gap(len(tokens::S3));
             for b in buttons {
-                row = row.child(button(b, ui, cx));
+                row = row.child(button(b, None, ui, cx));
             }
             row.into_any_element()
         }
@@ -619,7 +628,7 @@ fn item_view(item: &Item, ui: &Ui, cx: &mut App) -> gpui::Div {
         actions = actions.child(switch_view(switch, ui, cx));
     }
     for b in &item.buttons {
-        actions = actions.child(button(b, ui, cx));
+        actions = actions.child(button(b, None, ui, cx));
     }
     body.child(actions)
 }
@@ -796,8 +805,8 @@ fn segment(opt: &Opt, ui: &Ui, cx: &mut App) -> gpui::Div {
     )
 }
 
-/// The look of a button of `kind`, around `content`.
-fn button_body(kind: ButtonKind, enabled: bool, content: impl IntoElement) -> gpui::Div {
+/// The look of a picker's button, around `content`: the quiet control.
+fn picker_body(enabled: bool, content: impl IntoElement) -> gpui::Div {
     let body = div()
         .flex()
         .items_center()
@@ -808,29 +817,14 @@ fn button_body(kind: ButtonKind, enabled: bool, content: impl IntoElement) -> gp
         .text_size(text_len(tokens::T_BASE))
         .font_weight(FontWeight::MEDIUM)
         .whitespace_nowrap()
-        .child(content);
-    let body = match kind {
-        ButtonKind::Primary => body
-            .bg(color(tokens::PLAY_FILL))
-            .text_color(color(tokens::PLAY_INK))
-            .when(enabled, |b| b.hover_pointer(|s| s.bg(color(tokens::TEXT)))),
-        ButtonKind::Quiet => body
-            .bg(color(tokens::SURF_CONTROL))
-            .border_1()
-            .border_color(color(tokens::LINE_2))
-            .text_color(color(tokens::TEXT))
-            .when(enabled, |b| {
-                b.hover_pointer(|s| s.border_color(color(tokens::LINE_3)))
-            }),
-        ButtonKind::Danger => body
-            .bg(color(tokens::DANGER_BG))
-            .border_1()
-            .border_color(color(tokens::DANGER_LINE))
-            .text_color(color(tokens::DANGER_TEXT))
-            .when(enabled, |b| {
-                b.hover_pointer(|s| s.border_color(color(tokens::DANGER)))
-            }),
-    };
+        .child(content)
+        .bg(color(tokens::SURF_CONTROL))
+        .border_1()
+        .border_color(color(tokens::LINE_2))
+        .text_color(color(tokens::TEXT))
+        .when(enabled, |b| {
+            b.hover_pointer(|s| s.border_color(color(tokens::LINE_3)))
+        });
     if enabled {
         body
     } else {
@@ -838,33 +832,49 @@ fn button_body(kind: ButtonKind, enabled: bool, content: impl IntoElement) -> gp
     }
 }
 
-fn button_shape(
-    id: &str,
-    label: &str,
-    content: impl IntoElement,
-    kind: ButtonKind,
-    enabled: bool,
-    ui: &Ui,
-    cx: &mut App,
-) -> gpui::Div {
-    ringed(
-        id,
-        tokens::R_MD,
-        ui,
-        control(
-            id,
-            label,
-            button_body(kind, enabled, content),
-            false,
-            enabled,
-            ui,
-            cx,
-        ),
-    )
-}
-
-fn button(b: &Btn, ui: &Ui, cx: &mut App) -> gpui::Div {
-    button_shape(&b.id, &b.label, b.label.clone(), b.kind, b.enabled, ui, cx)
+/// A button of the page or of its dialog (`cycle`: Tab walks the dialog's own controls): a
+/// registry action drawn as the action it is, any other as a plain control of its weight. The
+/// kit draws both; the model says which.
+fn button(b: &Btn, cycle: Option<&Rc<Vec<String>>>, ui: &Ui, cx: &mut App) -> kit::ActionButton {
+    let pending = b.words == LabelContext::Pending;
+    let Some(action) = b.action else {
+        let mut target = Plain::new(b.id.clone()).enabled(b.enabled);
+        if let Some(cycle) = cycle {
+            target = target.cycle(cycle);
+        }
+        return kit::button(target, b.label.clone(), b.kind.tone(), ui, cx);
+    };
+    let row = b.row.unwrap_or_default();
+    match action.spec().target() {
+        TargetKind::None => {
+            let mut target = At::new(b.id.clone())
+                .words(b.words)
+                .enabled(b.enabled)
+                .pending(pending);
+            if let Some(cycle) = cycle {
+                target = target.cycle(cycle);
+            }
+            kit::action_button(action, target, ui, cx)
+        }
+        TargetKind::Device => {
+            let mut target = DeviceRow::new(row, b.id.clone())
+                .words(b.words)
+                .pending(pending);
+            if let Some(cycle) = cycle {
+                target = target.cycle(cycle);
+            }
+            kit::action_button(action, target, ui, cx)
+        }
+        TargetKind::Server => {
+            let mut target = ServerRow::new(row, b.id.clone())
+                .words(b.words)
+                .pending(pending);
+            if let Some(cycle) = cycle {
+                target = target.cycle(cycle);
+            }
+            kit::action_button(action, target, ui, cx)
+        }
+    }
 }
 
 /// The dialog over the page, if one is open: a scrim, and a level-2 panel with its title, words,
@@ -880,23 +890,6 @@ pub fn dialog(account: &Account, ui: &Ui, cx: &mut App) -> Option<AnyElement> {
             .map(|c| c.id)
             .collect(),
     );
-    let modal_button = |b: &Btn, cx: &mut App| {
-        ringed(
-            &b.id,
-            tokens::R_MD,
-            ui,
-            panel_control(
-                &b.id,
-                &b.label,
-                button_body(b.kind, b.enabled, b.label.clone()),
-                false,
-                b.enabled,
-                &cycle,
-                ui,
-                cx,
-            ),
-        )
-    };
     // As wide as `account-dialog-w`, narrower where the window is (a phone below 440 points):
     // the scrim keeps the page's side padding round it.
     let mut panel = div()
@@ -979,7 +972,7 @@ pub fn dialog(account: &Account, ui: &Ui, cx: &mut App) -> Option<AnyElement> {
     }
     let mut foot = div().flex().flex_wrap().justify_end().gap(len(tokens::S3));
     for b in &dialog.buttons {
-        foot = foot.child(modal_button(b, cx));
+        foot = foot.child(button(b, Some(&cycle), ui, cx));
     }
     panel = panel.child(foot);
     // Never taller than its pane: a tall dialog (a long pick list, a phone held flat, the pane
