@@ -33,7 +33,9 @@ pub fn recv_timeout<T>(
     #[cfg(target_family = "wasm")]
     {
         use std::sync::mpsc::TryRecvError;
-        let deadline = crate::timing::Instant::now() + timeout;
+        let Some(deadline) = crate::timing::Instant::now().checked_add(timeout) else {
+            return rx.recv().map_err(|_| RecvTimeoutError::Disconnected);
+        };
         loop {
             match rx.try_recv() {
                 Ok(value) => return Ok(value),
