@@ -585,6 +585,17 @@ impl PlayerRuntime {
         trust: TrustPolicy,
         device_key: Option<String>,
     ) -> Result<Self, String> {
+        Self::over_with(transport, trust, device_key, media_candidate())
+    }
+
+    /// [`PlayerRuntime::over`] with the media engine given: a host whose engine is its own (the
+    /// browser build's WebRTC, `shells/photon-web`).
+    pub fn over_with(
+        transport: Arc<dyn ControlPlane>,
+        trust: TrustPolicy,
+        device_key: Option<String>,
+        candidate: Box<dyn MediaCandidate>,
+    ) -> Result<Self, String> {
         let base_url = transport.base_url();
         // The declared server is the transport's own normalised base (what `connect_candidates`
         // made of the address the person chose); `build_player` reads the transport's base URL
@@ -596,7 +607,7 @@ impl PlayerRuntime {
             // The `CAMetalLayer` is handed over when the session view first lays out.
             expect_shell_surface: true,
         };
-        let player = build_player(Arc::clone(&transport), setup, media_candidate());
+        let player = build_player(Arc::clone(&transport), setup, candidate);
         let present = player.present_sink();
         let input = Some(player.input_sink());
         let cancel = player.cancellation();
