@@ -13750,6 +13750,50 @@ mod typed_lifecycle {
         assert_eq!(rig.problem_kind(), Some(ProblemKind::HostLost));
     }
 
+    fn app_exited(revision: u64, failure_code: Option<&str>) -> SessionRecord {
+        let mut ended = lifecycle(revision, None);
+        ended.end_reason = Some(SessionEndReason::AppExited);
+        let mut record = SessionRecord {
+            error_message: Some("app exited with code 124".into()),
+            end_reason: Some(SessionEndReason::AppExited),
+            ..typed(ServerSessionState::Failed, ended)
+        };
+        record.launch.failure_code = failure_code.map(str::to_owned);
+        record
+    }
+
+    #[test]
+    fn a_game_that_closes_after_it_played_ends_without_a_problem() {
+        // #35: the server fails the session with `end_reason: app_exited` when the app exits by
+        // itself; after it played, that is the game's end (ACC-129), not a failure card.
+        let mut control = running_control();
+        control.sessions.clear();
+        control.sessions.push_back(Ok(ready(1)));
+        control
+            .sessions
+            .extend((2..=12).map(|r| Ok(app_exited(r, None))));
+        let mut rig = Rig::signed_in(control);
+        rig.play();
+        poll_from(&mut rig, 2_000, 4);
+        assert_eq!(rig.problem_kind(), None);
+        assert_eq!(rig.phase(), PlaybackPhase::Stopped);
+        assert_eq!(
+            rig.player.state().session_end_reason,
+            Some(SessionEndReason::AppExited)
+        );
+    }
+
+    #[test]
+    fn an_app_that_exits_before_any_video_is_still_a_launch_failure() {
+        let mut rig = launch_on(
+            booting(1),
+            vec![booting(2), app_exited(3, Some("app_exited_early"))],
+        );
+        rig.tick(100);
+        rig.tick(200);
+        assert_eq!(rig.problem_kind(), Some(ProblemKind::Control));
+    }
+
     #[test]
     fn host_lost_prose_on_a_typed_live_record_is_not_a_host_loss() {
         let prose = |revision| SessionRecord {

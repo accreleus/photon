@@ -54,6 +54,10 @@ pub const CARD_ARM_MS: u64 = 400;
 /// Why a session the person ended here ended, as the summary says it.
 pub const ENDED_BY_YOU: &str = "Ended by you";
 
+/// Why a session whose game closed by itself ended (`game_exited`, `app_exited`; #35), as the
+/// summary says it.
+pub const GAME_CLOSED: &str = "The game closed";
+
 /// Play's words for a live session (the stage's and the game page's).
 pub const CONTINUE_PLAYING: &str = "Continue playing";
 

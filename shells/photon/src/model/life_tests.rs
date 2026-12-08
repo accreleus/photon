@@ -8,7 +8,7 @@ use crate::model::nav::Route;
 use crate::model::FocusTarget;
 use quasar_client_core::player::{
     LaunchProgress, PlaybackPhase, PlayerProblem, ProblemKind, RecordLaunch, ServerFailure,
-    ServerSessionState, SessionRecord, StreamDescription,
+    ServerSessionState, SessionEndReason, SessionRecord, StreamDescription,
 };
 
 const NAMES: [&str; 3] = ["Rally Forever", "Orbital Garden", "Night Train"];
@@ -370,6 +370,26 @@ fn end_session_stops_at_once_and_leaves_its_summary_until_dismissed() {
     rig.model.activate(elements::SUMMARY_DISMISS).unwrap();
     assert!(rig.model.summary().is_none());
     assert_eq!(rig.model.life().state, State::Idle, "not Continue playing");
+}
+
+/// #35: a game that closed by itself ends without a card; the summary says the game closed.
+#[test]
+fn a_game_that_closes_by_itself_leaves_a_summary_saying_so() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, session_state(1, PlaybackPhase::Playing));
+    rig.model.tick();
+    rig.clock.advance(Duration::from_secs(45));
+    rig.model.tick();
+    let mut ended = session_state(1, PlaybackPhase::Stopped);
+    ended.session_end_reason = Some(SessionEndReason::AppExited);
+    runtime.publish(ended);
+    rig.model.tick();
+    let life = rig.model.life();
+    assert_eq!(life.state, State::Ended);
+    let summary = life.summary.expect("the summary");
+    assert_eq!(summary.end_reason, "The game closed");
+    assert_eq!(summary.play_ms, 45_000);
+    assert_eq!(card_kind(&rig), None);
 }
 
 /// Take back on a session that is gone by then: core refuses before it builds a session, so the
