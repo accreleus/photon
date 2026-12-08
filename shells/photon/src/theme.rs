@@ -222,6 +222,9 @@ pub mod hud {
     pub const GAME_TILE_W: f32 = tokens::HUD_GAME_TILE_W;
     pub const GAME_TILE_H: f32 = tokens::HUD_GAME_TILE_H;
     pub const GAME_NAME_W: f32 = tokens::HUD_GAME_NAME_W;
+    /// The ring round the playing cover in Switch game's row, and its gap to the cover.
+    pub const GAME_RING: f32 = 2.0;
+    pub const GAME_RING_GAP: f32 = 2.0;
 }
 
 /// A sparkline (`sparkPath`): `points` (0 to 1 across, 0 to 1 down, from
