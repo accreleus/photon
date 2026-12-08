@@ -169,10 +169,13 @@ except where a row says otherwise:
 | App switch | the "Switching to" screen clears and the new app plays; a switch to an app that fails rolls back with its toast |
 | End session | the summary (played, fps p50/p95, latency p50/p95, end reason) |
 
-ICE restarts: one `restart_ice` per peer connection at a time. A request waits for its offer to
-be answered, or 10 s; requests in that window ride on it, and go as one more only if the wait runs
-out (accreleus/quasar#1774: a burst of three left a rejoined session unrecoverable). Of offers that
-cross, only the newest is answered. `web/media.test.mjs` checks both without a browser.
+ICE restarts: one `restart_ice` per peer connection at a time, per signaling socket. A request
+waits for its offer to be answered, refused (a host `error`), or 8 s (core's ICE restart timeout);
+requests in that window ride on it, and go as one more only if the wait runs out
+(accreleus/quasar#1774: a burst of three left a rejoined session unrecoverable). An offer from
+before the request does not end its wait; a replacement socket starts with none waiting; a request
+while the socket is still opening goes when it opens. Of offers that cross, only the newest is
+answered. `web/media.test.mjs` checks these without a browser.
 
 An app swap ends when the engine proves the stream carried on (MED-24): the page watches the frames
 after `SourceSwapped` and answers `SwapContinuous`, or an "app swap" diagnostic when frames stop or an

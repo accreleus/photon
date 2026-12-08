@@ -18,10 +18,11 @@ class FakeSocket {
   receive(message) { this.onmessage?.({ data: JSON.stringify(message) }); }
   restarts(pc) { return this.sent.filter((m) => m.type === "restart_ice" && m.pc === pc).length; }
 }
+const tick = () => new Promise((resolve) => setImmediate(resolve));
 class FakePeer {
-  async setRemoteDescription() {}
-  async createAnswer() { return { type: "answer", sdp: "v=0 answer" }; }
-  async setLocalDescription() {}
+  async setRemoteDescription(offer) { await tick(); this.remote = offer.sdp; }
+  async createAnswer() { await tick(); return { type: "answer", sdp: `answer to ${this.remote}` }; }
+  async setLocalDescription() { await tick(); }
   close() {}
 }
 globalThis.WebSocket = FakeSocket;
@@ -32,7 +33,18 @@ globalThis.document = { getElementById: () => ({ style: {}, srcObject: null }) }
 const engine = await import("./media.js");
 engine.install({ photon_media_event() {} });
 const media = globalThis.photonMedia;
-const settle = () => new Promise((resolve) => setImmediate(resolve));
+const settle = async () => { for (let i = 0; i < 20; i += 1) await tick(); };
+let gen = 100;
+/** A session on an open socket; stopped when the test ends. */
+function session(t, offers) {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const g = (gen += 1);
+  media.attach(JSON.stringify({ gen: g, url: "wss://host/s", offers }));
+  t.after(() => media.stop(g));
+  const ws = sockets.at(-1);
+  ws.open();
+  return { g, ws };
+}
 
 test("a burst of restart requests sends one per peer connection", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
@@ -67,13 +79,13 @@ test("a request with no offer in time is sent again once, if one is still wanted
   const ws = sockets.at(-1);
   ws.open();
   media.restartIce(3, "audio");
-  t.mock.timers.tick(10000);
+  t.mock.timers.tick(8000);
   assert.equal(ws.restarts("audio"), 1, "no request was waiting: nothing more is sent");
   media.restartIce(3, "audio");
   media.restartIce(3, "audio");
   media.restartIce(3, "audio");
   assert.equal(ws.restarts("audio"), 2);
-  t.mock.timers.tick(10000);
+  t.mock.timers.tick(8000);
   assert.equal(ws.restarts("audio"), 3, "the waiting requests go as one");
   media.stop(3);
 });
@@ -85,7 +97,57 @@ test("only the newest of crossing offers is answered", async (t) => {
   ws.open();
   ws.receive({ type: "offer", pc: "video", sdp: "v=0 first" });
   ws.receive({ type: "offer", pc: "video", sdp: "v=0 second" });
-  for (let i = 0; i < 10; i += 1) await settle();
-  assert.equal(ws.sent.filter((m) => m.type === "answer").length, 1);
+  await settle();
+  const answers = ws.sent.filter((m) => m.type === "answer");
+  assert.deepEqual(answers.map((m) => m.sdp), ["answer to v=0 second"]);
   media.stop(4);
+});
+
+test("a replacement socket asks afresh, and a late answer from the old one does not end its wait", async (t) => {
+  const { g, ws } = session(t);
+  media.restartIce(g, "video");
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 old" });
+  media.reattach(JSON.stringify({ gen: g, url: "wss://host/s2", offers: { video: true } }));
+  const next = sockets.at(-1);
+  next.open();
+  assert.equal(next.restarts("video"), 1);
+  await settle();
+  media.restartIce(g, "video");
+  assert.equal(next.restarts("video"), 1, "the new socket's request still waits");
+  next.receive({ type: "offer", pc: "video", sdp: "v=0 new" });
+  await settle();
+  media.restartIce(g, "video");
+  assert.equal(next.restarts("video"), 2);
+});
+
+test("a request while the socket is not open goes when it opens", (t) => {
+  const { g, ws } = session(t);
+  media.reattach(JSON.stringify({ gen: g, url: "wss://host/s2", offers: {} }));
+  const next = sockets.at(-1);
+  media.restartIce(g, "audio");
+  assert.equal(next.restarts("audio"), 0);
+  next.open();
+  assert.equal(next.restarts("audio"), 1);
+  assert.equal(ws.restarts("audio"), 0);
+});
+
+test("an offer from before the request does not end its wait; a host error does", async (t) => {
+  const { g, ws } = session(t);
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 unasked" });
+  media.restartIce(g, "video");
+  await settle();
+  media.restartIce(g, "video");
+  assert.equal(ws.restarts("video"), 1);
+  ws.receive({ type: "error", pc: "video", code: "x", message: "refused" });
+  media.restartIce(g, "video");
+  assert.equal(ws.restarts("video"), 2);
+});
+
+test("a stopped session sends nothing and leaves no timer", (t) => {
+  const { g, ws } = session(t);
+  media.restartIce(g, "video");
+  media.stop(g);
+  media.restartIce(g, "video");
+  t.mock.timers.tick(8000);
+  assert.equal(ws.restarts("video"), 1);
 });

@@ -52,8 +52,9 @@ function play(element) {
   }
 }
 
-/** How long a `restart_ice` waits for its offer before another may be sent. */
-const RESTART_WAIT_MS = 10000;
+/** How long a `restart_ice` waits for its offer before another may be sent: core's own ICE restart
+ *  timeout (`RecoveryConfig::ice_restart_timeout`). */
+const RESTART_WAIT_MS = 8000;
 
 class Session {
   constructor({ gen, url, iceServers, offers }) {
@@ -63,9 +64,11 @@ class Session {
     this.offerEpoch = { video: 0, audio: 0 };
     this.inbound = { video: Promise.resolve(), audio: Promise.resolve() };
     this.interrupted = { video: false, audio: false };
-    // One `restart_ice` per peer connection at a time (accreleus/quasar#1774): while one waits for
-    // its offer, a further request is not sent; the offer that comes answers it.
+    // One `restart_ice` per peer connection at a time (accreleus/quasar#1774), per socket: while
+    // one waits for its offer, a further request is not sent; the offer that comes answers it.
     this.restarts = { video: null, audio: null };
+    // Requests made while the socket is not open: sent when it opens.
+    this.pendingRestart = { video: false, audio: false };
     this.channel = null;
     this.closed = false;
     this.audioHeld = false;
@@ -134,11 +137,16 @@ class Session {
     }
     const ws = new WebSocket(url);
     this.ws = ws;
+    // A request on the old socket is gone with it: the new one starts with no request waiting.
+    this.restartDone("video");
+    this.restartDone("audio");
     ws.onopen = () => {
       if (ws !== this.ws || this.closed) return;
       emit(this.gen, reattaching ? "reattached" : "opened");
-      if (offers?.video) this.restartIce("video");
-      if (offers?.audio) this.restartIce("audio");
+      const ask = { video: !!offers?.video || this.pendingRestart.video, audio: !!offers?.audio || this.pendingRestart.audio };
+      this.pendingRestart = { video: false, audio: false };
+      if (ask.video) this.restartIce("video");
+      if (ask.audio) this.restartIce("audio");
     };
     ws.onclose = (event) => {
       if (ws !== this.ws || this.closed) return;
@@ -155,8 +163,10 @@ class Session {
       const pc = message.pc === "audio" ? "audio" : "video";
       if (message.type === "offer" && typeof message.sdp === "string") {
         const epoch = ++this.offerEpoch[pc];
+        // The request this offer answers, if one was waiting on this socket.
+        const restart = this.restarts[pc];
         emit(this.gen, "sdp", pc, "host_offer", message.sdp);
-        this.inOrder(pc, () => this.answer(pc, message.sdp, epoch));
+        this.inOrder(pc, () => this.answer(pc, message.sdp, epoch, restart));
       } else if (message.type === "ice" && message.candidate) {
         const candidate = message.candidate;
         this.inOrder(pc, async () => {
@@ -167,6 +177,8 @@ class Session {
           }
         });
       } else if (message.type === "error") {
+        // The host refused or failed: a waiting request gets nothing more; core decides again.
+        this.restartDone(pc);
         emit(this.gen, "error", pc, message.code ?? null, String(message.message ?? ""));
       } else if (message.type === "bye") {
         emit(this.gen, "bye");
@@ -174,8 +186,11 @@ class Session {
     };
   }
 
+  /** Send on the current socket; false when it is not open (the message is dropped). */
   send(message) {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(message));
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    this.ws.send(JSON.stringify(message));
+    return true;
   }
 
   /** Run `job` after everything already queued for `pc`: offers and candidates in order. */
@@ -185,7 +200,7 @@ class Session {
     });
   }
 
-  async answer(pc, sdp, epoch) {
+  async answer(pc, sdp, epoch, restart) {
     const superseded = () => epoch !== this.offerEpoch[pc] || this.closed;
     try {
       const peer = this.peer(pc);
@@ -195,11 +210,13 @@ class Session {
       if (superseded()) return;
       await peer.setLocalDescription(answer);
       if (superseded()) return;
-      this.send({ type: "answer", pc, sdp: answer.sdp });
-      this.restartDone(pc);
+      const sent = this.send({ type: "answer", pc, sdp: answer.sdp });
+      if (sent) this.restartDone(pc, restart);
       emit(this.gen, "sdp", pc, "client_answer", answer.sdp);
     } catch (error) {
-      if (!superseded()) emit(this.gen, "failed", "pipeline", `${pc} negotiation failed: ${error}`);
+      if (superseded()) return;
+      this.restartDone(pc, restart);
+      emit(this.gen, "failed", "pipeline", `${pc} negotiation failed: ${error}`);
     }
   }
 
@@ -352,29 +369,37 @@ class Session {
     }
   }
 
-  /** Ask the host for a fresh offer on `pc`, unless a request is still waiting for its offer
-   *  (answered, or `RESTART_WAIT_MS` passed): then this one rides on it, and is sent again only if
-   *  that wait runs out with no offer. */
+  /** Ask the host for a fresh offer on `pc`. While a request on this socket still waits for its
+   *  offer (answered, refused, or `RESTART_WAIT_MS` passed), this one rides on it, and is sent
+   *  again only if that wait runs out with no offer. A request while the socket is not open goes
+   *  when it opens. */
   restartIce(pc) {
+    if (this.closed) return;
     const waiting = this.restarts[pc];
     if (waiting) {
       waiting.again = true;
       return;
     }
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      this.pendingRestart[pc] = true;
+      return;
+    }
     const restart = { again: false, timer: 0 };
     restart.timer = setTimeout(() => {
       if (this.restarts[pc] !== restart) return;
       this.restarts[pc] = null;
-      if (restart.again && !this.closed) this.restartIce(pc);
+      if (restart.again) this.restartIce(pc);
     }, RESTART_WAIT_MS);
     this.restarts[pc] = restart;
     this.send({ type: "restart_ice", pc });
   }
 
-  /** An offer on `pc` was answered: any request waiting is satisfied. */
-  restartDone(pc) {
-    clearTimeout(this.restarts[pc]?.timer);
+  /** The wait on `pc` is over (its offer answered, refused, or a new socket). With `restart`,
+   *  only if that is still the request waiting: an offer from before it does not end it. */
+  restartDone(pc, restart) {
+    const waiting = this.restarts[pc];
+    if (!waiting || (restart !== undefined && restart !== waiting)) return;
+    clearTimeout(waiting.timer);
     this.restarts[pc] = null;
   }
 
