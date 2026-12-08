@@ -23,7 +23,8 @@ decided and what was measured. Measured on this repo's Mac (Apple M5 Pro, macOS 
 
 | Build | `.wasm` raw | gzip -9 | brotli -q 11 |
 |---|---|---|---|
-| **Shipped** (develop `34888c6d`, with the media engine): threaded, live player, no fixtures | 9,947,134 | 3,848,395 | **2,657,010** |
+| **Shipped** (develop `e8560d30`, fonts as separate assets, #54): threaded, live player, no fixtures | 8,862,141 | 3,345,271 | **2,341,142** |
+| The same with the fonts compiled in (develop `34888c6d`) | 9,947,134 | 3,848,395 | 2,657,010 |
 | Threaded, live player, before the media engine | 9,859,465 | 3,808,680 | 2,629,080 |
 | Single-threaded, fixtures only (no live player linked) | 8,059,015 | 3,170,490 | 2,216,797 |
 | Threaded, fixtures only (same code as the row above) | 8,135,341 | 3,172,570 | 2,213,524 |
@@ -71,6 +72,46 @@ slower link the gap grows with the download: the 2.4 MB difference is about 0.38
 50 Mbit/s. (Transferred: every response's `transferSize`, headers included.) Not yet tried:
 streaming compilation measured on its own, splitting the fonts (1.1 MB) out of the module, and
 starting the library request before the module is instantiated.
+
+### After the cold-start work (#53–#55)
+
+The same lab server and control plane, the bundle of develop `e8560d30` served by it at `/play`,
+2026-12-09. A different harness from the table above: headless Chrome 158 driven over the DevTools
+protocol from this Mac, cache disabled, a fresh profile, the web token seeded into
+`localStorage`; 20 cold loads of each page. React's milestone here is the first `.lib-tile` laid
+out on screen (checked every animation frame), so it is later than the table above's 47 ms;
+`/play`'s is `data-photon-library-ms`, as above.
+
+| | `/app/library` (React) | `/play` (GPUI) |
+|---|---|---|
+| Library visible | **88 ms** (74–132) | **141 ms** (129–154); 1.6× React |
+| First frame | n/a | 94 ms (79–101) |
+| `DOMContentLoaded` | 42 ms | 46 ms |
+| Transferred (every resource's `transferSize`) | 443 KB | 2,887 KB |
+
+What moved it, measured locally (`serve-play.py` in front of the same control plane, 10 cold loads
+each, the same harness): library usable **205 ms (125–226) → 127 ms (120–139)**. The control plane
+answers each call in about 3 ms; the time was the client's own:
+
+- **#55: the web model followed the player only at its 100 ms refresh.** Signed in, then the
+  library, each waited up to a refresh (the bimodal 125 / 215 ms). The web view now follows the
+  player's publishes (`photon::wake::Wake`, looked at every 8 ms: a worker cannot wake gpui_web's
+  single-threaded executor).
+- **#55: the Steam warm heartbeat went first.** Its first beat was queued at sign-in, ahead of the
+  library load, on a player that runs one request at a time; it now waits for the load (every
+  shell).
+- **#54: fonts are separate assets** (W7). The module is 8.86 MB raw, 2.34 MB brotli (from 9.95 /
+  2.66); the eight faces are 424 KB brotli beside it, downloaded in parallel and kept across
+  builds. Cold start itself did not move: the data segment cost nothing measurable to compile, and
+  the total is about the same.
+- **Tried and dropped: asking for the player's first reads from the bootstrap** (`/v1/me`,
+  `/v1/sessions`, `/v1/apps` fetched as the page loads, handed to the player's transport). It
+  worked and saved nothing (138 ms against 127): what is left is the player's worker starting
+  after the first frame, two follow-ups and two frames, not the requests.
+
+Not reached: a clearly smaller first transfer. The module is most of it (2.34 MB brotli); the
+next cuts are the module itself (core's generated API types, the artwork decoders) and fetching
+only the faces the first screen draws.
 
 ## Browsers
 
