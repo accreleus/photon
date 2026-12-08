@@ -29,6 +29,7 @@
 //! (no network, a timeout, `401`/`403`/`408`/`429`, any `5xx`) is retried after a backoff that
 //! doubles from 5 s to 5 min, or after the server's `Retry-After` on a `429` or `503`.
 
+use crate::sync::Mutex;
 use crate::timing::{Duration, Instant};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
@@ -36,7 +37,7 @@ use std::io::Write as _;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, MutexGuard, PoisonError};
 // File modification times are std's own type; the disk cache is never opened in the browser
 // build, which has no file system (#23).
 use std::time::SystemTime; // std-clock: file modification times

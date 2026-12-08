@@ -16,7 +16,8 @@ use crate::player::{
     LaunchResult, PlaybackPhase, PlayerAction, PlayerState, ProblemKind, SessionToken,
     SignInResult, SignalingCoordinates, StreamDescription,
 };
-use std::sync::{Arc, Mutex};
+use crate::sync::Mutex;
+use std::sync::Arc;
 
 // --- fixtures ------------------------------------------------------------------------------
 

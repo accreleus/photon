@@ -2,8 +2,8 @@
 //! live for the life of the process and nothing survives a restart, so a remembered password is
 //! asked for again at the next launch.
 
+use quasar_client_core::sync::Mutex;
 use std::collections::HashMap;
-use std::sync::Mutex;
 
 use quasar_client_core::storage::{SecretVault, VaultError, VaultItem, VaultNaming};
 use zeroize::Zeroizing;

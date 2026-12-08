@@ -3,13 +3,14 @@
 //! [`ScriptedRuntime`] until the test releases it, so "a late result arrives after the person
 //! moved on" is a sequence the test writes out, not a race.
 
+use quasar_client_core::sync::Mutex;
 use quasar_client_core::timing::Duration;
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc};
 
 use quasar_client_core::control::{
     ApiError, HttpMethod, HttpRequest, HttpResponse, HttpTransport, TransportBaseUrl,

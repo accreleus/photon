@@ -24,11 +24,12 @@
 //! for fixtures and the browser build (whose transport is its own, #23), any other
 //! [`ControlPlane`] through [`PlayerRuntime::over`].
 
+use quasar_client_core::sync::{Mutex, RwLock};
 use quasar_client_core::thread::{self as worker_thread, JoinHandle};
 use quasar_client_core::timing::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::cell::RefCell;
 use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, PoisonError};
 
 use quasar_client_core::control::{HttpTransport, TransportBaseUrl};
 #[cfg(not(target_family = "wasm"))]
@@ -1018,7 +1019,7 @@ mod tests {
 
     use std::io::{Read, Write};
     use std::net::TcpListener;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     use quasar_client_core::capability::OsInfo;
     use quasar_client_core::media_candidate::ServerPin;

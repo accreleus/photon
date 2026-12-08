@@ -2,10 +2,11 @@
 //! self-signed `rcgen` certificate for TLS, so every trust decision is asserted on a real
 //! connection rather than a mocked verifier.
 
+use crate::sync::Mutex;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 

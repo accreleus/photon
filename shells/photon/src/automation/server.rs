@@ -4,6 +4,7 @@
 //! connection's bounded writer queue ([`Connection`]), so a client that stops reading never blocks
 //! the main thread: its queue fills and it is dropped.
 
+use quasar_client_core::sync::Mutex;
 use quasar_client_core::timing::Instant;
 use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
 use std::net::Shutdown;
@@ -11,7 +12,7 @@ use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, PoisonError};
 
 use super::protocol::ConnId;
 use crate::wake::Wake;

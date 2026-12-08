@@ -34,7 +34,16 @@ if hits=$(grep -rnE 'std::time::(\{[^}]*\b(Instant|SystemTime)\b|Instant|SystemT
     echo "std::time::Instant/SystemTime outside core/src/timing.rs (use crate::timing)" >&2
     exit 1
 fi
-echo "==> [core-wasm 3] shells/photon (stub platform), wasm32-unknown-unknown"
+echo "==> [core-wasm 3] locks only through core::sync"
+if hits=$(grep -rnE 'std::sync::(\{[^}]*\b(Mutex|RwLock)\b|Mutex\b|RwLock\b)' "$REPO_ROOT/core/src" "$REPO_ROOT/shells/photon/src" \
+    | grep -vE '/core/src/(sync\.rs|media_gstreamer/|webtransport/|media_shared/|media_candidate/)' \
+    | grep -vE '/shells/photon/src/platform/(macos|linux|apple_mobile)/'); then
+    echo "$hits" >&2
+    echo "std::sync::Mutex/RwLock in browser-built code (use core::sync)" >&2
+    exit 1
+fi
+
+echo "==> [core-wasm 4] shells/photon (stub platform), wasm32-unknown-unknown"
 (cd "$REPO_ROOT/shells/photon" &&
     cargo +"$TOOLCHAIN" clippy --locked --target wasm32-unknown-unknown --no-default-features \
         --features platform-stub,fixtures --lib -- -D warnings)

@@ -138,6 +138,7 @@ fn process_jitter_seed() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sync::Mutex;
 
     /// The engine flag says what the candidate is: absent exactly when it is `NoMediaEngine`.
     #[test]
@@ -152,7 +153,6 @@ mod tests {
         ActiveSession, PlaybackPhase, PlayerAction, PlayerState, ProblemKind,
         IDLE_HEARTBEAT_INTERVAL, SESSION_HEARTBEAT_INTERVAL,
     };
-    use std::sync::Mutex;
 
     /// Records every path it is asked for and answers nothing. Reports `base` as its own base
     /// URL.

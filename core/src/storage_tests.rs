@@ -1,8 +1,9 @@
 //! The storage rules against in-memory adapters. Each test names the rule it pins (a-g, as listed
 //! in the module documentation).
 
+use crate::sync::Mutex;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use super::*;
 use crate::player::{Account, PlayerProblem, TokenExpiry};

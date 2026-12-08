@@ -3,14 +3,13 @@
 //! rest of the OS side of `core::storage` (the server list file, the preferences, the artwork
 //! cache) and describes where the items go on each system.
 
-use std::sync::Mutex;
-
 use core_foundation::base::{CFType, TCFType};
 use core_foundation::boolean::CFBoolean;
 use core_foundation::data::CFData;
 use core_foundation::dictionary::CFDictionary;
 use core_foundation::string::{CFString, CFStringRef};
 use quasar_client_core::storage::{Accessibility, SecretVault, VaultError, VaultItem, VaultNaming};
+use quasar_client_core::sync::Mutex;
 use security_framework_sys::base::{errSecDuplicateItem, errSecItemNotFound, errSecSuccess};
 use security_framework_sys::item::{
     kSecAttrAccount, kSecAttrLabel, kSecAttrService, kSecClass, kSecClassGenericPassword,
