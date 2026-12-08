@@ -52,6 +52,9 @@ function play(element) {
   }
 }
 
+/** How long a `restart_ice` waits for its offer before another may be sent. */
+const RESTART_WAIT_MS = 10000;
+
 class Session {
   constructor({ gen, url, iceServers, offers }) {
     this.gen = gen;
@@ -60,6 +63,9 @@ class Session {
     this.offerEpoch = { video: 0, audio: 0 };
     this.inbound = { video: Promise.resolve(), audio: Promise.resolve() };
     this.interrupted = { video: false, audio: false };
+    // One `restart_ice` per peer connection at a time (accreleus/quasar#1774): while one waits for
+    // its offer, a further request is not sent; the offer that comes answers it.
+    this.restarts = { video: null, audio: null };
     this.channel = null;
     this.closed = false;
     this.audioHeld = false;
@@ -131,8 +137,8 @@ class Session {
     ws.onopen = () => {
       if (ws !== this.ws || this.closed) return;
       emit(this.gen, reattaching ? "reattached" : "opened");
-      if (offers?.video) this.send({ type: "restart_ice", pc: "video" });
-      if (offers?.audio) this.send({ type: "restart_ice", pc: "audio" });
+      if (offers?.video) this.restartIce("video");
+      if (offers?.audio) this.restartIce("audio");
     };
     ws.onclose = (event) => {
       if (ws !== this.ws || this.closed) return;
@@ -190,6 +196,7 @@ class Session {
       await peer.setLocalDescription(answer);
       if (superseded()) return;
       this.send({ type: "answer", pc, sdp: answer.sdp });
+      this.restartDone(pc);
       emit(this.gen, "sdp", pc, "client_answer", answer.sdp);
     } catch (error) {
       if (!superseded()) emit(this.gen, "failed", "pipeline", `${pc} negotiation failed: ${error}`);
@@ -345,8 +352,30 @@ class Session {
     }
   }
 
+  /** Ask the host for a fresh offer on `pc`, unless a request is still waiting for its offer
+   *  (answered, or `RESTART_WAIT_MS` passed): then this one rides on it, and is sent again only if
+   *  that wait runs out with no offer. */
   restartIce(pc) {
+    const waiting = this.restarts[pc];
+    if (waiting) {
+      waiting.again = true;
+      return;
+    }
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    const restart = { again: false, timer: 0 };
+    restart.timer = setTimeout(() => {
+      if (this.restarts[pc] !== restart) return;
+      this.restarts[pc] = null;
+      if (restart.again && !this.closed) this.restartIce(pc);
+    }, RESTART_WAIT_MS);
+    this.restarts[pc] = restart;
     this.send({ type: "restart_ice", pc });
+  }
+
+  /** An offer on `pc` was answered: any request waiting is satisfied. */
+  restartDone(pc) {
+    clearTimeout(this.restarts[pc]?.timer);
+    this.restarts[pc] = null;
   }
 
   /** Core's swap continuity check (MED-24): two more presented frames within 3 s and no new
@@ -396,6 +425,8 @@ class Session {
 
   stop() {
     this.closed = true;
+    this.restartDone("video");
+    this.restartDone("audio");
     clearInterval(this.swapWatch);
     clearInterval(this.stats);
     clearInterval(this.pinger);

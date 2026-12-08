@@ -86,7 +86,7 @@ if [ -z "${AR_wasm32_unknown_unknown:-}" ]; then
 fi
 
 # --- the bootstrap's own tests -----------------------------------------------------------------
-node --test "$CRATE/web/routes.test.mjs" >/dev/null || die "the bootstrap's route tests failed (node --test shells/photon-web/web/routes.test.mjs)"
+node --test "$CRATE/web/routes.test.mjs" "$CRATE/web/media.test.mjs" >/dev/null || die "the page scripts' tests failed (node --test shells/photon-web/web/*.test.mjs)"
 
 # --- compile -----------------------------------------------------------------------------------
 CARGO_FLAGS=(--locked --target wasm32-unknown-unknown --lib)
