@@ -125,16 +125,24 @@ impl IceRecoveryLadder {
         p.deadline = None;
     }
 
-    /// Release any restart hold on `peer` (policy issued an explicit `RestartIce`).
-    pub fn release_hold(&mut self, peer: PeerConnection) {
-        self.peers[slot(peer)].held_until = None;
+    /// Release any restart hold on `peer` and re-arm its recovery budget when policy issues an
+    /// explicit `RestartIce` (for example a delayed audio retry after exhaustion).
+    pub fn on_policy_restart(&mut self, peer: PeerConnection) {
+        let p = &mut self.peers[slot(peer)];
+        p.held_until = None;
+        p.active = false;
+        p.deadline = None;
+        p.deferred = false;
+        p.exhausted = false;
+        p.attempts = 0;
     }
 
     /// A `Reattach` command is replacing the signaling socket.
     ///
     /// When `rebuild` is true, the peer connections themselves are being recreated, so all prior
     /// attempt counts and exhaustion flags reset. Otherwise, any peer whose reattach asks for a
-    /// fresh offer clears its in-flight attempt so the reattach's own offer drives it.
+    /// fresh offer clears its in-flight attempt and exhaustion state so the reattach's own offer
+    /// drives it.
     pub fn on_reattach_started(&mut self, rebuild: bool, offers: [bool; 2]) {
         self.signaling_available = false;
         if rebuild {
@@ -149,6 +157,7 @@ impl IceRecoveryLadder {
                 peer.deadline = None;
                 peer.deferred = false;
                 peer.exhausted = false;
+                peer.attempts = 0;
             } else if peer.active {
                 peer.deferred = true;
                 peer.active = false;
@@ -521,6 +530,59 @@ mod tests {
                 IceRecoveryAction::SendRestartIce(PeerConnection::Video),
                 IceRecoveryAction::Event(CandidateEvent::RecoveryAttempt {
                     peer: PeerConnection::Video,
+                    attempt: 1,
+                }),
+            ]
+        );
+    }
+
+    #[test]
+    fn policy_restart_and_audio_reattach_rearm_an_exhausted_audio_peer() {
+        let start = Instant::now();
+        let mut ladder = IceRecoveryLadder::new(test_config());
+        ladder.on_signaling_opened(start);
+
+        let exhausted = ladder.on_ice_failed(PeerConnection::Audio);
+        assert_eq!(
+            exhausted,
+            vec![IceRecoveryAction::Event(
+                CandidateEvent::RecoveryExhausted {
+                    peer: PeerConnection::Audio,
+                    attempts: 0,
+                }
+            )]
+        );
+        assert!(ladder.is_recovering(PeerConnection::Audio));
+
+        // Explicit policy restart re-arms the exhausted audio peer.
+        ladder.on_policy_restart(PeerConnection::Audio);
+        assert!(!ladder.is_recovering(PeerConnection::Audio));
+        let retry =
+            ladder.on_ice_disconnected(PeerConnection::Audio, start + Duration::from_secs(1));
+        assert_eq!(
+            retry,
+            vec![
+                IceRecoveryAction::SendRestartIce(PeerConnection::Audio),
+                IceRecoveryAction::Event(CandidateEvent::RecoveryAttempt {
+                    peer: PeerConnection::Audio,
+                    attempt: 1,
+                }),
+            ]
+        );
+
+        // Exhaust again, then reattach requesting an audio offer -> re-armed with clean budget.
+        let _ = ladder.on_ice_failed(PeerConnection::Audio);
+        ladder.on_reattach_started(false, [false, true]);
+        assert!(!ladder.is_recovering(PeerConnection::Audio));
+        ladder.on_signaling_opened(start + Duration::from_secs(2));
+        let after_reattach =
+            ladder.on_ice_disconnected(PeerConnection::Audio, start + Duration::from_secs(3));
+        assert_eq!(
+            after_reattach,
+            vec![
+                IceRecoveryAction::SendRestartIce(PeerConnection::Audio),
+                IceRecoveryAction::Event(CandidateEvent::RecoveryAttempt {
+                    peer: PeerConnection::Audio,
                     attempt: 1,
                 }),
             ]

@@ -489,7 +489,7 @@ impl MediaCandidate for BrowserCandidate {
             }
             CandidateCommand::RestartIce(peer) => {
                 if let Some(generation) = self.generation() {
-                    self.ladder.release_hold(peer);
+                    self.ladder.on_policy_restart(peer);
                     queue(PageCommand::RestartIce(generation, peer_name(peer)));
                 }
             }

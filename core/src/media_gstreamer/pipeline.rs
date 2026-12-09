@@ -1361,6 +1361,17 @@ impl PeerPipeline {
         }
     }
 
+    /// Re-arm an idle (previously exhausted) audio peer when policy schedules a delayed audio
+    /// retry. Never clears `restart_unanswered`, so one unanswered `restart_ice` per connection
+    /// per socket is still enforced.
+    pub(super) fn rearm_if_disarmed(&self) {
+        if !self.recovery.active.load(Ordering::SeqCst) {
+            self.recovery.attempts.store(0, Ordering::SeqCst);
+            self.recovery.rebuild_due.store(false, Ordering::SeqCst);
+            self.recovery.ice_failed.store(false, Ordering::SeqCst);
+        }
+    }
+
     /// One recovery attempt ran out of time (MED-10).
     ///
     /// The candidate's job ends at the edge of its budget: retry the mechanical restart while
