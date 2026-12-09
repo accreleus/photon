@@ -333,3 +333,25 @@ test("devsignal query parameter is ignored and never rewrites the signaling URL"
   const { ws } = session(t);
   assert.equal(ws.url, "wss://host/s");
 });
+
+test("audio DTLS failure emits non-fatal audio-failed while video DTLS failure emits failed", async (t) => {
+  const { g, ws } = session(t);
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 video" });
+  ws.receive({ type: "offer", pc: "audio", sdp: "v=0 audio" });
+  await settle();
+  const audioPeer = peers.at(-1);
+  const videoPeer = peers.at(-2);
+  clearEvents();
+
+  audioPeer.connectionState = "failed";
+  audioPeer.iceConnectionState = "connected";
+  audioPeer.onconnectionstatechange?.();
+  assert.ok(eventsFor(g).some((e) => e[0] === "audio-failed"), "audio DTLS failure is audio-failed");
+  assert.ok(!eventsFor(g).some((e) => e[0] === "failed"), "audio DTLS failure must not emit fatal failed");
+
+  clearEvents();
+  videoPeer.connectionState = "failed";
+  videoPeer.iceConnectionState = "connected";
+  videoPeer.onconnectionstatechange?.();
+  assert.ok(eventsFor(g).some((e) => e[0] === "failed" && e[1] === "transport"), "video DTLS failure stays fatal");
+});

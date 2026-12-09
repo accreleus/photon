@@ -237,7 +237,11 @@ class Session {
     } catch (error) {
       if (superseded()) return;
       this.restartDone(pc, restart);
-      emit(this.gen, "failed", "pipeline", `${pc} negotiation failed: ${error}`);
+      if (pc === "audio") {
+        emit(this.gen, "audio-failed", `audio negotiation failed: ${error}`);
+      } else {
+        emit(this.gen, "failed", "pipeline", `${pc} negotiation failed: ${error}`);
+      }
     }
   }
 
@@ -291,7 +295,11 @@ class Session {
       if (this.pcs[pc] !== peer || this.closed) return;
       // A DTLS failure (ICE still up) is not something an ICE restart mends.
       if (peer.connectionState === "failed" && peer.iceConnectionState !== "failed") {
-        emit(this.gen, "failed", "transport", `${pc}: the peer connection failed (DTLS)`);
+        if (pc === "audio") {
+          emit(this.gen, "audio-failed", "audio: the peer connection failed (DTLS)");
+        } else {
+          emit(this.gen, "failed", "transport", `${pc}: the peer connection failed (DTLS)`);
+        }
       }
     };
     peer.ontrack = (event) => {

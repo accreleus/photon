@@ -14178,3 +14178,73 @@ fn browser_ice_ladder_exhaustion_rebuilds_and_returns_to_playing_on_first_frame(
     rig.tick(32_000);
     assert_eq!(rig.phase(), PlaybackPhase::Playing);
 }
+
+#[test]
+fn audio_peer_trouble_and_exhaustion_do_not_interrupt_or_tear_down_healthy_video() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+
+    // Audio ICE blip / recovery attempt keeps healthy video Playing and issues no reattach.
+    rig.media.emit([CandidateEvent::RecoveryAttempt {
+        peer: PeerConnection::Audio,
+        attempt: 1,
+    }]);
+    rig.tick(2_000);
+    assert_eq!(
+        rig.phase(),
+        PlaybackPhase::Playing,
+        "audio recovery attempt must not interrupt healthy video"
+    );
+
+    // Audio exhaustion surfaces a non-fatal "continuing without sound" problem without tearing down video.
+    rig.media.emit([CandidateEvent::RecoveryExhausted {
+        peer: PeerConnection::Audio,
+        attempts: 3,
+    }]);
+    rig.tick(3_000);
+    assert_eq!(
+        rig.phase(),
+        PlaybackPhase::Playing,
+        "audio exhaustion must not trigger Reattaching or teardown"
+    );
+    let problem = rig
+        .player
+        .state()
+        .problem
+        .clone()
+        .expect("non-fatal audio problem");
+    assert!(
+        problem.message.contains("continuing without sound"),
+        "expected 'continuing without sound' problem, got: {}",
+        problem.message
+    );
+    assert!(problem.retryable, "audio loss is non-fatal");
+    let log = rig.media.log.lock().unwrap();
+    assert!(
+        log.reattach_modes().is_empty(),
+        "audio exhaustion must not trigger a reattach"
+    );
+    assert_eq!(log.count(|c| matches!(c, CandidateCommand::Stop)), 0);
+    drop(log);
+
+    // Diagnostics recorded the audio attempt and exhaustion.
+    rig.player.dispatch(PlayerAction::BuildDiagnostics);
+    let bundle = rig.player.diagnostics().expect("diagnostics bundle");
+    let json: serde_json::Value =
+        serde_json::from_str(&bundle.json).expect("valid diagnostics json");
+    let recoveries = json["recovery"]["items"]
+        .as_array()
+        .expect("diagnostics recovery items array");
+    assert!(
+        recoveries
+            .iter()
+            .any(|r| r["peer"] == "Audio" && r["attempt"] == 1 && r["exhausted"] == false),
+        "expected audio attempt 1 in diagnostics: {recoveries:?}"
+    );
+    assert!(
+        recoveries
+            .iter()
+            .any(|r| r["peer"] == "Audio" && r["attempt"] == 3 && r["exhausted"] == true),
+        "expected audio exhaustion in diagnostics: {recoveries:?}"
+    );
+}

@@ -784,9 +784,11 @@ where
         config.clone(),
         &ice_servers,
     )?;
+    let (audio_fatal_tx, mut audio_fatal_rx) = mpsc::unbounded_channel::<FatalReason>();
+    let mut audio_failed_reported = false;
     let audio = PeerPipeline::audio(
         signal_tx,
-        fatal_tx,
+        audio_fatal_tx,
         observer.clone(),
         telemetry.clone(),
         config.clone(),
@@ -964,6 +966,7 @@ where
                         if reattach {
                             video.resume_signaling();
                             audio.resume_signaling();
+                            audio_failed_reported = false;
                             crate::log_line!("photon-gstreamer: signaling reattached; media pipelines preserved");
                         }
                         if reattach && !video_kept {
@@ -1128,6 +1131,27 @@ where
                     if !close_observed {
                         requested_stop = report_socket_loss(&video, &audio, &observer, &telemetry, 1006);
                         close_observed = true;
+                    }
+                }
+            },
+            Some(reason) = audio_fatal_rx.recv() => {
+                // Only the video peer decides: an audio peer-connection or pipeline failure is
+                // recorded and surfaced as a non-fatal "continuing without sound" problem without
+                // tearing down healthy video.
+                crate::log_line!(
+                    "photon-gstreamer: audio pipeline failed (non-fatal, continuing without sound): {}",
+                    reason.message()
+                );
+                if let Some(telemetry) = &telemetry {
+                    telemetry.event(CandidateEvent::Diagnostic {
+                        message: format!("audio peer failed: {}", reason.message()),
+                    });
+                    if !audio_failed_reported {
+                        audio_failed_reported = true;
+                        telemetry.event(CandidateEvent::RecoveryExhausted {
+                            peer: PeerConnection::Audio,
+                            attempts: 0,
+                        });
                     }
                 }
             },
@@ -1299,7 +1323,11 @@ where
                     );
                 }
                 video.service()?;
-                audio.service()?;
+                if let Err(error) = audio.service() {
+                    crate::log_line!(
+                        "photon-gstreamer: audio service failed (non-fatal, continuing without sound): {error:#}"
+                    );
+                }
                 // MED-18: both peer connections are instrumented, so a bake-off is never
                 // measured on one side only.
                 video.poll_stats();
