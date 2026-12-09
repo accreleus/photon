@@ -69,10 +69,15 @@ test("watchWorkers forwards Worker error events and BroadcastChannel reports to 
   stop();
   assert.equal(closed, true);
   assert.equal(env.Worker, FakeWorker);
+
+  // After stop() (called on photon:ready), later worker/channel errors are ignored.
+  listeners.get("error")?.({ message: "late session worker error" });
+  broadcastHandler?.({ data: "late broadcast" });
+  assert.equal(errors.length, 3);
 });
 
 test("startWatchdog triggers fallback after timeout unless cancelled by ready", (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const timeouts = [];
   const cancel1 = startWatchdog((reason) => timeouts.push(reason), 5000);
   t.mock.timers.tick(4999);
@@ -88,4 +93,46 @@ test("startWatchdog triggers fallback after timeout unless cancelled by ready", 
   cancel2();
   t.mock.timers.tick(10_000);
   assert.deepEqual(timeouts2, []);
+});
+
+test("startWatchdog pauses while the document is hidden and resumes when visible", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const listeners = new Set();
+  const fakeDoc = {
+    visibilityState: "hidden",
+    addEventListener(type, fn) {
+      if (type === "visibilitychange") listeners.add(fn);
+    },
+    removeEventListener(type, fn) {
+      if (type === "visibilitychange") listeners.delete(fn);
+    },
+    setVisibility(state) {
+      this.visibilityState = state;
+      for (const fn of [...listeners]) fn();
+    },
+  };
+
+  const timeouts = [];
+  const cancel = startWatchdog((reason) => timeouts.push(reason), 5000, { doc: fakeDoc });
+
+  // Hidden for 30 s: watchdog does not fire while backgrounded.
+  t.mock.timers.tick(30_000);
+  assert.deepEqual(timeouts, []);
+
+  // Visible for 3 s, then hidden again for 30 s: still 2 s remaining.
+  fakeDoc.setVisibility("visible");
+  t.mock.timers.tick(3000);
+  assert.deepEqual(timeouts, []);
+  fakeDoc.setVisibility("hidden");
+  t.mock.timers.tick(30_000);
+  assert.deepEqual(timeouts, []);
+
+  // Visible again: fires after the remaining 2 s.
+  fakeDoc.setVisibility("visible");
+  t.mock.timers.tick(1999);
+  assert.deepEqual(timeouts, []);
+  t.mock.timers.tick(1);
+  assert.deepEqual(timeouts, ["startup timed out after 5 s"]);
+  assert.equal(listeners.size, 0, "visibility listener removed after firing");
+  cancel();
 });
