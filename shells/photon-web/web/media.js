@@ -71,6 +71,7 @@ class Session {
     this.offerEpoch = { video: 0, audio: 0 };
     this.inbound = { video: Promise.resolve(), audio: Promise.resolve() };
     this.interrupted = { video: false, audio: false };
+    this.failed = { video: false, audio: false };
     // One `restart_ice` per peer connection at a time (accreleus/quasar#1774), per socket: while
     // one waits for its offer, a further request is not sent; the offer that comes answers it.
     this.restarts = { video: null, audio: null };
@@ -80,11 +81,15 @@ class Session {
     this.closed = false;
     this.audioHeld = false;
     this.firstFrame = false;
+    this.watching = false;
+    this.frameCallbackId = null;
+    this.onLoadedData = null;
+    this.ticker = null;
     this.last = null;
     this.stats = setInterval(() => this.sample(), 500);
     this.up = { video: false, audio: false };
     this.presented = 0;
-    this.connect(url, offers, false);
+    this.connect(url, offers, false, false);
   }
 
   /** The video receiver's figures since the last look, for core's stream health and the HUD. */
@@ -135,8 +140,9 @@ class Session {
   }
 
   /** Open the signaling socket. `offers`: the peers to ask for an offer once it is open
-   *  (`restart_ice`); `reattaching`: a replacement socket, reported to core when it opens. */
-  connect(url, offers, reattaching) {
+   *  (`restart_ice`); `reattaching`: a replacement socket; `rebuild`: peer connections were
+   *  recreated for this attach (`ReattachMode::Rebuild`). */
+  connect(url, offers, reattaching, rebuild = false) {
     // `?devsignal` (scripts/web/serve-play.py only): through the local server, which sends it on
     // with the server's own origin. Never on the real server, which has no such route.
     if (new URLSearchParams(location.search).has("devsignal")) {
@@ -149,8 +155,21 @@ class Session {
     this.restartDone("audio");
     ws.onopen = () => {
       if (ws !== this.ws || this.closed) return;
-      emit(this.gen, reattaching ? "reattached" : "opened");
-      const ask = { video: !!offers?.video || this.pendingRestart.video, audio: !!offers?.audio || this.pendingRestart.audio };
+      const ask = {
+        video: !!offers?.video || this.pendingRestart.video || !!rebuild,
+        audio: !!offers?.audio || this.pendingRestart.audio || !!rebuild,
+      };
+      // Only an in-place re-attach that kept the video peer uninterrupted reports `reattached`
+      // (core's `Reattached` assumes video never stopped). Anything that re-offers video resets
+      // the first-frame latch so the recovered video re-emits `frame` (`FirstFrame`).
+      const videoKept = reattaching && !ask.video && !this.interrupted.video && !rebuild;
+      if (reattaching && !videoKept) {
+        this.firstFrame = false;
+      }
+      emit(this.gen, "opened");
+      if (videoKept) {
+        emit(this.gen, "reattached");
+      }
       this.pendingRestart = { video: false, audio: false };
       if (ask.video) this.restartIce("video");
       if (ask.audio) this.restartIce("audio");
@@ -233,7 +252,7 @@ class Session {
     const peer = new RTCPeerConnection({ iceServers: this.iceServers });
     this.pcs[pc] = peer;
     peer.onicecandidate = (event) => {
-      if (!event.candidate) return;
+      if (this.pcs[pc] !== peer || this.closed || !event.candidate) return;
       this.send({
         type: "ice",
         pc,
@@ -246,8 +265,10 @@ class Session {
       emit(this.gen, "trickle", pc);
     };
     peer.oniceconnectionstatechange = () => {
+      if (this.pcs[pc] !== peer || this.closed) return;
       const state = peer.iceConnectionState;
       if (state === "connected" || state === "completed") {
+        this.failed[pc] = false;
         if (this.interrupted[pc]) {
           this.interrupted[pc] = false;
           emit(this.gen, "recovered", pc);
@@ -256,20 +277,30 @@ class Session {
           this.up[pc] = true;
           emit(this.gen, "connected", pc);
         }
-      } else if (state === "disconnected" || state === "failed") {
+      } else if (state === "disconnected") {
         if (!this.interrupted[pc]) {
           this.interrupted[pc] = true;
           emit(this.gen, "interrupted", pc);
         }
+      } else if (state === "failed") {
+        // Distinct from `disconnected` (#65): a browser reports `failed` once ICE is dead, and
+        // the host never restarts ICE, so report it even if `disconnected` already fired.
+        this.interrupted[pc] = true;
+        if (!this.failed[pc]) {
+          this.failed[pc] = true;
+          emit(this.gen, "ice-failed", pc);
+        }
       }
     };
     peer.onconnectionstatechange = () => {
+      if (this.pcs[pc] !== peer || this.closed) return;
       // A DTLS failure (ICE still up) is not something an ICE restart mends.
       if (peer.connectionState === "failed" && peer.iceConnectionState !== "failed") {
         emit(this.gen, "failed", "transport", `${pc}: the peer connection failed (DTLS)`);
       }
     };
     peer.ontrack = (event) => {
+      if (this.pcs[pc] !== peer || this.closed) return;
       const stream = event.streams[0] ?? new MediaStream([event.track]);
       if (pc === "video" && event.track.kind === "video") {
         // As little playout delay as the browser allows: this is interactive.
@@ -295,6 +326,7 @@ class Session {
     };
     if (pc === "video") {
       peer.ondatachannel = (event) => {
+        if (this.pcs[pc] !== peer || this.closed) return;
         if (event.channel.label !== "input") return;
         const channel = event.channel;
         channel.onopen = () => {
@@ -355,25 +387,80 @@ class Session {
     };
     if ("requestVideoFrameCallback" in video) {
       const each = () => {
-        if (this.closed) return;
+        if (this.closed || !this.watching) return;
         seen();
         this.presented += 1;
-        video.requestVideoFrameCallback(each);
+        this.frameCallbackId = video.requestVideoFrameCallback(each);
       };
-      video.requestVideoFrameCallback(each);
+      this.frameCallbackId = video.requestVideoFrameCallback(each);
     } else {
-      video.addEventListener("loadeddata", seen, { once: true });
+      const onLoaded = () => seen();
+      this.onLoadedData = onLoaded;
+      video.addEventListener?.("loadeddata", onLoaded);
       // No per-frame callback: count the picture moving on, so a swap's proof is not vacuous.
       let last = -1;
       const tick = () => {
-        if (this.closed) return clearInterval(this.ticker);
+        if (this.closed || !this.watching) return clearInterval(this.ticker);
         if (video.currentTime !== last) {
           last = video.currentTime;
+          seen();
           this.presented += 1;
         }
       };
       this.ticker = setInterval(tick, 16);
     }
+  }
+
+  stopWatchingFrames(video) {
+    this.watching = false;
+    if (this.frameCallbackId != null) {
+      video?.cancelVideoFrameCallback?.(this.frameCallbackId);
+      this.frameCallbackId = null;
+    }
+    if (this.ticker != null) {
+      clearInterval(this.ticker);
+      this.ticker = null;
+    }
+    if (this.onLoadedData) {
+      video?.removeEventListener?.("loadeddata", this.onLoadedData);
+      this.onLoadedData = null;
+    }
+  }
+
+  /** Tear down the current peer connections so a rebuild starts on fresh ones. */
+  closePeers() {
+    clearInterval(this.pinger);
+    this.pinger = null;
+    this.pings = null;
+    this.channel = null;
+    this.offerEpoch.video += 1;
+    this.offerEpoch.audio += 1;
+    this.inbound = { video: Promise.resolve(), audio: Promise.resolve() };
+    this.up = { video: false, audio: false };
+    this.interrupted = { video: false, audio: false };
+    this.failed = { video: false, audio: false };
+    this.last = null;
+    this.firstFrame = false;
+    for (const pc of ["video", "audio"]) {
+      const peer = this.pcs[pc];
+      this.pcs[pc] = null;
+      if (!peer) continue;
+      peer.onicecandidate = null;
+      peer.oniceconnectionstatechange = null;
+      peer.onconnectionstatechange = null;
+      peer.ontrack = null;
+      peer.ondatachannel = null;
+      try {
+        peer.close();
+      } catch {
+        // Already closed.
+      }
+    }
+    const video = videoElement();
+    this.stopWatchingFrames(video);
+    if (video) video.srcObject = null;
+    const audio = document.getElementById("play-audio");
+    if (audio) audio.srcObject = null;
   }
 
   /** Ask the host for a fresh offer on `pc`. While a request on this socket still waits for its
@@ -435,9 +522,24 @@ class Session {
     }, 50);
   }
 
-  reattach(url, offers) {
+  reattach({ url, offers, iceServers, rebuild = false }) {
+    if (Array.isArray(iceServers)) {
+      this.iceServers = iceServers;
+      if (!rebuild) {
+        for (const peer of Object.values(this.pcs)) {
+          try {
+            peer?.setConfiguration?.({ iceServers: this.iceServers });
+          } catch {
+            // Older browsers or closed peers ignore live ICE server updates.
+          }
+        }
+      }
+    }
+    if (rebuild) {
+      this.closePeers();
+    }
     const old = this.ws;
-    this.connect(url, offers, true);
+    this.connect(url, offers, true, !!rebuild);
     try {
       old?.close(1000);
     } catch {
@@ -461,17 +563,12 @@ class Session {
     this.restartDone("audio");
     clearInterval(this.swapWatch);
     clearInterval(this.stats);
-    clearInterval(this.pinger);
     try {
       this.ws?.close(1000);
     } catch {
       // Already closed.
     }
-    for (const peer of Object.values(this.pcs)) peer?.close();
-    const video = videoElement();
-    video.srcObject = null;
-    const audio = document.getElementById("play-audio");
-    if (audio) audio.srcObject = null;
+    this.closePeers();
   }
 }
 
@@ -521,9 +618,15 @@ class WebTransportSession {
     place();
   }
 
-  reattach(url, offers) {
+  reattach({ url, offers, iceServers }) {
     if (!this.awaitingSignaling || session !== this) return;
-    session = new Session({ ...this.attach, wt: undefined, url, offers });
+    session = new Session({
+      ...this.attach,
+      wt: undefined,
+      url,
+      offers,
+      iceServers: Array.isArray(iceServers) ? iceServers : this.attach.iceServers,
+    });
     place();
   }
 
@@ -566,8 +669,10 @@ const media = {
     place();
   },
   reattach(json) {
-    const { gen, url, offers } = JSON.parse(json);
-    if (session && session.gen === gen) session.reattach(url, offers);
+    const { gen, url, offers, iceServers, rebuild } = JSON.parse(json);
+    if (session && session.gen === gen) {
+      session.reattach({ url, offers, iceServers, rebuild });
+    }
   },
   restartIce(gen, pc) {
     if (session && session.gen === gen) session.restartIce(pc);

@@ -7278,7 +7278,9 @@ impl Player {
             ServerSessionState::Assigned => PlaybackEvent::Assigned,
             ServerSessionState::Starting => PlaybackEvent::Starting,
             ServerSessionState::Running => {
-                if self.media_ready {
+                if self.media_ready
+                    && !self.media_recovery_in_flight[peer_slot(PeerConnection::Video)]
+                {
                     PlaybackEvent::Ready
                 } else if self.media_attached {
                     PlaybackEvent::Connecting

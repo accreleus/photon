@@ -4,6 +4,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 const sockets = [];
+const peers = [];
+const events = [];
 class FakeSocket {
   static OPEN = 1;
   constructor(url) {
@@ -20,26 +22,81 @@ class FakeSocket {
 }
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 class FakePeer {
+  constructor(config = {}) {
+    this.config = config;
+    this.configurations = [config];
+    this.closed = false;
+    this.iceConnectionState = "new";
+    this.connectionState = "new";
+    peers.push(this);
+  }
+  setConfiguration(config) {
+    this.config = config;
+    this.configurations.push(config);
+  }
   async setRemoteDescription(offer) { await tick(); this.remote = offer.sdp; }
   async createAnswer() { await tick(); return { type: "answer", sdp: `answer to ${this.remote}` }; }
   async setLocalDescription() { await tick(); }
-  close() {}
+  setIceState(state) {
+    this.iceConnectionState = state;
+    this.oniceconnectionstatechange?.();
+  }
+  emitVideoTrack() {
+    this.ontrack?.({
+      track: { kind: "video" },
+      streams: [{ id: "stream" }],
+      receiver: {},
+    });
+  }
+  close() { this.closed = true; }
 }
+let frameCallbacks = [];
+let nextFrameCallbackId = 1;
+const fakeVideo = {
+  style: {},
+  srcObject: null,
+  muted: false,
+  play() { return Promise.resolve(); },
+  requestVideoFrameCallback(cb) {
+    const id = nextFrameCallbackId++;
+    frameCallbacks.push({ id, cb });
+    return id;
+  },
+  cancelVideoFrameCallback(id) {
+    frameCallbacks = frameCallbacks.filter((entry) => entry.id !== id);
+  },
+};
+const fireVideoFrame = () => {
+  const current = frameCallbacks;
+  frameCallbacks = [];
+  for (const entry of current) entry.cb();
+};
 globalThis.WebSocket = FakeSocket;
 globalThis.RTCPeerConnection = FakePeer;
 globalThis.location = { search: "", host: "test" };
-globalThis.document = { getElementById: () => ({ style: {}, srcObject: null }) };
+globalThis.document = {
+  getElementById: (id) => (id === "play-video" ? fakeVideo : null),
+  createElement: () => ({ style: {}, srcObject: null, play: () => Promise.resolve() }),
+  body: { appendChild() {} },
+};
 
 const engine = await import("./media.js");
-engine.install({ photon_media_event() {} });
+engine.install({
+  photon_media_event(json) {
+    events.push(JSON.parse(json));
+  },
+});
 const media = globalThis.photonMedia;
+const eventsFor = (g) => events.filter((e) => e[0] === g).map((e) => e.slice(1));
+const clearEvents = () => { events.length = 0; };
 const settle = async () => { for (let i = 0; i < 20; i += 1) await tick(); };
 let gen = 100;
 /** A session on an open socket; stopped when the test ends. */
-function session(t, offers) {
+function session(t, offers, iceServers) {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  clearEvents();
   const g = (gen += 1);
-  media.attach(JSON.stringify({ gen: g, url: "wss://host/s", offers }));
+  media.attach(JSON.stringify({ gen: g, url: "wss://host/s", offers, iceServers }));
   t.after(() => media.stop(g));
   const ws = sockets.at(-1);
   ws.open();
@@ -150,4 +207,121 @@ test("a stopped session sends nothing and leaves no timer", (t) => {
   media.restartIce(g, "video");
   t.mock.timers.tick(8000);
   assert.equal(ws.restarts("video"), 1);
+});
+
+test("reattach with video offer emits opened (not reattached) and re-emits first frame", async (t) => {
+  const { g, ws } = session(t);
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 initial" });
+  await settle();
+  const peer = peers.at(-1);
+  peer.emitVideoTrack();
+  fireVideoFrame();
+  assert.ok(eventsFor(g).some((e) => e[0] === "frame"), "initial first frame emitted");
+
+  clearEvents();
+  const freshIce = [{ urls: ["turn:fresh.example:3478"], username: "u2", credential: "p2" }];
+  media.reattach(JSON.stringify({
+    gen: g,
+    url: "wss://host/s2",
+    offers: { video: true, audio: true },
+    iceServers: freshIce,
+    rebuild: false,
+  }));
+  const next = sockets.at(-1);
+  next.open();
+  const afterOpen = eventsFor(g);
+  assert.ok(afterOpen.some((e) => e[0] === "opened"), "re-offered reattach emits opened");
+  assert.ok(!afterOpen.some((e) => e[0] === "reattached"), "re-offered video must not emit reattached");
+  assert.equal(next.restarts("video"), 1);
+  assert.deepEqual(peer.config.iceServers, freshIce, "fresh iceServers applied to live peer");
+
+  fireVideoFrame();
+  assert.ok(eventsFor(g).some((e) => e[0] === "frame"), "first-frame latch reset on re-offer");
+});
+
+test("in-place reattach keeping video emits opened and reattached without closing peers", async (t) => {
+  const { g, ws } = session(t);
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 initial" });
+  await settle();
+  const peer = peers.at(-1);
+  peer.emitVideoTrack();
+  fireVideoFrame();
+
+  clearEvents();
+  media.reattach(JSON.stringify({
+    gen: g,
+    url: "wss://host/s2",
+    offers: { video: false, audio: false },
+    rebuild: false,
+  }));
+  const next = sockets.at(-1);
+  next.open();
+  const kinds = eventsFor(g).map((e) => e[0]);
+  assert.deepEqual(kinds, ["opened", "reattached"]);
+  assert.equal(peer.closed, false);
+  assert.equal(next.restarts("video"), 0);
+});
+
+test("rebuild reattach closes old peers, builds new ones with fresh iceServers, and re-emits frame", async (t) => {
+  const initialIce = [{ urls: ["stun:old.example:3478"] }];
+  const { g, ws } = session(t, null, initialIce);
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 initial" });
+  await settle();
+  const oldPeer = peers.at(-1);
+  assert.deepEqual(oldPeer.config.iceServers, initialIce);
+  oldPeer.emitVideoTrack();
+  fireVideoFrame();
+
+  clearEvents();
+  const freshIce = [{ urls: ["turn:new.example:3478"], username: "u", credential: "c" }];
+  media.reattach(JSON.stringify({
+    gen: g,
+    url: "wss://host/s-rebuild",
+    offers: { video: true, audio: true },
+    iceServers: freshIce,
+    rebuild: true,
+  }));
+  assert.equal(oldPeer.closed, true, "rebuild closes old peer connection");
+  // Late state change on the closed old peer must be ignored.
+  oldPeer.setIceState("failed");
+  assert.equal(eventsFor(g).length, 0);
+
+  const next = sockets.at(-1);
+  next.open();
+  const openKinds = eventsFor(g).map((e) => e[0]);
+  assert.ok(openKinds.includes("opened"));
+  assert.ok(!openKinds.includes("reattached"));
+  assert.equal(next.restarts("video"), 1);
+  assert.equal(next.restarts("audio"), 1);
+
+  next.receive({ type: "offer", pc: "video", sdp: "v=0 rebuilt" });
+  await settle();
+  const newPeer = peers.at(-1);
+  assert.notEqual(newPeer, oldPeer, "rebuild creates a fresh peer connection");
+  assert.deepEqual(newPeer.config.iceServers, freshIce, "rebuilt peer uses fresh iceServers");
+  newPeer.emitVideoTrack();
+  fireVideoFrame();
+  assert.ok(eventsFor(g).some((e) => e[0] === "frame"), "rebuilt peer re-emits first frame");
+});
+
+test("ICE disconnected then failed reports interrupted then ice-failed (not swallowed)", async (t) => {
+  const { g, ws } = session(t);
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 initial" });
+  await settle();
+  const peer = peers.at(-1);
+  peer.setIceState("connected");
+  clearEvents();
+
+  peer.setIceState("disconnected");
+  peer.setIceState("disconnected");
+  peer.setIceState("failed");
+  peer.setIceState("failed");
+  assert.deepEqual(eventsFor(g), [
+    ["interrupted", "video"],
+    ["ice-failed", "video"],
+  ]);
+
+  clearEvents();
+  peer.setIceState("connected");
+  assert.deepEqual(eventsFor(g), [["recovered", "video"]]);
 });

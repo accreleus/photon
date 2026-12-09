@@ -15,10 +15,11 @@
 use std::collections::VecDeque;
 use std::sync::PoisonError;
 
+use quasar_client_core::ice_recovery::{IceRecoveryAction, IceRecoveryLadder};
 use quasar_client_core::media_candidate::{
     CandidateCommand, CandidateEvent, CandidateFailure, CandidateIdentity, CandidateKind,
     CandidateOutput, CandidateRuntime, FailureKind, MeasurementClock, MeasurementSource,
-    MediaCandidate, MetricName, MetricSample, PeerConnection, SdpRole, TrackKind,
+    MediaCandidate, MetricName, MetricSample, PeerConnection, ReattachMode, SdpRole, TrackKind,
 };
 use quasar_client_core::player::{IceServerConfig, SignalingCoordinates};
 use quasar_client_core::sync::Mutex;
@@ -77,10 +78,21 @@ impl PageCommand {
     }
 }
 
+/// Raw event arriving from `media.js` before [`BrowserCandidate`] runs its ICE recovery ladder.
+enum BridgeEvent {
+    Candidate(CandidateEvent),
+    SignalingOpened,
+    Reattached,
+    IceConnected(PeerConnection),
+    IceDisconnected(PeerConnection),
+    IceFailed(PeerConnection),
+    IceRecovered(PeerConnection),
+}
+
 /// The one bridge between the candidate (any thread) and the page's media.
 struct Bridge {
     commands: VecDeque<PageCommand>,
-    events: VecDeque<(u32, CandidateEvent)>,
+    events: VecDeque<(u32, BridgeEvent)>,
     /// Figures from the page's `getStats`: when they arrived, and how long before that each was
     /// observed; stamped on the candidate's clock when drained.
     metrics: VecDeque<(u32, MetricName, f64, Instant, Duration)>,
@@ -170,8 +182,8 @@ fn peer(name: &str) -> PeerConnection {
     }
 }
 
-/// The event `media.js` reported (`[generation, kind, ...fields]`), as core's.
-fn event_of(kind: &str, fields: &[Value]) -> Option<CandidateEvent> {
+/// The event `media.js` reported (`[generation, kind, ...fields]`), before the ladder runs.
+fn event_of(kind: &str, fields: &[Value]) -> Option<BridgeEvent> {
     let text = |index: usize| {
         fields
             .get(index)
@@ -179,16 +191,16 @@ fn event_of(kind: &str, fields: &[Value]) -> Option<CandidateEvent> {
             .unwrap_or_default()
     };
     Some(match kind {
-        "opened" => CandidateEvent::SignalingOpened,
-        // The replacement socket a reattach opened is up.
-        "reattached" => CandidateEvent::Reattached,
+        "opened" => BridgeEvent::SignalingOpened,
+        // The replacement socket a reattach opened is up and video was kept in place.
+        "reattached" => BridgeEvent::Reattached,
         "sdp" => {
             let role = if text(1) == "host_offer" {
                 SdpRole::HostOffer
             } else {
                 SdpRole::ClientAnswer
             };
-            match normalize_sdp(text(2)) {
+            BridgeEvent::Candidate(match normalize_sdp(text(2)) {
                 Ok(signature) => CandidateEvent::SdpObserved {
                     peer: peer(text(0)),
                     role,
@@ -197,72 +209,67 @@ fn event_of(kind: &str, fields: &[Value]) -> Option<CandidateEvent> {
                 Err(error) => CandidateEvent::Diagnostic {
                     message: format!("an SDP could not be read: {error}"),
                 },
-            }
+            })
         }
-        "trickle" => CandidateEvent::TrickleIce {
+        "trickle" => BridgeEvent::Candidate(CandidateEvent::TrickleIce {
             peer: peer(text(0)),
-        },
-        "connected" => CandidateEvent::PeerConnected {
-            peer: peer(text(0)),
-        },
-        "interrupted" => CandidateEvent::Interrupted {
-            peer: peer(text(0)),
-        },
-        "recovered" => CandidateEvent::Recovered {
-            peer: peer(text(0)),
-        },
-        "track" => CandidateEvent::TrackReady {
+        }),
+        "connected" => BridgeEvent::IceConnected(peer(text(0))),
+        "interrupted" => BridgeEvent::IceDisconnected(peer(text(0))),
+        "ice-failed" => BridgeEvent::IceFailed(peer(text(0))),
+        "recovered" => BridgeEvent::IceRecovered(peer(text(0))),
+        "track" => BridgeEvent::Candidate(CandidateEvent::TrackReady {
             track: if text(0) == "audio" {
                 TrackKind::Audio
             } else {
                 TrackKind::Video
             },
-        },
-        "frame" => CandidateEvent::FirstFrame,
-        "channel" => CandidateEvent::InputChannelReady {
+        }),
+        "frame" => BridgeEvent::Candidate(CandidateEvent::FirstFrame),
+        "channel" => BridgeEvent::Candidate(CandidateEvent::InputChannelReady {
             ordered: fields.first().and_then(Value::as_bool).unwrap_or(true),
             reliable: fields.get(1).and_then(Value::as_bool).unwrap_or(true),
-        },
-        "close" => CandidateEvent::CloseObserved {
+        }),
+        "close" => BridgeEvent::Candidate(CandidateEvent::CloseObserved {
             code: fields
                 .first()
                 .and_then(Value::as_u64)
                 .and_then(|code| u16::try_from(code).ok())
                 .unwrap_or(1006),
-        },
-        "error" => CandidateEvent::SignalingError {
+        }),
+        "error" => BridgeEvent::Candidate(CandidateEvent::SignalingError {
             peer: peer(text(0)),
             code: fields
                 .get(1)
                 .and_then(Value::as_str)
                 .map(|code| SignalingErrorCode::from(code.to_owned())),
             message: text(2).to_owned(),
-        },
+        }),
         // The verdict on an announced app swap (MED-24): frames kept coming and nothing
         // renegotiated, or why not. Core ends the swap on either; the diagnostic must start
         // with "app swap".
-        "swap" if text(0) == "continuous" => CandidateEvent::SwapContinuous,
-        "swap" => CandidateEvent::Diagnostic {
+        "swap" if text(0) == "continuous" => BridgeEvent::Candidate(CandidateEvent::SwapContinuous),
+        "swap" => BridgeEvent::Candidate(CandidateEvent::Diagnostic {
             message: format!("app swap {}", text(1)),
-        },
-        "bye" => CandidateEvent::Diagnostic {
+        }),
+        "bye" => BridgeEvent::Candidate(CandidateEvent::Diagnostic {
             message: "the host said bye".into(),
-        },
+        }),
         // WebTransport closed with a reason to fall back (`web/wt.js`); the page attaches the
         // session's signaling next, or waits for fresh signaling (`needs_signaling`).
-        "wt-fallback" => CandidateEvent::TransportFallback {
+        "wt-fallback" => BridgeEvent::Candidate(CandidateEvent::TransportFallback {
             reason: text(0).to_owned(),
             cause: text(1).to_owned(),
             needs_signaling: fields.get(2).and_then(Value::as_bool).unwrap_or(false),
-        },
-        "failed" => CandidateEvent::Failed {
+        }),
+        "failed" => BridgeEvent::Candidate(CandidateEvent::Failed {
             kind: if text(0) == "transport" {
                 FailureKind::Transport
             } else {
                 FailureKind::Pipeline
             },
             message: text(1).to_owned(),
-        },
+        }),
         _ => return None,
     })
 }
@@ -350,6 +357,13 @@ fn socket_url(signaling: &SignalingCoordinates) -> Result<String, CandidateFailu
         .map_err(CandidateFailure::Contract)
 }
 
+fn peer_name(peer: PeerConnection) -> &'static str {
+    match peer {
+        PeerConnection::Video => "video",
+        PeerConnection::Audio => "audio",
+    }
+}
+
 /// Core's candidate in the browser build.
 #[derive(Default)]
 pub struct BrowserCandidate {
@@ -357,6 +371,8 @@ pub struct BrowserCandidate {
     attached: Option<u32>,
     /// The clock the player measures by (`configure`), for the page's figures.
     clock: Option<std::sync::Arc<dyn MeasurementClock>>,
+    /// Shared sans-IO bounded ICE recovery ladder.
+    ladder: IceRecoveryLadder,
 }
 
 impl BrowserCandidate {
@@ -366,6 +382,23 @@ impl BrowserCandidate {
 
     fn generation(&self) -> Option<u32> {
         self.attached
+    }
+
+    fn apply_ladder_actions(
+        &self,
+        actions: Vec<IceRecoveryAction>,
+        events: &mut Vec<CandidateEvent>,
+    ) {
+        for action in actions {
+            match action {
+                IceRecoveryAction::SendRestartIce(peer) => {
+                    if let Some(generation) = self.attached {
+                        queue(PageCommand::RestartIce(generation, peer_name(peer)));
+                    }
+                }
+                IceRecoveryAction::Event(event) => events.push(event),
+            }
+        }
     }
 }
 
@@ -380,6 +413,7 @@ impl MediaCandidate for BrowserCandidate {
 
     fn configure(&mut self, runtime: CandidateRuntime) -> Result<(), CandidateFailure> {
         self.clock = Some(runtime.clock);
+        self.ladder.set_config(runtime.config);
         Ok(())
     }
 
@@ -395,6 +429,7 @@ impl MediaCandidate for BrowserCandidate {
                     bridge.generation
                 };
                 self.attached = Some(generation);
+                self.ladder.reset();
                 let attach = json!({
                     "gen": generation,
                     "url": url,
@@ -424,14 +459,21 @@ impl MediaCandidate for BrowserCandidate {
                 let Some(generation) = self.generation() else {
                     return Err(CandidateFailure::Contract("reattach before attach".into()));
                 };
+                let rebuild = mode == ReattachMode::Rebuild;
+                let video_offer = mode.requests(PeerConnection::Video);
+                let audio_offer = mode.requests(PeerConnection::Audio);
+                self.ladder
+                    .on_reattach_started(rebuild, [video_offer, audio_offer]);
                 let reattach = json!({
                     "gen": generation,
                     "url": socket_url(&signaling)?,
+                    "iceServers": ice_servers(&signaling.ice_servers),
+                    "rebuild": rebuild,
                     // Only the peers core names (`signaling.md`: a peer whose media never stopped
-                    // is not asked again); `Reattached` comes when the new socket opens.
+                    // is not asked again); `Reattached` comes only when video stays in place.
                     "offers": {
-                        "video": mode.requests(PeerConnection::Video),
-                        "audio": mode.requests(PeerConnection::Audio),
+                        "video": video_offer,
+                        "audio": audio_offer,
                     },
                 });
                 queue(PageCommand::Reattach(reattach.to_string()));
@@ -445,11 +487,14 @@ impl MediaCandidate for BrowserCandidate {
             }
             CandidateCommand::RestartIce(peer) => {
                 if let Some(generation) = self.generation() {
-                    let pc = match peer {
-                        PeerConnection::Video => "video",
-                        PeerConnection::Audio => "audio",
-                    };
-                    queue(PageCommand::RestartIce(generation, pc));
+                    self.ladder.release_hold(peer);
+                    queue(PageCommand::RestartIce(generation, peer_name(peer)));
+                }
+            }
+            CandidateCommand::HoldIceRestarts { peer, duration_ms } => {
+                if self.generation().is_some() {
+                    self.ladder
+                        .hold(peer, Instant::now() + Duration::from_millis(duration_ms));
                 }
             }
             CandidateCommand::HoldStreamAudio(held) => {
@@ -466,10 +511,10 @@ impl MediaCandidate for BrowserCandidate {
                         .events
                         .push_back((
                             generation,
-                            CandidateEvent::MicrophoneChanged {
+                            BridgeEvent::Candidate(CandidateEvent::MicrophoneChanged {
                                 enabled: false,
                                 error,
-                            },
+                            }),
                         ));
                 }
             }
@@ -481,10 +526,10 @@ impl MediaCandidate for BrowserCandidate {
                         .events
                         .push_back((
                             generation,
-                            CandidateEvent::AudioOutputChanged {
+                            BridgeEvent::Candidate(CandidateEvent::AudioOutputChanged {
                                 device: None,
                                 error: None,
-                            },
+                            }),
                         ));
                 }
             }
@@ -498,6 +543,7 @@ impl MediaCandidate for BrowserCandidate {
             }
             CandidateCommand::Stop => {
                 if let Some(generation) = self.attached.take() {
+                    self.ladder.reset();
                     queue(PageCommand::Stop(generation));
                     // A new generation, so nothing the stopped session still reports (a late
                     // negotiation failure, a last stats sample) reaches the player after this.
@@ -506,12 +552,13 @@ impl MediaCandidate for BrowserCandidate {
                     let next = bridge.generation;
                     bridge.events.clear();
                     bridge.metrics.clear();
-                    bridge.events.push_back((next, CandidateEvent::Stopped));
+                    bridge
+                        .events
+                        .push_back((next, BridgeEvent::Candidate(CandidateEvent::Stopped)));
                 }
             }
             // The browser presents and paces the picture itself.
-            CandidateCommand::HoldIceRestarts { .. }
-            | CandidateCommand::SetPresentPacing(_)
+            CandidateCommand::SetPresentPacing(_)
             | CandidateCommand::PresentTick
             | CandidateCommand::ReconfigureSurface { .. }
             | CandidateCommand::RebindSurface(_)
@@ -521,20 +568,67 @@ impl MediaCandidate for BrowserCandidate {
     }
 
     fn drain(&mut self) -> CandidateOutput {
-        let mut bridge = BRIDGE.lock().unwrap_or_else(PoisonError::into_inner);
-        let current = bridge.generation;
-        let events = bridge
-            .events
-            .drain(..)
-            .filter(|(generation, _)| *generation == current)
-            .map(|(_, event)| event)
-            .collect();
-        let at = self.clock.as_ref().map_or(0, |clock| clock.now_ns());
+        let (raw_events, raw_metrics, current) = {
+            let mut bridge = BRIDGE.lock().unwrap_or_else(PoisonError::into_inner);
+            let current = bridge.generation;
+            let raw_events: Vec<BridgeEvent> = bridge
+                .events
+                .drain(..)
+                .filter(|(generation, _)| *generation == current)
+                .map(|(_, event)| event)
+                .collect();
+            let raw_metrics: Vec<_> = bridge
+                .metrics
+                .drain(..)
+                .filter(|(generation, ..)| *generation == current)
+                .collect();
+            (raw_events, raw_metrics, current)
+        };
         let now = Instant::now();
-        let metrics = bridge
-            .metrics
-            .drain(..)
-            .filter(|(generation, ..)| *generation == current)
+        let mut events = Vec::with_capacity(raw_events.len());
+        for raw in raw_events {
+            match raw {
+                BridgeEvent::Candidate(event) => {
+                    if matches!(event, CandidateEvent::CloseObserved { .. }) {
+                        self.ladder.on_signaling_closed();
+                    }
+                    events.push(event);
+                }
+                BridgeEvent::SignalingOpened => {
+                    events.push(CandidateEvent::SignalingOpened);
+                    let actions = self.ladder.on_signaling_opened(now);
+                    self.apply_ladder_actions(actions, &mut events);
+                }
+                BridgeEvent::Reattached => {
+                    if !self.ladder.is_recovering(PeerConnection::Video) {
+                        events.push(CandidateEvent::Reattached);
+                    }
+                }
+                BridgeEvent::IceConnected(peer) => {
+                    let actions = self.ladder.on_ice_connected(peer);
+                    self.apply_ladder_actions(actions, &mut events);
+                }
+                BridgeEvent::IceDisconnected(peer) => {
+                    let actions = self.ladder.on_ice_disconnected(peer, now);
+                    self.apply_ladder_actions(actions, &mut events);
+                }
+                BridgeEvent::IceFailed(peer) => {
+                    let actions = self.ladder.on_ice_failed(peer);
+                    self.apply_ladder_actions(actions, &mut events);
+                }
+                BridgeEvent::IceRecovered(peer) => {
+                    let actions = self.ladder.on_ice_recovered(peer, now);
+                    self.apply_ladder_actions(actions, &mut events);
+                }
+            }
+        }
+        if self.attached == Some(current) {
+            let actions = self.ladder.tick(now);
+            self.apply_ladder_actions(actions, &mut events);
+        }
+        let at = self.clock.as_ref().map_or(0, |clock| clock.now_ns());
+        let metrics = raw_metrics
+            .into_iter()
             .map(|(_, name, value, arrived, before)| {
                 let age = now.saturating_duration_since(arrived) + before;
                 MetricSample {

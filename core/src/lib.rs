@@ -45,6 +45,7 @@ pub mod delay_budget;
 /// NCR-15 — the redacted, inspectable diagnostic bundle.
 pub mod diagnostics;
 pub mod health;
+pub mod ice_recovery;
 pub mod input;
 pub mod input_capture;
 pub mod keymap;
