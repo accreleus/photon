@@ -1564,14 +1564,16 @@ impl Drop for PeerPipeline {
     }
 }
 
-/// Whether a bus message's source path is in the microphone branch, whose element names start
-/// with `microphone-source` (`platform::microphone_source`) (#69).
+/// Whether a bus message's source path is in the microphone branch, whose elements all carry the
+/// `microphone-` prefix (`microphone-source*`, `microphone-valve`, `microphone-convert`,
+/// `microphone-resample`, `microphone-encoder`, `microphone-payloader`, `microphone-capsfilter`,
+/// and any child elements beneath them) (#69).
 pub(super) fn is_microphone_branch(path: &str) -> bool {
-    path.rsplit('/')
-        .next()
-        .and_then(|leaf| leaf.split(':').nth(1))
-        .is_some_and(|name| name.starts_with("microphone-source"))
-        || path.contains(":microphone-source/")
+    path.split('/').any(|segment| {
+        segment
+            .split_once(':')
+            .is_some_and(|(_, name)| name.starts_with("microphone-"))
+    })
 }
 
 /// Forward pipeline errors and EOS the moment GStreamer posts them (MED-07).
@@ -1908,17 +1910,29 @@ pub(super) fn restore_clock(pipeline: &gst::Pipeline, peer: PeerConnectionId) {
 mod tests {
     #[test]
     fn a_microphone_branch_error_is_told_apart_from_the_streams() {
-        assert!(is_microphone_branch(
-            "/GstPipeline:pipeline1/GstOsxAudioSrc:microphone-source"
-        ));
-        assert!(is_microphone_branch(
-            "/GstPipeline:pipeline1/GstOsxAudioSrc:microphone-source/GstOsxAudioRingBuffer:ringbuffer0"
-        ));
+        for mic_path in [
+            "/GstPipeline:pipeline1/GstOsxAudioSrc:microphone-source",
+            "/GstPipeline:pipeline1/GstOsxAudioSrc:microphone-source/GstOsxAudioRingBuffer:ringbuffer0",
+            "/GstPipeline:pipeline1/GstValve:microphone-valve",
+            "/GstPipeline:pipeline1/GstAudioConvert:microphone-convert",
+            "/GstPipeline:pipeline1/GstAudioResample:microphone-resample",
+            "/GstPipeline:pipeline1/GstOpusEnc:microphone-encoder",
+            "/GstPipeline:pipeline1/GstRtpOpusPay:microphone-payloader",
+            "/GstPipeline:pipeline1/GstCapsFilter:microphone-capsfilter",
+        ] {
+            assert!(
+                is_microphone_branch(mic_path),
+                "expected microphone branch match for {mic_path}"
+            );
+        }
         assert!(!is_microphone_branch(
             "/GstPipeline:pipeline1/GstWebRTCBin:webrtcbin0"
         ));
         assert!(!is_microphone_branch(
             "/GstPipeline:pipeline1/GstOsxAudioSink:audio-sink"
+        ));
+        assert!(!is_microphone_branch(
+            "/GstPipeline:pipeline1/GstAudioConvert:audioconvert0"
         ));
         assert!(!is_microphone_branch(""));
     }
