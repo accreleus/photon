@@ -14306,3 +14306,166 @@ fn peer_connections_lost_clears_when_rebuilt_attach_confirms_via_connected_or_fi
         "peer_connections_lost must be cleared after rebuild confirmation so a later drop does not force Rebuild"
     );
 }
+
+#[test]
+fn audio_warning_is_informational_clears_on_recovery_and_does_not_hide_server_end_reason() {
+    // Part 1: audio recovers -> informational "continuing without sound" warning clears.
+    let control = running_control();
+    let armed = control.armed.clone();
+    let mut rig = Rig::signed_in(control);
+    rig.play();
+
+    rig.media.emit([CandidateEvent::RecoveryExhausted {
+        peer: PeerConnection::Audio,
+        attempts: 3,
+    }]);
+    rig.tick(3_000);
+    assert!(rig
+        .player
+        .state()
+        .problem
+        .as_ref()
+        .is_some_and(|p| p.message.contains("continuing without sound")));
+
+    rig.media.emit([CandidateEvent::Recovered {
+        peer: PeerConnection::Audio,
+    }]);
+    rig.tick(4_000);
+    assert!(
+        rig.player.state().problem.is_none(),
+        "audio recovery must clear the informational continuing-without-sound warning"
+    );
+
+    // Part 2: while audio warning is shown, a server failure reason is NOT hidden by it.
+    rig.media.emit([CandidateEvent::RecoveryExhausted {
+        peer: PeerConnection::Audio,
+        attempts: 3,
+    }]);
+    rig.tick(5_000);
+    assert!(rig
+        .player
+        .state()
+        .problem
+        .as_ref()
+        .is_some_and(|p| p.message.contains("continuing without sound")));
+
+    armed.lock().unwrap().session_reads = [Ok(SessionRecord {
+        error_message: Some("host hardware fault".into()),
+        ..record(ServerSessionState::Failed)
+    })]
+    .into();
+    rig.tick(10_000);
+    let problem = rig
+        .player
+        .state()
+        .problem
+        .clone()
+        .expect("server failure problem");
+    assert_eq!(
+        problem.message, "host hardware fault",
+        "informational audio warning must not hide a later server failure reason"
+    );
+}
+
+#[test]
+fn audio_exhaustion_schedules_bounded_delayed_retries_and_restores_on_reattach() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+
+    let audio_restarts = |rig: &Rig| {
+        rig.media
+            .log
+            .lock()
+            .unwrap()
+            .count(|c| matches!(c, CandidateCommand::RestartIce(PeerConnection::Audio)))
+    };
+
+    // Exhaustion at t = 3_000 schedules retry 1 at +15_000 (18_000).
+    rig.media.emit([CandidateEvent::RecoveryExhausted {
+        peer: PeerConnection::Audio,
+        attempts: 3,
+    }]);
+    rig.tick(3_000);
+    rig.tick(17_000);
+    assert_eq!(audio_restarts(&rig), 0, "retry must wait for backoff");
+
+    // At 18_000, retry 1 goes out; while unanswered, no second retry is sent.
+    rig.tick(18_000);
+    assert_eq!(audio_restarts(&rig), 1);
+    rig.tick(50_000);
+    assert_eq!(
+        audio_restarts(&rig),
+        1,
+        "must not send a second unanswered audio restart while one is in flight"
+    );
+
+    // Retry 1 exhausts -> retry 2 at +30_000 (80_000).
+    rig.media.emit([CandidateEvent::RecoveryExhausted {
+        peer: PeerConnection::Audio,
+        attempts: 3,
+    }]);
+    rig.tick(50_000);
+    rig.tick(80_000);
+    assert_eq!(audio_restarts(&rig), 2);
+
+    // Retry 2 exhausts -> retry 3 at +60_000 (140_000).
+    rig.media.emit([CandidateEvent::RecoveryExhausted {
+        peer: PeerConnection::Audio,
+        attempts: 3,
+    }]);
+    rig.tick(80_000);
+    rig.tick(140_000);
+    assert_eq!(audio_restarts(&rig), 3);
+
+    // Retry 3 exhausts -> bounded at 3 retries; no 4th RestartIce even much later.
+    rig.media.emit([CandidateEvent::RecoveryExhausted {
+        peer: PeerConnection::Audio,
+        attempts: 3,
+    }]);
+    rig.tick(140_000);
+    rig.tick(400_000);
+    assert_eq!(audio_restarts(&rig), 3, "delayed audio retries are bounded");
+
+    // A signaling-only drop while audio is lost asks for a fresh audio offer on reattach.
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 1006 }]);
+    rig.tick(401_000);
+    rig.tick(410_000);
+    assert_eq!(
+        rig.media.log.lock().unwrap().reattach_modes(),
+        vec![ReattachMode::RequestOffers {
+            video: false,
+            audio: true,
+        }],
+        "next reattach must request a fresh audio offer to restore lost sound"
+    );
+
+    // Once audio connects on the new socket, the warning clears and later reattaches go back to InPlace.
+    rig.media.emit([
+        CandidateEvent::Reattached,
+        CandidateEvent::PeerConnected {
+            peer: PeerConnection::Audio,
+        },
+    ]);
+    rig.tick(412_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    assert!(
+        rig.player.state().problem.is_none(),
+        "audio PeerConnected after reattach must clear the continuing-without-sound warning"
+    );
+
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 1006 }]);
+    rig.tick(414_000);
+    rig.tick(420_000);
+    assert_eq!(
+        rig.media.log.lock().unwrap().reattach_modes(),
+        vec![
+            ReattachMode::RequestOffers {
+                video: false,
+                audio: true,
+            },
+            ReattachMode::InPlace,
+        ]
+    );
+}

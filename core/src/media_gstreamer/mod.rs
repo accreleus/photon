@@ -915,8 +915,14 @@ where
                 }
                 Some(Command::RestartIce(peer)) => {
                     let pipeline = if peer == PeerConnectionId::Audio { &audio } else { &video };
-                    // Policy asking is what a hold waits for; see `HoldIceRestarts`.
+                    // Policy asking is what a hold waits for; see `HoldIceRestarts`. For an audio
+                    // peer that disarmed after exhausting its local ladder, re-arm its budget so
+                    // policy's delayed retry can issue a fresh restart (still bounded by one
+                    // unanswered restart per socket).
                     pipeline.release_restart_hold();
+                    if peer == PeerConnectionId::Audio {
+                        pipeline.rearm_if_disarmed();
+                    }
                     if websocket.is_none() { continue; }
                     pipeline.request_restart_ice()?;
                 }

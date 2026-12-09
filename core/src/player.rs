@@ -126,6 +126,12 @@ const SIGNALING_REATTACH_BUDGET_MS: u64 = 120_000;
 /// again. The host's bound is amendment 27's "6 in 60 s" per PeerConnection (`signaling.md`,
 /// amendment 42), so a full window guarantees the next answer is counted against a fresh one.
 const TAKEOVER_RATE_LIMIT_BACKOFF_MS: u64 = 60_000;
+/// Base delay before policy retries an exhausted audio peer connection with a fresh `restart_ice`.
+const AUDIO_RETRY_BACKOFF_MS: u64 = 15_000;
+/// Maximum number of delayed audio `restart_ice` retries policy schedules after audio exhaustion.
+const MAX_AUDIO_RETRIES: u8 = 3;
+/// Informational warning shown while the session continues on healthy video without audio.
+const AUDIO_LOST_MESSAGE: &str = "the audio connection failed; continuing without sound";
 /// How many times a failing teardown is retried before the engine instance is abandoned.
 const MAX_CLEANUP_ATTEMPTS: u8 = 3;
 /// How long [`Player::attach_if_possible`] waits for a shell to call [`Player::attach_surface`]
@@ -1389,6 +1395,15 @@ struct TakeoverRetry {
     /// Monotonic ms at which policy asks for the peer's offer again; `None` once it has asked.
     due_at_ms: Option<u64>,
     /// Refusals so far, bounded by [`MAX_REATTACH_ATTEMPTS`].
+    attempts: u8,
+}
+
+/// Delayed audio `restart_ice` retry after audio ICE exhaustion.
+#[derive(Debug, Clone, Copy)]
+struct AudioRetry {
+    /// Monotonic ms at which policy asks for a fresh audio offer; `None` once asked or stopped.
+    due_at_ms: Option<u64>,
+    /// Delayed retries scheduled so far, bounded by [`MAX_AUDIO_RETRIES`].
     attempts: u8,
 }
 
@@ -3101,6 +3116,12 @@ pub struct Player {
     has_device_key: bool,
     /// Per peer (`[video, audio]`), a `takeover_rate_limited` window being waited out (ACC-40).
     takeover_retry: [Option<TakeoverRetry>; 2],
+    /// The audio peer connection exhausted its ICE recovery while healthy video kept playing.
+    /// Cleared when audio connects/recovers again; ensures the next reattach asks for an audio
+    /// offer too.
+    audio_lost: bool,
+    /// Bounded delayed audio `restart_ice` retry scheduled after audio exhaustion.
+    audio_retry: Option<AudioRetry>,
     /// The last video answer this client sent declined the video section (port 0 or
     /// `a=inactive`). Amendment 42: what tells a codec this device cannot decode apart from an
     /// answer the host could not apply.
@@ -3279,6 +3300,8 @@ impl Player {
             server_base_url: None,
             has_device_key: false,
             takeover_retry: [None; 2],
+            audio_lost: false,
+            audio_retry: None,
             video_answer_declined: false,
             problem_is_informational: false,
             peers_connected: BTreeSet::new(),
@@ -4713,6 +4736,8 @@ impl Player {
         self.last_launch_outcome = None;
         self.state.session_end_reason = None;
         self.takeover_retry = [None; 2];
+        self.audio_lost = false;
+        self.audio_retry = None;
         self.video_answer_declined = false;
         // Names the state the next user-reported failure will otherwise have to be guessed from:
         // which surface `reset_media_runtime` is about to discard, and whether there was a
@@ -5195,6 +5220,7 @@ impl Player {
         self.advance_launch_watchdog();
         self.advance_recovery();
         self.advance_takeover_retries();
+        self.advance_audio_retries();
         self.flush_health(false);
         self.flush_trace_events(TraceFlush::Due);
     }
@@ -5516,6 +5542,9 @@ impl Player {
                     }) =>
             {
                 self.media_recovery_in_flight[peer_slot(peer)] = false;
+                if peer == PeerConnection::Audio {
+                    self.audio_restored();
+                }
             }
             CandidateEvent::Recovered { peer } => {
                 self.media_recovery_in_flight[peer_slot(peer)] = false;
@@ -5527,6 +5556,8 @@ impl Player {
                     if self.media_ready {
                         self.apply_playback_event(PlaybackEvent::Ready);
                     }
+                } else {
+                    self.audio_restored();
                 }
             }
             CandidateEvent::Reattached => {
@@ -5596,10 +5627,26 @@ impl Player {
                     self.begin_full_drop();
                 } else {
                     self.media_recovery_in_flight[peer_slot(peer)] = false;
-                    self.media_problem(
-                        "the audio connection failed; continuing without sound".to_string(),
-                        true,
-                    );
+                    self.audio_lost = true;
+                    let attempts = self.audio_retry.map_or(0, |retry| retry.attempts);
+                    if self
+                        .audio_retry
+                        .is_none_or(|retry| retry.due_at_ms.is_none())
+                        && attempts < MAX_AUDIO_RETRIES
+                    {
+                        let delay = AUDIO_RETRY_BACKOFF_MS.saturating_mul(1u64 << attempts.min(2));
+                        self.audio_retry = Some(AudioRetry {
+                            due_at_ms: Some(self.now_monotonic_ms.saturating_add(delay)),
+                            attempts: attempts.saturating_add(1),
+                        });
+                    }
+                    if self.problem_slot_free() {
+                        self.set_informational_problem(PlayerProblem::new(
+                            ProblemKind::Media,
+                            AUDIO_LOST_MESSAGE,
+                            true,
+                        ));
+                    }
                 }
             }
             CandidateEvent::Disconnected => self.begin_full_drop(),
@@ -5734,6 +5781,8 @@ impl Player {
                         self.peer_connections_lost = false;
                     }
                     self.note_progress(|progress| progress.peer_connected = true);
+                } else {
+                    self.audio_restored();
                 }
                 self.reconcile_first_frame_wait();
             }
@@ -6351,6 +6400,42 @@ impl Player {
         }
     }
 
+    /// Retry a lost audio peer connection after its backoff window has elapsed, respecting one
+    /// unanswered restart per connection per socket.
+    fn advance_audio_retries(&mut self) {
+        if !self.media_attached || !self.session_phase_is_live() || !self.audio_lost {
+            return;
+        }
+        let due = self
+            .audio_retry
+            .and_then(|retry| retry.due_at_ms)
+            .is_some_and(|at| self.now_monotonic_ms >= at);
+        if !due || self.media_recovery_in_flight[peer_slot(PeerConnection::Audio)] {
+            return;
+        }
+        if let Some(retry) = self.audio_retry.as_mut() {
+            retry.due_at_ms = None;
+        }
+        self.media_recovery_in_flight[peer_slot(PeerConnection::Audio)] = true;
+        self.request_ice_restart(PeerConnection::Audio);
+    }
+
+    /// Audio came back (`Recovered` or `PeerConnected`): clear audio-loss state and withdraw the
+    /// informational "continuing without sound" warning if it is what the problem slot holds.
+    fn audio_restored(&mut self) {
+        self.audio_lost = false;
+        self.audio_retry = None;
+        if self.problem_is_informational
+            && self.state.problem.as_ref().is_some_and(|problem| {
+                problem.kind == ProblemKind::Media
+                    && problem.message.contains("continuing without sound")
+            })
+        {
+            self.state.problem = None;
+            self.problem_is_informational = false;
+        }
+    }
+
     /// `takeover_abandoned`: the host could not use this client's answer on a replacement
     /// transport, or on video the answer rejected the video m-line. "The session keeps running"
     /// (amendment 42), so nothing here releases it: the user can pick it up from a device that
@@ -6394,6 +6479,8 @@ impl Player {
         self.release_held_input();
         self.shutdown_media();
         self.takeover_retry = [None; 2];
+        self.audio_lost = false;
+        self.audio_retry = None;
         self.set_problem(problem);
         self.apply_playback_event(PlaybackEvent::Failed);
     }
@@ -6434,6 +6521,7 @@ impl Player {
             return ReattachMode::REQUEST_ALL;
         }
         let [video, audio] = self.media_recovery_in_flight;
+        let audio = audio || self.audio_lost;
         if video || audio {
             ReattachMode::RequestOffers { video, audio }
         } else {
@@ -6530,10 +6618,15 @@ impl Player {
                 self.begin_full_drop();
             } else {
                 self.media_recovery_in_flight[peer_slot(peer)] = false;
-                self.media_problem(
-                    format!("the audio connection could not restart ({error}); continuing without sound"),
-                    true,
-                );
+                if self.problem_slot_free() {
+                    self.set_informational_problem(PlayerProblem::new(
+                        ProblemKind::Media,
+                        format!(
+                            "the audio connection could not restart ({error}); continuing without sound"
+                        ),
+                        true,
+                    ));
+                }
             }
         }
     }
@@ -6894,6 +6987,8 @@ impl Player {
         // signaling dropped with the media path intact, offers when the media path needs them.
         // Read now rather than when the token was minted: an ICE report or a recovery that
         // arrived in between changes which peers need an offer.
+        let reattach_audio_requested =
+            self.media_started && self.reattach_mode().requests(PeerConnection::Audio);
         let command = if self.media_started {
             CandidateCommand::Reattach {
                 signaling,
@@ -6915,6 +7010,12 @@ impl Player {
             Ok(()) => {
                 self.media_started = true;
                 self.media_attached = true;
+                if self.audio_lost && reattach_audio_requested {
+                    self.media_recovery_in_flight[peer_slot(PeerConnection::Audio)] = true;
+                    if let Some(retry) = self.audio_retry.as_mut() {
+                        retry.due_at_ms = None;
+                    }
+                }
                 if let Some(session) = self.state.session.as_mut() {
                     session.progress.attaches += 1;
                 }
@@ -7848,15 +7949,18 @@ impl Player {
         self.media_attached = false;
         self.media_ready = false;
         self.pending_signaling = None;
-        // Takeover state belongs to the engine's peer connections; with the engine gone, a due
-        // time or a refusal count must not carry into the next session or socket.
+        // Takeover and audio retry timers belong to the engine's peer connections; with the engine
+        // gone, a due time or a refusal count must not carry into the next session or socket.
         self.takeover_retry = [None; 2];
+        self.audio_retry = None;
         self.video_answer_declined = false;
         complete
     }
 
     fn reset_media_runtime(&mut self) {
         self.takeover_retry = [None; 2];
+        self.audio_lost = false;
+        self.audio_retry = None;
         self.video_answer_declined = false;
         self.decoded_codec_mime_type = None;
         self.decoded_h264_profile = None;
