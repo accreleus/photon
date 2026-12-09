@@ -332,9 +332,12 @@ impl MicrophoneBranch {
 /// changes neither the transceivers nor the pipeline.
 ///
 /// Nothing here is fatal (review item 6). A microphone that will not build or will not open is a
-/// degraded session, not a dead one, and the failure is reported as
-/// `MicrophoneChanged { enabled: false, error }`. A branch that built but could not be enabled is
-/// torn back out rather than left in the pipeline unlinked.
+/// degraded session, not a dead one. When the user asked for it on, the failure is reported as
+/// `MicrophoneChanged { enabled: false, error }`, the answer to their request. Otherwise (the
+/// session starts muted) it is `MicrophoneDeviceRemoved`: no microphone to offer, which the shell
+/// shows as unavailable rather than as an error nobody asked for (#69; a Mac with no input device
+/// otherwise saw "the microphone could not be changed" at every launch). A branch that built but
+/// could not be enabled is torn back out rather than left in the pipeline unlinked.
 pub(super) fn attach_microphone_once(
     build_source: fn() -> anyhow::Result<gst::Element>,
     pipeline: &gst::Pipeline,
@@ -360,15 +363,25 @@ pub(super) fn attach_microphone_once(
         answer_microphone_sendonly(webrtc, mline);
         return;
     }
+    let requested = pending
+        .lock()
+        .ok()
+        .and_then(|mut pending| pending.take())
+        .unwrap_or((false, None));
+    let asked_on = requested.0;
     let report_failure = |error: String| {
         crate::log_line!("photon-gstreamer: microphone unavailable: {error}");
         // Answer the mic m-line sendonly anyway: amendment 27 allows it with no live track, and
         // the answer must not depend on whether a capture device exists.
         answer_microphone_sendonly(webrtc, mline);
         if let Some(telemetry) = telemetry {
-            telemetry.event(CandidateEvent::MicrophoneChanged {
-                enabled: false,
-                error: Some(error),
+            telemetry.event(if asked_on {
+                CandidateEvent::MicrophoneChanged {
+                    enabled: false,
+                    error: Some(error),
+                }
+            } else {
+                CandidateEvent::MicrophoneDeviceRemoved
             });
         }
     };
@@ -377,11 +390,6 @@ pub(super) fn attach_microphone_once(
         Ok(branch) => branch,
         Err(error) => return report_failure(format!("{error:#}")),
     };
-    let requested = pending
-        .lock()
-        .ok()
-        .and_then(|mut pending| pending.take())
-        .unwrap_or((false, None));
     if let Err(error) = branch.apply(requested.0, requested.1) {
         branch.detach(pipeline, webrtc);
         return report_failure(format!("{error:#}"));
