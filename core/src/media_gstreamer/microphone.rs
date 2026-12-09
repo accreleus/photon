@@ -115,8 +115,12 @@ impl MicrophoneBranch {
             .name("microphone-valve")
             .property("drop", true)
             .build()?;
-        let convert = gst::ElementFactory::make("audioconvert").build()?;
-        let resample = gst::ElementFactory::make("audioresample").build()?;
+        let convert = gst::ElementFactory::make("audioconvert")
+            .name("microphone-convert")
+            .build()?;
+        let resample = gst::ElementFactory::make("audioresample")
+            .name("microphone-resample")
+            .build()?;
         let encoder = gst::ElementFactory::make("opusenc")
             .name("microphone-encoder")
             // Interactive speech: low delay over fidelity, 10 ms frames to match the host's own
@@ -131,6 +135,7 @@ impl MicrophoneBranch {
             .property("pt", mline.payload as u32)
             .build()?;
         let capsfilter = gst::ElementFactory::make("capsfilter")
+            .name("microphone-capsfilter")
             .property(
                 "caps",
                 gst::Caps::builder("application/x-rtp")
@@ -874,6 +879,17 @@ mod tests {
         assert_eq!(promise.wait(), gst::PromiseResult::Replied);
         let mut branch = MicrophoneBranch::attach(slow_live_source, &pipeline, &webrtc, mline)
             .expect("the stand-in branch attaches");
+        assert!(
+            !branch.elements.is_empty(),
+            "microphone branch must hold its elements"
+        );
+        for element in &branch.elements {
+            let path = element.path_string();
+            assert!(
+                super::super::pipeline::is_microphone_branch(&path),
+                "every microphone branch element ({path}) must match is_microphone_branch"
+            );
+        }
         let promise = gst::Promise::new();
         webrtc.emit_by_name::<()>("create-answer", &[&None::<gst::Structure>, &promise]);
         assert_eq!(promise.wait(), gst::PromiseResult::Replied);
