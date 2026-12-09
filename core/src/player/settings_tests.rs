@@ -324,3 +324,69 @@ fn display_strings_that_break_the_contract_drop_what_carries_them() {
     );
     assert_eq!(descriptor.groups[0].description, None);
 }
+
+#[test]
+fn default_region_input_covers_every_bound_field_and_merges_partial_descriptors() {
+    let default = SettingsDescriptor::default_region_input();
+    for field in RegionInputField::ALL {
+        let binding = SettingBinding::RegionInput(field);
+        assert!(
+            default.describes(binding),
+            "default descriptor must cover {}",
+            field.id()
+        );
+    }
+    assert_eq!(SettingsDescriptor::with_defaults(None), default);
+
+    let partial = SettingsDescriptor::parse(&fixture("region_input")).unwrap();
+    let merged = SettingsDescriptor::with_defaults(Some(&partial));
+    assert_eq!(
+        ids(&merged),
+        vec![
+            (
+                "region".into(),
+                vec!["region.timezone", "region.language", "region.region_format"]
+            ),
+            (
+                "input".into(),
+                vec![
+                    "input.match_cursor",
+                    "input.mouse_sensitivity",
+                    "input.raw_mouse",
+                    "input.flip_scroll",
+                    "input.nintendo_layout",
+                ]
+            ),
+        ]
+    );
+    // Server's own label/help wins for fields the server described.
+    assert_eq!(
+        merged
+            .field(SettingBinding::RegionInput(RegionInputField::Timezone))
+            .unwrap()
+            .label,
+        "Time zone"
+    );
+
+    let unknowns = SettingsDescriptor::parse(&fixture("unknowns")).unwrap();
+    let merged_unknowns = SettingsDescriptor::with_defaults(Some(&unknowns));
+    assert_eq!(
+        ids(&merged_unknowns),
+        vec![
+            (
+                "input".into(),
+                vec![
+                    "input.flip_scroll",
+                    "input.match_cursor",
+                    "input.mouse_sensitivity",
+                    "input.raw_mouse",
+                ]
+            ),
+            (
+                "accessibility".into(),
+                vec!["input.nintendo_layout", "region.region_format"]
+            ),
+            ("region".into(), vec!["region.timezone", "region.language"]),
+        ]
+    );
+}

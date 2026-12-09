@@ -1,13 +1,12 @@
-//! The generic settings-group host (#17, amendment 109): the Account page's rows for a group the
-//! server describes, built from the field kinds core knows. Layout and placement stay the
-//! client's: the Region card hosts the `region` group, the Input card the `input` group and,
-//! after its own controls, every group this build does not know by id. A described field's
-//! control replaces the built-in one for the same value (client rule 5); a value the descriptor
-//! does not list keeps its built-in control.
+//! The generic settings-group host (#17, amendment 109): the Account page's rows for a group
+//! described by the server — or by core's static default descriptor when an older server serves
+//! none — built from the field kinds core knows. Layout and placement stay the client's: the
+//! Region card hosts the `region` group, the Input card the `input` group and, after its own
+//! non-described controls (keyboard and local menu swap), every group this build does not know
+//! by id.
 //!
 //! Values are read from core's typed Region and Input resource (as shown, a save in flight laid
-//! over it), never from the descriptor, and a change becomes the typed `RegionInputPatch` the
-//! built-in controls already save through.
+//! over it), never from the descriptor, and every change becomes a typed `RegionInputPatch`.
 
 use super::{
     name_of, note, sensitivity_step, show_sensitivity, switch_block, zone_label, Block, Btn,
@@ -23,6 +22,13 @@ pub const DESCRIBED: &str = "account.described.";
 
 /// The group ids this build gives a place of its own; any other is hosted after them.
 pub const KNOWN_GROUPS: [&str; 2] = ["region", "input"];
+
+/// The descriptor the Account screen renders from: the server's descriptor with any omitted
+/// `region_input` fields filled in from core's static default descriptor, or the static default
+/// descriptor alone when the server served none.
+pub fn effective(server: Option<&SettingsDescriptor>) -> SettingsDescriptor {
+    SettingsDescriptor::with_defaults(server)
+}
 
 /// A segmented control holds at most this many options; a longer list is a picker.
 const SEGMENTS: usize = 4;

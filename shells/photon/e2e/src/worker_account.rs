@@ -111,7 +111,7 @@ impl Worker {
 
         // 4. A preference: Input > Flip scroll direction, shown at once, the PATCH logged.
         self.account_section(run, "input", timeout)?;
-        let flip = "account.input.flip-scroll";
+        let flip = "account.described.region_input.input.flip_scroll";
         let before = switch_on(&self.state(run)?, flip);
         let state = self.library_act(run, json!({"kind": "click", "target": flip}))?;
         let after = switch_on(&state, flip);
@@ -401,7 +401,7 @@ impl Worker {
     ) -> Result<(), String> {
         self.open_account(run, timeout)?;
         self.account_section(run, "input", timeout)?;
-        let flip = "account.input.flip-scroll";
+        let flip = "account.described.region_input.input.flip_scroll";
         let before = switch_on(&self.state(run)?, flip);
         let state = self.library_act(run, json!({"kind": "click", "target": flip}))?;
         let shown = switch_on(&state, flip);
@@ -716,8 +716,8 @@ mod tests {
             json!({"event": "screen_changed_after_act", "target": "nav.account", "latency_ms": 30.0, "kind": "account"}),
             json!({"event": "act", "target": "account.section.input", "kind": "click"}),
             json!({"event": "screen_changed_after_act", "target": "account.section.input", "latency_ms": 20.0, "kind": "account"}),
-            json!({"event": "act", "target": "account.input.flip-scroll", "kind": "click"}),
-            json!({"event": "screen_changed_after_act", "target": "account.input.flip-scroll", "latency_ms": 40.0, "kind": "account"}),
+            json!({"event": "act", "target": "account.described.region_input.input.flip_scroll", "kind": "click"}),
+            json!({"event": "screen_changed_after_act", "target": "account.described.region_input.input.flip_scroll", "latency_ms": 40.0, "kind": "account"}),
             json!({"event": "act", "target": "account.password.new", "kind": "type"}),
             json!({"event": "act_no_change", "target": "account.password.new", "waited_ms": 2000}),
         ];
@@ -734,15 +734,21 @@ mod tests {
     #[test]
     fn the_card_is_read_by_block() {
         let state = json!({"screen": {"props": {"card": {"blocks": [
-            {"block": "switch", "switch": {"id": "account.input.flip-scroll", "on": true}},
+            {"block": "switch", "switch": {"id": "account.described.region_input.input.flip_scroll", "on": true}},
             {"block": "choice", "label": "Theme", "options": [
                 {"id": "account.appearance.theme.system", "selected": false},
                 {"id": "account.appearance.theme.light", "selected": true}
             ]},
             {"block": "note", "text": "Could not save your input settings. Try again.", "tone": "error"}
         ]}}}});
-        assert_eq!(switch_on(&state, "account.input.flip-scroll"), Some(true));
-        assert_eq!(switch_on(&state, "account.input.raw-mouse"), None);
+        assert_eq!(
+            switch_on(&state, "account.described.region_input.input.flip_scroll"),
+            Some(true)
+        );
+        assert_eq!(
+            switch_on(&state, "account.described.region_input.input.raw_mouse"),
+            None
+        );
         assert_eq!(
             option_selected(&state, "account.appearance.theme.light"),
             Some(true)

@@ -524,6 +524,152 @@ impl SettingsDescriptor {
     pub fn describes(&self, binding: SettingBinding) -> bool {
         self.field(binding).is_some()
     }
+
+    /// Static default descriptor for every `region_input` setting this build binds.
+    ///
+    /// Fed into the same descriptor-driven renderer when an older server returns `404`
+    /// ([`DescribedSettings::NotServed`]), when the fetch fails, or to fill in fields omitted by a
+    /// partial server descriptor, so the shell keeps a single settings rendering and edit path.
+    pub fn default_region_input() -> SettingsDescriptor {
+        let field = |binding: RegionInputField,
+                     kind: FieldKind,
+                     label: &str,
+                     help: Option<&str>,
+                     options: &[(&str, &str)]| SettingsField {
+            binding: SettingBinding::RegionInput(binding),
+            kind,
+            label: label.to_owned(),
+            help: help.map(str::to_owned),
+            options: options
+                .iter()
+                .map(|(value, label)| SettingsOption {
+                    value: (*value).to_owned(),
+                    label: (*label).to_owned(),
+                })
+                .collect(),
+            read_only: false,
+        };
+        SettingsDescriptor {
+            revision: "default".to_owned(),
+            groups: vec![
+                SettingsGroup {
+                    id: "region".to_owned(),
+                    title: "Region".to_owned(),
+                    description: None,
+                    fields: vec![
+                        field(
+                            RegionInputField::Timezone,
+                            FieldKind::Timezone,
+                            "Timezone",
+                            None,
+                            &[],
+                        ),
+                        field(
+                            RegionInputField::Language,
+                            FieldKind::Choice { pattern: None },
+                            "Language",
+                            Some("Games and Steam start in this language where they have it."),
+                            &[],
+                        ),
+                        field(
+                            RegionInputField::RegionFormat,
+                            FieldKind::Choice { pattern: None },
+                            "Region format",
+                            Some("For dates, numbers and time."),
+                            &[],
+                        ),
+                    ],
+                },
+                SettingsGroup {
+                    id: "input".to_owned(),
+                    title: "Input".to_owned(),
+                    description: None,
+                    fields: vec![
+                        field(
+                            RegionInputField::MatchCursor,
+                            FieldKind::Choice { pattern: None },
+                            "Match cursor to my window",
+                            Some(
+                                "Auto turns this on for desktops and off for games. On, the \
+                                 cursor stays under your pointer when the stream is bigger or \
+                                 smaller than your window.",
+                            ),
+                            &[("auto", "Auto"), ("on", "Always on"), ("off", "Off")],
+                        ),
+                        field(
+                            RegionInputField::MouseSensitivity,
+                            FieldKind::Number {
+                                min: 0.25,
+                                max: 4.0,
+                            },
+                            "Sensitivity",
+                            None,
+                            &[],
+                        ),
+                        field(
+                            RegionInputField::RawMouse,
+                            FieldKind::Toggle,
+                            "Raw mouse input (no acceleration)",
+                            Some(
+                                "Moves the cursor exactly as your mouse does, with your system's \
+                                 acceleration off.",
+                            ),
+                            &[],
+                        ),
+                        field(
+                            RegionInputField::FlipScroll,
+                            FieldKind::Toggle,
+                            "Flip scroll direction",
+                            None,
+                            &[],
+                        ),
+                        field(
+                            RegionInputField::NintendoLayout,
+                            FieldKind::Toggle,
+                            "Nintendo layout (swap A/B and X/Y)",
+                            Some(
+                                "For Switch-style controllers: the button printed A acts as A in \
+                                 games.",
+                            ),
+                            &[],
+                        ),
+                    ],
+                },
+            ],
+        }
+    }
+
+    /// The effective descriptor to render: the server's descriptor when present, with any
+    /// `region_input` field it omitted filled in from [`Self::default_region_input`], or the
+    /// default descriptor alone when the server served none.
+    pub fn with_defaults(server: Option<&SettingsDescriptor>) -> SettingsDescriptor {
+        let defaults = Self::default_region_input();
+        let Some(server) = server else {
+            return defaults;
+        };
+        let mut merged = server.clone();
+        for default_group in defaults.groups {
+            let missing: Vec<SettingsField> = default_group
+                .fields
+                .into_iter()
+                .filter(|field| !server.describes(field.binding))
+                .collect();
+            if missing.is_empty() {
+                continue;
+            }
+            if let Some(existing) = merged.groups.iter_mut().find(|g| g.id == default_group.id) {
+                existing.fields.extend(missing);
+            } else {
+                merged.groups.push(SettingsGroup {
+                    id: default_group.id,
+                    title: default_group.title,
+                    description: default_group.description,
+                    fields: missing,
+                });
+            }
+        }
+        merged
+    }
 }
 
 /// `^[a-z0-9][a-z0-9_.-]{0,63}$`.
