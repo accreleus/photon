@@ -350,6 +350,20 @@ fn record(element: &str, id: ActionId, label: &str, ink: u32) {
     theme::record_action(element, id, label);
 }
 
+/// Whether `element` matches a UUID-parameterised id built by the same constructor that produced
+/// `sample` using `Uuid::nil()`. Deriving the prefix and suffix from the constructor keeps this
+/// guard in lockstep with the real element ids.
+fn matches_uuid_template(element: &str, sample: &str) -> bool {
+    let nil = uuid::Uuid::nil().to_string();
+    let Some((prefix, suffix)) = sample.split_once(&nil) else {
+        return false;
+    };
+    element
+        .strip_prefix(prefix)
+        .and_then(|rest| rest.strip_suffix(suffix))
+        .is_some_and(|mid| uuid::Uuid::parse_str(mid).is_ok())
+}
+
 /// Reject any attempt to draw a registered action (by id, known destructive element id, or
 /// destructive label) through a neutral plain-button constructor.
 fn assert_not_registered_action(element: &str, label: &str) {
@@ -359,14 +373,15 @@ fn assert_not_registered_action(element: &str, label: &str) {
             "plain kit button cannot carry registered action element id {element:?}; use kit::action_button"
         );
     }
+    let nil = uuid::Uuid::nil();
     let reserved_destructive_element = element == elements::SESSION_END
         || element == elements::FRAME_SIGN_OUT
         || element == elements::REMOVE_CONFIRM
         || element == account::CONFIRM_OK
-        || (element.starts_with("servers.") && element.ends_with(".remove"))
-        || (element.starts_with("account.device.")
-            && (element.ends_with(".revoke") || element.ends_with(".sign-out")))
-        || (element.starts_with("account.session.") && element.ends_with(".end"));
+        || matches_uuid_template(element, &elements::server_remove(nil))
+        || matches_uuid_template(element, &account::device_id(nil, "revoke"))
+        || matches_uuid_template(element, &account::device_id(nil, "sign-out"))
+        || matches_uuid_template(element, &account::session_id(nil, "end"));
     assert!(
         !reserved_destructive_element,
         "plain kit button cannot carry destructive action element id {element:?}; use kit::action_button"
@@ -800,9 +815,12 @@ mod tests {
 
     #[test]
     fn plain_button_allows_ordinary_controls() {
+        let id = uuid::Uuid::from_u128(7);
         assert_not_registered_action("add-server.submit", "Continue");
         assert_not_registered_action("remove.cancel", "Cancel");
         assert_not_registered_action("toast.dismiss", "Dismiss");
+        assert_not_registered_action(&account::device_id(id, "rename"), "Rename");
+        assert_not_registered_action(&account::session_id(id, "resume"), "Resume");
     }
 
     #[test]
@@ -815,6 +833,34 @@ mod tests {
     #[should_panic(expected = "destructive action element id")]
     fn plain_button_rejects_destructive_element_id() {
         assert_not_registered_action(elements::FRAME_SIGN_OUT, "Leave");
+    }
+
+    #[test]
+    #[should_panic(expected = "destructive action element id")]
+    fn plain_button_rejects_real_device_revoke_id() {
+        let id = uuid::Uuid::from_u128(42);
+        assert_not_registered_action(&account::device_id(id, "revoke"), "Continue");
+    }
+
+    #[test]
+    #[should_panic(expected = "destructive action element id")]
+    fn plain_button_rejects_real_device_sign_out_id() {
+        let id = uuid::Uuid::from_u128(42);
+        assert_not_registered_action(&account::device_id(id, "sign-out"), "Continue");
+    }
+
+    #[test]
+    #[should_panic(expected = "destructive action element id")]
+    fn plain_button_rejects_real_session_end_id() {
+        let id = uuid::Uuid::from_u128(99);
+        assert_not_registered_action(&account::session_id(id, "end"), "Continue");
+    }
+
+    #[test]
+    #[should_panic(expected = "destructive action element id")]
+    fn plain_button_rejects_real_server_remove_id() {
+        let id = uuid::Uuid::from_u128(11);
+        assert_not_registered_action(&elements::server_remove(id), "Continue");
     }
 
     #[test]
