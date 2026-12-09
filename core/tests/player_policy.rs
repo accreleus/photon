@@ -2112,6 +2112,48 @@ fn a_transient_drop_restarts_ice_instead_of_re_minting_a_token() {
 }
 
 #[test]
+fn a_mint_refused_while_the_control_plane_restarts_leaves_no_problem_once_it_plays_on() {
+    // #67: the re-attach's first signaling mint answered `503 agent_not_connected` (the agent
+    // had not re-registered yet); the retry worked and the stream played on, but the 503 stayed
+    // up as the player's problem for the rest of the session.
+    let mut control = running_control();
+    control.sessions.clear();
+    control
+        .sessions
+        .extend((0..40).map(|_| Ok(record(ServerSessionState::Running))));
+    let armed = control.armed.clone();
+    let mut rig = Rig::signed_in(control);
+    rig.play();
+    rig.media.emit([CandidateEvent::Disconnected]);
+    rig.tick(2_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reattaching);
+    armed.lock().unwrap().mint = Some(ControlFailure::Other {
+        message: "server error 503 (agent_not_connected)".into(),
+        retryable: true,
+        retry_after_secs: None,
+    });
+    rig.tick(2_600);
+    assert!(armed.lock().unwrap().mint.is_none(), "the mint consumed it");
+    assert_eq!(
+        rig.problem_kind(),
+        Some(ProblemKind::Control),
+        "reported while it is the latest word"
+    );
+    let mut step = 3_000;
+    while rig.phase() == PlaybackPhase::Reattaching && step < 60_000 {
+        rig.tick(step);
+        step += 500;
+    }
+    rig.media.emit_playing();
+    for _ in 0..6 {
+        rig.tick(step);
+        step += 1_000;
+    }
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    assert_eq!(rig.problem_kind(), None, "the answered poll clears it");
+}
+
+#[test]
 fn a_full_drop_mints_a_fresh_token_and_reattaches() {
     let mut rig = Rig::signed_in(running_control());
     rig.play();
