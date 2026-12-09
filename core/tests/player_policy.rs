@@ -14085,3 +14085,96 @@ fn rebuilding_the_peer_connections_spends_the_reattach_budget() {
         "one rebuild per attempt of the budget"
     );
 }
+
+#[test]
+fn status_poll_does_not_walk_reconnecting_back_to_playing_while_video_recovers() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+
+    rig.media.emit([CandidateEvent::RecoveryAttempt {
+        peer: PeerConnection::Video,
+        attempt: 1,
+    }]);
+    rig.tick(2_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+
+    // Advance past several status-poll intervals while video ICE recovery is still in flight.
+    for now in (5_000..=20_000).step_by(3_000) {
+        rig.tick(now);
+        assert_eq!(
+            rig.phase(),
+            PlaybackPhase::Reconnecting,
+            "server Running poll must not walk Reconnecting back to Playing over a frozen frame"
+        );
+    }
+
+    rig.media.emit([CandidateEvent::Recovered {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(21_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+}
+
+#[test]
+fn browser_ice_ladder_exhaustion_rebuilds_and_returns_to_playing_on_first_frame() {
+    use quasar_client_core::ice_recovery::{IceRecoveryAction, IceRecoveryLadder};
+    use quasar_client_core::timing::{Duration, Instant};
+
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+
+    let mut ladder = IceRecoveryLadder::new(CandidateConfig {
+        ice_restart_attempts: 2,
+        ice_restart_timeout: Duration::from_secs(8),
+        ice_restart_backoff: Duration::from_secs(5),
+        ..CandidateConfig::default()
+    });
+    let t0 = Instant::now();
+    ladder.on_signaling_opened(t0);
+
+    let emit_ladder = |rig: &mut Rig, actions: Vec<IceRecoveryAction>| {
+        let events: Vec<_> = actions
+            .into_iter()
+            .filter_map(|a| match a {
+                IceRecoveryAction::Event(ev) => Some(ev),
+                IceRecoveryAction::SendRestartIce(_) => None,
+            })
+            .collect();
+        rig.media.emit(events);
+    };
+
+    // Disconnected -> attempt 1 -> Reconnecting, stays Reconnecting across polls.
+    emit_ladder(
+        &mut rig,
+        ladder.on_ice_disconnected(PeerConnection::Video, t0),
+    );
+    rig.tick(2_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+
+    // Attempt 2 at +8s, then exhausted at +21s.
+    emit_ladder(&mut rig, ladder.tick(t0 + Duration::from_secs(8)));
+    rig.tick(10_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+
+    emit_ladder(&mut rig, ladder.tick(t0 + Duration::from_secs(21)));
+    rig.tick(22_000);
+    // Advance past reattach backoff so policy mints and sends ReattachMode::Rebuild.
+    rig.tick(30_000);
+    assert_eq!(
+        rig.media.log.lock().unwrap().reattach_modes(),
+        vec![ReattachMode::Rebuild],
+        "exhausted ladder must trigger ReattachMode::Rebuild"
+    );
+
+    // Browser opens replacement socket (emits SignalingOpened, NOT Reattached) and then FirstFrame.
+    rig.media.emit([CandidateEvent::SignalingOpened]);
+    rig.tick(31_000);
+    assert_ne!(
+        rig.phase(),
+        PlaybackPhase::Playing,
+        "must wait for new FirstFrame after video re-offer"
+    );
+    rig.media.emit([CandidateEvent::FirstFrame]);
+    rig.tick(32_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+}
