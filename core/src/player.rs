@@ -5489,6 +5489,7 @@ impl Player {
                     return;
                 }
                 self.media_ready = true;
+                self.peer_connections_lost = false;
                 self.note_progress(|progress| progress.first_frame = true);
                 // The definitive "this session played" signal, recorded here rather than inferred
                 // from a heartbeat happening to land while the phase is Playing. Everything after
@@ -5729,6 +5730,9 @@ impl Player {
                 self.takeover_retry_succeeded(peer);
                 self.peers_connected.insert(peer);
                 if peer == PeerConnection::Video {
+                    if self.media_attached {
+                        self.peer_connections_lost = false;
+                    }
                     self.note_progress(|progress| progress.peer_connected = true);
                 }
                 self.reconcile_first_frame_wait();

@@ -14248,3 +14248,61 @@ fn audio_peer_trouble_and_exhaustion_do_not_interrupt_or_tear_down_healthy_video
         "expected audio exhaustion in diagnostics: {recoveries:?}"
     );
 }
+
+#[test]
+fn peer_connections_lost_clears_when_rebuilt_attach_confirms_via_connected_or_first_frame() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+
+    // Exhaust video ICE recovery so policy triggers a Rebuild reattach.
+    rig.media.emit([CandidateEvent::RecoveryExhausted {
+        peer: PeerConnection::Video,
+        attempts: 3,
+    }]);
+    rig.tick(2_000);
+    rig.tick(10_000);
+    assert_eq!(
+        rig.media.log.lock().unwrap().reattach_modes(),
+        vec![ReattachMode::Rebuild]
+    );
+
+    // Browser rebuild path reports SignalingOpened, PeerConnected{Video}, FirstFrame (no Recovered/Reattached).
+    rig.media.emit([
+        CandidateEvent::SignalingOpened,
+        CandidateEvent::PeerConnected {
+            peer: PeerConnection::Video,
+        },
+        CandidateEvent::FirstFrame,
+    ]);
+    rig.tick(12_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+
+    // A signaling-only drop after the rebuild must reattach in place, never Rebuild.
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 1006 }]);
+    rig.tick(14_000);
+    rig.tick(20_000);
+    assert_eq!(
+        rig.media.log.lock().unwrap().reattach_modes(),
+        vec![ReattachMode::Rebuild, ReattachMode::InPlace],
+        "signaling-only drop after rebuild must reattach in place"
+    );
+
+    // Reattached restores Playing; a subsequent full drop (Disconnected) must use REQUEST_ALL, not Rebuild.
+    rig.media.emit([CandidateEvent::Reattached]);
+    rig.tick(22_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+
+    rig.media.emit([CandidateEvent::Disconnected]);
+    rig.tick(24_000);
+    rig.tick(32_000);
+    assert_eq!(
+        rig.media.log.lock().unwrap().reattach_modes(),
+        vec![
+            ReattachMode::Rebuild,
+            ReattachMode::InPlace,
+            ReattachMode::REQUEST_ALL,
+        ],
+        "peer_connections_lost must be cleared after rebuild confirmation so a later drop does not force Rebuild"
+    );
+}
