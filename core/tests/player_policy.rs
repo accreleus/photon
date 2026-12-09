@@ -2139,6 +2139,14 @@ fn a_mint_refused_while_the_control_plane_restarts_leaves_no_problem_once_it_pla
         Some(ProblemKind::Control),
         "reported while it is the latest word"
     );
+    rig.tick(2_700);
+    if rig.phase() == PlaybackPhase::Reattaching {
+        assert_eq!(
+            rig.problem_kind(),
+            Some(ProblemKind::Control),
+            "an answered poll does not clear it while the re-attach is pending"
+        );
+    }
     let mut step = 3_000;
     while rig.phase() == PlaybackPhase::Reattaching && step < 60_000 {
         rig.tick(step);

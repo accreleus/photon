@@ -3036,9 +3036,9 @@ pub struct Player {
     swap_fence: Option<Uuid>,
     /// The problem a transient control failure raised while a session runs, while it is still
     /// the one shown: a failed status poll (#38) or a failed signaling mint during a re-attach
-    /// (#67), say a `503` while the control plane restarts. The next status poll that answers
-    /// clears it: the control plane is back, and a problem left up over a session that plays on
-    /// is stale.
+    /// (#67), say a `503` while the control plane restarts. The first status poll that answers
+    /// while the stream plays clears it: the control plane is back and the session plays on, so
+    /// the problem is stale. While a re-attach is still pending it stays up.
     transient_problem: Option<PlayerProblem>,
     /// The mic setting the current session was launched with.
     launch_microphone: bool,
@@ -5151,10 +5151,13 @@ impl Player {
 
         match self.control.session(session_id) {
             Ok(record) => {
-                if self
-                    .transient_problem
-                    .take()
-                    .is_some_and(|raised| self.state.problem.as_ref() == Some(&raised))
+                // Only once the stream plays again: while a re-attach is still pending, an
+                // answered poll does not mean the next mint will work (#67).
+                if self.is_playing()
+                    && self
+                        .transient_problem
+                        .take()
+                        .is_some_and(|raised| self.state.problem.as_ref() == Some(&raised))
                 {
                     self.state.problem = None;
                 }
