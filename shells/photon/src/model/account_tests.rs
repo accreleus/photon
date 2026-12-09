@@ -598,11 +598,10 @@ fn a_refused_save_keeps_the_choice_offers_retry_and_puts_the_cause_under_details
     let store = Store::new();
     let (mut rig, runtime) = account_rig(&store);
     rig.model.activate(&Section::Input.id()).unwrap();
+    const FLIP_SCROLL: &str = "account.described.region_input.input.flip_scroll";
     let flip = |rig: &Rig| {
         account_of(rig).card.blocks.iter().find_map(|b| match b {
-            Block::Switch { switch, .. } if switch.id == account::INPUT_FLIP_SCROLL => {
-                Some(switch.on)
-            }
+            Block::Switch { switch, .. } if switch.id == FLIP_SCROLL => Some(switch.on),
             _ => None,
         })
     };
@@ -623,10 +622,10 @@ fn a_refused_save_keeps_the_choice_offers_retry_and_puts_the_cause_under_details
     let retry = account::save_retry_id(Section::Input);
     let details = account::save_details_id(Section::Input);
     assert_eq!(flip(&rig), Some(false));
-    rig.model.activate(account::INPUT_FLIP_SCROLL).unwrap();
+    rig.model.activate(FLIP_SCROLL).unwrap();
     assert_eq!(flip(&rig), Some(true), "shown at once");
     // A second change waits for the first (one save at a time).
-    assert!(rig.model.activate(account::INPUT_FLIP_SCROLL).is_err());
+    assert!(rig.model.activate(FLIP_SCROLL).is_err());
     // The server refuses with a 500: core keeps its value and records the failure.
     let raw = "server error 500 (internal)";
     {
@@ -705,7 +704,9 @@ fn a_refused_save_gives_way_on_the_next_visit() {
     let store = Store::new();
     let (mut rig, runtime) = account_rig(&store);
     rig.model.activate(&Section::Input.id()).unwrap();
-    rig.model.activate(account::INPUT_FLIP_SCROLL).unwrap();
+    rig.model
+        .activate("account.described.region_input.input.flip_scroll")
+        .unwrap();
     {
         let mut player = runtime.player.borrow_mut();
         player.account.region_input.status = AccountStatus::Failed;
@@ -725,7 +726,9 @@ fn an_accepted_save_says_so_and_gives_way_to_cores_value_at_the_next_publish() {
     let store = Store::new();
     let (mut rig, runtime) = account_rig(&store);
     rig.model.activate(&Section::Input.id()).unwrap();
-    rig.model.activate("account.input.match.off").unwrap();
+    rig.model
+        .activate("account.described.region_input.input.match_cursor:opt.2")
+        .unwrap();
     runtime.player.borrow_mut().account.region_input = ready(region_value());
     runtime.run_jobs();
     rig.model.drain();
@@ -742,7 +745,7 @@ fn an_accepted_save_says_so_and_gives_way_to_cores_value_at_the_next_publish() {
     runtime.publish(account_state());
     rig.model.tick();
     let off = account_of(&rig).card.blocks.iter().any(|b| matches!(b,
-        Block::Choice { options, .. } if options.iter().any(|o| o.id == "account.input.match.off" && o.selected)));
+        Block::Choice { options, .. } if options.iter().any(|o| o.id == "account.described.region_input.input.match_cursor:opt.2" && o.selected)));
     assert!(!off, "core's value shows once the change has given way");
 }
 
@@ -976,9 +979,10 @@ fn the_theme_and_the_ab_swap_are_kept_on_this_mac() {
 fn a_picker_opens_on_the_current_value_and_a_pick_saves_it() {
     let store = Store::new();
     let (mut rig, runtime) = account_rig(&store);
+    const TZ: &str = "account.described.region_input.region.timezone";
     rig.model.activate(&Section::Region.id()).unwrap();
     let _ = rig.model.take_focus();
-    rig.model.activate(account::REGION_TIMEZONE).unwrap();
+    rig.model.activate(TZ).unwrap();
     let dialog = account_of(&rig).dialog.expect("the zone list");
     let current = dialog
         .list
@@ -995,7 +999,7 @@ fn a_picker_opens_on_the_current_value_and_a_pick_saves_it() {
     assert!(account_of(&rig).dialog.is_none());
     assert_eq!(
         rig.model.take_focus(),
-        Some(FocusTarget::Element(account::REGION_TIMEZONE.into()))
+        Some(FocusTarget::Element(TZ.into()))
     );
     runtime.run_jobs();
     assert!(runtime
@@ -1025,7 +1029,9 @@ fn with_answers_out(rig: &mut Rig, runtime: &ScriptedRuntime) {
         .unwrap();
     rig.model.activate(&Section::Input.id()).unwrap();
     rig.model.activate(account::INPUT_SWAP_AB).unwrap();
-    rig.model.activate("account.input.match.off").unwrap();
+    rig.model
+        .activate("account.described.region_input.input.match_cursor:opt.2")
+        .unwrap();
     rig.model.activate(&Section::Devices.id()).unwrap();
     rig.model
         .activate(&account::device_id(uuid::Uuid::from_u128(2), "revoke"))
@@ -1131,7 +1137,9 @@ fn a_late_password_change_does_not_sign_out_the_next_sign_in() {
     assert_fresh(&rig);
     // The new sign-in's page works as the first did.
     rig.model.activate(&Section::Input.id()).unwrap();
-    rig.model.activate("account.input.match.off").unwrap();
+    rig.model
+        .activate("account.described.region_input.input.match_cursor:opt.2")
+        .unwrap();
     assert_eq!(rig.model.account.pending.len(), 1);
     assert_eq!(rig.model.account.pending[0].seq, 1);
 }
@@ -1300,7 +1308,9 @@ fn the_on_screen_keyboard_opens_on_what_the_password_fields_hold() {
 /// Refuse the Input section's flip-scroll change with `problem`; the page then shows the refusal.
 fn refuse_flip(rig: &mut Rig, runtime: &ScriptedRuntime, problem: PlayerProblem) {
     rig.model.activate(&Section::Input.id()).unwrap();
-    rig.model.activate(account::INPUT_FLIP_SCROLL).unwrap();
+    rig.model
+        .activate("account.described.region_input.input.flip_scroll")
+        .unwrap();
     {
         let mut player = runtime.player.borrow_mut();
         player.account.region_input.status = AccountStatus::Failed;
@@ -1359,7 +1369,11 @@ fn a_retry_over_a_changed_value_sends_nothing_and_shows_the_current_one() {
     assert!(page.card.blocks.iter().any(|b| matches!(b,
         Block::Note { text, tone: Tone::Warn, live: true } if text == crate::model::account_ui::CHANGED_ELSEWHERE)));
     let on = page.card.blocks.iter().find_map(|b| match b {
-        Block::Switch { switch, .. } if switch.id == account::INPUT_FLIP_SCROLL => Some(switch.on),
+        Block::Switch { switch, .. }
+            if switch.id == "account.described.region_input.input.flip_scroll" =>
+        {
+            Some(switch.on)
+        }
         _ => None,
     });
     assert_eq!(on, Some(false), "the attempt gave way");
@@ -1409,7 +1423,9 @@ fn only_status_lines_are_live() {
             .collect()
     };
     assert!(live(&rig).is_empty(), "idle: {:?}", live(&rig));
-    rig.model.activate(account::INPUT_FLIP_SCROLL).unwrap();
+    rig.model
+        .activate("account.described.region_input.input.flip_scroll")
+        .unwrap();
     assert_eq!(live(&rig), ["Saving…"]);
     {
         let mut player = runtime.player.borrow_mut();

@@ -38,41 +38,31 @@ const LANGUAGE: &str = "account.described.region_input.region.language";
 const MATCH: &str = "account.described.region_input.input.match_cursor";
 const SENSITIVITY: &str = "account.described.region_input.input.mouse_sensitivity";
 const RAW: &str = "account.described.region_input.input.raw_mouse";
+const FLIP_SCROLL: &str = "account.described.region_input.input.flip_scroll";
 const NINTENDO: &str = "account.described.region_input.input.nintendo_layout";
 const FORMAT: &str = "account.described.region_input.region.region_format";
 
 #[test]
-fn a_known_group_replaces_the_built_in_controls_it_describes() {
+fn a_known_group_replaces_the_default_fields_it_describes_through_the_same_renderer() {
     let state = state_with(ready(described("region_input")));
     let region = card(&state, Section::Region).card_ids();
     assert_eq!(
         region,
-        vec![
-            TZ.to_owned(),
-            LANGUAGE.into(),
-            account::REGION_FORMAT.into()
-        ],
-        "described first, then the built-in control for what is not described"
+        vec![TZ.to_owned(), LANGUAGE.into(), FORMAT.into()],
+        "server-described fields first, then default-descriptor fields omitted by the server"
     );
     let input = card(&state, Section::Input);
     let ids = input.card_ids();
-    for gone in [account::INPUT_RAW_MOUSE, "account.input.match.auto"] {
-        assert!(!ids.contains(&gone.to_owned()), "{gone} is replaced");
-    }
-    for kept in [
-        account::INPUT_FLIP_SCROLL,
-        account::INPUT_NINTENDO,
-        account::INPUT_SWAP_AB,
-    ] {
-        assert!(ids.contains(&kept.to_owned()), "{kept} stays built in");
-    }
-    for described in [
+    for described_id in [
         format!("{MATCH}:opt.0"),
         format!("{SENSITIVITY}:down"),
         format!("{SENSITIVITY}:up"),
         RAW.to_owned(),
+        FLIP_SCROLL.to_owned(),
+        NINTENDO.to_owned(),
+        account::INPUT_SWAP_AB.to_owned(),
     ] {
-        assert!(ids.contains(&described), "{described}");
+        assert!(ids.contains(&described_id), "{described_id}");
     }
     // The described choice draws the server's labels; the value comes from the typed resource.
     let choice = input
@@ -120,7 +110,7 @@ fn an_unknown_group_is_hosted_after_the_known_ones() {
         .collect();
     assert_eq!(
         kickers,
-        vec!["Mouse", "Gamepad", "Accessibility"],
+        vec!["Gamepad", "Accessibility"],
         "the card's own group first under the card's title (#41), the unknown one after the \
          card's own controls"
     );
@@ -131,7 +121,6 @@ fn an_unknown_group_is_hosted_after_the_known_ones() {
         .unwrap();
     let nintendo = ids.iter().position(|id| id == NINTENDO).unwrap();
     assert!(nintendo > swap);
-    assert!(!ids.contains(&account::INPUT_NINTENDO.to_owned()));
     // Read-only: drawn, never pressable.
     let switch = input
         .card
@@ -143,37 +132,61 @@ fn an_unknown_group_is_hosted_after_the_known_ones() {
         })
         .unwrap();
     assert!(!switch.enabled);
-    // The region format is described in that group, so the Region card drops its built-in one.
+    // The region format is described in that group, so the Region card drops it from the defaults.
     let region = card(&state, Section::Region).card_ids();
-    assert_eq!(
-        region,
-        vec![
-            account::REGION_TIMEZONE.to_owned(),
-            account::REGION_LANGUAGE.into()
-        ]
-    );
+    assert_eq!(region, vec![TZ.to_owned(), LANGUAGE.into()]);
     assert!(ids.contains(&format!("{FORMAT}:opt.0")));
 }
 
 #[test]
-fn an_older_server_or_a_failure_keeps_the_built_in_settings() {
-    let built_in = card(&account_state(), Section::Input).card_ids();
+fn an_older_server_or_a_failure_feeds_the_static_default_descriptor_into_the_same_renderer() {
+    let default_input = card(&account_state(), Section::Input).card_ids();
     let not_served = state_with(ready(DescribedSettings::NotServed));
-    assert_eq!(card(&not_served, Section::Input).card_ids(), built_in);
+    assert_eq!(card(&not_served, Section::Input).card_ids(), default_input);
     assert_eq!(
         card(&not_served, Section::Region).card_ids(),
-        vec![
-            account::REGION_TIMEZONE.to_owned(),
-            account::REGION_LANGUAGE.into(),
-            account::REGION_FORMAT.into()
-        ]
+        vec![TZ.to_owned(), LANGUAGE.into(), FORMAT.into()]
     );
+    for id in [
+        format!("{MATCH}:opt.0"),
+        format!("{SENSITIVITY}:down"),
+        format!("{SENSITIVITY}:up"),
+        RAW.to_owned(),
+        FLIP_SCROLL.to_owned(),
+        NINTENDO.to_owned(),
+    ] {
+        assert!(
+            default_input.contains(&id),
+            "older server must render {id} via the descriptor path"
+        );
+    }
     let failed = state_with(AccountResource {
         status: AccountStatus::Failed,
         value: Some(described("region_input")),
         failure: None,
     });
-    assert_eq!(card(&failed, Section::Input).card_ids(), built_in);
+    assert_eq!(card(&failed, Section::Input).card_ids(), default_input);
+
+    // Activating and saving on an older server (NotServed) goes through the same descriptor path.
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, not_served);
+    assert!(rig.model.navigate(Route::Account));
+    rig.model.activate(&Section::Input.id()).unwrap();
+    rig.model.activate(RAW).unwrap();
+    runtime.run_jobs();
+    assert!(
+        runtime
+            .player
+            .borrow()
+            .dispatched
+            .iter()
+            .any(|a| a.contains("UpdateRegionInput") && a.contains("raw_mouse: Some(Set(true))")),
+        "older server edit saves through the unified described_press handler"
+    );
+    assert!(
+        rig.model.activate("account.input.raw-mouse").is_err(),
+        "legacy duplicate element id is removed"
+    );
 }
 
 #[test]
