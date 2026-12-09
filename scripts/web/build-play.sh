@@ -86,7 +86,7 @@ if [ -z "${AR_wasm32_unknown_unknown:-}" ]; then
 fi
 
 # --- the bootstrap's own tests -----------------------------------------------------------------
-node --test "$CRATE/web/routes.test.mjs" "$CRATE/web/media.test.mjs" "$CRATE/web/wt-media.test.mjs" "$CRATE/web/wt.test.mjs" >/dev/null || die "the page scripts' tests failed (node --test shells/photon-web/web/*.test.mjs)"
+node --test "$CRATE/web/routes.test.mjs" "$CRATE/web/startup.test.mjs" "$CRATE/web/media.test.mjs" "$CRATE/web/wt-media.test.mjs" "$CRATE/web/wt.test.mjs" >/dev/null || die "the page scripts' tests failed (node --test shells/photon-web/web/*.test.mjs)"
 
 # --- compile -----------------------------------------------------------------------------------
 CARGO_FLAGS=(--locked --target wasm32-unknown-unknown --lib)
@@ -163,6 +163,7 @@ for face in "$REPO_ROOT"/shells/photon/resources/fonts/{Sora-Regular,Sora-SemiBo
 done
 
 ROUTES_NAME="routes-$(hash_of "$CRATE/web/routes.js").js"
+STARTUP_NAME="startup-$(hash_of "$CRATE/web/startup.js").js"
 # The WebTransport path, loaded by media.js only for a session planned onto it.
 WT_MEDIA_NAME="wt-media-$(hash_of "$CRATE/web/wt-media.js").js"
 cp "$CRATE/web/wt-media.js" "$ASSETS/$WT_MEDIA_NAME"
@@ -173,6 +174,7 @@ sed -e "s#@WT@#/play/assets/$WT_NAME#g" "$CRATE/web/media.js" > "$STAGE/media.js
 MEDIA_NAME="media-$(hash_of "$STAGE/media.js").js"
 cp "$STAGE/media.js" "$ASSETS/$MEDIA_NAME"
 cp "$CRATE/web/routes.js" "$ASSETS/$ROUTES_NAME"
+cp "$CRATE/web/startup.js" "$ASSETS/$STARTUP_NAME"
 
 if [ "$FIXTURES_FLAG" = 1 ]; then
     REPORT_SED=(-e '/@DEV_REPORT_START@/d' -e '/@DEV_REPORT_END@/d')
@@ -181,8 +183,10 @@ else
 fi
 
 sed -e "s#@GLUE@#/play/assets/$GLUE_NAME#g" -e "s#@WASM@#/play/assets/$WASM_NAME#g" \
-    -e "s#@ROUTES@#/play/assets/$ROUTES_NAME#g" -e "s#@WORKER@#/play/assets/$WORKER_NAME#g" \
-    -e "s#@FIXTURES@#$FIXTURES_FLAG#g" -e "s#@MEDIA@#/play/assets/$MEDIA_NAME#g" \
+    -e "s#@ROUTES@#/play/assets/$ROUTES_NAME#g" -e "s#@STARTUP@#/play/assets/$STARTUP_NAME#g" \
+    -e "s#@WORKER@#/play/assets/$WORKER_NAME#g" \
+    -e "s#@FIXTURES@#$FIXTURES_FLAG#g" -e "s#@THREADS@#$THREADS#g" \
+    -e "s#@MEDIA@#/play/assets/$MEDIA_NAME#g" \
     -e "s#@FONTS@#${FONT_URLS[*]}#g" "${REPORT_SED[@]}" "$CRATE/web/bootstrap.js" > "$STAGE/bootstrap.js"
 BOOT_NAME="bootstrap-$(hash_of "$STAGE/bootstrap.js").js"
 cp "$STAGE/bootstrap.js" "$ASSETS/$BOOT_NAME"

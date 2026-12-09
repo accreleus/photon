@@ -6,15 +6,17 @@
 // here (a panic, a wasm trap, a lost GPU device or WebGL context). A download that fails with a
 // network error falls back for this visit alone.
 //
-// @GLUE@, @WASM@, @WORKER@, @ROUTES@, @MEDIA@, @FONTS@ and @FIXTURES@ are filled in by
-// scripts/web/build-play.sh with the hashed /play/assets/ URLs.
+// @GLUE@, @WASM@, @WORKER@, @ROUTES@, @STARTUP@, @MEDIA@, @FONTS@, @FIXTURES@ and @THREADS@ are
+// filled in by scripts/web/build-play.sh with the hashed /play/assets/ URLs.
 import {
   CLASSIC_KEY, classicPath, loginPath, webToken, TOKEN_KEY, EXPIRES_KEY, USER_KEY,
 } from "@ROUTES@";
+import { checkIsolation, watchWorkers, startWatchdog } from "@STARTUP@";
 import * as media from "@MEDIA@";
 
 const GLUE = "@GLUE@";
 const WASM = "@WASM@";
+const THREADED = "@THREADS@" === "1";
 // The faces the canvas draws with: separate assets, so the module carries none (src/fonts.rs).
 const FONTS = "@FONTS@".split(" ").filter(Boolean);
 // The worker script every thread starts from; the module reads it from here.
@@ -28,6 +30,8 @@ const fixture = "@FIXTURES@" === "1" && params.has("fixture");
 // `?stay`: never leave on a failure (diagnosis: the console keeps the error and its stack).
 const stay = fixture || params.has("stay");
 let leaving = false;
+let cancelWatchdog = () => {};
+let stopWatchingWorkers = () => {};
 
 // How long a failure of this build keeps the classic view (`kind: "build"`): long enough that a
 // failing build does not fail on every load, short enough that a one-off (a GPU reset on resume)
@@ -51,6 +55,8 @@ function setClassic(reason, kind = "browser") {
 function fallBack(reason, sticky = false) {
   if (leaving) return;
   leaving = true;
+  cancelWatchdog();
+  stopWatchingWorkers();
   console.warn(`photon-web: falling back to the classic view (${reason})`);
   if (stay) {
     // A fixture page is a test fixture, and `?stay` is diagnosis: say why on the page instead
@@ -67,6 +73,8 @@ function fallBack(reason, sticky = false) {
 function signIn(refused = false) {
   if (leaving || fixture) return;
   leaving = true;
+  cancelWatchdog();
+  stopWatchingWorkers();
   if (refused) {
     for (const store of [localStorage, sessionStorage]) {
       try {
@@ -132,6 +140,7 @@ document.addEventListener("gpui:graphics-ready", (event) => {
   document.documentElement.dataset.photonBackend = String(event.detail);
 });
 document.addEventListener("photon:ready", () => {
+  cancelWatchdog();
   const status = document.getElementById("play-status");
   if (status) status.textContent = "";
 });
@@ -214,6 +223,17 @@ async function probeWebTransport() {
 }
 
 async function boot() {
+  // Check cross-origin isolation before downloading the threaded wasm bundle: without COOP/COEP
+  // and SharedArrayBuffer, worker threads cannot start and the page would otherwise hang on
+  // "Loading…".
+  const isolationProblem = checkIsolation(THREADED);
+  if (isolationProblem) {
+    fallBack(isolationProblem.reason, isolationProblem.sticky);
+    return;
+  }
+  stopWatchingWorkers = watchWorkers((reason) => fallBack(reason, "build"));
+  cancelWatchdog = startWatchdog((reason) => fallBack(reason, false));
+
   const webTransport = probeWebTransport();
   // Everything the player needs starts at once: the module compiles and the faces download while
   // the renderer probe runs (each was preloaded by play.html already).
