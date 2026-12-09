@@ -1186,34 +1186,18 @@ where
                     .into_iter()
                     .enumerate()
                 {
-                    // The same rule the startup nudge uses, stated once instead of twice: never
-                    // ask for a fresh offer while one is being answered. At open that is normally
-                    // "no offer has arrived", which is what a reattach depends on — the host
-                    // offered before this socket existed, so without the hint the client waits
-                    // forever. `offer_seen`/`answer_sent` are both per engine run and a reattach
-                    // starts a new one, so that path fires immediately, as it must.
-                    let answered = if peer == PeerConnectionId::Audio {
-                        audio.answer_sent()
+                    let pipeline = if peer == PeerConnectionId::Audio {
+                        &audio
                     } else {
-                        video.answer_sent()
+                        &video
                     };
-                    // A peer held after `takeover_rate_limited` (ACC-40) asks nothing on open
-                    // either: policy asks for it once the host's window has passed.
-                    let held = if peer == PeerConnectionId::Audio {
-                        audio.recovery.held()
-                    } else {
-                        video.recovery.held()
-                    };
-                    if request_offers[index] && !held && !offer_seen[index] && may_request_restart(offer_seen[index], answered, 0) {
-                        // Route through the same bounded writer and loss handling as answers.
-                        video.signal_tx.send(Message::Text(serde_json::to_string(
-                            &SignalingFrame::RestartIce { pc: Some(peer) },
-                        )?).into())?;
-                        // The ladder does not ask again until this one has its offer (#49).
-                        if peer == PeerConnectionId::Audio { &audio } else { &video }
-                            .recovery
-                            .restart_unanswered
-                            .store(true, Ordering::SeqCst);
+                    if send_open_restart_hint(
+                        peer,
+                        pipeline,
+                        &video.signal_tx,
+                        request_offers[index],
+                        offer_seen[index],
+                    )? {
                         requested.push(peer.as_str());
                     }
                 }
@@ -2537,6 +2521,43 @@ impl std::fmt::Display for FatalReason {
 // `hardware_decode_available` is the one platform call left in this module, and it is deliberate:
 // it exists on both adapters, and the tests that consult it are asking "can this machine decode in
 // hardware", which is a question with an answer on either platform.
+/// Send the open-restart hint for `peer` on the current socket at most once while a `restart_ice`
+/// is unanswered (#49). Atomically checks and sets `restart_unanswered` so the open-restart timer
+/// cannot race a `restart_ice` already sent on the same socket.
+fn send_open_restart_hint(
+    peer: PeerConnectionId,
+    pipeline: &PeerPipeline,
+    signal_tx: &mpsc::UnboundedSender<OutgoingSignal>,
+    request_offer: bool,
+    offer_seen: bool,
+) -> anyhow::Result<bool> {
+    if !request_offer
+        || pipeline.recovery.held()
+        || offer_seen
+        || !may_request_restart(offer_seen, pipeline.answer_sent(), 0)
+    {
+        return Ok(false);
+    }
+    // Check-and-set before sending: if another path already sent an unanswered `restart_ice` on
+    // this socket, do not queue a second one behind it.
+    if pipeline
+        .recovery
+        .restart_unanswered
+        .swap(true, Ordering::SeqCst)
+    {
+        return Ok(false);
+    }
+    let payload = serde_json::to_string(&SignalingFrame::RestartIce { pc: Some(peer) })?;
+    if let Err(error) = signal_tx.send(Message::Text(payload).into()) {
+        pipeline
+            .recovery
+            .restart_unanswered
+            .store(false, Ordering::SeqCst);
+        return Err(error.into());
+    }
+    Ok(true)
+}
+
 #[cfg(all(
     test,
     any(
@@ -3435,6 +3456,51 @@ pub(crate) mod tests {
                 "a reattach with no buffered offer must nudge for one on open: {seen:?}"
             );
         });
+    }
+
+    #[test]
+    fn open_restart_timer_does_not_send_second_unanswered_restart_ice() {
+        initialize_gstreamer().unwrap();
+        let (signal_tx, mut signal_rx) = mpsc::unbounded_channel();
+        let (fatal_tx, _fatal_rx) = mpsc::unbounded_channel();
+        let pipeline = PeerPipeline::base(
+            PeerConnectionId::Video,
+            signal_tx.clone(),
+            fatal_tx,
+            Arc::new(SilentObserver),
+            None,
+            crate::media_candidate::CandidateConfig::default(),
+            &[],
+        )
+        .unwrap();
+
+        // Simulate a `restart_ice` already sent on this socket and not yet answered.
+        pipeline
+            .recovery
+            .restart_unanswered
+            .store(true, Ordering::SeqCst);
+        assert!(
+            !send_open_restart_hint(PeerConnectionId::Video, &pipeline, &signal_tx, true, false)
+                .unwrap(),
+            "already-unanswered restart_ice must suppress the open-restart hint"
+        );
+        assert!(signal_rx.try_recv().is_err(), "no duplicate frame sent");
+
+        // Once the offer clears the unanswered flag, one hint may go out, and a second is blocked.
+        pipeline.recovery.offer_received();
+        assert!(
+            send_open_restart_hint(PeerConnectionId::Video, &pipeline, &signal_tx, true, false)
+                .unwrap(),
+            "first open-restart hint goes through"
+        );
+        assert!(pipeline.recovery.restart_unanswered.load(Ordering::SeqCst));
+        assert!(signal_rx.try_recv().is_ok());
+        assert!(
+            !send_open_restart_hint(PeerConnectionId::Video, &pipeline, &signal_tx, true, false)
+                .unwrap(),
+            "a second open-restart hint on the same socket is suppressed"
+        );
+        assert!(signal_rx.try_recv().is_err());
     }
 
     // Last, because it uses the helpers and `skip_without_element!` defined above.
