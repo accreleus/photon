@@ -1778,7 +1778,8 @@ mod tests {
 
     /// Build one real audio `PeerPipeline` plus the channels and telemetry to observe it.
     #[allow(clippy::type_complexity)]
-    fn recovery_fixture(
+    fn recovery_fixture_for(
+        peer: PeerConnectionId,
         config: crate::media_candidate::CandidateConfig,
     ) -> (
         PeerPipeline,
@@ -1799,16 +1800,38 @@ mod tests {
             observed: Arc::new(ObservedTotals::default()),
             discarded: Arc::new(AtomicU64::new(0)),
         };
-        let pipeline = PeerPipeline::audio(
-            signal_tx,
-            fatal_tx,
-            Arc::new(SilentObserver),
-            Some(telemetry),
-            config,
-            &[],
-        )
-        .unwrap();
+        let pipeline = match peer {
+            PeerConnectionId::Video => PeerPipeline::base(
+                PeerConnectionId::Video,
+                signal_tx,
+                fatal_tx,
+                Arc::new(SilentObserver),
+                Some(telemetry),
+                config,
+                &[],
+            )
+            .unwrap(),
+            PeerConnectionId::Audio => PeerPipeline::audio(
+                signal_tx,
+                fatal_tx,
+                Arc::new(SilentObserver),
+                Some(telemetry),
+                config,
+                &[],
+            )
+            .unwrap(),
+        };
         (pipeline, signal_rx, output)
+    }
+
+    fn recovery_fixture(
+        config: crate::media_candidate::CandidateConfig,
+    ) -> (
+        PeerPipeline,
+        mpsc::UnboundedReceiver<OutgoingSignal>,
+        Arc<Mutex<CandidateOutput>>,
+    ) {
+        recovery_fixture_for(PeerConnectionId::Video, config)
     }
 
     /// #61: a restart answer is followed by every candidate the peer gathered, as `ice` frames
@@ -2024,11 +2047,52 @@ mod tests {
             events.iter().any(|event| matches!(
                 event,
                 CandidateEvent::RecoveryExhausted {
-                    peer: PeerConnection::Audio,
+                    peer: PeerConnection::Video,
                     attempts: 2
                 }
             )),
             "policy needs an explicit exhaustion signal: {events:?}"
+        );
+    }
+
+    #[test]
+    fn audio_recovery_exhaustion_is_nonfatal_and_does_not_stop_engine() {
+        let config = crate::media_candidate::CandidateConfig {
+            ice_restart_attempts: 2,
+            ice_restart_timeout: Duration::from_millis(1),
+            ice_restart_backoff: Duration::ZERO,
+            ..Default::default()
+        };
+        let (pipeline, _signal_rx, output) = recovery_fixture_for(PeerConnectionId::Audio, config);
+
+        assert!(pipeline.request_restart_ice().unwrap());
+        std::thread::sleep(Duration::from_millis(5));
+        pipeline.service().unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        // Exhausting audio's recovery budget must NOT return RecoveryExhaustedStop (which would
+        // tear down healthy video).
+        pipeline
+            .service()
+            .expect("audio recovery exhaustion must be non-fatal");
+        // Subsequent service ticks must stay quiet and not re-emit exhaustion.
+        std::thread::sleep(Duration::from_millis(5));
+        pipeline.service().unwrap();
+
+        let events = std::mem::take(&mut output.lock().unwrap().events);
+        let exhausted: Vec<u32> = events
+            .iter()
+            .filter_map(|event| match event {
+                CandidateEvent::RecoveryExhausted {
+                    peer: PeerConnection::Audio,
+                    attempts,
+                } => Some(*attempts),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            exhausted,
+            vec![2],
+            "audio exhaustion emitted once: {events:?}"
         );
     }
 
@@ -2403,7 +2467,7 @@ mod tests {
             // Each restart was answered with an offer, so the next drop may ask again (#49).
             pipeline.recovery.offer_received();
             assert!(peer_connected(
-                PeerConnectionId::Audio,
+                PeerConnectionId::Video,
                 &pipeline.observer,
                 pipeline.telemetry.as_ref(),
                 &pipeline.recovery,
@@ -2425,7 +2489,7 @@ mod tests {
             output.lock().unwrap().events.iter().any(|event| matches!(
                 event,
                 CandidateEvent::RecoveryExhausted {
-                    peer: PeerConnection::Audio,
+                    peer: PeerConnection::Video,
                     attempts: 2
                 }
             )),

@@ -87,6 +87,7 @@ enum BridgeEvent {
     IceDisconnected(PeerConnection),
     IceFailed(PeerConnection),
     IceRecovered(PeerConnection),
+    AudioFailed(String),
 }
 
 /// The one bridge between the candidate (any thread) and the page's media.
@@ -262,6 +263,7 @@ fn event_of(kind: &str, fields: &[Value]) -> Option<BridgeEvent> {
             cause: text(1).to_owned(),
             needs_signaling: fields.get(2).and_then(Value::as_bool).unwrap_or(false),
         }),
+        "audio-failed" => BridgeEvent::AudioFailed(text(0).to_owned()),
         "failed" => BridgeEvent::Candidate(CandidateEvent::Failed {
             kind: if text(0) == "transport" {
                 FailureKind::Transport
@@ -618,6 +620,11 @@ impl MediaCandidate for BrowserCandidate {
                 }
                 BridgeEvent::IceRecovered(peer) => {
                     let actions = self.ladder.on_ice_recovered(peer, now);
+                    self.apply_ladder_actions(actions, &mut events);
+                }
+                BridgeEvent::AudioFailed(message) => {
+                    events.push(CandidateEvent::Diagnostic { message });
+                    let actions = self.ladder.on_ice_failed(PeerConnection::Audio);
                     self.apply_ladder_actions(actions, &mut events);
                 }
             }

@@ -5518,12 +5518,14 @@ impl Player {
             }
             CandidateEvent::Recovered { peer } => {
                 self.media_recovery_in_flight[peer_slot(peer)] = false;
-                self.peer_connections_lost = false;
                 self.takeover_retry_succeeded(peer);
-                self.media_attached = true;
-                self.clear_recovery_budget();
-                if self.media_ready {
-                    self.apply_playback_event(PlaybackEvent::Ready);
+                if peer == PeerConnection::Video {
+                    self.peer_connections_lost = false;
+                    self.media_attached = true;
+                    self.clear_recovery_budget();
+                    if self.media_ready {
+                        self.apply_playback_event(PlaybackEvent::Ready);
+                    }
                 }
             }
             CandidateEvent::Reattached => {
@@ -5551,18 +5553,21 @@ impl Player {
                 }
             }
             // A transient ICE blip on an engine that does not run its own restart ladder: the
-            // PeerConnection is alive, so recover in place.
+            // PeerConnection is alive, so recover in place. Only the video peer drives the
+            // session's playback phase; audio restarts quietly without interrupting healthy video.
             CandidateEvent::Interrupted { peer } => {
-                self.signaling_only_recovery = false;
                 self.media_recovery_in_flight[peer_slot(peer)] = true;
-                self.apply_playback_event(PlaybackEvent::Interrupted);
+                if peer == PeerConnection::Video {
+                    self.signaling_only_recovery = false;
+                    self.apply_playback_event(PlaybackEvent::Interrupted);
+                }
                 self.request_ice_restart(peer);
             }
             // An engine that *does* own the mechanical ladder reports each attempt instead. The
             // cheap path is already running, so policy only reflects it in the phase — issuing a
-            // second `RestartIce` here would race the one in flight.
+            // second `RestartIce` here would race the one in flight. Only the video peer changes
+            // the playback phase; audio attempts are recorded without interrupting video.
             CandidateEvent::RecoveryAttempt { peer, attempt } => {
-                self.signaling_only_recovery = false;
                 self.media_recovery_in_flight[peer_slot(peer)] = true;
                 self.diagnostics.record_recovery(RecoveryRecord {
                     at_monotonic_ms: self.now_monotonic_ms,
@@ -5570,14 +5575,14 @@ impl Player {
                     attempt,
                     exhausted: false,
                 });
-                self.apply_playback_event(PlaybackEvent::Interrupted);
+                if peer == PeerConnection::Video {
+                    self.signaling_only_recovery = false;
+                    self.apply_playback_event(PlaybackEvent::Interrupted);
+                }
             }
-            // The engine spent its whole in-place budget. That is the handoff point: the expensive
-            // ladder (fresh token, `Reattach`) is policy's, and the engine has stopped rather than
-            // re-minting behind our back. Its peer connections are past repair (#49): a
-            // `restart_ice` on them gets an offer with the same credentials, so the replacement
-            // socket comes with new ones (`signaling.md` "PeerConnection loss"). Each such
-            // re-attach is one attempt of the ordinary reattach budget.
+            // The engine spent its whole in-place budget. Only the video peer triggers a full drop
+            // and peer-connection rebuild (#49); an exhausted audio peer is recorded and surfaced
+            // as a non-fatal problem so healthy video keeps playing.
             CandidateEvent::RecoveryExhausted { peer, attempts } => {
                 self.diagnostics.record_recovery(RecoveryRecord {
                     at_monotonic_ms: self.now_monotonic_ms,
@@ -5585,8 +5590,16 @@ impl Player {
                     attempt: attempts,
                     exhausted: true,
                 });
-                self.peer_connections_lost = true;
-                self.begin_full_drop()
+                if peer == PeerConnection::Video {
+                    self.peer_connections_lost = true;
+                    self.begin_full_drop();
+                } else {
+                    self.media_recovery_in_flight[peer_slot(peer)] = false;
+                    self.media_problem(
+                        "the audio connection failed; continuing without sound".to_string(),
+                        true,
+                    );
+                }
             }
             CandidateEvent::Disconnected => self.begin_full_drop(),
             // A close that trails the end of the session (the socket dropping after `taken_over`
@@ -6507,9 +6520,17 @@ impl Player {
     fn request_ice_restart(&mut self, peer: PeerConnection) {
         let outcome = lock(&self.media).execute(CandidateCommand::RestartIce(peer));
         if let Err(error) = outcome {
-            // If the cheap path cannot even be asked for, fall through to the expensive one.
-            self.media_problem(error.to_string(), true);
-            self.begin_full_drop();
+            if peer == PeerConnection::Video {
+                // If the cheap path cannot even be asked for, fall through to the expensive one.
+                self.media_problem(error.to_string(), true);
+                self.begin_full_drop();
+            } else {
+                self.media_recovery_in_flight[peer_slot(peer)] = false;
+                self.media_problem(
+                    format!("the audio connection could not restart ({error}); continuing without sound"),
+                    true,
+                );
+            }
         }
     }
 
@@ -6565,9 +6586,10 @@ impl Player {
     /// episode flags are set before the attempt is scheduled, because the schedule reads them to
     /// pick the budget.
     fn enter_reattach(&mut self, in_place: bool) {
-        // Only signaling is being recovered when no peer is also recovering ICE; that is what
+        // Only signaling is being recovered when video is not also recovering ICE; that is what
         // keeps input live behind a picture that is still moving (`background_media_active`).
-        self.signaling_only_recovery = in_place && !self.media_recovery_in_flight.contains(&true);
+        self.signaling_only_recovery =
+            in_place && !self.media_recovery_in_flight[peer_slot(PeerConnection::Video)];
         if !in_place {
             // An in-place episode that ends here is over; it is not a stable one. The offers this
             // recovery asks for cover any ICE restart that was in flight.

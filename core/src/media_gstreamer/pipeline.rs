@@ -1380,6 +1380,19 @@ impl PeerPipeline {
                     attempts: spent,
                 });
             }
+            if self.peer == PeerConnectionId::Audio {
+                // Only the video peer decides session recovery: an exhausted audio peer never
+                // tears down healthy video. Disarm recovery so this reports once; policy surfaces
+                // the non-fatal "continuing without sound" problem.
+                self.recovery.active.store(false, Ordering::SeqCst);
+                if let Ok(mut deadline) = self.recovery.deadline.lock() {
+                    *deadline = None;
+                }
+                self.diagnose(format!(
+                    "audio ICE recovery exhausted after {spent} attempts; continuing without sound"
+                ));
+                return Ok(());
+            }
             self.diagnose(if host_ice_lost {
                 format!(
                     "ICE failed with no media for {} s after {spent} attempts; the host cannot restart ICE, so new peer connections are a policy decision",
