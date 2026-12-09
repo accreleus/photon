@@ -141,6 +141,7 @@ document.addEventListener("gpui:graphics-ready", (event) => {
 });
 document.addEventListener("photon:ready", () => {
   cancelWatchdog();
+  stopWatchingWorkers();
   const status = document.getElementById("play-status");
   if (status) status.textContent = "";
 });
@@ -232,7 +233,6 @@ async function boot() {
     return;
   }
   stopWatchingWorkers = watchWorkers((reason) => fallBack(reason, "build"));
-  cancelWatchdog = startWatchdog((reason) => fallBack(reason, false));
 
   const webTransport = probeWebTransport();
   // Everything the player needs starts at once: the module compiles and the faces download while
@@ -260,6 +260,9 @@ async function boot() {
     globalThis.photonFonts = fonts;
     const probe = await webTransport;
     if (probe) globalThis.photonWebTransport = probe;
+    // Arm the startup watchdog only once the wasm/font downloads have completed, so slow links
+    // are not forced back to the classic view; pauses automatically while the tab is hidden.
+    cancelWatchdog = startWatchdog((reason) => fallBack(reason, false));
     media.install(glue);
     await glue.default({ module_or_path: module });
     media.start(glue);
