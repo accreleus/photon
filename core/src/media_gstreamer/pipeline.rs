@@ -1532,6 +1532,16 @@ impl Drop for PeerPipeline {
     }
 }
 
+/// Whether a bus message's source path is in the microphone branch, whose element names start
+/// with `microphone-source` (`platform::microphone_source`) (#69).
+pub(super) fn is_microphone_branch(path: &str) -> bool {
+    path.rsplit('/')
+        .next()
+        .and_then(|leaf| leaf.split(':').nth(1))
+        .is_some_and(|name| name.starts_with("microphone-source"))
+        || path.contains(":microphone-source/")
+}
+
 /// Forward pipeline errors and EOS the moment GStreamer posts them (MED-07).
 ///
 /// A sync handler runs on the posting streaming thread, so it must not block or re-enter the
@@ -1555,6 +1565,23 @@ pub(super) fn attach_bus_watch(
     bus.set_sync_handler(move |_bus, message| {
         use gst::MessageView;
         match message.view() {
+            MessageView::Error(error)
+                if is_microphone_branch(
+                    &error.src().map(|src| src.path_string()).unwrap_or_default(),
+                ) =>
+            {
+                // #69: the microphone is optional. A capture device that will not open (a Mac
+                // with no input device, one unplugged) posts its error here, but the branch has
+                // already reported the microphone unavailable and the stream must outlive it.
+                let line = format!(
+                    "{} microphone error (not fatal): {} ({:?})",
+                    peer.as_str(),
+                    error.error(),
+                    error.debug(),
+                );
+                crate::log_line!("photon-gstreamer: {line}");
+                engine_log(LogLevel::Warning, line);
+            }
             MessageView::Error(error) => {
                 engine_log(
                     LogLevel::Error,
@@ -1844,6 +1871,23 @@ pub(super) fn restore_clock(pipeline: &gst::Pipeline, peer: PeerConnectionId) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_microphone_branch_error_is_told_apart_from_the_streams() {
+        assert!(is_microphone_branch(
+            "/GstPipeline:pipeline1/GstOsxAudioSrc:microphone-source"
+        ));
+        assert!(is_microphone_branch(
+            "/GstPipeline:pipeline1/GstOsxAudioSrc:microphone-source/GstOsxAudioRingBuffer:ringbuffer0"
+        ));
+        assert!(!is_microphone_branch(
+            "/GstPipeline:pipeline1/GstWebRTCBin:webrtcbin0"
+        ));
+        assert!(!is_microphone_branch(
+            "/GstPipeline:pipeline1/GstOsxAudioSink:audio-sink"
+        ));
+        assert!(!is_microphone_branch(""));
+    }
+
     use super::*;
     use crate::media_gstreamer::tests::skip_without_element;
 
