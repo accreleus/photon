@@ -3305,9 +3305,6 @@ enum ItemLook {
     Plain,
     /// The search field: a control surface with its hint.
     Field,
-    /// A registry action's menu item (Sign out): its colour is the action's, from the kit (a
-    /// destructive one in the danger colour at rest and on hover, #13).
-    Action(quasar_client_core::ui::ActionId),
 }
 
 /// One control of the strip: a destination, the back button, the search field, the account
@@ -3362,21 +3359,14 @@ fn strip_item(
         label: label.into(),
         props: props.clone(),
     });
-    let action = match look {
-        ItemLook::Action(action) => Some(action),
-        ItemLook::Plain | ItemLook::Field => None,
-    };
     let text = if selected {
         tokens::TEXT
     } else if !enabled {
         tokens::TEXT_4
     } else {
-        action.map_or(tokens::TEXT_3, |action| kit::ink(action, tokens::TEXT_3))
+        tokens::TEXT_3
     };
-    match action {
-        Some(action) => kit::record(id, action, label, text),
-        None => crate::theme::record_ink(id, text),
-    }
+    crate::theme::record_ink(id, text);
     let mut item = div()
         .id(id)
         .flex()
@@ -3406,13 +3396,10 @@ fn strip_item(
             .track_focus_element(&handle)
             .cursor_pointer()
             .when(!selected, |item| {
-                item.hover_pointer(move |style| match action {
-                    Some(action) => style
-                        .bg(color(kit::hover_fill(action, tokens::GLASS_CONTROL)))
-                        .text_color(color(kit::ink(action, tokens::TEXT))),
-                    None => style
+                item.hover_pointer(move |style| {
+                    style
                         .bg(color(tokens::GLASS_CONTROL))
-                        .text_color(color(tokens::TEXT)),
+                        .text_color(color(tokens::TEXT))
                 })
             })
             .on_click(move |_, window, cx| click(window, cx))
@@ -3833,13 +3820,9 @@ fn account_menu(frame: &Frame, ui: &Ui, cx: &mut App) -> gpui::Div {
             ui,
             cx,
         ))
-        .child(strip_item(
-            elements::FRAME_SIGN_OUT,
-            ActionId::AccountSignOut.spec().label(),
-            ActionId::AccountSignOut.spec().label(),
-            false,
-            true,
-            ItemLook::Action(ActionId::AccountSignOut),
+        .child(kit::action_menu_item(
+            ActionId::AccountSignOut,
+            kit::At::new(elements::FRAME_SIGN_OUT),
             Rc::clone(&actions.sign_out),
             ui,
             cx,

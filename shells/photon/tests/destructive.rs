@@ -171,11 +171,17 @@ fn main() {
     assert_eq!(drawn, Form::ALL.len() * 4 * 3, "every case drawn");
 
     // Sign out (owner decision 3): the account menu's item, open, on every form.
-    let menu = photon::fixtures::all()
-        .into_iter()
-        .find(|fixture| fixture.name == "frame-account-menu")
-        .expect("the account menu fixture")
-        .screen;
+    let all_fixtures = photon::fixtures::all();
+    let fixture_screen = |name: &str| -> Screen {
+        all_fixtures
+            .iter()
+            .find(|fixture| fixture.name == name)
+            .unwrap_or_else(|| panic!("missing fixture {name}"))
+            .screen
+            .clone()
+    };
+
+    let menu = fixture_screen("frame-account-menu");
     let mut failures = Vec::new();
     for form in Form::ALL {
         match inks(&mut cx, Some(&menu), form).get(elements::FRAME_SIGN_OUT) {
@@ -192,9 +198,61 @@ fn main() {
         failures.join("\n")
     );
 
-    // Registry × form: each action's role, words and resolved style, as drawn.
+    // Real Devices, My sessions, and Servers screens AND their confirm dialogs across every form:
+    // every destructive action (`account.sign_out`, `device.revoke`, `account.session_end`,
+    // `server.remove`) must be drawn through the kit in `DANGER_TEXT`.
     use photon::screens::kit;
     use quasar_client_core::ui::{ActionId, Role};
+    let real_screen_expectations: &[(&str, &[ActionId])] = &[
+        (
+            "account-devices",
+            &[ActionId::AccountSignOut, ActionId::DeviceRevoke],
+        ),
+        ("account-revoke-confirm", &[ActionId::DeviceRevoke]),
+        ("account-signout-confirm", &[ActionId::AccountSignOut]),
+        ("account-sessions", &[ActionId::AccountSessionEnd]),
+        ("account-end-confirm", &[ActionId::AccountSessionEnd]),
+        ("servers-list", &[ActionId::ServerRemove]),
+        ("servers-remove-confirm", &[ActionId::ServerRemove]),
+    ];
+    let mut failures = Vec::new();
+    for &(name, expected_actions) in real_screen_expectations {
+        let screen = fixture_screen(name);
+        for form in Form::ALL {
+            let drawn_inks = inks(&mut cx, Some(&screen), form);
+            let drawn_actions = photon::theme::take_actions();
+            for &expected in expected_actions {
+                let matching: Vec<(&String, &(ActionId, String))> = drawn_actions
+                    .iter()
+                    .filter(|(_, (id, _))| *id == expected)
+                    .collect();
+                if matching.is_empty() {
+                    failures.push(format!(
+                        "{name} on {form:?}: expected action {expected} was not drawn through the kit"
+                    ));
+                    continue;
+                }
+                for (element_id, (_, label)) in matching {
+                    match drawn_inks.get(element_id) {
+                        Some(&ink) if ink == tokens::DANGER_TEXT => {}
+                        Some(&ink) => failures.push(format!(
+                            "{name} on {form:?}: {expected} ({element_id}, {label:?}) drawn in {ink:#010x}, not DANGER_TEXT"
+                        )),
+                        None => failures.push(format!(
+                            "{name} on {form:?}: {expected} ({element_id}, {label:?}) recorded no ink"
+                        )),
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "real screens drew destructive actions neutral or bypassed the kit:\n{}",
+        failures.join("\n")
+    );
+
+    // Registry × form: each action's role, words and resolved style, as drawn.
     let mut failures = Vec::new();
     for form in Form::ALL {
         let inks = inks(&mut cx, None, form);

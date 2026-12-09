@@ -671,17 +671,14 @@ pub(super) fn toast(panel: &ToastPanel, ui: &Ui, cx: &mut gpui::App) -> AnyEleme
             text.child(buttons.mt(len(tokens::S2)))
         })
         .children(details);
-    // The close: a × glyph, named Dismiss to VoiceOver.
-    let dismiss = super::ring(
-        elements::TOAST_DISMISS,
+    // The close: a × glyph, named Dismiss to VoiceOver, drawn through the kit (never a raw
+    // toolkit Button).
+    let dismiss = kit::dismiss_button(
+        Plain::new(elements::TOAST_DISMISS),
+        "\u{00d7}",
+        "Dismiss",
         ui,
-        gpui_ui_kit::Button::new(elements::TOAST_DISMISS, "\u{00d7}")
-            .variant(gpui_ui_kit::ButtonVariant::Ghost)
-            .aria_label("Dismiss")
-            .on_click({
-                let press = activate(ui, elements::TOAST_DISMISS);
-                move |window, cx| press(window, cx)
-            }),
+        cx,
     );
     // `s6` in from the corner, or on a TV the overscan margins.
     let (right, bottom) = super::edge_room(ui, tokens::S6);

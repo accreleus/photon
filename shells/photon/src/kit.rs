@@ -27,8 +27,10 @@ use uuid::Uuid;
 
 use super::game_view::panel_control;
 use super::library_view::{control_expanded, ringed};
-use super::Ui;
+use super::{Cb, Ui};
+use crate::elements;
 use crate::glyphs::Glyph;
+use crate::model::account;
 use crate::theme::PointerHover as _;
 use crate::theme::{self, color, len, metrics, text_len, tokens};
 
@@ -319,18 +321,17 @@ pub fn tone_style(tone: Tone, glass: bool) -> Style {
 }
 
 /// The ink a glyph or a menu item drawing action `id` takes: the danger colour for a destructive
-/// action, else `neutral` (the HUD's bar ink, the menu's). For controls that are not buttons (the
-/// HUD's End session glyph, the account menu's Sign out item), which take their shape from their
-/// own row.
-pub fn ink(id: ActionId, neutral: u32) -> u32 {
+/// action, else `neutral` (the HUD's bar ink, the menu's). Private to the kit so views cannot
+/// build action controls outside the kit's opaque constructors.
+fn ink(id: ActionId, neutral: u32) -> u32 {
     match id.spec().role() {
         Role::Destructive => tokens::DANGER_TEXT,
         Role::Neutral => neutral,
     }
 }
 
-/// The hover fill such a control takes: [`ink`]'s counterpart.
-pub fn hover_fill(id: ActionId, neutral: u32) -> u32 {
+/// The hover fill such a control takes: [`ink`]'s counterpart. Private to the kit.
+fn hover_fill(id: ActionId, neutral: u32) -> u32 {
     match id.spec().role() {
         Role::Destructive => tokens::DANGER_BG,
         Role::Neutral => neutral,
@@ -343,15 +344,59 @@ pub fn label(id: ActionId, words: LabelContext, ui: &Ui) -> String {
 }
 
 /// Record that the control `element` drew action `id` with `label` in `ink` (snapshot and
-/// automation builds): what the guardrails and the element export read.
-pub fn record(element: &str, id: ActionId, label: &str, ink: u32) {
+/// automation builds): what the guardrails and the element export read. Private to the kit.
+fn record(element: &str, id: ActionId, label: &str, ink: u32) {
     theme::record_ink(element, ink);
     theme::record_action(element, id, label);
 }
 
+/// Reject any attempt to draw a registered action (by id, known destructive element id, or
+/// destructive label) through a neutral plain-button constructor.
+fn assert_not_registered_action(element: &str, label: &str) {
+    for &id in ActionId::ALL {
+        assert!(
+            element != id.as_str(),
+            "plain kit button cannot carry registered action element id {element:?}; use kit::action_button"
+        );
+    }
+    let reserved_destructive_element = element == elements::SESSION_END
+        || element == elements::FRAME_SIGN_OUT
+        || element == elements::REMOVE_CONFIRM
+        || element == account::CONFIRM_OK
+        || (element.starts_with("servers.") && element.ends_with(".remove"))
+        || (element.starts_with("account.device.")
+            && (element.ends_with(".revoke") || element.ends_with(".sign-out")))
+        || (element.starts_with("account.session.") && element.ends_with(".end"));
+    assert!(
+        !reserved_destructive_element,
+        "plain kit button cannot carry destructive action element id {element:?}; use kit::action_button"
+    );
+
+    let trimmed = label.trim().to_lowercase();
+    for &id in ActionId::ALL {
+        if id.spec().role() != Role::Destructive {
+            continue;
+        }
+        for raw in id.spec().labels() {
+            if let Some((prefix, _)) = raw.split_once("{this}") {
+                let prefix = prefix.trim().to_lowercase();
+                assert!(
+                    !trimmed.starts_with(&prefix),
+                    "plain kit button cannot carry destructive action {id}'s label {label:?}; use kit::action_button"
+                );
+            } else {
+                assert!(
+                    trimmed != raw.trim().to_lowercase(),
+                    "plain kit button cannot carry destructive action {id}'s label {label:?}; use kit::action_button"
+                );
+            }
+        }
+    }
+}
+
 /// Draw action `id` acting on `target`.
 pub fn action_button<T: Target>(id: ActionId, target: T, ui: &Ui, cx: &mut App) -> ActionButton {
-    debug_assert_eq!(
+    assert_eq!(
         id.spec().target(),
         T::KIND,
         "{id} takes a {:?} target",
@@ -375,6 +420,218 @@ pub fn action_button<T: Target>(id: ActionId, target: T, ui: &Ui, cx: &mut App) 
     draw(&element, &label, look, enabled, None, &shape, ui, cx)
 }
 
+/// Tooltip surface for [`action_glyph`].
+struct GlyphTip(SharedString);
+
+impl gpui::Render for GlyphTip {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        theme::glass(
+            theme::GlassLevel::Hud,
+            gpui::Corners::all(len(tokens::R_CONTROL)),
+        )
+        .px(len(tokens::S2))
+        .py(len(tokens::S1))
+        .text_size(text_len(tokens::T_XS))
+        .text_color(color(tokens::TEXT))
+        .child(self.0.clone())
+    }
+}
+
+/// Draw registry action `id` as a HUD glyph pill (e.g. `session.end` on the HUD bar/pill).
+/// Colour, hover fill, words and action recording are owned by the kit; the caller gets an opaque
+/// [`ActionButton`].
+pub fn action_glyph<T: Target>(
+    id: ActionId,
+    target: T,
+    glyph: Glyph,
+    tip: &'static str,
+    press: Cb,
+    ui: &Ui,
+    cx: &mut App,
+) -> ActionButton {
+    use gpui_ui_kit::accessibility::apply_native_accessibility;
+    use gpui_ui_kit::{
+        AccessibilityExt as _, AccessibilityNode, AriaProps, AriaRole, AriaState, Button,
+    };
+
+    assert_eq!(
+        id.spec().target(),
+        T::KIND,
+        "{id} takes a {:?} target",
+        id.spec().target()
+    );
+    let element = target.element_id();
+    let (enabled, pending) = target.state();
+    let enabled = enabled && !pending;
+    let words = if pending {
+        LabelContext::Pending
+    } else {
+        target.words()
+    };
+    let label = label(id, words, ui);
+    let glyph_ink = ink(id, tokens::TEXT_2);
+    record(&element, id, &label, glyph_ink);
+
+    let name = {
+        let shortcut = tip
+            .strip_suffix(')')
+            .and_then(|head| head.rfind('(').map(|at| &head[at + 1..]))
+            .filter(|keys| !keys.is_empty() && !label.contains(*keys));
+        match shortcut {
+            Some(keys) => format!("{label} ({keys})"),
+            None => label.clone(),
+        }
+    };
+    let props = AriaProps::with_role(AriaRole::Button).maybe_state(!enabled, AriaState::Disabled);
+    cx.register_accessible(AccessibilityNode {
+        element_id: element.clone().into(),
+        label: name.clone().into(),
+        props: props.clone(),
+    });
+
+    let pill = gpui::div()
+        .size(len(theme::hud::ICON_BUTTON))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(len(tokens::R_PILL))
+        .child(theme::glyph(
+            glyph,
+            theme::hud::ICON,
+            theme::hud::ICON_STROKE,
+            glyph_ink,
+        ));
+    let touch = theme::touch_target(ui.form).map(|size| size.max(theme::hud::ICON_BUTTON));
+    let mut body = gpui::div()
+        .id(element.clone())
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(len(tokens::R_PILL))
+        .map(|body| match touch {
+            Some(size) => body
+                .size(len(size))
+                .my(-len(theme::centred(size, theme::hud::ICON_BUTTON))),
+            None => body.size(len(theme::hud::ICON_BUTTON)),
+        })
+        .when(!enabled, |body| body.opacity(metrics::DISABLED_OPACITY))
+        .child(pill)
+        .when(theme::has_pointer(ui.form), |body| {
+            body.tooltip(move |_, cx| cx.new(|_| GlyphTip(SharedString::from(tip))).into())
+        });
+    if enabled {
+        let handle = Button::focus_handle_for(element.clone(), cx).tab_stop(true);
+        let key_press = Rc::clone(&press);
+        let fill = hover_fill(id, tokens::GLASS_CONTROL);
+        let remote_space =
+            crate::platform::keys::session_menu_keys(crate::platform::keys::Os::current())
+                .contains(&"space");
+        body = body
+            .track_focus_element(&handle)
+            .cursor_pointer()
+            .hover_pointer(move |style| style.bg(color(fill)))
+            .on_click(move |_, window, cx| press(window, cx))
+            .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "enter" => key_press(window, cx),
+                    "space" if !remote_space => key_press(window, cx),
+                    "tab" if event.keystroke.modifiers.shift => window.focus_prev(cx),
+                    "tab" => window.focus_next(cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            });
+    }
+    let body = apply_native_accessibility(body, name, &props).accessibility_id(element.clone());
+    ActionButton(ringed(&element, tokens::R_PILL, ui, body))
+}
+
+/// Draw registry action `id` as a strip/account-menu item (e.g. `account.sign_out` in the account
+/// menu). Colour, hover fill, words and action recording are owned by the kit; the caller gets an
+/// opaque [`ActionButton`].
+pub fn action_menu_item<T: Target>(
+    id: ActionId,
+    target: T,
+    on_click: Cb,
+    ui: &Ui,
+    cx: &mut App,
+) -> ActionButton {
+    use gpui_ui_kit::accessibility::apply_native_accessibility;
+    use gpui_ui_kit::{
+        AccessibilityExt as _, AccessibilityNode, AriaProps, AriaRole, AriaState, Button,
+    };
+
+    assert_eq!(
+        id.spec().target(),
+        T::KIND,
+        "{id} takes a {:?} target",
+        id.spec().target()
+    );
+    let element = target.element_id();
+    let (enabled, pending) = target.state();
+    let enabled = enabled && !pending;
+    let words = if pending {
+        LabelContext::Pending
+    } else {
+        target.words()
+    };
+    let label = label(id, words, ui);
+    let props = AriaProps::with_role(AriaRole::Button).maybe_state(!enabled, AriaState::Disabled);
+    cx.register_accessible(AccessibilityNode {
+        element_id: element.clone().into(),
+        label: label.clone().into(),
+        props: props.clone(),
+    });
+    let text = if !enabled {
+        tokens::TEXT_4
+    } else {
+        ink(id, tokens::TEXT_3)
+    };
+    record(&element, id, &label, text);
+
+    let mut item = gpui::div()
+        .id(element.clone())
+        .flex()
+        .items_center()
+        .gap(len(tokens::S2))
+        .px(len(tokens::S3))
+        .py(len(tokens::S2))
+        .rounded(len(tokens::R_CONTROL))
+        .text_size(text_len(tokens::T_SM))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(color(text))
+        .relative()
+        .child(label.clone());
+    if enabled {
+        let handle = Button::focus_handle_for(element.clone(), cx).tab_stop(true);
+        let click = Rc::clone(&on_click);
+        let bg = hover_fill(id, tokens::GLASS_CONTROL);
+        let hover_ink = ink(id, tokens::TEXT);
+        item = item
+            .track_focus_element(&handle)
+            .cursor_pointer()
+            .hover_pointer(move |style| style.bg(color(bg)).text_color(color(hover_ink)))
+            .on_click(move |_, window, cx| click(window, cx))
+            .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "enter" | "space" => on_click(window, cx),
+                    "tab" if event.keystroke.modifiers.shift => window.focus_prev(cx),
+                    "tab" => window.focus_next(cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            });
+    }
+    let item = apply_native_accessibility(item, label, &props).accessibility_id(element.clone());
+    ActionButton(ringed(&element, tokens::R_CONTROL, ui, item))
+}
+
 /// Draw a control that is not a registry action, `label` in `tone`. Always neutral.
 pub fn button(
     target: Plain,
@@ -384,6 +641,7 @@ pub fn button(
     cx: &mut App,
 ) -> ActionButton {
     let label = label.into();
+    assert_not_registered_action(&target.element, &label);
     let look = tone_style(tone, target.shape.glass);
     theme::record_ink(&target.element, look.ink);
     draw(
@@ -398,6 +656,50 @@ pub fn button(
     )
 }
 
+/// Draw a compact ghost close/dismiss button (e.g. a toast's `×`). Always neutral, never a
+/// registry action.
+pub fn dismiss_button(
+    target: Plain,
+    glyph: impl Into<SharedString>,
+    aria_label: impl Into<SharedString>,
+    ui: &Ui,
+    cx: &mut App,
+) -> ActionButton {
+    let glyph = glyph.into();
+    let aria_label = aria_label.into();
+    assert_not_registered_action(&target.element, &aria_label);
+    assert_not_registered_action(&target.element, &glyph);
+    theme::record_ink(&target.element, tokens::TEXT_2);
+    let body = gpui::div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .px(len(tokens::S3))
+        .py(len(tokens::S2))
+        .rounded(len(tokens::R_MD))
+        .text_size(text_len(tokens::T_BASE))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(color(tokens::TEXT_2))
+        .when(target.enabled, |body| {
+            body.hover_pointer(|style| style.bg(color(tokens::GLASS_CONTROL)))
+        })
+        .when(!target.enabled, |body| {
+            body.opacity(metrics::DISABLED_OPACITY)
+        })
+        .child(glyph);
+    let pressed = control_expanded(
+        &target.element,
+        &aria_label,
+        body,
+        false,
+        None,
+        target.enabled,
+        ui,
+        cx,
+    );
+    ActionButton(ringed(&target.element, tokens::R_MD, ui, pressed).key_context("ToolkitButton"))
+}
+
 /// Draw a Details toggle (§3.2): a secondary control with its chevron, ▸ closed and ▾ open, and
 /// `aria-expanded` saying the same to VoiceOver.
 pub fn disclosure(
@@ -408,6 +710,7 @@ pub fn disclosure(
     cx: &mut App,
 ) -> ActionButton {
     let label = label.into();
+    assert_not_registered_action(&target.element, &label);
     let look = tone_style(Tone::Secondary, target.shape.glass);
     theme::record_ink(&target.element, look.ink);
     draw(
@@ -489,4 +792,52 @@ fn draw(
     // The toolkit's own buttons carried this context so a form's Return (`PhotonForm`) is left
     // to the focused button; the kit's do the same.
     ActionButton(ringed(element, tokens::R_MD, ui, pressed).key_context("ToolkitButton"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_button_allows_ordinary_controls() {
+        assert_not_registered_action("add-server.submit", "Continue");
+        assert_not_registered_action("remove.cancel", "Cancel");
+        assert_not_registered_action("toast.dismiss", "Dismiss");
+    }
+
+    #[test]
+    #[should_panic(expected = "registered action element id")]
+    fn plain_button_rejects_registered_action_id() {
+        assert_not_registered_action(ActionId::SessionEnd.as_str(), "Close");
+    }
+
+    #[test]
+    #[should_panic(expected = "destructive action element id")]
+    fn plain_button_rejects_destructive_element_id() {
+        assert_not_registered_action(elements::FRAME_SIGN_OUT, "Leave");
+    }
+
+    #[test]
+    #[should_panic(expected = "destructive action")]
+    fn plain_button_rejects_one_word_revoke_label() {
+        assert_not_registered_action("custom.id", "Revoke");
+    }
+
+    #[test]
+    #[should_panic(expected = "destructive action")]
+    fn plain_button_rejects_one_word_remove_label() {
+        assert_not_registered_action("custom.id", "Remove");
+    }
+
+    #[test]
+    #[should_panic(expected = "destructive action")]
+    fn plain_button_rejects_one_word_end_label() {
+        assert_not_registered_action("custom.id", "End");
+    }
+
+    #[test]
+    #[should_panic(expected = "destructive action")]
+    fn plain_button_rejects_sign_out_of_this_device_label() {
+        assert_not_registered_action("custom.id", "Sign out of this Mac");
+    }
 }
