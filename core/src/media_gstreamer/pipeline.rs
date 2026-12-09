@@ -53,6 +53,10 @@ pub(super) struct PeerPipeline {
     /// Set by the bus watch on `CLOCK_LOST`. Serviced from the engine tick for the same reason:
     /// the recovery is a state change, which must never be made from inside a sync bus handler.
     pub(super) clock_lost: Arc<AtomicBool>,
+    /// Set by the bus watch when the microphone branch posts an error (#69). Serviced from the
+    /// engine tick: the branch is stopped and policy told the microphone is gone, as for an
+    /// unplug, rather than the session ending.
+    pub(super) microphone_failed: Arc<AtomicBool>,
     pub(super) observer: Arc<dyn SessionObserver>,
     pub(super) telemetry: Option<CandidateTelemetry>,
     pub(super) present_pacer: Option<PresentPacer>,
@@ -199,12 +203,14 @@ impl PeerPipeline {
         // into the pipeline, so a latency renegotiation is deferred to the periodic tick.
         let latency_dirty = Arc::new(AtomicBool::new(false));
         let clock_lost = Arc::new(AtomicBool::new(false));
+        let microphone_failed = Arc::new(AtomicBool::new(false));
         attach_bus_watch(
             &pipeline,
             peer,
             fatal_tx.clone(),
             latency_dirty.clone(),
             clock_lost.clone(),
+            microphone_failed.clone(),
         )?;
         let jitter_buffers: Arc<Mutex<Vec<gst::Element>>> = Arc::new(Mutex::new(Vec::new()));
         let fec_decoders: Arc<Mutex<Vec<gst::Element>>> = Arc::new(Mutex::new(Vec::new()));
@@ -434,6 +440,7 @@ impl PeerPipeline {
             audio_probe: AudioProbe::default(),
             latency_dirty,
             clock_lost,
+            microphone_failed,
             observer,
             telemetry,
             present_pacer: None,
@@ -1476,6 +1483,18 @@ impl PeerPipeline {
         if self.latency_dirty.swap(false, Ordering::SeqCst) {
             let _ = self.pipeline.recalculate_latency();
         }
+        if self.microphone_failed.swap(false, Ordering::SeqCst) {
+            // #69: a microphone that failed after it was attached is a microphone gone. One that
+            // never attached was already reported unavailable when it would not stage.
+            let attached = self
+                .microphone
+                .lock()
+                .map(|slot| slot.is_some())
+                .unwrap_or(false);
+            if attached {
+                self.microphone_device_removed();
+            }
+        }
         if self.clock_lost.swap(false, Ordering::SeqCst) {
             // The documented recovery: only a PAUSED -> PLAYING transition re-selects a clock.
             restore_clock(&self.pipeline, self.peer);
@@ -1558,6 +1577,7 @@ pub(super) fn attach_bus_watch(
     fatal_tx: mpsc::UnboundedSender<FatalReason>,
     latency_dirty: Arc<AtomicBool>,
     clock_lost: Arc<AtomicBool>,
+    microphone_failed: Arc<AtomicBool>,
 ) -> anyhow::Result<()> {
     let bus = pipeline
         .bus()
@@ -1574,13 +1594,15 @@ pub(super) fn attach_bus_watch(
                 // with no input device, one unplugged) posts its error here, but the branch has
                 // already reported the microphone unavailable and the stream must outlive it.
                 let line = format!(
-                    "{} microphone error (not fatal): {} ({:?})",
+                    "{} microphone error from {} (not fatal): {} ({:?})",
                     peer.as_str(),
+                    error.src().map(|src| src.path_string()).unwrap_or_default(),
                     error.error(),
                     error.debug(),
                 );
                 crate::log_line!("photon-gstreamer: {line}");
                 engine_log(LogLevel::Warning, line);
+                microphone_failed.store(true, Ordering::SeqCst);
             }
             MessageView::Error(error) => {
                 engine_log(
