@@ -50,3 +50,12 @@ test("a store that throws is skipped", () => {
   const live = { [TOKEN_KEY]: "t1", [EXPIRES_KEY]: "2999-01-01T00:00:00Z" };
   assert.equal(webToken([broken, store(live)], 0), "t1");
 });
+
+test("an expired or unparseable token in the first store does not shadow a valid token in the second", () => {
+  const now = Date.parse("2026-12-09T00:00:00Z");
+  const expired = { [TOKEN_KEY]: "old", [EXPIRES_KEY]: "2026-12-08T00:00:00Z" };
+  const missingExpiry = { [TOKEN_KEY]: "no-exp" };
+  const live = { [TOKEN_KEY]: "fresh", [EXPIRES_KEY]: "2026-12-10T00:00:00Z" };
+  assert.equal(webToken([store(expired), store(live)], now), "fresh");
+  assert.equal(webToken([store(missingExpiry), store(live)], now), "fresh");
+});

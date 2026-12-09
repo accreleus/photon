@@ -30,13 +30,16 @@ pub fn web_token() -> Option<SessionToken> {
             continue;
         }
         // As the bootstrap reads it (`routes.js` `webToken`): no or an unreadable expiry, or a
-        // past one, is no sign-in.
-        let expires = store
+        // past one, is skipped so a valid token in a later store is not shadowed.
+        let Some(expires) = store
             .get_item(EXPIRES_KEY)
             .ok()
             .flatten()
             .map(|text| js_sys::Date::parse(&text))
-            .filter(|ms| ms.is_finite() && *ms > js_sys::Date::now())?;
+            .filter(|ms| ms.is_finite() && *ms > js_sys::Date::now())
+        else {
+            continue;
+        };
         return Some(SessionToken {
             access_token: token,
             expires_at_unix_ms: Some(expires as i64),
