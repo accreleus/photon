@@ -750,9 +750,6 @@ fn activate_owned(ui: &Ui, id: String) -> Cb {
 struct Look {
     selected: bool,
     disabled: bool,
-    /// The registry action the button is (End session): its colour is the action's, from the
-    /// kit (a destructive one is drawn in the danger colour on every form and dock, #13).
-    action: Option<ActionId>,
 }
 
 /// What the tooltip shows: the button's name and its shortcut.
@@ -791,18 +788,12 @@ fn icon_button(
         AccessibilityExt as _, AccessibilityNode, AriaProps, AriaRole, AriaState, Button,
     };
     let enabled = !look.disabled;
-    let neutral = if look.selected {
+    let ink = if look.selected {
         tokens::TEXT
     } else {
         tokens::TEXT_2
     };
-    let ink = look
-        .action
-        .map_or(neutral, |action| super::kit::ink(action, neutral));
-    match look.action {
-        Some(action) => super::kit::record(id, action, label, ink),
-        None => crate::theme::record_ink(id, ink),
-    }
+    crate::theme::record_ink(id, ink);
     let shared = SharedString::from(id.to_owned());
     // The accessible name carries the shortcut the tooltip shows.
     let name = accessible_name(label, tip);
@@ -853,11 +844,7 @@ fn icon_button(
         body = body
             .track_focus_element(&handle)
             .cursor_pointer()
-            .hover_pointer(move |style| {
-                style.bg(color(look.action.map_or(tokens::GLASS_CONTROL, |action| {
-                    super::kit::hover_fill(action, tokens::GLASS_CONTROL)
-                })))
-            })
+            .hover_pointer(move |style| style.bg(color(tokens::GLASS_CONTROL)))
             .on_click(move |_, window, cx| press(window, cx))
             .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
@@ -994,7 +981,7 @@ fn anchored(id: &str, ui: &Ui, control: gpui::Div) -> gpui::Stateful<gpui::Div> 
 
 /// The actions the item set shows: capture, microphone, full screen, end session; each with its
 /// tooltip.
-fn action(hud: &HudView, id: &str, ui: &Ui, cx: &mut App) -> (gpui::Div, &'static str) {
+fn action(hud: &HudView, id: &str, ui: &Ui, cx: &mut App) -> (AnyElement, &'static str) {
     let tip = match id {
         elements::HUD_CAPTURE => crate::chord_text!("Capture or release input ({})", Release),
         elements::HUD_MIC => hud
@@ -1022,7 +1009,8 @@ fn action(hud: &HudView, id: &str, ui: &Ui, cx: &mut App) -> (gpui::Div, &'stati
             activate(ui, elements::HUD_CAPTURE),
             ui,
             cx,
-        ),
+        )
+        .into_any_element(),
         // A press shows the state it asked for at once, its glyph and its words; the fill
         // follows once core says the engine has it (CF-3).
         elements::HUD_MIC => icon_button(
@@ -1040,12 +1028,12 @@ fn action(hud: &HudView, id: &str, ui: &Ui, cx: &mut App) -> (gpui::Div, &'stati
             Look {
                 selected: hud.mic.on,
                 disabled: !hud.mic.state.pressable(),
-                action: None,
             },
             activate(ui, elements::HUD_MIC),
             ui,
             cx,
-        ),
+        )
+        .into_any_element(),
         elements::HUD_FULLSCREEN => icon_button(
             id,
             Glyph::Fullscreen,
@@ -1055,23 +1043,20 @@ fn action(hud: &HudView, id: &str, ui: &Ui, cx: &mut App) -> (gpui::Div, &'stati
             activate(ui, elements::HUD_FULLSCREEN),
             ui,
             cx,
-        ),
-        // End session: the session's own action (its focus and Return, as the overlay's was).
-        _ => icon_button(
-            elements::HUD_EXIT,
+        )
+        .into_any_element(),
+        // End session: the session's own action, drawn through the kit's opaque glyph constructor
+        // so it is destructive on every form and dock (owner decision 1, issue #13).
+        _ => super::kit::action_glyph(
+            ActionId::SessionEnd,
+            super::kit::At::new(elements::HUD_EXIT),
             Glyph::Exit,
             ActionId::SessionEnd.spec().label(),
-            ActionId::SessionEnd.spec().label(),
-            // Destructive on every form and dock (owner decision 1, issue #13): one press ends
-            // the session, so it reads as the one red control on the bar and the pill.
-            Look {
-                action: Some(ActionId::SessionEnd),
-                ..Look::default()
-            },
             Rc::clone(&ui.actions.end_session),
             ui,
             cx,
-        ),
+        )
+        .into_any_element(),
     };
     (button, tip)
 }

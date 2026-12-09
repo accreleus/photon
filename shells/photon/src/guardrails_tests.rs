@@ -18,7 +18,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use quasar_client_core::ui::ActionId;
+use quasar_client_core::ui::{ActionId, Role};
 
 use super::beam_readers_tests::{code_only, functions};
 
@@ -321,22 +321,31 @@ fn colour_literals(_: &str, code: &[u8]) -> Vec<(usize, String)> {
     found
 }
 
-/// The label fragments the registry fixes: every label of every action, but a single generic
-/// word, and for a `{this}` label its fixed prefix.
-fn registry_labels() -> BTreeSet<String> {
-    let mut labels = BTreeSet::new();
+/// The label fragments the registry fixes:
+/// - multi-word labels (or the fixed prefix before `{this}`) matched anywhere inside a string literal;
+/// - one-word labels of destructive actions ("Revoke", "Remove", "End", "Ending…", "Revoking…")
+///   matched as exact string literals so views cannot hard-code a destructive button label.
+fn registry_labels() -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut phrases = BTreeSet::new();
+    let mut destructive_words = BTreeSet::new();
     for &id in ActionId::ALL {
+        let destructive = id.spec().role() == Role::Destructive;
         for label in id.spec().labels() {
             let fixed = label.split("{this}").next().unwrap_or(label).trim();
             if fixed.split_whitespace().count() > 1 {
-                labels.insert(fixed.to_owned());
+                phrases.insert(fixed.to_owned());
+            } else if destructive && !fixed.is_empty() {
+                destructive_words.insert(fixed.to_owned());
             }
         }
     }
-    labels
+    (phrases, destructive_words)
 }
 
-fn label_literals(labels: &BTreeSet<String>) -> impl Fn(&str, &[u8]) -> Vec<(usize, String)> + '_ {
+fn label_literals<'a>(
+    phrases: &'a BTreeSet<String>,
+    destructive_words: &'a BTreeSet<String>,
+) -> impl Fn(&str, &[u8]) -> Vec<(usize, String)> + 'a {
     move |source, code| {
         let mut found = Vec::new();
         let mut i = 0;
@@ -349,15 +358,30 @@ fn label_literals(labels: &BTreeSet<String>) -> impl Fn(&str, &[u8]) -> Vec<(usi
                 break;
             };
             let literal = &source[i + 1..i + 1 + len];
-            for label in labels {
+            for label in phrases {
                 if literal.contains(label.as_str()) {
                     found.push((i, label.clone()));
                 }
+            }
+            let trimmed = literal.trim();
+            if destructive_words.contains(trimmed) {
+                found.push((i, trimmed.to_owned()));
             }
             i += len + 2;
         }
         found
     }
+}
+
+fn raw_toolkit_button(_: &str, code: &[u8]) -> Vec<(usize, String)> {
+    let mut found = Vec::new();
+    for at in word(code, "Button") {
+        let after = at + "Button".len();
+        if code[after..].starts_with(b"::new(") {
+            found.push((at, "Button::new(..)".to_owned()));
+        }
+    }
+    found
 }
 
 fn src() -> PathBuf {
@@ -431,7 +455,7 @@ fn colour_literals_live_only_where_tokens_become_colours() {
 
 #[test]
 fn registry_labels_are_not_string_literals_in_the_views() {
-    let labels = registry_labels();
+    let (phrases, destructive_words) = registry_labels();
     for must in [
         "End session",
         "Sign out",
@@ -439,15 +463,36 @@ fn registry_labels_are_not_string_literals_in_the_views() {
         "Launch again",
         "Back to game",
     ] {
-        assert!(labels.contains(must), "the registry no longer has {must:?}");
+        assert!(
+            phrases.contains(must),
+            "the registry no longer has {must:?}"
+        );
     }
-    let hits = scan(&src(), &label_literals(&labels));
+    for must in ["Revoke", "Remove", "End"] {
+        assert!(
+            destructive_words.contains(must),
+            "the registry no longer checks destructive one-word label {must:?}"
+        );
+    }
+    let hits = scan(&src(), &label_literals(&phrases, &destructive_words));
     in_functions(
         &hits,
         &pairs(LABEL_LITERALS),
         "a registry action's label is written as a string literal",
         "A button's words come from the registry: draw it through the kit \
          (`kit::action_button(ActionId::..)`, `ActionId::spec().label()`).",
+    );
+}
+
+#[test]
+fn views_do_not_construct_raw_toolkit_buttons() {
+    let hits = scan(&src(), &raw_toolkit_button);
+    in_functions(
+        &hits,
+        &BTreeSet::new(),
+        "a view constructs a raw gpui_ui_kit::Button",
+        "Draw buttons through `kit::action_button`, `kit::button`, or `kit::dismiss_button` so \
+         colours and action roles cannot bypass the action kit.",
     );
 }
 
@@ -465,11 +510,13 @@ fn view() {
     let f = rgb(0x112233);
     let g = gpui::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
     let h = "End session";
-    // Role::X DANGER rgb(1) "End session"
+    let i = "Revoke";
+    let j = gpui_ui_kit::Button::new("x", "Close");
+    // Role::X DANGER rgb(1) "End session" "Revoke" Button::new("x", "y")
 }
 fn typed() -> gpui::Rgba { x }
 #[cfg(test)]
-mod tests { fn t() { let _ = Role::X; rgb(1); } }
+mod tests { fn t() { let _ = Role::X; rgb(1); let _ = Button::new("a", "b"); } }
 "##;
     let mut code = code_only(sample);
     blank_test_mods(&mut code);
@@ -483,6 +530,14 @@ mod tests { fn t() { let _ = Role::X; rgb(1); } }
         names(colour_literals(sample, &code)),
         ["rgb(..)", "Rgba { .. }"]
     );
-    let labels: BTreeSet<String> = ["End session".to_owned()].into();
-    assert_eq!(names(label_literals(&labels)(sample, &code)).len(), 1);
+    let phrases: BTreeSet<String> = ["End session".to_owned()].into();
+    let words: BTreeSet<String> = ["Revoke".to_owned()].into();
+    assert_eq!(
+        names(label_literals(&phrases, &words)(sample, &code)),
+        ["End session", "Revoke"]
+    );
+    assert_eq!(
+        names(raw_toolkit_button(sample, &code)),
+        ["Button::new(..)"]
+    );
 }

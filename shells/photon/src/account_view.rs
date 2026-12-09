@@ -844,7 +844,6 @@ fn button(b: &Btn, cycle: Option<&Rc<Vec<String>>>, ui: &Ui, cx: &mut App) -> ki
         }
         return kit::button(target, b.label.clone(), b.kind.tone(), ui, cx);
     };
-    let row = b.row.unwrap_or_default();
     match action.spec().target() {
         TargetKind::None => {
             let mut target = At::new(b.id.clone())
@@ -857,6 +856,9 @@ fn button(b: &Btn, cycle: Option<&Rc<Vec<String>>>, ui: &Ui, cx: &mut App) -> ki
             kit::action_button(action, target, ui, cx)
         }
         TargetKind::Device => {
+            let row = b
+                .row
+                .expect("device action button must carry a device row id");
             let mut target = DeviceRow::new(row, b.id.clone())
                 .words(b.words)
                 .pending(pending);
@@ -866,6 +868,9 @@ fn button(b: &Btn, cycle: Option<&Rc<Vec<String>>>, ui: &Ui, cx: &mut App) -> ki
             kit::action_button(action, target, ui, cx)
         }
         TargetKind::Server => {
+            let row = b
+                .row
+                .expect("server action button must carry a server row id");
             let mut target = ServerRow::new(row, b.id.clone())
                 .words(b.words)
                 .pending(pending);
