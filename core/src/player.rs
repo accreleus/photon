@@ -3034,11 +3034,12 @@ pub struct Player {
     /// The latest swap's id when this swap was asked for (`None` before any): the first
     /// `last_swap` with another id is this swap.
     swap_fence: Option<Uuid>,
-    /// The problem a failed status poll raised (a transport error, a `503` while the control
-    /// plane restarts), while it is still the one shown. The next poll that answers clears it:
-    /// the poll that failed has been answered, and a problem left up over a session that plays
-    /// on is stale (#38).
-    poll_problem: Option<PlayerProblem>,
+    /// The problem a transient control failure raised while a session runs, while it is still
+    /// the one shown: a failed status poll (#38) or a failed signaling mint during a re-attach
+    /// (#67), say a `503` while the control plane restarts. The next status poll that answers
+    /// clears it: the control plane is back, and a problem left up over a session that plays on
+    /// is stale.
+    transient_problem: Option<PlayerProblem>,
     /// The mic setting the current session was launched with.
     launch_microphone: bool,
     /// Set by `reattach_to` to the intent a fresh launch of the same app would use, cleared the
@@ -3254,7 +3255,7 @@ impl Player {
             swap_from: None,
             swap_seen_swapping: false,
             swap_fence: None,
-            poll_problem: None,
+            transient_problem: None,
             launch_microphone: false,
             reattach_relaunch: None,
             rejoin_only: false,
@@ -5151,7 +5152,7 @@ impl Player {
         match self.control.session(session_id) {
             Ok(record) => {
                 if self
-                    .poll_problem
+                    .transient_problem
                     .take()
                     .is_some_and(|raised| self.state.problem.as_ref() == Some(&raised))
                 {
@@ -5169,7 +5170,7 @@ impl Player {
                 );
                 self.record_control_failure(error);
                 if transient {
-                    self.poll_problem = self.state.problem.clone();
+                    self.transient_problem = self.state.problem.clone();
                 }
             }
         }
@@ -6739,7 +6740,17 @@ impl Player {
                         ControlFailure::SessionGone | ControlFailure::SessionNotReconnectable
                     );
                 let detail = error.to_string();
+                let transient = matches!(
+                    error,
+                    ControlFailure::Other {
+                        retryable: true,
+                        ..
+                    }
+                );
                 self.record_control_failure(error);
+                if transient {
+                    self.transient_problem = self.state.problem.clone();
+                }
                 // A 426 ends the session (see `record_control_failure`), possibly leaving it in
                 // `Stopping` behind a failed DELETE; only a still-live session has a reattach to
                 // schedule, and scheduling one could exhaust the budget and overwrite the
@@ -8369,7 +8380,7 @@ impl Player {
         self.problem_is_informational = false;
         // Any problem set from here on is not the failed poll's: only the poll's own branch
         // remembers it again, after this (#38).
-        self.poll_problem = None;
+        self.transient_problem = None;
     }
 
     /// Show `problem` without letting it hold back a later server reason for the session ending
