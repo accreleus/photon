@@ -85,6 +85,51 @@ DEV_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>
 <script src="/__dev/login.js"></script></body></html>"""
 
 
+def rewrite_signaling_url(url, api_url, local_host):
+    """Rewrite an upstream wss:// signaling URL targeting --api to this server's local relay."""
+    if not api_url or not isinstance(url, str):
+        return url
+    target = urllib.parse.urlsplit(url)
+    api = urllib.parse.urlsplit(api_url)
+    try:
+        target_port, api_port = target.port, api.port
+    except ValueError:
+        return url
+    if (target.scheme != "wss" or target.hostname != api.hostname
+            or target_port not in (None, api_port)):
+        return url
+    return f"ws://{local_host}/__dev/signal?to={urllib.parse.quote(url, safe='')}"
+
+
+def rewrite_signaling_response(data, content_type, api_url, local_host):
+    """Rewrite signaling.url in proxied /v1 JSON responses so shipped JS needs no ?devsignal hook."""
+    if not api_url or not data or "json" not in (content_type or "").lower():
+        return data
+    try:
+        payload = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return data
+    if not isinstance(payload, dict):
+        return data
+    signaling = payload.get("signaling")
+    if not isinstance(signaling, dict) or not isinstance(signaling.get("url"), str):
+        return data
+    rewritten = rewrite_signaling_url(signaling["url"], api_url, local_host)
+    if rewritten == signaling["url"]:
+        return data
+    signaling["url"] = rewritten
+    return json.dumps(payload).encode("utf-8")
+
+
+def relay_upstream_resource(target, token=""):
+    """Build the upstream WebSocket path+query, re-attaching a separate token query parameter."""
+    params = urllib.parse.parse_qsl(target.query, keep_blank_values=True)
+    if token and not any(k.lower() == "token" for k, _ in params):
+        params.append(("token", token))
+    query = urllib.parse.urlencode(params)
+    return (target.path or "/") + ("?" + query if query else "")
+
+
 class Handler(http.server.SimpleHTTPRequestHandler):
     server_version = "serve-play"
     extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map,
@@ -231,6 +276,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             status, rheaders, data = error.code, error.headers, error.read()
         except OSError as error:
             return self.send_error(502, str(error))
+        if 200 <= status < 300:
+            local_host = self.headers.get("Host") or f"127.0.0.1:{self.server.server_address[1]}"
+            data = rewrite_signaling_response(data, rheaders.get("Content-Type"), self.api, local_host)
         self.send_response(status)
         for key, value in rheaders.items():
             if key.lower() not in ("transfer-encoding", "connection", "content-length", "content-encoding"):
@@ -241,11 +289,13 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(data)
 
     def relay_signal(self):
-        """`/play?devsignal`: the signaling socket through this server, sent on with the --api
-        origin as its Origin, so a lab whose signaling refuses other origins can be tried from
-        this machine. Only to --api's own host; the frames are relayed untouched."""
+        """Relay the signaling socket through this server with the --api origin as its Origin,
+        so a server whose signaling refuses other origins can be tried from this machine.
+        Proxied /v1 responses rewrite signaling.url to this endpoint; only --api's own host
+        is permitted, and frames are relayed untouched."""
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
         raw = (query.get("to") or [""])[0]
+        token = (query.get("token") or [""])[0]
         target = urllib.parse.urlsplit(raw)
         api = urllib.parse.urlsplit(self.api or "")
         port = self.server.server_address[1]
@@ -258,10 +308,15 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self.send_error(403, "only the --api host")
         if (not self.api or target.scheme != "wss" or target.hostname != api.hostname
                 or target_port not in (None, api_port)
-                or any(c <= " " or c == "\x7f" for c in raw)):
+                or any(c <= " " or c == "\x7f" for c in raw)
+                or any(c <= " " or c == "\x7f" for c in token)):
             return self.send_error(403, "only the --api host")
-        context = ssl.create_default_context(cafile=self.api_cafile) if self.api_cafile \
-            else ssl.create_default_context()
+        if self.api_cafile:
+            context = ssl.create_default_context(cafile=self.api_cafile)
+        elif api.hostname in ("127.0.0.1", "localhost", "::1"):
+            context = ssl._create_unverified_context()
+        else:
+            context = ssl.create_default_context()
         # Always --api's own port: a target that names none must not reach another one.
         port = api_port or 443
         try:
@@ -269,7 +324,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                                            server_hostname=target.hostname)
         except OSError as error:
             return self.send_error(502, str(error))
-        resource = (target.path or "/") + ("?" + target.query if target.query else "")
+        resource = relay_upstream_resource(target, token)
         name = f"[{api.hostname}]" if ":" in api.hostname else api.hostname
         host = name + (f":{api_port}" if api_port else "")
         lines = [f"GET {resource} HTTP/1.1", f"Host: {host}",
