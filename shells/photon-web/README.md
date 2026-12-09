@@ -27,9 +27,9 @@ scripts/web/serve-play.py --api https://127.0.0.1:8443 --token dev-token
 ```
 
 Against a real server: `scripts/web/serve-play.py --api https://SERVER --api-cafile server.pem
---token TOKEN`, and `/play?devsignal` routes the signaling socket through it with the server's own
-origin, for a server whose signaling refuses other origins (the real deployment serves `/play`
-itself, so none of this applies there).
+--token TOKEN`. `serve-play.py` rewrites `signaling.url` in proxied `/v1` responses through its
+local relay with the server's own origin, for a server whose signaling refuses other origins (the
+real deployment serves `/play` itself, so none of this applies there).
 
 `serve-play.py` sends the real server's `/play` headers (the CSP, COOP/COEP/CORP, cache control,
 precompressed siblings) and proxies `/v1` and `/health`; `/login` and `/app` are stand-ins.

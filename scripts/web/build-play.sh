@@ -174,10 +174,16 @@ MEDIA_NAME="media-$(hash_of "$STAGE/media.js").js"
 cp "$STAGE/media.js" "$ASSETS/$MEDIA_NAME"
 cp "$CRATE/web/routes.js" "$ASSETS/$ROUTES_NAME"
 
+if [ "$FIXTURES_FLAG" = 1 ]; then
+    REPORT_SED=(-e '/@DEV_REPORT_START@/d' -e '/@DEV_REPORT_END@/d')
+else
+    REPORT_SED=(-e '/@DEV_REPORT_START@/,/@DEV_REPORT_END@/d')
+fi
+
 sed -e "s#@GLUE@#/play/assets/$GLUE_NAME#g" -e "s#@WASM@#/play/assets/$WASM_NAME#g" \
     -e "s#@ROUTES@#/play/assets/$ROUTES_NAME#g" -e "s#@WORKER@#/play/assets/$WORKER_NAME#g" \
     -e "s#@FIXTURES@#$FIXTURES_FLAG#g" -e "s#@MEDIA@#/play/assets/$MEDIA_NAME#g" \
-    -e "s#@FONTS@#${FONT_URLS[*]}#g" "$CRATE/web/bootstrap.js" > "$STAGE/bootstrap.js"
+    -e "s#@FONTS@#${FONT_URLS[*]}#g" "${REPORT_SED[@]}" "$CRATE/web/bootstrap.js" > "$STAGE/bootstrap.js"
 BOOT_NAME="bootstrap-$(hash_of "$STAGE/bootstrap.js").js"
 cp "$STAGE/bootstrap.js" "$ASSETS/$BOOT_NAME"
 
@@ -189,6 +195,12 @@ sed -e "s#@GLUE@#/play/assets/$GLUE_NAME#g" -e "s#@WASM@#/play/assets/$WASM_NAME
 ! grep -q '@[A-Z_]*@' "$OUT/play.html" "$ASSETS/$BOOT_NAME" "$ASSETS/$WORKER_NAME" \
     "$ASSETS/$MEDIA_NAME" "$ASSETS/$WT_NAME" || die "an unfilled placeholder is left"
 if grep -i '<script' "$OUT/play.html" | grep -qv ' src='; then die "play.html has an inline script"; fi
+# Production bundles must never ship dev-only hooks (`devsignal` or `__dev/`).
+if [ "$FIXTURES_FLAG" = 0 ] && [ "$FAKE" = 0 ]; then
+    if grep -rnE 'devsignal|__dev/' "$OUT/play.html" "$ASSETS"/*.js >&2; then
+        die "production output contains dev-only hook (devsignal or __dev/)"
+    fi
+fi
 
 echo "==> precompress"
 for file in "$ASSETS"/*.js "$ASSETS"/*.wasm "$ASSETS"/*.ttf; do

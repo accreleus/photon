@@ -250,10 +250,12 @@ async function boot() {
   }
 }
 
-// `?report`: for measurements in browsers that cannot be automated (scripts/web/serve-play.py
-// logs it; the real server answers 404). What the page knows 15 s after start, or once the
-// library is usable.
-if (params.has("report")) {
+// @DEV_REPORT_START@
+// `?report`: only in `--fixtures` builds (stripped from production builds by build-play.sh).
+// For measurements in browsers that cannot be automated (scripts/web/serve-play.py logs it;
+// the real server has no such route). What the page knows 15 s after start, or once the library
+// is usable.
+if ("@FIXTURES@" === "1" && params.has("report")) {
   const send = () => {
     const body = JSON.stringify({
       ua: navigator.userAgent,
@@ -274,5 +276,6 @@ if (params.has("report")) {
     }
   }, 250);
 }
+// @DEV_REPORT_END@
 
 if (!leaving) boot();

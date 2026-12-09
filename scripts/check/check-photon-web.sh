@@ -31,4 +31,5 @@ node --test "$CRATE/web/routes.test.mjs" "$CRATE/web/media.test.mjs" "$CRATE/web
 
 echo "==> [photon-web 4] serve-play.py"
 python3 -c "import ast, sys; ast.parse(open(sys.argv[1]).read())" "$REPO_ROOT/scripts/web/serve-play.py"
+python3 -m unittest "$REPO_ROOT/scripts/web/test_serve_play.py"
 echo "photon-web: ok"

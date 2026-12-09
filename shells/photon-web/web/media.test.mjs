@@ -325,3 +325,11 @@ test("ICE disconnected then failed reports interrupted then ice-failed (not swal
   peer.setIceState("connected");
   assert.deepEqual(eventsFor(g), [["recovered", "video"]]);
 });
+
+test("devsignal query parameter is ignored and never rewrites the signaling URL", (t) => {
+  const prevSearch = globalThis.location.search;
+  globalThis.location.search = "?devsignal";
+  t.after(() => { globalThis.location.search = prevSearch; });
+  const { ws } = session(t);
+  assert.equal(ws.url, "wss://host/s");
+});

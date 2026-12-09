@@ -143,11 +143,6 @@ class Session {
    *  (`restart_ice`); `reattaching`: a replacement socket; `rebuild`: peer connections were
    *  recreated for this attach (`ReattachMode::Rebuild`). */
   connect(url, offers, reattaching, rebuild = false) {
-    // `?devsignal` (scripts/web/serve-play.py only): through the local server, which sends it on
-    // with the server's own origin. Never on the real server, which has no such route.
-    if (new URLSearchParams(location.search).has("devsignal")) {
-      url = `ws://${location.host}/__dev/signal?to=${encodeURIComponent(url)}`;
-    }
     const ws = new WebSocket(url);
     this.ws = ws;
     // A request on the old socket is gone with it: the new one starts with no request waiting.
