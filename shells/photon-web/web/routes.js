@@ -59,7 +59,7 @@ export function webToken(stores, now) {
     }
     if (!token) continue;
     const at = Date.parse(expires ?? "");
-    if (Number.isNaN(at) || at <= now) return null;
+    if (Number.isNaN(at) || at <= now) continue;
     return token;
   }
   return null;
