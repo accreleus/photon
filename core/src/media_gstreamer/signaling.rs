@@ -1086,9 +1086,11 @@ pub(super) fn arm_recovery_attempt(
     // not add a request to a socket that has not answered the last one. The driver from the
     // attempt that asked is kept, still waiting for that offer.
     let unanswered = recovery.restart_unanswered.swap(true, Ordering::SeqCst);
-    remote_description_set.store(false, Ordering::SeqCst);
-    if let Ok(mut pending) = pending_remote_ice.lock() {
-        pending.clear();
+    if !unanswered {
+        remote_description_set.store(false, Ordering::SeqCst);
+        if let Ok(mut pending) = pending_remote_ice.lock() {
+            pending.clear();
+        }
     }
     if let Some(observer) = observer {
         observer.on_conn_event(ConnEvent::IceDrop(peer));
@@ -2093,6 +2095,79 @@ mod tests {
             exhausted,
             vec![2],
             "audio exhaustion emitted once: {events:?}"
+        );
+    }
+
+    #[test]
+    fn suppressed_restart_keeps_remote_description_and_pending_candidates() {
+        let config = crate::media_candidate::CandidateConfig {
+            ice_restart_attempts: 3,
+            ..Default::default()
+        };
+        let (pipeline, mut signal_rx, _output) = recovery_fixture(config);
+
+        // Simulate an already-unanswered restart on this socket, with a remote description
+        // already applied and a pending candidate queued.
+        pipeline
+            .recovery
+            .restart_unanswered
+            .store(true, Ordering::SeqCst);
+        pipeline
+            .remote_description_set
+            .store(true, Ordering::SeqCst);
+        pipeline
+            .pending_remote_ice
+            .lock()
+            .unwrap()
+            .push(IceCandidate {
+                candidate: "candidate:1 1 UDP 2122252543 192.0.2.1 50000 typ host".into(),
+                sdp_mid: Some("0".into()),
+                sdp_mline_index: Some(0),
+            });
+
+        assert!(arm_recovery_attempt(
+            pipeline.peer,
+            &pipeline.recovery,
+            &pipeline.signal_tx,
+            &pipeline.driver,
+            &pipeline.remote_description_set,
+            &pipeline.pending_remote_ice,
+            None,
+            None,
+        )
+        .unwrap());
+        assert_eq!(restart_frames(&mut signal_rx), 0, "restart was suppressed");
+        assert!(
+            pipeline.remote_description_set.load(Ordering::SeqCst),
+            "suppressed restart must not clear remote_description_set"
+        );
+        assert_eq!(
+            pipeline.pending_remote_ice.lock().unwrap().len(),
+            1,
+            "suppressed restart must not discard pending remote ICE candidates"
+        );
+
+        // Once the previous restart is answered, sending a new restart DOES reset both.
+        pipeline.recovery.offer_received();
+        assert!(arm_recovery_attempt(
+            pipeline.peer,
+            &pipeline.recovery,
+            &pipeline.signal_tx,
+            &pipeline.driver,
+            &pipeline.remote_description_set,
+            &pipeline.pending_remote_ice,
+            None,
+            None,
+        )
+        .unwrap());
+        assert_eq!(restart_frames(&mut signal_rx), 1, "restart was sent");
+        assert!(
+            !pipeline.remote_description_set.load(Ordering::SeqCst),
+            "sent restart resets remote_description_set"
+        );
+        assert!(
+            pipeline.pending_remote_ice.lock().unwrap().is_empty(),
+            "sent restart clears stale pending candidates"
         );
     }
 
