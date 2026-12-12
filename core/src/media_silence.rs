@@ -14,9 +14,11 @@
 //!   ICE or connection state is `failed` **and** no media has arrived for a bound a little under
 //!   the host's consent window ([`HOST_ICE_LOST_AFTER`], the native client's 25 s). Media
 //!   received before then clears the `failed`.
-//! - Silence alone, with the peer still `connected`, is not that condition: when the restart
-//!   budget is spent on it, [`StallRecovery`] holds the ladder's `RecoveryExhausted` back unless
-//!   `rebuild_on_silence` is set (a widening of amendment 110 that needs the owner's sign-off).
+//! - Silence alone, with the peer still `connected`: the second erratum (accreleus/photon#93,
+//!   signed off by the owner 2026-12-12) lets a client take the host's ICE as failed once it has
+//!   detected the stall itself and the `restart_ice` attempts it made for it are spent without
+//!   media returning, even while every state reads `connected`. [`StallRecovery`] then lets the
+//!   ladder's `RecoveryExhausted` through ([`REBUILD_ON_SILENCE_ALONE`]).
 
 use crate::ice_recovery::{IceRecoveryAction, IceRecoveryLadder};
 use crate::media_candidate::{CandidateEvent, PeerConnection};
@@ -178,8 +180,8 @@ impl MediaSilenceWatch {
 }
 
 /// Whether a candidate's [`StallRecovery`] rebuilds once the restart budget is spent on silence
-/// alone, the video peer still reading `connected`. Amendment 110 as written keeps the peer
-/// connection until it reads `failed`; turning this on widens it and needs the owner's sign-off.
+/// alone, the video peer still reading `connected`: amendment 110's second erratum
+/// (accreleus/photon#93) allows it. Off, the exhaustion is held until the peer reads `failed`.
 pub const REBUILD_ON_SILENCE_ALONE: bool = true;
 
 /// The video peer's media-silence watch wired to the ICE ladder: what a media candidate calls
@@ -193,7 +195,7 @@ pub struct StallRecovery {
     /// The ladder's `RecoveryExhausted` for the video peer was held back (silence alone).
     held_exhaustion: Option<u32>,
     /// Rebuild once the restart budget is spent on silence alone, the peer still `connected`.
-    /// Beyond amendment 110 as written; off unless the owner widens it.
+    /// Amendment 110's second erratum (accreleus/photon#93).
     rebuild_on_silence: bool,
 }
 
