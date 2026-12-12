@@ -10,6 +10,7 @@
 // filled in by scripts/web/build-play.sh with the hashed /play/assets/ URLs.
 import {
   CLASSIC_KEY, classicPath, loginPath, webToken, TOKEN_KEY, EXPIRES_KEY, USER_KEY,
+  webDeviceKey, clearProbeStamps, browserDecode,
 } from "@ROUTES@";
 import { checkIsolation, watchWorkers, startWatchdog } from "@STARTUP@";
 import * as media from "@MEDIA@";
@@ -258,6 +259,16 @@ async function boot() {
     const [glue, fonts] = await Promise.all([glueLoad, fontsLoad]);
     if (leaving) return;
     globalThis.photonFonts = fonts;
+    // This browser as a device (`routes.js`): the web app's device key, which /play's capability
+    // report goes under (the row its token is bound to), and the codecs WebRTC receives here.
+    // The web app is told to post its own capabilities again on its next load.
+    let deviceKey = null;
+    try { deviceKey = webDeviceKey(localStorage); } catch { /* storage refused */ }
+    const decode = await browserDecode(globalThis.RTCRtpReceiver, navigator.mediaCapabilities);
+    globalThis.photonDevice = Object.freeze({ key: deviceKey, ...decode });
+    if (deviceKey) {
+      try { clearProbeStamps(localStorage); } catch { /* storage refused */ }
+    }
     const probe = await webTransport;
     if (probe) globalThis.photonWebTransport = probe;
     // Arm the startup watchdog only once the wasm/font downloads have completed, so slow links

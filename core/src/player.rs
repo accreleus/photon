@@ -1886,18 +1886,46 @@ impl LaunchIntent {
         if self.pyrowave {
             request.pyrowave = Some(true);
         }
-        // The browser build's developer switch (`capability::claim_browser_webtransport`): ask
-        // for WebTransport, as the web client's `?transport=webtransport` does. Never on a
-        // native build.
-        if crate::capability::browser_webtransport() {
-            request.transport = Some(crate::api::TransportPreference::Webtransport);
-        }
+        request.transport = launch_transport(
+            cfg!(target_family = "wasm"),
+            crate::capability::browser_webtransport(),
+        );
         request
+    }
+}
+
+/// The launch request's `transport` (`control-api.md` §The launch profile's `transport`).
+///
+/// The browser build (`browser`) asks for what it plays: WebTransport while its developer switch
+/// claims it (`claimed`, as the web client's `?transport=webtransport`), WebRTC otherwise, so a
+/// `webtransport` profile or instance default does not plan a WebTransport session for a page
+/// that cannot play one (the contract: wanted "when the profile is `webtransport` and the request
+/// is not `"webrtc"`"). Its probe is what stops PyroWave's own route there: no `webtransport` key,
+/// so `device_no_webtransport`. A native build sends none: it claims WebTransport only when it
+/// plays it, and the server judges that from its own report.
+fn launch_transport(browser: bool, claimed: bool) -> Option<crate::api::TransportPreference> {
+    match (browser, claimed) {
+        (true, true) => Some(crate::api::TransportPreference::Webtransport),
+        (true, false) => Some(crate::api::TransportPreference::Webrtc),
+        (false, _) => None,
     }
 }
 
 /// How long the server treats a posted device probe as current. A launch older than this re-posts.
 const CAPABILITY_REPORT_MAX_AGE_MS: u64 = 10 * 60 * 1000;
+
+/// The browser build shares its device row with the web app (the same token, the same
+/// `device_key`), which posts its own report whenever it loads; the server plans a launch from
+/// whichever was posted last. So the browser build posts its own again before every launch.
+const REPORT_BEFORE_EVERY_LAUNCH: bool = cfg!(target_family = "wasm");
+
+/// Whether a launch re-posts the capability report first: always when `every_launch`, else once
+/// the last post (`posted_at`, monotonic ms; `None`, never stored) is older than the server's
+/// window.
+fn capability_report_due(posted_at: Option<u64>, now_ms: u64, every_launch: bool) -> bool {
+    every_launch
+        || posted_at.is_none_or(|at| now_ms.saturating_sub(at) > CAPABILITY_REPORT_MAX_AGE_MS)
+}
 
 /// How soon a capability POST that did not store is tried again before the launch options load.
 /// The server allows a burst of five a user, one more every ten seconds.
@@ -4567,15 +4595,13 @@ impl Player {
         let Some((capabilities, posted_at)) = self.last_report.clone() else {
             return;
         };
-        let stale = posted_at.is_none_or(|at| {
-            self.now_monotonic_ms.saturating_sub(at) > CAPABILITY_REPORT_MAX_AGE_MS
-        });
-        if !stale {
+        if !capability_report_due(posted_at, self.now_monotonic_ms, REPORT_BEFORE_EVERY_LAUNCH) {
             return;
         }
         // The server stamps `measured_at` when it stores the probe, so network figures measured
         // at login would look fresh to Auto's window. Send none rather than stale ones.
-        if let Err(error) = self.post_capabilities(&capabilities.without_network_measurements()) {
+        let report = capabilities.without_network_measurements();
+        if let Err(error) = self.post_capabilities(&report) {
             if matches!(error, ControlFailure::NoDeviceKey) {
                 self.note_capability_report_unaddressable();
                 return;
@@ -4583,6 +4609,11 @@ impl Player {
             crate::log_line!(
                 "player: capability report refresh before launch failed, launching on the old one: {error:?}"
             );
+            // Not lost: posted again before the launch options are next loaded. The browser build
+            // still launches safely meanwhile: it asks for WebRTC (`launch_transport`).
+            if self.unstored_report.is_none() {
+                self.unstored_report = Some(report);
+            }
         }
     }
 
@@ -10109,6 +10140,37 @@ mod wire_projection_tests {
         let absent = launch_through_control_client(None, false);
         assert_eq!(absent.session.transport, None);
         assert!(transport_is_webrtc(absent.session.transport.as_deref()));
+    }
+
+    /// The browser build asks for WebRTC unless its developer switch claims WebTransport, so a
+    /// `webtransport` profile or instance default plans WebRTC for it (the owner's install, where
+    /// /play was handed a WebTransport session it could not play). A native build sends none.
+    #[test]
+    fn the_browser_build_asks_for_the_transport_it_plays() {
+        use crate::api::TransportPreference;
+        assert_eq!(
+            launch_transport(true, false),
+            Some(TransportPreference::Webrtc)
+        );
+        assert_eq!(
+            launch_transport(true, true),
+            Some(TransportPreference::Webtransport)
+        );
+        assert_eq!(launch_transport(false, false), None);
+        assert_eq!(launch_transport(false, true), None);
+        let body = serde_json::to_value(TransportPreference::Webrtc).unwrap();
+        assert_eq!(body, serde_json::json!("webrtc"));
+    }
+
+    /// The browser build re-posts its report before every launch: the web app shares its device
+    /// row and posts its own whenever it loads. A native build re-posts only a stale one.
+    #[test]
+    fn the_capability_report_is_reposted_before_a_launch_when_due() {
+        let window = CAPABILITY_REPORT_MAX_AGE_MS;
+        assert!(capability_report_due(Some(1_000), 1_001, true));
+        assert!(!capability_report_due(Some(1_000), 1_000 + window, false));
+        assert!(capability_report_due(Some(1_000), 1_001 + window, false));
+        assert!(capability_report_due(None, 0, false));
     }
 
     #[test]
