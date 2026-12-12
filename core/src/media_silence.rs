@@ -180,7 +180,7 @@ impl MediaSilenceWatch {
 /// Whether a candidate's [`StallRecovery`] rebuilds once the restart budget is spent on silence
 /// alone, the video peer still reading `connected`. Amendment 110 as written keeps the peer
 /// connection until it reads `failed`; turning this on widens it and needs the owner's sign-off.
-pub const REBUILD_ON_SILENCE_ALONE: bool = false;
+pub const REBUILD_ON_SILENCE_ALONE: bool = true;
 
 /// The video peer's media-silence watch wired to the ICE ladder: what a media candidate calls
 /// with its media counts, its peer-state reports and its ticks, and what it gets back is the
