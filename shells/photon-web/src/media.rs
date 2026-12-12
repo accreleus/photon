@@ -405,10 +405,12 @@ impl BrowserCandidate {
     }
 
     fn apply_ladder_actions(
-        &self,
+        &mut self,
         actions: Vec<IceRecoveryAction>,
         events: &mut Vec<CandidateEvent>,
     ) {
+        // Amendment 110 holds a silence-only exhaustion back, whichever path armed the ladder.
+        let actions = self.stall.filter(actions);
         for action in actions {
             match action {
                 IceRecoveryAction::SendRestartIce(peer) => {
@@ -485,9 +487,8 @@ impl MediaCandidate for BrowserCandidate {
                 let audio_offer = mode.requests(PeerConnection::Audio);
                 self.ladder
                     .on_reattach_started(rebuild, [video_offer, audio_offer]);
-                if rebuild {
-                    self.stall.reset();
-                }
+                self.stall
+                    .reattach_started(rebuild, video_offer, Instant::now());
                 let reattach = json!({
                     "gen": generation,
                     "url": socket_url(&signaling)?,
@@ -644,7 +645,11 @@ impl MediaCandidate for BrowserCandidate {
                     self.apply_ladder_actions(actions, &mut events);
                 }
                 BridgeEvent::IceFailed(peer) => {
-                    let actions = self.ladder.on_ice_failed(peer);
+                    let actions = if peer == PeerConnection::Video {
+                        self.stall.ice_failed(&mut self.ladder)
+                    } else {
+                        self.ladder.on_ice_failed(peer)
+                    };
                     self.apply_ladder_actions(actions, &mut events);
                 }
                 BridgeEvent::IceRecovered(peer) => {
