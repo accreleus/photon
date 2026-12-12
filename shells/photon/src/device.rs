@@ -32,8 +32,29 @@ pub enum Decoders {
     /// decodable (`Capabilities::without_decoders`).
     Nothing,
     /// The browser's own decoders behind WebRTC (the browser build, `shells/photon-web`): H.264,
-    /// the protocol's floor, which every browser it targets decodes in hardware.
-    Browser,
+    /// the protocol's floor, which every browser it targets decodes in hardware, and what else its
+    /// WebRTC receives here (`RTCRtpReceiver.getCapabilities`).
+    Browser(BrowserCodecs),
+}
+
+/// What a browser's WebRTC decodes well here beyond H.264, as its page found it: a codec its
+/// receiver lists **and** `MediaCapabilities` calls smooth and power-efficient, and the tallest
+/// picture H.264 is so at (1080 or 2160).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BrowserCodecs {
+    pub hevc: bool,
+    pub av1: bool,
+    pub max_height: u32,
+}
+
+impl Default for BrowserCodecs {
+    fn default() -> Self {
+        BrowserCodecs {
+            hevc: false,
+            av1: false,
+            max_height: 1080,
+        }
+    }
 }
 
 /// The engine's hardware decode probe (`media_gstreamer::linux::hardware_decode_support`), given
@@ -78,6 +99,20 @@ impl Decoders {
             )
             .with_render_path("gstreamer+nvcodec-or-va+wl_subsurface-dmabuf");
         }
+        // The browser page reports this on the device row its shared token is bound to, so the
+        // server plans its launches from what this page plays: a web client's report, not the
+        // native one below.
+        if let Decoders::Browser(codecs) = self {
+            return Capabilities::browser_webrtc(
+                facts.client_name,
+                facts.os,
+                facts.display,
+                measured,
+                codecs.hevc,
+                codecs.av1,
+                codecs.max_height,
+            );
+        }
         let report = Capabilities::macos_videotoolbox(
             facts.client_name,
             facts.os,
@@ -86,19 +121,8 @@ impl Decoders {
             Vec::new(),
         );
         match self {
-            Decoders::VideoToolbox | Decoders::Hardware(_) => report,
-            // Sent only while the browser claims WebTransport (its developer switch): the browser
-            // host reports device facts then and only then. H.264 alone, the codec its
-            // WebTransport path is proved for, so the server never plans a codec the WebCodecs
-            // probe did not check. A browser report of its own (measured codecs and heights) is
-            // a follow-up.
-            Decoders::Browser => report.with_hevc(false).with_av1(false).with_render_path(
-                if quasar_client_core::capability::browser_webtransport() {
-                    "browser+webtransport+webcodecs-canvas"
-                } else {
-                    "browser+webrtc+video-element"
-                },
-            ),
+            // Hardware and Browser returned their own reports above.
+            Decoders::VideoToolbox | Decoders::Hardware(_) | Decoders::Browser(_) => report,
             Decoders::Nothing => report.without_decoders(),
         }
     }
@@ -116,12 +140,23 @@ impl Decoders {
             Decoders::VideoToolbox => CodecMap::videotoolbox_floor(),
             // H.264 is the floor a hardware engine is offered on (the protocol's baseline); what
             // else decodes is the probe's answer, in the report.
-            Decoders::Hardware(_) | Decoders::Browser => CodecMap {
+            Decoders::Hardware(_) => CodecMap {
                 h264: true,
                 hevc: false,
                 av1: false,
                 vp9: false,
             },
+            // The page asked the browser already; under the WebTransport switch, H.264 alone,
+            // as its report says.
+            Decoders::Browser(codecs) => {
+                let webrtc = !quasar_client_core::capability::browser_webtransport();
+                CodecMap {
+                    h264: true,
+                    hevc: codecs.hevc && webrtc,
+                    av1: codecs.av1 && webrtc,
+                    vp9: false,
+                }
+            }
             Decoders::Nothing => CodecMap::none(),
         }
     }
@@ -298,6 +333,41 @@ macro_rules! form_text {
 mod tests {
     use super::*;
 
+    /// The browser page's report (on the device row its shared token is bound to) carries what its
+    /// WebRTC receives, and no WebTransport, WebCodecs or WebGPU claim without the developer
+    /// switch: the server plans its launches from it (`control-api.md` §The choice).
+    #[test]
+    fn a_browser_report_claims_what_its_webrtc_receives_and_no_webtransport() {
+        let facts = DeviceFacts {
+            client_name: "Photon (browser)".into(),
+            os: OsInfo {
+                name: "Web".into(),
+                version: String::new(),
+                arch: "wasm32".into(),
+            },
+            display: None,
+        };
+        let decoders = Decoders::Browser(BrowserCodecs {
+            hevc: false,
+            av1: true,
+            max_height: 1080,
+        });
+        let report = decoders.report(facts, Measurements::unmeasured());
+        let codecs = report.codecs();
+        assert!(codecs.h264 && codecs.av1 && !codecs.hevc, "{codecs:?}");
+        assert_eq!(decoders.known_codecs(), codecs);
+        let value = report.to_value();
+        for key in ["webtransport", "webcodecs", "webgpu"] {
+            assert!(value.get(key).is_none(), "{key} claimed: {value}");
+        }
+        // A web client's identity and no native decode matrix: the server keeps a web probe on
+        // its H.264 floor and gives it no native lift (control-api.md §`client_type`).
+        assert_eq!(value["client_type"], "web", "{value}");
+        assert_eq!(value["platform"], "Web", "{value}");
+        assert!(value["decode"].get("h264").is_none(), "{value}");
+        assert_eq!(value["max_decode_height"], 1080, "{value}");
+    }
+
     /// What the model decides from (`known_codecs`) agrees with the report the worker builds from
     /// the same decoders, except what the report asks the engine: AV1, and HEVC, which the report
     /// may only withhold.
@@ -326,7 +396,7 @@ mod tests {
             Decoders::VideoToolbox,
             Decoders::Hardware(HardwareProbe(probe)),
             Decoders::Nothing,
-            Decoders::Browser,
+            Decoders::Browser(BrowserCodecs::default()),
         ] {
             let report = decoders
                 .report(facts.clone(), Measurements::unmeasured())

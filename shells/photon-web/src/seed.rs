@@ -12,7 +12,8 @@ use std::sync::PoisonError;
 use photon::storage::{AnyList, AnyVault, AppStorage};
 use quasar_client_core::player::SessionToken;
 use quasar_client_core::storage::{
-    Attempt, Credentials, ListStore, NewServer, SignInPort, Storage, StoreError, StoredTrust,
+    Attempt, Credentials, ListStore, NewServer, SecretVault, SignInPort, Storage, StoreError,
+    StoredTrust, VaultItem,
 };
 
 const TOKEN_KEY: &str = "quasar.auth.token";
@@ -116,10 +117,16 @@ impl SignInPort for WebSignIn {
 pub fn storage(now_unix_ms: i64) -> Result<AppStorage, String> {
     let origin = origin().ok_or("the page has no origin")?;
     let token = web_token().ok_or("signed out")?;
-    let storage = Storage::open(
-        AnyVault::new(photon::platform::secure_vault(photon::storage::naming())),
-        AnyList::new(MemoryList::default()),
-    );
+    let vault = photon::platform::secure_vault(photon::storage::naming());
+    // The web app's device key, so this page's capability report lands on the device row the
+    // shared token is bound to (the row the server plans this page's launches from). The vault
+    // is this page's memory only; without the key, core makes one up and no report is sent.
+    if let Some(key) = crate::page::device_facts().key {
+        if let Err(error) = vault.set(VaultItem::DeviceKey, key.as_bytes()) {
+            photon::log_line!("photon-web: the device key could not be kept: {error:?}");
+        }
+    }
+    let storage = Storage::open(AnyVault::new(vault), AnyList::new(MemoryList::default()));
     let trust = StoredTrust {
         leaf_sha256: None,
         // A page served over plain http is on a LAN or this machine; the browser already loaded

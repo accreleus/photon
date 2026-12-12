@@ -64,3 +64,89 @@ export function webToken(stores, now) {
   }
   return null;
 }
+
+// --- this browser as a device -------------------------------------------------------------------
+//
+// /play signs in with the web app's token, so the server binds what /play launches to the web
+// app's device row (its `device_key`, `user_devices`) and plans the transport and codecs from the
+// capabilities stored there (control-api.md §The choice: "the launching device's fresh probe").
+// /play therefore reports its own capabilities on that row (under the same key), and has the web
+// app post its own again on its next load.
+
+/** The web app's device key (the React app's `webrtc/capability.ts`). */
+export const DEVICE_KEY = "quasar_device_key";
+
+/** The web app's "probe posted" stamps (`quasar_device_posted_v5` today; any version). */
+export const PROBE_STAMP_PREFIX = "quasar_device_posted_v";
+
+/** The web app's device key from `store`, or null: none, unreadable or implausible. */
+export function webDeviceKey(store) {
+  let key = null;
+  try {
+    key = store.getItem(DEVICE_KEY);
+  } catch {
+    return null;
+  }
+  return typeof key === "string" && key.trim() !== "" && key.length <= 128 ? key : null;
+}
+
+/**
+ * Forget the web app's "probe posted" stamps in `store`, so it posts its own capabilities on its
+ * next load (it otherwise waits a day). Returns how many were removed.
+ */
+export function clearProbeStamps(store) {
+  const keys = [];
+  try {
+    for (let i = 0; i < store.length; i += 1) {
+      const key = store.key(i);
+      if (key?.startsWith(PROBE_STAMP_PREFIX)) keys.push(key);
+    }
+    for (const key of keys) store.removeItem(key);
+  } catch {
+    return 0;
+  }
+  return keys.length;
+}
+
+/**
+ * The video codecs this browser's WebRTC receives beyond H.264 (the floor):
+ * `RTCRtpReceiver.getCapabilities("video")`. `Receiver` is the `RTCRtpReceiver` class.
+ */
+export function receiverCodecs(Receiver) {
+  let mimes = [];
+  try {
+    mimes = (Receiver?.getCapabilities?.("video")?.codecs ?? [])
+      .map((codec) => String(codec?.mimeType ?? "").toLowerCase());
+  } catch {
+    mimes = [];
+  }
+  return { hevc: mimes.includes("video/h265"), av1: mimes.includes("video/av1") };
+}
+
+/**
+ * What this browser's WebRTC decodes well: a codec beyond H.264 counts when its receiver lists it
+ * (`receiverCodecs`) **and** `MediaCapabilities` calls a 1080p60 WebRTC stream of it supported,
+ * smooth and power-efficient (a software decoder is listed too, but is not good enough to plan
+ * for); `maxHeight` is 2160 when H.264 is so at 2160p60, else 1080. `mediaCapabilities` is
+ * `navigator.mediaCapabilities`.
+ */
+export async function browserDecode(Receiver, mediaCapabilities) {
+  const listed = receiverCodecs(Receiver);
+  const good = async (contentType, width, height) => {
+    try {
+      const info = await mediaCapabilities?.decodingInfo?.({
+        type: "webrtc",
+        video: { contentType, width, height, bitrate: 20_000_000, framerate: 60 },
+      });
+      return Boolean(info?.supported && info?.smooth && info?.powerEfficient);
+    } catch {
+      return false;
+    }
+  };
+  const [hevc, av1, uhd] = await Promise.all([
+    listed.hevc ? good("video/h265", 1920, 1080) : false,
+    listed.av1 ? good("video/av1", 1920, 1080) : false,
+    good("video/h264", 3840, 2160),
+  ]);
+  return { hevc, av1, maxHeight: uhd ? 2160 : 1080 };
+}

@@ -827,6 +827,72 @@ impl Capabilities {
         self
     }
 
+    /// The browser build's report (`shells/photon-web`): the page's own WebRTC, its codecs as the
+    /// page measured them (`hevc`, `av1`; H.264 is the floor), and the tallest picture it decodes
+    /// smoothly (`max_height`). A web client's identity (`client_type: "web"`), with no native
+    /// decode matrix: the server keeps a web probe on its H.264 floor (constrained baseline),
+    /// which every browser decodes. WebTransport, WebCodecs and WebGPU are claimed only while the
+    /// page's developer switch claims WebTransport ([`claim_browser_webtransport`]), and then for
+    /// H.264 alone, the codec its WebTransport path is proved for.
+    pub fn browser_webrtc(
+        client_name: impl Into<String>,
+        os: OsInfo,
+        display: Option<DisplayInfo>,
+        measured: Measurements,
+        hevc: bool,
+        av1: bool,
+        max_height: u32,
+    ) -> Self {
+        let claimed = browser_webtransport();
+        let report = Capabilities {
+            profiles: BTreeMap::new(),
+            report_version: REPORT_VERSION,
+            client_type: "web",
+            client_name: client_name.into(),
+            client_version: crate::CLIENT_VERSION.to_string(),
+            platform: "Web".to_string(),
+            os,
+            display,
+            codecs: CodecMap {
+                h264: true,
+                hevc: hevc && !claimed,
+                av1: av1 && !claimed,
+                vp9: false,
+            },
+            max_decode_height: max_height,
+            decode: DecodeMatrix {
+                hevc: None,
+                h264: None,
+            },
+            audio: AudioInfo {
+                channels: 2,
+                sample_rate: 48000,
+                codecs: vec!["opus".to_string()],
+            },
+            input: InputInfo {
+                controllers: Vec::new(),
+            },
+            metrics: Metrics {
+                render_path: if claimed {
+                    "browser+webtransport+webcodecs-canvas"
+                } else {
+                    "browser+webrtc+video-element"
+                }
+                .to_string(),
+            },
+            bandwidth_kbps: measured.bandwidth_kbps,
+            rtt_ms: measured.rtt_ms,
+            webtransport: None,
+            webcodecs: None,
+            webgpu: None,
+        };
+        report.with_webtransport(WebTransportReadiness {
+            transport: false,
+            pyrowave_decoder: false,
+            browser: claimed,
+        })
+    }
+
     /// This report with the WebTransport and PyroWave probe keys, when `ready` says the whole
     /// path runs here: the transport compiled in **and** the PyroWave decoder built on this
     /// device. Anything less claims nothing, so the server keeps the device on WebRTC

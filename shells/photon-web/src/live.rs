@@ -54,12 +54,15 @@ impl RuntimeFactory for WebRuntimes {
 struct WebDevice;
 
 impl photon::model::Device for WebDevice {
-    /// None, so no capability report, unless the browser claims WebTransport (the developer
-    /// switch, `page::claim_webtransport`): the server plans WebTransport only for a device
-    /// whose fresh probe says it can (`control-api.md` §The choice).
+    /// This page's device facts, so core reports its capabilities on the device row the shared
+    /// web-app token is bound to (`seed::storage` keeps that row's key). The server plans this
+    /// page's launches from that row (`control-api.md` §The choice: "the launching device's
+    /// fresh probe"), which otherwise holds the web app's own report, WebTransport and all.
+    /// `None` without the web app's key: a report under another key is a row nothing reads.
     fn facts(&self) -> Option<photon::device::DeviceFacts> {
-        quasar_client_core::capability::browser_webtransport().then(|| {
-            photon::device::DeviceFacts {
+        page::device_facts()
+            .key
+            .map(|_| photon::device::DeviceFacts {
                 client_name: "Photon (browser)".into(),
                 os: quasar_client_core::capability::OsInfo {
                     name: "Web".into(),
@@ -67,12 +70,16 @@ impl photon::model::Device for WebDevice {
                     arch: "wasm32".into(),
                 },
                 display: None,
-            }
-        })
+            })
     }
 
     fn decoders(&self) -> photon::device::Decoders {
-        photon::device::Decoders::Browser
+        let facts = page::device_facts();
+        photon::device::Decoders::Browser(photon::device::BrowserCodecs {
+            hevc: facts.hevc,
+            av1: facts.av1,
+            max_height: facts.max_height,
+        })
     }
 
     fn pyrowave_decoder(&self) -> photon::device::PyroWaveDecoder {

@@ -237,3 +237,51 @@ pub fn claim_webtransport() {
     }
     quasar_client_core::capability::claim_browser_webtransport(wanted);
 }
+
+/// This browser as a device, as the bootstrap found it (`globalThis.photonDevice`, `routes.js`).
+#[derive(Debug, Clone)]
+pub struct WebDeviceFacts {
+    /// The web app's device key: the row the shared token is bound to, which /play's capability
+    /// report goes under. `None`: no report at all (one under another key is a row nothing reads).
+    pub key: Option<String>,
+    /// WebRTC receives HEVC here (`RTCRtpReceiver.getCapabilities`).
+    pub hevc: bool,
+    /// WebRTC receives AV1 here.
+    pub av1: bool,
+    /// The tallest picture WebRTC decodes well here (1080 or 2160).
+    pub max_height: u32,
+}
+
+impl Default for WebDeviceFacts {
+    fn default() -> Self {
+        WebDeviceFacts {
+            key: None,
+            hevc: false,
+            av1: false,
+            max_height: 1080,
+        }
+    }
+}
+
+/// The bootstrap's `globalThis.photonDevice`; everything absent when it is not there.
+pub fn device_facts() -> WebDeviceFacts {
+    let Ok(device) = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("photonDevice"))
+    else {
+        return WebDeviceFacts::default();
+    };
+    if !device.is_object() {
+        return WebDeviceFacts::default();
+    }
+    let field = |name: &str| js_sys::Reflect::get(&device, &JsValue::from_str(name)).ok();
+    WebDeviceFacts {
+        key: field("key")
+            .and_then(|key| key.as_string())
+            .filter(|key| !key.trim().is_empty()),
+        hevc: field("hevc").and_then(|v| v.as_bool()).unwrap_or(false),
+        av1: field("av1").and_then(|v| v.as_bool()).unwrap_or(false),
+        max_height: match field("maxHeight").and_then(|v| v.as_f64()) {
+            Some(height) if height >= 2160.0 => 2160,
+            _ => 1080,
+        },
+    }
+}
