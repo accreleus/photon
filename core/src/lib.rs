@@ -57,6 +57,7 @@ pub mod media_candidate;
 /// and no decoder, for the harness and for a shell's offline stack.
 #[cfg(feature = "fake-engine")]
 pub mod media_fake;
+pub mod media_silence;
 pub mod player;
 pub mod session_view;
 /// What each action is: its role, tone, target and words, from `design/semantics.json` (#13).
