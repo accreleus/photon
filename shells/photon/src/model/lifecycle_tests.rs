@@ -292,3 +292,16 @@ fn only_a_reattachable_session_is_kept_through_the_background() {
     );
     assert_eq!(kept_through_background(&PlayerState::default()), None);
 }
+
+/// The could-not-rejoin card also follows a rejoin this device gave up on (its own media path
+/// failed), so it must not say the server ended the session; Details carries the actual reason.
+#[test]
+fn the_could_not_rejoin_card_does_not_blame_the_server() {
+    let card = rejoin_expired(Some("video: recovery exhausted".to_owned()));
+    assert!(
+        !card.message.to_lowercase().contains("server"),
+        "{}",
+        card.message
+    );
+    assert_eq!(card.detail.as_deref(), Some("video: recovery exhausted"));
+}

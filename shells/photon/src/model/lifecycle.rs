@@ -170,8 +170,10 @@ impl CardKindUi for CardKind {
 pub fn rejoin_expired(detail: Option<String>) -> super::loader::Failure {
     super::loader::Failure {
         title: "Couldn't rejoin your session".to_owned(),
-        message: "The session ended on the server before the stream could come back, so it \
-                  can't be rejoined. Launch the game again to keep playing."
+        // Not "the server ended it": this card also follows a rejoin this device gave up on,
+        // so it says what is known, and Details carries the reason.
+        message: "The stream couldn't be brought back, so the session can't be rejoined. \
+                  Launch the game again to keep playing."
             .to_owned(),
         detail,
         log_tail: None,

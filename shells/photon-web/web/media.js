@@ -88,6 +88,9 @@ class Session {
     this.last = null;
     this.stats = setInterval(() => this.sample(), 500);
     this.up = { video: false, audio: false };
+    // The video peer has connected at least once on this attach: kept across a rebuild (unlike
+    // `up`), so a failure after it is a mid-session one that the ladder mends, never a launch's.
+    this.played = false;
     this.presented = 0;
     this.connect(url, offers, false, false);
   }
@@ -239,9 +242,23 @@ class Session {
       this.restartDone(pc, restart);
       if (pc === "audio") {
         emit(this.gen, "audio-failed", `audio negotiation failed: ${error}`);
+      } else if (this.played) {
+        // Mid-session (a restart's or a rebuild's offer): the ladder rebuilds the peer
+        // connections; a peer that cannot be negotiated is never a reason to end the session.
+        console.warn(`photon-web: ${pc} negotiation failed mid-session: ${error}`);
+        this.iceFailed(pc);
       } else {
         emit(this.gen, "failed", "pipeline", `${pc} negotiation failed: ${error}`);
       }
+    }
+  }
+
+  /** `pc`'s peer is dead: tell core once per failure (re-armed when it connects again). */
+  iceFailed(pc) {
+    this.interrupted[pc] = true;
+    if (!this.failed[pc]) {
+      this.failed[pc] = true;
+      emit(this.gen, "ice-failed", pc);
     }
   }
 
@@ -274,6 +291,7 @@ class Session {
         } else if (!this.up[pc]) {
           // Once: `completed` follows `connected` in some browsers.
           this.up[pc] = true;
+          if (pc === "video") this.played = true;
           emit(this.gen, "connected", pc);
         }
       } else if (state === "disconnected") {
@@ -284,23 +302,25 @@ class Session {
       } else if (state === "failed") {
         // Distinct from `disconnected` (#65): a browser reports `failed` once ICE is dead, and
         // the host never restarts ICE, so report it even if `disconnected` already fired.
-        this.interrupted[pc] = true;
-        if (!this.failed[pc]) {
-          this.failed[pc] = true;
-          emit(this.gen, "ice-failed", pc);
-        }
+        this.iceFailed(pc);
       }
     };
     peer.onconnectionstatechange = () => {
       if (this.pcs[pc] !== peer || this.closed) return;
-      // A DTLS failure (ICE still up) is not something an ICE restart mends.
-      if (peer.connectionState === "failed" && peer.iceConnectionState !== "failed") {
-        if (pc === "audio") {
-          emit(this.gen, "audio-failed", "audio: the peer connection failed (DTLS)");
-        } else {
-          emit(this.gen, "failed", "transport", `${pc}: the peer connection failed (DTLS)`);
-        }
+      // Connected again (also after a DTLS-only failure, which ICE states never show): re-arm.
+      if (peer.connectionState === "connected") this.failed[pc] = false;
+      if (peer.connectionState !== "failed" || peer.iceConnectionState === "failed") return;
+      if (pc === "audio") {
+        // Non-fatal: core retries the audio peer and keeps video playing.
+        emit(this.gen, "audio-failed", "audio: the peer connection failed");
+        return;
       }
+      // A failed video peer is never a reason to end the session: `ice-failed` tells core's ICE
+      // ladder the peer is dead, and the ladder answers with a peer-connection rebuild (an
+      // in-place restart_ice cannot revive a failed peer). Chrome reports `failed` here while
+      // iceConnectionState still says `disconnected` once ICE consent is lost, so this is the
+      // usual way an ICE failure shows up, not only a DTLS one; a rebuild mends either.
+      this.iceFailed(pc);
     };
     peer.ontrack = (event) => {
       if (this.pcs[pc] !== peer || this.closed) return;
