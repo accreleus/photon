@@ -235,3 +235,77 @@ fn the_watch_resets_with_a_rebuild() {
     // A fresh peer connection's counter starts low; nothing watched until it connects.
     assert!(run_silent(&mut stall, &mut ladder, start, 1_000, 30_000, 3).is_empty());
 }
+
+#[test]
+fn ice_failed_after_a_held_exhaustion_still_rebuilds_at_once() {
+    // Review H1: silence spent the restarts (held); then the browser's own ICE reads `failed`.
+    let start = Instant::now();
+    let mut ladder = ladder(start);
+    let mut stall = StallRecovery::new(false);
+    stall.connected(start);
+    stall.media(&mut ladder, 500, start);
+    let held = run_silent(&mut stall, &mut ladder, start, 500, 50_000, 500);
+    assert!(!exhausted(&held));
+    let rebuilt = stall.ice_failed(&mut ladder);
+    assert!(exhausted(&rebuilt), "{rebuilt:?}");
+}
+
+#[test]
+fn ice_failed_rebuilds_at_once_without_a_stall_too() {
+    let start = Instant::now();
+    let mut ladder = ladder(start);
+    let mut stall = StallRecovery::new(false);
+    stall.connected(start);
+    assert!(exhausted(&stall.ice_failed(&mut ladder)));
+}
+
+#[test]
+fn an_in_place_reattach_with_a_video_offer_restarts_the_quiet_clock() {
+    // Review M1: the ladder's attempts reset with the re-attach; a stall still on must be
+    // noticed again, not left latched.
+    let start = Instant::now();
+    let mut ladder = ladder(start);
+    let mut stall = StallRecovery::new(false);
+    stall.connected(start);
+    stall.media(&mut ladder, 500, start);
+    let first = run_silent(&mut stall, &mut ladder, start, 500, 7_000, 500);
+    assert_eq!(restarts(&first), 1);
+    ladder.on_reattach_started(false, [true, false]);
+    stall.reattach_started(false, true, at(start, 7_500));
+    ladder.on_signaling_opened(at(start, 7_500));
+    let quiet = run_silent(&mut stall, &mut ladder, start, 8_000, 13_000, 500);
+    assert_eq!(restarts(&quiet), 0, "a fresh six seconds: {quiet:?}");
+    let again = run_silent(&mut stall, &mut ladder, start, 13_500, 14_000, 500);
+    assert_eq!(restarts(&again), 1, "{again:?}");
+}
+
+#[test]
+fn reconnecting_clears_the_failed_so_a_recovered_peer_is_not_rebuilt() {
+    // Review L2: ICE recovered (state connected) before any media counted.
+    let start = Instant::now();
+    let mut ladder = ladder(start);
+    let mut stall = StallRecovery::new(false);
+    stall.connected(start);
+    stall.media(&mut ladder, 500, start);
+    stall.connection_failed(&mut ladder, at(start, 10_000));
+    stall.connected(at(start, 12_000));
+    let later = run_silent(&mut stall, &mut ladder, start, 12_000, 40_000, 500);
+    assert!(!exhausted(&later), "{later:?}");
+}
+
+#[test]
+fn a_smaller_count_is_a_new_baseline_not_media() {
+    // Review L3: a report that went away must not reset the quiet clock.
+    let start = Instant::now();
+    let mut ladder = ladder(start);
+    let mut stall = StallRecovery::new(false);
+    stall.connected(start);
+    stall.media(&mut ladder, 500, start);
+    assert!(stall.media(&mut ladder, 493, at(start, 3_000)).is_empty());
+    let stalled = run_silent(&mut stall, &mut ladder, start, 3_500, 6_000, 493);
+    assert_eq!(
+        restarts(&stalled),
+        1,
+        "six seconds from the last increase: {stalled:?}"
+    );
+}

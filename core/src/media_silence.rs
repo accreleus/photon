@@ -109,12 +109,30 @@ impl MediaSilenceWatch {
         self.failed = true;
     }
 
-    /// The page's cumulative media count (RTP packets on the video peer plus input-channel
-    /// replies). Any change is media: a smaller count is a new counter, which only a new peer
-    /// connection starts.
+    /// The peer reads connected again: no longer `failed`.
+    pub fn clear_failed(&mut self) {
+        if !self.host_lost {
+            self.failed = false;
+        }
+    }
+
+    /// The kept peer connection is being renegotiated in place (a re-attach that asks for its
+    /// offer): a stall noticed before it is not this attempt's, so the quiet clock starts over.
+    pub fn restart_clock(&mut self, now: Instant) {
+        if self.last_media.is_some() {
+            self.last_media = Some(now);
+            self.watched_since = Some(now);
+            self.stalled = false;
+        }
+    }
+
+    /// The page's cumulative media count (RTP packets on the video peer, the host's RTCP sender
+    /// reports and input-channel replies).
     pub fn observe(&mut self, count: u64, now: Instant) -> Option<SilenceSignal> {
+        // Only an increase is media. A smaller count is a new counter (a rebuilt peer
+        // connection, or a report that went away): a new baseline, not media.
         let advanced = match self.count {
-            Some(before) => count != before,
+            Some(before) => count > before,
             None => count > 0,
         };
         self.count = Some(count);
@@ -207,10 +225,45 @@ impl StallRecovery {
         self.held_exhaustion = None;
     }
 
-    /// The video peer connected (first time, or again after an interruption).
+    /// The video peer connected (first time, or again after an interruption): it no longer
+    /// reads `failed`.
     pub fn connected(&mut self, now: Instant) {
         self.watch.arm(now);
+        self.watch.clear_failed();
         self.ice_interrupted = false;
+    }
+
+    /// A `Reattach` started. A rebuild replaces the peer connections (a fresh watch); an in-place
+    /// re-attach that asks for the video offer resets the ladder's attempts, so the quiet clock
+    /// starts over with them and a held exhaustion goes.
+    pub fn reattach_started(&mut self, rebuild: bool, video_offer: bool, now: Instant) {
+        if rebuild {
+            self.reset();
+        } else if video_offer {
+            self.watch.restart_clock(now);
+            self.held_exhaustion = None;
+        }
+    }
+
+    /// The video peer's ICE reads `failed`: the browser's own word that the host's ICE is gone
+    /// (amendment 110), so the rebuild goes out at once, even when silence had already spent the
+    /// restart budget and its exhaustion was held.
+    pub fn ice_failed(&mut self, ladder: &mut IceRecoveryLadder) -> Vec<IceRecoveryAction> {
+        self.watch.set_failed();
+        let actions = ladder.on_ice_failed(PeerConnection::Video);
+        if !actions.is_empty() {
+            self.held_exhaustion = None;
+            return actions;
+        }
+        match self.held_exhaustion.take() {
+            Some(attempts) => vec![IceRecoveryAction::Event(
+                CandidateEvent::RecoveryExhausted {
+                    peer: PeerConnection::Video,
+                    attempts,
+                },
+            )],
+            None => Vec::new(),
+        }
     }
 
     /// The video peer's ICE reads `disconnected`: the browser's own transient-loss report.
@@ -288,7 +341,8 @@ impl StallRecovery {
 
     /// Hold the video peer's `RecoveryExhausted` back while the only evidence is silence on a
     /// peer that still reads `connected` (amendment 110: no rebuild until it reads `failed`).
-    fn filter(&mut self, actions: Vec<IceRecoveryAction>) -> Vec<IceRecoveryAction> {
+    /// Every ladder action list a candidate applies goes through here, whichever path armed it.
+    pub fn filter(&mut self, actions: Vec<IceRecoveryAction>) -> Vec<IceRecoveryAction> {
         let mut out = Vec::with_capacity(actions.len());
         for action in actions {
             match action {

@@ -122,7 +122,10 @@ class Session {
     // the host's RTCP sender reports (they keep coming on a static screen) and input replies.
     // Only a path that carries nothing stops all three.
     const media = (inbound?.packetsReceived ?? 0) + reports + this.pongs;
-    emit(this.gen, "media", media, globalThis.document?.visibilityState !== "hidden");
+    // Watched: on screen, and the stream has shown a picture (a launch still waiting for its
+    // first frame is the loader's, not a stall).
+    const watched = globalThis.document?.visibilityState !== "hidden" && this.presented > 0;
+    emit(this.gen, "media", media, watched);
     // A host that answers no input ping: the transport's own round trip stands in for it.
     if (pairRtt !== null && !(performance.now() - (this.lastPong ?? -Infinity) < 3000)) {
       emit(this.gen, "rtt", pairRtt);
@@ -481,6 +484,7 @@ class Session {
     this.interrupted = { video: false, audio: false };
     this.failed = { video: false, audio: false };
     this.connFailed = { video: false, audio: false };
+    this.pongs = 0;
     this.last = null;
     this.firstFrame = false;
     for (const pc of ["video", "audio"]) {

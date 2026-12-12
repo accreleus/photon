@@ -441,6 +441,14 @@ test("each stats sample reports the video peer's media count: RTP, sender report
   clearEvents();
   t.mock.timers.tick(500);
   await settle();
+  // No picture yet: a launch waiting for its first frame is not watched for stalls.
+  assert.deepEqual(eventsFor(g).filter((e) => e[0] === "media").at(-1), ["media", 1207, false]);
+
+  peer.emitVideoTrack();
+  fireVideoFrame();
+  clearEvents();
+  t.mock.timers.tick(500);
+  await settle();
   const media = eventsFor(g).filter((e) => e[0] === "media");
   assert.deepEqual(media.at(-1), ["media", 1207, true]);
 
