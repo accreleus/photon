@@ -72,6 +72,7 @@ class Session {
     this.inbound = { video: Promise.resolve(), audio: Promise.resolve() };
     this.interrupted = { video: false, audio: false };
     this.failed = { video: false, audio: false };
+    this.connFailed = { video: false, audio: false };
     // One `restart_ice` per peer connection at a time (accreleus/quasar#1774), per socket: while
     // one waits for its offer, a further request is not sent; the offer that comes answers it.
     this.restarts = { video: null, audio: null };
@@ -91,6 +92,8 @@ class Session {
     // The video peer has connected at least once on this attach: kept across a rebuild (unlike
     // `up`), so a failure after it is a mid-session one that the ladder mends, never a launch's.
     this.played = false;
+    // Input-channel replies received on this attach (part of the media count).
+    this.pongs = 0;
     this.presented = 0;
     this.connect(url, offers, false, false);
   }
@@ -100,10 +103,12 @@ class Session {
     const peer = this.pcs.video;
     if (!peer || this.closed) return;
     let inbound = null;
+    let reports = 0;
     let pairRtt = null;
     try {
       (await peer.getStats()).forEach((report) => {
         if (report.type === "inbound-rtp" && report.kind === "video") inbound = report;
+        if (report.type === "remote-outbound-rtp") reports += report.reportsSent ?? 0;
         if (report.type === "candidate-pair" && report.nominated && report.state === "succeeded"
             && typeof report.currentRoundTripTime === "number") {
           pairRtt = report.currentRoundTripTime * 1000;
@@ -113,6 +118,11 @@ class Session {
       return;
     }
     if (this.closed) return;
+    // Everything the video peer receives, for core's media-silence watch (amendment 110): RTP,
+    // the host's RTCP sender reports (they keep coming on a static screen) and input replies.
+    // Only a path that carries nothing stops all three.
+    const media = (inbound?.packetsReceived ?? 0) + reports + this.pongs;
+    emit(this.gen, "media", media, globalThis.document?.visibilityState !== "hidden");
     // A host that answers no input ping: the transport's own round trip stands in for it.
     if (pairRtt !== null && !(performance.now() - (this.lastPong ?? -Infinity) < 3000)) {
       emit(this.gen, "rtt", pairRtt);
@@ -308,19 +318,26 @@ class Session {
     peer.onconnectionstatechange = () => {
       if (this.pcs[pc] !== peer || this.closed) return;
       // Connected again (also after a DTLS-only failure, which ICE states never show): re-arm.
-      if (peer.connectionState === "connected") this.failed[pc] = false;
+      if (peer.connectionState === "connected") {
+        this.failed[pc] = false;
+        this.connFailed[pc] = false;
+      }
       if (peer.connectionState !== "failed" || peer.iceConnectionState === "failed") return;
       if (pc === "audio") {
         // Non-fatal: core retries the audio peer and keeps video playing.
         emit(this.gen, "audio-failed", "audio: the peer connection failed");
         return;
       }
-      // A failed video peer is never a reason to end the session: `ice-failed` tells core's ICE
-      // ladder the peer is dead, and the ladder answers with a peer-connection rebuild (an
-      // in-place restart_ice cannot revive a failed peer). Chrome reports `failed` here while
-      // iceConnectionState still says `disconnected` once ICE consent is lost, so this is the
-      // usual way an ICE failure shows up, not only a DTLS one; a rebuild mends either.
-      this.iceFailed(pc);
+      // A failed video peer is never a reason to end the session. Chrome reports the aggregate
+      // `failed` while iceConnectionState still says `disconnected` once ICE consent is lost.
+      // Amendment 110 does not take that as the host's ICE failing: it is an early `failed` that
+      // keeps the restart_ice path, and core's media-silence watch rebuilds the peer connections
+      // once no media has arrived for its bound. ICE's own `failed` still rebuilds at once.
+      if (!this.connFailed[pc]) {
+        this.connFailed[pc] = true;
+        this.interrupted[pc] = true;
+        emit(this.gen, "conn-failed", pc);
+      }
     };
     peer.ontrack = (event) => {
       if (this.pcs[pc] !== peer || this.closed) return;
@@ -384,6 +401,7 @@ class Session {
             this.pings?.delete(reply.id);
             if (sent !== null) {
               this.lastPong = performance.now();
+              this.pongs += 1;
               emit(this.gen, "rtt", this.lastPong - sent);
             }
           } else if (reply?.t === "ping") {
@@ -462,6 +480,7 @@ class Session {
     this.up = { video: false, audio: false };
     this.interrupted = { video: false, audio: false };
     this.failed = { video: false, audio: false };
+    this.connFailed = { video: false, audio: false };
     this.last = null;
     this.firstFrame = false;
     for (const pc of ["video", "audio"]) {

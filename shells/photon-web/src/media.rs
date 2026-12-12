@@ -21,6 +21,7 @@ use quasar_client_core::media_candidate::{
     CandidateOutput, CandidateRuntime, FailureKind, MeasurementClock, MeasurementSource,
     MediaCandidate, MetricName, MetricSample, PeerConnection, ReattachMode, SdpRole, TrackKind,
 };
+use quasar_client_core::media_silence::StallRecovery;
 use quasar_client_core::player::{IceServerConfig, SignalingCoordinates};
 use quasar_client_core::sync::Mutex;
 use quasar_client_core::timing::{Duration, Instant};
@@ -87,6 +88,14 @@ enum BridgeEvent {
     IceDisconnected(PeerConnection),
     IceFailed(PeerConnection),
     IceRecovered(PeerConnection),
+    /// The video peer's aggregate connection state reads `failed` while its ICE does not.
+    ConnectionFailed(PeerConnection),
+    /// The video peer's cumulative media count (RTP packets plus input replies), and whether the
+    /// picture is watched (page visible, no app swap under way).
+    Media {
+        count: u64,
+        watched: bool,
+    },
     AudioFailed(String),
 }
 
@@ -219,6 +228,11 @@ fn event_of(kind: &str, fields: &[Value]) -> Option<BridgeEvent> {
         "interrupted" => BridgeEvent::IceDisconnected(peer(text(0))),
         "ice-failed" => BridgeEvent::IceFailed(peer(text(0))),
         "recovered" => BridgeEvent::IceRecovered(peer(text(0))),
+        "conn-failed" => BridgeEvent::ConnectionFailed(peer(text(0))),
+        "media" => BridgeEvent::Media {
+            count: fields.first().and_then(Value::as_u64).unwrap_or(0),
+            watched: fields.get(1).and_then(Value::as_bool).unwrap_or(true),
+        },
         "track" => BridgeEvent::Candidate(CandidateEvent::TrackReady {
             track: if text(0) == "audio" {
                 TrackKind::Audio
@@ -375,6 +389,10 @@ pub struct BrowserCandidate {
     clock: Option<std::sync::Arc<dyn MeasurementClock>>,
     /// Shared sans-IO bounded ICE recovery ladder.
     ladder: IceRecoveryLadder,
+    /// The video peer's media-silence watch, feeding the ladder (amendment 110).
+    stall: StallRecovery,
+    /// The page's last word on whether the picture is watched.
+    watched: bool,
 }
 
 impl BrowserCandidate {
@@ -432,6 +450,7 @@ impl MediaCandidate for BrowserCandidate {
                 };
                 self.attached = Some(generation);
                 self.ladder.reset();
+                self.stall.reset();
                 let attach = json!({
                     "gen": generation,
                     "url": url,
@@ -466,6 +485,9 @@ impl MediaCandidate for BrowserCandidate {
                 let audio_offer = mode.requests(PeerConnection::Audio);
                 self.ladder
                     .on_reattach_started(rebuild, [video_offer, audio_offer]);
+                if rebuild {
+                    self.stall.reset();
+                }
                 let reattach = json!({
                     "gen": generation,
                     "url": socket_url(&signaling)?,
@@ -546,6 +568,7 @@ impl MediaCandidate for BrowserCandidate {
             CandidateCommand::Stop => {
                 if let Some(generation) = self.attached.take() {
                     self.ladder.reset();
+                    self.stall.reset();
                     queue(PageCommand::Stop(generation));
                     // A new generation, so nothing the stopped session still reports (a late
                     // negotiation failure, a last stats sample) reaches the player after this.
@@ -607,10 +630,16 @@ impl MediaCandidate for BrowserCandidate {
                     }
                 }
                 BridgeEvent::IceConnected(peer) => {
+                    if peer == PeerConnection::Video {
+                        self.stall.connected(now);
+                    }
                     let actions = self.ladder.on_ice_connected(peer);
                     self.apply_ladder_actions(actions, &mut events);
                 }
                 BridgeEvent::IceDisconnected(peer) => {
+                    if peer == PeerConnection::Video {
+                        self.stall.ice_disconnected();
+                    }
                     let actions = self.ladder.on_ice_disconnected(peer, now);
                     self.apply_ladder_actions(actions, &mut events);
                 }
@@ -619,7 +648,25 @@ impl MediaCandidate for BrowserCandidate {
                     self.apply_ladder_actions(actions, &mut events);
                 }
                 BridgeEvent::IceRecovered(peer) => {
+                    if peer == PeerConnection::Video {
+                        self.stall.connected(now);
+                    }
                     let actions = self.ladder.on_ice_recovered(peer, now);
+                    self.apply_ladder_actions(actions, &mut events);
+                }
+                // Amendment 110: an early `failed` keeps restart_ice; the watch rebuilds once
+                // no media has arrived for its bound.
+                BridgeEvent::ConnectionFailed(peer) => {
+                    let actions = if peer == PeerConnection::Video {
+                        self.stall.connection_failed(&mut self.ladder, now)
+                    } else {
+                        self.ladder.on_ice_failed(peer)
+                    };
+                    self.apply_ladder_actions(actions, &mut events);
+                }
+                BridgeEvent::Media { count, watched } => {
+                    self.watched = watched;
+                    let actions = self.stall.media(&mut self.ladder, count, now);
                     self.apply_ladder_actions(actions, &mut events);
                 }
                 BridgeEvent::AudioFailed(message) => {
@@ -630,7 +677,8 @@ impl MediaCandidate for BrowserCandidate {
             }
         }
         if self.attached == Some(current) {
-            let actions = self.ladder.tick(now);
+            let ticked = self.ladder.tick(now);
+            let actions = self.stall.tick(&mut self.ladder, ticked, now, self.watched);
             self.apply_ladder_actions(actions, &mut events);
         }
         let at = self.clock.as_ref().map_or(0, |clock| clock.now_ns());

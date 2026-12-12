@@ -37,6 +37,10 @@ class FakePeer {
   async setRemoteDescription(offer) { await tick(); this.remote = offer.sdp; }
   async createAnswer() { await tick(); return { type: "answer", sdp: `answer to ${this.remote}` }; }
   async setLocalDescription() { await tick(); }
+  async getStats() {
+    await tick();
+    return new Map((this.stats ?? []).map((report, index) => [String(index), report]));
+  }
   setIceState(state) {
     this.iceConnectionState = state;
     this.oniceconnectionstatechange?.();
@@ -353,12 +357,11 @@ test("audio DTLS failure emits non-fatal audio-failed while video DTLS failure g
   videoPeer.connectionState = "failed";
   videoPeer.iceConnectionState = "connected";
   videoPeer.onconnectionstatechange?.();
-  // A failed video peer goes to the ladder (its last rung rebuilds), never to a fatal failure
-  // that would end the session.
-  assert.deepEqual(eventsFor(g), [["ice-failed", "video"]]);
+  // A failed video peer goes to core's recovery, never to a fatal failure that ends the session.
+  assert.deepEqual(eventsFor(g), [["conn-failed", "video"]]);
 });
 
-test("a connection that fails while ICE is only disconnected is an ICE failure, not a fatal DTLS one", async (t) => {
+test("a connection that fails while ICE is only disconnected goes to core's recovery, not a fatal failure", async (t) => {
   // Chrome can move connectionState to `failed` (ICE consent lost) while iceConnectionState still
   // says `disconnected`; the page must take the ICE ladder (ice-failed), never end the session.
   const { g, ws } = session(t);
@@ -372,12 +375,13 @@ test("a connection that fails while ICE is only disconnected is an ICE failure, 
   peer.connectionState = "failed";
   peer.iceConnectionState = "disconnected";
   peer.onconnectionstatechange?.();
-  assert.deepEqual(eventsFor(g), [["ice-failed", "video"]]);
+  // Amendment 110: an early `failed` keeps restart_ice; core's silence watch decides the rebuild.
+  assert.deepEqual(eventsFor(g), [["conn-failed", "video"]]);
 
-  // ICE then reporting `failed` itself is the same failure, told once.
+  // ICE then reporting `failed` itself is the browser's own word on it: rebuild at once.
   clearEvents();
   peer.setIceState("failed");
-  assert.deepEqual(eventsFor(g), []);
+  assert.deepEqual(eventsFor(g), [["ice-failed", "video"]]);
 });
 
 test("a failed video peer is re-armed once it connects again, so a second outage is told too", async (t) => {
@@ -395,7 +399,7 @@ test("a failed video peer is re-armed once it connects again, so a second outage
   peer.onconnectionstatechange?.();
   peer.connectionState = "failed";
   peer.onconnectionstatechange?.();
-  assert.deepEqual(eventsFor(g), [["ice-failed", "video"], ["ice-failed", "video"]]);
+  assert.deepEqual(eventsFor(g), [["conn-failed", "video"], ["conn-failed", "video"]]);
 });
 
 test("a video offer that cannot be negotiated mid-session goes to the ladder; at launch it fails", async (t) => {
@@ -423,4 +427,35 @@ test("a video offer that cannot be negotiated before the stream ever connected i
   await settle();
   assert.ok(eventsFor(g).some((e) => e[0] === "failed" && e[1] === "pipeline"));
   assert.ok(!eventsFor(g).some((e) => e[0] === "ice-failed"));
+});
+
+test("each stats sample reports the video peer's media count: RTP, sender reports and input replies", async (t) => {
+  const { g, ws } = session(t);
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 initial" });
+  await settle();
+  const peer = peers.at(-1);
+  peer.stats = [
+    { type: "inbound-rtp", kind: "video", packetsReceived: 1200, framesDecoded: 600, timestamp: 1 },
+    { type: "remote-outbound-rtp", kind: "video", reportsSent: 7 },
+  ];
+  clearEvents();
+  t.mock.timers.tick(500);
+  await settle();
+  const media = eventsFor(g).filter((e) => e[0] === "media");
+  assert.deepEqual(media.at(-1), ["media", 1207, true]);
+
+  // The same count when nothing arrives: core's watch sees no advance.
+  clearEvents();
+  t.mock.timers.tick(500);
+  await settle();
+  assert.deepEqual(eventsFor(g).filter((e) => e[0] === "media").at(-1), ["media", 1207, true]);
+
+  // A hidden page is not watched for stalls.
+  const prev = globalThis.document.visibilityState;
+  globalThis.document.visibilityState = "hidden";
+  t.after(() => { globalThis.document.visibilityState = prev; });
+  clearEvents();
+  t.mock.timers.tick(500);
+  await settle();
+  assert.deepEqual(eventsFor(g).filter((e) => e[0] === "media").at(-1), ["media", 1207, false]);
 });
