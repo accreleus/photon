@@ -334,7 +334,7 @@ test("devsignal query parameter is ignored and never rewrites the signaling URL"
   assert.equal(ws.url, "wss://host/s");
 });
 
-test("audio DTLS failure emits non-fatal audio-failed while video DTLS failure emits failed", async (t) => {
+test("audio DTLS failure emits non-fatal audio-failed while video DTLS failure goes to the ICE ladder", async (t) => {
   const { g, ws } = session(t);
   ws.receive({ type: "offer", pc: "video", sdp: "v=0 video" });
   ws.receive({ type: "offer", pc: "audio", sdp: "v=0 audio" });
@@ -353,5 +353,74 @@ test("audio DTLS failure emits non-fatal audio-failed while video DTLS failure e
   videoPeer.connectionState = "failed";
   videoPeer.iceConnectionState = "connected";
   videoPeer.onconnectionstatechange?.();
-  assert.ok(eventsFor(g).some((e) => e[0] === "failed" && e[1] === "transport"), "video DTLS failure stays fatal");
+  // A failed video peer goes to the ladder (its last rung rebuilds), never to a fatal failure
+  // that would end the session.
+  assert.deepEqual(eventsFor(g), [["ice-failed", "video"]]);
+});
+
+test("a connection that fails while ICE is only disconnected is an ICE failure, not a fatal DTLS one", async (t) => {
+  // Chrome can move connectionState to `failed` (ICE consent lost) while iceConnectionState still
+  // says `disconnected`; the page must take the ICE ladder (ice-failed), never end the session.
+  const { g, ws } = session(t);
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 initial" });
+  await settle();
+  const peer = peers.at(-1);
+  peer.setIceState("connected");
+  peer.setIceState("disconnected");
+  clearEvents();
+
+  peer.connectionState = "failed";
+  peer.iceConnectionState = "disconnected";
+  peer.onconnectionstatechange?.();
+  assert.deepEqual(eventsFor(g), [["ice-failed", "video"]]);
+
+  // ICE then reporting `failed` itself is the same failure, told once.
+  clearEvents();
+  peer.setIceState("failed");
+  assert.deepEqual(eventsFor(g), []);
+});
+
+test("a failed video peer is re-armed once it connects again, so a second outage is told too", async (t) => {
+  const { g, ws } = session(t);
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 initial" });
+  await settle();
+  const peer = peers.at(-1);
+  peer.setIceState("connected");
+  clearEvents();
+
+  peer.connectionState = "failed";
+  peer.iceConnectionState = "disconnected";
+  peer.onconnectionstatechange?.();
+  peer.connectionState = "connected";
+  peer.onconnectionstatechange?.();
+  peer.connectionState = "failed";
+  peer.onconnectionstatechange?.();
+  assert.deepEqual(eventsFor(g), [["ice-failed", "video"], ["ice-failed", "video"]]);
+});
+
+test("a video offer that cannot be negotiated mid-session goes to the ladder; at launch it fails", async (t) => {
+  const { g, ws } = session(t);
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 initial" });
+  await settle();
+  const peer = peers.at(-1);
+  peer.setIceState("connected");
+  clearEvents();
+
+  peer.setRemoteDescription = async () => { throw new Error("InvalidStateError"); };
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 restart" });
+  await settle();
+  assert.deepEqual(eventsFor(g).filter((e) => e[0] === "ice-failed" || e[0] === "failed"), [["ice-failed", "video"]]);
+});
+
+test("a video offer that cannot be negotiated before the stream ever connected is a launch failure", async (t) => {
+  const { g, ws } = session(t);
+  const Orig = globalThis.RTCPeerConnection;
+  globalThis.RTCPeerConnection = class extends Orig {
+    async setRemoteDescription() { throw new Error("bad sdp"); }
+  };
+  t.after(() => { globalThis.RTCPeerConnection = Orig; });
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 broken" });
+  await settle();
+  assert.ok(eventsFor(g).some((e) => e[0] === "failed" && e[1] === "pipeline"));
+  assert.ok(!eventsFor(g).some((e) => e[0] === "ice-failed"));
 });
