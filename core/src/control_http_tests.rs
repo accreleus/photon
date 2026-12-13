@@ -37,6 +37,9 @@ enum Framing {
         limit: usize,
         written: Arc<AtomicUsize>,
     },
+    /// `Content-Length` claims more than `body`, which is written and then the connection
+    /// closes: the status arrived, the body did not.
+    Truncated { claimed: usize },
 }
 
 impl Reply {
@@ -218,8 +221,14 @@ fn serve_one(stream: &mut impl ReadWrite, handler: &Handler, log: &Mutex<Vec<Str
 
     let reply = handler(&method, &path);
     let mut response = format!("HTTP/1.1 {} Test\r\nConnection: close\r\n", reply.status);
-    if matches!(reply.framing, Framing::Length) {
-        response.push_str(&format!("Content-Length: {}\r\n", reply.body.len()));
+    match reply.framing {
+        Framing::Length => {
+            response.push_str(&format!("Content-Length: {}\r\n", reply.body.len()));
+        }
+        Framing::Truncated { claimed } => {
+            response.push_str(&format!("Content-Length: {claimed}\r\n"));
+        }
+        Framing::Close | Framing::Endless { .. } => {}
     }
     for (name, value) in &reply.headers {
         response.push_str(&format!("{name}: {value}\r\n"));
@@ -228,7 +237,7 @@ fn serve_one(stream: &mut impl ReadWrite, handler: &Handler, log: &Mutex<Vec<Str
     let _ = stream.write_all(response.as_bytes());
     if method != "HEAD" {
         match &reply.framing {
-            Framing::Length | Framing::Close => {
+            Framing::Length | Framing::Close | Framing::Truncated { .. } => {
                 let _ = stream.write_all(&reply.body);
             }
             Framing::Endless { limit, written } => {
@@ -898,4 +907,43 @@ fn a_failed_review_is_described_the_same_in_every_shell() {
         ReviewError::NotHttps.line(),
         ReviewError::NotHttps.to_string()
     );
+}
+
+// --- a status without its body -------------------------------------------------------------
+
+fn truncated(status: u16) -> Handler {
+    Arc::new(move |_, _| Reply {
+        status,
+        headers: Vec::new(),
+        body: b"{\"error\":".to_vec(),
+        framing: Framing::Truncated { claimed: 4096 },
+    })
+}
+
+/// A `503` whose body was cut off is the server answering, not an unreachable server: the
+/// server-held launch wait counts it as contact (Photon #101).
+#[test]
+fn an_error_status_whose_body_is_lost_is_still_the_server_answering() {
+    let identity = Identity::new("photon.test");
+    let server = Server::https(&identity, truncated(503));
+    let transport = ControlTransport::new(&server.https_url(), &pinned(&identity)).unwrap();
+    let response = transport
+        .execute(get("/v1/sessions/x"))
+        .expect("the status is the answer");
+    assert_eq!(response.status, 503);
+    assert!(transport.last_failure().is_none());
+}
+
+/// A success status whose body was cut off is a response that could not be read, not an
+/// unreachable server.
+#[test]
+fn a_success_status_whose_body_is_lost_is_not_an_unreachable_server() {
+    let identity = Identity::new("photon.test");
+    let server = Server::https(&identity, truncated(200));
+    let transport = ControlTransport::new(&server.https_url(), &pinned(&identity)).unwrap();
+    let error = transport
+        .execute(get("/v1/sessions/x"))
+        .expect_err("the body is incomplete");
+    assert!(matches!(error, ApiError::Decode(_)), "{error:?}");
+    assert!(transport.last_failure().is_none());
 }

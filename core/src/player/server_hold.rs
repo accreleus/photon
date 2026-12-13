@@ -2,27 +2,41 @@
 //!
 //! While the server reports a launching session `assigned` or `starting`, it is preparing the
 //! host: the launch waits on the server, not on a client rung. The server ends the wait itself
-//! (`running`, `stopping` or an end state). The client keeps two guards for the cases where that
-//! answer can no longer come, or never will:
+//! (`running`, `stopping` or an end state), and it owns the session's lifecycle (ADR-0006): it
+//! fails a session past `start_timeout_s` and ends an abandoned peer on its idle window. So the
+//! client's guards below end a held launch **locally only**, never with a `DELETE`. They cover
+//! the cases where the server's answer can no longer come, or never will:
 //!
-//! - **Lost contact.** [`MIN_UNANSWERED_READS`] session reads in a row got no HTTP response at
-//!   all (connect, TLS, timeout), the first of them at least [`SILENCE_GUARD`] ago. Silence is
-//!   counted by what the requests got back, never by how far apart the heartbeats were: a
-//!   heartbeat slowed by the client's own blocked requests and an app that was suspended are
-//!   judged the same way. Any HTTP response is contact, a `429` or a `5xx` included.
+//! - **Lost contact.** [`MIN_UNANSWERED_READS`] session reads in a row got no usable answer, the
+//!   first of them at least [`SILENCE_GUARD`] ago. No usable answer: no HTTP response at all
+//!   (connect, TLS, pin, timeout), or a `403` refusal, which says nothing about the session's
+//!   state. Silence is counted by what the requests got back, never by how far apart the
+//!   heartbeats were, with one exception: a gap between heartbeats longer than [`RESUME_GAP`] is
+//!   an app that was suspended, not a client blocked on its own requests, and it starts the count
+//!   again. Any other HTTP response is contact, a `429` or a `5xx` included, and so is a response
+//!   whose status arrived but whose body did not.
+//! - **Refused credentials.** A `401` on a session read: the token is dead, so the client can
+//!   never learn the session's state again. Ends the launch at once.
 //! - **Ceiling.** The hold has lasted longer than the server's own budgets allow plus
 //!   [`HOLD_MARGIN`], measured on the monotonic clock from when the hold began, whatever the
 //!   heartbeats did in between.
 //!
-//! The player feeds it every session read's outcome and asks for a [`HoldVerdict`] only after that
-//! heartbeat's read has been applied, so a server that recovered in time is never judged on state
-//! from before its answer.
+//! The player feeds it every session read's outcome and every heartbeat, and asks for a
+//! [`HoldVerdict`] only after that heartbeat's read has been applied, so a server that recovered
+//! in time is never judged on state from before its answer. The verdict is asked for in every
+//! phase of a launch that has not yet played, whatever the phase; once the first frame is up the
+//! hold no longer applies.
 
 use crate::timing::Duration;
 
 /// The server's start watchdog when a record does not carry `budgets.start_timeout_s` (an older
 /// server's default).
 pub(super) const FALLBACK_START_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// The longest start watchdog the client takes from a server. The value is the server's, and an
+/// absurd one (`u64::MAX`) must not disable the ceiling: no host boot is worth a launch screen
+/// longer than this.
+pub(super) const MAX_START_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// Margin over the server's own start watchdog before the client gives up on a server-held wait.
 ///
@@ -42,20 +56,35 @@ pub(super) const SILENCE_GUARD: Duration = Duration::from_secs(45);
 /// evidence, and an app resuming from the background gets more than one read to reconnect.
 pub(super) const MIN_UNANSWERED_READS: u32 = 3;
 
+/// A gap between two heartbeats longer than this is a suspend and resume, not a slow heartbeat.
+///
+/// An awake client's heartbeat can be late only by the requests it blocks on: a session read and
+/// a signaling mint, [`crate::control_http::REQUEST_TIMEOUT`] (30 s) each. Past both, plus slack,
+/// the process was not running. Silence from before a resume says nothing about the connection
+/// after it, so the count starts again.
+pub(super) const RESUME_GAP: Duration = Duration::from_secs(75);
+
 /// The server-held wait of one launch.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct ServerHold {
     /// The last record the server answered with reads `assigned` or `starting`.
     holding: bool,
     /// When the hold began, on the monotonic clock. Kept across `assigned` → `starting`, so the
     /// ceiling bounds the whole wait.
     started_ms: Option<u64>,
-    /// The longest hold the server's own budgets allow, plus [`HOLD_MARGIN`].
+    /// The longest hold the server's own budgets allow, plus [`HOLD_MARGIN`]: from the latest
+    /// record, clamped.
     ceiling_ms: u64,
-    /// Session reads in a row that got no HTTP response.
+    /// Session reads in a row that got no usable answer.
     unanswered_reads: u32,
     /// When the first of those reads failed, on the monotonic clock.
     unanswered_since_ms: Option<u64>,
+    /// What the last of those reads failed with: a TLS or pin refusal, a timeout, a `403`.
+    last_failure: Option<String>,
+    /// A session read was refused for its credentials (`401`).
+    unauthorized: bool,
+    /// The previous heartbeat, on the monotonic clock.
+    last_tick_ms: Option<u64>,
 }
 
 /// What the hold says about the launch on this heartbeat.
@@ -63,10 +92,12 @@ pub(super) struct ServerHold {
 pub(super) enum HoldVerdict {
     /// The server is not holding the launch: the client's own rungs time it.
     NotHeld,
-    /// The server holds the launch and neither guard has tripped.
+    /// The server holds the launch and no guard has tripped.
     Waiting,
-    /// No answer from the server for `silent_ms`.
+    /// No usable answer from the server for `silent_ms`.
     LostContact { silent_ms: u64 },
+    /// The server refused this client's credentials on a session read.
+    Unauthorized,
     /// The server has held the launch for `held_ms`, past its own budgets.
     PastCeiling { held_ms: u64 },
 }
@@ -88,6 +119,23 @@ impl ServerHold {
         self.holding
     }
 
+    /// What the last read that got no usable answer failed with, for the user.
+    pub(super) fn last_failure(&self) -> Option<&str> {
+        self.last_failure.as_deref()
+    }
+
+    /// A heartbeat at `now_ms`. A gap past [`RESUME_GAP`] since the last one is a resume: the
+    /// silence counted before it is dropped and must accumulate again.
+    pub(super) fn on_tick(&mut self, now_ms: u64) {
+        let resumed = self
+            .last_tick_ms
+            .is_some_and(|last| now_ms.saturating_sub(last) > RESUME_GAP.as_millis() as u64);
+        if resumed {
+            self.end_silence();
+        }
+        self.last_tick_ms = Some(now_ms);
+    }
+
     /// The server answered a session read with a record. `holds`: its state is `assigned` or
     /// `starting`. `start_timeout_ms`: the server's start watchdog, when the record carries it.
     pub(super) fn on_record(
@@ -105,31 +153,50 @@ impl ServerHold {
         self.holding = holds;
         if holds {
             self.started_ms.get_or_insert(now_ms);
-            let start_timeout_ms =
-                start_timeout_ms.unwrap_or(FALLBACK_START_TIMEOUT.as_millis() as u64);
-            let ceiling_ms = start_timeout_ms.saturating_add(HOLD_MARGIN.as_millis() as u64);
-            self.ceiling_ms = self.ceiling_ms.max(ceiling_ms);
+            // The latest record's budget, not the largest ever seen: one absurd value must not
+            // stick for the rest of the launch.
+            let start_timeout_ms = start_timeout_ms
+                .unwrap_or(FALLBACK_START_TIMEOUT.as_millis() as u64)
+                .min(MAX_START_TIMEOUT.as_millis() as u64);
+            self.ceiling_ms = start_timeout_ms + HOLD_MARGIN.as_millis() as u64;
         }
         change
     }
 
-    /// The server answered a request: an HTTP response of any status. The silence run ends.
+    /// The server answered a request: an HTTP response, with or without its body. The silence
+    /// run ends.
     pub(super) fn on_answer(&mut self) {
-        self.unanswered_reads = 0;
-        self.unanswered_since_ms = None;
+        self.end_silence();
     }
 
-    /// A session read got no HTTP response (connect, TLS, timeout).
-    pub(super) fn on_unanswered(&mut self, now_ms: u64) {
+    /// A session read got no HTTP response (connect, TLS, pin, timeout), or a `403` that says
+    /// nothing about the session's state. `failure` is what it failed with.
+    pub(super) fn on_unanswered(&mut self, now_ms: u64, failure: impl Into<String>) {
         self.unanswered_reads = self.unanswered_reads.saturating_add(1);
         self.unanswered_since_ms.get_or_insert(now_ms);
+        self.last_failure = Some(failure.into());
+    }
+
+    /// A session read was refused for its credentials (`401`).
+    pub(super) fn on_unauthorized(&mut self) {
+        self.end_silence();
+        self.unauthorized = true;
+    }
+
+    fn end_silence(&mut self) {
+        self.unanswered_reads = 0;
+        self.unanswered_since_ms = None;
+        self.last_failure = None;
     }
 
     /// Judge the hold at `now_ms`, after this heartbeat's read has been applied. `grace_ms` is a
-    /// `Retry-After` the server granted on the admission rung, honoured by both guards.
+    /// `Retry-After` the server granted on the admission rung, honoured by the timed guards.
     pub(super) fn judge(&self, now_ms: u64, grace_ms: u64) -> HoldVerdict {
         if !self.holding {
             return HoldVerdict::NotHeld;
+        }
+        if self.unauthorized {
+            return HoldVerdict::Unauthorized;
         }
         let silent_ms = self
             .unanswered_since_ms
@@ -204,11 +271,11 @@ mod tests {
     #[test]
     fn silence_needs_enough_unanswered_reads_and_time() {
         let mut hold = held_at(0);
-        hold.on_unanswered(1_000);
-        hold.on_unanswered(2_000);
+        hold.on_unanswered(1_000, "timeout");
+        hold.on_unanswered(2_000, "timeout");
         // Two reads, however long ago, are not enough.
         assert_eq!(hold.judge(100_000, 0), HoldVerdict::Waiting);
-        hold.on_unanswered(3_000);
+        hold.on_unanswered(3_000, "timeout");
         assert_eq!(hold.judge(45_999, 0), HoldVerdict::Waiting);
         assert_eq!(
             hold.judge(46_000, 0),
@@ -221,9 +288,9 @@ mod tests {
         // Each read blocks to its timeout, so the heartbeats are 60 s apart: the silence is
         // measured by the reads' outcomes, not reset by the gaps.
         let mut hold = held_at(0);
-        hold.on_unanswered(60_000);
-        hold.on_unanswered(120_000);
-        hold.on_unanswered(180_000);
+        hold.on_unanswered(60_000, "timeout");
+        hold.on_unanswered(120_000, "timeout");
+        hold.on_unanswered(180_000, "timeout");
         assert_eq!(
             hold.judge(180_000, 0),
             HoldVerdict::LostContact { silent_ms: 120_000 }
@@ -234,10 +301,10 @@ mod tests {
     fn any_answer_ends_the_silence() {
         let mut hold = held_at(0);
         for at in [1_000, 2_000, 3_000] {
-            hold.on_unanswered(at);
+            hold.on_unanswered(at, "timeout");
         }
         hold.on_answer();
-        hold.on_unanswered(50_000);
+        hold.on_unanswered(50_000, "timeout");
         assert_eq!(hold.judge(60_000, 0), HoldVerdict::Waiting);
     }
 
@@ -245,7 +312,7 @@ mod tests {
     fn a_retry_after_grace_extends_both_guards() {
         let mut hold = held_at(0);
         for at in [1_000, 2_000, 3_000] {
-            hold.on_unanswered(at);
+            hold.on_unanswered(at, "timeout");
         }
         assert_eq!(hold.judge(50_000, 10_000), HoldVerdict::Waiting);
         hold.on_answer();
@@ -262,5 +329,81 @@ mod tests {
         assert_eq!(hold.on_record(false, None, 10_000), HoldChange::Released);
         assert!(!hold.is_holding());
         assert_eq!(hold.judge(10_000_000, 0), HoldVerdict::NotHeld);
+    }
+
+    #[test]
+    fn a_huge_start_timeout_is_clamped_and_does_not_stick() {
+        let mut hold = ServerHold::default();
+        hold.on_record(true, Some(u64::MAX), 0);
+        let clamped = MAX_START_TIMEOUT.as_millis() as u64 + HOLD_MARGIN.as_millis() as u64;
+        assert_eq!(hold.judge(clamped - 1, 0), HoldVerdict::Waiting);
+        assert!(matches!(
+            hold.judge(clamped, 0),
+            HoldVerdict::PastCeiling { .. }
+        ));
+        // The next record's own budget replaces it.
+        hold.on_record(true, Some(120_000), 1_000);
+        assert!(matches!(
+            hold.judge(120_000 + 150_000, 0),
+            HoldVerdict::PastCeiling { .. }
+        ));
+    }
+
+    #[test]
+    fn a_resume_drops_the_silence_from_before_it() {
+        let mut hold = held_at(0);
+        hold.on_tick(1_000);
+        hold.on_unanswered(1_000, "timeout");
+        hold.on_tick(2_000);
+        hold.on_unanswered(2_000, "timeout");
+        // Suspended for two minutes; the first read after the resume fails too.
+        hold.on_tick(122_000);
+        hold.on_unanswered(122_000, "timeout");
+        assert_eq!(hold.judge(122_000, 0), HoldVerdict::Waiting);
+        // Silence accumulates again from the resume: three reads and 45 s of it.
+        for at in [123_000, 124_000, 166_000] {
+            hold.on_tick(at);
+            hold.on_unanswered(at, "timeout");
+            assert_eq!(hold.judge(at, 0), HoldVerdict::Waiting, "at {at}");
+        }
+        hold.on_tick(167_000);
+        hold.on_unanswered(167_000, "timeout");
+        assert_eq!(
+            hold.judge(167_000, 0),
+            HoldVerdict::LostContact { silent_ms: 45_000 }
+        );
+    }
+
+    #[test]
+    fn a_blocked_heartbeat_is_not_a_resume() {
+        let mut hold = held_at(0);
+        for at in [60_000, 120_000, 180_000] {
+            hold.on_tick(at);
+            hold.on_unanswered(at, "timeout");
+        }
+        assert!(matches!(
+            hold.judge(180_000, 0),
+            HoldVerdict::LostContact { .. }
+        ));
+    }
+
+    #[test]
+    fn the_last_failure_is_kept_for_the_user_until_an_answer() {
+        let mut hold = held_at(0);
+        hold.on_unanswered(1_000, "timeout");
+        hold.on_unanswered(2_000, "server certificate rejected: pin mismatch");
+        assert_eq!(
+            hold.last_failure(),
+            Some("server certificate rejected: pin mismatch")
+        );
+        hold.on_answer();
+        assert_eq!(hold.last_failure(), None);
+    }
+
+    #[test]
+    fn a_refused_token_ends_the_hold_at_once() {
+        let mut hold = held_at(0);
+        hold.on_unauthorized();
+        assert_eq!(hold.judge(1_000, 0), HoldVerdict::Unauthorized);
     }
 }

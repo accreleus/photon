@@ -1410,7 +1410,7 @@ struct PendingLaunchRetry {
 
 /// The watchdog's per-stage clock. One monotonic milestone per rung, set when the rung is entered
 /// and cleared when it completes, so a stage that never starts can never expire.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct LaunchWatchdog {
     /// When the current stage started, on the policy heartbeat clock.
     stage_started_ms: Option<u64>,
@@ -2187,11 +2187,22 @@ pub enum ControlFailure {
         message: String,
         retryable: bool,
         retry_after_secs: Option<u64>,
-        /// The request got no HTTP response at all (DNS, connect, TLS, timeout): the server was
-        /// not reached. Any status the server answered with, a `429` or a `5xx` included, is
-        /// `false`.
-        unanswered: bool,
+        /// Whether the server answered, and how: see [`ControlReach`].
+        reach: ControlReach,
     },
+}
+
+/// Whether a failed control request reached the server, for the guards that judge a connection
+/// by its answers (the server-held launch wait, amendment 106).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlReach {
+    /// The server answered with an HTTP status, a `429` or a `5xx` included, even if the body
+    /// that followed it was lost.
+    Answered,
+    /// No HTTP response at all (DNS, connect, TLS, pin, timeout): the server was not reached.
+    Unanswered,
+    /// `403`: the server answered, but refused to say anything about the resource.
+    Refused,
 }
 
 impl ControlFailure {
@@ -2201,7 +2212,7 @@ impl ControlFailure {
             message: message.into(),
             retryable,
             retry_after_secs: None,
-            unanswered: false,
+            reach: ControlReach::Answered,
         }
     }
 
@@ -2211,20 +2222,17 @@ impl ControlFailure {
             message: message.into(),
             retryable: true,
             retry_after_secs: None,
-            unanswered: true,
+            reach: ControlReach::Unanswered,
         }
     }
 
-    /// Whether the request got no HTTP response at all: the server was not reached. Every other
-    /// failure is the server answering.
-    pub fn is_unanswered(&self) -> bool {
-        matches!(
-            self,
-            ControlFailure::Other {
-                unanswered: true,
-                ..
-            }
-        )
+    /// Whether, and how, the server answered: see [`ControlReach`]. Every failure but
+    /// [`ControlFailure::Other`] is the server answering.
+    pub fn reach(&self) -> ControlReach {
+        match self {
+            ControlFailure::Other { reach, .. } => *reach,
+            _ => ControlReach::Answered,
+        }
     }
 
     /// The server's requested backoff in whole seconds, when it supplied one.
@@ -5219,6 +5227,9 @@ impl Player {
         if phase == PlaybackPhase::Stopping {
             return self.finish_stop();
         }
+        // A heartbeat long after the last one is a resume: the server-held wait's silence count
+        // starts again (`server_hold::RESUME_GAP`).
+        self.watchdog.server_hold.on_tick(now_monotonic_ms);
         // Before the id check: a launch the server never acknowledged is exactly the case the
         // admission deadline exists for, and it has no session id to poll with. A server-held wait
         // is judged only after this heartbeat's poll (below).
@@ -5254,14 +5265,16 @@ impl Player {
                 self.apply_server_record(record);
             }
             Err(error) => {
-                // Feeds the dead-connection guard on a server-held launch wait: any HTTP
-                // response is the server answering; only a request that got none is silence.
-                if error.is_unanswered() {
-                    self.watchdog
-                        .server_hold
-                        .on_unanswered(self.now_monotonic_ms);
-                } else {
-                    self.watchdog.server_hold.on_answer();
+                // Feeds the server-held launch wait's guards (amendment 106): any HTTP response
+                // is the server answering; a request that got none, or a `403` that says nothing
+                // about the session, is silence; a `401` means the token is dead.
+                let hold = &mut self.watchdog.server_hold;
+                match (&error, error.reach()) {
+                    (ControlFailure::Authentication, _) => hold.on_unauthorized(),
+                    (_, ControlReach::Unanswered | ControlReach::Refused) => {
+                        hold.on_unanswered(self.now_monotonic_ms, error.to_string());
+                    }
+                    (_, ControlReach::Answered) => hold.on_answer(),
                 }
                 let transient = matches!(
                     error,
@@ -5972,17 +5985,21 @@ impl Player {
             self.watchdog.stage_started_ms = None;
             return;
         }
-        let Some(stage) = self.launch_stage() else {
-            // A launch reattaching while the server still prepares the host (amendment 106): the
-            // reattach ladder does not end it (`schedule_next_attempt`), so the server-held guards
-            // must still run here, against the rung the launch was last on.
-            if self.launch_reattach_held_by_server() {
-                if !self.watchdog.fired && pass == WatchdogPass::AfterPoll {
-                    let stage = self.watchdog.last_stage.unwrap_or(LaunchStage::Signaling);
-                    self.advance_server_hold(stage);
-                }
+        // The server-held wait (amendment 106) is judged in every phase of a launch that has not
+        // played yet, whatever the phase: `Connecting`, `Signaling`, a pre-first-frame ICE
+        // recovery (`Reconnecting`), a dropped attach (`Reattaching`), a relay outage
+        // (`HostLost`). Only after this heartbeat's read is in: a server that answered in time is
+        // never judged on what it said before.
+        if pass == WatchdogPass::AfterPoll && !self.watchdog.fired && self.launch_held_by_server() {
+            let stage = self
+                .launch_stage()
+                .or(self.watchdog.last_stage)
+                .unwrap_or(LaunchStage::Admission);
+            if self.advance_server_hold(stage) {
                 return;
             }
+        }
+        let Some(stage) = self.launch_stage() else {
             // Not launching any more. If it got as far as playing, say so: from here on a failure
             // is a mid-session drop, not a launch that never came up.
             if self
@@ -6021,16 +6038,13 @@ impl Player {
             return;
         }
         // The server is preparing the host (`assigned` or `starting`): the wait is the server's,
-        // keyed on its lifecycle state rather than on a client rung (amendment 106). Judged only
-        // once this heartbeat's read is in: a server that answered in time is never judged on
-        // what it said before.
+        // keyed on its lifecycle state rather than on a client rung (amendment 106), and judged
+        // above. The rung's clock is held, so it gets its whole budget once the server reports
+        // `running`.
         if matches!(stage, LaunchStage::Admission | LaunchStage::Signaling)
             && self.watchdog.server_hold.is_holding()
         {
             self.watchdog.stage_started_ms = Some(self.now_monotonic_ms);
-            if pass == WatchdogPass::AfterPoll {
-                self.advance_server_hold(stage);
-            }
             return;
         }
         let Some(started) = self.watchdog.stage_started_ms else {
@@ -6094,11 +6108,11 @@ impl Player {
     }
 
     /// The server-held launch wait (amendment 106): while the server reports the session
-    /// `assigned` or `starting`, the stage clock is held, so the rung gets its whole budget once
-    /// the server reports `running`; the server ends the wait itself with `running`, `stopping` or
-    /// an end state. The client only guards a dead connection to the server and a server wedged
-    /// past its own budgets.
-    fn advance_server_hold(&mut self, stage: LaunchStage) {
+    /// `assigned` or `starting`, the server ends the wait itself with `running`, `stopping` or an
+    /// end state. The client only guards a dead connection to the server, a refused token and a
+    /// server wedged past its own budgets, and a guard that trips ends the launch on this device
+    /// only (ADR-0006: the session is the server's to end). `true` when it ended the launch.
+    fn advance_server_hold(&mut self, stage: LaunchStage) -> bool {
         // A `Retry-After` the server sent is its own backoff on the admission rung: honour it here
         // as the unheld rung does.
         let grace_ms = if stage == LaunchStage::Admission {
@@ -6106,23 +6120,78 @@ impl Player {
         } else {
             0
         };
-        let detail = match self
-            .watchdog
-            .server_hold
-            .judge(self.now_monotonic_ms, grace_ms)
-        {
-            HoldVerdict::NotHeld | HoldVerdict::Waiting => return,
-            HoldVerdict::LostContact { silent_ms } => format!(
-                "lost contact with the server: no session update for {}s while it was preparing \
-                 the host",
-                silent_ms / 1000
+        let hold = &self.watchdog.server_hold;
+        let (kind, retryable, detail) = match hold.judge(self.now_monotonic_ms, grace_ms) {
+            HoldVerdict::NotHeld | HoldVerdict::Waiting => return false,
+            HoldVerdict::LostContact { silent_ms } => {
+                // The concrete failure (a refused certificate or pin, a timeout, a `403`) is the
+                // part the user can act on.
+                let cause = hold
+                    .last_failure()
+                    .map(|failure| format!("; last error: {failure}"))
+                    .unwrap_or_default();
+                (
+                    ProblemKind::Media,
+                    true,
+                    format!(
+                        "lost contact with the server: no session update for {}s while it was \
+                         preparing the host{cause}",
+                        silent_ms / 1000
+                    ),
+                )
+            }
+            HoldVerdict::Unauthorized => (
+                ProblemKind::Authentication,
+                false,
+                "the server no longer accepts this sign-in, so the launch cannot be followed; \
+                 sign in again"
+                    .to_string(),
             ),
-            HoldVerdict::PastCeiling { held_ms } => format!(
-                "the server was still preparing the host {}s after assigning it",
-                held_ms / 1000
+            HoldVerdict::PastCeiling { held_ms } => (
+                ProblemKind::Media,
+                true,
+                format!(
+                    "the server was still preparing the host {}s after assigning it",
+                    held_ms / 1000
+                ),
             ),
         };
-        self.end_timed_out_launch(stage, detail);
+        self.end_held_launch_locally(stage, kind, retryable, detail);
+        true
+    }
+
+    /// End a launch on this device only: no `DELETE`. Used for a launch the server still holds
+    /// (ADR-0006: the server fails a session past its own start watchdog and ends an abandoned
+    /// peer on its idle window) and for one held up by a takeover refusal (amendment 42), whose
+    /// session keeps running for its other peer.
+    fn end_held_launch_locally(
+        &mut self,
+        stage: LaunchStage,
+        kind: ProblemKind,
+        retryable: bool,
+        detail: String,
+    ) {
+        self.watchdog.fired = true;
+        self.launch_retry = None;
+        let mut problem = if self.takeover_retry.iter().any(Option::is_some) {
+            PlayerProblem::new(
+                ProblemKind::TakeoverRateLimited,
+                format!("{detail} after the host refused to hand the stream over to this device"),
+                true,
+            )
+        } else {
+            PlayerProblem::new(
+                kind,
+                format!("the session could not start: {detail}"),
+                retryable,
+            )
+        };
+        problem.launch_failure = Some(LaunchFailure {
+            stage,
+            detail,
+            failure_kind: None,
+        });
+        self.end_stream_locally(problem);
     }
 
     /// End a launch the watchdog timed out. A takeover in progress ends it locally, as the
@@ -6131,18 +6200,7 @@ impl Player {
         // A launch held up by a takeover refusal (amendment 42) ends here without releasing the
         // session, which "keeps running": the host refused this device's peer, not the session.
         if self.takeover_retry.iter().any(Option::is_some) {
-            self.watchdog.fired = true;
-            let mut problem = PlayerProblem::new(
-                ProblemKind::TakeoverRateLimited,
-                format!("{detail} after the host refused to hand the stream over to this device"),
-                true,
-            );
-            problem.launch_failure = Some(LaunchFailure {
-                stage,
-                detail,
-                failure_kind: None,
-            });
-            return self.end_stream_locally(problem);
+            return self.end_held_launch_locally(stage, ProblemKind::Media, true, detail);
         }
         // A watchdog timeout: a different host, a settled queue or a transient stall could all
         // make the next attempt work.
@@ -6904,7 +6962,7 @@ impl Player {
             // broken launch. The attach stays pending on the ladder's longest backoff; the
             // server's state, the dead-connection guard or the hold ceiling ends it
             // (`advance_server_hold`).
-            if launch_stage.is_some() && self.launch_reattach_held_by_server() {
+            if launch_stage.is_some() && self.launch_held_by_server() {
                 if let Some(session) = self.state.session.as_mut() {
                     session.reconnect_attempt = MAX_REATTACH_ATTEMPTS;
                 }
@@ -7485,18 +7543,18 @@ impl Player {
         false
     }
 
-    /// A launch (never played) reattaching while the server reports the session `assigned` or
-    /// `starting`: the host is not up yet, so the server, not the reattach ladder, decides. Both
-    /// ladders count: a dropped attach (`Reattaching`) and a relay outage (`4500`, `HostLost`).
-    fn launch_reattach_held_by_server(&self) -> bool {
+    /// A launch that has not played yet while the last record the server answered with reads
+    /// `assigned` or `starting`, whatever the phase: the host is not up yet, so the session is the
+    /// server's to end (amendment 106, ADR-0006). No automatic path releases it, and the client's
+    /// own ladders do not end it; the server-held guards (`advance_server_hold`) bound it.
+    fn launch_held_by_server(&self) -> bool {
         self.watchdog.server_hold.is_holding()
             && !self.watchdog.ever_played
-            && self.state.session.as_ref().is_some_and(|session| {
-                matches!(
-                    session.phase,
-                    PlaybackPhase::Reattaching | PlaybackPhase::HostLost
-                )
-            })
+            && self
+                .state
+                .session
+                .as_ref()
+                .is_some_and(|session| session.phase.is_live())
     }
 
     /// Follow the server's lifecycle state for the launch watchdog (amendment 106). `assigned`
@@ -8297,7 +8355,13 @@ impl Player {
     }
 
     /// End the stream, release the server slot, and show `problem` as the reason.
+    ///
+    /// Not while the server still holds the launch (`assigned` or `starting`, never played): that
+    /// session is the server's to end (ADR-0006), so the stream ends on this device only.
     fn end_active_stream(&mut self, mut problem: PlayerProblem) {
+        if self.launch_held_by_server() {
+            return self.end_stream_locally(problem);
+        }
         self.release_held_input();
         self.shutdown_media();
         let session_id = self.state.session.as_ref().and_then(|session| session.id);
@@ -9923,7 +9987,11 @@ fn api_error_status(error: &ApiError) -> String {
 
 fn map_api_error(error: ApiError) -> ControlFailure {
     let retry_after_secs = error.retry_after_secs();
-    let unanswered = matches!(error, ApiError::Transport(_));
+    let reach = match error {
+        ApiError::Transport(_) => ControlReach::Unanswered,
+        ApiError::Forbidden => ControlReach::Refused,
+        _ => ControlReach::Answered,
+    };
     let message = error.to_string();
     match error {
         ApiError::Unauthorized | ApiError::NotAuthenticated => ControlFailure::Authentication,
@@ -9987,14 +10055,14 @@ fn map_api_error(error: ApiError) -> ControlFailure {
                 message,
                 retryable: true,
                 retry_after_secs,
-                unanswered,
+                reach,
             }
         }
         _ => ControlFailure::Other {
             message,
             retryable: false,
             retry_after_secs,
-            unanswered: false,
+            reach,
         },
     }
 }

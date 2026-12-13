@@ -23,8 +23,8 @@ use quasar_client_core::media_candidate::{
 };
 use quasar_client_core::player::{
     microphone_still_present, next_playback_phase, AuthenticationState, ControlFailure,
-    ControlPlane, HealthSample, HighlightItem, HighlightReason, HighlightsState, HostHold,
-    LaunchFailure, LaunchIntent, LaunchPolicy, LaunchResult, LaunchStage, LibraryItem,
+    ControlPlane, ControlReach, HealthSample, HighlightItem, HighlightReason, HighlightsState,
+    HostHold, LaunchFailure, LaunchIntent, LaunchPolicy, LaunchResult, LaunchStage, LibraryItem,
     LibraryItemKind, LibraryState, PlaybackEvent, PlaybackPhase, Player, PlayerAction, PlayerCodec,
     ProblemKind, ProfileOption, ProfilesState, ServerSessionState, SessionEndReason, SessionRecord,
     SessionToken, SignInResult, SignalingCoordinates, StreamDescription, StreamTelemetry,
@@ -2140,7 +2140,7 @@ fn a_mint_refused_while_the_control_plane_restarts_leaves_no_problem_once_it_pla
         message: "server error 503 (agent_not_connected)".into(),
         retryable: true,
         retry_after_secs: None,
-        unanswered: false,
+        reach: ControlReach::Answered,
     });
     rig.tick(2_600);
     assert!(armed.lock().unwrap().mint.is_none(), "the mint consumed it");
@@ -3462,7 +3462,7 @@ fn agent_not_connected() -> ControlFailure {
         message: "agent_not_connected".into(),
         retryable: true,
         retry_after_secs: None,
-        unanswered: false,
+        reach: ControlReach::Answered,
     }
 }
 
@@ -6075,7 +6075,7 @@ fn a_status_poll_that_fails_once_raises_a_problem_the_next_answer_clears() {
         message: "server error 503 (agent_not_connected)".into(),
         retryable: true,
         retry_after_secs: None,
-        unanswered: false,
+        reach: ControlReach::Answered,
     }));
     control
         .sessions
@@ -6107,7 +6107,7 @@ fn a_status_poll_refused_for_good_keeps_its_problem() {
         message: "refused".into(),
         retryable: false,
         retry_after_secs: None,
-        unanswered: false,
+        reach: ControlReach::Answered,
     }));
     control
         .sessions
@@ -9551,7 +9551,7 @@ fn a_server_asking_for_patience_is_not_a_dead_connection() {
                     message: "rate limited".into(),
                     retryable: true,
                     retry_after_secs: Some(5),
-                    unanswered: false,
+                    reach: ControlReach::Answered,
                 },
             ),
     );
@@ -9668,7 +9668,7 @@ fn a_dead_server_connection_still_fails_a_server_held_launch() {
                     message: "the control plane is unreachable".into(),
                     retryable: true,
                     retry_after_secs: None,
-                    unanswered: true,
+                    reach: ControlReach::Unanswered,
                 },
             ),
     );
@@ -9896,6 +9896,229 @@ fn a_rate_limit_without_retry_after_is_contact_not_silence() {
     }
 }
 
+/// Tick a held launch every `step` ms from `now` until it fails or `until`; the time it ended.
+fn tick_until_failed(rig: &mut Rig, mut now: u64, step: u64, until: u64) -> u64 {
+    while now < until && launch_failure(rig).is_none() {
+        now += step;
+        rig.tick(now);
+    }
+    now
+}
+
+#[test]
+fn a_held_launch_in_a_pre_first_frame_ice_recovery_still_reaches_the_ceiling() {
+    // An ICE blip before the first frame puts the launch in `Reconnecting`. The server-held wait
+    // is judged in every phase before the first frame, so the ceiling still ends it, locally.
+    let mut rig = held_launch(
+        FakeControl::new().with_sessions(std::iter::repeat_n(ServerSessionState::Assigned, 400)),
+    );
+    rig.tick(1_000);
+    rig.media.emit([CandidateEvent::Interrupted {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(2_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+    let ended = tick_until_failed(&mut rig, 2_000, 5_000, 600_000);
+    let failure = launch_failure(&rig).expect("the ceiling ends a launch in `Reconnecting`");
+    assert!(ended <= 250_000, "ended at {ended}ms");
+    assert!(
+        failure.detail.contains("still preparing the host"),
+        "{}",
+        failure.detail
+    );
+    assert!(rig.phase().is_terminal());
+    assert!(
+        rig.control.lock().unwrap().stops.is_empty(),
+        "a launch the server still holds is the server's to end (ADR-0006): no DELETE"
+    );
+}
+
+#[test]
+fn a_relay_outage_on_the_silence_deadline_after_a_takeover_refusal_never_releases_the_session() {
+    // The host refused this device's peer (amendment 42), the control plane went silent, and a
+    // `4500` lands on the very heartbeat the silence guard trips. The `4500` clears the takeover
+    // retry before the guard is judged; the guard must still end the launch on this device only.
+    let mut rig = held_launch(
+        FakeControl::new()
+            .with_sessions([ServerSessionState::Assigned])
+            .with_session_failures(64, unreachable_server()),
+    );
+    rig.tick(100);
+    rig.media.emit([CandidateEvent::SdpObserved {
+        peer: PeerConnection::Video,
+        role: SdpRole::HostOffer,
+        signature: video_signature("H264"),
+    }]);
+    // The first unanswered read.
+    rig.tick(200);
+    rate_limited(&mut rig, PeerConnection::Video, 300);
+    let mut now = 300;
+    while now < 45_200 {
+        now += 5_000;
+        if now >= 45_200 {
+            rig.media
+                .emit([CandidateEvent::CloseObserved { code: 4500 }]);
+        }
+        rig.tick(now);
+    }
+    let failure = launch_failure(&rig).expect("the silence guard ends the launch");
+    assert!(
+        failure.detail.contains("lost contact"),
+        "{}",
+        failure.detail
+    );
+    assert!(rig.phase().is_terminal());
+    assert!(
+        rig.control.lock().unwrap().stops.is_empty(),
+        "the session keeps running for its other peer, and the server owns it: no DELETE"
+    );
+}
+
+#[test]
+fn silence_from_before_a_suspend_does_not_add_to_a_failed_read_after_the_resume() {
+    // Two unanswered reads, then the app is suspended for two minutes; the first read after the
+    // resume fails too. That is one blip after a resume, not 45s of silence.
+    let mut rig = held_launch(
+        FakeControl::new()
+            .with_sessions([ServerSessionState::Assigned])
+            .with_session_failures(400, unreachable_server()),
+    );
+    rig.tick(1_000);
+    rig.tick(2_000);
+    rig.tick(3_000);
+    rig.tick(123_000);
+    assert!(
+        launch_failure(&rig).is_none(),
+        "one failed read after a resume ended the launch: {:?}",
+        launch_failure(&rig)
+    );
+    // Silence accumulates again from the resume, and the guard still trips on it.
+    let mut now = 123_000;
+    while now < 167_000 {
+        now += 1_000;
+        rig.tick(now);
+        assert!(launch_failure(&rig).is_none(), "failed at {now}ms");
+    }
+    rig.tick(168_000);
+    let failure = launch_failure(&rig).expect("silence after the resume still trips the guard");
+    assert!(
+        failure.detail.contains("lost contact"),
+        "{}",
+        failure.detail
+    );
+    assert!(rig.control.lock().unwrap().stops.is_empty());
+}
+
+#[test]
+fn lost_contact_reports_the_last_concrete_failure() {
+    // A refused pin counts as no answer, and it is what the user can act on: the guard says so
+    // rather than only "lost contact".
+    let mut rig = held_launch(
+        FakeControl::new()
+            .with_sessions([ServerSessionState::Assigned])
+            .with_session_failures(
+                64,
+                ControlFailure::unreachable(
+                    "server certificate rejected: the presented leaf does not match the pin",
+                ),
+            ),
+    );
+    rig.tick(1_000);
+    tick_until_failed(&mut rig, 1_000, 5_000, 120_000);
+    let failure = launch_failure(&rig).expect("the guard ends the launch");
+    assert!(
+        failure.detail.contains("server certificate rejected"),
+        "{}",
+        failure.detail
+    );
+    assert!(rig.control.lock().unwrap().stops.is_empty());
+}
+
+#[test]
+fn a_refused_token_during_a_held_launch_ends_it_at_once() {
+    // A `401` on the session read: the token is dead, so the launch can never learn the server's
+    // state again. It ends now, as an authentication failure, not at the ceiling.
+    let mut rig = held_launch(
+        FakeControl::new()
+            .with_sessions([ServerSessionState::Assigned])
+            .with_session_failures(64, ControlFailure::Authentication),
+    );
+    rig.tick(1_000);
+    rig.tick(2_000);
+    let problem = rig.player.state().problem.clone().expect("a problem");
+    assert_eq!(problem.kind, ProblemKind::Authentication, "{problem:?}");
+    assert!(problem.launch_failure.is_some(), "{problem:?}");
+    assert!(rig.phase().is_terminal());
+    assert!(rig.control.lock().unwrap().stops.is_empty());
+}
+
+#[test]
+fn persistent_forbidden_reads_end_a_held_launch_with_the_refusal() {
+    // A `403` on the session read says nothing about the session's state: repeated, it is the
+    // same as silence, and the user is told the server refused.
+    let mut rig = held_launch(
+        FakeControl::new()
+            .with_sessions([ServerSessionState::Assigned])
+            .with_session_failures(
+                64,
+                ControlFailure::Other {
+                    message: "forbidden".into(),
+                    retryable: false,
+                    retry_after_secs: None,
+                    reach: ControlReach::Refused,
+                },
+            ),
+    );
+    rig.tick(1_000);
+    let ended = tick_until_failed(&mut rig, 1_000, 5_000, 120_000);
+    let failure = launch_failure(&rig).expect("persistent refusals end the launch");
+    assert!(ended < 60_000, "ended at {ended}ms");
+    assert!(failure.detail.contains("forbidden"), "{}", failure.detail);
+    assert!(rig.control.lock().unwrap().stops.is_empty());
+}
+
+#[test]
+fn an_absurd_server_start_timeout_does_not_disable_the_hold_ceiling() {
+    use quasar_client_core::player::lifecycle::{Budgets, Reconnectable};
+    use quasar_client_core::player::{RecordLaunch, SessionLifecycle};
+    let held = || SessionRecord {
+        launch: RecordLaunch {
+            lifecycle: Some(SessionLifecycle {
+                revision: 1,
+                generation: 1,
+                last_swap: None,
+                launch_phase: None,
+                ready_to_reveal: false,
+                reveal_reason: None,
+                needs_user: None,
+                end_reason: None,
+                failure_code: None,
+                reconnectable: Reconnectable {
+                    signaling: true,
+                    transport: false,
+                },
+                budgets: Budgets {
+                    start_timeout_s: u64::MAX,
+                    ..Budgets::default()
+                },
+            }),
+            ..RecordLaunch::default()
+        },
+        ..record(ServerSessionState::Starting)
+    };
+    let mut rig = held_launch(FakeControl::new().with_session_reads((0..400).map(|_| Ok(held()))));
+    rig.tick(1_000);
+    let ended = tick_until_failed(&mut rig, 1_000, 10_000, 3_600_000);
+    let failure = launch_failure(&rig).expect("the ceiling is clamped, not disabled");
+    assert!(ended <= 1_100_000, "ended at {ended}ms");
+    assert!(
+        failure.detail.contains("still preparing the host"),
+        "{}",
+        failure.detail
+    );
+    assert!(rig.control.lock().unwrap().stops.is_empty());
+}
+
 #[test]
 fn a_capacity_refusal_with_a_backoff_lands_on_the_capacity_card() {
     // `503 capacity_exhausted` arrives as a typed `LaunchError` on the launch endpoint, but as a
@@ -9906,7 +10129,7 @@ fn a_capacity_refusal_with_a_backoff_lands_on_the_capacity_card() {
         message: "capacity_exhausted".into(),
         retryable: true,
         retry_after_secs: Some(30),
-        unanswered: false,
+        reach: ControlReach::Answered,
     })));
     rig.launch();
 
@@ -9925,7 +10148,7 @@ fn a_failure_without_a_backoff_hint_is_not_a_refusal() {
             message: "the control plane is unreachable".into(),
             retryable: true,
             retry_after_secs: None,
-            unanswered: false,
+            reach: ControlReach::Answered,
         },
         ControlFailure::other("bad gateway", false),
     ] {
@@ -10414,7 +10637,7 @@ fn problems_reach_the_bundle_as_they_were_raised() {
         message: "no capacity right now".into(),
         retryable: true,
         retry_after_secs: None,
-        unanswered: false,
+        reach: ControlReach::Answered,
     }));
     let mut rig = Rig::signed_in(control);
     rig.launch();
