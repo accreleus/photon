@@ -810,6 +810,9 @@ export function toggleFullscreen(doc) {
   return "enter";
 }
 
+/** Controllers already reported as unreadable (warned once each). */
+const unmappedPads = new Set();
+
 /**
  * The Gamepad API's pads as core reads them: connected pads with the W3C "standard" mapping
  * (others have no known layout), each `{ index, id, buttons, axes }` with button values `0..1`.
@@ -817,7 +820,15 @@ export function toggleFullscreen(doc) {
 export function gamepadReport(pads) {
   const report = [];
   for (const pad of Array.from(pads ?? [])) {
-    if (!pad || pad.connected === false || pad.mapping !== "standard") continue;
+    if (!pad || pad.connected === false) continue;
+    if (pad.mapping !== "standard") {
+      const id = String(pad.id ?? "");
+      if (!unmappedPads.has(id)) {
+        unmappedPads.add(id);
+        console.warn("photon-web: a controller with no standard layout is not read:", id);
+      }
+      continue;
+    }
     report.push({
       index: pad.index,
       id: String(pad.id ?? ""),

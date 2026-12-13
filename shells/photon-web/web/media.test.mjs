@@ -487,6 +487,21 @@ test("only connected standard-mapping pads are reported, with button values and 
   assert.deepEqual(gamepadReport(undefined), []);
 });
 
+test("a pad with no standard layout is named once in the console, not on every poll", async () => {
+  const { gamepadReport } = await import("./media.js");
+  const warned = [];
+  const warn = console.warn;
+  console.warn = (...args) => warned.push(args.join(" "));
+  try {
+    const odd = { index: 0, id: "Generic USB Joystick", connected: true, mapping: "", buttons: [], axes: [] };
+    gamepadReport([odd]);
+    gamepadReport([odd]);
+  } finally {
+    console.warn = warn;
+  }
+  assert.equal(warned.filter((line) => line.includes("Generic USB Joystick")).length, 1);
+});
+
 test("full screen is asked of the page's root, and left when the page is already in it", async () => {
   const { toggleFullscreen } = await import("./media.js");
   const asked = [];
