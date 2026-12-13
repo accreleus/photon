@@ -833,6 +833,7 @@ export function toggleFullscreen(doc) {
 export function keyboardLocker(keyboard, warn = (...args) => console.warn(...args)) {
   let wanted = false;
   let warned = false;
+  let latest = 0;
   const refused = (error) => {
     wanted = false;
     if (warned) return;
@@ -855,6 +856,9 @@ export function keyboardLocker(keyboard, warn = (...args) => console.warn(...arg
         }
         return "released";
       }
+      // Each lock request is told apart: a request that a later one replaced may still settle,
+      // in either order, and only the newest request's refusal is a refusal.
+      const request = ++latest;
       let asked;
       try {
         asked = api.lock(["Escape"]);
@@ -872,8 +876,9 @@ export function keyboardLocker(keyboard, warn = (...args) => console.warn(...arg
           }
         },
         (error) => {
-          // An unlock while the lock was pending aborts it: that is ours, not a refusal.
-          if (wanted) refused(error);
+          // An unlock while the lock was pending aborts it, and a replaced request may be
+          // rejected after its successor started: neither is a refusal.
+          if (request === latest && wanted) refused(error);
         },
       );
       return "locking";
