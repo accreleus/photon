@@ -975,3 +975,77 @@ fn the_stream_is_silent_under_the_loader_and_heard_from_the_handoff() {
     rig.model.tick();
     assert_eq!(holds(&runtime, false), 1, "once");
 }
+
+/// #73: ⌘Return on a library tile while the session before it is still stopping. The press waits
+/// behind it under its loader while core still reports the earlier session (`Playing`): what the
+/// screen shows is the press's loader, so End session there would be its Cancel. Once the earlier
+/// session has gone the press launches its own game, and ending that session goes back to the
+/// library, never to the game's page.
+#[test]
+fn a_tile_play_queued_behind_a_stopping_session_ends_back_on_the_library() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+    rig.model.navigate(Route::Library);
+    let session = |app: u128, launch: u64, phase: PlaybackPhase| {
+        let progress = match phase {
+            PlaybackPhase::Starting => LaunchProgress::default(),
+            _ => all_signals(),
+        };
+        let mut state = loading_state(app, phase, progress);
+        let session = state.session.as_mut().expect("a session");
+        session.id = Some(uuid::Uuid::from_u128(0x5e55_0000 + app));
+        session.progress.launch = launch;
+        state
+    };
+    let tile = |app: u128| elements::app_launch(uuid::Uuid::from_u128(app));
+    // The first tile plays, then its session is ended (the frame comes back at the press).
+    rig.model.activate(&tile(1)).unwrap();
+    rig.model.tick();
+    runtime.publish(session(1, 1, PlaybackPhase::Starting));
+    rig.model.tick();
+    runtime.publish(session(1, 1, PlaybackPhase::Playing));
+    rig.model.tick();
+    assert!(!rig.model.loader_up());
+    assert!(rig.model.end_session());
+    assert_eq!(rig.model.screen().kind(), "library");
+
+    // ⌘Return on the second tile before the first session's stop has landed: it waits.
+    let before = launches(&runtime);
+    rig.model.activate(&tile(2)).unwrap();
+    rig.model.tick();
+    assert_eq!(
+        launches(&runtime),
+        before,
+        "not while the session is ending"
+    );
+    assert!(loader_on(&rig).is_some(), "the press's loader");
+    assert_eq!(
+        runtime
+            .snapshot()
+            .state
+            .session
+            .as_ref()
+            .map(|session| session.phase),
+        Some(PlaybackPhase::Playing),
+        "core still reports the earlier session meanwhile"
+    );
+
+    // The first session has gone: the press launches the second tile's game.
+    runtime.publish(session(1, 1, PlaybackPhase::Stopped));
+    rig.model.tick();
+    assert_eq!(launches(&runtime), before + 1, "sent once it has gone");
+    runtime.publish(session(2, 2, PlaybackPhase::Starting));
+    rig.model.tick();
+    assert!(loader_on(&rig).is_some());
+    runtime.publish(session(2, 2, PlaybackPhase::Playing));
+    rig.model.tick();
+    assert!(loader_on(&rig).is_none(), "revealed");
+
+    // End session (the pilot's act: no loader to cancel any more), and the library again.
+    assert!(!rig.model.cancel_launch());
+    assert!(rig.model.end_session());
+    runtime.publish(session(2, 2, PlaybackPhase::Stopped));
+    rig.model.tick();
+    assert_eq!(rig.model.route(), Route::Library);
+    assert_eq!(rig.model.screen().kind(), "library");
+}
