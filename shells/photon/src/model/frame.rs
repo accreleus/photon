@@ -137,14 +137,14 @@ impl AppModel {
     /// Back one route (⌘[, Escape, a controller's B, the bar's back button). Returns whether
     /// there was one.
     pub fn go_back(&mut self) -> bool {
+        // Couch mode's prompt over Home is the top layer: Back closes it.
+        if self.couch_prompt_back() {
+            return true;
+        }
         // The palette is the top layer over the frame: Back closes it, whatever has focus (a Go
         // shortcut or a click can leave it drawn with its field unfocused, issue #90).
         if self.frame_showing() && self.palette_open() {
             self.close_palette();
-            return true;
-        }
-        // Couch mode's prompt over Home is the top layer: Back closes it.
-        if self.couch_prompt_back() {
             return true;
         }
         // The launch options panel is the top layer: Back (Escape, B) closes it first.
@@ -192,6 +192,10 @@ impl AppModel {
         let before = self.route();
         let moved = self.frame_showing() && self.history.forward();
         if moved {
+            // A page change closes the palette, as a Go shortcut does (#90).
+            if self.palette_open() {
+                self.close_palette();
+            }
             self.focus_nav();
             self.route_changed(before);
         }

@@ -444,7 +444,8 @@ impl AppModel {
     /// Open the palette (inside the frame only), fresh: an empty query, the first row selected,
     /// focus in its field.
     pub fn open_palette(&mut self) -> bool {
-        if !self.frame_showing() {
+        // Not under Couch mode's prompt, which is drawn over it and takes Back first (#90).
+        if !self.frame_showing() || self.couch_prompt {
             return false;
         }
         self.library.palette = Some(PaletteUi::default());
