@@ -629,3 +629,83 @@ test("a refused keyboard lock is warned about once; no API is no error", async (
     assert.equal(keyboardLocker(() => missing).sync(true), "unsupported");
   }
 });
+
+test("a replaced lock request rejected after its successor started is not a refusal", async () => {
+  const { keyboardLocker } = await import("./media.js");
+  const warned = [];
+  const settles = [];
+  const kb = { unlocks: 0, unlock() { this.unlocks += 1; },
+    lock() { return new Promise((resolve, reject) => settles.push({ resolve, reject })); } };
+  const lock = keyboardLocker(() => kb, (...args) => warned.push(args.join(" ")));
+  lock.sync(true);   // request A
+  lock.sync(false);  // capture released
+  lock.sync(true);   // request B
+  settles[0].reject(new Error("AbortError"));
+  await tick();
+  settles[1].resolve();
+  await tick();
+  assert.deepEqual(warned, [], "A's rejection is no refusal");
+  assert.equal(kb.unlocks, 1, "only the explicit release; B's lock stands");
+  assert.equal(lock.sync(true), "held");
+});
+
+test("the installed page handlers hold the lock in full screen with capture, either order, and release on either", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const winListeners = {};
+  const docListeners = {};
+  const calls = [];
+  const kb = { lock: (keys) => { calls.push(["lock", keys]); return Promise.resolve(); },
+    unlock: () => { calls.push(["unlock"]); } };
+  const saved = {
+    addEventListener: globalThis.addEventListener,
+    navigator: Object.getOwnPropertyDescriptor(globalThis, "navigator"),
+    docAdd: globalThis.document.addEventListener,
+    querySelector: globalThis.document.querySelector,
+  };
+  globalThis.addEventListener = (type, fn) => { winListeners[type] = fn; };
+  Object.defineProperty(globalThis, "navigator", { value: { keyboard: kb }, configurable: true, writable: true });
+  globalThis.document.addEventListener = (type, fn) => { docListeners[type] = fn; };
+  globalThis.document.querySelector = () => null;
+  t.after(() => {
+    globalThis.addEventListener = saved.addEventListener;
+    if (saved.navigator) Object.defineProperty(globalThis, "navigator", saved.navigator);
+    globalThis.document.addEventListener = saved.docAdd;
+    globalThis.document.querySelector = saved.querySelector;
+    delete globalThis.document.fullscreenElement;
+    delete globalThis.document.pointerLockElement;
+    media.unlockPointer();
+  });
+  engine.start({ photon_input: () => true, photon_media_pump() {} });
+  const enterFullscreen = () => { globalThis.document.fullscreenElement = {}; docListeners.fullscreenchange(); };
+  const leaveFullscreen = () => { globalThis.document.fullscreenElement = null; docListeners.fullscreenchange(); };
+  const locks = () => calls.filter((c) => c[0] === "lock").length;
+  const unlocks = () => calls.filter((c) => c[0] === "unlock").length;
+
+  // Capture first, then full screen.
+  media.lockPointer();
+  assert.equal(locks(), 0, "no lock outside full screen");
+  enterFullscreen();
+  assert.deepEqual(calls.at(-1), ["lock", ["Escape"]]);
+  await tick();
+  leaveFullscreen();
+  assert.equal(unlocks(), 1, "leaving full screen releases it");
+
+  // Full screen first, then capture; then the pointer lock is lost (Escape or the browser).
+  media.unlockPointer();
+  assert.equal(unlocks(), 1, "nothing held, nothing released");
+  enterFullscreen();
+  assert.equal(locks(), 1, "full screen alone does not lock");
+  media.lockPointer();
+  assert.equal(locks(), 2);
+  await tick();
+  globalThis.document.pointerLockElement = null;
+  docListeners.pointerlockchange();
+  assert.equal(unlocks(), 2, "losing capture releases it");
+
+  // Capture asked off by core while in full screen.
+  media.lockPointer();
+  assert.equal(locks(), 3);
+  await tick();
+  media.unlockPointer();
+  assert.equal(unlocks(), 3);
+});
