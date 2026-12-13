@@ -94,6 +94,11 @@ const media = globalThis.photonMedia;
 const eventsFor = (g) => events.filter((e) => e[0] === g).map((e) => e.slice(1));
 const clearEvents = () => { events.length = 0; };
 const settle = async () => { for (let i = 0; i < 20; i += 1) await tick(); };
+/** Each `pc` answers one offer on `ws`, so its peer has declared `accepts` to the host. */
+const answered = async (ws, ...pcs) => {
+  for (const pc of pcs) ws.receive({ type: "offer", pc, sdp: `v=0 first-${pc}` });
+  await settle();
+};
 let gen = 100;
 /** A session on an open socket; stopped when the test ends. */
 function session(t, offers, iceServers) {
@@ -544,8 +549,9 @@ test("full screen is asked of the page's root, and left when the page is already
   assert.equal(toggleFullscreen(undefined), "none");
 });
 
-test("video transport_failed (pc absent or video, any reason) cancels restarts, logs once, and emits transport-failed", (t) => {
+test("video transport_failed (pc absent or video, any reason) cancels restarts, logs once, and emits transport-failed", async (t) => {
   const { g, ws } = session(t);
+  await answered(ws, "video");
   const warned = [];
   const warn = console.warn;
   console.warn = (...args) => warned.push(args.join(" "));
@@ -572,8 +578,9 @@ test("video transport_failed (pc absent or video, any reason) cancels restarts, 
   assert.equal(warned.filter((line) => line.includes("transport_failed")).length, 1);
 });
 
-test("audio transport_failed cancels audio restarts and waits 3 s of no input before rebuilding", (t) => {
+test("audio transport_failed cancels audio restarts and waits 3 s of no input before rebuilding", async (t) => {
   const { g, ws } = session(t);
+  await answered(ws, "audio");
   const warned = [];
   const warn = console.warn;
   console.warn = (...args) => warned.push(args.join(" "));
@@ -599,8 +606,9 @@ test("audio transport_failed cancels audio restarts and waits 3 s of no input be
   assert.equal(ws.restarts("audio"), 1, "cancelled audio restart never fires");
 });
 
-test("audio transport_failed delays while input arrives and caps wait at 10 s", (t) => {
+test("audio transport_failed delays while input arrives and caps wait at 10 s", async (t) => {
   const { g, ws } = session(t);
+  await answered(ws, "audio");
   clearEvents();
 
   // Case 1: input at 2 s pushes the 3 s idle rebuild out to 5 s.
@@ -616,6 +624,7 @@ test("audio transport_failed delays while input arrives and caps wait at 10 s", 
   media.reattach(JSON.stringify({ gen: g, url: "wss://host/s2", offers: { video: true, audio: true }, rebuild: true }));
   const next = sockets.at(-1);
   next.open();
+  await answered(next, "audio");
   clearEvents();
 
   next.receive({ type: "transport_failed", pc: "audio" });
@@ -631,6 +640,8 @@ test("audio transport_failed delays while input arrives and caps wait at 10 s", 
 
 test("offers are dropped for a pc being replaced or while a rebuild is under way, then answered after rebuild", async (t) => {
   const { g, ws } = session(t);
+  await answered(ws, "video");
+  const before = ws.sent.filter((m) => m.type === "answer").length;
 
   // In-flight offer when video transport_failed arrives must not be answered.
   ws.receive({ type: "offer", pc: "video", sdp: "v=0 inflight", offer_seq: 1 });
@@ -639,7 +650,7 @@ test("offers are dropped for a pc being replaced or while a rebuild is under way
   ws.receive({ type: "offer", pc: "video", sdp: "v=0 after-tf", offer_seq: 2 });
   ws.receive({ type: "offer", pc: "audio", sdp: "v=0 audio-after-tf", offer_seq: 1 });
   await settle();
-  assert.equal(ws.sent.filter((m) => m.type === "answer").length, 0);
+  assert.equal(ws.sent.filter((m) => m.type === "answer").length, before);
 
   // After rebuild opens the replacement socket, offers are answered again.
   media.reattach(JSON.stringify({ gen: g, url: "wss://host/s-rebuilt", offers: { video: true, audio: true }, rebuild: true }));
@@ -653,6 +664,8 @@ test("offers are dropped for a pc being replaced or while a rebuild is under way
 
 test("audio transport_failed drops audio offers immediately while letting video finish until rebuild starts", async (t) => {
   const { g, ws } = session(t);
+  await answered(ws, "audio");
+  ws.sent.length = 0;
   ws.receive({ type: "transport_failed", pc: "audio" });
   ws.receive({ type: "offer", pc: "audio", sdp: "v=0 dead-audio", offer_seq: 2 });
   ws.receive({ type: "offer", pc: "video", sdp: "v=0 live-video", offer_seq: 4 });
@@ -721,8 +734,9 @@ test("at most one unanswered restart_ice per pc per socket even when answering c
   assert.equal(ws.restarts("video"), 2, "once answered after 15 s, the queued restart_ice goes");
 });
 
-test("video transport_failed during audio idle wait rebuilds immediately without a duplicate audio emit", (t) => {
+test("video transport_failed during audio idle wait rebuilds immediately without a duplicate audio emit", async (t) => {
   const { g, ws } = session(t);
+  await answered(ws, "video", "audio");
   clearEvents();
   ws.receive({ type: "transport_failed", pc: "audio" });
   t.mock.timers.tick(1000);
@@ -730,4 +744,51 @@ test("video transport_failed during audio idle wait rebuilds immediately without
   assert.deepEqual(eventsFor(g), [["transport-failed", "video"]]);
   t.mock.timers.tick(15000);
   assert.deepEqual(eventsFor(g), [["transport-failed", "video"]], "audio wait timer was cancelled");
+});
+
+test("after a rebuild, transport_failed for the replaced transport is ignored and its offer answered", async (t) => {
+  const { g, ws } = session(t);
+  await answered(ws, "video");
+  ws.receive({ type: "transport_failed", pc: "video" });
+  media.reattach(JSON.stringify({ gen: g, url: "wss://host/s-rebuilt", offers: { video: true, audio: true }, rebuild: true }));
+  const next = sockets.at(-1);
+  next.open();
+  clearEvents();
+  // The host still holds the old transport's declaration until the new peer's answer applies:
+  // its reply to the first restart_ice reports that transport, then sends the offer.
+  next.receive({ type: "transport_failed", pc: "video" });
+  next.receive({ type: "offer", pc: "video", sdp: "v=0 rebuilt", offer_seq: 9 });
+  await settle();
+  assert.deepEqual(eventsFor(g).filter((e) => e[0] === "transport-failed"), []);
+  assert.deepEqual(
+    next.sent.filter((m) => m.type === "answer"),
+    [{ type: "answer", pc: "video", sdp: "answer to v=0 rebuilt", offer_seq: 9, accepts: ["transport_failed"] }],
+  );
+  // Once the rebuilt peer has answered, a transport_failed is its own and rebuilds again.
+  next.receive({ type: "transport_failed", pc: "video" });
+  assert.deepEqual(eventsFor(g).filter((e) => e[0] === "transport-failed"), [["transport-failed", "video"]]);
+});
+
+test("an offer queued behind slow work before a rebuild never reaches the rebuilt peer", async (t) => {
+  const { g, ws } = session(t);
+  const Orig = globalThis.RTCPeerConnection;
+  const releases = [];
+  globalThis.RTCPeerConnection = class extends Orig {
+    async setRemoteDescription(offer) {
+      this.remote = offer.sdp;
+      if (offer.sdp.includes("slow")) await new Promise((resolve) => releases.push(resolve));
+    }
+  };
+  t.after(() => { globalThis.RTCPeerConnection = Orig; });
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 slow" });
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 stale", offer_seq: 2 });
+  await tick();
+  media.reattach(JSON.stringify({ gen: g, url: "wss://host/s-rebuilt", offers: { video: true, audio: true }, rebuild: true }));
+  const next = sockets.at(-1);
+  next.open();
+  next.receive({ type: "offer", pc: "video", sdp: "v=0 fresh", offer_seq: 3 });
+  for (const release of releases) release();
+  await settle();
+  const all = [...ws.sent, ...next.sent].filter((m) => m.type === "answer");
+  assert.deepEqual(all.map((m) => m.sdp), ["answer to v=0 fresh"]);
 });
