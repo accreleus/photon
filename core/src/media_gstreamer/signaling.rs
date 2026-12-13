@@ -752,11 +752,12 @@ pub(super) fn apply_answer_actions(
                     sdp_brief(&sdp)
                 );
                 // Every field an answer carries is set here, in one place. An optional field
-                // the protocol adds to the answer goes alongside `offer_seq`.
+                // the protocol adds to the answer goes alongside `offer_seq` and `accepts`.
                 let answer = SignalingFrame::Answer {
                     sdp,
                     pc: outbound_peer(peer),
                     offer_seq,
+                    accepts: Some(answer_accepts()),
                 };
                 signal_tx
                     .send(OutgoingSignal {
@@ -784,6 +785,20 @@ pub(super) fn apply_answer_actions(
         ));
     }
     Ok(true)
+}
+
+/// The host→client message types every answer declares this client handles (amendment 111's
+/// erratum). The host records the list per peer connection when it applies the answer and sends
+/// `transport_failed` only to a peer that declared it, so a peer that has written no answer yet
+/// has declared nothing.
+pub(super) const ANSWER_ACCEPTS: &[&str] = &["transport_failed"];
+
+/// [`ANSWER_ACCEPTS`] as an answer's `accepts` field carries it.
+pub(super) fn answer_accepts() -> Vec<String> {
+    ANSWER_ACCEPTS
+        .iter()
+        .map(|kind| (*kind).to_owned())
+        .collect()
 }
 
 /// Everything one peer connection's bounded ICE recovery ladder needs, in one clonable handle.

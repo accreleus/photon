@@ -1306,6 +1306,7 @@ mod tests {
                 sdp: "A".into(),
                 pc: None,
                 offer_seq: None,
+                accepts: None,
             },
             SignalingFrame::RestartIce { pc: None },
         ] {
@@ -1376,6 +1377,7 @@ mod tests {
             sdp: "S".into(),
             pc: Some(PeerConnectionId::Audio),
             offer_seq: None,
+            accepts: None,
         })
         .unwrap();
         assert_eq!(

@@ -894,6 +894,10 @@ where
     // An audio-only `transport_failed` arrived at this time, and its rebuild waits for idle
     // input; see [`signaling::audio_rebuild_due`].
     let mut audio_rebuild_since: Option<Instant> = None;
+    // Whether this run's video and audio peer connections have written an answer, each of which
+    // declares `accepts` (amendment 111's erratum). Until one has, a `transport_failed` for that
+    // `pc` is about the peer connection it replaced, not this one: see the handler below.
+    let mut accepts_declared = [false; 2];
 
     while !requested_stop {
         tokio::select! {
@@ -1037,6 +1041,7 @@ where
                 }
             }
             Some(outbound) = signal_rx.recv() => {
+                let answer_peer = outbound.answer_epoch.map(|(peer, _)| peer);
                 #[cfg(test)]
                 let answer_epoch = outbound.answer_epoch;
                 if let Some((peer, epoch)) = outbound.answer_epoch {
@@ -1057,6 +1062,9 @@ where
                     })
                 } else { None };
                 let sent = tokio::time::timeout(Duration::from_secs(2), socket.send(outbound)).await;
+                if let (Some(peer), Ok(Ok(()))) = (answer_peer, &sent) {
+                    accepts_declared[usize::from(peer == PeerConnectionId::Audio)] = true;
+                }
                 #[cfg(test)]
                 if let (Some(probe), Some((peer, epoch)), Ok(Ok(()))) = (&probe, answer_epoch, &sent) {
                     probe.answer_written(peer, epoch);
@@ -1083,6 +1091,20 @@ where
                     let peer = frame.peer();
                     let index = usize::from(peer == PeerConnectionId::Audio);
                     if let SignalingFrame::TransportFailed { reason, .. } = &frame {
+                        if !accepts_declared[index] {
+                            // Amendment 111's erratum: this peer connection has written no answer,
+                            // so it has declared no `accepts` and owns no transport. The host still
+                            // holds the `pc` as the peer it replaced until it applies this one's
+                            // first answer, and answers its `restart_ice` with that old peer's
+                            // `transport_failed`. Acting on it would rebuild again and drop the
+                            // offer that follows, in a loop; the offer is answered instead.
+                            crate::log_line!(
+                                "photon-gstreamer: signaling transport_failed pc={} reason={} ignored; this peer connection has sent no answer yet, so the report is about the one it replaced",
+                                peer.as_str(),
+                                reason.as_deref().unwrap_or("-"),
+                            );
+                            continue;
+                        }
                         let action = on_transport_failed(
                             peer,
                             &video,

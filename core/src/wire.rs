@@ -48,6 +48,12 @@ pub enum SignalingFrame {
             deserialize_with = "positive_integer"
         )]
         offer_seq: Option<u64>,
+        /// The host→client message types this peer connection handles (amendment 111's
+        /// erratum), e.g. `["transport_failed"]`. The host records it per `pc` peer when it
+        /// applies the answer, and sends such a type only to a peer that declared it. Omitted
+        /// when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        accepts: Option<Vec<String>>,
     },
     Ice {
         candidate: IceCandidate,
@@ -695,6 +701,7 @@ mod tests {
             sdp: "v=0".into(),
             pc: Some(PeerConnectionId::Video),
             offer_seq: Some(7),
+            accepts: None,
         };
         let text = serde_json::to_string(&answer).unwrap();
         assert_eq!(
@@ -715,9 +722,33 @@ mod tests {
             sdp: "v=0".into(),
             pc: Some(PeerConnectionId::Video),
             offer_seq: None,
+            accepts: None,
         })
         .unwrap();
         assert_eq!(text, r#"{"type":"answer","sdp":"v=0","pc":"video"}"#);
+    }
+
+    /// Amendment 111's erratum: `accepts` sits beside `pc`, `offer_seq` and `sdp`, and an
+    /// answer's list round-trips.
+    #[test]
+    fn an_answer_carries_accepts_beside_its_other_fields() {
+        let answer = SignalingFrame::Answer {
+            sdp: "v=0".into(),
+            pc: Some(PeerConnectionId::Video),
+            offer_seq: Some(7),
+            accepts: Some(vec!["transport_failed".into()]),
+        };
+        let text = serde_json::to_string(&answer).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+            serde_json::json!({
+                "type":"answer","pc":"video","offer_seq":7,"accepts":["transport_failed"],"sdp":"v=0"
+            })
+        );
+        assert_eq!(
+            serde_json::from_str::<SignalingFrame>(&text).unwrap(),
+            answer
+        );
     }
 
     #[test]

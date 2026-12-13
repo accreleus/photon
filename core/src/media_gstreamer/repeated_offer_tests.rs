@@ -63,7 +63,9 @@ impl TranscriptReplay {
         self.frames
             .iter()
             .filter_map(|frame| match frame {
-                SignalingFrame::Answer { sdp, pc, offer_seq: None }
+                SignalingFrame::Answer {
+                    sdp, pc, offer_seq: None, ..
+                }
                     if peer_connection_of(pc.map(|pc| pc.as_str())) == peer =>
                 {
                     Some(sdp.clone())
