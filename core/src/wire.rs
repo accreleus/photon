@@ -26,11 +26,28 @@ pub enum SignalingFrame {
         sdp: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pc: Option<PeerConnectionId>,
+        /// Which offer this is on its `pc` (amendment 111): a positive integer that increases
+        /// with each new offer the host makes on that `pc`. Optional; a host written before
+        /// amendment 111 never sends it. A value that is not a positive integer reads as absent.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "positive_integer"
+        )]
+        offer_seq: Option<u64>,
     },
     Answer {
         sdp: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pc: Option<PeerConnectionId>,
+        /// The `offer_seq` of the offer this answers, echoed when that offer carried one
+        /// (amendment 111). Omitted otherwise, so an answer to an older host is unchanged.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "positive_integer"
+        )]
+        offer_seq: Option<u64>,
     },
     Ice {
         candidate: IceCandidate,
@@ -56,6 +73,48 @@ pub enum SignalingFrame {
         pc: Option<PeerConnectionId>,
     },
     Bye,
+    /// `{"type":"transport_failed","pc":…,"reason":…}`, host → client (amendment 111): the ICE
+    /// agent of that `pc`'s host transport has failed, so `restart_ice` cannot recover it and
+    /// only new peer connections can (amendment 110).
+    #[serde(rename = "transport_failed")]
+    TransportFailed {
+        /// Absent means video.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pc: Option<PeerConnectionId>,
+        /// As the host sent it, for the log. `ice_failed` is the only value amendment 111
+        /// defines; a client reads any other one, or none, as `ice_failed`.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "any_string"
+        )]
+        reason: Option<String>,
+    },
+}
+
+/// An optional field that must be a positive integer; anything else reads as absent rather than
+/// failing the whole frame, since an optional field is never worth ending the session over.
+fn positive_integer<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value
+        .and_then(|value| value.as_u64())
+        .filter(|value| *value > 0))
+}
+
+/// An optional string field, read leniently: a value that is not a string reads as absent. Kept
+/// short, since it goes to the log.
+fn any_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value
+        .as_ref()
+        .and_then(serde_json::Value::as_str)
+        .map(|text| text.chars().take(64).collect()))
 }
 
 impl SignalingFrame {
@@ -71,7 +130,8 @@ impl SignalingFrame {
             | SignalingFrame::Answer { pc, .. }
             | SignalingFrame::Ice { pc, .. }
             | SignalingFrame::RestartIce { pc }
-            | SignalingFrame::Error { pc, .. } => pc.unwrap_or_default(),
+            | SignalingFrame::Error { pc, .. }
+            | SignalingFrame::TransportFailed { pc, .. } => pc.unwrap_or_default(),
             SignalingFrame::Bye => PeerConnectionId::Video,
         }
     }
@@ -89,7 +149,15 @@ pub enum InboundFrame {
 }
 
 /// The `type` values [`SignalingFrame`] decodes.
-const KNOWN_FRAME_TYPES: [&str; 6] = ["offer", "answer", "ice", "restart_ice", "error", "bye"];
+const KNOWN_FRAME_TYPES: [&str; 7] = [
+    "offer",
+    "answer",
+    "ice",
+    "restart_ice",
+    "error",
+    "bye",
+    "transport_failed",
+];
 
 /// Decodes one inbound signaling text frame. A frame of an unknown `type` is
 /// [`InboundFrame::Unknown`], not an error; a frame that is not JSON, has no string `type`, or is
@@ -550,25 +618,123 @@ mod tests {
 
     #[test]
     fn an_inbound_frame_of_an_unknown_type_is_named_and_not_an_error() {
-        let frame = decode_inbound(r#"{"type":"transport_failed","pc":"video","reason":"ice_failed"}"#);
-        assert_eq!(frame.unwrap(), InboundFrame::Unknown("transport_failed".into()));
         assert_eq!(
             decode_inbound(r#"{"type":"some_future_message"}"#).unwrap(),
             InboundFrame::Unknown("some_future_message".into())
         );
     }
 
+    /// Amendment 111: `transport_failed` is a known type. `pc` absent means video; `reason` is
+    /// kept as sent (any string), and one that is missing or not a string reads as absent.
+    #[test]
+    fn transport_failed_decodes_with_its_pc_and_any_reason() {
+        let decode = |text: &str| match decode_inbound(text).unwrap() {
+            InboundFrame::Known(frame) => frame,
+            other => panic!("{other:?}"),
+        };
+        let frame = decode(r#"{"type":"transport_failed","pc":"audio","reason":"ice_failed"}"#);
+        assert_eq!(
+            frame,
+            SignalingFrame::TransportFailed {
+                pc: Some(PeerConnectionId::Audio),
+                reason: Some("ice_failed".into()),
+            }
+        );
+        assert_eq!(frame.peer(), PeerConnectionId::Audio);
+        let frame = decode(r#"{"type":"transport_failed"}"#);
+        assert_eq!(
+            frame,
+            SignalingFrame::TransportFailed {
+                pc: None,
+                reason: None
+            }
+        );
+        assert_eq!(frame.peer(), PeerConnectionId::Video);
+        assert_eq!(
+            decode(r#"{"type":"transport_failed","reason":"dtls_closed"}"#),
+            SignalingFrame::TransportFailed {
+                pc: None,
+                reason: Some("dtls_closed".into())
+            }
+        );
+        assert_eq!(
+            decode(r#"{"type":"transport_failed","reason":7}"#),
+            SignalingFrame::TransportFailed {
+                pc: None,
+                reason: None
+            }
+        );
+    }
+
+    /// Amendment 111: `offer_seq` on an offer decodes, and an answer echoes it on the wire. A
+    /// value that is not a positive integer reads as absent instead of failing the frame.
+    #[test]
+    fn offer_seq_round_trips_and_a_bad_value_reads_as_absent() {
+        let frame = decode_inbound(r#"{"type":"offer","pc":"video","offer_seq":7,"sdp":"v=0"}"#);
+        assert_eq!(
+            frame.unwrap(),
+            InboundFrame::Known(SignalingFrame::Offer {
+                sdp: "v=0".into(),
+                pc: Some(PeerConnectionId::Video),
+                offer_seq: Some(7),
+            })
+        );
+        for bad in ["0", "-3", "1.5", "\"7\"", "null"] {
+            let text = format!(r#"{{"type":"offer","offer_seq":{bad},"sdp":"v=0"}}"#);
+            assert_eq!(
+                decode_inbound(&text).unwrap(),
+                InboundFrame::Known(SignalingFrame::Offer {
+                    sdp: "v=0".into(),
+                    pc: None,
+                    offer_seq: None,
+                }),
+                "{bad}"
+            );
+        }
+        let answer = SignalingFrame::Answer {
+            sdp: "v=0".into(),
+            pc: Some(PeerConnectionId::Video),
+            offer_seq: Some(7),
+        };
+        let text = serde_json::to_string(&answer).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+            serde_json::json!({"type":"answer","pc":"video","offer_seq":7,"sdp":"v=0"})
+        );
+        assert_eq!(
+            serde_json::from_str::<SignalingFrame>(&text).unwrap(),
+            answer
+        );
+    }
+
+    /// An answer to an offer without `offer_seq` is byte-for-byte what it was before amendment
+    /// 111: no `offer_seq` key at all.
+    #[test]
+    fn an_answer_without_offer_seq_serializes_as_before() {
+        let text = serde_json::to_string(&SignalingFrame::Answer {
+            sdp: "v=0".into(),
+            pc: Some(PeerConnectionId::Video),
+            offer_seq: None,
+        })
+        .unwrap();
+        assert_eq!(text, r#"{"type":"answer","sdp":"v=0","pc":"video"}"#);
+    }
+
     #[test]
     fn a_known_inbound_frame_ignores_fields_it_does_not_know() {
-        let frame = decode_inbound(r#"{"type":"offer","pc":"audio","offer_seq":7,"sdp":"v=0"}"#);
+        let frame = decode_inbound(r#"{"type":"offer","pc":"audio","future_field":7,"sdp":"v=0"}"#);
         assert_eq!(
             frame.unwrap(),
             InboundFrame::Known(SignalingFrame::Offer {
                 sdp: "v=0".into(),
                 pc: Some(PeerConnectionId::Audio),
+                offer_seq: None,
             })
         );
-        assert_eq!(decode_inbound(r#"{"type":"bye"}"#).unwrap(), InboundFrame::Known(SignalingFrame::Bye));
+        assert_eq!(
+            decode_inbound(r#"{"type":"bye"}"#).unwrap(),
+            InboundFrame::Known(SignalingFrame::Bye)
+        );
     }
 
     #[test]

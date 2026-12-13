@@ -888,12 +888,21 @@ where
     // Cumulative-counter baselines the `photon-audio:` line diffs against, so the log reads "in
     // the last second" rather than "since the session started" (#audio-jitter-diagnostics).
     let mut audio_diag_previous = AudioDiagnosticsSnapshot::default();
+    // When the shell last sent input on the video peer's channel, for an audio-only
+    // `transport_failed` to wait for a pause in before it rebuilds (amendment 111).
+    let mut last_input_at: Option<Instant> = None;
+    // An audio-only `transport_failed` arrived at this time, and its rebuild waits for idle
+    // input; see [`signaling::audio_rebuild_due`].
+    let mut audio_rebuild_since: Option<Instant> = None;
 
     while !requested_stop {
         tokio::select! {
             biased;
             command = command_rx.recv() => match command {
-                Some(Command::Input(json)) => send_input(&input_channel, &json),
+                Some(Command::Input(json)) => {
+                    last_input_at = Some(Instant::now());
+                    send_input(&input_channel, &json);
+                }
                 Some(Command::Reattach { connect_url, trust, request_offers: ask, ice_servers }) => {
                     // Drop only the transport. Outstanding connect futures are cancelled here.
                     websocket = None;
@@ -1073,6 +1082,39 @@ where
                     // `error` is attributed by its `pc` too (amendment 42; absent means video).
                     let peer = frame.peer();
                     let index = usize::from(peer == PeerConnectionId::Audio);
+                    if let SignalingFrame::TransportFailed { reason, .. } = &frame {
+                        let action = on_transport_failed(
+                            peer,
+                            &video,
+                            &audio,
+                            &mut audio_rebuild_since,
+                            last_input_at,
+                        );
+                        crate::log_line!(
+                            "photon-gstreamer: signaling transport_failed pc={} reason={}{}; {action}",
+                            peer.as_str(),
+                            reason.as_deref().unwrap_or("-"),
+                            if reason.as_deref() == Some("ice_failed") { "" } else { " (read as ice_failed)" },
+                        );
+                        // The rebuild starts now rather than at the next tick: the video peer's
+                        // deadline is due, so this reports `RecoveryExhausted` and ends the run.
+                        video.service()?;
+                        continue;
+                    }
+                    if let SignalingFrame::Offer { offer_seq, .. } = &frame {
+                        if if peer == PeerConnectionId::Audio { &audio } else { &video }
+                            .recovery
+                            .replacing()
+                        {
+                            // Amendment 111: an offer for a `pc` being replaced is not answered.
+                            crate::log_line!(
+                                "photon-gstreamer: inbound {} offer offer_seq={} not answered; that peer connection is being replaced",
+                                peer.as_str(),
+                                offer_seq.map_or_else(|| "-".to_owned(), |seq| seq.to_string()),
+                            );
+                            continue;
+                        }
+                    }
                     match &frame {
                         SignalingFrame::Offer { sdp, .. } => {
                             offer_seen[index] = true;
@@ -1312,7 +1354,18 @@ where
                     input_probe.answered(),
                     &video.recovery,
                 );
-                if video_heard.may_end_recovery(&video.recovery)
+                // Amendment 111: an audio-only `transport_failed` rebuilds once input pauses.
+                if audio_rebuild_since.is_some_and(|since| {
+                    signaling::audio_rebuild_due(since, last_input_at, Instant::now())
+                }) {
+                    audio_rebuild_since = None;
+                    if video.begin_replacement() {
+                        crate::log_line!(
+                            "photon-gstreamer: audio transport failed earlier; input idle, rebuilding every peer connection now"
+                        );
+                    }
+                }
+                if (video_heard.may_end_recovery(&video.recovery) || video.recovery.replacing())
                     && video.end_recovery_if_host_ice_lost()
                 {
                     crate::log_line!(
@@ -2547,29 +2600,63 @@ fn send_open_restart_hint(
 ) -> anyhow::Result<bool> {
     if !request_offer
         || pipeline.recovery.held()
+        || pipeline.recovery.replacing()
         || offer_seen
         || !may_request_restart(offer_seen, pipeline.answer_sent(), 0)
     {
         return Ok(false);
     }
     // Check-and-set before sending: if another path already sent an unanswered `restart_ice` on
-    // this socket, do not queue a second one behind it.
-    if pipeline
-        .recovery
-        .restart_unanswered
-        .swap(true, Ordering::SeqCst)
-    {
+    // this socket, or one inside the last 15 s (amendment 111), do not queue another behind it.
+    if pipeline.recovery.claim_restart() != signaling::RestartClaim::Granted {
         return Ok(false);
     }
     let payload = serde_json::to_string(&SignalingFrame::RestartIce { pc: Some(peer) })?;
     if let Err(error) = signal_tx.send(Message::Text(payload).into()) {
-        pipeline
-            .recovery
-            .restart_unanswered
-            .store(false, Ordering::SeqCst);
+        pipeline.recovery.restart_unsent();
         return Err(error.into());
     }
     Ok(true)
+}
+
+/// What the engine does about a `transport_failed` from the host (amendment 111), returned for
+/// the one log line the caller writes.
+///
+/// Video: the host's ICE has failed, which amendment 110 otherwise has the client judge from its
+/// own side. Every peer connection is marked as being replaced: no further `restart_ice`, a
+/// pending retry cancelled, no offer for them answered, and the video peer's recovery ends now so
+/// the next service reports `RecoveryExhausted` and policy rebuilds them all (one attach: a
+/// rebuild already decided is not decided again). Audio: `restart_ice` cannot bring audio back,
+/// so the audio peer stops recovering at once, and the same rebuild follows once the video peer's
+/// input has paused ([`signaling::audio_rebuild_due`]), since a rebuild interrupts video for
+/// about a second.
+fn on_transport_failed(
+    peer: PeerConnectionId,
+    video: &PeerPipeline,
+    audio: &PeerPipeline,
+    audio_rebuild_since: &mut Option<Instant>,
+    last_input_at: Option<Instant>,
+) -> &'static str {
+    if video.recovery.replacing() {
+        return "a rebuild of every peer connection is already under way; nothing more to do";
+    }
+    if peer == PeerConnectionId::Video {
+        audio.begin_replacement();
+        video.begin_replacement();
+        *audio_rebuild_since = None;
+        return "no further restart_ice; rebuilding every peer connection now";
+    }
+    if audio_rebuild_since.is_some() {
+        return "a rebuild is already waiting for input to pause; nothing more to do";
+    }
+    audio.begin_replacement();
+    let now = Instant::now();
+    if signaling::audio_rebuild_due(now, last_input_at, now) {
+        video.begin_replacement();
+        return "no further audio restart_ice; input is idle, so rebuilding every peer connection now";
+    }
+    *audio_rebuild_since = Some(now);
+    "no further audio restart_ice; rebuilding every peer connection once input has been idle 3 s (at most 10 s from now)"
 }
 
 #[cfg(all(
@@ -3289,6 +3376,7 @@ pub(crate) mod tests {
                     let offer = SignalingFrame::Offer {
                         sdp: offer_sdp,
                         pc: None,
+                        offer_seq: None,
                     };
                     let text =
                         serde_json::to_string(&offer).expect("SignalingFrame::Offer serializes");

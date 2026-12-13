@@ -85,6 +85,10 @@ pub(super) struct PeerPipeline {
     /// Answers sent on this peer connection: the first one's candidates are trickled as they
     /// are gathered, every later one's are sent again from `local_candidates` (#61).
     pub(super) answers_sent: Arc<AtomicU64>,
+    /// The `offer_seq` of the newest offer admitted, with the driver epoch it was admitted as
+    /// (amendment 111), for that offer's answer to echo. Only the newest is kept: the epoch
+    /// fence drops every older offer's answer anyway.
+    pub(super) offer_seq: Arc<Mutex<Option<(u64, u64)>>>,
 }
 
 /// Configure a `webrtcbin` element's STUN/TURN servers from the coordinates the control plane
@@ -420,6 +424,7 @@ impl PeerPipeline {
             answer_sent: Arc::new(AtomicBool::new(false)),
             local_candidates,
             answers_sent: Arc::new(AtomicU64::new(0)),
+            offer_seq: Arc::new(Mutex::new(None)),
             peer,
             pipeline,
             webrtc,
@@ -881,6 +886,7 @@ impl PeerPipeline {
             answer_sent: self.answer_sent.clone(),
             local_candidates: self.local_candidates.clone(),
             answers_sent: self.answers_sent.clone(),
+            offer_seq: self.offer_seq.clone(),
         }
     }
 
@@ -900,6 +906,10 @@ impl PeerPipeline {
     }
 
     pub(super) fn apply_inbound(&self, frame: SignalingFrame) -> anyhow::Result<bool> {
+        let offer_seq = match &frame {
+            SignalingFrame::Offer { offer_seq, .. } => *offer_seq,
+            _ => None,
+        };
         if let SignalingFrame::Offer { sdp, .. } = &frame {
             if let Some(telemetry) = &self.telemetry {
                 telemetry.event(CandidateEvent::SdpObserved {
@@ -977,7 +987,12 @@ impl PeerPipeline {
             }
         }
         match (offer, create_answer) {
-            (Some(sdp), Some(epoch)) => self.accept_offer(&sdp, epoch)?,
+            (Some(sdp), Some(epoch)) => {
+                if let Ok(mut slot) = self.offer_seq.lock() {
+                    *slot = offer_seq.map(|seq| (epoch, seq));
+                }
+                self.accept_offer(&sdp, epoch)?
+            }
             (None, None) => {}
             _ => {
                 return Err(anyhow::anyhow!(
@@ -1331,11 +1346,15 @@ impl PeerPipeline {
     /// completed one with nothing arriving. Not while signaling is being replaced (the
     /// re-attach's open resumes it, and the next tick decides) or while a `takeover_rate_limited`
     /// window is held. Returns whether it decided so now (once per decision).
+    ///
+    /// A peer connection being replaced ([`RecoveryState::replacing`], amendment 111) ends here
+    /// too, hold or no hold: the host has said its transport failed, so the rebuild is due at
+    /// once, and waiting out a `takeover_rate_limited` window only delays it.
     pub(super) fn end_recovery_if_host_ice_lost(&self) -> bool {
-        if !self.recovery.signaling_available.load(Ordering::SeqCst)
-            || self.recovery.held()
-            || !self.recovery.host_ice_lost()
-        {
+        if !self.recovery.signaling_available.load(Ordering::SeqCst) {
+            return false;
+        }
+        if !self.recovery.replacing() && (self.recovery.held() || !self.recovery.host_ice_lost()) {
             return false;
         }
         let newly = !self.recovery.rebuild_due.swap(true, Ordering::SeqCst);
@@ -1344,6 +1363,28 @@ impl PeerPipeline {
             *deadline = Some(Instant::now());
         }
         newly
+    }
+
+    /// The host reported this peer's transport failed, or a rebuild that replaces every `pc` was
+    /// decided (amendments 110 and 111). Latches [`RecoveryState::replacing`]: no further
+    /// `restart_ice` for this peer, a pending retry cancelled, no `offer` for it answered. On the
+    /// video peer it also ends the recovery now, as [`Self::end_recovery_if_host_ice_lost`]
+    /// does, so the next [`Self::service`] reports `RecoveryExhausted` and policy rebuilds every
+    /// peer connection. Returns `false` if it was already being replaced: one rebuild, not two.
+    pub(super) fn begin_replacement(&self) -> bool {
+        if self.recovery.replacing.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        if self.peer == PeerConnectionId::Video {
+            self.end_recovery_if_host_ice_lost();
+        } else {
+            // A retry the audio ladder had pending is cancelled with its deadline.
+            self.recovery.active.store(false, Ordering::SeqCst);
+            if let Ok(mut deadline) = self.recovery.deadline.lock() {
+                *deadline = None;
+            }
+        }
+        true
     }
 
     /// Send no `restart_ice` of this peer's own accord for `duration` (ACC-40). See
@@ -1382,8 +1423,9 @@ impl PeerPipeline {
         let spent = self.recovery.attempts.load(Ordering::SeqCst) as u32;
         // #64: once the host's ICE has failed too, the attempts left cannot help either. The
         // latch carries a decision the engine already took, whatever was heard since.
-        let host_ice_lost =
-            self.recovery.rebuild_due.load(Ordering::SeqCst) || self.recovery.host_ice_lost();
+        let host_ice_lost = self.recovery.rebuild_due.load(Ordering::SeqCst)
+            || self.recovery.host_ice_lost()
+            || (self.peer == PeerConnectionId::Video && self.recovery.replacing());
         if host_ice_lost || spent >= self.recovery.config.ice_restart_attempts {
             if let Some(telemetry) = &self.telemetry {
                 telemetry.event(CandidateEvent::RecoveryExhausted {
@@ -1404,7 +1446,11 @@ impl PeerPipeline {
                 ));
                 return Ok(());
             }
-            self.diagnose(if host_ice_lost {
+            self.diagnose(if self.recovery.replacing() {
+                format!(
+                    "the host reported its ICE failed after {spent} attempts; new peer connections are a policy decision"
+                )
+            } else if host_ice_lost {
                 format!(
                     "ICE failed with no media for {} s after {spent} attempts; the host cannot restart ICE, so new peer connections are a policy decision",
                     self.recovery.host_ice_lost_after.as_secs()
@@ -1436,8 +1482,9 @@ impl PeerPipeline {
         self.recovery
             .signaling_available
             .store(false, Ordering::SeqCst);
-        // A request on the old socket dies with it: the next socket may ask again.
-        self.recovery.offer_received();
+        // A request on the old socket dies with it: the next socket may ask again, and owes no
+        // spacing to the old one's last request.
+        self.recovery.socket_replaced();
         // An attempt in flight loses its request with the socket; it is owed again on the next.
         if self.recovery.active.swap(false, Ordering::SeqCst) {
             self.recovery.deferred.store(true, Ordering::SeqCst);
@@ -1469,7 +1516,7 @@ impl PeerPipeline {
             pending.clear();
         }
         self.recovery.active.store(false, Ordering::SeqCst);
-        self.recovery.offer_received();
+        self.recovery.socket_replaced();
         self.recovery.rebuild_due.store(false, Ordering::SeqCst);
         self.recovery.attempts.store(0, Ordering::SeqCst);
         if let Ok(mut restored_at) = self.recovery.restored_at.lock() {

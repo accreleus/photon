@@ -483,6 +483,10 @@ impl SignalingDriver {
                     }
                 }
             }
+            // Amendment 111: the host's transport for this `pc` failed. Nothing in the offer/answer
+            // exchange changes; what to do about the peer connection (amendment 110: new peer
+            // connections, no more `restart_ice`) is the engine's and policy's.
+            SignalingFrame::TransportFailed { .. } => Vec::new(),
             // We are the answerer; both of these are client → host frames. Receiving one back is
             // nonsensical for this role.
             SignalingFrame::Answer { .. } | SignalingFrame::RestartIce { .. } => {
@@ -621,6 +625,7 @@ mod tests {
         SignalingFrame::Offer {
             sdp: sdp.into(),
             pc: None,
+            offer_seq: None,
         }
     }
 
@@ -694,6 +699,7 @@ mod tests {
         let _ = d.on_frame(SignalingFrame::Offer {
             sdp: "O1".into(),
             pc: Some(PeerConnectionId::Audio),
+            offer_seq: None,
         });
         let _ = d.on_local_event(answer_now(&d, "A1"));
 
@@ -709,6 +715,7 @@ mod tests {
         let acts = d.on_frame(SignalingFrame::Offer {
             sdp: "O2".into(),
             pc: Some(PeerConnectionId::Audio),
+            offer_seq: None,
         });
         assert_eq!(
             acts,
@@ -1282,6 +1289,7 @@ mod tests {
                 let next = d.on_frame(SignalingFrame::Offer {
                     sdp: "v=0".into(),
                     pc: Some(pc),
+                    offer_seq: None,
                 });
                 assert!(matches!(
                     next.first(),
@@ -1297,6 +1305,7 @@ mod tests {
             SignalingFrame::Answer {
                 sdp: "A".into(),
                 pc: None,
+                offer_seq: None,
             },
             SignalingFrame::RestartIce { pc: None },
         ] {
@@ -1366,6 +1375,7 @@ mod tests {
         let v = serde_json::to_value(SignalingFrame::Answer {
             sdp: "S".into(),
             pc: Some(PeerConnectionId::Audio),
+            offer_seq: None,
         })
         .unwrap();
         assert_eq!(
@@ -1395,6 +1405,7 @@ mod tests {
         let _ = d.on_frame(SignalingFrame::Offer {
             sdp: "A".into(),
             pc: Some(PeerConnectionId::Audio),
+            offer_seq: None,
         });
         assert!(d
             .on_local_event(answer_now(&d, "AA"))
@@ -1460,6 +1471,7 @@ mod tests {
         let acts = audio.on_frame(SignalingFrame::Offer {
             sdp: "A".into(),
             pc: Some(PeerConnectionId::Audio),
+            offer_seq: None,
         });
         assert_eq!(
             acts,

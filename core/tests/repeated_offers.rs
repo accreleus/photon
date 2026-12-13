@@ -103,6 +103,7 @@ impl FakePeer {
         let actions = self.driver.on_frame(SignalingFrame::Offer {
             sdp: sdp.clone(),
             pc: Some(pc),
+            offer_seq: None,
         });
         let epoch = match actions.as_slice() {
             [SignalingAction::SetRemoteDescription { sdp: applied }, SignalingAction::CreateAnswer { epoch }]

@@ -220,6 +220,7 @@ pub(super) struct OfferApplier {
     pub(super) answer_sent: Arc<AtomicBool>,
     pub(super) local_candidates: Arc<Mutex<Vec<IceCandidate>>>,
     pub(super) answers_sent: Arc<AtomicU64>,
+    pub(super) offer_seq: Arc<Mutex<Option<(u64, u64)>>>,
 }
 
 /// Serialize answer validation, native local-description scheduling and completion bookkeeping
@@ -483,6 +484,7 @@ impl OfferApplier {
                     let answer_sent = remote_applier.answer_sent.clone();
                     let answer_candidates = remote_applier.local_candidates.clone();
                     let answers_sent = remote_applier.answers_sent.clone();
+                    let answer_offer_seq = remote_applier.offer_seq.clone();
                     let answer_promise = gst::Promise::with_change_func(move |reply| {
                         complete_answer_for_epoch(
                             &answer_driver,
@@ -517,9 +519,16 @@ impl OfferApplier {
                                 // The driver fence remains held through native SLD scheduling and
                                 // answer_sent. Socket replacement and another offer cannot retire
                                 // this epoch between its validation and these effects.
+                                // Amendment 111: echo the offer's `offer_seq`, if it carried one.
+                                let offer_seq = answer_offer_seq
+                                    .lock()
+                                    .ok()
+                                    .and_then(|slot| *slot)
+                                    .and_then(|(admitted, seq)| (admitted == epoch).then_some(seq));
                                 let sent = apply_answer_actions(
                                     peer,
                                     epoch,
+                                    offer_seq,
                                     &answer_webrtc,
                                     &answer_tx,
                                     actions,
@@ -713,6 +722,7 @@ pub(super) fn send_local_actions(
 pub(super) fn apply_answer_actions(
     peer: PeerConnectionId,
     epoch: u64,
+    offer_seq: Option<u64>,
     webrtc: &gst::Element,
     signal_tx: &mpsc::UnboundedSender<OutgoingSignal>,
     actions: Vec<SignalingAction>,
@@ -736,16 +746,21 @@ pub(super) fn apply_answer_actions(
             }
             SignalingAction::SendAnswer { sdp, .. } if local_description_set => {
                 crate::log_line!(
-                    "photon-gstreamer: {} answer epoch={epoch} {}",
+                    "photon-gstreamer: {} answer epoch={epoch} offer_seq={} {}",
                     peer.as_str(),
+                    offer_seq.map_or_else(|| "-".to_owned(), |seq| seq.to_string()),
                     sdp_brief(&sdp)
                 );
+                // Every field an answer carries is set here, in one place. An optional field
+                // the protocol adds to the answer goes alongside `offer_seq`.
+                let answer = SignalingFrame::Answer {
+                    sdp,
+                    pc: outbound_peer(peer),
+                    offer_seq,
+                };
                 signal_tx
                     .send(OutgoingSignal {
-                        message: Message::Text(serde_json::to_string(&SignalingFrame::Answer {
-                            sdp,
-                            pc: outbound_peer(peer),
-                        })?),
+                        message: Message::Text(serde_json::to_string(&answer)?),
                         answer_epoch: Some((peer, epoch)),
                         close_reported_as: None,
                     })
@@ -826,6 +841,52 @@ pub(crate) struct RecoveryState {
     pub(super) rebuild_due: Arc<AtomicBool>,
     /// See [`Self::host_ice_lost`]. [`HOST_ICE_LOST_AFTER`] outside tests.
     pub(super) host_ice_lost_after: Duration,
+    /// This peer connection is being replaced (amendments 110 and 111): the host reported its
+    /// transport failed, or another peer's did and a rebuild recreates every `pc`. Latched for
+    /// the life of this engine run, which the rebuild ends: no `restart_ice` is sent for it, an
+    /// `offer` for it is not answered, and a later state change on it does not complete a
+    /// recovery and put it back on the in-place path.
+    pub(super) replacing: Arc<AtomicBool>,
+    /// When a `restart_ice` for this peer last went out on the current signaling socket.
+    /// Cleared with the socket: a new one starts fresh (amendment 111).
+    pub(super) last_restart_sent: Arc<Mutex<Option<Instant>>>,
+    /// The least time between two `restart_ice` for this peer on one socket.
+    /// [`RESTART_ICE_SPACING`] outside tests.
+    pub(super) restart_spacing: Duration,
+}
+
+/// The least time between two `restart_ice` frames for one `pc` on one signaling socket
+/// (amendment 111). The host holds an offer it made for a restart outstanding for 15 s and
+/// answers a repeat inside that time with nothing or the same offer again, so a repeat sooner
+/// cannot help.
+pub(super) const RESTART_ICE_SPACING: Duration = Duration::from_secs(15);
+
+/// How long the video peer's input must have been idle before an audio-only `transport_failed`
+/// rebuilds the peer connections (amendment 111: a rebuild interrupts video for about a second,
+/// so it may wait for a pause in play).
+pub(super) const AUDIO_REBUILD_INPUT_IDLE: Duration = Duration::from_secs(3);
+
+/// The longest an audio-only `transport_failed` waits for that pause before rebuilding anyway.
+pub(super) const AUDIO_REBUILD_WAIT_CAP: Duration = Duration::from_secs(10);
+
+/// Whether an audio-only `transport_failed` reported at `since` rebuilds at `now`: once input has
+/// been idle for [`AUDIO_REBUILD_INPUT_IDLE`] (no input at all counts as idle), or
+/// [`AUDIO_REBUILD_WAIT_CAP`] after the report, whichever comes first.
+pub(super) fn audio_rebuild_due(since: Instant, last_input: Option<Instant>, now: Instant) -> bool {
+    now.saturating_duration_since(since) >= AUDIO_REBUILD_WAIT_CAP
+        || last_input
+            .is_none_or(|input| now.saturating_duration_since(input) >= AUDIO_REBUILD_INPUT_IDLE)
+}
+
+/// Whether a `restart_ice` may go out for a peer on the current socket now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RestartClaim {
+    /// Yes, and it is recorded as sent: it is unanswered from now until an offer arrives.
+    Granted,
+    /// No: the last one on this socket has had no offer yet (#49, amendment 110).
+    Unanswered,
+    /// No: the last one on this socket went out less than [`RESTART_ICE_SPACING`] ago.
+    TooSoon,
 }
 
 /// How long a peer must stay up after a recovery before that recovery's attempts are returned
@@ -917,6 +978,51 @@ impl RecoveryState {
             media_heard_at: Arc::new(Mutex::new(None)),
             rebuild_due: Arc::new(AtomicBool::new(false)),
             host_ice_lost_after: HOST_ICE_LOST_AFTER,
+            replacing: Arc::new(AtomicBool::new(false)),
+            last_restart_sent: Arc::new(Mutex::new(None)),
+            restart_spacing: RESTART_ICE_SPACING,
+        }
+    }
+
+    /// Whether this peer connection is being replaced; see [`Self::replacing`].
+    pub(super) fn replacing(&self) -> bool {
+        self.replacing.load(Ordering::SeqCst)
+    }
+
+    /// Ask to send a `restart_ice` for this peer on the current socket now. At most one is
+    /// unanswered, and at least [`Self::restart_spacing`] passes between two (amendment 111).
+    /// A grant records the send; a caller that then fails to send calls [`Self::restart_unsent`].
+    pub(super) fn claim_restart(&self) -> RestartClaim {
+        // The lock orders the check and the record against another thread's claim.
+        let Ok(mut last) = self.last_restart_sent.lock() else {
+            return RestartClaim::Unanswered;
+        };
+        if self.restart_unanswered.load(Ordering::SeqCst) {
+            return RestartClaim::Unanswered;
+        }
+        let now = Instant::now();
+        if last.is_some_and(|sent| now.duration_since(sent) < self.restart_spacing) {
+            return RestartClaim::TooSoon;
+        }
+        self.restart_unanswered.store(true, Ordering::SeqCst);
+        *last = Some(now);
+        RestartClaim::Granted
+    }
+
+    /// A granted `restart_ice` could not be sent after all.
+    pub(super) fn restart_unsent(&self) {
+        self.restart_unanswered.store(false, Ordering::SeqCst);
+        if let Ok(mut last) = self.last_restart_sent.lock() {
+            *last = None;
+        }
+    }
+
+    /// The signaling socket was replaced: a request on the old one died with it, and the new one
+    /// starts with no request unanswered and no spacing owed.
+    pub(super) fn socket_replaced(&self) {
+        self.offer_received();
+        if let Ok(mut last) = self.last_restart_sent.lock() {
+            *last = None;
         }
     }
 
@@ -1041,6 +1147,24 @@ pub(super) fn arm_recovery_attempt(
         );
         return Ok(false);
     }
+    if recovery.replacing() {
+        // Amendments 110 and 111: the host's transport for this `pc`, or another peer's, failed,
+        // and new peer connections replace every `pc`. No `restart_ice` for it, now or on a
+        // retry. The video peer's deadline, due now, makes the next service tick report
+        // `RecoveryExhausted` (the rebuild); an audio peer just stops recovering.
+        if peer == PeerConnectionId::Video {
+            recovery.rebuild_due.store(true, Ordering::SeqCst);
+            if let Ok(mut deadline) = recovery.deadline.lock() {
+                *deadline = Some(Instant::now());
+            }
+        } else {
+            recovery.active.store(false, Ordering::SeqCst);
+            if let Ok(mut deadline) = recovery.deadline.lock() {
+                *deadline = None;
+            }
+        }
+        return Ok(false);
+    }
     if recovery.host_ice_lost() {
         // #64: no `restart_ice` can repair this peer connection now. Send nothing and count
         // nothing; the deadline, due now, makes the next service tick report
@@ -1080,11 +1204,13 @@ pub(super) fn arm_recovery_attempt(
         return Ok(false);
     }
     let attempt = recovery.attempts.fetch_add(1, Ordering::SeqCst) + 1;
-    // One request per socket until the host answers it with an offer (#49, quasar#1774). The
-    // attempt is still counted and timed, so the ladder runs out as it would have; it only does
-    // not add a request to a socket that has not answered the last one. The driver from the
-    // attempt that asked is kept, still waiting for that offer.
-    let unanswered = recovery.restart_unanswered.swap(true, Ordering::SeqCst);
+    // One request per socket until the host answers it with an offer (#49, quasar#1774), and at
+    // least 15 s between two on one socket (amendment 111: the host answers a repeat inside that
+    // time with nothing, or the offer it already sent). The attempt is still counted and timed,
+    // so the ladder runs out as it would have; it only does not add a request the host cannot
+    // act on. The driver from the attempt that asked is kept, still waiting for that offer.
+    let claim = recovery.claim_restart();
+    let unanswered = claim != RestartClaim::Granted;
     if !unanswered {
         remote_description_set.store(false, Ordering::SeqCst);
         if let Ok(mut pending) = pending_remote_ice.lock() {
@@ -1128,7 +1254,12 @@ pub(super) fn arm_recovery_attempt(
     for action in restart_actions {
         match action {
             SignalingAction::SendRestartIce { pc } => {
-                send_frame(signal_tx, SignalingFrame::RestartIce { pc: Some(pc) })?;
+                if let Err(error) =
+                    send_frame(signal_tx, SignalingFrame::RestartIce { pc: Some(pc) })
+                {
+                    recovery.restart_unsent();
+                    return Err(error);
+                }
             }
             other => {
                 return Err(anyhow::anyhow!(
@@ -1149,10 +1280,12 @@ pub(super) fn arm_recovery_attempt(
         recovery.config.ice_restart_attempts,
         recovery.config.ice_restart_timeout.as_millis(),
         backoff.as_millis(),
-        if unanswered {
-            "; the last restart_ice is unanswered, so none is sent again on this socket"
-        } else {
-            ""
+        match claim {
+            RestartClaim::Granted => "",
+            RestartClaim::Unanswered =>
+                "; the last restart_ice is unanswered, so none is sent again on this socket",
+            RestartClaim::TooSoon =>
+                "; the last restart_ice went out under 15 s ago on this socket, so none is sent",
         },
     );
     Ok(true)
@@ -1208,6 +1341,9 @@ pub(super) fn peer_connected(
     if complete_recovery(peer, observer, telemetry, recovery) {
         return true;
     }
+    if recovery.replacing() {
+        return false;
+    }
     observer.on_conn_event(ConnEvent::Connected(peer));
     false
 }
@@ -1218,6 +1354,11 @@ pub(super) fn complete_recovery(
     telemetry: Option<&CandidateTelemetry>,
     recovery: &RecoveryState,
 ) -> bool {
+    // A peer connection being replaced stays on the rebuild path whatever it reports now
+    // (amendment 110): its recovery ends in new peer connections, not here.
+    if recovery.replacing() {
+        return false;
+    }
     if !recovery.active.swap(false, Ordering::SeqCst) {
         return false;
     }
@@ -2411,6 +2552,151 @@ mod tests {
         assert_eq!(restart_frames(&mut signal_rx), 0);
     }
 
+    /// Amendment 111: a `transport_failed` for video is the host saying its ICE failed. The
+    /// engine takes the rebuild path at once: a retry the ladder had pending is cancelled, no
+    /// further `restart_ice` goes out, a later `Connected` does not put it back on the in-place
+    /// path, and the next service reports `RecoveryExhausted` (policy's rebuild). A second one is
+    /// not a second rebuild.
+    #[test]
+    fn a_video_transport_failed_rebuilds_at_once_with_no_further_restart_ice() {
+        let config = crate::media_candidate::CandidateConfig {
+            ice_restart_attempts: 3,
+            ..Default::default()
+        };
+        let (pipeline, mut signal_rx, output) = recovery_fixture(config);
+        pipeline.recovery.media_heard();
+        assert!(pipeline.request_restart_ice().unwrap());
+        assert_eq!(
+            restart_frames(&mut signal_rx),
+            1,
+            "a recovery was in flight"
+        );
+        pipeline.recovery.offer_received();
+
+        assert!(pipeline.begin_replacement());
+        assert!(!pipeline.begin_replacement(), "one rebuild, not two");
+        assert!(
+            !peer_connected(
+                PeerConnectionId::Video,
+                &pipeline.observer,
+                pipeline.telemetry.as_ref(),
+                &pipeline.recovery,
+            ),
+            "a peer connection being replaced does not complete a recovery"
+        );
+        assert!(!pipeline.request_restart_ice().unwrap());
+        let terminal = pipeline.service().unwrap_err();
+        assert!(
+            terminal
+                .downcast_ref::<super::super::pipeline::RecoveryExhaustedStop>()
+                .is_some(),
+            "{terminal:?}"
+        );
+        assert_eq!(exhaustions(&output), vec![1], "with attempts left, at once");
+        assert_eq!(restart_frames(&mut signal_rx), 0, "no restart_ice after it");
+        // Not even on a replacement socket.
+        pipeline.suspend_signaling();
+        pipeline.resume_signaling();
+        assert!(!pipeline.request_restart_ice().unwrap());
+        assert_eq!(restart_frames(&mut signal_rx), 0);
+        pipeline.service().unwrap_err();
+    }
+
+    /// Amendment 111: an audio `transport_failed` stops the audio peer's recovery at once (its
+    /// pending retry cancelled, no further `restart_ice`); the rebuild itself goes through the
+    /// video peer.
+    #[test]
+    fn an_audio_transport_failed_stops_audio_restarts() {
+        let config = crate::media_candidate::CandidateConfig::default();
+        let (pipeline, mut signal_rx, output) =
+            recovery_fixture_for(PeerConnectionId::Audio, config);
+        assert!(pipeline.request_restart_ice().unwrap());
+        assert_eq!(restart_frames(&mut signal_rx), 1);
+        pipeline.recovery.offer_received();
+
+        assert!(pipeline.begin_replacement());
+        assert!(!pipeline.recovery.active.load(Ordering::SeqCst));
+        assert!(
+            pipeline.recovery.deadline.lock().unwrap().is_none(),
+            "retry cancelled"
+        );
+        assert!(!pipeline.request_restart_ice().unwrap());
+        pipeline.service().unwrap();
+        assert_eq!(restart_frames(&mut signal_rx), 0);
+        assert!(exhaustions(&output).is_empty());
+    }
+
+    /// Amendment 111: after an audio-only `transport_failed` the rebuild waits for the video
+    /// peer's input to have been idle 3 s (none at all counts), and never more than 10 s.
+    #[test]
+    fn an_audio_rebuild_waits_for_idle_input_up_to_a_cap() {
+        let since = Instant::now();
+        let at = |seconds: u64| since + Duration::from_secs(seconds);
+        assert!(audio_rebuild_due(since, None, since), "no input: at once");
+        assert!(!audio_rebuild_due(since, Some(since), at(1)));
+        assert!(audio_rebuild_due(since, Some(since), at(3)), "idle 3 s");
+        assert!(
+            !audio_rebuild_due(since, Some(at(8)), at(9)),
+            "still playing"
+        );
+        assert!(
+            audio_rebuild_due(since, Some(at(9)), at(10)),
+            "capped at 10 s"
+        );
+    }
+
+    /// Amendment 111: at least 15 s between two `restart_ice` for one peer on one socket, even
+    /// once the first was answered. The attempt in between is still counted, as an unanswered
+    /// one is, so the ladder runs out on time; a new socket starts fresh.
+    #[test]
+    fn a_second_restart_ice_on_one_socket_waits_15_s() {
+        let config = crate::media_candidate::CandidateConfig {
+            ice_restart_attempts: 5,
+            ice_restart_timeout: Duration::from_millis(1),
+            ice_restart_backoff: Duration::ZERO,
+            ..Default::default()
+        };
+        let (pipeline, mut signal_rx, _output) = recovery_fixture(config);
+        assert_eq!(pipeline.recovery.restart_spacing, RESTART_ICE_SPACING);
+        assert_eq!(RESTART_ICE_SPACING, Duration::from_secs(15));
+
+        assert!(pipeline.request_restart_ice().unwrap());
+        assert_eq!(restart_frames(&mut signal_rx), 1);
+        pipeline.recovery.offer_received();
+        std::thread::sleep(Duration::from_millis(5));
+        pipeline.service().unwrap();
+        assert_eq!(
+            restart_frames(&mut signal_rx),
+            0,
+            "answered, but under 15 s ago"
+        );
+        assert_eq!(pipeline.recovery.attempts.load(Ordering::SeqCst), 2);
+
+        // 15 s on.
+        *pipeline.recovery.last_restart_sent.lock().unwrap() =
+            Some(Instant::now() - RESTART_ICE_SPACING);
+        std::thread::sleep(Duration::from_millis(5));
+        pipeline.service().unwrap();
+        assert_eq!(restart_frames(&mut signal_rx), 1, "15 s after the last one");
+
+        // A new socket owes nothing to the old one's last request.
+        pipeline.suspend_signaling();
+        pipeline.resume_signaling();
+        assert!(pipeline.request_restart_ice().unwrap());
+        assert_eq!(
+            restart_frames(&mut signal_rx),
+            1,
+            "a new socket asks at once"
+        );
+        assert_eq!(
+            pipeline.recovery.claim_restart(),
+            RestartClaim::Unanswered,
+            "and then holds one unanswered"
+        );
+        pipeline.recovery.offer_received();
+        assert_eq!(pipeline.recovery.claim_restart(), RestartClaim::TooSoon);
+    }
+
     /// #49 / quasar#1774: requests made while the path is down queue in the socket and reach the
     /// host together, and the host made a fresh offer for each. So an attempt whose last request
     /// has had no offer sends none; an offer for this peer, or a new socket, lets the next ask.
@@ -2422,7 +2708,9 @@ mod tests {
             ice_restart_backoff: Duration::ZERO,
             ..Default::default()
         };
-        let (pipeline, mut signal_rx, output) = recovery_fixture(config);
+        let (mut pipeline, mut signal_rx, output) = recovery_fixture(config);
+        // These are about the one-unanswered rule and the budget, not amendment 111's spacing.
+        pipeline.recovery.restart_spacing = Duration::ZERO;
 
         assert!(pipeline.request_restart_ice().unwrap());
         std::thread::sleep(Duration::from_millis(5));
@@ -2484,6 +2772,8 @@ mod tests {
         let config = crate::media_candidate::CandidateConfig::default();
         let (mut pipeline, mut signal_rx, output) = recovery_fixture(config);
         pipeline.recovery.budget_restored_after = Duration::ZERO;
+        // These are about the one-unanswered rule and the budget, not amendment 111's spacing.
+        pipeline.recovery.restart_spacing = Duration::ZERO;
 
         assert!(pipeline.request_restart_ice().unwrap());
         assert!(complete_recovery(
@@ -2536,7 +2826,9 @@ mod tests {
             ice_restart_attempts: 2,
             ..Default::default()
         };
-        let (pipeline, mut signal_rx, output) = recovery_fixture(config);
+        let (mut pipeline, mut signal_rx, output) = recovery_fixture(config);
+        // These are about the one-unanswered rule and the budget, not amendment 111's spacing.
+        pipeline.recovery.restart_spacing = Duration::ZERO;
         let reconnect = || {
             // Each restart was answered with an offer, so the next drop may ask again (#49).
             pipeline.recovery.offer_received();
@@ -2768,6 +3060,7 @@ mod tests {
         initial.on_frame(SignalingFrame::Offer {
             sdp: "offer".into(),
             pc: None,
+            offer_seq: None,
         });
         let epoch = initial.offer_epoch();
         let driver = Arc::new(Mutex::new(initial));
@@ -2828,12 +3121,14 @@ mod tests {
         driver.on_frame(SignalingFrame::Offer {
             sdp: "old".into(),
             pc: None,
+            offer_seq: None,
         });
         let retired_epoch = driver.offer_epoch();
         driver = SignalingDriver::for_pc_continuing(PeerConnectionId::Video, retired_epoch + 1);
         driver.on_frame(SignalingFrame::Offer {
             sdp: "replacement".into(),
             pc: None,
+            offer_seq: None,
         });
         let driver = Mutex::new(driver);
         let parsed = AtomicBool::new(false);
@@ -2868,6 +3163,7 @@ mod tests {
         current.on_frame(SignalingFrame::Offer {
             sdp: "replacement".into(),
             pc: None,
+            offer_seq: None,
         });
         let driver = Mutex::new(current);
         let remote_ready = AtomicBool::new(false);

@@ -106,6 +106,7 @@ impl ScriptedEngine {
         let actions = driver.on_frame(SignalingFrame::Offer {
             sdp: "v=0\r\n".into(),
             pc: Some(pc),
+            offer_seq: None,
         });
         let epoch = match actions.as_slice() {
             [SignalingAction::SetRemoteDescription { .. }, SignalingAction::CreateAnswer { epoch }] => {

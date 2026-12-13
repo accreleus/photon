@@ -88,8 +88,8 @@ fn signaling_1006_preserves_running_media_engine() {
         .block_on(assert_signaling_loss_preserves_engine(true));
 }
 
-/// A message type this build does not know (amendment 111's `transport_failed`, or any later
-/// one) is ignored: the engine keeps running and its signaling socket stays up.
+/// A message type this build does not know (any added by a later amendment) is ignored: the
+/// engine keeps running and its signaling socket stays up.
 #[test]
 fn an_unknown_signaling_message_type_mid_session_does_not_end_the_engine() {
     initialize_gstreamer().unwrap();
@@ -101,8 +101,8 @@ fn an_unknown_signaling_message_type_mid_session_does_not_end_the_engine() {
             let (stream, _) = listener.accept().await.unwrap();
             let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
             for frame in [
-                r#"{"type":"transport_failed","pc":"video","reason":"ice_failed"}"#,
-                r#"{"type":"transport_failed","pc":"audio","reason":"something_new"}"#,
+                r#"{"type":"a_later_message","pc":"video","reason":"ice_failed"}"#,
+                r#"{"type":"another_later_message"}"#,
                 r#"{"type":"a_later_message","detail":{"n":1}}"#,
             ] {
                 socket.send(Message::Text(frame.into())).await.unwrap();
@@ -805,4 +805,244 @@ fn a_rebuild_reattach_replaces_the_peer_connections_and_asks_for_both_offers() {
         "a rebuild is not a failure: {events:?}"
     );
     candidate.execute(CandidateCommand::Stop).unwrap();
+}
+
+/// The client frames read from `socket` until one satisfies `done` or `within` passes, with
+/// whether one did. Ends early if the client closes the socket.
+async fn client_frames_until(
+    socket: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+    within: Duration,
+    done: impl Fn(&SignalingFrame) -> bool,
+) -> (Vec<SignalingFrame>, bool) {
+    let mut frames = Vec::new();
+    let deadline = tokio::time::Instant::now() + within;
+    loop {
+        match tokio::time::timeout_at(deadline, socket.next()).await {
+            Ok(Some(Ok(Message::Text(text)))) => {
+                let frame: SignalingFrame = serde_json::from_str(&text).unwrap();
+                let matched = done(&frame);
+                frames.push(frame);
+                if matched {
+                    return (frames, true);
+                }
+            }
+            Ok(Some(Ok(Message::Close(_)))) | Ok(Some(Err(_))) | Ok(None) | Err(_) => {
+                return (frames, false)
+            }
+            Ok(Some(Ok(_))) => {}
+        }
+    }
+}
+
+fn host_offer(peer: PeerConnectionId, offer_seq: u64) -> Message {
+    let fixture = match peer {
+        PeerConnectionId::Video => {
+            include_str!("../../../fixtures/quasar-wire/git-0914984/sdp/video-h264-abr-fec.sdp")
+        }
+        PeerConnectionId::Audio => {
+            include_str!("../../../fixtures/quasar-wire/git-0914984/sdp/audio-no-mic.sdp")
+        }
+    };
+    Message::Text(
+        serde_json::to_string(&SignalingFrame::Offer {
+            sdp: negotiable_offer(fixture),
+            pc: Some(peer),
+            offer_seq: Some(offer_seq),
+        })
+        .unwrap(),
+    )
+}
+
+fn is_answer_for(peer: PeerConnectionId) -> impl Fn(&SignalingFrame) -> bool {
+    move |frame| matches!(frame, SignalingFrame::Answer { pc, .. } if pc.unwrap_or_default() == peer)
+}
+
+fn is_restart_ice(frame: &SignalingFrame) -> bool {
+    matches!(frame, SignalingFrame::RestartIce { .. })
+}
+
+/// Amendment 111 against a running engine. The answer to an offer that carried `offer_seq`
+/// echoes it. A `transport_failed` for video then takes the rebuild path at once: the engine
+/// ends with the stop policy answers with new peer connections, reports `RecoveryExhausted` for
+/// video, and sends no `restart_ice` on the way.
+#[test]
+fn a_video_transport_failed_mid_session_rebuilds_at_once_and_answers_echo_offer_seq() {
+    initialize_gstreamer().unwrap();
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            socket.send(host_offer(PeerConnectionId::Video, 7)).await.unwrap();
+            let (before, answered) = client_frames_until(
+                &mut socket,
+                Duration::from_secs(5),
+                is_answer_for(PeerConnectionId::Video),
+            )
+            .await;
+            assert!(answered, "no video answer: {before:?}");
+            let Some(SignalingFrame::Answer { offer_seq, .. }) = before.last() else {
+                unreachable!()
+            };
+            assert_eq!(*offer_seq, Some(7), "the answer echoes its offer's offer_seq");
+            socket
+                .send(Message::Text(
+                    r#"{"type":"transport_failed","pc":"video","reason":"ice_failed"}"#.into(),
+                ))
+                .await
+                .unwrap();
+            let (after, _) =
+                client_frames_until(&mut socket, Duration::from_secs(3), |_| false).await;
+            before.into_iter().chain(after).collect::<Vec<_>>()
+        });
+        let (observer, output) = observer_fixture();
+        let telemetry = observer.telemetry.clone();
+        let (_commands, command_rx) = mpsc::unbounded_channel();
+        let engine = tokio::spawn(run_engine(
+            RunEngineParams {
+                connect_url: format!("ws://{address}/v1/signal?token=transport-failed-video"),
+                observer,
+                telemetry: Some(telemetry),
+                config: crate::media_candidate::CandidateConfig {
+                    trust: trust(None, true),
+                    ..crate::media_candidate::CandidateConfig::default()
+                },
+                reattach: false,
+                ice_servers: Vec::new(),
+                probe: None,
+            },
+            signaling_test_sink(),
+            command_rx,
+        ));
+        let ended = tokio::time::timeout(Duration::from_secs(8), engine)
+            .await
+            .expect("the engine took the rebuild path")
+            .unwrap();
+        let error = ended.expect_err("the engine ends so policy can rebuild");
+        let stop = error
+            .downcast_ref::<pipeline::RecoveryExhaustedStop>()
+            .unwrap_or_else(|| panic!("not the rebuild stop: {error:?}"));
+        assert_eq!(stop.peer, PeerConnectionId::Video);
+        assert!(
+            output.lock().unwrap().events.iter().any(|event| matches!(
+                event,
+                CandidateEvent::RecoveryExhausted { peer: PeerConnection::Video, .. }
+            )),
+            "policy hears the video peer connection is lost"
+        );
+        let frames = tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!frames.iter().any(is_restart_ice), "no restart_ice: {frames:?}");
+    });
+}
+
+/// Amendment 111: an audio `transport_failed` while the player is giving input marks every peer
+/// connection for replacement but waits for the input to pause. Meanwhile an `offer` for the
+/// audio peer connection, which is being replaced, is not answered, and no `restart_ice` goes
+/// out for it; once input stops for 3 s, the rebuild starts.
+#[test]
+fn an_audio_transport_failed_waits_for_idle_input_and_leaves_audio_offers_unanswered() {
+    initialize_gstreamer().unwrap();
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (failed_tx, failed_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            socket.send(host_offer(PeerConnectionId::Video, 1)).await.unwrap();
+            let (mut frames, answered) = client_frames_until(
+                &mut socket,
+                Duration::from_secs(5),
+                is_answer_for(PeerConnectionId::Video),
+            )
+            .await;
+            assert!(answered, "no video answer: {frames:?}");
+            socket
+                .send(Message::Text(
+                    r#"{"type":"transport_failed","pc":"audio","reason":"something_new"}"#.into(),
+                ))
+                .await
+                .unwrap();
+            socket.send(host_offer(PeerConnectionId::Audio, 4)).await.unwrap();
+            let (during, audio_answered) = client_frames_until(
+                &mut socket,
+                Duration::from_millis(1_500),
+                is_answer_for(PeerConnectionId::Audio),
+            )
+            .await;
+            assert!(!audio_answered, "an offer for a pc being replaced is answered: {during:?}");
+            frames.extend(during);
+            failed_tx.send(()).unwrap();
+            let (after, _) =
+                client_frames_until(&mut socket, Duration::from_secs(8), |_| false).await;
+            frames.extend(after);
+            frames
+        });
+        let (observer, output) = observer_fixture();
+        let telemetry = observer.telemetry.clone();
+        let (commands, command_rx) = mpsc::unbounded_channel();
+        let mut engine = tokio::spawn(run_engine(
+            RunEngineParams {
+                connect_url: format!("ws://{address}/v1/signal?token=transport-failed-audio"),
+                observer,
+                telemetry: Some(telemetry),
+                config: crate::media_candidate::CandidateConfig {
+                    trust: trust(None, true),
+                    ..crate::media_candidate::CandidateConfig::default()
+                },
+                reattach: false,
+                ice_servers: Vec::new(),
+                probe: None,
+            },
+            signaling_test_sink(),
+            command_rx,
+        ));
+        // The player is giving input until the audio offer has gone unanswered.
+        let mut failed_rx = failed_rx;
+        loop {
+            commands.send(Command::Input("{}".into())).unwrap();
+            tokio::select! {
+                _ = &mut failed_rx => break,
+                _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+            }
+            assert!(!engine.is_finished(), "rebuilt while input was still coming");
+        }
+        let input_stopped = Instant::now();
+        let ended = tokio::time::timeout(Duration::from_secs(8), &mut engine)
+            .await
+            .expect("the rebuild started once input paused")
+            .unwrap();
+        assert!(
+            input_stopped.elapsed() >= Duration::from_millis(2_500),
+            "waited for input to be idle"
+        );
+        let error = ended.expect_err("the engine ends so policy can rebuild");
+        assert!(
+            error.downcast_ref::<pipeline::RecoveryExhaustedStop>().is_some(),
+            "{error:?}"
+        );
+        assert!(output.lock().unwrap().events.iter().any(|event| matches!(
+            event,
+            CandidateEvent::RecoveryExhausted { peer: PeerConnection::Video, .. }
+        )));
+        let frames = tokio::time::timeout(Duration::from_secs(10), server)
+            .await
+            .unwrap()
+            .unwrap();
+        // The video peer's own startup nudge (no first frame in this test) may still ask while
+        // the rebuild waits; the audio peer, whose transport failed, never does.
+        assert!(
+            !frames.iter().any(|frame| is_restart_ice(frame)
+                && frame.peer() == PeerConnectionId::Audio),
+            "no audio restart_ice: {frames:?}"
+        );
+        assert!(
+            !frames.iter().any(is_answer_for(PeerConnectionId::Audio)),
+            "{frames:?}"
+        );
+    });
 }

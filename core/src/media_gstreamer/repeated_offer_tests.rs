@@ -63,7 +63,7 @@ impl TranscriptReplay {
         self.frames
             .iter()
             .filter_map(|frame| match frame {
-                SignalingFrame::Answer { sdp, pc }
+                SignalingFrame::Answer { sdp, pc, offer_seq: None }
                     if peer_connection_of(pc.map(|pc| pc.as_str())) == peer =>
                 {
                     Some(sdp.clone())
@@ -137,6 +137,7 @@ async fn replay_transcript(
                 let frame = SignalingFrame::Offer {
                     sdp: transcripts.offer_sdp(repository_root(), offer),
                     pc: Some(peer),
+                    offer_seq: None,
                 };
                 host_tx
                     .send(Message::Text(serde_json::to_string(&frame).unwrap()))
