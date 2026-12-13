@@ -768,7 +768,66 @@ const media = {
   pointerLocked() {
     return document.pointerLockElement != null;
   },
+  /** Enter or leave full screen for the whole page, so the `<video>` under the canvas shows in it
+   *  (the canvas alone would leave the picture out). Asked from the session view right after the
+   *  person's click or key, inside the browser's user-activation window; a refusal is logged. The
+   *  view follows `fullscreenchange`, Esc included. Returns "enter", "exit" or "none". */
+  toggleFullscreen() {
+    return toggleFullscreen(globalThis.document);
+  },
+  /** The connected standard-mapping pads, for core's router (`src/input.rs`), as JSON. */
+  gamepads() {
+    let pads = [];
+    try {
+      pads = globalThis.navigator?.getGamepads?.() ?? [];
+    } catch {
+      pads = [];
+    }
+    return JSON.stringify(gamepadReport(pads));
+  },
 };
+
+/** `document`'s full screen, toggled on its root element. */
+export function toggleFullscreen(doc) {
+  if (!doc) return "none";
+  const refused = (error) => console.warn("photon-web: full screen was refused:", String(error?.message ?? error));
+  if (doc.fullscreenElement) {
+    try {
+      doc.exitFullscreen?.()?.catch?.(refused);
+    } catch (error) {
+      refused(error);
+    }
+    return "exit";
+  }
+  const root = doc.documentElement;
+  if (!root?.requestFullscreen) return "none";
+  try {
+    root.requestFullscreen({ navigationUI: "hide" })?.catch?.(refused);
+  } catch (error) {
+    refused(error);
+    return "none";
+  }
+  return "enter";
+}
+
+/**
+ * The Gamepad API's pads as core reads them: connected pads with the W3C "standard" mapping
+ * (others have no known layout), each `{ index, id, buttons, axes }` with button values `0..1`.
+ */
+export function gamepadReport(pads) {
+  const report = [];
+  for (const pad of Array.from(pads ?? [])) {
+    if (!pad || pad.connected === false || pad.mapping !== "standard") continue;
+    report.push({
+      index: pad.index,
+      id: String(pad.id ?? ""),
+      buttons: Array.from(pad.buttons ?? [], (button) =>
+        typeof button === "number" ? button : Number(button?.value ?? (button?.pressed ? 1 : 0)) || 0),
+      axes: Array.from(pad.axes ?? [], (axis) => Number(axis) || 0),
+    });
+  }
+  return report;
+}
 
 /** Called by the bootstrap with the module's exports, before the module starts. */
 /** Show the picture where the session view laid it out (`placed`): the `<video>` for WebRTC, the

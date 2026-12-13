@@ -263,6 +263,15 @@ impl Render for LiveView {
             page::mark_session(session);
         }
         self.note_kept(session);
+        // Full screen as the native views have it (the HUD's button, the menu, launch in full
+        // screen): the page's, since the picture is a <video> under the canvas. Asked on the
+        // frame after the click or key, inside the browser's user-activation window; the page's
+        // `fullscreenchange` (Esc included) is what `is_fullscreen` reads.
+        self.model.set_window_fullscreen(window.is_fullscreen());
+        if self.model.follow_fullscreen(session) {
+            let asked = crate::media::js_toggle_fullscreen();
+            photon::log_line!("photon-web: full screen asked ({asked})");
+        }
         let system = photon::theme::system_appearance(window);
         photon::theme::set_preference(cx, self.model.theme_choice());
         photon::theme::sync(cx, system, screen.is_session());

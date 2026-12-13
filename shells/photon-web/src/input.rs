@@ -239,13 +239,53 @@ impl GameInput for WebInput {
         self.with_input(|input| input.poll_interval()).flatten()
     }
 
-    /// No controllers yet (the Gamepad API is a follow-up): the poll only keeps core's rule.
+    /// The browser's pads (the Gamepad API, `photonMedia.gamepads`), read at core's poll rate:
+    /// connected standard-mapping pads, which the browser lists once a button is pressed while
+    /// the page has focus. Core maps and routes them as every other shell's.
     fn poll_gamepads(&self) -> Option<Duration> {
         self.with_input(|input| {
             input.poll_interval()?;
-            input.gamepads(Instant::now(), &[]);
+            input.gamepads(Instant::now(), &browser_pads());
             input.poll_interval()
         })
         .flatten()
     }
+}
+
+/// The browser's connected standard-mapping pads (`photonMedia.gamepads`: `[{ index, id,
+/// buttons, axes }]`), as core's snapshots. A pad's id is stable while it stays connected: its
+/// slot in the browser's list and its name, so another pad taking the same slot is another pad.
+fn browser_pads() -> Vec<quasar_client_core::input::GamepadSnapshot> {
+    let report = crate::media::js_gamepads();
+    let Ok(serde_json::Value::Array(pads)) = serde_json::from_str::<serde_json::Value>(&report)
+    else {
+        return Vec::new();
+    };
+    let numbers = |value: &serde_json::Value| -> Vec<f64> {
+        value
+            .as_array()
+            .map(|items| items.iter().map(|v| v.as_f64().unwrap_or(0.0)).collect())
+            .unwrap_or_default()
+    };
+    pads.iter()
+        .map(|pad| {
+            let index = pad["index"].as_u64().unwrap_or(0) as u32;
+            let name = pad["id"].as_str().unwrap_or_default();
+            quasar_client_core::input::GamepadSnapshot::from_w3c_standard(
+                pad_id(index, name),
+                &numbers(&pad["buttons"]),
+                &numbers(&pad["axes"]),
+            )
+        })
+        .collect()
+}
+
+/// FNV-1a over the pad's name, with its slot in the low byte.
+fn pad_id(index: u32, name: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in name.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    (hash << 8) | u64::from(index & 0xff)
 }
