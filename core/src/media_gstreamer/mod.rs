@@ -2003,6 +2003,7 @@ impl GstreamerCandidate {
             runtime: runtime.clone(),
             observed: self.observed.clone(),
             discarded: self.metrics_discarded.clone(),
+            rebuild_reported: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -3231,6 +3232,7 @@ pub(crate) mod tests {
             },
             observed: Arc::new(ObservedTotals::default()),
             discarded: Arc::new(AtomicU64::new(0)),
+            rebuild_reported: Arc::new(AtomicBool::new(false)),
         };
         (Arc::new(CandidateObserver::new(telemetry)), output)
     }
@@ -3270,6 +3272,46 @@ pub(crate) mod tests {
             crate::media_candidate::MeasurementSource::CandidateInternal,
             "a submit-side time is the candidate's own measurement, not a time to glass"
         );
+    }
+
+    /// Review of amendment 111: on a re-attach that asked for a video offer, a `transport_failed`
+    /// can end the run (`RecoveryExhausted`) just before the presentation worker submits a frame
+    /// it had buffered. That first frame must not report `Reattached`: policy would mark the
+    /// stopped engine attached and drop the rebuild it scheduled. One reported before the loss
+    /// is kept, and a new run starts clean.
+    #[test]
+    fn a_run_that_reported_the_video_peer_lost_never_reports_reattached() {
+        let reattached = |output: &Arc<Mutex<CandidateOutput>>| {
+            output
+                .lock()
+                .unwrap()
+                .events
+                .iter()
+                .filter(|event| matches!(event, CandidateEvent::Reattached))
+                .count()
+        };
+        let (observer, output) = observer_fixture();
+        observer.reattaching.store(true, Ordering::SeqCst);
+        observer.telemetry.event(CandidateEvent::RecoveryExhausted {
+            peer: PeerConnection::Video,
+            attempts: 0,
+        });
+        observer.on_conn_event(ConnEvent::FirstFrame);
+        assert_eq!(
+            reattached(&output),
+            0,
+            "a late first frame reattached a stopped run"
+        );
+
+        // An exhausted audio peer does not stop the run: its re-attach still lands.
+        let (observer, output) = observer_fixture();
+        observer.reattaching.store(true, Ordering::SeqCst);
+        observer.telemetry.event(CandidateEvent::RecoveryExhausted {
+            peer: PeerConnection::Audio,
+            attempts: 3,
+        });
+        observer.on_conn_event(ConnEvent::FirstFrame);
+        assert_eq!(reattached(&output), 1);
     }
 
     /// A scanout-timed frame is attributed to the presentation adapter, a submit-timed one is not.

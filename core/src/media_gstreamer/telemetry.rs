@@ -20,6 +20,11 @@ pub(crate) struct CandidateTelemetry {
     /// and nothing in the evidence would say so. Counting the discards makes that visible: a
     /// non-zero `metrics_discarded` on a run is a warning that the distribution is truncated.
     pub(super) discarded: Arc<AtomicU64>,
+    /// This engine run reported `RecoveryExhausted` for the video peer: it is stopping so policy
+    /// rebuilds every peer connection. One per run ([`GstreamerCandidate`]'s `telemetry`).
+    /// Set and read under the output lock, so nothing from this run reports `Reattached` after
+    /// that event; see [`Self::event`].
+    pub(super) rebuild_reported: Arc<AtomicBool>,
 }
 
 /// Session-lifetime observation totals. Monotonic; never reset by a drain.
@@ -41,6 +46,24 @@ impl CandidateTelemetry {
             self.observed.negotiations.fetch_add(1, Ordering::Relaxed);
         }
         if let Ok(mut output) = self.output.lock() {
+            match &event {
+                CandidateEvent::RecoveryExhausted {
+                    peer: PeerConnection::Video,
+                    ..
+                } => self.rebuild_reported.store(true, Ordering::SeqCst),
+                // A run that has reported the video peer lost is stopping for a rebuild. A frame
+                // its presentation worker had buffered can still be submitted after that, and on
+                // a re-attach that asked for a video offer its first frame reports `Reattached`;
+                // policy would take that for the re-attach landing, mark the stopped engine
+                // attached and drop the rebuild it scheduled, leaving a frozen session.
+                CandidateEvent::Reattached if self.rebuild_reported.load(Ordering::SeqCst) => {
+                    crate::log_line!(
+                        "photon-gstreamer: Reattached not reported; this run already reported the video peer connection lost and is stopping for a rebuild"
+                    );
+                    return;
+                }
+                _ => {}
+            }
             output.events.push(event);
         }
     }
