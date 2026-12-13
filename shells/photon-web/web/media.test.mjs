@@ -41,6 +41,10 @@ class FakePeer {
     await tick();
     return new Map((this.stats ?? []).map((report, index) => [String(index), report]));
   }
+  setConnectionState(state) {
+    this.connectionState = state;
+    this.onconnectionstatechange?.();
+  }
   setIceState(state) {
     this.iceConnectionState = state;
     this.oniceconnectionstatechange?.();
@@ -94,10 +98,12 @@ const media = globalThis.photonMedia;
 const eventsFor = (g) => events.filter((e) => e[0] === g).map((e) => e.slice(1));
 const clearEvents = () => { events.length = 0; };
 const settle = async () => { for (let i = 0; i < 20; i += 1) await tick(); };
-/** Each `pc` answers one offer on `ws`, so its peer has declared `accepts` to the host. */
+/** Each `pc` answers one offer on `ws` and its peer connects (DTLS up), so a
+ *  `transport_failed` for it is its own. */
 const answered = async (ws, ...pcs) => {
   for (const pc of pcs) ws.receive({ type: "offer", pc, sdp: `v=0 first-${pc}` });
   await settle();
+  for (const peer of peers) if (!peer.closed && peer.connectionState !== "connected") peer.setConnectionState("connected");
 };
 let gen = 100;
 /** A session on an open socket; stopped when the test ends. */
@@ -746,7 +752,7 @@ test("video transport_failed during audio idle wait rebuilds immediately without
   assert.deepEqual(eventsFor(g), [["transport-failed", "video"]], "audio wait timer was cancelled");
 });
 
-test("after a rebuild, transport_failed for the replaced transport is ignored and its offer answered", async (t) => {
+test("after a rebuild, transport_failed before DTLS on the new peer is ignored; after DTLS it rebuilds", async (t) => {
   const { g, ws } = session(t);
   await answered(ws, "video");
   ws.receive({ type: "transport_failed", pc: "video" });
@@ -754,17 +760,24 @@ test("after a rebuild, transport_failed for the replaced transport is ignored an
   const next = sockets.at(-1);
   next.open();
   clearEvents();
-  // The host still holds the old transport's declaration until the new peer's answer applies:
-  // its reply to the first restart_ice reports that transport, then sends the offer.
+  // The loop case: the rebuilt peer's restart_ice gets a report about the replaced transport
+  // with its offer. It is ignored and the offer answered.
   next.receive({ type: "transport_failed", pc: "video" });
   next.receive({ type: "offer", pc: "video", sdp: "v=0 rebuilt", offer_seq: 9 });
   await settle();
-  assert.deepEqual(eventsFor(g).filter((e) => e[0] === "transport-failed"), []);
   assert.deepEqual(
     next.sent.filter((m) => m.type === "answer"),
     [{ type: "answer", pc: "video", sdp: "answer to v=0 rebuilt", offer_seq: 9, accepts: ["transport_failed"] }],
   );
-  // Once the rebuilt peer has answered, a transport_failed is its own and rebuilds again.
+  // After the answer but before DTLS: still ignored, the attach completes.
+  next.receive({ type: "transport_failed", pc: "video" });
+  assert.deepEqual(eventsFor(g).filter((e) => e[0] === "transport-failed"), []);
+  const rebuilt = peers.at(-1);
+  rebuilt.setIceState("connected");
+  rebuilt.setConnectionState("connected");
+  assert.ok(eventsFor(g).some((e) => e[0] === "connected" && e[1] === "video"), "the rebuilt peer connects");
+  assert.deepEqual(eventsFor(g).filter((e) => e[0] === "transport-failed"), [], "no second rebuild");
+  // Once DTLS is up on this peer, a report is its own and rebuilds.
   next.receive({ type: "transport_failed", pc: "video" });
   assert.deepEqual(eventsFor(g).filter((e) => e[0] === "transport-failed"), [["transport-failed", "video"]]);
 });

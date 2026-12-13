@@ -86,10 +86,10 @@ class Session {
     // A peer-connection rebuild is under way: drop offers and `restart_ice` until
     // `reattach({ rebuild: true })` closes the old peers and opens the replacement socket.
     this.replacing = false;
-    // Which peers have answered since they were made, and so declared `accepts` to the host
-    // (amendment 111). Until a rebuilt peer answers, the host still holds the old transport's
-    // declaration, so a `transport_failed` then is about the transport being replaced.
-    this.declared = { video: false, audio: false };
+    // Which current peers have seen DTLS establish (connectionState `connected`). Until one
+    // has, a `transport_failed` for its pc may still be about the transport it replaces
+    // (amendment 111, third erratum), so it does not start another rebuild.
+    this.dtlsUp = { video: false, audio: false };
     // Counts peer-connection sets: work queued for one set never touches the next.
     this.peerSet = 0;
     // Pending rebuild for an audio-only `transport_failed`, waiting for 3 s of no input
@@ -293,10 +293,7 @@ class Session {
       // Amendment 111: the host sends a peer only the host → client types its answer lists.
       reply.accepts = [...ANSWER_ACCEPTS];
       const sent = this.send(reply);
-      if (sent) {
-        this.declared[pc] = true;
-        this.restartAnswered(pc, restart);
-      }
+      if (sent) this.restartAnswered(pc, restart);
       else if (restart && this.restarts[pc] === restart) restart.answering = false;
       emit(this.gen, "sdp", pc, "client_answer", answer.sdp);
     } catch (error) {
@@ -319,11 +316,12 @@ class Session {
   onTransportFailed(pc, reason) {
     if (this.closed || this.transportFailed[pc]) return;
     const detail = typeof reason === "string" && reason.length > 0 ? reason : "ice_failed";
-    if (!this.declared[pc]) {
-      // This peer has not answered, so it has declared nothing and has no transport of its own
-      // yet: the host is reporting the transport this peer replaces, in reply to its first
-      // `restart_ice`. The offer that follows is the one this peer needs.
-      console.warn(`photon-web: transport_failed on ${pc} (${detail}) is the replaced transport's; ignored`);
+    if (!this.dtlsUp[pc]) {
+      // DTLS has not established on this peer connection yet, so the report may be about the
+      // transport it replaces (its first answer is not applied, or was lost or superseded):
+      // the attach goes on, bounded by the recovery ladder and the media-silence watch
+      // (amendment 111, third erratum).
+      console.warn(`photon-web: transport_failed on ${pc} (${detail}) before DTLS on this peer; ignored`);
       return;
     }
     this.transportFailed[pc] = true;
@@ -435,6 +433,8 @@ class Session {
       if (peer.connectionState === "connected") {
         this.failed[pc] = false;
         this.connFailed[pc] = false;
+        // `connected` needs DTLS up as well as ICE.
+        this.dtlsUp[pc] = true;
       }
       if (peer.connectionState !== "failed" || peer.iceConnectionState === "failed") return;
       if (pc === "audio") {
@@ -597,7 +597,7 @@ class Session {
     this.connFailed = { video: false, audio: false };
     this.transportFailed = { video: false, audio: false };
     this.replacing = false;
-    this.declared = { video: false, audio: false };
+    this.dtlsUp = { video: false, audio: false };
     this.peerSet += 1;
     this.cancelAudioRebuild();
     this.pongs = 0;
