@@ -284,6 +284,15 @@ impl FakeControl {
         self
     }
 
+    /// Answer the next session polls with `reads`, in order.
+    fn with_session_reads(
+        mut self,
+        reads: impl IntoIterator<Item = Result<SessionRecord, ControlFailure>>,
+    ) -> Self {
+        self.sessions.extend(reads);
+        self
+    }
+
     /// Fail the next `count` session polls. The launch stays alive and keeps polling, which is
     /// the path a `Retry-After` can actually buy time on.
     fn with_session_failures(mut self, count: usize, failure: ControlFailure) -> Self {
@@ -9382,7 +9391,12 @@ fn a_fresh_build_that_sits_in_assigned_for_a_minute_still_launches() {
 #[test]
 fn a_server_held_wait_ends_with_the_server_stopping_the_session() {
     // `stopping` ends the wait (amendment 106): the launch is abandoned with the server's end,
-    // not reported as a client watchdog failure.
+    // not reported as a client watchdog failure. A poll that failed during the wait must not hide
+    // that end: the server's reason (a revoked entitlement) is what the user is told.
+    let revoked = |state| SessionRecord {
+        end_reason: Some(SessionEndReason::EntitlementRevoked),
+        ..record(state)
+    };
     let mut rig = Rig::signed_in(
         FakeControl::new()
             .with_launch(Ok(LaunchResult {
@@ -9390,8 +9404,12 @@ fn a_server_held_wait_ends_with_the_server_stopping_the_session() {
                 signaling: signaling(),
                 webtransport: None,
             }))
-            .with_sessions(std::iter::repeat_n(ServerSessionState::Assigned, 4))
-            .with_sessions([ServerSessionState::Stopping, ServerSessionState::Stopped]),
+            .with_sessions(std::iter::repeat_n(ServerSessionState::Assigned, 3))
+            .with_session_reads([
+                Err(ControlFailure::other("the control plane hiccuped", true)),
+                Ok(revoked(ServerSessionState::Stopping)),
+                Ok(revoked(ServerSessionState::Stopped)),
+            ]),
     );
     rig.launch();
     let mut now = 1_000;
@@ -9402,15 +9420,193 @@ fn a_server_held_wait_ends_with_the_server_stopping_the_session() {
             break;
         }
     }
-    assert!(
-        rig.phase().is_terminal(),
-        "the server ending the session ends the launch, got {:?}",
-        rig.phase()
+    assert_eq!(
+        rig.phase(),
+        PlaybackPhase::Stopped,
+        "the server ending the session ends the launch with the server's end"
     );
     assert!(
         launch_failure(&rig).is_none(),
         "the server's end is not a client watchdog failure: {:?}",
         launch_failure(&rig)
+    );
+    assert_eq!(
+        rig.player.state().session_end_reason,
+        Some(SessionEndReason::EntitlementRevoked)
+    );
+    assert_eq!(
+        rig.problem_kind(),
+        Some(ProblemKind::SessionEnded),
+        "the revocation notice, not the stale poll error: {:?}",
+        rig.player.state().problem
+    );
+}
+
+fn held_launch(control: FakeControl) -> Rig {
+    let mut rig = Rig::signed_in(control.with_launch(Ok(LaunchResult {
+        session: record(ServerSessionState::Assigned),
+        signaling: signaling(),
+        webtransport: None,
+    })));
+    rig.launch();
+    rig
+}
+
+fn unreachable_server() -> ControlFailure {
+    ControlFailure::other("the control plane is unreachable", true)
+}
+
+#[test]
+fn one_failed_poll_after_a_heartbeat_gap_does_not_end_a_held_launch() {
+    // A suspended app resumes 50s later; its first poll fails. One failed read after a gap is no
+    // evidence of a dead connection.
+    let mut rig = held_launch(
+        FakeControl::new()
+            .with_sessions([ServerSessionState::Assigned])
+            .with_session_failures(1, unreachable_server())
+            .with_sessions(std::iter::repeat_n(ServerSessionState::Assigned, 8)),
+    );
+    rig.tick(1_000);
+    rig.tick(51_000);
+    rig.tick(52_000);
+    rig.tick(57_000);
+    assert!(
+        launch_failure(&rig).is_none(),
+        "a healthy launch ended: {:?}",
+        launch_failure(&rig)
+    );
+    assert!(!rig.phase().is_terminal());
+}
+
+#[test]
+fn a_failed_poll_before_a_suspend_does_not_end_a_held_launch_on_resume() {
+    // The last poll before the app was suspended failed; on resume the guard must wait for a
+    // fresh read rather than fire on the stale failure before polling at all.
+    let mut rig = held_launch(
+        FakeControl::new()
+            .with_sessions([ServerSessionState::Assigned])
+            .with_session_failures(1, unreachable_server())
+            .with_sessions(std::iter::repeat_n(ServerSessionState::Assigned, 8)),
+    );
+    rig.tick(1_000);
+    rig.tick(2_000);
+    rig.tick(62_000);
+    rig.tick(63_000);
+    assert!(
+        launch_failure(&rig).is_none(),
+        "a healthy launch ended: {:?}",
+        launch_failure(&rig)
+    );
+    assert!(!rig.phase().is_terminal());
+}
+
+#[test]
+fn a_server_asking_for_patience_is_not_a_dead_connection() {
+    // A `429` with `Retry-After` is the server answering: it is contact, not silence.
+    let mut rig = held_launch(
+        FakeControl::new()
+            .with_sessions([ServerSessionState::Assigned])
+            .with_session_failures(
+                64,
+                ControlFailure::Other {
+                    message: "rate limited".into(),
+                    retryable: true,
+                    retry_after_secs: Some(5),
+                },
+            ),
+    );
+    let mut now = 1_000;
+    while now < 120_000 {
+        rig.tick(now);
+        assert!(
+            launch_failure(&rig).is_none(),
+            "a rate-limited poll ended the launch at {now}ms: {:?}",
+            launch_failure(&rig)
+        );
+        now += 5_000;
+    }
+}
+
+#[test]
+fn a_held_guard_during_a_takeover_ends_the_launch_locally() {
+    // Once a takeover retry has gone out (amendment 42), the session "keeps running" on the host:
+    // a server-held guard ends the launch locally, as the takeover timeout does, and never
+    // releases the session.
+    let mut rig = held_launch(
+        FakeControl::new()
+            .with_sessions([ServerSessionState::Assigned])
+            .with_session_failures(64, unreachable_server()),
+    );
+    rig.tick(100);
+    rig.media.emit([CandidateEvent::SdpObserved {
+        peer: PeerConnection::Video,
+        role: SdpRole::HostOffer,
+        signature: video_signature("H264"),
+    }]);
+    rig.tick(200);
+    rate_limited(&mut rig, PeerConnection::Video, 300);
+    let mut now = 300;
+    while now < 120_000 && !rig.phase().is_terminal() {
+        now += 5_000;
+        rig.tick(now);
+    }
+    let problem = rig.player.state().problem.clone().expect("a problem");
+    assert_eq!(
+        problem.kind,
+        ProblemKind::TakeoverRateLimited,
+        "{problem:?}"
+    );
+    assert!(
+        problem
+            .launch_failure
+            .as_ref()
+            .is_some_and(|failure| failure.detail.contains("lost contact")),
+        "{problem:?}"
+    );
+    assert!(
+        rig.control.lock().unwrap().stops.is_empty(),
+        "the session keeps running (amendment 42), so it is not released"
+    );
+}
+
+#[test]
+fn reattach_exhaustion_does_not_end_a_launch_the_server_still_holds() {
+    // A WebRTC attach made while the server still reports `assigned` (a WebTransport fallback
+    // after `session_not_ready`, say) keeps closing with `4409`. The reattach ladder running out
+    // must not end the launch: the server's state, the dead-connection guard or the ceiling does.
+    let mut rig = held_launch(
+        FakeControl::new().with_sessions(std::iter::repeat_n(ServerSessionState::Assigned, 400)),
+    );
+    let mut now = 1_000;
+    rig.tick(now);
+    while now < 120_000 {
+        rig.media
+            .emit([CandidateEvent::CloseObserved { code: 4409 }]);
+        now += 1_000;
+        rig.tick(now);
+        assert!(
+            launch_failure(&rig).is_none(),
+            "the ladder ended a server-held launch at {now}ms: {:?}",
+            launch_failure(&rig)
+        );
+        assert!(rig.control.lock().unwrap().stops.is_empty());
+    }
+    assert!(
+        rig.control.lock().unwrap().mints > 5,
+        "the attach stays pending and keeps retrying"
+    );
+    // Still finite: the server-held ceiling ends a server wedged in `assigned`.
+    while now < 300_000 && launch_failure(&rig).is_none() {
+        rig.media
+            .emit([CandidateEvent::CloseObserved { code: 4409 }]);
+        now += 1_000;
+        rig.tick(now);
+    }
+    let failure = launch_failure(&rig).expect("the server-held wait still has a ceiling");
+    assert!(
+        failure.detail.contains("still preparing the host"),
+        "{}",
+        failure.detail
     );
 }
 
@@ -9436,10 +9632,10 @@ fn a_dead_server_connection_still_fails_a_server_held_launch() {
             ),
     );
     rig.launch();
-    // The last successful read lands at 1s.
+    // The last successful read lands at 1s; the first failed one at 6s.
     rig.tick(1_000);
     let mut now = 1_000;
-    while now < 41_000 {
+    while now < 46_000 {
         now += 5_000;
         rig.tick(now);
         assert!(

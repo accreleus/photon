@@ -794,9 +794,10 @@ fn a_start_failure_is_a_launch_failure_and_never_plays() {
     );
 }
 
-/// The host never offers. Core waits on the signaling stage (with its boot grace while the server
-/// says `starting`) and, once that deadline passes, fails the launch at the signaling rung. The
-/// player's clock is run forward to get there; the fake stays `starting` throughout.
+/// The host never offers. Core holds the signaling stage while the server says `starting`
+/// (amendment 106) and, once the hold reaches its ceiling (the server's start watchdog, 90 s when
+/// the record names none, plus 150 s), fails the launch at the signaling rung. The player's clock
+/// is run forward to get there; the fake stays `starting` throughout.
 #[test]
 fn a_launch_that_stalls_in_starting_fails_at_the_signaling_deadline() {
     let mut run = Run::launch(json!({"launch": "stall_in_starting"}));
@@ -829,9 +830,13 @@ fn a_launch_that_stalls_in_starting_fails_at_the_signaling_deadline() {
     let failure = problem.launch_failure.clone().expect("a launch failure");
     assert_eq!(failure.stage, LaunchStage::Signaling, "{problem:?}");
     assert!(
-        run.skew_ms >= 90_000,
-        "not before the boot grace: fired after {} s",
+        run.skew_ms >= 240_000,
+        "not before the server-held ceiling: fired after {} s",
         run.skew_ms / 1000
+    );
+    assert!(
+        failure.detail.contains("still preparing the host"),
+        "{problem:?}"
     );
     assert!(!run.phases.contains(&PlaybackPhase::Playing));
 }

@@ -1384,12 +1384,24 @@ const FALLBACK_START_TIMEOUT: Duration = Duration::from_secs(90);
 /// ever ends a server that is wedged, never one that is slow and still within its own budgets.
 const SERVER_HOLD_MARGIN: Duration = Duration::from_secs(150);
 
-/// How long a server-held launch wait survives without a successful session read.
+/// How long a server-held launch wait survives without an answer from the server.
 ///
 /// The hold trusts the server's lifecycle state, so it needs a guard for the one case where that
 /// state can no longer arrive: a dead connection to the server. Several heartbeats' worth of
-/// failed polls and then some, short of the 60 s a user would read as a hang.
+/// failed polls and then some, short of the 60 s a user would read as a hang. Measured only
+/// across heartbeats no further apart than [`SERVER_SILENCE_TICK_GAP`], and only once
+/// [`SERVER_SILENCE_MIN_FAILED_READS`] reads in a row have failed.
 const SERVER_SILENCE_GUARD: Duration = Duration::from_secs(45);
+
+/// The fewest consecutive failed session reads that count as a dead connection: one failed poll
+/// is a blip, not evidence.
+const SERVER_SILENCE_MIN_FAILED_READS: u32 = 3;
+
+/// The longest gap between heartbeats the silence window spans. A read that hangs until the
+/// request timeout (30 s on the native control client) delays the next heartbeat by that much, so
+/// the bound sits just above it; a longer gap means the app was not running (suspended in the
+/// background), and the window restarts.
+const SERVER_SILENCE_TICK_GAP: Duration = Duration::from_secs(35);
 
 /// How long after the session first runs a booting app may hold the reveal
 /// (`QUASAR_APP_PRESENT_REVEAL_MAX_MS` in the web client, #484 §3.3). Past it [`LaunchProgress::app_presented`] is set anyway: a stuck loader
@@ -1446,12 +1458,23 @@ struct LaunchWatchdog {
     /// The longest server-held wait the server's own budgets allow, plus
     /// [`SERVER_HOLD_MARGIN`].
     hold_ceiling_ms: u64,
-    /// The last successful read of this session from the server, on the heartbeat clock. The
-    /// dead-connection guard ([`SERVER_SILENCE_GUARD`]) measures from it.
-    server_contact_ms: Option<u64>,
-    /// The latest session read failed. The guard fires only on that, so a heartbeat gap (an app
-    /// suspended in the background) is not mistaken for a dead connection before the next read.
-    server_read_failing: bool,
+    /// Consecutive session reads that got no answer from the server. Any answer (a record, or an
+    /// error carrying the server's `Retry-After`) resets it. The dead-connection guard
+    /// ([`SERVER_SILENCE_GUARD`]) needs at least [`SERVER_SILENCE_MIN_FAILED_READS`].
+    failed_reads: u32,
+    /// When the current run of failed reads began, on the heartbeat clock.
+    silence_started_ms: Option<u64>,
+    /// The previous heartbeat, on the heartbeat clock. A gap longer than
+    /// [`SERVER_SILENCE_TICK_GAP`] (an app suspended in the background) is no evidence about the
+    /// connection, so it restarts the silence window.
+    last_tick_ms: Option<u64>,
+    /// This heartbeat followed such a gap: the server-held guards wait for this tick's read
+    /// before judging, so they never act on state from before the gap.
+    after_tick_gap: bool,
+    /// The reattach ladder ran out while the server held the launch, so the attach was kept
+    /// pending instead (amendment 106). Once the server reports `running` the ladder gets a fresh
+    /// budget: attempts against a host that was not up yet say nothing about it.
+    reattach_held: bool,
     /// Set once the watchdog has fired, so a stalled launch reports one failure rather than one
     /// per heartbeat.
     fired: bool,
@@ -5206,6 +5229,7 @@ impl Player {
         if phase == PlaybackPhase::Stopping {
             return self.finish_stop();
         }
+        self.note_heartbeat();
         // Before the id check: a launch the server never acknowledged is exactly the case the
         // admission deadline exists for, and it has no session id to poll with.
         self.advance_launch_watchdog();
@@ -5240,8 +5264,13 @@ impl Player {
                 self.apply_server_record(record);
             }
             Err(error) => {
-                // Feeds the dead-connection guard on a server-held launch wait.
-                self.watchdog.server_read_failing = true;
+                // Feeds the dead-connection guard on a server-held launch wait. An error that
+                // carries the server's `Retry-After` is the server answering, not silence.
+                if error.retry_after_secs().is_some() {
+                    self.note_server_contact();
+                } else {
+                    self.note_failed_read();
+                }
                 let transient = matches!(
                     error,
                     ControlFailure::Other {
@@ -5950,6 +5979,16 @@ impl Player {
             return;
         }
         let Some(stage) = self.launch_stage() else {
+            // A launch reattaching while the server still prepares the host (amendment 106): the
+            // reattach ladder does not end it (`schedule_next_attempt`), so the server-held guards
+            // must still run here, against the rung the launch was last on.
+            if self.launch_reattach_held_by_server() {
+                if !self.watchdog.fired {
+                    let stage = self.watchdog.last_stage.unwrap_or(LaunchStage::Signaling);
+                    self.advance_server_hold(stage);
+                }
+                return;
+            }
             // Not launching any more. If it got as far as playing, say so: from here on a failure
             // is a mid-session drop, not a launch that never came up.
             if self
@@ -5988,38 +6027,11 @@ impl Player {
             return;
         }
         // The server is preparing the host (`assigned` or `starting`): the wait is the server's,
-        // keyed on its lifecycle state rather than on a client rung (amendment 106). The stage
-        // clock is held, so the rung gets its whole budget once the server reports `running`; the
-        // server ends the wait itself with `running`, `stopping` or an end state. The client only
-        // guards a dead connection to the server and a server wedged past its own budgets.
+        // keyed on its lifecycle state rather than on a client rung (amendment 106).
         if matches!(stage, LaunchStage::Admission | LaunchStage::Signaling)
             && self.watchdog.server_holding
         {
-            let now = self.now_monotonic_ms;
-            let hold_started = *self.watchdog.hold_started_ms.get_or_insert(now);
-            let contact = self
-                .watchdog
-                .server_contact_ms
-                .map_or(hold_started, |contact| contact.max(hold_started));
-            let silent_ms = now.saturating_sub(contact);
-            let held_ms = now.saturating_sub(hold_started);
-            let silence_guard_ms = SERVER_SILENCE_GUARD.as_millis() as u64;
-            let detail = if self.watchdog.server_read_failing && silent_ms >= silence_guard_ms {
-                format!(
-                    "lost contact with the server: no session update for {}s while it was \
-                     preparing the host",
-                    silent_ms / 1000
-                )
-            } else if held_ms >= self.watchdog.hold_ceiling_ms {
-                format!(
-                    "the server was still preparing the host {}s after assigning it",
-                    held_ms / 1000
-                )
-            } else {
-                self.watchdog.stage_started_ms = Some(now);
-                return;
-            };
-            return self.fail_launch(stage, detail, true);
+            return self.advance_server_hold(stage);
         }
         let Some(started) = self.watchdog.stage_started_ms else {
             self.watchdog.stage_started_ms = Some(self.now_monotonic_ms);
@@ -6078,6 +6090,59 @@ impl Player {
                 return;
             }
         }
+        self.end_timed_out_launch(stage, detail);
+    }
+
+    /// The server-held launch wait (amendment 106): while the server reports the session
+    /// `assigned` or `starting`, the stage clock is held, so the rung gets its whole budget once
+    /// the server reports `running`; the server ends the wait itself with `running`, `stopping` or
+    /// an end state. The client only guards a dead connection to the server and a server wedged
+    /// past its own budgets.
+    fn advance_server_hold(&mut self, stage: LaunchStage) {
+        let now = self.now_monotonic_ms;
+        let hold_started = *self.watchdog.hold_started_ms.get_or_insert(now);
+        // After a heartbeat gap the record that set the hold predates it: wait for this tick's
+        // read rather than judge a server that may have moved on while the app was not running.
+        if self.watchdog.after_tick_gap {
+            self.watchdog.stage_started_ms = Some(now);
+            return;
+        }
+        // A `Retry-After` the server sent is its own backoff on the admission rung: honour it here
+        // as the unheld rung does.
+        let grace_ms = if stage == LaunchStage::Admission {
+            self.watchdog.admission_grace_ms
+        } else {
+            0
+        };
+        let silent_ms = self
+            .watchdog
+            .silence_started_ms
+            .map_or(0, |since| now.saturating_sub(since));
+        let held_ms = now.saturating_sub(hold_started);
+        let silence_guard_ms = (SERVER_SILENCE_GUARD.as_millis() as u64).saturating_add(grace_ms);
+        let detail = if self.watchdog.failed_reads >= SERVER_SILENCE_MIN_FAILED_READS
+            && silent_ms >= silence_guard_ms
+        {
+            format!(
+                "lost contact with the server: no session update for {}s while it was preparing \
+                 the host",
+                silent_ms / 1000
+            )
+        } else if held_ms >= self.watchdog.hold_ceiling_ms.saturating_add(grace_ms) {
+            format!(
+                "the server was still preparing the host {}s after assigning it",
+                held_ms / 1000
+            )
+        } else {
+            self.watchdog.stage_started_ms = Some(now);
+            return;
+        };
+        self.end_timed_out_launch(stage, detail);
+    }
+
+    /// End a launch the watchdog timed out. A takeover in progress ends it locally, as the
+    /// takeover timeout always has; otherwise the launch fails and the session is released.
+    fn end_timed_out_launch(&mut self, stage: LaunchStage, detail: String) {
         // A launch held up by a takeover refusal (amendment 42) ends here without releasing the
         // session, which "keeps running": the host refused this device's peer, not the session.
         if self.takeover_retry.iter().any(Option::is_some) {
@@ -6849,6 +6914,25 @@ impl Player {
                 .launch_stage()
                 .or(self.watchdog.last_stage)
                 .filter(|_| !self.watchdog.ever_played);
+            // A launch whose server still reports `assigned` or `starting` (amendment 106):
+            // attempts fail because the host is not up yet, which is the server's wait, not a
+            // broken launch. The attach stays pending on the ladder's longest backoff; the
+            // server's state, the dead-connection guard or the hold ceiling ends it
+            // (`advance_server_hold`).
+            if launch_stage.is_some() && self.launch_reattach_held_by_server() {
+                self.watchdog.reattach_held = true;
+                if let Some(session) = self.state.session.as_mut() {
+                    session.reconnect_attempt = MAX_REATTACH_ATTEMPTS;
+                }
+                let next_attempt_at_ms = self
+                    .now_monotonic_ms
+                    .saturating_add(backoff_delay_ms(MAX_REATTACH_ATTEMPTS));
+                self.next_attempt_at_ms = Some(next_attempt_at_ms);
+                if let Some(session) = self.state.session.as_mut() {
+                    session.next_attempt_at_ms = Some(next_attempt_at_ms);
+                }
+                return;
+            }
             if let Some(stage) = launch_stage {
                 // This exact shape — never played, ladder exhausted — is also what a stale
                 // `ReattachTo` looks like: the session the server offered as resumable is real,
@@ -7221,7 +7305,7 @@ impl Player {
         // non-retryable `SessionEnded` problem, which a shell shows as a notice (ACC-129).
         if before != self.state.session_end_reason
             && self.state.session_end_reason == Some(SessionEndReason::EntitlementRevoked)
-            && self.problem_slot_free()
+            && self.end_reason_slot_free()
         {
             self.set_problem(PlayerProblem::new(
                 ProblemKind::SessionEnded,
@@ -7416,18 +7500,68 @@ impl Player {
         false
     }
 
+    /// The server answered a session read: the dead-connection guard's window closes.
+    fn note_server_contact(&mut self) {
+        self.watchdog.failed_reads = 0;
+        self.watchdog.silence_started_ms = None;
+    }
+
+    /// A session read got no answer from the server: one more piece of evidence for the
+    /// dead-connection guard.
+    fn note_failed_read(&mut self) {
+        self.watchdog.failed_reads = self.watchdog.failed_reads.saturating_add(1);
+        self.watchdog
+            .silence_started_ms
+            .get_or_insert(self.now_monotonic_ms);
+    }
+
+    /// Note this heartbeat for the dead-connection guard. A gap since the last one longer than
+    /// [`SERVER_SILENCE_TICK_GAP`] means the app was not running, which says nothing about the
+    /// connection: the silence window restarts, and the guards wait for this tick's read.
+    fn note_heartbeat(&mut self) {
+        let now = self.now_monotonic_ms;
+        let gap_ms = SERVER_SILENCE_TICK_GAP.as_millis() as u64;
+        self.watchdog.after_tick_gap = self
+            .watchdog
+            .last_tick_ms
+            .is_some_and(|last| now.saturating_sub(last) > gap_ms);
+        if self.watchdog.after_tick_gap {
+            self.note_server_contact();
+        }
+        self.watchdog.last_tick_ms = Some(now);
+    }
+
+    /// A launch (never played) reattaching while the server reports the session `assigned` or
+    /// `starting`: the host is not up yet, so the server, not the reattach ladder, decides.
+    fn launch_reattach_held_by_server(&self) -> bool {
+        self.watchdog.server_holding
+            && !self.watchdog.ever_played
+            && self
+                .state
+                .session
+                .as_ref()
+                .is_some_and(|session| session.phase == PlaybackPhase::Reattaching)
+    }
+
     /// Follow the server's lifecycle state for the launch watchdog (amendment 106).
     ///
     /// Any read counts as contact, a stale one included: the server answered. `assigned` and
     /// `starting` hold the launch, bounded by the server's own start watchdog
     /// (`budgets.start_timeout_s`, else [`FALLBACK_START_TIMEOUT`]) plus [`SERVER_HOLD_MARGIN`].
     fn note_server_hold(&mut self, record: &SessionRecord) {
-        self.watchdog.server_contact_ms = Some(self.now_monotonic_ms);
-        self.watchdog.server_read_failing = false;
+        self.note_server_contact();
+        let was_holding = self.watchdog.server_holding;
         self.watchdog.server_holding = matches!(
             record.state,
             ServerSessionState::Assigned | ServerSessionState::Starting
         );
+        // The host is up: a reattach ladder held while it was not gets its whole budget now.
+        if was_holding && !self.watchdog.server_holding && self.watchdog.reattach_held {
+            self.watchdog.reattach_held = false;
+            if let Some(session) = self.state.session.as_mut() {
+                session.reconnect_attempt = 0;
+            }
+        }
         if self.watchdog.server_holding {
             let start_timeout_ms = record
                 .launch
@@ -7443,8 +7577,7 @@ impl Player {
 
     fn apply_server_record(&mut self, record: SessionRecord) {
         if self.stale_record(&record) {
-            self.watchdog.server_contact_ms = Some(self.now_monotonic_ms);
-            self.watchdog.server_read_failing = false;
+            self.note_server_contact();
             return;
         }
         self.current_stream_profile_id = record.stream_profile_id.clone();
@@ -7475,7 +7608,8 @@ impl Player {
         // back to the library as it does for `game_exited`. One that exited before any video
         // (`failure_code: app_exited_early`) stays a launch failure.
         let game_closed = self.game_closed(&record);
-        if record.state == ServerSessionState::Failed && self.problem_slot_free() && !game_closed {
+        if record.state == ServerSessionState::Failed && self.end_reason_slot_free() && !game_closed
+        {
             let message = record
                 .error_message
                 .clone()
@@ -8625,6 +8759,18 @@ impl Player {
     /// informational problem is.
     fn problem_slot_free(&self) -> bool {
         self.state.problem.is_none() || self.problem_is_informational
+    }
+
+    /// Whether the server's reason for ending the session may take the problem slot: it is free
+    /// ([`Self::problem_slot_free`]), or it holds only a failed poll's transient error. A record
+    /// the server answered with supersedes the poll that failed before it, so the stale error must
+    /// not hide why the session ended.
+    fn end_reason_slot_free(&self) -> bool {
+        self.problem_slot_free()
+            || self
+                .transient_problem
+                .as_ref()
+                .is_some_and(|raised| self.state.problem.as_ref() == Some(raised))
     }
 
     /// Extend the admission budget by a server `Retry-After`, capped at

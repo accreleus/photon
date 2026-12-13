@@ -68,8 +68,11 @@ ADR-0004 removed per-platform UI copies; this removes per-client lifecycle guess
 6. **What stays client-owned**: signaling and its re-attach, decode, presentation timing, and the
    media recovery ladder (keyframe request, `restart_ice`, new peer connections, fail). These are
    facts only the client observes. So is the launch watchdog's bound on each stage (admission,
-   signaling, first decode, presentation), which still fails a launch that stalls; on a typed
-   server its admission grace for a booting host is the server's `start_timeout_s`. So are the stall budgets for the host queue and the stream's
+   signaling, first decode, presentation), which still fails a launch that stalls. While the
+   server reports the session `assigned` or `starting`, the admission and signaling stages are
+   held on the server's lifecycle state instead of timed, bounded only by a dead-connection guard
+   and a ceiling of the server's `start_timeout_s` (90 s when absent) plus 150 s (amended by #101,
+   protocol amendment 106; this replaced the earlier boot grace). So are the stall budgets for the host queue and the stream's
    transport, which have no server clock, and device-local state (credentials, TLS pins, device
    key, server list, per-device UX choices that have no server field).
 
