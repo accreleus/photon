@@ -95,13 +95,8 @@ fn feeding_src_pad(sink_pad: &gst::Pad) -> Option<gst::Pad> {
     let mut pad = sink_pad.peer()?;
     for _ in 0..MAX_HOPS {
         if let Some(ghost) = pad.downcast_ref::<gst::GhostPad>() {
-            match ghost.target() {
-                Some(target) => {
-                    pad = target;
-                    continue;
-                }
-                None => return None,
-            }
+            pad = ghost.target()?;
+            continue;
         }
         // The internal pad of a ghost *sink* pad: step out to the ghost pad, then to its peer.
         if let Some(ghost) = pad
