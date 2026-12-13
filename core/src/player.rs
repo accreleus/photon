@@ -1295,13 +1295,15 @@ pub struct LaunchFailure {
 pub struct LaunchPolicy {
     /// Launch accepted → the server assigns a host.
     ///
-    /// Extended two ways, because neither is under the client's control: by any `Retry-After` the
-    /// server sent, and by [`BOOT_GRACE`] once the server reports the session as `starting`.
+    /// Extended by any `Retry-After` the server sent, and held while the server reports the
+    /// session as `assigned` or `starting` (see [`SERVER_HOLD_MARGIN`]): neither is under the
+    /// client's control.
     pub admission: Duration,
     /// Engine attached → both peer connections negotiated and connected.
     ///
-    /// Extended by [`BOOT_GRACE`] while the server reports `starting`: the client attaches at
-    /// `assigned`, so this is the rung that actually waits out a cold host boot.
+    /// Timed only once the server reports the session `running`. The client attaches at
+    /// `assigned`, so while the server still reports `assigned` or `starting` the host is not up
+    /// yet and the server, not this budget, decides how long the wait lasts (amendment 106).
     pub signaling: Duration,
     /// Connected → the first frame is decoded.
     pub decode: Duration,
@@ -1315,9 +1317,9 @@ impl Default for LaunchPolicy {
         LaunchPolicy {
             // Cold `starting` has been observed between 30 s and 90 s, so 90 s was the *observed
             // ceiling* with no margin at all — a launch at the slow end of normal would have been
-            // failed for being normal. 150 s leaves room above it, and
-            // `ADMISSION_STARTING_GRACE` adds more once the server confirms the host is coming
-            // up. This bounds a *stuck* admission, not a busy one.
+            // failed for being normal. 150 s leaves room above it, and the clock is held outright
+            // once the server confirms the host is coming up. This bounds a *stuck* admission, not
+            // a busy one.
             admission: Duration::from_secs(150),
             // Generous next to the engine's 8 s ICE-restart budget, so the engine's own bounded
             // recovery ladder gets to run before policy calls the whole stage lost.
@@ -1368,20 +1370,26 @@ const MAX_PENDING_HEALTH_SAMPLES: usize = 2 * MAX_STATS_SAMPLES_PER_REQUEST;
 /// cap rather than growing without bound.
 const HEALTH_FLUSH_BACKOFF_MAX_MS: u64 = 60_000;
 
-/// Extra budget granted while the server reports the session as `starting`.
+/// The server's start watchdog when a record does not carry `budgets.start_timeout_s` (an older
+/// server's default).
+const FALLBACK_START_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// Margin over the server's own start watchdog before the client gives up on a server-held wait.
 ///
-/// `starting` means the host is actively booting — progress, not a stall, and the slowest leg of a
-/// cold launch at an observed 30-90 s.
+/// While the server reports the session `assigned` or `starting`, the launch waits on the server
+/// rather than on a client rung (amendment 106): a fresh build after a declined adoption first
+/// waits out the old runtime's exit (up to 90 s, in `assigned`) and then runs the server's start
+/// watchdog (`starting`, `budgets.start_timeout_s`, past which the server fails the session
+/// itself). This margin covers that 90 s `assigned` leg plus 60 s of slack, so the ceiling only
+/// ever ends a server that is wedged, never one that is slow and still within its own budgets.
+const SERVER_HOLD_MARGIN: Duration = Duration::from_secs(150);
+
+/// How long a server-held launch wait survives without a successful session read.
 ///
-/// It applies to **admission and signaling**, not admission alone, because of where the client
-/// actually waits: `attach_if_possible` attaches as soon as the server reports `assigned`, so by
-/// the time the state reads `starting` the client has usually already left the admission rung and
-/// is sitting in `Connecting`/`Signaling` waiting for an offer from a host that is still coming
-/// up. Granting this to admission only would have excused the rung that was never the one waiting.
-///
-/// Granted once (a `max`, not an accumulation), so a server wedged in `starting` still expires —
-/// it just gets the time a real cold start takes first.
-const BOOT_GRACE: Duration = Duration::from_secs(90);
+/// The hold trusts the server's lifecycle state, so it needs a guard for the one case where that
+/// state can no longer arrive: a dead connection to the server. Several heartbeats' worth of
+/// failed polls and then some, short of the 60 s a user would read as a hang.
+const SERVER_SILENCE_GUARD: Duration = Duration::from_secs(45);
 
 /// How long after the session first runs a booting app may hold the reveal
 /// (`QUASAR_APP_PRESENT_REVEAL_MAX_MS` in the web client, #484 §3.3). Past it [`LaunchProgress::app_presented`] is set anyway: a stuck loader
@@ -1429,9 +1437,21 @@ struct LaunchWatchdog {
     /// Extra time granted by the server's `Retry-After`, applied to admission only — it is a
     /// backoff on *getting in*, so it says nothing about the rungs after that.
     admission_grace_ms: u64,
-    /// Extra time granted while the server reports `starting`, applied to admission and signaling.
-    /// See [`BOOT_GRACE`].
-    boot_grace_ms: u64,
+    /// The last applied record holds the launch: `assigned` or `starting`, the server preparing
+    /// the host (amendment 106). See [`SERVER_HOLD_MARGIN`].
+    server_holding: bool,
+    /// When this launch's server-held wait began, on the heartbeat clock. Kept across
+    /// `assigned` → `starting`, so the ceiling bounds the whole wait.
+    hold_started_ms: Option<u64>,
+    /// The longest server-held wait the server's own budgets allow, plus
+    /// [`SERVER_HOLD_MARGIN`].
+    hold_ceiling_ms: u64,
+    /// The last successful read of this session from the server, on the heartbeat clock. The
+    /// dead-connection guard ([`SERVER_SILENCE_GUARD`]) measures from it.
+    server_contact_ms: Option<u64>,
+    /// The latest session read failed. The guard fires only on that, so a heartbeat gap (an app
+    /// suspended in the background) is not mistaken for a dead connection before the next read.
+    server_read_failing: bool,
     /// Set once the watchdog has fired, so a stalled launch reports one failure rather than one
     /// per heartbeat.
     fired: bool,
@@ -5220,6 +5240,8 @@ impl Player {
                 self.apply_server_record(record);
             }
             Err(error) => {
+                // Feeds the dead-connection guard on a server-held launch wait.
+                self.watchdog.server_read_failing = true;
                 let transient = matches!(
                     error,
                     ControlFailure::Other {
@@ -5965,6 +5987,40 @@ impl Player {
             self.watchdog.stage_started_ms = Some(self.now_monotonic_ms);
             return;
         }
+        // The server is preparing the host (`assigned` or `starting`): the wait is the server's,
+        // keyed on its lifecycle state rather than on a client rung (amendment 106). The stage
+        // clock is held, so the rung gets its whole budget once the server reports `running`; the
+        // server ends the wait itself with `running`, `stopping` or an end state. The client only
+        // guards a dead connection to the server and a server wedged past its own budgets.
+        if matches!(stage, LaunchStage::Admission | LaunchStage::Signaling)
+            && self.watchdog.server_holding
+        {
+            let now = self.now_monotonic_ms;
+            let hold_started = *self.watchdog.hold_started_ms.get_or_insert(now);
+            let contact = self
+                .watchdog
+                .server_contact_ms
+                .map_or(hold_started, |contact| contact.max(hold_started));
+            let silent_ms = now.saturating_sub(contact);
+            let held_ms = now.saturating_sub(hold_started);
+            let silence_guard_ms = SERVER_SILENCE_GUARD.as_millis() as u64;
+            let detail = if self.watchdog.server_read_failing && silent_ms >= silence_guard_ms {
+                format!(
+                    "lost contact with the server: no session update for {}s while it was \
+                     preparing the host",
+                    silent_ms / 1000
+                )
+            } else if held_ms >= self.watchdog.hold_ceiling_ms {
+                format!(
+                    "the server was still preparing the host {}s after assigning it",
+                    held_ms / 1000
+                )
+            } else {
+                self.watchdog.stage_started_ms = Some(now);
+                return;
+            };
+            return self.fail_launch(stage, detail, true);
+        }
         let Some(started) = self.watchdog.stage_started_ms else {
             self.watchdog.stage_started_ms = Some(self.now_monotonic_ms);
             return;
@@ -5974,13 +6030,8 @@ impl Player {
                 .launch_policy
                 .admission
                 .as_millis()
-                .saturating_add(u128::from(self.watchdog.admission_grace_ms))
-                .saturating_add(u128::from(self.watchdog.boot_grace_ms)),
-            LaunchStage::Signaling => self
-                .launch_policy
-                .signaling
-                .as_millis()
-                .saturating_add(u128::from(self.watchdog.boot_grace_ms)),
+                .saturating_add(u128::from(self.watchdog.admission_grace_ms)),
+            LaunchStage::Signaling => self.launch_policy.signaling.as_millis(),
             LaunchStage::Decode => self.launch_policy.decode.as_millis(),
             LaunchStage::Presentation => self.launch_policy.presentation.as_millis(),
             // Never timed: it is reported the moment the engine says so, not waited out.
@@ -7365,25 +7416,39 @@ impl Player {
         false
     }
 
-    fn apply_server_record(&mut self, record: SessionRecord) {
-        if self.stale_record(&record) {
-            return;
-        }
-        self.current_stream_profile_id = record.stream_profile_id.clone();
-        // The host is booting. That is the slowest leg of a cold launch and it is progress, so the
-        // admission budget grows once rather than the watchdog firing on a working launch: by the
-        // server's own start watchdog when it says it (`budgets.start_timeout_s`; past it the
-        // server fails the session itself), else by [`BOOT_GRACE`].
-        if record.state == ServerSessionState::Starting {
-            let grace_ms = record
+    /// Follow the server's lifecycle state for the launch watchdog (amendment 106).
+    ///
+    /// Any read counts as contact, a stale one included: the server answered. `assigned` and
+    /// `starting` hold the launch, bounded by the server's own start watchdog
+    /// (`budgets.start_timeout_s`, else [`FALLBACK_START_TIMEOUT`]) plus [`SERVER_HOLD_MARGIN`].
+    fn note_server_hold(&mut self, record: &SessionRecord) {
+        self.watchdog.server_contact_ms = Some(self.now_monotonic_ms);
+        self.watchdog.server_read_failing = false;
+        self.watchdog.server_holding = matches!(
+            record.state,
+            ServerSessionState::Assigned | ServerSessionState::Starting
+        );
+        if self.watchdog.server_holding {
+            let start_timeout_ms = record
                 .launch
                 .lifecycle
                 .as_ref()
-                .map_or(BOOT_GRACE.as_millis() as u64, |lifecycle| {
+                .map_or(FALLBACK_START_TIMEOUT.as_millis() as u64, |lifecycle| {
                     lifecycle.budgets.start_timeout_s.saturating_mul(1_000)
                 });
-            self.watchdog.boot_grace_ms = self.watchdog.boot_grace_ms.max(grace_ms);
+            let ceiling_ms = start_timeout_ms.saturating_add(SERVER_HOLD_MARGIN.as_millis() as u64);
+            self.watchdog.hold_ceiling_ms = self.watchdog.hold_ceiling_ms.max(ceiling_ms);
         }
+    }
+
+    fn apply_server_record(&mut self, record: SessionRecord) {
+        if self.stale_record(&record) {
+            self.watchdog.server_contact_ms = Some(self.now_monotonic_ms);
+            self.watchdog.server_read_failing = false;
+            return;
+        }
+        self.current_stream_profile_id = record.stream_profile_id.clone();
+        self.note_server_hold(&record);
         // A lost host: the typed `end_reason: host_lost` on the session the reaper failed, or an
         // older server's `host_lost` detail, which it also writes on a session still `running`.
         // A typed server writes `host_lost` only on the session it fails (amendment 108 erratum),

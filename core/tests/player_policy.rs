@@ -9287,11 +9287,11 @@ fn a_cold_start_is_not_failed_for_being_slow() {
 }
 
 #[test]
-fn a_booting_host_extends_the_rung_that_is_actually_waiting() {
+fn a_booting_host_holds_the_rung_that_is_actually_waiting() {
     // The client attaches as soon as the server reports `assigned`, so by the time the state
     // reads `starting` it has already left admission and is sitting in `Connecting` waiting for
-    // an offer from a host that is still coming up. The grace has to land on *that* rung — giving
-    // it to admission alone would excuse the one stage that was never the one waiting.
+    // an offer from a host that is still coming up. The wait has to hold *that* rung — holding
+    // admission alone would excuse the one stage that was never the one waiting.
     let mut rig = Rig::signed_in(
         FakeControl::new()
             .with_launch(Ok(LaunchResult {
@@ -9313,17 +9313,150 @@ fn a_booting_host_extends_the_rung_that_is_actually_waiting() {
         "the client attaches at assigned, before the host has finished booting"
     );
 
-    // Well past the bare 10s signaling budget, but inside 10s + the boot grace.
-    rig.tick(60_000);
-    assert!(
-        launch_failure(&rig).is_none(),
-        "a host reported as starting must not have its signaling rung failed for booting"
-    );
+    // Far past the bare 10s signaling budget, inside the server's 90s start watchdog plus the
+    // client's margin (240s from the first hold).
+    let mut now = 1_000;
+    while now < 230_000 {
+        now += 10_000;
+        rig.tick(now);
+        assert!(
+            launch_failure(&rig).is_none(),
+            "a host reported as starting must not have its signaling rung failed at {now}ms"
+        );
+    }
 
     // Still finite: a server wedged in `starting` eventually expires.
-    rig.tick(400_000);
-    let failure = launch_failure(&rig).expect("the extended budget still expires");
+    while now < 260_000 && launch_failure(&rig).is_none() {
+        now += 10_000;
+        rig.tick(now);
+    }
+    let failure = launch_failure(&rig).expect("the server-held wait still has a ceiling");
     assert_eq!(failure.stage, LaunchStage::Signaling);
+    assert!(
+        failure.detail.contains("still preparing the host"),
+        "the ceiling, not the dead-connection guard: {}",
+        failure.detail
+    );
+}
+
+#[test]
+fn a_fresh_build_that_sits_in_assigned_for_a_minute_still_launches() {
+    // A declined adoption: the server keeps the session `assigned` while the old runtime exits
+    // (up to 90s), then `starting`, then `running` (amendment 106). The client attached at
+    // `assigned`; its 30s signaling rung must not end a launch the server is still completing.
+    let mut rig = Rig::signed_in(
+        FakeControl::new()
+            .with_launch(Ok(LaunchResult {
+                session: record(ServerSessionState::Assigned),
+                signaling: signaling(),
+                webtransport: None,
+            }))
+            .with_sessions(std::iter::repeat_n(ServerSessionState::Assigned, 13))
+            .with_sessions(std::iter::repeat_n(ServerSessionState::Starting, 3)),
+    );
+    rig.launch();
+    let mut now = 1_000;
+    rig.tick(now);
+    assert_eq!(rig.phase(), PlaybackPhase::Connecting);
+    // 60s in `assigned`, then 15s in `starting`.
+    for _ in 0..15 {
+        now += 5_000;
+        rig.tick(now);
+        assert!(
+            launch_failure(&rig).is_none(),
+            "a server-held wait failed at {now}ms: {:?}",
+            launch_failure(&rig)
+        );
+        assert!(!rig.phase().is_terminal());
+    }
+    // `running`: the host is up and the media path completes.
+    now += 5_000;
+    rig.tick(now);
+    rig.media.emit_playing();
+    now += 1_000;
+    rig.tick(now);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    assert!(launch_failure(&rig).is_none());
+}
+
+#[test]
+fn a_server_held_wait_ends_with_the_server_stopping_the_session() {
+    // `stopping` ends the wait (amendment 106): the launch is abandoned with the server's end,
+    // not reported as a client watchdog failure.
+    let mut rig = Rig::signed_in(
+        FakeControl::new()
+            .with_launch(Ok(LaunchResult {
+                session: record(ServerSessionState::Assigned),
+                signaling: signaling(),
+                webtransport: None,
+            }))
+            .with_sessions(std::iter::repeat_n(ServerSessionState::Assigned, 4))
+            .with_sessions([ServerSessionState::Stopping, ServerSessionState::Stopped]),
+    );
+    rig.launch();
+    let mut now = 1_000;
+    for _ in 0..10 {
+        rig.tick(now);
+        now += 5_000;
+        if rig.phase().is_terminal() {
+            break;
+        }
+    }
+    assert!(
+        rig.phase().is_terminal(),
+        "the server ending the session ends the launch, got {:?}",
+        rig.phase()
+    );
+    assert!(
+        launch_failure(&rig).is_none(),
+        "the server's end is not a client watchdog failure: {:?}",
+        launch_failure(&rig)
+    );
+}
+
+#[test]
+fn a_dead_server_connection_still_fails_a_server_held_launch() {
+    // The hold trusts the server's lifecycle state; with no successful read the client can no
+    // longer learn it, so a guard (45s of silence) still ends the launch.
+    let mut rig = Rig::signed_in(
+        FakeControl::new()
+            .with_launch(Ok(LaunchResult {
+                session: record(ServerSessionState::Assigned),
+                signaling: signaling(),
+                webtransport: None,
+            }))
+            .with_sessions([ServerSessionState::Assigned])
+            .with_session_failures(
+                64,
+                ControlFailure::Other {
+                    message: "the control plane is unreachable".into(),
+                    retryable: true,
+                    retry_after_secs: None,
+                },
+            ),
+    );
+    rig.launch();
+    // The last successful read lands at 1s.
+    rig.tick(1_000);
+    let mut now = 1_000;
+    while now < 41_000 {
+        now += 5_000;
+        rig.tick(now);
+        assert!(
+            launch_failure(&rig).is_none(),
+            "failed inside the guard at {now}ms: {:?}",
+            launch_failure(&rig)
+        );
+    }
+    now += 5_000;
+    rig.tick(now);
+    let failure = launch_failure(&rig).expect("a dead server connection fails the launch");
+    assert_eq!(failure.stage, LaunchStage::Signaling);
+    assert!(
+        failure.detail.contains("lost contact with the server"),
+        "{}",
+        failure.detail
+    );
 }
 
 #[test]
