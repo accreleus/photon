@@ -634,6 +634,9 @@ pub(super) struct OutgoingSignal {
     /// the wire. `taken_over` closes with `1000` (a client may not send the control plane's
     /// `4410`) but is reported as `4410`, so it can never read as a graceful end.
     pub(super) close_reported_as: Option<u16>,
+    /// A `restart_ice` for this peer, granted by [`RecoveryState::claim_restart`]: the writer
+    /// records its write for the spacing, and drops it if the peer is being replaced by then.
+    pub(super) restart_for: Option<PeerConnectionId>,
 }
 impl From<Message> for OutgoingSignal {
     fn from(message: Message) -> Self {
@@ -641,8 +644,53 @@ impl From<Message> for OutgoingSignal {
             message,
             answer_epoch: None,
             close_reported_as: None,
+            restart_for: None,
         }
     }
+}
+
+/// Queue a `restart_ice` for `peer`, which [`RecoveryState::claim_restart`] granted, tagged so
+/// the writer can account for it.
+pub(super) fn send_restart_ice(
+    signal_tx: &mpsc::UnboundedSender<OutgoingSignal>,
+    peer: PeerConnectionId,
+) -> anyhow::Result<()> {
+    let text = serde_json::to_string(&SignalingFrame::RestartIce { pc: Some(peer) })?;
+    signal_tx
+        .send(OutgoingSignal {
+            message: Message::Text(text),
+            answer_epoch: None,
+            close_reported_as: None,
+            restart_for: Some(peer),
+        })
+        .map_err(|_| anyhow::anyhow!("signaling writer stopped"))
+}
+
+/// Why the socket writer drops `outbound` rather than write it, if it does: an answer or a
+/// `restart_ice` for a peer connection being replaced (amendment 111). Either can have been
+/// queued before the replacement was decided (an answer finishing asynchronously, an ICE
+/// callback past its own check), and the host must not see it after `transport_failed`.
+pub(super) fn replaced_peer_of(
+    outbound: &OutgoingSignal,
+    video: &RecoveryState,
+    audio: &RecoveryState,
+) -> Option<PeerConnectionId> {
+    let peer = outbound
+        .answer_epoch
+        .map(|(peer, _)| peer)
+        .or(outbound.restart_for)?;
+    let recovery = if peer == PeerConnectionId::Audio {
+        audio
+    } else {
+        video
+    };
+    if !recovery.replacing() {
+        return None;
+    }
+    if outbound.restart_for.is_some() {
+        recovery.restart_unsent();
+    }
+    Some(peer)
 }
 
 pub(super) fn send_frame(
@@ -764,6 +812,7 @@ pub(super) fn apply_answer_actions(
                         message: Message::Text(serde_json::to_string(&answer)?),
                         answer_epoch: Some((peer, epoch)),
                         close_reported_as: None,
+                        restart_for: None,
                     })
                     .map_err(|_| anyhow::anyhow!("signaling writer stopped"))?;
             }
@@ -862,9 +911,11 @@ pub(crate) struct RecoveryState {
     /// `offer` for it is not answered, and a later state change on it does not complete a
     /// recovery and put it back on the in-place path.
     pub(super) replacing: Arc<AtomicBool>,
-    /// When a `restart_ice` for this peer last went out on the current signaling socket.
-    /// Cleared with the socket: a new one starts fresh (amendment 111).
+    /// When the socket writer last put a `restart_ice` for this peer on the current signaling
+    /// socket. Cleared with the socket: a new one starts fresh (amendment 111).
     pub(super) last_restart_sent: Arc<Mutex<Option<Instant>>>,
+    /// A granted `restart_ice` for this peer is in the outbound queue, not yet written.
+    pub(super) restart_queued: Arc<AtomicBool>,
     /// The least time between two `restart_ice` for this peer on one socket.
     /// [`RESTART_ICE_SPACING`] outside tests.
     pub(super) restart_spacing: Duration,
@@ -903,12 +954,14 @@ pub(super) fn audio_rebuild_due(since: Instant, last_input: Option<Instant>, now
 /// Whether a `restart_ice` may go out for a peer on the current socket now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RestartClaim {
-    /// Yes, and it is recorded as sent: it is unanswered from now until an offer arrives.
+    /// Yes: it is unanswered from now until an offer or error for this peer, or a new socket.
     Granted,
-    /// No: the last one on this socket has had no offer yet (#49, amendment 110).
+    /// No: the last one on this socket has had no offer yet, or is still queued (#49,
+    /// amendment 110).
     Unanswered,
-    /// No: the last one on this socket went out less than [`RESTART_ICE_SPACING`] ago.
-    TooSoon,
+    /// No: the last one on this socket was written less than [`RESTART_ICE_SPACING`] ago; one
+    /// may go at `until`.
+    TooSoon { until: Instant },
 }
 
 /// How long a peer must stay up after a recovery before that recovery's attempts are returned
@@ -1002,6 +1055,7 @@ impl RecoveryState {
             host_ice_lost_after: HOST_ICE_LOST_AFTER,
             replacing: Arc::new(AtomicBool::new(false)),
             last_restart_sent: Arc::new(Mutex::new(None)),
+            restart_queued: Arc::new(AtomicBool::new(false)),
             restart_spacing: RESTART_ICE_SPACING,
             dtls_up: Arc::new(AtomicBool::new(false)),
         }
@@ -1018,40 +1072,58 @@ impl RecoveryState {
     }
 
     /// Ask to send a `restart_ice` for this peer on the current socket now. At most one is
-    /// unanswered, and at least [`Self::restart_spacing`] passes between two (amendment 111).
-    /// A grant records the send; a caller that then fails to send calls [`Self::restart_unsent`].
+    /// unanswered, and at least [`Self::restart_spacing`] passes between two actual writes
+    /// (amendment 111). A grant marks the request unanswered and queued; the socket writer
+    /// records the write ([`Self::restart_written`]), and a caller or writer that does not send
+    /// it after all calls [`Self::restart_unsent`]. Until it is written no second one is granted,
+    /// so a request that waited in the queue cannot put two writes closer than the spacing.
     pub(super) fn claim_restart(&self) -> RestartClaim {
-        // The lock orders the check and the record against another thread's claim.
-        let Ok(mut last) = self.last_restart_sent.lock() else {
+        // The lock orders the check and the record against another thread's claim and the
+        // writer's record.
+        let Ok(last) = self.last_restart_sent.lock() else {
             return RestartClaim::Unanswered;
         };
-        if self.restart_unanswered.load(Ordering::SeqCst) {
+        if self.restart_unanswered.load(Ordering::SeqCst)
+            || self.restart_queued.load(Ordering::SeqCst)
+        {
             return RestartClaim::Unanswered;
         }
-        let now = Instant::now();
-        if last.is_some_and(|sent| now.duration_since(sent) < self.restart_spacing) {
-            return RestartClaim::TooSoon;
+        if let Some(until) = last
+            .map(|sent| sent + self.restart_spacing)
+            .filter(|until| Instant::now() < *until)
+        {
+            return RestartClaim::TooSoon { until };
         }
         self.restart_unanswered.store(true, Ordering::SeqCst);
-        *last = Some(now);
+        self.restart_queued.store(true, Ordering::SeqCst);
         RestartClaim::Granted
     }
 
-    /// A granted `restart_ice` could not be sent after all.
-    pub(super) fn restart_unsent(&self) {
-        self.restart_unanswered.store(false, Ordering::SeqCst);
+    /// The socket writer put a granted `restart_ice` on the wire: the spacing runs from now.
+    pub(super) fn restart_written(&self) {
         if let Ok(mut last) = self.last_restart_sent.lock() {
-            *last = None;
+            *last = Some(Instant::now());
+            self.restart_queued.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// A granted `restart_ice` was not sent after all: nothing is unanswered or queued, and the
+    /// spacing still runs from the last one that was.
+    pub(super) fn restart_unsent(&self) {
+        if let Ok(_last) = self.last_restart_sent.lock() {
+            self.restart_unanswered.store(false, Ordering::SeqCst);
+            self.restart_queued.store(false, Ordering::SeqCst);
         }
     }
 
     /// The signaling socket was replaced: a request on the old one died with it, and the new one
-    /// starts with no request unanswered and no spacing owed.
+    /// starts with no request unanswered or queued and no spacing owed.
     pub(super) fn socket_replaced(&self) {
-        self.offer_received();
         if let Ok(mut last) = self.last_restart_sent.lock() {
             *last = None;
+            self.restart_queued.store(false, Ordering::SeqCst);
         }
+        self.offer_received();
     }
 
     /// Media arrived on this peer connection: whatever `Failed` it reported is behind it (#64).
@@ -1076,8 +1148,10 @@ impl RecoveryState {
                 .is_some_and(|heard| heard.elapsed() >= self.host_ice_lost_after)
     }
 
-    /// An `offer` or an `error` for this peer arrived, its recovery completed, or the socket was
-    /// replaced: a later attempt may ask again.
+    /// An `offer` or an `error` for this peer arrived, or the socket was replaced: a later
+    /// attempt may ask again. Not a recovery that completed on its own: the host has still to
+    /// answer the request, and a second one on this socket would be two unanswered
+    /// (amendment 110).
     pub(super) fn offer_received(&self) {
         self.restart_unanswered.store(false, Ordering::SeqCst);
     }
@@ -1231,13 +1305,37 @@ pub(super) fn arm_recovery_attempt(
         );
         return Ok(false);
     }
-    let attempt = recovery.attempts.fetch_add(1, Ordering::SeqCst) + 1;
-    // One request per socket until the host answers it with an offer (#49, quasar#1774), and at
-    // least 15 s between two on one socket (amendment 111: the host answers a repeat inside that
-    // time with nothing, or the offer it already sent). The attempt is still counted and timed,
-    // so the ladder runs out as it would have; it only does not add a request the host cannot
-    // act on. The driver from the attempt that asked is kept, still waiting for that offer.
+    // At least 15 s between two `restart_ice` on one socket (amendment 111: the host answers a
+    // repeat inside that time with nothing, or the offer it already sent). An attempt that
+    // would ask sooner waits for the slot instead, and is not counted until then: with the
+    // default timing the ladder's attempts come faster than the spacing, and spending one on a
+    // request that cannot go out would run the ladder out with fewer requests than it allows.
+    // This is the GStreamer engine's own ladder; the shared one (`crate::ice_recovery`) is
+    // unchanged.
     let claim = recovery.claim_restart();
+    if let RestartClaim::TooSoon { until } = claim {
+        let now = Instant::now();
+        if let Ok(mut started) = recovery.started.lock() {
+            started.get_or_insert(now);
+        }
+        if let Ok(mut deadline) = recovery.deadline.lock() {
+            *deadline = Some(until);
+        }
+        if let Some(observer) = observer {
+            observer.on_conn_event(ConnEvent::IceDrop(peer));
+        }
+        crate::log_line!(
+            "photon-gstreamer: {} recovery attempt waits {} ms: the last restart_ice went out under 15 s ago on this socket",
+            peer.as_str(),
+            until.saturating_duration_since(now).as_millis(),
+        );
+        return Ok(false);
+    }
+    let attempt = recovery.attempts.fetch_add(1, Ordering::SeqCst) + 1;
+    // One request per socket until the host answers it with an offer (#49, quasar#1774). The
+    // attempt is still counted and timed, so the ladder runs out as it would have; it only does
+    // not add a request to a socket that has not answered the last one. The driver from the
+    // attempt that asked is kept, still waiting for that offer.
     let unanswered = claim != RestartClaim::Granted;
     if !unanswered {
         remote_description_set.store(false, Ordering::SeqCst);
@@ -1282,9 +1380,7 @@ pub(super) fn arm_recovery_attempt(
     for action in restart_actions {
         match action {
             SignalingAction::SendRestartIce { pc } => {
-                if let Err(error) =
-                    send_frame(signal_tx, SignalingFrame::RestartIce { pc: Some(pc) })
-                {
+                if let Err(error) = send_restart_ice(signal_tx, pc) {
                     recovery.restart_unsent();
                     return Err(error);
                 }
@@ -1308,12 +1404,10 @@ pub(super) fn arm_recovery_attempt(
         recovery.config.ice_restart_attempts,
         recovery.config.ice_restart_timeout.as_millis(),
         backoff.as_millis(),
-        match claim {
-            RestartClaim::Granted => "",
-            RestartClaim::Unanswered =>
-                "; the last restart_ice is unanswered, so none is sent again on this socket",
-            RestartClaim::TooSoon =>
-                "; the last restart_ice went out under 15 s ago on this socket, so none is sent",
+        if unanswered {
+            "; the last restart_ice is unanswered, so none is sent again on this socket"
+        } else {
+            ""
         },
     );
     Ok(true)
@@ -1394,9 +1488,10 @@ pub(super) fn complete_recovery(
     recovery.deferred.store(false, Ordering::SeqCst);
     // A rebuild decided on is re-decided by the next tick if nothing arrives (#64).
     recovery.rebuild_due.store(false, Ordering::SeqCst);
-    // The path is back. A request the host never answered (absorbed, or ignored) must not keep
-    // the next outage from asking at all (#49 review).
-    recovery.offer_received();
+    // A request still unanswered stays so: the path coming back is not the host answering it,
+    // and amendment 110 allows one unanswered `restart_ice` per `pc` on a socket. The host
+    // answers every request with an offer, an `error` or `transport_failed` (amendment 111),
+    // and a new socket starts clean.
     if let Ok(mut deadline) = recovery.deadline.lock() {
         *deadline = None;
     }
@@ -2047,10 +2142,16 @@ mod tests {
         );
     }
 
-    fn restart_frames(rx: &mut mpsc::UnboundedReceiver<OutgoingSignal>) -> usize {
+    /// The `restart_ice` frames queued, drained as the socket writer would write them: each
+    /// granted one is recorded as written, which is where the spacing starts.
+    fn restart_frames(
+        rx: &mut mpsc::UnboundedReceiver<OutgoingSignal>,
+        recovery: &RecoveryState,
+    ) -> usize {
         let mut count = 0;
         while let Ok(OutgoingSignal {
             message: Message::Text(text),
+            restart_for,
             ..
         }) = rx.try_recv()
         {
@@ -2058,6 +2159,8 @@ mod tests {
                 serde_json::from_str::<SignalingFrame>(&text),
                 Ok(SignalingFrame::RestartIce { .. })
             ) {
+                assert!(restart_for.is_some(), "an untagged restart_ice");
+                recovery.restart_written();
                 count += 1;
             }
         }
@@ -2080,7 +2183,7 @@ mod tests {
         pipeline.recovery.active.store(true, Ordering::SeqCst);
         pipeline.escalate_recovery().unwrap();
         assert_eq!(
-            restart_frames(&mut signal_rx),
+            restart_frames(&mut signal_rx, &pipeline.recovery),
             0,
             "nothing reaches the host"
         );
@@ -2092,7 +2195,7 @@ mod tests {
 
         pipeline.release_restart_hold();
         assert!(pipeline.request_restart_ice().unwrap());
-        assert_eq!(restart_frames(&mut signal_rx), 1);
+        assert_eq!(restart_frames(&mut signal_rx, &pipeline.recovery), 1);
     }
 
     /// Review item 7: a restart request that is *not* issued — because one is already in flight —
@@ -2108,7 +2211,7 @@ mod tests {
             pipeline.request_restart_ice().unwrap(),
             "first request wins"
         );
-        assert_eq!(restart_frames(&mut signal_rx), 1);
+        assert_eq!(restart_frames(&mut signal_rx, &pipeline.recovery), 1);
         assert_eq!(pipeline.recovery.attempts.load(Ordering::SeqCst), 1);
 
         for _ in 0..5 {
@@ -2117,7 +2220,11 @@ mod tests {
                 "a restart is already in flight"
             );
         }
-        assert_eq!(restart_frames(&mut signal_rx), 0, "no duplicate restarts");
+        assert_eq!(
+            restart_frames(&mut signal_rx, &pipeline.recovery),
+            0,
+            "no duplicate restarts"
+        );
         assert_eq!(
             pipeline.recovery.attempts.load(Ordering::SeqCst),
             1,
@@ -2149,7 +2256,11 @@ mod tests {
             )
             .unwrap();
         }
-        assert_eq!(restart_frames(&mut signal_rx), 0, "no socket to ask on");
+        assert_eq!(
+            restart_frames(&mut signal_rx, &pipeline.recovery),
+            0,
+            "no socket to ask on"
+        );
         assert_eq!(pipeline.recovery.attempts.load(Ordering::SeqCst), 0);
 
         pipeline.resume_signaling();
@@ -2157,7 +2268,7 @@ mod tests {
         assert!(!pipeline.take_deferred_recovery(), "and owed once");
         assert!(pipeline.request_restart_ice().unwrap());
         assert_eq!(
-            restart_frames(&mut signal_rx),
+            restart_frames(&mut signal_rx, &pipeline.recovery),
             1,
             "asked for on the new socket"
         );
@@ -2191,7 +2302,7 @@ mod tests {
         // The second attempt is counted, but its request would only queue behind the first,
         // which the host never answered (#49): one request on this socket.
         assert_eq!(
-            restart_frames(&mut signal_rx),
+            restart_frames(&mut signal_rx, &pipeline.recovery),
             1,
             "one unanswered request per socket"
         );
@@ -2305,7 +2416,11 @@ mod tests {
             None,
         )
         .unwrap());
-        assert_eq!(restart_frames(&mut signal_rx), 0, "restart was suppressed");
+        assert_eq!(
+            restart_frames(&mut signal_rx, &pipeline.recovery),
+            0,
+            "restart was suppressed"
+        );
         assert!(
             pipeline.remote_description_set.load(Ordering::SeqCst),
             "suppressed restart must not clear remote_description_set"
@@ -2329,7 +2444,11 @@ mod tests {
             None,
         )
         .unwrap());
-        assert_eq!(restart_frames(&mut signal_rx), 1, "restart was sent");
+        assert_eq!(
+            restart_frames(&mut signal_rx, &pipeline.recovery),
+            1,
+            "restart was sent"
+        );
         assert!(
             !pipeline.remote_description_set.load(Ordering::SeqCst),
             "sent restart resets remote_description_set"
@@ -2384,7 +2503,11 @@ mod tests {
         pipeline.recovery.media_heard();
 
         assert!(!report_failed(&pipeline), "no attempt is issued");
-        assert_eq!(restart_frames(&mut signal_rx), 0, "no restart_ice is sent");
+        assert_eq!(
+            restart_frames(&mut signal_rx, &pipeline.recovery),
+            0,
+            "no restart_ice is sent"
+        );
         assert_eq!(pipeline.recovery.attempts.load(Ordering::SeqCst), 0);
 
         let terminal = pipeline.service().unwrap_err();
@@ -2395,7 +2518,7 @@ mod tests {
             "a stop policy answers with new peer connections, not a failure: {terminal:?}"
         );
         assert_eq!(exhaustions(&output), vec![0]);
-        assert_eq!(restart_frames(&mut signal_rx), 0);
+        assert_eq!(restart_frames(&mut signal_rx, &pipeline.recovery), 0);
     }
 
     /// #64, the other branch: libnice reports `Failed` for short drops too and repairs them, and
@@ -2413,12 +2536,12 @@ mod tests {
         pipeline.recovery.media_heard();
 
         assert!(report_failed(&pipeline), "the first rung is a restart_ice");
-        assert_eq!(restart_frames(&mut signal_rx), 1);
+        assert_eq!(restart_frames(&mut signal_rx, &pipeline.recovery), 1);
         assert!(!pipeline.end_recovery_if_host_ice_lost());
         std::thread::sleep(Duration::from_millis(5));
         pipeline.service().unwrap();
         assert_eq!(
-            restart_frames(&mut signal_rx),
+            restart_frames(&mut signal_rx, &pipeline.recovery),
             0,
             "the second attempt rides on the unanswered first"
         );
@@ -2440,7 +2563,7 @@ mod tests {
         pipeline.recovery.media_heard();
 
         assert!(pipeline.request_restart_ice().unwrap());
-        assert_eq!(restart_frames(&mut signal_rx), 1);
+        assert_eq!(restart_frames(&mut signal_rx, &pipeline.recovery), 1);
         assert!(!pipeline.end_recovery_if_host_ice_lost());
     }
 
@@ -2475,7 +2598,7 @@ mod tests {
         let (mut pipeline, mut signal_rx, output) = recovery_fixture(config);
         pipeline.recovery.media_heard();
         assert!(report_failed(&pipeline));
-        assert_eq!(restart_frames(&mut signal_rx), 1);
+        assert_eq!(restart_frames(&mut signal_rx, &pipeline.recovery), 1);
         // libnice's `Connected` completes the attempt, but nothing arrives.
         assert!(complete_recovery(
             pipeline.peer,
@@ -2501,7 +2624,7 @@ mod tests {
         pipeline.service().unwrap_err();
         // `resume_signaling` returned the attempt; none was spent after it.
         assert_eq!(exhaustions(&output), vec![0]);
-        assert_eq!(restart_frames(&mut signal_rx), 0);
+        assert_eq!(restart_frames(&mut signal_rx, &pipeline.recovery), 0);
     }
 
     fn heard_ago(pipeline: &PeerPipeline, ago: Duration) {
@@ -2578,7 +2701,7 @@ mod tests {
         pipeline.recovery.media_heard();
         pipeline.service().unwrap_err();
         assert_eq!(exhaustions(&output), vec![0]);
-        assert_eq!(restart_frames(&mut signal_rx), 0);
+        assert_eq!(restart_frames(&mut signal_rx, &pipeline.recovery), 0);
     }
 
     /// Amendment 111: a `transport_failed` for video is the host saying its ICE failed. The
@@ -2596,7 +2719,7 @@ mod tests {
         pipeline.recovery.media_heard();
         assert!(pipeline.request_restart_ice().unwrap());
         assert_eq!(
-            restart_frames(&mut signal_rx),
+            restart_frames(&mut signal_rx, &pipeline.recovery),
             1,
             "a recovery was in flight"
         );
@@ -2622,12 +2745,16 @@ mod tests {
             "{terminal:?}"
         );
         assert_eq!(exhaustions(&output), vec![1], "with attempts left, at once");
-        assert_eq!(restart_frames(&mut signal_rx), 0, "no restart_ice after it");
+        assert_eq!(
+            restart_frames(&mut signal_rx, &pipeline.recovery),
+            0,
+            "no restart_ice after it"
+        );
         // Not even on a replacement socket.
         pipeline.suspend_signaling();
         pipeline.resume_signaling();
         assert!(!pipeline.request_restart_ice().unwrap());
-        assert_eq!(restart_frames(&mut signal_rx), 0);
+        assert_eq!(restart_frames(&mut signal_rx, &pipeline.recovery), 0);
         pipeline.service().unwrap_err();
     }
 
@@ -2640,7 +2767,7 @@ mod tests {
         let (pipeline, mut signal_rx, output) =
             recovery_fixture_for(PeerConnectionId::Audio, config);
         assert!(pipeline.request_restart_ice().unwrap());
-        assert_eq!(restart_frames(&mut signal_rx), 1);
+        assert_eq!(restart_frames(&mut signal_rx, &pipeline.recovery), 1);
         pipeline.recovery.offer_received();
 
         assert!(pipeline.begin_replacement());
@@ -2651,7 +2778,7 @@ mod tests {
         );
         assert!(!pipeline.request_restart_ice().unwrap());
         pipeline.service().unwrap();
-        assert_eq!(restart_frames(&mut signal_rx), 0);
+        assert_eq!(restart_frames(&mut signal_rx, &pipeline.recovery), 0);
         assert!(exhaustions(&output).is_empty());
     }
 
@@ -2675,10 +2802,11 @@ mod tests {
     }
 
     /// Amendment 111: at least 15 s between two `restart_ice` for one peer on one socket, even
-    /// once the first was answered. The attempt in between is still counted, as an unanswered
-    /// one is, so the ladder runs out on time; a new socket starts fresh.
+    /// once the first was answered, timed from when each was written rather than queued. An
+    /// attempt that comes sooner waits for the slot and is not counted until it asks, so the
+    /// ladder still gets its full number of requests; a new socket starts fresh.
     #[test]
-    fn a_second_restart_ice_on_one_socket_waits_15_s() {
+    fn a_second_restart_ice_on_one_socket_waits_15_s_from_the_write() {
         let config = crate::media_candidate::CandidateConfig {
             ice_restart_attempts: 5,
             ice_restart_timeout: Duration::from_millis(1),
@@ -2688,32 +2816,65 @@ mod tests {
         let (pipeline, mut signal_rx, _output) = recovery_fixture(config);
         assert_eq!(pipeline.recovery.restart_spacing, RESTART_ICE_SPACING);
         assert_eq!(RESTART_ICE_SPACING, Duration::from_secs(15));
+        let attempts = || pipeline.recovery.attempts.load(Ordering::SeqCst);
+        let deadline = || pipeline.recovery.deadline.lock().unwrap().unwrap();
 
+        // Granted, but the writer has not reached it yet: nothing else is granted meanwhile,
+        // even once an offer arrives, and the spacing has not started.
         assert!(pipeline.request_restart_ice().unwrap());
-        assert_eq!(restart_frames(&mut signal_rx), 1);
         pipeline.recovery.offer_received();
+        assert_eq!(pipeline.recovery.claim_restart(), RestartClaim::Unanswered);
+        assert!(pipeline
+            .recovery
+            .last_restart_sent
+            .lock()
+            .unwrap()
+            .is_none());
+        std::thread::sleep(Duration::from_millis(20));
+        let written_at = Instant::now();
+        assert_eq!(restart_frames(&mut signal_rx, &pipeline.recovery), 1);
+        let last = pipeline.recovery.last_restart_sent.lock().unwrap().unwrap();
+        assert!(last >= written_at, "the spacing runs from the write");
+
+        // Answered, and the attempt times out under 15 s after the write: the next one waits for
+        // the slot, and is not counted yet.
         std::thread::sleep(Duration::from_millis(5));
         pipeline.service().unwrap();
         assert_eq!(
-            restart_frames(&mut signal_rx),
+            restart_frames(&mut signal_rx, &pipeline.recovery),
             0,
-            "answered, but under 15 s ago"
+            "under 15 s"
         );
-        assert_eq!(pipeline.recovery.attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            attempts(),
+            1,
+            "a request that waits for its slot spends no attempt"
+        );
+        assert_eq!(
+            deadline(),
+            last + RESTART_ICE_SPACING,
+            "it waits for the slot"
+        );
+        assert!(pipeline.recovery.active.load(Ordering::SeqCst));
 
-        // 15 s on.
+        // 15 s after the write: the waiting attempt asks, and only now counts.
         *pipeline.recovery.last_restart_sent.lock().unwrap() =
             Some(Instant::now() - RESTART_ICE_SPACING);
-        std::thread::sleep(Duration::from_millis(5));
+        *pipeline.recovery.deadline.lock().unwrap() = Some(Instant::now());
         pipeline.service().unwrap();
-        assert_eq!(restart_frames(&mut signal_rx), 1, "15 s after the last one");
+        assert_eq!(
+            restart_frames(&mut signal_rx, &pipeline.recovery),
+            1,
+            "15 s after the last one"
+        );
+        assert_eq!(attempts(), 2);
 
         // A new socket owes nothing to the old one's last request.
         pipeline.suspend_signaling();
         pipeline.resume_signaling();
         assert!(pipeline.request_restart_ice().unwrap());
         assert_eq!(
-            restart_frames(&mut signal_rx),
+            restart_frames(&mut signal_rx, &pipeline.recovery),
             1,
             "a new socket asks at once"
         );
@@ -2723,7 +2884,68 @@ mod tests {
             "and then holds one unanswered"
         );
         pipeline.recovery.offer_received();
-        assert_eq!(pipeline.recovery.claim_restart(), RestartClaim::TooSoon);
+        assert!(matches!(
+            pipeline.recovery.claim_restart(),
+            RestartClaim::TooSoon { .. }
+        ));
+    }
+
+    /// Amendment 111: the socket writer drops an answer or a `restart_ice` queued for a peer
+    /// connection that has since been marked as being replaced (an audio answer finishing
+    /// asynchronously after `transport_failed`, an ICE callback that passed its own check just
+    /// before it). A dropped `restart_ice` leaves nothing unanswered; the other peer's frames
+    /// still go.
+    #[test]
+    fn the_writer_drops_what_was_queued_for_a_peer_being_replaced() {
+        let config = crate::media_candidate::CandidateConfig::default();
+        let (video, _video_rx, _) = recovery_fixture(config.clone());
+        let (audio, mut audio_rx, _) = recovery_fixture_for(PeerConnectionId::Audio, config);
+        let answer = |peer| OutgoingSignal {
+            message: Message::Text("{}".into()),
+            answer_epoch: Some((peer, 1)),
+            close_reported_as: None,
+            restart_for: None,
+        };
+        assert!(audio.request_restart_ice().unwrap());
+        let restart = audio_rx.try_recv().unwrap();
+        assert_eq!(restart.restart_for, Some(PeerConnectionId::Audio));
+        assert_eq!(
+            replaced_peer_of(&restart, &video.recovery, &audio.recovery),
+            None
+        );
+
+        assert!(audio.begin_replacement());
+        assert_eq!(
+            replaced_peer_of(&restart, &video.recovery, &audio.recovery),
+            Some(PeerConnectionId::Audio)
+        );
+        assert!(!audio.recovery.restart_unanswered.load(Ordering::SeqCst));
+        assert!(!audio.recovery.restart_queued.load(Ordering::SeqCst));
+        assert_eq!(
+            replaced_peer_of(
+                &answer(PeerConnectionId::Audio),
+                &video.recovery,
+                &audio.recovery
+            ),
+            Some(PeerConnectionId::Audio)
+        );
+        assert_eq!(
+            replaced_peer_of(
+                &answer(PeerConnectionId::Video),
+                &video.recovery,
+                &audio.recovery
+            ),
+            None
+        );
+        assert_eq!(
+            replaced_peer_of(
+                &Message::Text("{}".into()).into(),
+                &video.recovery,
+                &audio.recovery
+            ),
+            None,
+            "an ordinary frame goes"
+        );
     }
 
     /// #49 / quasar#1774: requests made while the path is down queue in the socket and reach the
@@ -2745,7 +2967,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(5));
         pipeline.service().unwrap();
         assert_eq!(
-            restart_frames(&mut signal_rx),
+            restart_frames(&mut signal_rx, &pipeline.recovery),
             1,
             "the second attempt waits for an offer"
         );
@@ -2755,7 +2977,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(5));
         pipeline.service().unwrap();
         assert_eq!(
-            restart_frames(&mut signal_rx),
+            restart_frames(&mut signal_rx, &pipeline.recovery),
             1,
             "asked again after the offer"
         );
@@ -2763,25 +2985,36 @@ mod tests {
         // The socket is replaced: a request on the old one died with it.
         std::thread::sleep(Duration::from_millis(5));
         pipeline.service().unwrap();
-        assert_eq!(restart_frames(&mut signal_rx), 0, "still unanswered");
+        assert_eq!(
+            restart_frames(&mut signal_rx, &pipeline.recovery),
+            0,
+            "still unanswered"
+        );
         pipeline.suspend_signaling();
         pipeline.resume_signaling();
         assert!(pipeline.request_restart_ice().unwrap());
-        assert_eq!(restart_frames(&mut signal_rx), 1, "a new socket asks again");
+        assert_eq!(
+            restart_frames(&mut signal_rx, &pipeline.recovery),
+            1,
+            "a new socket asks again"
+        );
 
-        // A recovery that completes clears it too: a request the host absorbed must not keep the
-        // next outage from asking at all.
+        // A recovery that completes on its own does not answer the request (amendment 111
+        // review): the host has still to, so a second outage on this socket asks nothing more
+        // until it does. Only an offer, an `error` or a new socket clears it.
         pipeline
             .recovery
             .restart_unanswered
             .store(true, Ordering::SeqCst);
-        complete_recovery(
+        pipeline.recovery.active.store(true, Ordering::SeqCst);
+        assert!(complete_recovery(
             PeerConnectionId::Audio,
             &pipeline.observer,
             pipeline.telemetry.as_ref(),
             &pipeline.recovery,
-        );
-        assert!(!pipeline.recovery.restart_unanswered.load(Ordering::SeqCst));
+        ));
+        assert!(pipeline.recovery.restart_unanswered.load(Ordering::SeqCst));
+        assert_eq!(pipeline.recovery.claim_restart(), RestartClaim::Unanswered);
 
         // Every attempt is still counted and reported, so the ladder runs out on time.
         let attempts = output
@@ -2805,6 +3038,7 @@ mod tests {
         pipeline.recovery.restart_spacing = Duration::ZERO;
 
         assert!(pipeline.request_restart_ice().unwrap());
+        assert_eq!(restart_frames(&mut signal_rx, &pipeline.recovery), 1);
         assert!(complete_recovery(
             PeerConnectionId::Audio,
             &pipeline.observer,
@@ -2820,7 +3054,7 @@ mod tests {
         pipeline.recovery.offer_received();
 
         assert!(pipeline.request_restart_ice().unwrap());
-        assert_eq!(restart_frames(&mut signal_rx), 2);
+        assert_eq!(restart_frames(&mut signal_rx, &pipeline.recovery), 1);
         let attempts: Vec<u32> = std::mem::take(&mut output.lock().unwrap().events)
             .iter()
             .filter_map(|event| match event {
@@ -2842,7 +3076,11 @@ mod tests {
         *pipeline.recovery.deadline.lock().unwrap() = Some(Instant::now());
         pipeline.service().unwrap();
         assert!(pipeline.recovery.deadline.lock().unwrap().is_none());
-        assert_eq!(restart_frames(&mut signal_rx), 0, "nothing escalated");
+        assert_eq!(
+            restart_frames(&mut signal_rx, &pipeline.recovery),
+            0,
+            "nothing escalated"
+        );
         assert_eq!(pipeline.recovery.attempts.load(Ordering::SeqCst), 0);
     }
 
@@ -2858,8 +3096,11 @@ mod tests {
         let (mut pipeline, mut signal_rx, output) = recovery_fixture(config);
         // These are about the one-unanswered rule and the budget, not amendment 111's spacing.
         pipeline.recovery.restart_spacing = Duration::ZERO;
-        let reconnect = || {
-            // Each restart was answered with an offer, so the next drop may ask again (#49).
+        let mut sent = 0;
+        let mut reconnect = || {
+            // Each restart was written and answered with an offer, so the next drop may ask
+            // again (#49).
+            sent += restart_frames(&mut signal_rx, &pipeline.recovery);
             pipeline.recovery.offer_received();
             assert!(peer_connected(
                 PeerConnectionId::Video,
@@ -2877,7 +3118,11 @@ mod tests {
             !pipeline.request_restart_ice().unwrap(),
             "the third drop inside the window has nothing left to spend"
         );
-        assert_eq!(restart_frames(&mut signal_rx), 2, "exactly the budget");
+        assert_eq!(
+            sent + restart_frames(&mut signal_rx, &pipeline.recovery),
+            2,
+            "exactly the budget"
+        );
         let terminal = pipeline.service().unwrap_err();
         assert!(terminal.to_string().contains("2 attempts"), "{terminal}");
         assert!(
@@ -2929,7 +3174,7 @@ mod tests {
             )),
             "policy hears the peer recovered: {events:?}"
         );
-        assert_eq!(restart_frames(&mut signal_rx), 1);
+        assert_eq!(restart_frames(&mut signal_rx, &pipeline.recovery), 1);
     }
 
     /// A TLS server on loopback with a fresh self-signed certificate, returning the port and the

@@ -1045,6 +1045,17 @@ where
                         continue;
                     }
                 }
+                // Amendment 111: nothing more for a peer connection being replaced, even what was
+                // queued before that was decided.
+                if let Some(peer) = signaling::replaced_peer_of(&outbound, &video.recovery, &audio.recovery) {
+                    crate::log_line!(
+                        "photon-gstreamer: queued {} {} not sent; that peer connection is being replaced",
+                        peer.as_str(),
+                        if outbound.restart_for.is_some() { "restart_ice" } else { "answer" },
+                    );
+                    continue;
+                }
+                let restart_for = outbound.restart_for;
                 let close_reported_as = outbound.close_reported_as;
                 let outbound = outbound.message;
                 if driver_close_queued && !matches!(outbound, Message::Close(_)) {
@@ -1060,6 +1071,14 @@ where
                 #[cfg(test)]
                 if let (Some(probe), Some((peer, epoch)), Ok(Ok(()))) = (&probe, answer_epoch, &sent) {
                     probe.answer_written(peer, epoch);
+                }
+                if let Some(peer) = restart_for {
+                    let recovery = if peer == PeerConnectionId::Audio { &audio.recovery } else { &video.recovery };
+                    if matches!(sent, Ok(Ok(()))) {
+                        recovery.restart_written();
+                    } else {
+                        recovery.restart_unsent();
+                    }
                 }
                 if !matches!(sent, Ok(Ok(()))) || closing.is_some() {
                     let code = closing.unwrap_or(1006);
@@ -2632,10 +2651,9 @@ fn send_open_restart_hint(
     if pipeline.recovery.claim_restart() != signaling::RestartClaim::Granted {
         return Ok(false);
     }
-    let payload = serde_json::to_string(&SignalingFrame::RestartIce { pc: Some(peer) })?;
-    if let Err(error) = signal_tx.send(Message::Text(payload).into()) {
+    if let Err(error) = signaling::send_restart_ice(signal_tx, peer) {
         pipeline.recovery.restart_unsent();
-        return Err(error.into());
+        return Err(error);
     }
     Ok(true)
 }

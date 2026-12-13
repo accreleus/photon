@@ -988,6 +988,7 @@ impl PeerPipeline {
                         // Policy hears the driver's code, not the wire's (`taken_over`: `4410`,
                         // sent as `1000`).
                         close_reported_as: Some(code.as_u16()),
+                        restart_for: None,
                     });
                     keep_running = false;
                 }
