@@ -1065,7 +1065,7 @@ where
                         crate::wire::InboundFrame::Known(frame) => frame,
                         crate::wire::InboundFrame::Unknown(kind) => {
                             crate::log_line!(
-                                "photon-gstreamer: ignored a signaling {kind} frame (a type this build does not know)"
+                                "photon-gstreamer: ignored a signaling {kind:?} frame (a type this build does not know)"
                             );
                             continue;
                         }
