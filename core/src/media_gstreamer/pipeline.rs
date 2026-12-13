@@ -12,9 +12,16 @@ use super::telemetry::*;
 use super::video::*;
 use super::*;
 
+/// What a peer connection does when webrtcbin's `connection-state` changes.
+pub(super) type ConnectionStateHandler =
+    Arc<dyn Fn(gst_webrtc::WebRTCPeerConnectionState) + Send + Sync>;
+
 pub(super) struct PeerPipeline {
     #[cfg(test)]
     pub(super) probe: Option<Arc<EngineProbe>>,
+    /// The `connection-state` handler, which [`EngineProbe`] can drive in tests.
+    #[cfg(test)]
+    pub(super) on_connection_state: ConnectionStateHandler,
     pub(super) peer: PeerConnectionId,
     pub(super) pipeline: gst::Pipeline,
     pub(super) webrtc: gst::Element,
@@ -353,16 +360,24 @@ impl PeerPipeline {
         let state_pending_remote_ice = pending_remote_ice.clone();
         let state_telemetry = telemetry.clone();
         let state_observer = observer.clone();
-        webrtc.connect_notify(Some("connection-state"), move |element, _| {
+        // The `connection-state` handler, held apart from the notification so a test can drive
+        // the same path with a state the real handshake would reach (see `EngineProbe`).
+        let on_connection_state: ConnectionStateHandler = Arc::new(move |state| {
             let result = run_gstreamer_callback(|| {
-                let state =
-                    element.property::<gst_webrtc::WebRTCPeerConnectionState>("connection-state");
                 crate::log_line!(
                     "photon-gstreamer: {} peer connection state={state:?}",
                     peer.as_str()
                 );
                 match state {
                     gst_webrtc::WebRTCPeerConnectionState::Connected => {
+                        // The aggregate state is `Connected` only once ICE and DTLS both are:
+                        // DTLS has now established on this peer connection, for good.
+                        if !state_recovery.dtls_up.swap(true, Ordering::SeqCst) {
+                            crate::log_line!(
+                                "photon-gstreamer: {} DTLS established on this peer connection",
+                                peer.as_str()
+                            );
+                        }
                         peer_connected(
                             peer,
                             &state_observer,
@@ -406,6 +421,12 @@ impl PeerPipeline {
                 let _ = state_fatal.send(FatalReason::Pipeline(error.to_string()));
             }
         });
+        let notify_connection_state = on_connection_state.clone();
+        webrtc.connect_notify(Some("connection-state"), move |element, _| {
+            notify_connection_state(
+                element.property::<gst_webrtc::WebRTCPeerConnectionState>("connection-state"),
+            );
+        });
 
         webrtc.connect_notify(Some("ice-connection-state"), move |element, _| {
             let state =
@@ -419,6 +440,8 @@ impl PeerPipeline {
         Ok(Self {
             #[cfg(test)]
             probe: None,
+            #[cfg(test)]
+            on_connection_state,
             offer_in_flight: Arc::new(AtomicBool::new(false)),
             queued_offer: Arc::new(Mutex::new(None)),
             answer_sent: Arc::new(AtomicBool::new(false)),
@@ -826,6 +849,7 @@ impl PeerPipeline {
                 self.peer,
                 self.offer_in_flight.clone(),
                 self.queued_offer.clone(),
+                self.on_connection_state.clone(),
             );
         }
         self.probe = probe;

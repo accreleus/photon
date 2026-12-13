@@ -868,6 +868,13 @@ pub(crate) struct RecoveryState {
     /// The least time between two `restart_ice` for this peer on one socket.
     /// [`RESTART_ICE_SPACING`] outside tests.
     pub(super) restart_spacing: Duration,
+    /// DTLS has established on this peer connection: webrtcbin's aggregate `connection-state`
+    /// has reached `Connected`, which needs both ICE and DTLS. Latched for the life of the peer
+    /// connection, so it is kept across a signaling-socket replacement (the same DTLS) and a
+    /// rebuild's new peer connection starts without it. Until it is set, a `transport_failed` for
+    /// this `pc` is not this peer connection's own (amendment 111's third erratum); see
+    /// [`Self::dtls_established`].
+    pub(super) dtls_up: Arc<AtomicBool>,
 }
 
 /// The least time between two `restart_ice` frames for one `pc` on one signaling socket
@@ -996,7 +1003,13 @@ impl RecoveryState {
             replacing: Arc::new(AtomicBool::new(false)),
             last_restart_sent: Arc::new(Mutex::new(None)),
             restart_spacing: RESTART_ICE_SPACING,
+            dtls_up: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Whether DTLS has established on this peer connection; see [`Self::dtls_up`].
+    pub(super) fn dtls_established(&self) -> bool {
+        self.dtls_up.load(Ordering::SeqCst)
     }
 
     /// Whether this peer connection is being replaced; see [`Self::replacing`].

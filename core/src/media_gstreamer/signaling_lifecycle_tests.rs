@@ -869,61 +869,16 @@ fn is_restart_ice(frame: &SignalingFrame) -> bool {
 fn a_video_transport_failed_mid_session_rebuilds_at_once_and_answers_echo_offer_seq() {
     initialize_gstreamer().unwrap();
     tokio::runtime::Runtime::new().unwrap().block_on(async {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
-            socket.send(host_offer(PeerConnectionId::Video, 7)).await.unwrap();
-            let (before, answered) = client_frames_until(
-                &mut socket,
-                Duration::from_secs(5),
-                is_answer_for(PeerConnectionId::Video),
-            )
-            .await;
-            assert!(answered, "no video answer: {before:?}");
-            let Some(SignalingFrame::Answer { offer_seq, .. }) = before.last() else {
-                unreachable!()
-            };
-            assert_eq!(*offer_seq, Some(7), "the answer echoes its offer's offer_seq");
-            socket
-                .send(Message::Text(
-                    r#"{"type":"transport_failed","pc":"video","reason":"ice_failed"}"#.into(),
-                ))
-                .await
-                .unwrap();
-            let (after, _) =
-                client_frames_until(&mut socket, Duration::from_secs(3), |_| false).await;
-            before.into_iter().chain(after).collect::<Vec<_>>()
-        });
-        let (observer, output) = observer_fixture();
-        let telemetry = observer.telemetry.clone();
-        let (_commands, command_rx) = mpsc::unbounded_channel();
-        let engine = tokio::spawn(run_engine(
-            RunEngineParams {
-                connect_url: format!("ws://{address}/v1/signal?token=transport-failed-video"),
-                observer,
-                telemetry: Some(telemetry),
-                config: crate::media_candidate::CandidateConfig {
-                    trust: trust(None, true),
-                    ..crate::media_candidate::CandidateConfig::default()
-                },
-                reattach: false,
-                ice_servers: Vec::new(),
-                probe: None,
-            },
-            signaling_test_sink(),
-            command_rx,
-        ));
-        let ended = tokio::time::timeout(Duration::from_secs(8), engine)
-            .await
-            .expect("the engine took the rebuild path")
-            .unwrap();
-        let error = ended.expect_err("the engine ends so policy can rebuild");
-        let stop = error
-            .downcast_ref::<pipeline::RecoveryExhaustedStop>()
-            .unwrap_or_else(|| panic!("not the rebuild stop: {error:?}"));
-        assert_eq!(stop.peer, PeerConnectionId::Video);
+        let host = ScriptedHost::start().await;
+        host.accept();
+        let engine = ScriptedEngine::start(&host, false);
+        // The answer echoes its offer's `offer_seq` (checked by `offer_answered`).
+        host.offer_answered(PeerConnectionId::Video, 7).await;
+        // The report is this peer connection's own once DTLS has established on it.
+        engine.dtls_established(PeerConnectionId::Video);
+        host.transport_failed(PeerConnectionId::Video);
+        let output = engine.output.clone();
+        engine.assert_rebuilds().await;
         assert!(
             output.lock().unwrap().events.iter().any(|event| matches!(
                 event,
@@ -931,10 +886,7 @@ fn a_video_transport_failed_mid_session_rebuilds_at_once_and_answers_echo_offer_
             )),
             "policy hears the video peer connection is lost"
         );
-        let frames = tokio::time::timeout(Duration::from_secs(5), server)
-            .await
-            .unwrap()
-            .unwrap();
+        let (frames, _) = host.read_until(Duration::from_secs(3), |_| false).await;
         assert!(!frames.iter().any(is_restart_ice), "no restart_ice: {frames:?}");
     });
 }
@@ -950,6 +902,8 @@ fn an_audio_transport_failed_waits_for_idle_input_and_leaves_audio_offers_unansw
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let (failed_tx, failed_rx) = tokio::sync::oneshot::channel();
+        let (dtls_tx, dtls_rx) = tokio::sync::oneshot::channel();
+        let (dtls_done_tx, dtls_done_rx) = tokio::sync::oneshot::channel();
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
@@ -961,8 +915,8 @@ fn an_audio_transport_failed_waits_for_idle_input_and_leaves_audio_offers_unansw
             )
             .await;
             assert!(answered, "no video answer: {frames:?}");
-            // The audio peer declares `accepts` with its first answer; a report before that
-            // would be about a peer connection it replaced, and be ignored.
+            // The audio peer answers, and DTLS establishes on it: a report before that may be
+            // about a peer connection it replaced, and is ignored (amendment 111's third erratum).
             socket.send(host_offer(PeerConnectionId::Audio, 3)).await.unwrap();
             let (audio, audio_answered) = client_frames_until(
                 &mut socket,
@@ -972,6 +926,8 @@ fn an_audio_transport_failed_waits_for_idle_input_and_leaves_audio_offers_unansw
             .await;
             assert!(audio_answered, "no first audio answer: {audio:?}");
             frames.extend(audio);
+            dtls_tx.send(()).unwrap();
+            dtls_done_rx.await.unwrap();
             socket
                 .send(Message::Text(
                     r#"{"type":"transport_failed","pc":"audio","reason":"something_new"}"#.into(),
@@ -996,6 +952,7 @@ fn an_audio_transport_failed_waits_for_idle_input_and_leaves_audio_offers_unansw
         let (observer, output) = observer_fixture();
         let telemetry = observer.telemetry.clone();
         let (commands, command_rx) = mpsc::unbounded_channel();
+        let probe = EngineProbe::new(false);
         let mut engine = tokio::spawn(run_engine(
             RunEngineParams {
                 connect_url: format!("ws://{address}/v1/signal?token=transport-failed-audio"),
@@ -1007,11 +964,17 @@ fn an_audio_transport_failed_waits_for_idle_input_and_leaves_audio_offers_unansw
                 },
                 reattach: false,
                 ice_servers: Vec::new(),
-                probe: None,
+                probe: Some(probe.clone()),
             },
             signaling_test_sink(),
             command_rx,
         ));
+        tokio::time::timeout(Duration::from_secs(15), dtls_rx)
+            .await
+            .expect("the audio peer answered")
+            .unwrap();
+        probe.connection_state(PeerConnectionId::Audio, gst_webrtc::WebRTCPeerConnectionState::Connected);
+        dtls_done_tx.send(()).unwrap();
         // The player is giving input until the audio offer has gone unanswered.
         let mut failed_rx = failed_rx;
         loop {
@@ -1061,106 +1024,273 @@ fn an_audio_transport_failed_waits_for_idle_input_and_leaves_audio_offers_unansw
     });
 }
 
-/// Amendment 111's erratum, after a rebuild. The new peer connections ask `restart_ice` on the
-/// replacement socket, and the host, still holding each `pc` as the peer it replaced until it
-/// applies the new one's answer, replies with that old peer's `transport_failed` before its
-/// offer. A peer connection that has sent no answer declared nothing, so the report is not its
-/// own: it is ignored, the offer is answered (declaring `accepts`), and there is no second
-/// rebuild. A `transport_failed` after that answer is the new peer's own and rebuilds.
-#[test]
-fn a_transport_failed_before_a_rebuilt_peer_has_answered_is_the_replaced_ones() {
-    initialize_gstreamer().unwrap();
-    tokio::runtime::Runtime::new().unwrap().block_on(async {
+/// One step of a [`ScriptedHost`].
+enum HostStep {
+    /// Accept the client's next signaling socket, replacing the current one.
+    Accept,
+    Send(Message),
+    /// Read client frames until one satisfies `done` or `within` passes; see
+    /// [`client_frames_until`].
+    Read {
+        within: Duration,
+        done: Box<dyn Fn(&SignalingFrame) -> bool + Send>,
+        reply: tokio::sync::oneshot::Sender<(Vec<SignalingFrame>, bool)>,
+    },
+}
+
+/// A host the test drives one step at a time, so a test reads in the order things happen on the
+/// wire and can act on the engine (the probe, a command) between two steps.
+struct ScriptedHost {
+    steps: mpsc::UnboundedSender<HostStep>,
+    address: std::net::SocketAddr,
+}
+
+impl ScriptedHost {
+    async fn start() -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let (answered_tx, answered_rx) = tokio::sync::oneshot::channel();
-        let (fail_tx, fail_rx) = tokio::sync::oneshot::channel::<()>();
-        let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
-            // The replacement socket of a rebuild: each new peer asks for an offer.
-            let (mut frames, asked) = client_frames_until(
-                &mut socket,
-                Duration::from_secs(5),
-                |frame| is_restart_ice(frame) && frame.peer() == PeerConnectionId::Video,
-            )
-            .await;
-            assert!(asked, "no video restart_ice on the replacement socket: {frames:?}");
-            for stale in [
-                r#"{"type":"transport_failed","pc":"video","reason":"ice_failed"}"#,
-                r#"{"type":"transport_failed","pc":"audio","reason":"ice_failed"}"#,
-            ] {
-                socket.send(Message::Text(stale.into())).await.unwrap();
+        let (steps, mut step_rx) = mpsc::unbounded_channel::<HostStep>();
+        tokio::spawn(async move {
+            let mut socket = None;
+            while let Some(step) = step_rx.recv().await {
+                match step {
+                    HostStep::Accept => {
+                        let (stream, _) = listener.accept().await.unwrap();
+                        socket = Some(tokio_tungstenite::accept_async(stream).await.unwrap());
+                    }
+                    HostStep::Send(message) => {
+                        socket.as_mut().unwrap().send(message).await.unwrap();
+                    }
+                    HostStep::Read { within, done, reply } => {
+                        let read =
+                            client_frames_until(socket.as_mut().unwrap(), within, done).await;
+                        let _ = reply.send(read);
+                    }
+                }
             }
-            socket.send(host_offer(PeerConnectionId::Video, 1)).await.unwrap();
-            let (answer, answered) = client_frames_until(
-                &mut socket,
-                Duration::from_secs(5),
-                is_answer_for(PeerConnectionId::Video),
-            )
-            .await;
-            assert!(answered, "the offer after a stale transport_failed is answered: {answer:?}");
-            frames.extend(answer);
-            answered_tx.send(frames.last().cloned().unwrap()).unwrap();
-            fail_rx.await.unwrap();
-            socket
-                .send(Message::Text(
-                    r#"{"type":"transport_failed","pc":"video","reason":"ice_failed"}"#.into(),
-                ))
-                .await
-                .unwrap();
-            let (after, _) =
-                client_frames_until(&mut socket, Duration::from_secs(3), |_| false).await;
-            frames.extend(after);
-            frames
         });
+        Self { steps, address }
+    }
+
+    fn accept(&self) {
+        self.steps.send(HostStep::Accept).unwrap();
+    }
+
+    fn send(&self, message: Message) {
+        self.steps.send(HostStep::Send(message)).unwrap();
+    }
+
+    fn transport_failed(&self, peer: PeerConnectionId) {
+        self.send(Message::Text(format!(
+            r#"{{"type":"transport_failed","pc":"{}","reason":"ice_failed"}}"#,
+            peer.as_str()
+        )));
+    }
+
+    async fn read_until(
+        &self,
+        within: Duration,
+        done: impl Fn(&SignalingFrame) -> bool + Send + 'static,
+    ) -> (Vec<SignalingFrame>, bool) {
+        let (reply, read) = tokio::sync::oneshot::channel();
+        self.steps
+            .send(HostStep::Read { within, done: Box::new(done), reply })
+            .unwrap();
+        read.await.unwrap()
+    }
+
+    /// Offer `peer` and return its answer, which declares `accepts` and echoes `offer_seq`.
+    async fn offer_answered(&self, peer: PeerConnectionId, offer_seq: u64) {
+        self.send(host_offer(peer, offer_seq));
+        let (frames, answered) =
+            self.read_until(Duration::from_secs(5), is_answer_for(peer)).await;
+        assert!(answered, "no {} answer: {frames:?}", peer.as_str());
+        let Some(SignalingFrame::Answer { offer_seq: seq, accepts, .. }) = frames.last() else {
+            unreachable!()
+        };
+        assert_eq!(*seq, Some(offer_seq));
+        assert_eq!(accepts.as_deref(), Some(&["transport_failed".to_owned()][..]));
+    }
+}
+
+/// A running engine for the scripted-host tests, with its probe, output and command sender.
+struct ScriptedEngine {
+    run: tokio::task::JoinHandle<anyhow::Result<()>>,
+    probe: Arc<EngineProbe>,
+    output: Arc<Mutex<CandidateOutput>>,
+    commands: mpsc::UnboundedSender<Command>,
+}
+
+impl ScriptedEngine {
+    /// `reattach` attaches as a rebuild's new peer connections, which ask `restart_ice`.
+    fn start(host: &ScriptedHost, reattach: bool) -> Self {
         let (observer, output) = observer_fixture();
         let telemetry = observer.telemetry.clone();
-        let (_commands, command_rx) = mpsc::unbounded_channel();
-        let mut engine = tokio::spawn(run_engine(
+        let (commands, command_rx) = mpsc::unbounded_channel();
+        let probe = EngineProbe::new(false);
+        let run = tokio::spawn(run_engine(
             RunEngineParams {
-                connect_url: format!("ws://{address}/v1/signal?token=rebuilt-peer"),
+                connect_url: format!("ws://{}/v1/signal?token=scripted", host.address),
                 observer,
                 telemetry: Some(telemetry),
                 config: crate::media_candidate::CandidateConfig {
                     trust: trust(None, true),
                     ..crate::media_candidate::CandidateConfig::default()
                 },
-                // A rebuild's replacement coordinates: fresh peer connections that ask.
-                reattach: true,
+                reattach,
                 ice_servers: Vec::new(),
-                probe: None,
+                probe: Some(probe.clone()),
             },
             signaling_test_sink(),
             command_rx,
         ));
-        let answer = tokio::time::timeout(Duration::from_secs(10), answered_rx)
-            .await
-            .expect("the video offer was answered")
-            .unwrap();
-        let SignalingFrame::Answer { offer_seq, accepts, .. } = answer else {
-            unreachable!()
-        };
-        assert_eq!(offer_seq, Some(1));
-        assert_eq!(accepts, Some(vec!["transport_failed".to_owned()]));
-        // No second rebuild from the stale reports (an audio one with no input would rebuild
-        // at once).
+        Self { run, probe, output, commands }
+    }
+
+    /// What webrtcbin reports once ICE and DTLS have both established on `peer`. No DTLS peer
+    /// runs in these tests, so this drives the engine's own `connection-state` handler.
+    fn dtls_established(&self, peer: PeerConnectionId) {
+        self.probe
+            .connection_state(peer, gst_webrtc::WebRTCPeerConnectionState::Connected);
+    }
+
+    fn connected(&self, peer: PeerConnection) -> bool {
+        self.output.lock().unwrap().events.iter().any(|event| {
+            matches!(event, CandidateEvent::PeerConnected { peer: connected } if *connected == peer)
+        })
+    }
+
+    /// No rebuild has started: the engine still runs a second on, and reported no lost peer.
+    async fn assert_no_rebuild(&self, after: &str) {
         tokio::time::sleep(Duration::from_millis(1_000)).await;
-        assert!(!engine.is_finished(), "a stale transport_failed started a rebuild");
-        assert!(!output.lock().unwrap().events.iter().any(|event| matches!(
-            event,
-            CandidateEvent::RecoveryExhausted { .. }
-        )));
-        fail_tx.send(()).unwrap();
-        let ended = tokio::time::timeout(Duration::from_secs(8), &mut engine)
+        assert!(!self.run.is_finished(), "{after} started a rebuild");
+        assert!(
+            !self.output.lock().unwrap().events.iter().any(|event| matches!(
+                event,
+                CandidateEvent::RecoveryExhausted { .. }
+            )),
+            "{after} reported a lost peer connection"
+        );
+    }
+
+    async fn stop(self) {
+        self.commands.send(Command::Stop).unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(5), self.run).await;
+    }
+
+    /// The engine ended so policy rebuilds, for the video peer's recovery.
+    async fn assert_rebuilds(self) {
+        let ended = tokio::time::timeout(Duration::from_secs(8), self.run)
             .await
-            .expect("a transport_failed after the answer rebuilds")
+            .expect("the transport_failed started a rebuild")
             .unwrap();
         let error = ended.expect_err("the engine ends so policy can rebuild");
         let stop = error
             .downcast_ref::<pipeline::RecoveryExhaustedStop>()
             .unwrap_or_else(|| panic!("not the rebuild stop: {error:?}"));
         assert_eq!(stop.peer, PeerConnectionId::Video);
-        drop(tokio::time::timeout(Duration::from_secs(5), server).await);
+    }
+}
+
+/// Amendment 111's third erratum, the loop it ends. After a rebuild the new peer connections ask
+/// `restart_ice` on the replacement socket; the host, still holding each `pc` as the peer it
+/// replaced, replies with that old peer's `transport_failed` before its offer. DTLS has not
+/// established on the new peer connection, so the report is ignored: the offer is answered,
+/// declaring `accepts`, the peer connects, and there is no second rebuild.
+#[test]
+fn a_rebuilt_peer_ignores_the_replaced_peers_transport_failed_and_connects() {
+    initialize_gstreamer().unwrap();
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let host = ScriptedHost::start().await;
+        host.accept();
+        let engine = ScriptedEngine::start(&host, true);
+        let (frames, asked) = host
+            .read_until(Duration::from_secs(5), |frame| {
+                is_restart_ice(frame) && frame.peer() == PeerConnectionId::Video
+            })
+            .await;
+        assert!(asked, "no video restart_ice on the replacement socket: {frames:?}");
+        host.transport_failed(PeerConnectionId::Video);
+        host.transport_failed(PeerConnectionId::Audio);
+        host.offer_answered(PeerConnectionId::Video, 1).await;
+        engine.dtls_established(PeerConnectionId::Video);
+        assert!(engine.connected(PeerConnection::Video), "the rebuilt peer did not connect");
+        // An audio report with no input would rebuild at once, were it acted on.
+        engine.assert_no_rebuild("the replaced peers' transport_failed").await;
+        assert_eq!(engine.probe.builds(PeerConnectionId::Video), 1);
+        engine.stop().await;
+    });
+}
+
+/// Amendment 111's third erratum: a report after this peer answered, but before DTLS has
+/// established, can still be about the old transport (the host applies no new peer's first
+/// answer, and a lost or superseded answer leaves the old one in place). It is ignored, and the
+/// attach completes.
+#[test]
+fn a_transport_failed_after_the_answer_but_before_dtls_is_ignored() {
+    initialize_gstreamer().unwrap();
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let host = ScriptedHost::start().await;
+        host.accept();
+        let engine = ScriptedEngine::start(&host, true);
+        host.offer_answered(PeerConnectionId::Video, 1).await;
+        host.transport_failed(PeerConnectionId::Video);
+        engine.assert_no_rebuild("a transport_failed before DTLS").await;
+        engine.dtls_established(PeerConnectionId::Video);
+        assert!(engine.connected(PeerConnection::Video), "the attach did not complete");
+        engine.assert_no_rebuild("completing the attach").await;
+        engine.stop().await;
+    });
+}
+
+/// Once DTLS has established on the peer connection, a `transport_failed` is its own and
+/// rebuilds, as amendment 111 has it.
+#[test]
+fn a_transport_failed_once_dtls_has_established_rebuilds() {
+    initialize_gstreamer().unwrap();
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let host = ScriptedHost::start().await;
+        host.accept();
+        let engine = ScriptedEngine::start(&host, true);
+        host.offer_answered(PeerConnectionId::Video, 1).await;
+        engine.dtls_established(PeerConnectionId::Video);
+        host.transport_failed(PeerConnectionId::Video);
+        engine.assert_rebuilds().await;
+    });
+}
+
+/// A replaced signaling socket keeps its peer connections, and DTLS on them is the same, so the
+/// flag survives the re-attach: a `transport_failed` on the new socket (which the host sends
+/// once it has applied this peer's answer there) rebuilds.
+#[test]
+fn a_same_peer_reattach_acts_on_a_transport_failed() {
+    initialize_gstreamer().unwrap();
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let host = ScriptedHost::start().await;
+        host.accept();
+        let engine = ScriptedEngine::start(&host, false);
+        host.offer_answered(PeerConnectionId::Video, 1).await;
+        engine.dtls_established(PeerConnectionId::Video);
+        host.accept();
+        engine
+            .commands
+            .send(Command::Reattach {
+                connect_url: format!("ws://{}/v1/signal?token=replacement", host.address),
+                trust: trust(None, true),
+                request_offers: [true, false],
+                ice_servers: None,
+            })
+            .unwrap();
+        // The same peer asks on the new socket and answers the host's offer there.
+        let (frames, asked) = host
+            .read_until(Duration::from_secs(5), |frame| {
+                is_restart_ice(frame) && frame.peer() == PeerConnectionId::Video
+            })
+            .await;
+        assert!(asked, "no video restart_ice on the re-attached socket: {frames:?}");
+        host.offer_answered(PeerConnectionId::Video, 2).await;
+        assert_eq!(engine.probe.builds(PeerConnectionId::Video), 1, "the peer was kept");
+        host.transport_failed(PeerConnectionId::Video);
+        engine.assert_rebuilds().await;
     });
 }

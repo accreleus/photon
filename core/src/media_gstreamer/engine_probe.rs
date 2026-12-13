@@ -12,7 +12,8 @@
 //! * an **idle signal**: whether a pc has an exchange in flight or an offer queued, so settling
 //!   waits on the engine rather than on a sleep.
 //!
-//! It also counts peer-pipeline builds and can swap the microphone capture source for
+//! It can also drive a peer connection's `connection-state` handler with a state the real
+//! handshake would reach (no DTLS peer runs in these tests), and it counts peer-pipeline builds and can swap the microphone capture source for
 //! `audiotestsrc`, so the microphone branch always builds without opening a capture device.
 
 use super::*;
@@ -33,6 +34,7 @@ struct ProbeState {
     written: Vec<(PeerConnectionId, u64)>,
     builds: BTreeMap<PeerConnectionId, u32>,
     exchanges: BTreeMap<PeerConnectionId, (Arc<AtomicBool>, OfferQueue)>,
+    connection_state: BTreeMap<PeerConnectionId, pipeline::ConnectionStateHandler>,
 }
 
 pub(crate) struct EngineProbe {
@@ -82,10 +84,12 @@ impl EngineProbe {
         pc: PeerConnectionId,
         in_flight: Arc<AtomicBool>,
         queued: OfferQueue,
+        on_connection_state: pipeline::ConnectionStateHandler,
     ) {
         let mut state = self.state();
         *state.builds.entry(pc).or_default() += 1;
         state.exchanges.insert(pc, (in_flight, queued));
+        state.connection_state.insert(pc, on_connection_state);
     }
 
     pub(super) fn offer_admitted(&self, pc: PeerConnectionId, epoch: u64) {
@@ -148,6 +152,22 @@ impl EngineProbe {
             .filter(|(written, _)| *written == pc)
             .map(|(_, epoch)| *epoch)
             .collect()
+    }
+
+    /// Run the latest `pc` peer pipeline's `connection-state` handler with `state`, as webrtcbin's
+    /// notification does. `Connected` stands for ICE and DTLS having established.
+    pub(crate) fn connection_state(
+        &self,
+        pc: PeerConnectionId,
+        state: gst_webrtc::WebRTCPeerConnectionState,
+    ) {
+        let handler = self
+            .state()
+            .connection_state
+            .get(&pc)
+            .cloned()
+            .unwrap_or_else(|| panic!("no {} peer pipeline was built", pc.as_str()));
+        handler(state);
     }
 
     /// How many times the engine built the peer pipeline for `pc`.
