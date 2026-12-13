@@ -3797,6 +3797,69 @@ fn the_palette_finds_a_game_and_opens_its_page() {
     );
 }
 
+/// Issue #90: a Go shortcut (⌘1, ⌘2, ⌘,) pressed while the palette is open goes there and
+/// closes the palette, as picking a palette row does; focus goes where the new route puts it,
+/// not to a field that is no longer drawn. Pressing the shortcut of the route already on screen
+/// closes it too.
+#[test]
+fn a_go_shortcut_under_the_palette_closes_it() {
+    use super::library::PaletteCommand;
+    use super::nav::Destination;
+    let store = Store::new();
+    let (mut rig, _) = library_rig(&store, &["Rally Forever", "Orbital Garden"]);
+    for destination in [
+        Destination::Library,
+        Destination::Account,
+        Destination::Home,
+    ] {
+        rig.model.palette_command(PaletteCommand::Open);
+        assert!(rig.model.palette_open());
+        let _ = rig.model.take_focus();
+        let _ = rig.model.go_to(destination);
+        assert!(
+            !rig.model.palette_open(),
+            "{destination:?} closes the palette"
+        );
+        assert!(frame_of(&rig).palette.is_none());
+        assert_eq!(rig.model.route(), destination.route());
+        // Focus goes where the route puts it (its nav item; Account's first section), never
+        // to the palette's field.
+        assert!(
+            matches!(rig.model.take_focus(), Some(FocusTarget::Element(id)) if !id.starts_with("palette.")),
+            "{destination:?} moves focus off the palette"
+        );
+    }
+    // The route on screen already: nothing to move to, but the palette still closes.
+    rig.model.palette_command(PaletteCommand::Open);
+    assert!(!rig.model.go_to(Destination::Home));
+    assert!(!rig.model.palette_open());
+}
+
+/// Issue #90: Back (Escape, ⌘[, B) with the palette still drawn closes it first, whatever has
+/// focus, and does not move the page under it.
+#[test]
+fn back_closes_a_drawn_palette_before_the_page_moves() {
+    use super::library::PaletteCommand;
+    use super::nav::Route;
+    let store = Store::new();
+    let (mut rig, _) = library_rig(&store, &["Rally Forever", "Orbital Garden"]);
+    assert!(rig.model.navigate(Route::Game(uuid::Uuid::from_u128(2))));
+    rig.model.palette_command(PaletteCommand::Open);
+    let _ = rig.model.take_focus();
+    assert!(
+        rig.model.go_back(),
+        "Back did something: it closed the palette"
+    );
+    assert!(!rig.model.palette_open());
+    assert_eq!(rig.model.route(), Route::Game(uuid::Uuid::from_u128(2)));
+    assert!(
+        matches!(rig.model.take_focus(), Some(FocusTarget::Element(id)) if id.starts_with("nav."))
+    );
+    // Nothing over the page now: the next Back moves the page.
+    assert!(rig.model.go_back());
+    assert_ne!(rig.model.route(), Route::Game(uuid::Uuid::from_u128(2)));
+}
+
 /// PR #387 review: the palette's results scroll the selection into view on a key's or a pad's
 /// move only: the moves count goes up for Up and Down, not for typing (which starts at the top)
 /// nor for anything a pointer does.
