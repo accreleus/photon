@@ -422,6 +422,7 @@ impl ControlPlane for FakeControl {
                 message: "the control plane is busy".into(),
                 retryable: true,
                 retry_after_secs: None,
+                unanswered: false,
             });
         }
         log.released.push(session_id);
