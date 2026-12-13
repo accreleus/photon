@@ -240,8 +240,8 @@ impl GameInput for WebInput {
     }
 
     /// The browser's pads (the Gamepad API, `photonMedia.gamepads`), read at core's poll rate:
-    /// connected standard-mapping pads, which the browser lists once a button is pressed while
-    /// the page has focus. Core maps and routes them as every other shell's.
+    /// connected pads, which the browser lists once a button is pressed while the page has focus.
+    /// Core maps and routes them as every other shell's.
     fn poll_gamepads(&self) -> Option<Duration> {
         self.with_input(|input| {
             input.poll_interval()?;
@@ -252,8 +252,9 @@ impl GameInput for WebInput {
     }
 }
 
-/// The browser's connected standard-mapping pads (`photonMedia.gamepads`: `[{ index, id,
-/// buttons, axes }]`), as core's snapshots. A pad's id is stable while it stays connected: its
+/// The browser's connected pads (`photonMedia.gamepads`: `[{ index, id, buttons, axes }]`), as
+/// core's snapshots, read in the W3C standard order. A pad with no standard layout is read the
+/// same way, as the classic client does; the page names it once in the console (#97). A pad's id is stable while it stays connected: its
 /// slot in the browser's list and its name, so another pad taking the same slot is another pad.
 fn browser_pads() -> Vec<quasar_client_core::input::GamepadSnapshot> {
     let report = crate::media::js_gamepads();

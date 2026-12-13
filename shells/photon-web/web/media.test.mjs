@@ -468,7 +468,7 @@ test("each stats sample reports the video peer's media count: RTP, sender report
   assert.deepEqual(eventsFor(g).filter((e) => e[0] === "media").at(-1), ["media", 1207, false]);
 });
 
-test("only connected standard-mapping pads are reported, with button values and axes", async () => {
+test("connected pads are reported, standard or not, with button values and axes", async () => {
   const { gamepadReport } = await import("./media.js");
   const pad = (over) => ({
     index: 0, id: "Xbox Wireless Controller", connected: true, mapping: "standard",
@@ -476,8 +476,19 @@ test("only connected standard-mapping pads are reported, with button values and 
     axes: [0.25, -1, 0, 0.75],
     ...over,
   });
-  const report = gamepadReport([pad({}), null, pad({ index: 1, mapping: "" }), pad({ index: 2, connected: false })]);
-  assert.equal(report.length, 1);
+  const warn = console.warn;
+  console.warn = () => {};
+  let report;
+  try {
+    report = gamepadReport([pad({}), null, pad({ index: 1, id: "Odd Pad", mapping: "" }), pad({ index: 2, connected: false })]);
+  } finally {
+    console.warn = warn;
+  }
+  // #97: a pad with no standard layout is forwarded as it is, read in standard order by core.
+  assert.equal(report.length, 2);
+  assert.equal(report[1].index, 1);
+  assert.equal(report[1].id, "Odd Pad");
+  assert.equal(report[1].buttons.length, 17);
   assert.equal(report[0].index, 0);
   assert.equal(report[0].buttons[0], 1);
   assert.equal(report[0].buttons.length, 17);
@@ -487,19 +498,23 @@ test("only connected standard-mapping pads are reported, with button values and 
   assert.deepEqual(gamepadReport(undefined), []);
 });
 
-test("a pad with no standard layout is named once in the console, not on every poll", async () => {
+test("a pad with no standard layout is named once per pad id, not on every poll", async () => {
   const { gamepadReport } = await import("./media.js");
   const warned = [];
   const warn = console.warn;
   console.warn = (...args) => warned.push(args.join(" "));
   try {
     const odd = { index: 0, id: "Generic USB Joystick", connected: true, mapping: "", buttons: [], axes: [] };
+    assert.equal(gamepadReport([odd]).length, 1);
     gamepadReport([odd]);
-    gamepadReport([odd]);
+    gamepadReport([{ ...odd, id: "Other Joystick" }]);
+    gamepadReport([{ ...odd, mapping: "standard", id: "Standard Pad" }]);
   } finally {
     console.warn = warn;
   }
   assert.equal(warned.filter((line) => line.includes("Generic USB Joystick")).length, 1);
+  assert.equal(warned.filter((line) => line.includes("Other Joystick")).length, 1);
+  assert.equal(warned.filter((line) => line.includes("may be wrong")).length, 2);
 });
 
 test("full screen is asked of the page's root, and left when the page is already in it", async () => {
@@ -526,4 +541,91 @@ test("full screen is asked of the page's root, and left when the page is already
     console.warn = warn;
   }
   assert.equal(toggleFullscreen(undefined), "none");
+});
+
+// #96: the Keyboard Lock on Escape, held while input is captured and the page is in full screen.
+function fakeKeyboard({ refuse = false, pending = false } = {}) {
+  const kb = { locks: 0, unlocks: 0, keys: [], settle: null };
+  kb.lock = (keys) => {
+    kb.locks += 1;
+    kb.keys.push(keys);
+    if (refuse) return Promise.reject(new Error("not allowed"));
+    if (!pending) return Promise.resolve();
+    return new Promise((resolve, reject) => { kb.settle = { resolve, reject }; });
+  };
+  kb.unlock = () => { kb.unlocks += 1; };
+  return kb;
+}
+
+test("the keyboard lock follows captured and full screen together", async () => {
+  const { keyboardLocker } = await import("./media.js");
+  const kb = fakeKeyboard();
+  const lock = keyboardLocker(() => kb);
+  const captured = (c, f) => lock.sync(c && f);
+  assert.equal(captured(false, false), "free");
+  assert.equal(captured(true, false), "free");
+  assert.equal(captured(false, true), "free");
+  assert.equal(kb.locks, 0);
+  assert.equal(captured(true, true), "locking");
+  assert.deepEqual(kb.keys, [["Escape"]]);
+  await tick();
+  assert.equal(captured(true, true), "held");
+  assert.equal(kb.locks, 1, "a repeated sync asks nothing again");
+  assert.equal(captured(true, false), "released", "leaving full screen releases it");
+  assert.equal(kb.unlocks, 1);
+  assert.equal(captured(true, true), "locking");
+  assert.equal(captured(false, true), "released", "losing the pointer releases it");
+  assert.equal(kb.locks, 2);
+  assert.equal(kb.unlocks, 2);
+});
+
+test("a lock that settles after the wish moved on is released again", async () => {
+  const { keyboardLocker } = await import("./media.js");
+  const kb = fakeKeyboard({ pending: true });
+  const lock = keyboardLocker(() => kb);
+  lock.sync(true);
+  lock.sync(false);
+  assert.equal(kb.unlocks, 1);
+  kb.settle.resolve();
+  await tick();
+  assert.equal(kb.unlocks, 2, "the late lock is undone");
+  // An unlock that aborts the pending lock is ours, not a refusal.
+  const warned = [];
+  const kb2 = fakeKeyboard({ pending: true });
+  const lock2 = keyboardLocker(() => kb2, (...args) => warned.push(args.join(" ")));
+  lock2.sync(true);
+  lock2.sync(false);
+  kb2.settle.reject(new Error("AbortError"));
+  await tick();
+  assert.deepEqual(warned, []);
+  // Wanted again before the old one settles: the new lock stands.
+  const kb3 = fakeKeyboard({ pending: true });
+  const lock3 = keyboardLocker(() => kb3);
+  lock3.sync(true);
+  const first = kb3.settle;
+  lock3.sync(false);
+  lock3.sync(true);
+  first.resolve();
+  await tick();
+  assert.equal(kb3.unlocks, 1, "only the explicit release");
+});
+
+test("a refused keyboard lock is warned about once; no API is no error", async () => {
+  const { keyboardLocker } = await import("./media.js");
+  const warned = [];
+  const kb = fakeKeyboard({ refuse: true });
+  const lock = keyboardLocker(() => kb, (...args) => warned.push(args.join(" ")));
+  lock.sync(true);
+  await tick();
+  lock.sync(false);
+  lock.sync(true);
+  await tick();
+  assert.equal(kb.locks, 2, "a later full screen asks again");
+  assert.equal(warned.length, 1);
+  assert.match(warned[0], /keyboard lock/);
+  const throwing = { lock: () => { throw new Error("boom"); }, unlock: () => {} };
+  assert.equal(keyboardLocker(() => throwing, () => {}).sync(true), "unsupported");
+  for (const missing of [undefined, null, {}, { lock() {} }]) {
+    assert.equal(keyboardLocker(() => missing).sync(true), "unsupported");
+  }
 });

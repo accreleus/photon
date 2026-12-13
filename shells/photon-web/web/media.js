@@ -20,6 +20,17 @@ const WT = "@WT@";
 let placed = { visible: false, x: 0, y: 0, width: 0, height: 0 };
 /** Game input holds the pointer: a press while it is not locked asks again (a gesture now). */
 let wantLock = false;
+/** The Keyboard Lock on Escape, held while game input has the pointer and the page is in full
+ *  screen (`syncKeyboardLock`). */
+let keyboardLock = null;
+
+/** Hold the Keyboard Lock exactly while game input is captured and the page is in full screen,
+ *  as the classic client does: Escape then goes to the game, and a long press is the browser's
+ *  way out. Called on every pointer-lock and full-screen change. */
+function syncKeyboardLock() {
+  keyboardLock ??= keyboardLocker(() => globalThis.navigator?.keyboard);
+  keyboardLock.sync(wantLock && globalThis.document?.fullscreenElement != null);
+}
 
 /** Report one event to core: `[generation, kind, ...fields]`. */
 function emit(gen, kind, ...fields) {
@@ -748,6 +759,7 @@ const media = {
    *  outside a user gesture is refused by the browser; the next press asks again. */
   lockPointer() {
     wantLock = true;
+    syncKeyboardLock();
     const canvas = document.querySelector("body > canvas:not(#play-wt)");
     if (!canvas || document.pointerLockElement === canvas) return;
     try {
@@ -763,6 +775,7 @@ const media = {
   },
   unlockPointer() {
     wantLock = false;
+    syncKeyboardLock();
     if (document.pointerLockElement) document.exitPointerLock();
   },
   pointerLocked() {
@@ -775,7 +788,7 @@ const media = {
   toggleFullscreen() {
     return toggleFullscreen(globalThis.document);
   },
-  /** The connected standard-mapping pads, for core's router (`src/input.rs`), as JSON. */
+  /** The connected pads, for core's router (`src/input.rs`), as JSON. */
   gamepads() {
     let pads = [];
     try {
@@ -810,28 +823,87 @@ export function toggleFullscreen(doc) {
   return "enter";
 }
 
-/** Controllers already reported as unreadable (warned once each). */
+/**
+ * The Keyboard Lock on Escape (`navigator.keyboard`, Chromium only), following one wish: held or
+ * not. `keyboard()` gives the API or nothing; a browser without it keeps today's behaviour and
+ * nothing is thrown. A lock that settles after the wish has moved on is released again (the race
+ * a quick full-screen exit makes), and a refusal is warned about once.
+ * `sync` returns "unsupported", "locking", "held", "released" or "free".
+ */
+export function keyboardLocker(keyboard, warn = (...args) => console.warn(...args)) {
+  let wanted = false;
+  let warned = false;
+  const refused = (error) => {
+    wanted = false;
+    if (warned) return;
+    warned = true;
+    warn("photon-web: the browser refused the keyboard lock; Escape leaves full screen:",
+      String(error?.message ?? error));
+  };
+  return {
+    sync(want) {
+      const api = keyboard();
+      if (typeof api?.lock !== "function" || typeof api?.unlock !== "function") return "unsupported";
+      want = Boolean(want);
+      if (want === wanted) return want ? "held" : "free";
+      wanted = want;
+      if (!want) {
+        try {
+          api.unlock();
+        } catch {
+          // Nothing held.
+        }
+        return "released";
+      }
+      let asked;
+      try {
+        asked = api.lock(["Escape"]);
+      } catch (error) {
+        refused(error);
+        return "unsupported";
+      }
+      Promise.resolve(asked).then(
+        () => {
+          if (wanted) return;
+          try {
+            api.unlock();
+          } catch {
+            // Already released.
+          }
+        },
+        (error) => {
+          // An unlock while the lock was pending aborts it: that is ours, not a refusal.
+          if (wanted) refused(error);
+        },
+      );
+      return "locking";
+    },
+  };
+}
+
+/** Controllers with no standard layout, already named in the console (once each). */
 const unmappedPads = new Set();
 
 /**
- * The Gamepad API's pads as core reads them: connected pads with the W3C "standard" mapping
- * (others have no known layout), each `{ index, id, buttons, axes }` with button values `0..1`.
+ * The Gamepad API's pads as core reads them: connected pads, each `{ index, id, buttons, axes }`
+ * with button values `0..1`, which core reads in the W3C standard order. A pad whose `mapping` is
+ * not "standard" is forwarded as it is, as the classic client does, and named once per pad id:
+ * its buttons and sticks may be in the wrong places.
  */
 export function gamepadReport(pads) {
   const report = [];
   for (const pad of Array.from(pads ?? [])) {
     if (!pad || pad.connected === false) continue;
-    if (pad.mapping !== "standard") {
-      const id = String(pad.id ?? "");
-      if (!unmappedPads.has(id)) {
-        unmappedPads.add(id);
-        console.warn("photon-web: a controller with no standard layout is not read:", id);
-      }
-      continue;
+    const id = String(pad.id ?? "");
+    if (pad.mapping !== "standard" && !unmappedPads.has(id)) {
+      unmappedPads.add(id);
+      console.warn(
+        "photon-web: a controller with no standard layout is read in standard order; its buttons and sticks may be wrong:",
+        id);
     }
     report.push({
       index: pad.index,
-      id: String(pad.id ?? ""),
+      id,
       buttons: Array.from(pad.buttons ?? [], (button) =>
         typeof button === "number" ? button : Number(button?.value ?? (button?.pressed ? 1 : 0)) || 0),
       axes: Array.from(pad.axes ?? [], (axis) => Number(axis) || 0),
@@ -975,7 +1047,9 @@ function installInput(glue) {
       releaseHeld();
       send("unlocked");
     }
+    syncKeyboardLock();
   });
+  document.addEventListener("fullscreenchange", syncKeyboardLock);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) releaseHeld();
   });
