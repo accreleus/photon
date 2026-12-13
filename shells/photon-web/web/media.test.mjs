@@ -129,6 +129,10 @@ test("an answered offer still waits 15 s before repeating restart_ice on the sam
   ws.receive({ type: "offer", pc: "video", sdp: "v=0 offer" });
   await settle();
   assert.ok(ws.sent.some((m) => m.type === "answer" && m.pc === "video"));
+  // Every answer declares the host → client types this page handles (amendment 111).
+  for (const answer of ws.sent.filter((m) => m.type === "answer")) {
+    assert.deepEqual(answer.accepts, ["transport_failed"]);
+  }
   media.restartIce(2, "video");
   assert.equal(ws.restarts("video"), 1, "at least 15 s between restart_ice on the same socket");
   t.mock.timers.tick(14999);
@@ -644,7 +648,7 @@ test("offers are dropped for a pc being replaced or while a rebuild is under way
   next.receive({ type: "offer", pc: "video", sdp: "v=0 fresh", offer_seq: 3 });
   await settle();
   const answers = next.sent.filter((m) => m.type === "answer");
-  assert.deepEqual(answers, [{ type: "answer", pc: "video", sdp: "answer to v=0 fresh", offer_seq: 3 }]);
+  assert.deepEqual(answers, [{ type: "answer", pc: "video", sdp: "answer to v=0 fresh", offer_seq: 3, accepts: ["transport_failed"] }]);
 });
 
 test("audio transport_failed drops audio offers immediately while letting video finish until rebuild starts", async (t) => {
@@ -655,7 +659,7 @@ test("audio transport_failed drops audio offers immediately while letting video 
   await settle();
   assert.deepEqual(
     ws.sent.filter((m) => m.type === "answer"),
-    [{ type: "answer", pc: "video", sdp: "answer to v=0 live-video", offer_seq: 4 }],
+    [{ type: "answer", pc: "video", sdp: "answer to v=0 live-video", offer_seq: 4, accepts: ["transport_failed"] }],
   );
 
   // Once the 3 s idle wait expires and rebuild starts, video offers are dropped too.
@@ -665,7 +669,7 @@ test("audio transport_failed drops audio offers immediately while letting video 
   assert.equal(ws.sent.filter((m) => m.type === "answer").length, 1);
 });
 
-test("offer_seq is echoed only when it is a positive integer, and no accepts/capability field is added", async (t) => {
+test("offer_seq is echoed only when it is a positive integer, and every answer declares accepts", async (t) => {
   const { ws } = session(t);
   ws.receive({ type: "offer", pc: "video", sdp: "v=0 seq", offer_seq: 7 });
   await settle();
@@ -682,12 +686,14 @@ test("offer_seq is echoed only when it is a positive integer, and no accepts/cap
 
   const answers = ws.sent.filter((m) => m.type === "answer");
   assert.equal(answers.length, 6);
-  assert.deepEqual(answers[0], { type: "answer", pc: "video", sdp: "answer to v=0 seq", offer_seq: 7 });
+  assert.deepEqual(answers[0], {
+    type: "answer", pc: "video", sdp: "answer to v=0 seq", offer_seq: 7, accepts: ["transport_failed"],
+  });
   for (let i = 1; i < answers.length; i += 1) {
     assert.equal("offer_seq" in answers[i], false, `answer ${i} must omit offer_seq`);
-    assert.equal("accepts" in answers[i], false, `answer ${i} must omit accepts`);
+    assert.deepEqual(answers[i].accepts, ["transport_failed"], `answer ${i} declares accepts`);
   }
-  assert.deepEqual(Object.keys(answers[0]).sort(), ["offer_seq", "pc", "sdp", "type"]);
+  assert.deepEqual(Object.keys(answers[0]).sort(), ["accepts", "offer_seq", "pc", "sdp", "type"]);
 });
 
 test("at most one unanswered restart_ice per pc per socket even when answering crosses 15 s", async (t) => {

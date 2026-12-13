@@ -61,6 +61,9 @@ function play(element) {
 
 /** How long a `restart_ice` waits before another may be sent for the same `pc` on the same
  *  socket (amendment 111: the host's 15 s bound on an unanswered restart offer). */
+/** Host → client message types this page handles, declared on every answer (amendment 111). A
+ *  rebuilt peer is a new peer to the host, so its first answer declares them again. */
+export const ANSWER_ACCEPTS = Object.freeze(["transport_failed"]);
 const RESTART_WAIT_MS = 15000;
 /** Audio-only `transport_failed` waits for this much input silence before rebuilding. */
 const AUDIO_REBUILD_IDLE_MS = 3000;
@@ -273,6 +276,8 @@ class Session {
       if (superseded()) return;
       const reply = { type: "answer", pc, sdp: answer.sdp };
       if (offerSeq !== undefined) reply.offer_seq = offerSeq;
+      // Amendment 111: the host sends a peer only the host → client types its answer lists.
+      reply.accepts = [...ANSWER_ACCEPTS];
       const sent = this.send(reply);
       if (sent) this.restartAnswered(pc, restart);
       else if (restart && this.restarts[pc] === restart) restart.answering = false;
