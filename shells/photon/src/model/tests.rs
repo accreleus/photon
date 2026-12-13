@@ -3835,6 +3835,30 @@ fn a_go_shortcut_under_the_palette_closes_it() {
     assert!(!rig.model.palette_open());
 }
 
+/// Issue #90: Forward (⌘]) under the palette moves the page and closes the palette, as a Go
+/// shortcut does, so nothing is left drawn with its field unfocused.
+#[test]
+fn forward_under_the_palette_closes_it() {
+    use super::library::PaletteCommand;
+    use super::nav::Destination;
+    let store = Store::new();
+    let (mut rig, _) = library_rig(&store, &["Rally Forever", "Orbital Garden"]);
+    let start = rig.model.route();
+    assert!(rig.model.go_to(Destination::Account));
+    assert!(rig.model.go_back());
+    rig.model.palette_command(PaletteCommand::Open);
+    assert!(rig.model.palette_open());
+    let _ = rig.model.take_focus();
+    assert!(rig.model.go_forward());
+    assert_ne!(rig.model.route(), start);
+    assert_eq!(rig.model.route(), Destination::Account.route());
+    assert!(!rig.model.palette_open(), "Forward closes the palette");
+    assert!(
+        matches!(rig.model.take_focus(), Some(FocusTarget::Element(id)) if !id.starts_with("palette.")),
+        "focus goes to the new page, not the palette"
+    );
+}
+
 /// Issue #90: Back (Escape, ⌘[, B) with the palette still drawn closes it first, whatever has
 /// focus, and does not move the page under it.
 #[test]
