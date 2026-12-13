@@ -81,11 +81,10 @@ pub(super) async fn connect_signaling(
 }
 
 pub(super) fn handle_signal(
-    text: &str,
+    frame: SignalingFrame,
     video: &mut PeerPipeline,
     audio: &PeerPipeline,
 ) -> anyhow::Result<bool> {
-    let frame: SignalingFrame = serde_json::from_str(text)?;
     // By `pc`, `error` included: an amendment-42 refusal on `pc:"audio"` belongs to the audio
     // driver, and attributing every error to video blamed the wrong stream.
     let peer = frame.peer();

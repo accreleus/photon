@@ -77,6 +77,33 @@ impl SignalingFrame {
     }
 }
 
+/// An inbound signaling text frame, as this build reads it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum InboundFrame {
+    /// A frame of a type this build knows.
+    Known(SignalingFrame),
+    /// A frame whose `type` this build does not know, named here for the log. The protocol adds
+    /// message types by amendment (amendment 111's `transport_failed`, for one) and a client
+    /// ignores a type it does not know, so the socket and the session stay up.
+    Unknown(String),
+}
+
+/// The `type` values [`SignalingFrame`] decodes.
+const KNOWN_FRAME_TYPES: [&str; 6] = ["offer", "answer", "ice", "restart_ice", "error", "bye"];
+
+/// Decodes one inbound signaling text frame. A frame of an unknown `type` is
+/// [`InboundFrame::Unknown`], not an error; a frame that is not JSON, has no string `type`, or is
+/// a known type of the wrong shape is still an error. Unknown fields on a known type are ignored.
+pub fn decode_inbound(text: &str) -> Result<InboundFrame, serde_json::Error> {
+    let value: serde_json::Value = serde_json::from_str(text)?;
+    if let Some(kind) = value.get("type").and_then(serde_json::Value::as_str) {
+        if !KNOWN_FRAME_TYPES.contains(&kind) {
+            return Ok(InboundFrame::Unknown(kind.chars().take(64).collect()));
+        }
+    }
+    serde_json::from_value(value).map(InboundFrame::Known)
+}
+
 /// The `code` on a signaling `error` frame (amendments 42 and 54, `signaling.md`).
 ///
 /// `code` is an open string on the wire: a client "treats an `error` with no `code`, or a `code` it
@@ -520,6 +547,36 @@ fn parse_payload_type(value: &str, line: usize, attribute: &'static str) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_inbound_frame_of_an_unknown_type_is_named_and_not_an_error() {
+        let frame = decode_inbound(r#"{"type":"transport_failed","pc":"video","reason":"ice_failed"}"#);
+        assert_eq!(frame.unwrap(), InboundFrame::Unknown("transport_failed".into()));
+        assert_eq!(
+            decode_inbound(r#"{"type":"some_future_message"}"#).unwrap(),
+            InboundFrame::Unknown("some_future_message".into())
+        );
+    }
+
+    #[test]
+    fn a_known_inbound_frame_ignores_fields_it_does_not_know() {
+        let frame = decode_inbound(r#"{"type":"offer","pc":"audio","offer_seq":7,"sdp":"v=0"}"#);
+        assert_eq!(
+            frame.unwrap(),
+            InboundFrame::Known(SignalingFrame::Offer {
+                sdp: "v=0".into(),
+                pc: Some(PeerConnectionId::Audio),
+            })
+        );
+        assert_eq!(decode_inbound(r#"{"type":"bye"}"#).unwrap(), InboundFrame::Known(SignalingFrame::Bye));
+    }
+
+    #[test]
+    fn a_malformed_inbound_frame_is_still_an_error() {
+        assert!(decode_inbound("not json").is_err());
+        assert!(decode_inbound(r#"{"sdp":"v=0"}"#).is_err());
+        assert!(decode_inbound(r#"{"type":"offer"}"#).is_err());
+    }
 
     const SDP_WITH_VOLATILE_VALUES: &str = "v=0\r\no=- 123 9 IN IP4 10.0.0.8\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\nm=video 9 UDP/TLS/RTP/SAVPF 97 96\r\nc=IN IP4 10.0.0.8\r\na=mid:0\r\na=sendonly\r\na=ice-ufrag:secret-a\r\na=ice-pwd:secret-b\r\na=fingerprint:sha-256 AA:BB\r\na=candidate:11 1 UDP 1 10.0.0.8 5555 typ host\r\na=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1;profile-level-id=42e02a;level-asymmetry-allowed=1\r\na=rtcp-fb:96 nack pli\r\na=rtcp-fb:96 transport-cc\r\na=rtpmap:97 rtx/90000\r\na=fmtp:97 apt=96;rtx-time=125\r\na=extmap:4 http://www.webrtc.org/experiments/rtp-hdrext/abs-capture-time\r\na=extmap:3 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01\r\na=rtcp-mux\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:1\r\na=sctp-port:5000\r\na=max-message-size:262144\r\n";
 
