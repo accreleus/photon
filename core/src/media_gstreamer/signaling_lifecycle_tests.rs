@@ -88,6 +88,77 @@ fn signaling_1006_preserves_running_media_engine() {
         .block_on(assert_signaling_loss_preserves_engine(true));
 }
 
+/// A message type this build does not know (amendment 111's `transport_failed`, or any later
+/// one) is ignored: the engine keeps running and its signaling socket stays up.
+#[test]
+fn an_unknown_signaling_message_type_mid_session_does_not_end_the_engine() {
+    initialize_gstreamer().unwrap();
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (still_up_tx, still_up_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            for frame in [
+                r#"{"type":"transport_failed","pc":"video","reason":"ice_failed"}"#,
+                r#"{"type":"transport_failed","pc":"audio","reason":"something_new"}"#,
+                r#"{"type":"a_later_message","detail":{"n":1}}"#,
+            ] {
+                socket.send(Message::Text(frame.into())).await.unwrap();
+            }
+            // The socket still answers a ping after all three, so the engine read past them.
+            socket.send(Message::Ping(vec![7])).await.unwrap();
+            loop {
+                match tokio::time::timeout(Duration::from_secs(2), socket.next()).await {
+                    Ok(Some(Ok(Message::Pong(payload)))) => {
+                        assert_eq!(payload, vec![7]);
+                        break;
+                    }
+                    Ok(Some(Ok(Message::Close(_)))) | Ok(None) | Err(_) => {
+                        panic!("the signaling socket closed or went quiet after an unknown type")
+                    }
+                    Ok(Some(_)) => {}
+                }
+            }
+            still_up_tx.send(()).unwrap();
+            std::future::pending::<()>().await;
+        });
+        let (commands, command_rx) = mpsc::unbounded_channel();
+        let mut engine = tokio::spawn(run_engine(
+            RunEngineParams {
+                connect_url: format!("ws://{address}/v1/signal?token=unknown-type-test"),
+                observer: Arc::new(SilentObserver),
+                telemetry: None,
+                config: crate::media_candidate::CandidateConfig {
+                    trust: trust(None, true),
+                    ..crate::media_candidate::CandidateConfig::default()
+                },
+                reattach: false,
+                ice_servers: Vec::new(),
+                probe: None,
+            },
+            signaling_test_sink(),
+            command_rx,
+        ));
+        tokio::time::timeout(Duration::from_secs(5), still_up_rx)
+            .await
+            .expect("the server saw the engine's pong")
+            .unwrap();
+        if let Ok(result) = tokio::time::timeout(Duration::from_millis(300), &mut engine).await {
+            server.abort();
+            panic!("an unknown signaling type ended the media engine: {result:?}");
+        }
+        commands.send(Command::Stop).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), &mut engine)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        server.abort();
+    });
+}
+
 fn lifecycle_candidate(port: u16) -> GstreamerCandidate {
     let mut candidate = GstreamerCandidate::new();
     candidate
