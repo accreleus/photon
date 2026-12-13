@@ -59,9 +59,13 @@ function play(element) {
   }
 }
 
-/** How long a `restart_ice` waits for its offer before another may be sent: core's own ICE restart
- *  timeout (`RecoveryConfig::ice_restart_timeout`). */
-const RESTART_WAIT_MS = 8000;
+/** How long a `restart_ice` waits before another may be sent for the same `pc` on the same
+ *  socket (amendment 111: the host's 15 s bound on an unanswered restart offer). */
+const RESTART_WAIT_MS = 15000;
+/** Audio-only `transport_failed` waits for this much input silence before rebuilding. */
+const AUDIO_REBUILD_IDLE_MS = 3000;
+/** Maximum time an audio-only `transport_failed` waits before rebuilding anyway. */
+const AUDIO_REBUILD_MAX_WAIT_MS = 10000;
 
 class Session {
   constructor({ gen, url, iceServers, offers }) {
@@ -73,8 +77,18 @@ class Session {
     this.interrupted = { video: false, audio: false };
     this.failed = { video: false, audio: false };
     this.connFailed = { video: false, audio: false };
-    // One `restart_ice` per peer connection at a time (accreleus/quasar#1774), per socket: while
-    // one waits for its offer, a further request is not sent; the offer that comes answers it.
+    // Peers whose host transport failed (amendment 111): no further `restart_ice`, and offers
+    // for them are dropped until a rebuild replaces the peer connections.
+    this.transportFailed = { video: false, audio: false };
+    // A peer-connection rebuild is under way: drop offers and `restart_ice` until
+    // `reattach({ rebuild: true })` closes the old peers and opens the replacement socket.
+    this.replacing = false;
+    // Pending rebuild for an audio-only `transport_failed`, waiting for 3 s of no input
+    // (at most 10 s).
+    this.audioRebuild = null;
+    // One `restart_ice` per peer connection at a time (accreleus/quasar#1774), per socket, and at
+    // least `RESTART_WAIT_MS` between `restart_ice` for the same `pc` on the same socket
+    // (amendment 111).
     this.restarts = { video: null, audio: null };
     // Requests made while the socket is not open: sent when it opens.
     this.pendingRestart = { video: false, audio: false };
@@ -162,8 +176,8 @@ class Session {
     const ws = new WebSocket(url);
     this.ws = ws;
     // A request on the old socket is gone with it: the new one starts with no request waiting.
-    this.restartDone("video");
-    this.restartDone("audio");
+    this.restartCancel("video");
+    this.restartCancel("audio");
     ws.onopen = () => {
       if (ws !== this.ws || this.closed) return;
       const ask = {
@@ -199,12 +213,18 @@ class Session {
       }
       const pc = message.pc === "audio" ? "audio" : "video";
       if (message.type === "offer" && typeof message.sdp === "string") {
+        if (this.replacing || this.transportFailed[pc]) return;
         const epoch = ++this.offerEpoch[pc];
         // The request this offer answers, if one was waiting on this socket.
         const restart = this.restarts[pc];
+        if (restart) restart.answering = true;
+        const offerSeq = Number.isSafeInteger(message.offer_seq) && message.offer_seq > 0
+          ? message.offer_seq
+          : undefined;
         emit(this.gen, "sdp", pc, "host_offer", message.sdp);
-        this.inOrder(pc, () => this.answer(pc, message.sdp, epoch, restart));
+        this.inOrder(pc, () => this.answer(pc, message.sdp, epoch, restart, offerSeq));
       } else if (message.type === "ice" && message.candidate) {
+        if (this.replacing || this.transportFailed[pc]) return;
         const candidate = message.candidate;
         this.inOrder(pc, async () => {
           try {
@@ -213,9 +233,12 @@ class Session {
             // A trickle candidate that does not apply is not fatal.
           }
         });
+      } else if (message.type === "transport_failed") {
+        this.onTransportFailed(pc, message.reason);
       } else if (message.type === "error") {
-        // The host refused or failed: a waiting request gets nothing more; core decides again.
-        this.restartDone(pc);
+        // The host refused or failed: the request is no longer unanswered, though the same-socket
+        // spacing still applies.
+        this.restartAnswered(pc);
         emit(this.gen, "error", pc, message.code ?? null, String(message.message ?? ""));
       } else if (message.type === "bye") {
         emit(this.gen, "bye");
@@ -237,8 +260,9 @@ class Session {
     });
   }
 
-  async answer(pc, sdp, epoch, restart) {
-    const superseded = () => epoch !== this.offerEpoch[pc] || this.closed;
+  async answer(pc, sdp, epoch, restart, offerSeq) {
+    const superseded = () =>
+      epoch !== this.offerEpoch[pc] || this.closed || this.replacing || this.transportFailed[pc];
     try {
       const peer = this.peer(pc);
       await peer.setRemoteDescription({ type: "offer", sdp });
@@ -247,12 +271,15 @@ class Session {
       if (superseded()) return;
       await peer.setLocalDescription(answer);
       if (superseded()) return;
-      const sent = this.send({ type: "answer", pc, sdp: answer.sdp });
-      if (sent) this.restartDone(pc, restart);
+      const reply = { type: "answer", pc, sdp: answer.sdp };
+      if (offerSeq !== undefined) reply.offer_seq = offerSeq;
+      const sent = this.send(reply);
+      if (sent) this.restartAnswered(pc, restart);
+      else if (restart && this.restarts[pc] === restart) restart.answering = false;
       emit(this.gen, "sdp", pc, "client_answer", answer.sdp);
     } catch (error) {
       if (superseded()) return;
-      this.restartDone(pc, restart);
+      this.restartAnswered(pc, restart);
       if (pc === "audio") {
         emit(this.gen, "audio-failed", `audio negotiation failed: ${error}`);
       } else if (this.played) {
@@ -266,9 +293,64 @@ class Session {
     }
   }
 
+  /** Host reported `transport_failed` for `pc` (amendment 111). */
+  onTransportFailed(pc, reason) {
+    if (this.closed || this.transportFailed[pc]) return;
+    const detail = typeof reason === "string" && reason.length > 0 ? reason : "ice_failed";
+    this.transportFailed[pc] = true;
+    this.restartCancel(pc);
+    this.pendingRestart[pc] = false;
+    this.offerEpoch[pc] += 1;
+    console.warn(`photon-web: host reported transport_failed on ${pc} (${detail})`);
+    if (pc === "video") {
+      this.startTransportRebuild("video");
+    } else if (!this.replacing) {
+      this.scheduleAudioRebuild();
+    }
+  }
+
+  /** Begin replacing every peer connection after `transport_failed`. */
+  startTransportRebuild(pc) {
+    this.cancelAudioRebuild();
+    if (this.replacing || this.closed) return;
+    this.replacing = true;
+    this.restartCancel("video");
+    this.restartCancel("audio");
+    this.pendingRestart = { video: false, audio: false };
+    this.offerEpoch.video += 1;
+    this.offerEpoch.audio += 1;
+    emit(this.gen, "transport-failed", pc);
+  }
+
+  /** Wait until no input has been sent for 3 s, and at most 10 s, before rebuilding for audio. */
+  scheduleAudioRebuild() {
+    if (this.audioRebuild || this.replacing || this.closed) return;
+    const fire = () => this.startTransportRebuild("audio");
+    this.audioRebuild = {
+      idle: setTimeout(fire, AUDIO_REBUILD_IDLE_MS),
+      max: setTimeout(fire, AUDIO_REBUILD_MAX_WAIT_MS),
+    };
+  }
+
+  cancelAudioRebuild() {
+    if (!this.audioRebuild) return;
+    clearTimeout(this.audioRebuild.idle);
+    clearTimeout(this.audioRebuild.max);
+    this.audioRebuild = null;
+  }
+
   /** `pc`'s peer is dead: tell core once per failure (re-armed when it connects again). */
   iceFailed(pc) {
     this.interrupted[pc] = true;
+    if (pc === "video") {
+      this.cancelAudioRebuild();
+      this.replacing = true;
+      this.restartCancel("video");
+      this.restartCancel("audio");
+      this.pendingRestart = { video: false, audio: false };
+      this.offerEpoch.video += 1;
+      this.offerEpoch.audio += 1;
+    }
     if (!this.failed[pc]) {
       this.failed[pc] = true;
       emit(this.gen, "ice-failed", pc);
@@ -484,6 +566,9 @@ class Session {
     this.interrupted = { video: false, audio: false };
     this.failed = { video: false, audio: false };
     this.connFailed = { video: false, audio: false };
+    this.transportFailed = { video: false, audio: false };
+    this.replacing = false;
+    this.cancelAudioRebuild();
     this.pongs = 0;
     this.last = null;
     this.firstFrame = false;
@@ -509,12 +594,13 @@ class Session {
     if (audio) audio.srcObject = null;
   }
 
-  /** Ask the host for a fresh offer on `pc`. While a request on this socket still waits for its
-   *  offer (answered, refused, or `RESTART_WAIT_MS` passed), this one rides on it, and is sent
-   *  again only if that wait runs out with no offer. A request while the socket is not open goes
-   *  when it opens. */
+  /** Ask the host for a fresh offer on `pc`. At most one unanswered `restart_ice` per `pc` per
+   *  socket, and at least `RESTART_WAIT_MS` between `restart_ice` for the same `pc` on the same
+   *  socket (amendment 111). A further request during that window rides on it and goes out once
+   *  both the answer (or 15 s lapse) and the 15 s spacing are satisfied. A request while the
+   *  socket is not open goes when it opens. */
   restartIce(pc) {
-    if (this.closed) return;
+    if (this.closed || this.replacing || this.transportFailed[pc]) return;
     const waiting = this.restarts[pc];
     if (waiting) {
       waiting.again = true;
@@ -524,9 +610,11 @@ class Session {
       this.pendingRestart[pc] = true;
       return;
     }
-    const restart = { again: false, timer: 0 };
+    const restart = { again: false, answering: false, cooled: false, timer: 0 };
     restart.timer = setTimeout(() => {
       if (this.restarts[pc] !== restart) return;
+      restart.cooled = true;
+      if (restart.answering) return;
       this.restarts[pc] = null;
       if (restart.again) this.restartIce(pc);
     }, RESTART_WAIT_MS);
@@ -534,11 +622,23 @@ class Session {
     this.send({ type: "restart_ice", pc });
   }
 
-  /** The wait on `pc` is over (its offer answered, refused, or a new socket). With `restart`,
-   *  only if that is still the request waiting: an offer from before it does not end it. */
-  restartDone(pc, restart) {
+  /** The offer for `restart` was answered (or refused by the host): clear its in-flight flag, and
+   *  if the 15 s same-socket spacing has already elapsed, finish the wait and send any queued
+   *  repeat. With `restart`, only if that is still the active entry on this socket. */
+  restartAnswered(pc, restart) {
     const waiting = this.restarts[pc];
     if (!waiting || (restart !== undefined && restart !== waiting)) return;
+    waiting.answering = false;
+    if (!waiting.cooled) return;
+    this.restarts[pc] = null;
+    if (waiting.again) this.restartIce(pc);
+  }
+
+  /** Cancel any waiting or repeated `restart_ice` on `pc` (new socket, `transport_failed`, or
+   *  session stop). */
+  restartCancel(pc) {
+    const waiting = this.restarts[pc];
+    if (!waiting) return;
     clearTimeout(waiting.timer);
     this.restarts[pc] = null;
   }
@@ -594,6 +694,13 @@ class Session {
   }
 
   input(text) {
+    if (this.audioRebuild) {
+      clearTimeout(this.audioRebuild.idle);
+      this.audioRebuild.idle = setTimeout(
+        () => this.startTransportRebuild("audio"),
+        AUDIO_REBUILD_IDLE_MS,
+      );
+    }
     if (this.channel && this.channel.readyState === "open") this.channel.send(text);
   }
 
@@ -605,8 +712,9 @@ class Session {
 
   stop() {
     this.closed = true;
-    this.restartDone("video");
-    this.restartDone("audio");
+    this.cancelAudioRebuild();
+    this.restartCancel("video");
+    this.restartCancel("audio");
     clearInterval(this.swapWatch);
     clearInterval(this.stats);
     try {

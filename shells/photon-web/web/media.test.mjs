@@ -120,7 +120,7 @@ test("a burst of restart requests sends one per peer connection", (t) => {
   media.stop(1);
 });
 
-test("an answered offer lets the next request through", async (t) => {
+test("an answered offer still waits 15 s before repeating restart_ice on the same socket", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   media.attach(JSON.stringify({ gen: 2, url: "wss://host/s" }));
   const ws = sockets.at(-1);
@@ -130,24 +130,30 @@ test("an answered offer lets the next request through", async (t) => {
   await settle();
   assert.ok(ws.sent.some((m) => m.type === "answer" && m.pc === "video"));
   media.restartIce(2, "video");
+  assert.equal(ws.restarts("video"), 1, "at least 15 s between restart_ice on the same socket");
+  t.mock.timers.tick(14999);
+  assert.equal(ws.restarts("video"), 1);
+  t.mock.timers.tick(1);
   assert.equal(ws.restarts("video"), 2);
   media.stop(2);
 });
 
-test("a request with no offer in time is sent again once, if one is still wanted", (t) => {
+test("a request with no offer in time is sent again once after 15 s, if one is still wanted", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   media.attach(JSON.stringify({ gen: 3, url: "wss://host/s" }));
   const ws = sockets.at(-1);
   ws.open();
   media.restartIce(3, "audio");
-  t.mock.timers.tick(8000);
+  t.mock.timers.tick(15000);
   assert.equal(ws.restarts("audio"), 1, "no request was waiting: nothing more is sent");
   media.restartIce(3, "audio");
   media.restartIce(3, "audio");
   media.restartIce(3, "audio");
   assert.equal(ws.restarts("audio"), 2);
-  t.mock.timers.tick(8000);
-  assert.equal(ws.restarts("audio"), 3, "the waiting requests go as one");
+  t.mock.timers.tick(14999);
+  assert.equal(ws.restarts("audio"), 2);
+  t.mock.timers.tick(1);
+  assert.equal(ws.restarts("audio"), 3, "the waiting requests go as one after 15 s");
   media.stop(3);
 });
 
@@ -178,6 +184,8 @@ test("a replacement socket asks afresh, and a late answer from the old one does 
   next.receive({ type: "offer", pc: "video", sdp: "v=0 new" });
   await settle();
   media.restartIce(g, "video");
+  assert.equal(next.restarts("video"), 1, "same socket waits 15 s even after answer");
+  t.mock.timers.tick(15000);
   assert.equal(next.restarts("video"), 2);
 });
 
@@ -192,7 +200,7 @@ test("a request while the socket is not open goes when it opens", (t) => {
   assert.equal(ws.restarts("audio"), 0);
 });
 
-test("an offer from before the request does not end its wait; a host error does", async (t) => {
+test("an offer from before the request does not end its wait; a host error clears in-flight but keeps 15 s spacing", async (t) => {
   const { g, ws } = session(t);
   ws.receive({ type: "offer", pc: "video", sdp: "v=0 unasked" });
   media.restartIce(g, "video");
@@ -201,6 +209,10 @@ test("an offer from before the request does not end its wait; a host error does"
   assert.equal(ws.restarts("video"), 1);
   ws.receive({ type: "error", pc: "video", code: "x", message: "refused" });
   media.restartIce(g, "video");
+  assert.equal(ws.restarts("video"), 1);
+  t.mock.timers.tick(14999);
+  assert.equal(ws.restarts("video"), 1);
+  t.mock.timers.tick(1);
   assert.equal(ws.restarts("video"), 2);
 });
 
@@ -209,7 +221,7 @@ test("a stopped session sends nothing and leaves no timer", (t) => {
   media.restartIce(g, "video");
   media.stop(g);
   media.restartIce(g, "video");
-  t.mock.timers.tick(8000);
+  t.mock.timers.tick(15000);
   assert.equal(ws.restarts("video"), 1);
 });
 
@@ -526,4 +538,190 @@ test("full screen is asked of the page's root, and left when the page is already
     console.warn = warn;
   }
   assert.equal(toggleFullscreen(undefined), "none");
+});
+
+test("video transport_failed (pc absent or video, any reason) cancels restarts, logs once, and emits transport-failed", (t) => {
+  const { g, ws } = session(t);
+  const warned = [];
+  const warn = console.warn;
+  console.warn = (...args) => warned.push(args.join(" "));
+  t.after(() => { console.warn = warn; });
+
+  media.restartIce(g, "video");
+  media.restartIce(g, "video");
+  assert.equal(ws.restarts("video"), 1);
+  clearEvents();
+
+  // pc omitted defaults to video; unknown reason is accepted.
+  ws.receive({ type: "transport_failed", reason: "custom_reason" });
+  assert.deepEqual(eventsFor(g), [["transport-failed", "video"]]);
+  assert.equal(warned.filter((line) => line.includes("transport_failed")).length, 1);
+
+  // Waiting/repeated restart_ice is cancelled and no further restart_ice is sent.
+  media.restartIce(g, "video");
+  t.mock.timers.tick(30000);
+  assert.equal(ws.restarts("video"), 1);
+
+  // Duplicate transport_failed does not re-emit or log again.
+  ws.receive({ type: "transport_failed", pc: "video", reason: "ice_failed" });
+  assert.deepEqual(eventsFor(g), [["transport-failed", "video"]]);
+  assert.equal(warned.filter((line) => line.includes("transport_failed")).length, 1);
+});
+
+test("audio transport_failed cancels audio restarts and waits 3 s of no input before rebuilding", (t) => {
+  const { g, ws } = session(t);
+  const warned = [];
+  const warn = console.warn;
+  console.warn = (...args) => warned.push(args.join(" "));
+  t.after(() => { console.warn = warn; });
+
+  media.restartIce(g, "audio");
+  media.restartIce(g, "audio");
+  assert.equal(ws.restarts("audio"), 1);
+  clearEvents();
+
+  ws.receive({ type: "transport_failed", pc: "audio", reason: "ice_failed" });
+  assert.deepEqual(eventsFor(g), [], "does not rebuild immediately");
+  assert.equal(warned.filter((line) => line.includes("transport_failed")).length, 1);
+
+  // Further audio restarts are suppressed immediately.
+  media.restartIce(g, "audio");
+  t.mock.timers.tick(2999);
+  assert.deepEqual(eventsFor(g), [], "still waiting just before 3 s idle");
+  t.mock.timers.tick(1);
+  assert.deepEqual(eventsFor(g), [["transport-failed", "audio"]]);
+
+  t.mock.timers.tick(20000);
+  assert.equal(ws.restarts("audio"), 1, "cancelled audio restart never fires");
+});
+
+test("audio transport_failed delays while input arrives and caps wait at 10 s", (t) => {
+  const { g, ws } = session(t);
+  clearEvents();
+
+  // Case 1: input at 2 s pushes the 3 s idle rebuild out to 5 s.
+  ws.receive({ type: "transport_failed", pc: "audio" });
+  t.mock.timers.tick(2000);
+  media.input(g, '{"t":"key"}');
+  t.mock.timers.tick(2999);
+  assert.deepEqual(eventsFor(g), [], "idle timer reset by input");
+  t.mock.timers.tick(1);
+  assert.deepEqual(eventsFor(g), [["transport-failed", "audio"]]);
+
+  // Rebuild clears state; test continuous input hitting the 10 s cap.
+  media.reattach(JSON.stringify({ gen: g, url: "wss://host/s2", offers: { video: true, audio: true }, rebuild: true }));
+  const next = sockets.at(-1);
+  next.open();
+  clearEvents();
+
+  next.receive({ type: "transport_failed", pc: "audio" });
+  for (let i = 0; i < 4; i += 1) {
+    t.mock.timers.tick(2000);
+    media.input(g, '{"t":"mouse"}');
+  }
+  t.mock.timers.tick(1999);
+  assert.deepEqual(eventsFor(g), [], "not yet at 10 s cap");
+  t.mock.timers.tick(1);
+  assert.deepEqual(eventsFor(g), [["transport-failed", "audio"]], "rebuilds at 10 s max wait");
+});
+
+test("offers are dropped for a pc being replaced or while a rebuild is under way, then answered after rebuild", async (t) => {
+  const { g, ws } = session(t);
+
+  // In-flight offer when video transport_failed arrives must not be answered.
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 inflight", offer_seq: 1 });
+  ws.receive({ type: "transport_failed", pc: "video", reason: "ice_failed" });
+  // Follow-up offers on the old socket (for video or audio) are also dropped.
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 after-tf", offer_seq: 2 });
+  ws.receive({ type: "offer", pc: "audio", sdp: "v=0 audio-after-tf", offer_seq: 1 });
+  await settle();
+  assert.equal(ws.sent.filter((m) => m.type === "answer").length, 0);
+
+  // After rebuild opens the replacement socket, offers are answered again.
+  media.reattach(JSON.stringify({ gen: g, url: "wss://host/s-rebuilt", offers: { video: true, audio: true }, rebuild: true }));
+  const next = sockets.at(-1);
+  next.open();
+  next.receive({ type: "offer", pc: "video", sdp: "v=0 fresh", offer_seq: 3 });
+  await settle();
+  const answers = next.sent.filter((m) => m.type === "answer");
+  assert.deepEqual(answers, [{ type: "answer", pc: "video", sdp: "answer to v=0 fresh", offer_seq: 3 }]);
+});
+
+test("audio transport_failed drops audio offers immediately while letting video finish until rebuild starts", async (t) => {
+  const { g, ws } = session(t);
+  ws.receive({ type: "transport_failed", pc: "audio" });
+  ws.receive({ type: "offer", pc: "audio", sdp: "v=0 dead-audio", offer_seq: 2 });
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 live-video", offer_seq: 4 });
+  await settle();
+  assert.deepEqual(
+    ws.sent.filter((m) => m.type === "answer"),
+    [{ type: "answer", pc: "video", sdp: "answer to v=0 live-video", offer_seq: 4 }],
+  );
+
+  // Once the 3 s idle wait expires and rebuild starts, video offers are dropped too.
+  t.mock.timers.tick(3000);
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 late-video", offer_seq: 5 });
+  await settle();
+  assert.equal(ws.sent.filter((m) => m.type === "answer").length, 1);
+});
+
+test("offer_seq is echoed only when it is a positive integer, and no accepts/capability field is added", async (t) => {
+  const { ws } = session(t);
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 seq", offer_seq: 7 });
+  await settle();
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 none" });
+  await settle();
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 zero", offer_seq: 0 });
+  await settle();
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 neg", offer_seq: -2 });
+  await settle();
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 float", offer_seq: 1.5 });
+  await settle();
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 str", offer_seq: "7" });
+  await settle();
+
+  const answers = ws.sent.filter((m) => m.type === "answer");
+  assert.equal(answers.length, 6);
+  assert.deepEqual(answers[0], { type: "answer", pc: "video", sdp: "answer to v=0 seq", offer_seq: 7 });
+  for (let i = 1; i < answers.length; i += 1) {
+    assert.equal("offer_seq" in answers[i], false, `answer ${i} must omit offer_seq`);
+    assert.equal("accepts" in answers[i], false, `answer ${i} must omit accepts`);
+  }
+  assert.deepEqual(Object.keys(answers[0]).sort(), ["offer_seq", "pc", "sdp", "type"]);
+});
+
+test("at most one unanswered restart_ice per pc per socket even when answering crosses 15 s", async (t) => {
+  const { g, ws } = session(t);
+  let releaseOffer;
+  const Orig = globalThis.RTCPeerConnection;
+  globalThis.RTCPeerConnection = class extends Orig {
+    async setRemoteDescription(offer) {
+      this.remote = offer.sdp;
+      await new Promise((resolve) => { releaseOffer = resolve; });
+    }
+  };
+  t.after(() => { globalThis.RTCPeerConnection = Orig; });
+
+  media.restartIce(g, "video");
+  assert.equal(ws.restarts("video"), 1);
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 slow" });
+  await tick();
+  media.restartIce(g, "video");
+  t.mock.timers.tick(15000);
+  assert.equal(ws.restarts("video"), 1, "still answering the first offer: no second restart_ice yet");
+
+  releaseOffer();
+  await settle();
+  assert.equal(ws.restarts("video"), 2, "once answered after 15 s, the queued restart_ice goes");
+});
+
+test("video transport_failed during audio idle wait rebuilds immediately without a duplicate audio emit", (t) => {
+  const { g, ws } = session(t);
+  clearEvents();
+  ws.receive({ type: "transport_failed", pc: "audio" });
+  t.mock.timers.tick(1000);
+  ws.receive({ type: "transport_failed", pc: "video" });
+  assert.deepEqual(eventsFor(g), [["transport-failed", "video"]]);
+  t.mock.timers.tick(15000);
+  assert.deepEqual(eventsFor(g), [["transport-failed", "video"]], "audio wait timer was cancelled");
 });

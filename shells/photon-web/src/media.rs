@@ -91,6 +91,8 @@ enum BridgeEvent {
     IceConnected(PeerConnection),
     IceDisconnected(PeerConnection),
     IceFailed(PeerConnection),
+    /// The host reported that a peer's transport failed (amendment 111): rebuild every peer.
+    TransportFailed(PeerConnection),
     IceRecovered(PeerConnection),
     /// The video peer's aggregate connection state reads `failed` while its ICE does not.
     ConnectionFailed(PeerConnection),
@@ -231,6 +233,7 @@ fn event_of(kind: &str, fields: &[Value]) -> Option<BridgeEvent> {
         "connected" => BridgeEvent::IceConnected(peer(text(0))),
         "interrupted" => BridgeEvent::IceDisconnected(peer(text(0))),
         "ice-failed" => BridgeEvent::IceFailed(peer(text(0))),
+        "transport-failed" => BridgeEvent::TransportFailed(peer(text(0))),
         "recovered" => BridgeEvent::IceRecovered(peer(text(0))),
         "conn-failed" => BridgeEvent::ConnectionFailed(peer(text(0))),
         "media" => BridgeEvent::Media {
@@ -654,6 +657,13 @@ impl MediaCandidate for BrowserCandidate {
                     } else {
                         self.ladder.on_ice_failed(peer)
                     };
+                    self.apply_ladder_actions(actions, &mut events);
+                }
+                BridgeEvent::TransportFailed(peer) => {
+                    if peer == PeerConnection::Audio {
+                        let _ = self.ladder.on_ice_failed(PeerConnection::Audio);
+                    }
+                    let actions = self.stall.ice_failed(&mut self.ladder);
                     self.apply_ladder_actions(actions, &mut events);
                 }
                 BridgeEvent::IceRecovered(peer) => {
