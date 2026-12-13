@@ -3,7 +3,6 @@ title: "e2e wait_playing must read the reveal after the launching act, not core'
 author: Salty2011
 date: 2026-12-13
 branch: fix/cmd-return-no-game-page
-cost: { minutes: 29, tokens: 334980 }
 id: l-892f8a09
 scope: repo
 status: active

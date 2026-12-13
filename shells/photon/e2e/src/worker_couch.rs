@@ -257,8 +257,11 @@ impl Worker {
 
         // Down to Play, X plays it.
         let play = self.couch_focus(run, "dpad_down", 4, |id| id == "game.launch")?;
+        // The pad press sends no `act`: the reveal counts from here (#73 review).
+        let since = run.seen.len();
         let pressed = self.couch_press(run, "west")?;
-        let playing = play.is_some() && self.wait_playing(run, Duration::from_secs(60))?;
+        let playing =
+            play.is_some() && self.wait_playing_since(run, Duration::from_secs(60), since)?;
         let playing_at = run
             .seen
             .iter()
