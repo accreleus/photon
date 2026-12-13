@@ -1061,7 +1061,15 @@ where
             }
             inbound = async { websocket.as_mut().unwrap().next().await }, if websocket.is_some() => match inbound {
                 Some(Ok(Message::Text(text))) => {
-                    let frame = serde_json::from_str::<SignalingFrame>(&text)?;
+                    let frame = match crate::wire::decode_inbound(&text)? {
+                        crate::wire::InboundFrame::Known(frame) => frame,
+                        crate::wire::InboundFrame::Unknown(kind) => {
+                            crate::log_line!(
+                                "photon-gstreamer: ignored a signaling {kind} frame (a type this build does not know)"
+                            );
+                            continue;
+                        }
+                    };
                     // `error` is attributed by its `pc` too (amendment 42; absent means video).
                     let peer = frame.peer();
                     let index = usize::from(peer == PeerConnectionId::Audio);
@@ -1118,7 +1126,7 @@ where
                     // engine stops only for a terminal one. Stopping here instead dropped the
                     // queued close, sent a code-less one, and left policy with no close to act
                     // on. Nothing else queued goes out ahead of that close.
-                    if !handle_signal(&text, &mut video, &audio)? {
+                    if !handle_signal(frame, &mut video, &audio)? {
                         driver_close_queued = true;
                     }
                 }
