@@ -111,7 +111,7 @@ where
 }
 
 /// An optional string field, read leniently: a value that is not a string reads as absent. Kept
-/// short, since it goes to the log.
+/// short and escaped, since it goes to the log.
 fn any_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -120,7 +120,17 @@ where
     Ok(value
         .as_ref()
         .and_then(serde_json::Value::as_str)
-        .map(|text| text.chars().take(64).collect()))
+        .map(loggable))
+}
+
+/// A host-supplied string made fit for one log line: at most 64 characters, with control
+/// characters (a newline that would forge a second line, a terminal escape) and quotes escaped.
+fn loggable(text: &str) -> String {
+    text.chars()
+        .take(64)
+        .collect::<String>()
+        .escape_debug()
+        .to_string()
 }
 
 impl SignalingFrame {
@@ -148,9 +158,10 @@ impl SignalingFrame {
 pub enum InboundFrame {
     /// A frame of a type this build knows.
     Known(SignalingFrame),
-    /// A frame whose `type` this build does not know, named here for the log. The protocol adds
-    /// message types by amendment (amendment 111's `transport_failed`, for one) and a client
-    /// ignores a type it does not know, so the socket and the session stay up.
+    /// A frame whose `type` this build does not know, named here for the log (escaped, at most 64
+    /// characters: the host wrote it). The protocol adds message types by amendment (amendment
+    /// 111's `transport_failed`, for one) and a client ignores a type it does not know, so the
+    /// socket and the session stay up.
     Unknown(String),
 }
 
@@ -172,7 +183,7 @@ pub fn decode_inbound(text: &str) -> Result<InboundFrame, serde_json::Error> {
     let value: serde_json::Value = serde_json::from_str(text)?;
     if let Some(kind) = value.get("type").and_then(serde_json::Value::as_str) {
         if !KNOWN_FRAME_TYPES.contains(&kind) {
-            return Ok(InboundFrame::Unknown(kind.chars().take(64).collect()));
+            return Ok(InboundFrame::Unknown(loggable(kind)));
         }
     }
     serde_json::from_value(value).map(InboundFrame::Known)
@@ -627,6 +638,24 @@ mod tests {
         assert_eq!(
             decode_inbound(r#"{"type":"some_future_message"}"#).unwrap(),
             InboundFrame::Unknown("some_future_message".into())
+        );
+    }
+
+    /// Host-supplied strings reach the log: an unknown type's name and a `transport_failed`
+    /// `reason` keep no raw control character that could forge a log line or drive a terminal.
+    #[test]
+    fn host_strings_bound_for_the_log_are_escaped() {
+        assert_eq!(
+            decode_inbound(r#"{"type":"x\nphoton-gstreamer: forged\u001b[2J"}"#).unwrap(),
+            InboundFrame::Unknown(r"x\nphoton-gstreamer: forged\u{1b}[2J".into())
+        );
+        assert_eq!(
+            decode_inbound(r#"{"type":"transport_failed","reason":"ice\r\nfailed\u0007"}"#)
+                .unwrap(),
+            InboundFrame::Known(SignalingFrame::TransportFailed {
+                pc: None,
+                reason: Some(r"ice\r\nfailed\u{7}".into()),
+            })
         );
     }
 
