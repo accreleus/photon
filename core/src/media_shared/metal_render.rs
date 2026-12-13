@@ -1879,7 +1879,7 @@ mod tests {
         let mut out = vec![0u8; (w * h * 4) as usize];
         convert_to_bgra(&pixels, &bt709_limited_8bit(), &mut out);
         assert_eq!(out.len(), (w * h * 4) as usize);
-        for px in out.chunks_exact(4) {
+        for px in out.as_chunks::<4>().0 {
             assert_eq!(px[3], 255);
         }
     }

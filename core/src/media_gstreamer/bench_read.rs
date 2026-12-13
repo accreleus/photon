@@ -123,8 +123,8 @@ pub(crate) fn luma_crop_from_pixel_buffer(buffer: &CVPixelBuffer, crop: Crop) ->
             };
             match layout {
                 Layout::Y8 => data.extend_from_slice(line),
-                Layout::Y16 => data.extend(line.chunks_exact(2).map(|pair| pair[1])),
-                Layout::Bgra => data.extend(line.chunks_exact(4).map(|p| {
+                Layout::Y16 => data.extend(line.as_chunks::<2>().0.iter().map(|pair| pair[1])),
+                Layout::Bgra => data.extend(line.as_chunks::<4>().0.iter().map(|p| {
                     ((77 * u32::from(p[2]) + 150 * u32::from(p[1]) + 29 * u32::from(p[0]) + 128)
                         >> 8) as u8
                 })),
