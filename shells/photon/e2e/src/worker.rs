@@ -648,13 +648,30 @@ impl Worker {
     /// Only a reveal after the launching act counts ([`launch_reveal`]): `phase` alone can be an
     /// earlier session's, still `playing` while it stops, when the press waits behind it (#73).
     fn wait_playing(&mut self, run: &mut Run, within: Duration) -> Result<bool, String> {
+        let since = last_act(&run.seen);
+        self.wait_playing_since(run, within, since)
+    }
+
+    /// [`Self::wait_playing`] for a launch with no `act` of its own (a synthetic pad press):
+    /// only a reveal at or after `since`, an index into `run.seen` taken before the press, counts.
+    ///
+    /// The whole of `within` goes to the reveal, not only to `phase`: an earlier session still
+    /// `playing` while it stops passes the phase wait at once, and a fixed few seconds after it
+    /// could end the wait while the queued launch's loader is still up (#73 review).
+    fn wait_playing_since(
+        &mut self,
+        run: &mut Run,
+        within: Duration,
+        since: usize,
+    ) -> Result<bool, String> {
+        let started = Instant::now();
         if !self.wait_for(run, json!({"phase": "playing"}), within)? {
             return Ok(false);
         }
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = (started + within).max(Instant::now() + Duration::from_secs(5));
         loop {
             self.pump(run);
-            if let Some(at) = launch_reveal(&run.seen) {
+            if let Some(at) = launch_reveal(&run.seen, since) {
                 // Taken, as a wait takes what it was waiting for.
                 run.cursor = run.cursor.max(at + 1);
                 return Ok(true);
@@ -3673,16 +3690,19 @@ pub fn hidden_window_note(answer: &Value, predicate: &Value) -> Option<String> {
 /// behind it under its loader (the model's queued launch). The earlier session's reveal is still
 /// in `seen`, and the shared cursor need not have passed it; read as this launch's, it had the
 /// scenario end the press's loader, which is its Cancel and goes to the game page (#73).
-fn launch_reveal(seen: &[Value]) -> Option<usize> {
-    let launched = seen
-        .iter()
-        .rposition(|event| event["event"] == json!("act"))
-        .unwrap_or(0);
+fn launch_reveal(seen: &[Value], since: usize) -> Option<usize> {
     seen.iter()
         .enumerate()
-        .skip(launched)
+        .skip(since)
         .find(|(_, event)| event["event"] == json!("loader.revealed"))
         .map(|(at, _)| at)
+}
+
+/// The index of the last `act` in `seen`: the launching press for [`launch_reveal`].
+fn last_act(seen: &[Value]) -> usize {
+    seen.iter()
+        .rposition(|event| event["event"] == json!("act"))
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -3713,19 +3733,43 @@ mod launch_reveal_tests {
             act("focus"),
             act("key"),
         ];
-        assert_eq!(launch_reveal(&seen), None, "still under the press's loader");
+        assert_eq!(
+            launch_reveal(&seen, last_act(&seen)),
+            None,
+            "still under the press's loader"
+        );
         seen.push(phase("stopped", "one"));
         seen.push(phase("queued", "two"));
         seen.push(phase("playing", "two"));
         seen.push(revealed("two"));
-        assert_eq!(launch_reveal(&seen), Some(seen.len() - 1));
+        assert_eq!(launch_reveal(&seen, last_act(&seen)), Some(seen.len() - 1));
+    }
+
+    /// A launch with no act of its own (a pad press) counts from where it was pressed, not from
+    /// an earlier act: the reveal of a session before the press is not its.
+    #[test]
+    fn a_pad_launch_counts_from_its_press() {
+        let mut seen = vec![
+            act("couch_toggle"),
+            phase("playing", "one"),
+            revealed("one"),
+        ];
+        let pressed = seen.len();
+        assert_eq!(
+            launch_reveal(&seen, last_act(&seen)),
+            Some(2),
+            "the act bound is too early"
+        );
+        assert_eq!(launch_reveal(&seen, pressed), None);
+        seen.push(revealed("two"));
+        assert_eq!(launch_reveal(&seen, pressed), Some(3));
     }
 
     /// The reveal read before the wait began (a wait that went past it) still counts.
     #[test]
     fn a_reveal_already_read_counts() {
         let seen = vec![act("play"), phase("playing", "one"), revealed("one")];
-        assert_eq!(launch_reveal(&seen), Some(2));
+        assert_eq!(launch_reveal(&seen, last_act(&seen)), Some(2));
     }
 }
 
