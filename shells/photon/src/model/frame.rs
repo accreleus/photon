@@ -107,11 +107,15 @@ impl AppModel {
     /// Go to `route`; focus follows to its nav item, so the keyboard stays inside the frame and
     /// a second press of the same shortcut does nothing new. Returns whether the route changed
     /// (not when the frame is not on screen, or `route` is already the one on screen).
+    ///
+    /// What is over the page closes, whether the route changes or not: the account menu, and the
+    /// palette (a Go shortcut pressed under it goes there as picking its row does, issue #90).
     pub fn navigate(&mut self, route: Route) -> bool {
         if !self.frame_showing() {
             return false;
         }
         self.account_menu = false;
+        self.library.palette = None;
         // A frame that came back (a session ended) since the last publish is followed first, so
         // its return handling cannot run after this route change and undo its focus.
         self.follow_frame();
@@ -133,6 +137,12 @@ impl AppModel {
     /// Back one route (⌘[, Escape, a controller's B, the bar's back button). Returns whether
     /// there was one.
     pub fn go_back(&mut self) -> bool {
+        // The palette is the top layer over the frame: Back closes it, whatever has focus (a Go
+        // shortcut or a click can leave it drawn with its field unfocused, issue #90).
+        if self.frame_showing() && self.palette_open() {
+            self.close_palette();
+            return true;
+        }
         // Couch mode's prompt over Home is the top layer: Back closes it.
         if self.couch_prompt_back() {
             return true;
