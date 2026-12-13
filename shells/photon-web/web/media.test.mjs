@@ -467,3 +467,48 @@ test("each stats sample reports the video peer's media count: RTP, sender report
   await settle();
   assert.deepEqual(eventsFor(g).filter((e) => e[0] === "media").at(-1), ["media", 1207, false]);
 });
+
+test("only connected standard-mapping pads are reported, with button values and axes", async () => {
+  const { gamepadReport } = await import("./media.js");
+  const pad = (over) => ({
+    index: 0, id: "Xbox Wireless Controller", connected: true, mapping: "standard",
+    buttons: Array.from({ length: 17 }, (_, i) => ({ value: i === 0 ? 1 : 0, pressed: i === 0 })),
+    axes: [0.25, -1, 0, 0.75],
+    ...over,
+  });
+  const report = gamepadReport([pad({}), null, pad({ index: 1, mapping: "" }), pad({ index: 2, connected: false })]);
+  assert.equal(report.length, 1);
+  assert.equal(report[0].index, 0);
+  assert.equal(report[0].buttons[0], 1);
+  assert.equal(report[0].buttons.length, 17);
+  assert.deepEqual(report[0].axes, [0.25, -1, 0, 0.75]);
+  // A button reported pressed with no value counts as 1.
+  assert.equal(gamepadReport([pad({ buttons: [{ pressed: true }] })])[0].buttons[0], 1);
+  assert.deepEqual(gamepadReport(undefined), []);
+});
+
+test("full screen is asked of the page's root, and left when the page is already in it", async () => {
+  const { toggleFullscreen } = await import("./media.js");
+  const asked = [];
+  const root = { requestFullscreen: (options) => { asked.push(options); return Promise.resolve(); } };
+  let exited = 0;
+  const doc = { documentElement: root, fullscreenElement: null, exitFullscreen: () => { exited += 1; return Promise.resolve(); } };
+  assert.equal(toggleFullscreen(doc), "enter");
+  assert.deepEqual(asked, [{ navigationUI: "hide" }]);
+  doc.fullscreenElement = root;
+  assert.equal(toggleFullscreen(doc), "exit");
+  assert.equal(exited, 1);
+  // A refusal (no user activation) is caught and logged, never an unhandled rejection.
+  const warned = [];
+  const warn = console.warn;
+  console.warn = (...args) => warned.push(args.join(" "));
+  try {
+    const refusing = { documentElement: { requestFullscreen: () => Promise.reject(new TypeError("Permissions check failed")) }, fullscreenElement: null };
+    assert.equal(toggleFullscreen(refusing), "enter");
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(warned.some((line) => line.includes("Permissions check failed")), warned.join("|"));
+  } finally {
+    console.warn = warn;
+  }
+  assert.equal(toggleFullscreen(undefined), "none");
+});

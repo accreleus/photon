@@ -476,6 +476,23 @@ impl GamepadSnapshot {
         self.buttons[button as usize] = value;
     }
 
+    /// A pad as the W3C Gamepad API reports it with the `"standard"` mapping (the browser
+    /// build): `buttons` in [`GamepadButton`]'s order (the W3C's own) and `axes`
+    /// `[LX, LY, RX, RY]`, y **down**-positive, turned to this type's up-positive sense. Extra
+    /// buttons and axes are ignored, missing ones read as rest.
+    pub fn from_w3c_standard(id: u64, buttons: &[f64], axes: &[f64]) -> Self {
+        let mut pad = GamepadSnapshot::new(id);
+        for (slot, value) in pad.buttons.iter_mut().zip(buttons) {
+            *slot = *value;
+        }
+        let axis = |index: usize| axes.get(index).copied().unwrap_or(0.0);
+        pad.left_x = axis(0);
+        pad.left_y = -axis(1);
+        pad.right_x = axis(2);
+        pad.right_y = -axis(3);
+        pad
+    }
+
     /// The `gp` arrays: buttons clamped to `0..=1`, axes `[LX, LY, RX, RY]` clamped to `-1..=1`
     /// with y negated to the W3C's down-positive sense. A non-finite value reads as rest. No
     /// deadzone: values go out as the platform reported them, as the macOS client sends them.
@@ -508,6 +525,42 @@ impl GamepadSnapshot {
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+
+    /// The browser build's pads: the W3C standard mapping is this type's button order, and its
+    /// down-positive y comes back down-positive on the wire (the host reads W3C axes).
+    #[test]
+    fn a_w3c_standard_pad_reaches_the_wire_as_the_browser_reported_it() {
+        let mut buttons = vec![0.0; 17];
+        buttons[0] = 1.0; // A / Cross
+        buttons[7] = 0.5; // right trigger, analog
+        buttons[12] = 1.0; // d-pad up
+        let axes = [0.25, -1.0, 0.0, 0.75];
+        let pad = GamepadSnapshot::from_w3c_standard(7, &buttons, &axes);
+        assert_eq!(pad.id, 7);
+        assert_eq!(pad.buttons[GamepadButton::South as usize], 1.0);
+        assert_eq!(pad.buttons[GamepadButton::RightTrigger as usize], 0.5);
+        assert_eq!(pad.buttons[GamepadButton::DpadUp as usize], 1.0);
+        // Up on the browser's stick (-1, down-positive) is up here (+1).
+        assert_eq!(pad.left_y, 1.0);
+        let (wire_buttons, wire_axes) = pad.wire_state();
+        assert_eq!(&wire_buttons[..17], &buttons[..]);
+        assert_eq!(wire_axes, vec![0.25, -1.0, 0.0, 0.75]);
+    }
+
+    /// A short report (fewer buttons or axes than the standard) reads as rest where it says
+    /// nothing; a longer one is cut to the standard.
+    #[test]
+    fn a_partial_or_oversized_w3c_report_reads_as_rest_or_is_cut() {
+        let short = GamepadSnapshot::from_w3c_standard(1, &[1.0], &[0.5]);
+        assert_eq!(short.buttons[0], 1.0);
+        assert!(short.buttons[1..].iter().all(|b| *b == 0.0));
+        assert_eq!(
+            (short.left_x, short.left_y, short.right_x, short.right_y),
+            (0.5, 0.0, 0.0, 0.0)
+        );
+        let long = GamepadSnapshot::from_w3c_standard(1, &[1.0; 40], &[0.0; 9]);
+        assert_eq!(long.wire_state().0.len(), STANDARD_GAMEPAD_BUTTONS);
+    }
 
     /// Assert an event serializes to the exact `input.md` field names/values, and round-trips.
     fn assert_wire(ev: InputEvent, expected: Value) {

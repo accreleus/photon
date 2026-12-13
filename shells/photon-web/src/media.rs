@@ -51,6 +51,10 @@ extern "C" {
     pub(crate) fn js_lock_pointer();
     #[wasm_bindgen(js_namespace = photonMedia, js_name = unlockPointer)]
     pub(crate) fn js_unlock_pointer();
+    #[wasm_bindgen(js_namespace = photonMedia, js_name = toggleFullscreen)]
+    pub(crate) fn js_toggle_fullscreen() -> String;
+    #[wasm_bindgen(js_namespace = photonMedia, js_name = gamepads)]
+    pub(crate) fn js_gamepads() -> String;
 }
 
 /// What the page's thread does for the candidate.
