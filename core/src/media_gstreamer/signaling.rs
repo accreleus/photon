@@ -942,13 +942,18 @@ pub(super) const AUDIO_REBUILD_INPUT_IDLE: Duration = Duration::from_secs(3);
 /// The longest an audio-only `transport_failed` waits for that pause before rebuilding anyway.
 pub(super) const AUDIO_REBUILD_WAIT_CAP: Duration = Duration::from_secs(10);
 
-/// Whether an audio-only `transport_failed` reported at `since` rebuilds at `now`: once input has
-/// been idle for [`AUDIO_REBUILD_INPUT_IDLE`] (no input at all counts as idle), or
-/// [`AUDIO_REBUILD_WAIT_CAP`] after the report, whichever comes first.
+/// When an audio-only `transport_failed` reported at `since` rebuilds, given the video peer's
+/// last input: once input has been idle for [`AUDIO_REBUILD_INPUT_IDLE`] (no input at all counts
+/// as idle), or [`AUDIO_REBUILD_WAIT_CAP`] after the report, whichever comes first. The engine
+/// sleeps until exactly this instant, moved on by each input.
+pub(super) fn audio_rebuild_at(since: Instant, last_input: Option<Instant>) -> Instant {
+    let idle = last_input.map_or(since, |input| input + AUDIO_REBUILD_INPUT_IDLE);
+    idle.min(since + AUDIO_REBUILD_WAIT_CAP)
+}
+
+/// Whether that rebuild is due at `now`; see [`audio_rebuild_at`].
 pub(super) fn audio_rebuild_due(since: Instant, last_input: Option<Instant>, now: Instant) -> bool {
-    now.saturating_duration_since(since) >= AUDIO_REBUILD_WAIT_CAP
-        || last_input
-            .is_none_or(|input| now.saturating_duration_since(input) >= AUDIO_REBUILD_INPUT_IDLE)
+    now >= audio_rebuild_at(since, last_input)
 }
 
 /// Whether a `restart_ice` may go out for a peer on the current socket now.
@@ -1252,18 +1257,11 @@ pub(super) fn arm_recovery_attempt(
     if recovery.replacing() {
         // Amendments 110 and 111: the host's transport for this `pc`, or another peer's, failed,
         // and new peer connections replace every `pc`. No `restart_ice` for it, now or on a
-        // retry. The video peer's deadline, due now, makes the next service tick report
-        // `RecoveryExhausted` (the rebuild); an audio peer just stops recovering.
-        if peer == PeerConnectionId::Video {
-            recovery.rebuild_due.store(true, Ordering::SeqCst);
-            if let Ok(mut deadline) = recovery.deadline.lock() {
-                *deadline = Some(Instant::now());
-            }
-        } else {
-            recovery.active.store(false, Ordering::SeqCst);
-            if let Ok(mut deadline) = recovery.deadline.lock() {
-                *deadline = None;
-            }
+        // retry. Nothing is in flight: when the rebuild starts is the engine's tick to decide
+        // (`PeerPipeline::end_recovery_if_host_ice_lost`), which waits out a takeover hold.
+        recovery.active.store(false, Ordering::SeqCst);
+        if let Ok(mut deadline) = recovery.deadline.lock() {
+            *deadline = None;
         }
         return Ok(false);
     }
@@ -2727,6 +2725,7 @@ mod tests {
 
         assert!(pipeline.begin_replacement());
         assert!(!pipeline.begin_replacement(), "one rebuild, not two");
+        assert!(pipeline.end_recovery_if_host_ice_lost());
         assert!(
             !peer_connected(
                 PeerConnectionId::Video,
@@ -2755,6 +2754,8 @@ mod tests {
         pipeline.resume_signaling();
         assert!(!pipeline.request_restart_ice().unwrap());
         assert_eq!(restart_frames(&mut signal_rx, &pipeline.recovery), 0);
+        // The socket replacement reset the decision; the engine's next tick takes it again.
+        assert!(pipeline.end_recovery_if_host_ice_lost());
         pipeline.service().unwrap_err();
     }
 
@@ -2799,6 +2800,60 @@ mod tests {
             audio_rebuild_due(since, Some(at(9)), at(10)),
             "capped at 10 s"
         );
+        // The engine sleeps until exactly then, not until the next 1 s tick after it.
+        assert_eq!(audio_rebuild_at(since, None), since);
+        assert_eq!(audio_rebuild_at(since, Some(at(2))), at(5));
+        assert_eq!(
+            audio_rebuild_at(since, Some(since + Duration::from_millis(9_500))),
+            at(10)
+        );
+    }
+
+    /// Review of amendment 111: a replacement waits out a `takeover_rate_limited` hold (a new
+    /// peer inside it would be refused again and charged another retry), including a deadline an
+    /// earlier attempt left, and rebuilds once the hold has passed.
+    #[test]
+    fn a_replacement_waits_out_a_takeover_hold() {
+        let config = crate::media_candidate::CandidateConfig {
+            ice_restart_timeout: Duration::from_millis(1),
+            ..Default::default()
+        };
+        let (pipeline, mut signal_rx, output) = recovery_fixture(config);
+        assert!(pipeline.request_restart_ice().unwrap());
+        assert_eq!(restart_frames(&mut signal_rx, &pipeline.recovery), 1);
+        pipeline.hold_restarts(Duration::from_secs(60));
+        assert!(pipeline.begin_replacement());
+        assert!(!pipeline.end_recovery_if_host_ice_lost(), "held");
+        // An attempt's deadline from before the replacement is not the rebuild either.
+        *pipeline.recovery.deadline.lock().unwrap() = Some(Instant::now());
+        pipeline.recovery.active.store(true, Ordering::SeqCst);
+        pipeline.service().unwrap();
+        assert!(exhaustions(&output).is_empty(), "rebuilt inside the hold");
+
+        pipeline.release_restart_hold();
+        assert!(pipeline.end_recovery_if_host_ice_lost());
+        let terminal = pipeline.service().unwrap_err();
+        assert!(
+            terminal
+                .downcast_ref::<super::super::pipeline::RecoveryExhaustedStop>()
+                .is_some(),
+            "{terminal:?}"
+        );
+        assert_eq!(restart_frames(&mut signal_rx, &pipeline.recovery), 0);
+    }
+
+    /// Review of amendment 111: a decided replacement rebuilds even while the signaling socket is
+    /// down (the rebuild needs a new one anyway); waiting for the replacement socket let an
+    /// audio-only report's 10 s cap run on indefinitely.
+    #[test]
+    fn a_replacement_rebuilds_with_the_socket_down() {
+        let config = crate::media_candidate::CandidateConfig::default();
+        let (pipeline, _signal_rx, output) = recovery_fixture(config);
+        pipeline.suspend_signaling();
+        assert!(pipeline.begin_replacement());
+        assert!(pipeline.end_recovery_if_host_ice_lost());
+        pipeline.service().unwrap_err();
+        assert_eq!(exhaustions(&output), vec![0]);
     }
 
     /// Amendment 111: at least 15 s between two `restart_ice` for one peer on one socket, even

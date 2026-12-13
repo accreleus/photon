@@ -1372,14 +1372,17 @@ impl PeerPipeline {
     /// re-attach's open resumes it, and the next tick decides) or while a `takeover_rate_limited`
     /// window is held. Returns whether it decided so now (once per decision).
     ///
-    /// A peer connection being replaced ([`RecoveryState::replacing`], amendment 111) ends here
-    /// too, hold or no hold: the host has said its transport failed, so the rebuild is due at
-    /// once, and waiting out a `takeover_rate_limited` window only delays it.
+    /// A video peer connection being replaced ([`RecoveryState::replacing`], amendment 111) ends
+    /// here too, with the socket up or not: the host has said a transport failed, and the
+    /// rebuild needs a new socket anyway. It too waits out a `takeover_rate_limited` window: a
+    /// new peer asking inside it would be refused again and charged another retry. (The engine
+    /// also waits out the audio peer's; see `rebuild_for_replacement`.)
     pub(super) fn end_recovery_if_host_ice_lost(&self) -> bool {
-        if !self.recovery.signaling_available.load(Ordering::SeqCst) {
+        let replacing = self.replacing_video();
+        if !replacing && !self.recovery.signaling_available.load(Ordering::SeqCst) {
             return false;
         }
-        if !self.recovery.replacing() && (self.recovery.held() || !self.recovery.host_ice_lost()) {
+        if self.recovery.held() || (!replacing && !self.recovery.host_ice_lost()) {
             return false;
         }
         let newly = !self.recovery.rebuild_due.swap(true, Ordering::SeqCst);
@@ -1393,23 +1396,25 @@ impl PeerPipeline {
     /// The host reported this peer's transport failed, or a rebuild that replaces every `pc` was
     /// decided (amendments 110 and 111). Latches [`RecoveryState::replacing`]: no further
     /// `restart_ice` for this peer, a pending retry cancelled, no `offer` for it answered. On the
-    /// video peer it also ends the recovery now, as [`Self::end_recovery_if_host_ice_lost`]
-    /// does, so the next [`Self::service`] reports `RecoveryExhausted` and policy rebuilds every
-    /// peer connection. Returns `false` if it was already being replaced: one rebuild, not two.
+    /// video peer, [`Self::end_recovery_if_host_ice_lost`] then starts the rebuild (the next
+    /// [`Self::service`] reports `RecoveryExhausted` and policy rebuilds every peer connection),
+    /// at once or when a takeover hold has passed. Returns `false` if it was already being
+    /// replaced: one rebuild, not two.
     pub(super) fn begin_replacement(&self) -> bool {
         if self.recovery.replacing.swap(true, Ordering::SeqCst) {
             return false;
         }
-        if self.peer == PeerConnectionId::Video {
-            self.end_recovery_if_host_ice_lost();
-        } else {
-            // A retry the audio ladder had pending is cancelled with its deadline.
-            self.recovery.active.store(false, Ordering::SeqCst);
-            if let Ok(mut deadline) = self.recovery.deadline.lock() {
-                *deadline = None;
-            }
+        // A retry the ladder had pending is cancelled with its deadline.
+        self.recovery.active.store(false, Ordering::SeqCst);
+        if let Ok(mut deadline) = self.recovery.deadline.lock() {
+            *deadline = None;
         }
         true
+    }
+
+    /// This is the video peer and it is being replaced: its recovery ends in the rebuild.
+    pub(super) fn replacing_video(&self) -> bool {
+        self.peer == PeerConnectionId::Video && self.recovery.replacing()
     }
 
     /// Send no `restart_ice` of this peer's own accord for `duration` (ACC-40). See
@@ -1601,7 +1606,18 @@ impl PeerPipeline {
         if let Some(bus) = self.pipeline.bus() {
             while bus.timed_pop(gst::ClockTime::ZERO).is_some() {}
         }
-        if self.recovery.signaling_available.load(Ordering::SeqCst)
+        // A video peer being replaced rebuilds with the socket up or not (amendment 111), but
+        // only on a decision `end_recovery_if_host_ice_lost` took (`rebuild_due`), which waits
+        // out a takeover hold: a deadline left by an attempt from before the replacement is
+        // dropped, and the next tick decides.
+        let replacing = self.replacing_video();
+        if replacing && !self.recovery.rebuild_due.load(Ordering::SeqCst) {
+            self.recovery.active.store(false, Ordering::SeqCst);
+            if let Ok(mut deadline) = self.recovery.deadline.lock() {
+                *deadline = None;
+            }
+        }
+        if (replacing || self.recovery.signaling_available.load(Ordering::SeqCst))
             && self
                 .recovery
                 .deadline

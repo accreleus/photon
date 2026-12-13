@@ -1029,6 +1029,8 @@ enum HostStep {
     /// Accept the client's next signaling socket, replacing the current one.
     Accept,
     Send(Message),
+    /// Drop the current socket without a close frame (the client sees `1006`).
+    Drop,
     /// Read client frames until one satisfies `done` or `within` passes; see
     /// [`client_frames_until`].
     Read {
@@ -1061,6 +1063,7 @@ impl ScriptedHost {
                     HostStep::Send(message) => {
                         socket.as_mut().unwrap().send(message).await.unwrap();
                     }
+                    HostStep::Drop => socket = None,
                     HostStep::Read { within, done, reply } => {
                         let read =
                             client_frames_until(socket.as_mut().unwrap(), within, done).await;
@@ -1078,6 +1081,10 @@ impl ScriptedHost {
 
     fn send(&self, message: Message) {
         self.steps.send(HostStep::Send(message)).unwrap();
+    }
+
+    fn drop_socket(&self) {
+        self.steps.send(HostStep::Drop).unwrap();
     }
 
     fn transport_failed(&self, peer: PeerConnectionId) {
@@ -1291,6 +1298,44 @@ fn a_same_peer_reattach_acts_on_a_transport_failed() {
         host.offer_answered(PeerConnectionId::Video, 2).await;
         assert_eq!(engine.probe.builds(PeerConnectionId::Video), 1, "the peer was kept");
         host.transport_failed(PeerConnectionId::Video);
+        engine.assert_rebuilds().await;
+    });
+}
+
+/// Review of amendment 111: an audio-only `transport_failed` while the player keeps giving input
+/// rebuilds at its 10 s cap, on time (its own timer, not the next 1 s tick after it), and with
+/// the signaling socket gone by then: the rebuild needs a new socket anyway, so it does not wait
+/// for the replacement one.
+#[test]
+fn an_audio_rebuild_keeps_its_10_s_cap_with_the_socket_down() {
+    initialize_gstreamer().unwrap();
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let host = ScriptedHost::start().await;
+        host.accept();
+        let engine = ScriptedEngine::start(&host, false);
+        host.offer_answered(PeerConnectionId::Video, 1).await;
+        host.offer_answered(PeerConnectionId::Audio, 1).await;
+        engine.dtls_established(PeerConnectionId::Audio);
+        engine.commands.send(Command::Input("{}".into())).unwrap();
+        host.transport_failed(PeerConnectionId::Audio);
+        // Sent before the engine reads it, so this is at or before the engine's own clock.
+        let reported = Instant::now();
+        let mut dropped = false;
+        while !engine.run.is_finished() && reported.elapsed() < Duration::from_secs(13) {
+            engine.commands.send(Command::Input("{}".into())).unwrap();
+            if !dropped && reported.elapsed() >= Duration::from_secs(1) {
+                host.drop_socket();
+                dropped = true;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let elapsed = reported.elapsed();
+        assert!(engine.run.is_finished(), "no rebuild 13 s after the report");
+        assert!(
+            elapsed >= Duration::from_millis(9_900) && elapsed <= Duration::from_millis(10_500),
+            "rebuilt {} ms after the report, not at the 10 s cap",
+            elapsed.as_millis()
+        );
         engine.assert_rebuilds().await;
     });
 }

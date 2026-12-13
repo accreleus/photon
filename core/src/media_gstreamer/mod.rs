@@ -894,6 +894,9 @@ where
     // An audio-only `transport_failed` arrived at this time, and its rebuild waits for idle
     // input; see [`signaling::audio_rebuild_due`].
     let mut audio_rebuild_since: Option<Instant> = None;
+    // Fires at that rebuild's due time ([`signaling::audio_rebuild_at`]), moved on by input; idle
+    // while nothing waits. Its own timer rather than the 1 s tick, so the 10 s cap is kept.
+    let mut audio_rebuild_timer = Box::pin(tokio::time::sleep(Duration::ZERO));
 
     while !requested_stop {
         tokio::select! {
@@ -901,6 +904,11 @@ where
             command = command_rx.recv() => match command {
                 Some(Command::Input(json)) => {
                     last_input_at = Some(Instant::now());
+                    if let Some(since) = audio_rebuild_since {
+                        audio_rebuild_timer.as_mut().reset(
+                            signaling::audio_rebuild_at(since, last_input_at).into(),
+                        );
+                    }
                     send_input(&input_channel, &json);
                 }
                 Some(Command::Reattach { connect_url, trust, request_offers: ask, ice_servers }) => {
@@ -1135,8 +1143,15 @@ where
                             reason.as_deref().unwrap_or("-"),
                             if reason.as_deref() == Some("ice_failed") { "" } else { " (read as ice_failed)" },
                         );
-                        // The rebuild starts now rather than at the next tick: the video peer's
-                        // deadline is due, so this reports `RecoveryExhausted` and ends the run.
+                        if let Some(since) = audio_rebuild_since {
+                            audio_rebuild_timer.as_mut().reset(
+                                signaling::audio_rebuild_at(since, last_input_at).into(),
+                            );
+                        }
+                        // The rebuild starts now rather than at the next tick: unless a takeover
+                        // hold is being waited out, the video peer's deadline is due, so this
+                        // reports `RecoveryExhausted` and ends the run.
+                        rebuild_for_replacement(&video, &audio);
                         video.service()?;
                         continue;
                     }
@@ -1375,6 +1390,29 @@ where
                         Box::pin(tokio::time::sleep(config.first_frame_timeout));
                 }
             }
+            // Amendment 111: an audio-only `transport_failed` rebuilds once input pauses, and at
+            // the latest 10 s after the report, socket or no socket.
+            _ = &mut audio_rebuild_timer, if audio_rebuild_since.is_some() => {
+                let Some(since) = audio_rebuild_since else { continue; };
+                let due = signaling::audio_rebuild_at(since, last_input_at);
+                if Instant::now() < due {
+                    audio_rebuild_timer.as_mut().reset(due.into());
+                    continue;
+                }
+                audio_rebuild_since = None;
+                video.begin_replacement();
+                crate::log_line!(
+                    "photon-gstreamer: audio transport failed {} ms ago; {}, rebuilding every peer connection now",
+                    since.elapsed().as_millis(),
+                    if last_input_at.is_some_and(|input| input + signaling::AUDIO_REBUILD_INPUT_IDLE > due) {
+                        "input still active at the 10 s cap"
+                    } else {
+                        "input idle"
+                    },
+                );
+                rebuild_for_replacement(&video, &audio);
+                video.service()?;
+            }
             _ = ticker.tick() => {
                 // One ping per tick, and only while the channel is open — pinging a closed
                 // channel would queue send failures rather than measure anything.
@@ -1393,18 +1431,15 @@ where
                     input_probe.answered(),
                     &video.recovery,
                 );
-                // Amendment 111: an audio-only `transport_failed` rebuilds once input pauses.
-                if audio_rebuild_since.is_some_and(|since| {
-                    signaling::audio_rebuild_due(since, last_input_at, Instant::now())
-                }) {
-                    audio_rebuild_since = None;
-                    if video.begin_replacement() {
+                if video.recovery.replacing() {
+                    // Amendment 111: a rebuild that waited out a takeover hold starts once it
+                    // has passed (and a socket replacement that reset the decision re-takes it).
+                    if rebuild_for_replacement(&video, &audio) {
                         crate::log_line!(
-                            "photon-gstreamer: audio transport failed earlier; input idle, rebuilding every peer connection now"
+                            "photon-gstreamer: rebuilding every peer connection now; their replacement was decided earlier"
                         );
                     }
-                }
-                if (video_heard.may_end_recovery(&video.recovery) || video.recovery.replacing())
+                } else if video_heard.may_end_recovery(&video.recovery)
                     && video.end_recovery_if_host_ice_lost()
                 {
                     crate::log_line!(
@@ -2679,11 +2714,16 @@ fn on_transport_failed(
     if video.recovery.replacing() {
         return "a rebuild of every peer connection is already under way; nothing more to do";
     }
+    let held = video.recovery.held() || audio.recovery.held();
     if peer == PeerConnectionId::Video {
         audio.begin_replacement();
         video.begin_replacement();
         *audio_rebuild_since = None;
-        return "no further restart_ice; rebuilding every peer connection now";
+        return if held {
+            "no further restart_ice; rebuilding every peer connection once the host's takeover window has passed"
+        } else {
+            "no further restart_ice; rebuilding every peer connection now"
+        };
     }
     if audio_rebuild_since.is_some() {
         return "a rebuild is already waiting for input to pause; nothing more to do";
@@ -2692,10 +2732,23 @@ fn on_transport_failed(
     let now = Instant::now();
     if signaling::audio_rebuild_due(now, last_input_at, now) {
         video.begin_replacement();
-        return "no further audio restart_ice; input is idle, so rebuilding every peer connection now";
+        return if held {
+            "no further audio restart_ice; rebuilding every peer connection once the host's takeover window has passed"
+        } else {
+            "no further audio restart_ice; input is idle, so rebuilding every peer connection now"
+        };
     }
     *audio_rebuild_since = Some(now);
     "no further audio restart_ice; rebuilding every peer connection once input has been idle 3 s (at most 10 s from now)"
+}
+
+/// Start the rebuild a replacement decided ([`PeerPipeline::begin_replacement`] on the video
+/// peer), unless the host's `takeover_rate_limited` window is being waited out on either peer:
+/// new peer connections inside it would be refused again and charged another retry, so the
+/// rebuild waits, and the engine's tick starts it once the window has passed. One attach at a
+/// time: the run ends with this rebuild. Returns whether it was decided now.
+fn rebuild_for_replacement(video: &PeerPipeline, audio: &PeerPipeline) -> bool {
+    video.recovery.replacing() && !audio.recovery.held() && video.end_recovery_if_host_ice_lost()
 }
 
 #[cfg(all(
