@@ -6,10 +6,9 @@
 
 use super::*;
 use crate::elements;
-use crate::model::lifecycle::{CardKind, State, CARD_ARM_MS, REJOIN_GRACE_MS};
+use crate::model::lifecycle::{CardKind, State, REJOIN_GRACE_MS};
 use crate::model::loader::{
-    Loader, LoaderView, StallKind, StepState, ToastAction, ToastVariant, COPIED_MS,
-    ELAPSED_SHOWN_MS, TRANSPORT_STALL_MS,
+    Loader, LoaderView, StallKind, StepState, ToastAction, ToastVariant, ELAPSED_SHOWN_MS,
 };
 use crate::model::nav::Route;
 use crate::model::FocusTarget;
@@ -222,7 +221,7 @@ fn playing_home_rig_at(
 /// waiting for `tick()`, both when the launch was already observed by a prior refresh and when the
 /// press has not been refreshed yet.
 #[test]
-fn ending_now_toast_before_tick_suppresses_banner_and_handles_actions_from_asked_and_following() {
+fn refusal_toast_before_tick_suppresses_banner_and_handles_actions_before_and_after_refresh() {
     let assert_no_host_toast = |panel: &crate::screens::ToastPanel| {
         assert_eq!(panel.toast.variant, ToastVariant::Danger);
         assert_eq!(panel.toast.title, "Launch failed");
@@ -316,7 +315,7 @@ fn ending_now_toast_before_tick_suppresses_banner_and_handles_actions_from_asked
 /// run shows its failure card immediately: `loader_up()` drops, `life()` names the card state, and
 /// Details / Copy / Retry act on it before `tick()`.
 #[test]
-fn ending_now_card_before_tick_from_unabsorbed_press_and_resume() {
+fn failure_card_before_tick_from_unrefreshed_launch_and_resume() {
     // Subcase A: launch press fails before tick.
     let store = Store::new();
     let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
@@ -339,7 +338,7 @@ fn ending_now_card_before_tick_from_unabsorbed_press_and_resume() {
         .model
         .take_clipboard()
         .is_some_and(|text| text.contains("Orbital Garden")));
-    rig.clock.advance(Duration::from_millis(CARD_ARM_MS));
+    rig.clock.advance(Duration::from_millis(400));
     let before = launches(&runtime);
     rig.model.failure_retry().unwrap();
     assert_eq!(launches(&runtime), before + 1);
@@ -374,7 +373,7 @@ fn ending_now_card_before_tick_from_unabsorbed_press_and_resume() {
 /// drawn frame rather than resetting at `tick()`. Without an earlier draw, `tick()` starts the
 /// clock at `tick()`'s own timestamp.
 #[test]
-fn loader_start_time_carries_from_first_press_draw_into_absorb() {
+fn loader_start_time_carries_from_first_press_draw_across_first_tick() {
     // Drawn at t0, refreshed at t0 + 2_000 ms: start stays t0.
     let store = Store::new();
     let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
@@ -384,14 +383,14 @@ fn loader_start_time_carries_from_first_press_draw_into_absorb() {
     assert_eq!(at_press.elapsed, None);
 
     rig.clock.advance(Duration::from_millis(2_000));
-    let before_absorb = loader_on(&rig).expect("still pending before tick");
-    assert_eq!(before_absorb.elapsed_ms, 2_000);
+    let before_tick = loader_on(&rig).expect("still pending before tick");
+    assert_eq!(before_tick.elapsed_ms, 2_000);
 
     rig.model.tick();
-    let after_absorb = loader_on(&rig).expect("absorbed at the same timestamp");
+    let after_tick = loader_on(&rig).expect("followed at the same timestamp");
     assert_eq!(
-        before_absorb, after_absorb,
-        "absorb must preserve the press loader's exact view and start time"
+        before_tick, after_tick,
+        "first refresh must preserve the press loader's exact view and start time"
     );
 
     rig.clock
@@ -414,19 +413,19 @@ fn loader_start_time_carries_from_first_press_draw_into_absorb() {
     assert_eq!(
         steps[0],
         Some(ELAPSED_SHOWN_MS),
-        "step times run from the first press draw, not from absorb"
+        "step times run from the first press draw, not from the first refresh"
     );
 
-    // Contrast: if no frame was drawn before `tick()`, absorb starts the clock at `tick()`'s `now`.
+    // Contrast: if no frame was drawn before `tick()`, the first refresh starts the clock at its own `now`.
     let store = Store::new();
     let (mut rig, _runtime) = playing_home_rig(&store, home_state(&NAMES));
     rig.model.activate(elements::HOME_HERO_LAUNCH).unwrap();
     rig.clock.advance(Duration::from_millis(2_000));
     rig.model.tick();
-    let drawn_after_absorb = loader_on(&rig).expect("loader absorbed without prior draw");
+    let drawn_after_tick = loader_on(&rig).expect("loader followed without prior draw");
     assert_eq!(
-        drawn_after_absorb.elapsed_ms, 0,
-        "without a prior press draw, start is absorb's timestamp"
+        drawn_after_tick.elapsed_ms, 0,
+        "without a prior press draw, start is the first refresh's timestamp"
     );
 }
 
@@ -522,6 +521,52 @@ fn loader_seed_parity_follows_xor_sequence_across_launches() {
     }
 }
 
+/// A booting session found running without any Play press still seeds its loader from
+/// `base_seed ^ 1` (not addition), using the same low-bits-set clock base.
+#[test]
+fn unpressed_running_session_loader_seed_follows_xor() {
+    let start_unix_ms = FixedClock.unix_ms() + 7;
+    let base_seed = u64::try_from(start_unix_ms).unwrap_or(0);
+    let booting = loading_state(
+        2,
+        PlaybackPhase::WaitingForFirstFrame,
+        LaunchProgress {
+            signaling_open: true,
+            peer_connected: true,
+            first_frame: true,
+            host_assigned: true,
+            server_running: true,
+            app_booting: true,
+            app_presented: false,
+            launch: 1,
+            ..LaunchProgress::default()
+        },
+    );
+    let phrase_for = |seed: u64| {
+        let session = booting.session.as_ref().expect("booting session");
+        Loader::new(0, seed)
+            .observe(session, "Orbital Garden", 0)
+            .line
+    };
+    let xor_phrase = phrase_for(base_seed ^ 1);
+    let add_phrase = phrase_for(base_seed.wrapping_add(1));
+    assert_ne!(
+        xor_phrase, add_phrase,
+        "clock base must distinguish base_seed ^ 1 from base_seed + 1 after Loader::new's `| 1`"
+    );
+
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig_at(&store, home_state(&NAMES), start_unix_ms);
+    runtime.publish(booting);
+    rig.model.tick();
+    assert_eq!(launches(&runtime), 0, "no Play press was dispatched");
+    let view = loader_on(&rig).expect("booting session found running shows loader");
+    assert_eq!(
+        view.line, xor_phrase,
+        "unpressed running session must seed its getting-ready phrase from base_seed ^ 1"
+    );
+}
+
 // --- 3. Keep waiting's rail reset ---------------------------------------------------------------
 
 /// Pressing Keep waiting on a stalled loader immediately clears the stall, closes Details, flips
@@ -529,6 +574,8 @@ fn loader_seed_parity_follows_xor_sequence_across_launches() {
 /// focuses Cancel before any `tick()`, and re-arms one full budget before stalling again.
 #[test]
 fn keep_waiting_resets_stalled_rail_immediately_focuses_cancel_and_rearms_budget() {
+    const TRANSPORT_STALL_BUDGET_MS: u64 = 12_000;
+
     let store = Store::new();
     let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
     rig.model.activate(elements::HOME_HERO_LAUNCH).unwrap();
@@ -548,7 +595,15 @@ fn keep_waiting_resets_stalled_rail_immediately_focuses_cancel_and_rearms_budget
     assert!(!rig.model.loader_keep_waiting(), "no-op while not stalled");
     assert!(!rig.model.loader_toggle_details());
 
-    rig.clock.advance(Duration::from_millis(TRANSPORT_STALL_MS));
+    rig.clock
+        .advance(Duration::from_millis(TRANSPORT_STALL_BUDGET_MS - 1));
+    rig.model.tick();
+    assert_eq!(
+        loader_on(&rig).expect("loader before 12_000 ms").stall,
+        None,
+        "must not stall before 12_000 ms"
+    );
+    rig.clock.advance(Duration::from_millis(1));
     rig.model.tick();
     let stalled = loader_on(&rig).expect("stalled loader");
     assert_eq!(
@@ -595,11 +650,11 @@ fn keep_waiting_resets_stalled_rail_immediately_focuses_cancel_and_rearms_budget
         "cannot keep waiting again until another stall"
     );
 
-    // One full budget before stalling again.
+    // One full 12_000 ms budget before stalling again.
     rig.model.tick();
     assert_eq!(loader_on(&rig).expect("loader").stall, None);
     rig.clock
-        .advance(Duration::from_millis(TRANSPORT_STALL_MS - 1));
+        .advance(Duration::from_millis(TRANSPORT_STALL_BUDGET_MS - 1));
     rig.model.tick();
     assert_eq!(loader_on(&rig).expect("loader").stall, None);
     rig.clock.advance(Duration::from_millis(1));
@@ -878,10 +933,12 @@ fn ended_ring_holds_sixteen_sessions_and_evicts_oldest_on_seventeenth() {
 
 // --- 7. Copied expiry and card arming -----------------------------------------------------------
 
-/// Copy details shows "Copied" up to `COPIED_MS - 1` without redrawing, and reverts to
-/// "Copy details" at exact `COPIED_MS` while asking for a redraw.
+/// Copy details shows "Copied" up to 1_999 ms without redrawing, and reverts to
+/// "Copy details" at exact 2_000 ms while asking for a redraw.
 #[test]
 fn copied_label_boundary_and_redraw_at_exact_copied_ms() {
+    const COPIED_WINDOW_MS: u64 = 2_000;
+
     let store = Store::new();
     let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
     rig.model.activate(elements::HOME_HERO_LAUNCH).unwrap();
@@ -909,21 +966,24 @@ fn copied_label_boundary_and_redraw_at_exact_copied_ms() {
     assert!(rig.model.take_clipboard().is_some());
     assert_eq!(copy_label(&rig), Some("Copied"));
 
-    rig.clock.advance(Duration::from_millis(COPIED_MS - 1));
-    assert!(!rig.model.tick(), "no redraw before COPIED_MS");
+    rig.clock
+        .advance(Duration::from_millis(COPIED_WINDOW_MS - 1));
+    assert!(!rig.model.tick(), "no redraw before 2_000 ms");
     assert_eq!(copy_label(&rig), Some("Copied"));
 
     rig.clock.advance(Duration::from_millis(1));
-    assert!(rig.model.tick(), "exact COPIED_MS asks for a redraw");
+    assert!(rig.model.tick(), "exact 2_000 ms asks for a redraw");
     assert_eq!(copy_label(&rig), Some("Copy details"));
     assert!(!rig.model.tick(), "no further redraw once reverted");
 }
 
-/// Card arming blocks primary/exit actions for `CARD_ARM_MS` on both a rejoin-expired card after
+/// Card arming blocks primary/exit actions for 400 ms on both a rejoin-expired card after
 /// background grace expiry and a pending failure card held on activation before `tick()`, while
 /// allowing Details and Copy immediately.
 #[test]
 fn card_arming_blocks_actions_until_arm_ms_while_allowing_details_and_copy() {
+    const CARD_ARM_WINDOW_MS: u64 = 400;
+
     // Subcase A: rejoin-expired card from a suspended session past grace.
     let store = Store::new();
     let (mut rig, runtime) = playing_home_rig(
@@ -939,7 +999,7 @@ fn card_arming_blocks_actions_until_arm_ms_while_allowing_details_and_copy() {
     rig.model.tick();
     assert_eq!(card_kind(&rig), Some(CardKind::RejoinExpired));
 
-    // Before CARD_ARM_MS: primary/exit refuse, but Details and Copy succeed immediately.
+    // Before 400 ms: primary/exit refuse, but Details and Copy succeed immediately.
     assert!(rig.model.activate(elements::LOADER_FAILURE_RETRY).is_err());
     assert!(rig.model.activate(elements::LOADER_FAILURE_BACK).is_err());
     rig.model
@@ -948,7 +1008,8 @@ fn card_arming_blocks_actions_until_arm_ms_while_allowing_details_and_copy() {
     rig.model.activate(elements::LOADER_FAILURE_COPY).unwrap();
     assert!(rig.model.take_clipboard().is_some());
 
-    rig.clock.advance(Duration::from_millis(CARD_ARM_MS - 1));
+    rig.clock
+        .advance(Duration::from_millis(CARD_ARM_WINDOW_MS - 1));
     assert!(rig.model.activate(elements::LOADER_FAILURE_RETRY).is_err());
     rig.clock.advance(Duration::from_millis(1));
     let before = launches(&runtime);
@@ -975,7 +1036,8 @@ fn card_arming_blocks_actions_until_arm_ms_while_allowing_details_and_copy() {
     // No tick yet: activate holds the pending card and arms it from this timestamp.
     assert!(rig.model.activate(elements::LOADER_FAILURE_BACK).is_err());
     assert!(rig.model.failure_held());
-    rig.clock.advance(Duration::from_millis(CARD_ARM_MS - 1));
+    rig.clock
+        .advance(Duration::from_millis(CARD_ARM_WINDOW_MS - 1));
     assert!(rig.model.activate(elements::LOADER_FAILURE_BACK).is_err());
     rig.clock.advance(Duration::from_millis(1));
     rig.model.activate(elements::LOADER_FAILURE_BACK).unwrap();
