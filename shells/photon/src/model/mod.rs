@@ -608,9 +608,6 @@ pub struct AppModel {
     sign_in_edge: SignInEdge,
     /// An app to launch once the library has loaded (debug builds' `PHOTON_DEV_APP_ID`).
     pending_launch: Option<Uuid>,
-    /// The session a reloaded page played (`session id`, `app id`, when it left, UNIX ms),
-    /// rejoined once the account is signed in ([`Self::resume_after_reload`]).
-    reload_rejoin: Option<(Uuid, Uuid, i64)>,
     pad_poll: PadPoll,
     /// The window is key (the platform says when it changes; assumed at start).
     window_key: bool,
@@ -661,7 +658,7 @@ pub struct AppModel {
     /// The in-stream HUD (`model::session_hud`).
     hud: session_hud::HudState,
     /// The session's lifecycle around the stream: rejoin, the end summary (`model::session_life`).
-    life: session_life::LifeUi,
+    life: lifecycle::Life,
     /// The Account page (`model::account_ui`).
     account: account::AccountUi,
     /// Where this Mac's preferences are kept (theme, the menus' A/B swap); `None`: memory only.
@@ -1029,7 +1026,6 @@ impl AppModel {
             edits: 0,
             sign_in_edge: SignInEdge::default(),
             pending_launch: None,
-            reload_rejoin: None,
             pad_poll: PadPoll::default(),
             window_key: true,
             history: nav::History::new(START_ROUTE),
@@ -1055,7 +1051,7 @@ impl AppModel {
             capture_since: None,
             clipboard: None,
             hud: session_hud::HudState::default(),
-            life: session_life::LifeUi::default(),
+            life: lifecycle::Life::default(),
             account: account::AccountUi::default(),
             prefs_store: None,
             audio: audio_ui::AudioUi::default(),

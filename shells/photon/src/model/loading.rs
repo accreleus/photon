@@ -196,7 +196,7 @@ impl AppModel {
         *self.live.queued.borrow_mut() = None;
         self.live.winding_down.set(false);
         self.clipboard = None;
-        self.life = Default::default();
+        self.life.reset();
     }
 
     /// The launch the guard let go since the last look, followed from now (its press).
@@ -217,8 +217,7 @@ impl AppModel {
         self.loading.toast = None;
         // Another launch: the last session's summary has had its moment, and nothing recorded
         // of the session before it (a takeover's samples, its rejoin) carries into this one.
-        self.life.summary = None;
-        self.life.tracker = Default::default();
+        self.life.begin_launch();
         let now = self.now_ms();
         // The same seed and start the press's loader was drawn with (`press_loader`).
         let seed = self.next_loader_seed();

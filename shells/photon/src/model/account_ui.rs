@@ -269,7 +269,7 @@ impl AppModel {
         let sessions = state
             .resumable_sessions
             .iter()
-            .filter(|record| !self.life.ended.contains(&record.id))
+            .filter(|record| !self.life.is_ended(record.id))
             .cloned()
             .collect();
         let email = state
