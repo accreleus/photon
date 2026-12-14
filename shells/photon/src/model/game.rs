@@ -1434,6 +1434,12 @@ impl AppModel {
     /// Remember `id` as the element focused on the route on screen, when it is one of that
     /// page's own (a library tile, a game page control): Back gives focus back to it.
     pub(super) fn note_route_focus(&mut self, id: &str) {
+        // The panel's rows close with it: never a place to come back to. Checked on the id as
+        // pressed, before Play now is read as the page's Play (#106 re-review: Change stays
+        // remembered).
+        if id.starts_with("game.options.") {
+            return;
+        }
         let route = self.route();
         let id = pressed_control(id);
         let id = id.as_str();
