@@ -3401,6 +3401,49 @@ pub(crate) mod tests {
         );
     }
 
+    /// #118: a run that is finished must not prove an app swap continuous for its replacement.
+    /// The swap verdict reads session-wide counters, and a retiring run's late presentation
+    /// intervals counted there.
+    #[test]
+    fn a_retired_run_s_frames_never_satisfy_the_swap_watch() {
+        let mut candidate = GstreamerCandidate::new();
+        let runtime = observer_fixture().0.telemetry.runtime.clone();
+        let old = candidate.telemetry(&runtime);
+        candidate.swap_watch = Some(SwapWatch {
+            frames_at_swap: 0,
+            negotiations_at_swap: 0,
+            observed_at: Instant::now(),
+        });
+        old.retire();
+        for _ in 0..SWAP_CONTINUITY_FRAMES {
+            old.metric(
+                MetricName::PresentIntervalMs,
+                crate::media_candidate::MeasurementSource::PresentationAdapter,
+                16.7,
+            );
+        }
+        assert!(
+            !candidate
+                .drain()
+                .events
+                .contains(&CandidateEvent::SwapContinuous),
+            "a retired run's frames proved the swap"
+        );
+
+        let replacement = candidate.telemetry(&runtime);
+        for _ in 0..SWAP_CONTINUITY_FRAMES {
+            replacement.metric(
+                MetricName::PresentIntervalMs,
+                crate::media_candidate::MeasurementSource::PresentationAdapter,
+                16.7,
+            );
+        }
+        assert_eq!(
+            candidate.drain().events,
+            vec![CandidateEvent::SwapContinuous]
+        );
+    }
+
     /// A scanout-timed frame is attributed to the presentation adapter, a submit-timed one is not.
     ///
     /// Which clock produced the number is part of the number: reporting both under one source

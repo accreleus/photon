@@ -195,12 +195,17 @@ impl CandidateTelemetry {
         source: crate::media_candidate::MeasurementSource,
         value: f64,
     ) {
-        if name == MetricName::PresentIntervalMs {
-            self.observed
-                .presented_frames
-                .fetch_add(1, Ordering::Relaxed);
-        }
         if let Ok(mut output) = self.output.lock() {
+            // The app-swap verdict counts frames in session-wide totals the replacement shares.
+            // A finished run's late intervals (a retiring Linux run still presenting while it
+            // tears down) would prove a swap continuous before the replacement presented
+            // anything (#118). Its samples stay in the evidence; its frames do not count.
+            // Checked under the output lock, which `retire` holds as it sets the flag.
+            if name == MetricName::PresentIntervalMs && !self.retired.load(Ordering::SeqCst) {
+                self.observed
+                    .presented_frames
+                    .fetch_add(1, Ordering::Relaxed);
+            }
             self.push_metric(&mut output, name, source, value);
         }
     }
