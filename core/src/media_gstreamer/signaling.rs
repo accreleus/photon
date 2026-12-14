@@ -1800,6 +1800,7 @@ mod tests {
             },
             observed: Arc::new(ObservedTotals::default()),
             discarded: Arc::new(AtomicU64::new(0)),
+            rebuild_reported: Arc::new(AtomicBool::new(false)),
         };
         let pipeline = match peer {
             PeerConnectionId::Video => PeerPipeline::base(
