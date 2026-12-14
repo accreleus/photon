@@ -775,6 +775,11 @@ const REBUILD_DRAIN_WINDOW: Duration = Duration::from_millis(20);
 /// Bounded: at most [`MAX_REBUILD_DRAIN_FRAMES`] frames within [`REBUILD_DRAIN_WINDOW`], so a
 /// frame still on its way is not waited for. What arrives after this is indistinguishable from
 /// the replacement displacing this socket, since a `4410` names no winner.
+///
+/// `driver_close_queued`: the run already read a frame that ended signaling (a `bye`, an
+/// `error`) and the driver's close waits on `signal_rx`, unsent because the stop won the select.
+/// That close is reported first, with the code the outbound arm would have reported; the socket
+/// is not read, since the host need not close its side within the window (or at all).
 async fn drain_before_rebuild(
     websocket: &mut Option<SignalingSocket>,
     video: &mut PeerPipeline,
@@ -782,7 +787,15 @@ async fn drain_before_rebuild(
     signal_rx: &mut mpsc::UnboundedReceiver<OutgoingSignal>,
     observer: &Arc<dyn SessionObserver>,
     telemetry: &Option<CandidateTelemetry>,
+    driver_close_queued: bool,
 ) {
+    if driver_close_queued {
+        if let Some(code) = queued_driver_close(signal_rx) {
+            crate::log_line!("photon-gstreamer: signaling closed before the rebuild: code={code}");
+            report_socket_loss(video, audio, observer, telemetry, code);
+            return;
+        }
+    }
     let Some(socket) = websocket.as_mut() else {
         return;
     };
@@ -809,15 +822,7 @@ async fn drain_before_rebuild(
                 // close with the code policy should hear (`taken_over`: `4410`).
                 match handle_signal(frame, video, audio) {
                     Ok(true) => continue,
-                    Ok(false) => {
-                        let mut reported = None;
-                        while let Ok(outbound) = signal_rx.try_recv() {
-                            if matches!(outbound.message, Message::Close(_)) {
-                                reported = outbound.close_reported_as;
-                            }
-                        }
-                        reported.unwrap_or(1000)
-                    }
+                    Ok(false) => queued_driver_close(signal_rx).unwrap_or(1000),
                     Err(_) => return,
                 }
             }
@@ -829,6 +834,23 @@ async fn drain_before_rebuild(
         report_socket_loss(video, audio, observer, telemetry, code);
         return;
     }
+}
+
+/// The code the outbound arm would report for the driver's queued close, taking everything
+/// queued; `None` when no close is queued.
+fn queued_driver_close(signal_rx: &mut mpsc::UnboundedReceiver<OutgoingSignal>) -> Option<u16> {
+    let mut reported = None;
+    while let Ok(outbound) = signal_rx.try_recv() {
+        if let Message::Close(frame) = &outbound.message {
+            reported = Some(outbound.close_reported_as.unwrap_or_else(|| {
+                frame
+                    .as_ref()
+                    .map(|frame| u16::from(frame.code))
+                    .unwrap_or(1000)
+            }));
+        }
+    }
+    reported
 }
 
 async fn run_engine<S>(
@@ -1058,6 +1080,7 @@ where
                             &mut signal_rx,
                             &observer,
                             &telemetry,
+                            driver_close_queued,
                         )
                         .await;
                     }
@@ -1247,6 +1270,10 @@ where
                     // on. Nothing else queued goes out ahead of that close.
                     if !handle_signal(frame, &mut video, &audio)? {
                         driver_close_queued = true;
+                        #[cfg(test)]
+                        if let Some(probe) = &probe {
+                            probe.driver_close_queued();
+                        }
                     }
                 }
                 Some(Ok(Message::Close(frame))) => {
@@ -3925,6 +3952,92 @@ pub(crate) mod tests {
                 !telemetry.clear_for_replacement(),
                 "and the replacement does not attach over the client that won"
             );
+        });
+    }
+
+    /// #129 review: the run already read the host's `bye` and the driver queued its close, but the
+    /// rebuild's stop won the biased select before the outbound arm sent it, and the host does not
+    /// close its own side. The drain read only the socket, found nothing, and the queued close
+    /// went with the run: policy never heard `1000`, and the replacement attached over a session
+    /// the host had ended.
+    #[test]
+    fn a_bye_already_read_when_a_rebuild_stops_the_run_still_ends_the_session() {
+        initialize_gstreamer().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let connect_url = format!("ws://127.0.0.1:{port}/v1/signal?token=rebuild-bye-test");
+            let (command_tx, command_rx) = mpsc::unbounded_channel();
+            let output = Arc::new(Mutex::new(CandidateOutput::default()));
+            let telemetry = CandidateTelemetry {
+                output: output.clone(),
+                runtime: CandidateRuntime {
+                    surface: crate::media_candidate::NativeSurface::headless(1280, 720),
+                    clock: Arc::new(FixedClock),
+                    config: crate::media_candidate::CandidateConfig::default(),
+                },
+                observed: Arc::new(ObservedTotals::default()),
+                discarded: Arc::new(AtomicU64::new(0)),
+                retired: Arc::new(AtomicBool::new(false)),
+                replaced: Arc::new(AtomicBool::new(false)),
+                displaced: Arc::new(AtomicBool::new(false)),
+            };
+            // The rebuild retires the run and stops it the moment the engine has read the `bye`:
+            // the stop is then ahead of the driver's queued close on the engine's next turn.
+            let probe = EngineProbe::new(false);
+            let stopper = telemetry.clone();
+            probe.on_driver_close(move || {
+                stopper.retire();
+                command_tx.send(Command::StopForRebuild).unwrap();
+            });
+            let observer: Arc<dyn SessionObserver> = Arc::new(SilentObserver);
+            let config = crate::media_candidate::CandidateConfig {
+                trust: trust(None, true),
+                ..crate::media_candidate::CandidateConfig::default()
+            };
+            let engine = tokio::spawn(run_engine(
+                RunEngineParams {
+                    connect_url,
+                    observer,
+                    telemetry: Some(telemetry.clone()),
+                    config,
+                    reattach: false,
+                    ice_servers: Vec::new(),
+                    probe: Some(probe),
+                },
+                signaling_test_sink(),
+                command_rx,
+            ));
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut server = tokio_tungstenite::accept_async(stream).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+
+            // The host says `bye` and keeps its side open.
+            server
+                .send(Message::Text(r#"{"type":"bye"}"#.into()))
+                .await
+                .unwrap();
+            let _ = tokio::time::timeout(Duration::from_secs(5), engine)
+                .await
+                .expect("the engine stops");
+
+            assert!(
+                output
+                    .lock()
+                    .unwrap()
+                    .events
+                    .contains(&CandidateEvent::CloseObserved { code: 1000 }),
+                "the host's bye reaches policy"
+            );
+            assert!(
+                !telemetry.clear_for_replacement(),
+                "and the replacement does not attach over a session the host ended"
+            );
+            drop(server);
         });
     }
 
