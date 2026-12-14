@@ -6014,6 +6014,8 @@ impl Player {
             return;
         }
         if !drained && self.media_started {
+            // Drained here ahead of the heartbeat's own attach-then-drain: only once media has
+            // started, so the engine is attached and nothing it queued can predate the attach.
             self.drain_media_events();
             return self.advance_launch_watchdog(true);
         }
@@ -7918,6 +7920,8 @@ impl Player {
                     let raised_problem =
                         self.problem_slot_free() || retry_note_only || sign_in_only;
                     if raised_problem {
+                        // No launch stage carried over: update-required has none to blame
+                        // (see `fail_launch_with_kind`).
                         self.set_problem(compatibility_problem(&error));
                     }
                     return ServerRelease::GaveUpGated { raised_problem };
