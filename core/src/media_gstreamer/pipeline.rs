@@ -1340,10 +1340,7 @@ impl PeerPipeline {
             return false;
         }
         // TEST-ONLY (`test-hold-rebuild`): the engine's own rebuild is held; the ladder runs on.
-        if self
-            .recovery
-            .defer_rebuild(self.peer, "host ICE lost", false)
-        {
+        if self.recovery.defer_rebuild(self.peer, "host ICE lost") {
             return false;
         }
         let newly = !self.recovery.rebuild_due.swap(true, Ordering::SeqCst);
@@ -1400,17 +1397,30 @@ impl PeerPipeline {
         let host_ice_lost = !rebuild_held
             && (self.recovery.rebuild_due.load(Ordering::SeqCst) || self.recovery.host_ice_lost());
         if host_ice_lost || spent >= self.recovery.config.ice_restart_attempts {
-            if rebuild_held
-                && self
-                    .recovery
-                    .defer_rebuild(self.peer, "recovery ladder exhausted", true)
-            {
+            if let Some(until) = self.recovery.defer_exhaustion(self.peer) {
                 // Still in flight, due again when the hold ends.
                 if let Ok(mut deadline) = self.recovery.deadline.lock() {
-                    *deadline = self.recovery.rebuild_hold_until();
+                    *deadline = Some(until);
                 }
                 return Ok(());
             }
+            if self.recovery.exhaustion_was_deferred() && self.recovery.held() {
+                // TEST-ONLY: the deferred exhaustion came due inside a `takeover_rate_limited`
+                // window. The engine takes no decision of its own there (as `arm_recovery_attempt`
+                // and `end_recovery_if_host_ice_lost` do not): nothing in flight, nothing reported.
+                // Policy's own `restart_ice` after the window finds the ladder spent and reports
+                // `RecoveryExhausted` then.
+                self.recovery.active.store(false, Ordering::SeqCst);
+                if let Ok(mut deadline) = self.recovery.deadline.lock() {
+                    *deadline = None;
+                }
+                crate::log_line!(
+                    "photon-gstreamer: TEST-ONLY: {} rebuild hold expired inside the host's takeover window; policy's retry decides",
+                    self.peer.as_str()
+                );
+                return Ok(());
+            }
+            self.recovery.clear_exhausted_hold();
             if let Some(telemetry) = &self.telemetry {
                 telemetry.event(CandidateEvent::RecoveryExhausted {
                     peer: candidate_peer(self.peer),
@@ -1497,6 +1507,7 @@ impl PeerPipeline {
         self.recovery.active.store(false, Ordering::SeqCst);
         self.recovery.offer_received();
         self.recovery.rebuild_due.store(false, Ordering::SeqCst);
+        self.recovery.clear_exhausted_hold();
         self.recovery.attempts.store(0, Ordering::SeqCst);
         if let Ok(mut restored_at) = self.recovery.restored_at.lock() {
             *restored_at = None;

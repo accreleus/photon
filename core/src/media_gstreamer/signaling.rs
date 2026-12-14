@@ -827,13 +827,21 @@ pub(crate) struct RecoveryState {
     /// See [`Self::host_ice_lost`]. [`HOST_ICE_LOST_AFTER`] outside tests.
     pub(super) host_ice_lost_after: Duration,
     /// TEST-ONLY (feature `test-hold-rebuild`): how long after this peer's media stopped the
-    /// engine holds its own move to new peer connections. See [`Self::rebuild_held`].
+    /// engine holds its own move to new peer connections. See [`Self::rebuild_held`]. Shared by
+    /// every clone, so the callbacks a peer pipeline captured before the engine set the hold
+    /// (the `connection-state` handler among them) see it too.
     #[cfg(feature = "test-hold-rebuild")]
-    pub(super) rebuild_hold: Option<Duration>,
+    pub(super) rebuild_hold: Arc<Mutex<Option<Duration>>>,
     /// TEST-ONLY: a rebuild was deferred by [`Self::rebuild_hold`] and the hold has not ended
     /// yet, so the tick logs the deferral once and the hold's end once.
     #[cfg(feature = "test-hold-rebuild")]
     pub(super) rebuild_deferred: Arc<AtomicBool>,
+    /// TEST-ONLY: when the hold on a spent ladder's `RecoveryExhausted` ends, fixed at its first
+    /// deferral ([`Self::defer_exhaustion`]). Media heard after that moves nothing: a spent
+    /// ladder's hold ends only when this passes or the recovery completes. Cleared with the
+    /// recovery (completion, a new socket, or the exhaustion reported).
+    #[cfg(feature = "test-hold-rebuild")]
+    pub(super) exhausted_hold_until: Arc<Mutex<Option<Instant>>>,
 }
 
 /// TEST-ONLY: the environment variable that sets [`RecoveryState::rebuild_hold`], in seconds.
@@ -955,22 +963,24 @@ impl RecoveryState {
             rebuild_due: Arc::new(AtomicBool::new(false)),
             host_ice_lost_after: HOST_ICE_LOST_AFTER,
             #[cfg(feature = "test-hold-rebuild")]
-            rebuild_hold: None,
+            rebuild_hold: Arc::new(Mutex::new(None)),
             #[cfg(feature = "test-hold-rebuild")]
             rebuild_deferred: Arc::new(AtomicBool::new(false)),
+            #[cfg(feature = "test-hold-rebuild")]
+            exhausted_hold_until: Arc::new(Mutex::new(None)),
         }
     }
 
-    /// TEST-ONLY: hold this peer's own rebuild for `hold` after its media stops. A no-op in a
-    /// build without the `test-hold-rebuild` feature.
+    /// TEST-ONLY: hold this peer's own rebuild for `hold` after its media stops, in every clone
+    /// of this state. A no-op in a build without the `test-hold-rebuild` feature.
     #[cfg_attr(
         not(feature = "test-hold-rebuild"),
         allow(unused_variables, clippy::unused_self)
     )]
-    pub(super) fn hold_rebuilds_for(&mut self, hold: Duration) {
+    pub(super) fn hold_rebuilds_for(&self, hold: Duration) {
         #[cfg(feature = "test-hold-rebuild")]
-        {
-            self.rebuild_hold = Some(hold);
+        if let Ok(mut slot) = self.rebuild_hold.lock() {
+            *slot = Some(hold);
         }
     }
 
@@ -981,7 +991,7 @@ impl RecoveryState {
     pub(super) fn rebuild_hold_until(&self) -> Option<Instant> {
         #[cfg(feature = "test-hold-rebuild")]
         {
-            let hold = self.rebuild_hold?;
+            let hold = (*self.rebuild_hold.lock().ok()?)?;
             let heard = (*self.media_heard_at.lock().ok()?)?;
             heard.checked_add(hold)
         }
@@ -993,33 +1003,30 @@ impl RecoveryState {
 
     /// TEST-ONLY: the engine's own move to new peer connections is held now. While it is, the
     /// host-ICE-lost rule does not end a recovery (the `restart_ice` ladder runs as it would
-    /// inside the host's window) and a spent ladder waits for the hold's end to report
-    /// `RecoveryExhausted`. Media heard moves the end on. Always `false` without the feature.
+    /// inside the host's window). Measured from [`Self::media_heard_at`], what the host-ICE-lost
+    /// rule itself counts (the video branch's RTP count or the input channel's pongs moving), so
+    /// media heard moves the end on; a spent ladder's hold does not move
+    /// ([`Self::defer_exhaustion`]). Always `false` without the feature.
     pub(super) fn rebuild_held(&self) -> bool {
         self.rebuild_hold_until()
             .is_some_and(|until| Instant::now() < until)
     }
 
     /// TEST-ONLY: if [`Self::rebuild_held`], log that a rebuild for `why` was deferred (once per
-    /// hold unless `always_log`) and return `true`; otherwise log the end of a hold that deferred
+    /// hold) and return `true`; otherwise log the end of a hold that deferred
     /// one, and return `false`.
     #[cfg_attr(
         not(feature = "test-hold-rebuild"),
         allow(unused_variables, clippy::unused_self)
     )]
-    pub(super) fn defer_rebuild(
-        &self,
-        peer: PeerConnectionId,
-        why: &str,
-        always_log: bool,
-    ) -> bool {
+    pub(super) fn defer_rebuild(&self, peer: PeerConnectionId, why: &str) -> bool {
         #[cfg(feature = "test-hold-rebuild")]
         {
             if let Some(until) = self
                 .rebuild_hold_until()
                 .filter(|until| Instant::now() < *until)
             {
-                if !self.rebuild_deferred.swap(true, Ordering::SeqCst) || always_log {
+                if !self.rebuild_deferred.swap(true, Ordering::SeqCst) {
                     crate::log_line!(
                         "photon-gstreamer: TEST-ONLY: {} rebuild deferred ({why}); hold ends in {} s",
                         peer.as_str(),
@@ -1031,6 +1038,78 @@ impl RecoveryState {
             self.note_rebuild_hold_expired(peer);
         }
         false
+    }
+
+    /// TEST-ONLY: a spent ladder is due to report `RecoveryExhausted`. If the engine's own
+    /// rebuild is held, return when the hold ends: fixed at the first deferral of this ladder
+    /// ([`Self::exhausted_hold_until`]), so media heard since (pongs, or RTP that never decodes)
+    /// cannot put the rebuild off beyond the hold's length while the recovery stays incomplete.
+    /// `None` once that has passed (logged once), with no hold, and always without the feature.
+    #[cfg_attr(
+        not(feature = "test-hold-rebuild"),
+        allow(unused_variables, clippy::unused_self)
+    )]
+    pub(super) fn defer_exhaustion(&self, peer: PeerConnectionId) -> Option<Instant> {
+        #[cfg(feature = "test-hold-rebuild")]
+        {
+            let now = Instant::now();
+            let until = {
+                let mut pinned = self.exhausted_hold_until.lock().ok()?;
+                match *pinned {
+                    Some(until) => until,
+                    None => {
+                        let until = self.rebuild_hold_until().filter(|until| now < *until)?;
+                        *pinned = Some(until);
+                        until
+                    }
+                }
+            };
+            if now < until {
+                self.rebuild_deferred.store(true, Ordering::SeqCst);
+                crate::log_line!(
+                    "photon-gstreamer: TEST-ONLY: {} rebuild deferred (recovery ladder exhausted); hold ends in {} s",
+                    peer.as_str(),
+                    until.saturating_duration_since(now).as_secs(),
+                );
+                return Some(until);
+            }
+            if self.rebuild_deferred.swap(false, Ordering::SeqCst) {
+                crate::log_line!(
+                    "photon-gstreamer: TEST-ONLY: {} rebuild hold expired; the normal rebuild path runs",
+                    peer.as_str(),
+                );
+            }
+        }
+        None
+    }
+
+    /// TEST-ONLY: a spent ladder's `RecoveryExhausted` was deferred by the hold in this recovery.
+    /// Always `false` without the feature.
+    #[cfg_attr(not(feature = "test-hold-rebuild"), allow(clippy::unused_self))]
+    pub(super) fn exhaustion_was_deferred(&self) -> bool {
+        #[cfg(feature = "test-hold-rebuild")]
+        {
+            self.exhausted_hold_until
+                .lock()
+                .is_ok_and(|pinned| pinned.is_some())
+        }
+        #[cfg(not(feature = "test-hold-rebuild"))]
+        {
+            false
+        }
+    }
+
+    /// TEST-ONLY: the recovery a spent ladder's hold belonged to is over. A no-op without the
+    /// feature.
+    #[cfg_attr(not(feature = "test-hold-rebuild"), allow(clippy::unused_self))]
+    pub(super) fn clear_exhausted_hold(&self) {
+        #[cfg(feature = "test-hold-rebuild")]
+        {
+            if let Ok(mut pinned) = self.exhausted_hold_until.lock() {
+                *pinned = None;
+            }
+            self.rebuild_deferred.store(false, Ordering::SeqCst);
+        }
     }
 
     /// TEST-ONLY: a hold that deferred a rebuild has run out with no media: say so once. The
@@ -1055,8 +1134,10 @@ impl RecoveryState {
             *heard = Some(Instant::now());
         }
         self.ice_failed.store(false, Ordering::SeqCst);
+        // A spent ladder's hold is not ended by media (`defer_exhaustion`): only its expiry or the
+        // recovery completing ends it.
         #[cfg(feature = "test-hold-rebuild")]
-        if self.rebuild_deferred.swap(false, Ordering::SeqCst) {
+        if !self.exhaustion_was_deferred() && self.rebuild_deferred.swap(false, Ordering::SeqCst) {
             crate::log_line!(
                 "photon-gstreamer: TEST-ONLY: media heard again; the rebuild hold ends without a rebuild"
             );
@@ -1178,7 +1259,7 @@ pub(super) fn arm_recovery_attempt(
     }
     // TEST-ONLY (`test-hold-rebuild`): while the engine's own rebuild is held, this attempt is a
     // `restart_ice` as it would be inside the host's window.
-    if recovery.host_ice_lost() && !recovery.defer_rebuild(peer, "host ICE lost", false) {
+    if recovery.host_ice_lost() && !recovery.defer_rebuild(peer, "host ICE lost") {
         // #64: no `restart_ice` can repair this peer connection now. Send nothing and count
         // nothing; the deadline, due now, makes the next service tick report
         // `RecoveryExhausted`, and policy's next rung is new peer connections.
@@ -1362,6 +1443,7 @@ pub(super) fn complete_recovery(
     recovery.deferred.store(false, Ordering::SeqCst);
     // A rebuild decided on is re-decided by the next tick if nothing arrives (#64).
     recovery.rebuild_due.store(false, Ordering::SeqCst);
+    recovery.clear_exhausted_hold();
     // The path is back. A request the host never answered (absorbed, or ignored) must not keep
     // the next outage from asking at all (#49 review).
     recovery.offer_received();
@@ -2546,7 +2628,7 @@ mod tests {
             ice_restart_attempts: 3,
             ..Default::default()
         };
-        let (mut pipeline, mut signal_rx, output) = recovery_fixture(config);
+        let (pipeline, mut signal_rx, output) = recovery_fixture(config);
         pipeline.recovery.hold_rebuilds_for(Duration::from_secs(40));
         pipeline.recovery.ice_failed.store(true, Ordering::SeqCst);
         heard_ago(&pipeline, Duration::from_secs(30));
@@ -2573,7 +2655,7 @@ mod tests {
             ice_restart_attempts: 3,
             ..Default::default()
         };
-        let (mut pipeline, mut signal_rx, output) = recovery_fixture(config);
+        let (pipeline, mut signal_rx, output) = recovery_fixture(config);
         pipeline.recovery.hold_rebuilds_for(Duration::from_secs(60));
         pipeline.recovery.ice_failed.store(true, Ordering::SeqCst);
         heard_ago(&pipeline, Duration::from_secs(30));
@@ -2606,7 +2688,7 @@ mod tests {
             ice_restart_backoff: Duration::ZERO,
             ..Default::default()
         };
-        let (mut pipeline, mut signal_rx, output) = recovery_fixture(config);
+        let (pipeline, mut signal_rx, output) = recovery_fixture(config);
         pipeline.recovery.hold_rebuilds_for(Duration::from_secs(60));
         pipeline.recovery.media_heard();
         assert!(report_failed(&pipeline));
@@ -2631,6 +2713,7 @@ mod tests {
 
         // The hold ends: the escalation the ladder owed happens.
         heard_ago(&pipeline, Duration::from_secs(61));
+        *pipeline.recovery.exhausted_hold_until.lock().unwrap() = Some(Instant::now());
         *pipeline.recovery.deadline.lock().unwrap() = Some(Instant::now());
         let terminal = pipeline.service().unwrap_err();
         assert!(terminal
@@ -2650,8 +2733,136 @@ mod tests {
             crate::media_candidate::CandidateConfig::default(),
         );
         pipeline.recovery.media_heard();
-        assert_eq!(pipeline.recovery.rebuild_hold, None);
+        assert_eq!(*pipeline.recovery.rebuild_hold.lock().unwrap(), None);
         assert!(!pipeline.recovery.rebuild_held());
+    }
+
+    /// TEST-ONLY hold, review of #123: the engine sets the hold after the peer pipeline is built,
+    /// so the `connection-state` handler holds a clone of the recovery state taken before it.
+    /// A `Failed` reported through that clone 30 s into an outage must still see the hold: a
+    /// `restart_ice` goes out and no rebuild is latched.
+    #[cfg(feature = "test-hold-rebuild")]
+    #[test]
+    fn the_connection_state_handler_sees_a_hold_set_after_start() {
+        let config = crate::media_candidate::CandidateConfig {
+            ice_restart_attempts: 3,
+            ..Default::default()
+        };
+        let (pipeline, mut signal_rx, output) = recovery_fixture(config);
+        // What `PeerPipeline::base` captures for its `connection-state` handler.
+        let handler_recovery = pipeline.recovery.clone();
+        // As the engine does after building the peer pipelines.
+        pipeline.recovery.hold_rebuilds_for(Duration::from_secs(60));
+        heard_ago(&pipeline, Duration::from_secs(30));
+
+        // The handler's `Failed` branch.
+        handler_recovery.ice_failed.store(true, Ordering::SeqCst);
+        assert!(!handler_recovery.active.swap(true, Ordering::SeqCst));
+        let issued = arm_recovery_attempt(
+            pipeline.peer,
+            &handler_recovery,
+            &pipeline.signal_tx,
+            &pipeline.driver,
+            &pipeline.remote_description_set,
+            &pipeline.pending_remote_ice,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(issued, "a restart_ice attempt inside the hold");
+        assert_eq!(restart_frames(&mut signal_rx), 1);
+        assert!(!pipeline.recovery.rebuild_due.load(Ordering::SeqCst));
+        pipeline.service().unwrap();
+        assert!(exhaustions(&output).is_empty());
+    }
+
+    /// TEST-ONLY hold, review of #123: once a spent ladder's exhaustion is deferred, media heard
+    /// (pongs, or RTP that never decodes) neither ends nor extends the hold. The rebuild comes
+    /// no later than the hold's length after the first deferral.
+    #[cfg(feature = "test-hold-rebuild")]
+    #[test]
+    fn media_after_a_spent_ladder_does_not_extend_the_hold() {
+        let hold = Duration::from_millis(300);
+        let config = crate::media_candidate::CandidateConfig {
+            ice_restart_attempts: 1,
+            ice_restart_timeout: Duration::from_millis(1),
+            ice_restart_backoff: Duration::ZERO,
+            ..Default::default()
+        };
+        let (pipeline, mut signal_rx, output) = recovery_fixture(config);
+        pipeline.recovery.hold_rebuilds_for(hold);
+        pipeline.recovery.media_heard();
+        assert!(report_failed(&pipeline));
+        assert_eq!(restart_frames(&mut signal_rx), 1);
+        std::thread::sleep(Duration::from_millis(5));
+        let deferred_at = Instant::now();
+        pipeline.service().unwrap();
+        assert!(exhaustions(&output).is_empty(), "deferred");
+
+        let mut exhausted_at = None;
+        while deferred_at.elapsed() < hold * 3 {
+            // Pongs keep coming; the video never decodes, so the recovery stays incomplete.
+            pipeline.recovery.media_heard();
+            assert!(
+                pipeline.recovery.rebuild_deferred.load(Ordering::SeqCst),
+                "media does not end a spent ladder's hold"
+            );
+            if pipeline.service().is_err() {
+                exhausted_at = Some(deferred_at.elapsed());
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let exhausted_at = exhausted_at.expect("the rebuild was put off for good");
+        assert!(exhausted_at >= hold - Duration::from_millis(10));
+        assert!(exhausted_at < hold + Duration::from_millis(150));
+        assert_eq!(exhaustions(&output), vec![1]);
+        assert_eq!(restart_frames(&mut signal_rx), 0);
+    }
+
+    /// TEST-ONLY hold, review of #123: a deferred exhaustion that comes due inside a
+    /// `takeover_rate_limited` window takes no decision of its own, as the engine's other
+    /// rebuild paths do not while held; policy's retry after the window reports it.
+    #[cfg(feature = "test-hold-rebuild")]
+    #[test]
+    fn a_deferred_exhaustion_waits_out_a_takeover_window() {
+        let hold = Duration::from_millis(200);
+        let config = crate::media_candidate::CandidateConfig {
+            ice_restart_attempts: 1,
+            ice_restart_timeout: Duration::from_millis(1),
+            ice_restart_backoff: Duration::ZERO,
+            ..Default::default()
+        };
+        let (pipeline, mut signal_rx, output) = recovery_fixture(config);
+        pipeline.recovery.hold_rebuilds_for(hold);
+        pipeline.recovery.media_heard();
+        assert!(report_failed(&pipeline));
+        assert_eq!(restart_frames(&mut signal_rx), 1);
+        std::thread::sleep(Duration::from_millis(5));
+        pipeline.service().unwrap();
+        assert!(exhaustions(&output).is_empty(), "deferred");
+
+        // `takeover_rate_limited` arrives; the hold then runs out inside the window.
+        pipeline.hold_restarts(Duration::from_secs(60));
+        std::thread::sleep(hold + Duration::from_millis(20));
+        pipeline.service().unwrap();
+        assert!(
+            exhaustions(&output).is_empty(),
+            "no rebuild inside the window"
+        );
+        assert!(!pipeline.recovery.active.load(Ordering::SeqCst));
+        pipeline.service().unwrap();
+        assert!(exhaustions(&output).is_empty());
+
+        // Policy's retry after the window: the ladder is spent, so the exhaustion is reported.
+        pipeline.release_restart_hold();
+        assert!(!pipeline.request_restart_ice().unwrap());
+        let terminal = pipeline.service().unwrap_err();
+        assert!(terminal
+            .downcast_ref::<super::super::pipeline::RecoveryExhaustedStop>()
+            .is_some());
+        assert_eq!(exhaustions(&output), vec![1]);
+        assert_eq!(restart_frames(&mut signal_rx), 0);
     }
 
     fn heard_ago(pipeline: &PeerPipeline, ago: Duration) {
