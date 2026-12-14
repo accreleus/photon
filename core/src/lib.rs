@@ -27,6 +27,13 @@
 // Log through `log_line!`: `eprintln!` panics when stderr cannot be written.
 #![warn(clippy::print_stderr, clippy::print_stdout)]
 
+// TEST-ONLY: `test-hold-rebuild` holds the GStreamer engine's own peer-connection rebuild for lab
+// tests and must never ship. Refused here, where Cargo resolves the feature, so no consumer (the
+// player shell, the harness, the Apple static library) can turn it on in a build without debug
+// assertions. The shell keeps its own guard too.
+#[cfg(all(feature = "test-hold-rebuild", not(debug_assertions)))]
+compile_error!("the `test-hold-rebuild` feature is for debug builds only (debug_assertions on)");
+
 /// The add-server trust flow: address, review, pin, LAN acknowledgement, what is stored (#332).
 pub mod add_server;
 pub mod api;
