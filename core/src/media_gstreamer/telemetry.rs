@@ -208,7 +208,9 @@ impl CandidateTelemetry {
     /// signal from this run is waiting for policy: the session is over, and an attach would only
     /// displace the client that took it over. Otherwise the replacement attaches, and from here
     /// on a `4410` on this run's socket is that attach's doing ([`Self::displaced`]). Checked
-    /// and set under the output lock, so no such signal lands in between.
+    /// and set under the output lock, so no such signal lands in between. The run's stop for the
+    /// rebuild has already taken in what its socket received (`drain_before_rebuild`, #127), so a
+    /// takeover sent before the stop is here to be seen.
     pub(super) fn clear_for_replacement(&self) -> bool {
         let Ok(output) = self.output.lock() else {
             return true;
