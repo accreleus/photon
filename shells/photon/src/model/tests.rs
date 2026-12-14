@@ -3927,6 +3927,46 @@ fn escape_palette_closes_a_visible_palette_and_leaves_other_layers_alone() {
     assert!(!rig.model.palette_open());
 }
 
+/// Issue #100 review: `go_back()` closes an open on-screen keyboard first, before the palette
+/// underneath it and before moving history.
+#[test]
+fn go_back_closes_on_screen_keyboard_before_palette_and_history() {
+    use super::nav::Route;
+    let store = Store::new();
+    let (mut rig, _) = library_rig(&store, &["Rally Forever", "Orbital Garden"]);
+    assert_eq!(rig.model.route(), Route::Library);
+    assert!(rig.model.can_go_back(), "Home is behind Library in history");
+
+    // Open the palette with the on-screen keyboard over its search field.
+    rig.model
+        .pad_activate(crate::elements::FRAME_SEARCH)
+        .unwrap();
+    assert!(rig.model.palette_open());
+    assert!(rig.model.keyboard_open());
+
+    // First Back: closes the on-screen keyboard alone, leaving the palette open on Library.
+    assert!(rig.model.go_back());
+    assert!(!rig.model.keyboard_open(), "Back closes the keyboard first");
+    assert!(
+        rig.model.palette_open(),
+        "palette stays open when Back closes the keyboard above it"
+    );
+    assert_eq!(
+        rig.model.route(),
+        Route::Library,
+        "Back must not move history under the keyboard and palette"
+    );
+
+    // Second Back: closes the palette, still keeping the route.
+    assert!(rig.model.go_back());
+    assert!(!rig.model.palette_open());
+    assert_eq!(rig.model.route(), Route::Library);
+
+    // Third Back: moves history back to Home.
+    assert!(rig.model.go_back());
+    assert_eq!(rig.model.route(), Route::Home);
+}
+
 /// PR #387 review: the palette's results scroll the selection into view on a key's or a pad's
 /// move only: the moves count goes up for Up and Down, not for typing (which starts at the top)
 /// nor for anything a pointer does.

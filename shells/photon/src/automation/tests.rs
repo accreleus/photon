@@ -1157,4 +1157,19 @@ fn navigate_to_current_route_with_palette_open_succeeds() {
     let refused = rig.request(json!({"cmd": "act", "kind": "navigate", "to": "forward"}));
     assert_eq!(refused["ok"], json!(false), "{refused}");
     assert!(rig.model.palette_open(), "forward left the palette open");
+
+    // Navigate to Library, then open palette + on-screen keyboard: `navigate back` closes the
+    // keyboard first, keeping the palette open and staying on Library.
+    rig.ok(json!({"cmd": "act", "kind": "navigate", "to": "library"}));
+    rig.model.pad_activate(elements::FRAME_SEARCH).unwrap();
+    assert!(rig.model.palette_open());
+    assert!(rig.model.keyboard_open());
+    rig.ok(json!({"cmd": "act", "kind": "navigate", "to": "back"}));
+    assert!(
+        !rig.model.keyboard_open(),
+        "navigate back closes the keyboard first"
+    );
+    assert!(rig.model.palette_open(), "palette stays open");
+    let state = rig.ok(json!({"cmd": "state"}));
+    assert_eq!(state["route"]["name"], json!("library"));
 }

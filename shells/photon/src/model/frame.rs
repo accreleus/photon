@@ -137,6 +137,12 @@ impl AppModel {
     /// Back one route (⌘[, Escape, a controller's B, the bar's back button). Returns whether
     /// there was one.
     pub fn go_back(&mut self) -> bool {
+        // The on-screen keyboard is modal over every screen (including the palette when opened on
+        // its search field): Back closes it first, before the palette and before history.
+        if self.keyboard_open() {
+            self.keyboard_input(super::keyboard::Input::Close);
+            return true;
+        }
         // Couch mode's prompt over Home is the top layer: Back closes it.
         if self.couch_prompt_back() {
             return true;

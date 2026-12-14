@@ -406,7 +406,7 @@ impl PhotonView {
         });
         // The menu bar's window items (U11): app-wide handlers, so the items are live whatever
         // has focus; they act on this window.
-        window_actions(cx);
+        window_actions(window, cx);
         let bounds = cx.observe_window_bounds(window, |view, window, cx| {
             view.window_changed(window, cx);
         });
@@ -829,7 +829,7 @@ impl PhotonView {
 /// The menu bar's window and app items (U11): Window > Minimize (⌘M) and Zoom, Help > Keyboard
 /// Shortcuts (a sheet), and View > Launch Games in Full Screen (the model's setting). App-wide
 /// handlers, so AppKit enables the items whatever has focus; each acts on the view's window.
-fn window_actions(cx: &mut Context<PhotonView>) {
+fn window_actions(window: &Window, cx: &mut Context<PhotonView>) {
     use photon::screens::{Minimize, ShowShortcuts, ToggleCouch, ToggleLaunchFullscreen, Zoom};
     let this = cx.weak_entity();
     let on_window = move |cx: &mut gpui::App, f: &dyn Fn(&mut Window, &mut gpui::App)| {
@@ -867,7 +867,7 @@ fn window_actions(cx: &mut Context<PhotonView>) {
             cx.notify();
         });
     });
-    view::install_palette_escape(cx);
+    view::install_palette_escape(window, cx);
 }
 
 /// How long the window's state rests before it is written (a drag or a live resize reports many
