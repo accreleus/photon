@@ -781,6 +781,7 @@ fn a_rebuild_reattach_replaces_the_peer_connections_and_asks_for_both_offers() {
     let mut candidate = lifecycle_candidate(port);
     attached_rx.recv_timeout(Duration::from_secs(5)).unwrap();
     let original = candidate.session.as_ref().unwrap().command_tx.clone();
+    let original_telemetry = candidate.observer.as_ref().unwrap().telemetry.clone();
     candidate
         .execute(CandidateCommand::Reattach {
             signaling: crate::player::SignalingCoordinates {
@@ -794,6 +795,13 @@ fn a_rebuild_reattach_replaces_the_peer_connections_and_asks_for_both_offers() {
     assert!(
         !original.same_channel(&candidate.session.as_ref().unwrap().command_tx),
         "a rebuild must replace the session that owned the lost peer connections"
+    );
+    // The replaced run's worker can still report while it tears down: nothing it reports as
+    // progress may reach policy as the rebuilt run's.
+    original_telemetry.event(CandidateEvent::FirstFrame);
+    assert!(
+        !candidate.drain().events.contains(&CandidateEvent::FirstFrame),
+        "the replaced run's first frame reached policy"
     );
     let peers = replaced_rx.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(peers.into_iter().collect::<Vec<_>>(), vec!["audio", "video"]);

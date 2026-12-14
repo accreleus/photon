@@ -1930,7 +1930,7 @@ impl GstreamerCandidate {
             runtime: runtime.clone(),
             observed: self.observed.clone(),
             discarded: self.metrics_discarded.clone(),
-            rebuild_reported: Arc::new(AtomicBool::new(false)),
+            retired: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -2301,6 +2301,11 @@ impl MediaCandidate for GstreamerCandidate {
                         "ended engine"
                     }
                 );
+                // The old run's worker can still report while it tears down, into the queue the
+                // rebuilt run shares: none of its progress may reach policy as the new run's.
+                if let Some(observer) = &self.observer {
+                    observer.telemetry.retire();
+                }
                 if let Some(session) = self.session.take() {
                     session.stop();
                 }
@@ -3125,7 +3130,7 @@ pub(crate) mod tests {
             },
             observed: Arc::new(ObservedTotals::default()),
             discarded: Arc::new(AtomicU64::new(0)),
-            rebuild_reported: Arc::new(AtomicBool::new(false)),
+            retired: Arc::new(AtomicBool::new(false)),
         };
         (Arc::new(CandidateObserver::new(telemetry)), output)
     }
@@ -3206,6 +3211,110 @@ pub(crate) mod tests {
         });
         observer.on_conn_event(ConnEvent::FirstFrame);
         assert_eq!(reattached(&output), 1);
+    }
+
+    fn progress_events() -> Vec<CandidateEvent> {
+        vec![
+            CandidateEvent::SignalingOpened,
+            CandidateEvent::SdpObserved {
+                peer: PeerConnection::Video,
+                role: SdpRole::ClientAnswer,
+                signature: crate::wire::SdpSignature {
+                    bundle: Vec::new(),
+                    media: Vec::new(),
+                },
+            },
+            CandidateEvent::TrickleIce {
+                peer: PeerConnection::Video,
+            },
+            CandidateEvent::PeerConnected {
+                peer: PeerConnection::Video,
+            },
+            CandidateEvent::TrackReady {
+                track: TrackKind::Video,
+            },
+            CandidateEvent::InputChannelReady {
+                ordered: true,
+                reliable: true,
+            },
+            CandidateEvent::FirstFrame,
+            CandidateEvent::Recovered {
+                peer: PeerConnection::Video,
+            },
+            CandidateEvent::Reattached,
+            CandidateEvent::SwapContinuous,
+        ]
+    }
+
+    fn progress_in(output: &Arc<Mutex<CandidateOutput>>) -> Vec<CandidateEvent> {
+        output
+            .lock()
+            .unwrap()
+            .events
+            .iter()
+            .filter(|event| telemetry::is_run_progress(event))
+            .cloned()
+            .collect()
+    }
+
+    /// Once a run has reported its video peer lost it is stopping for a rebuild, and nothing it
+    /// reports after that is progress policy may act on: a late answer callback's `SdpObserved`
+    /// moved a `Reattaching` session to `Signaling`, where the scheduled rebuild never ran, and a
+    /// late `Recovered` cleared the retry. Losses and diagnostics still pass.
+    #[test]
+    fn a_run_that_reported_the_video_peer_lost_reports_no_further_progress() {
+        let (observer, output) = observer_fixture();
+        observer.telemetry.event(CandidateEvent::RecoveryExhausted {
+            peer: PeerConnection::Video,
+            attempts: 3,
+        });
+        for event in progress_events() {
+            observer.telemetry.event(event);
+        }
+        assert_eq!(progress_in(&output), Vec::new());
+        observer.telemetry.event(CandidateEvent::Disconnected);
+        assert!(output
+            .lock()
+            .unwrap()
+            .events
+            .contains(&CandidateEvent::Disconnected));
+
+        // An exhausted audio peer does not end the run.
+        let (observer, output) = observer_fixture();
+        observer.telemetry.event(CandidateEvent::RecoveryExhausted {
+            peer: PeerConnection::Audio,
+            attempts: 3,
+        });
+        for event in progress_events() {
+            observer.telemetry.event(event);
+        }
+        assert_eq!(progress_in(&output), progress_events());
+    }
+
+    /// A rebuild replaces the run while its worker can still report, into the queue the new run
+    /// shares. The old run's progress, queued since policy's last drain or reported during
+    /// teardown, must not reach policy once it has marked the replacement attached: a stale
+    /// `FirstFrame` would mark playback ready before the new run presented anything. The new
+    /// run's own progress still arrives.
+    #[test]
+    fn a_retired_run_s_progress_never_reaches_the_replacement() {
+        let (old, output) = observer_fixture();
+        old.telemetry.event(CandidateEvent::PeerConnected {
+            peer: PeerConnection::Video,
+        });
+        old.telemetry.retire();
+        old.telemetry.event(CandidateEvent::FirstFrame);
+        old.telemetry.event(CandidateEvent::Recovered {
+            peer: PeerConnection::Video,
+        });
+        assert_eq!(progress_in(&output), Vec::new());
+
+        let replacement = CandidateTelemetry {
+            retired: Arc::new(AtomicBool::new(false)),
+            ..old.telemetry.clone()
+        };
+        replacement.event(CandidateEvent::FirstFrame);
+        assert_eq!(progress_in(&output), vec![CandidateEvent::FirstFrame]);
     }
 
     /// A scanout-timed frame is attributed to the presentation adapter, a submit-timed one is not.
