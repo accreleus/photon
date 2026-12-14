@@ -6027,15 +6027,27 @@ impl Player {
                 return;
             }
         }
+        // A 401 seen during the launch (#109) is why it never came up, and the only cure is to
+        // sign in again. It stays the reason shown, not retryable, rather than the stall it
+        // caused being reported as something another attempt could fix.
+        let sign_in = self
+            .state
+            .problem
+            .clone()
+            .filter(|problem| problem.kind == ProblemKind::Authentication);
         // A launch held up by a takeover refusal (amendment 42) ends here without releasing the
         // session, which "keeps running": the host refused this device's peer, not the session.
         if self.takeover_retry.iter().any(Option::is_some) {
             self.watchdog.fired = true;
-            let mut problem = PlayerProblem::new(
-                ProblemKind::TakeoverRateLimited,
-                format!("{detail} after the host refused to hand the stream over to this device"),
-                true,
-            );
+            let mut problem = sign_in.unwrap_or_else(|| {
+                PlayerProblem::new(
+                    ProblemKind::TakeoverRateLimited,
+                    format!(
+                        "{detail} after the host refused to hand the stream over to this device"
+                    ),
+                    true,
+                )
+            });
             problem.launch_failure = Some(LaunchFailure {
                 stage,
                 detail,
@@ -6043,9 +6055,27 @@ impl Player {
             });
             return self.end_stream_locally(problem);
         }
-        // A watchdog timeout: a different host, a settled queue or a transient stall could all
-        // make the next attempt work.
-        self.fail_launch(stage, detail, true);
+        let Some(mut sign_in) = sign_in else {
+            // A watchdog timeout: a different host, a settled queue or a transient stall could
+            // all make the next attempt work.
+            return self.fail_launch(stage, detail, true);
+        };
+        self.fail_launch(stage, detail, false);
+        // The teardown published its own launch failure over the 401. Put the 401 back, carrying
+        // the stage attribution, unless the release raised update-required: that one is the
+        // actionable cause (see `fail_launch_with_kind`).
+        if let Some(failed) = self
+            .state
+            .problem
+            .as_ref()
+            .filter(|problem| problem.kind != ProblemKind::Compatibility)
+        {
+            sign_in.launch_failure = failed.launch_failure.clone();
+            if self.release_retry_note {
+                sign_in.message.push_str(RELEASE_RETRY_NOTE);
+            }
+            self.set_problem(sign_in);
+        }
     }
 
     /// End the launch with a stage-attributed failure, releasing the server slot.
@@ -8156,10 +8186,7 @@ impl Player {
         // Still in progress: `retry_terminal_cleanup` picks it up on the next heartbeat. Say so,
         // rather than letting the message imply the session was released (POL-22).
         if outcome == Some(ServerRelease::Retrying) {
-            problem.message = format!(
-                "{} (the session has not been torn down yet; the release is still being retried)",
-                problem.message
-            );
+            problem.message = format!("{}{RELEASE_RETRY_NOTE}", problem.message);
             self.release_retry_note = true;
         }
         // The failure is the base problem — it is why the session ended — and is published
@@ -8621,6 +8648,11 @@ impl Player {
         }
     }
 }
+
+/// Appended to a failure whose server release is still being retried, so the message does not
+/// imply the session was released (POL-22).
+const RELEASE_RETRY_NOTE: &str =
+    " (the session has not been torn down yet; the release is still being retried)";
 
 /// The problem a control failure is reported as: the one mapping [`Player::record_control_failure`]
 /// publishes, and that a resource which keeps its own failure (P06-097) carries without publishing.
