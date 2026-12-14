@@ -8850,6 +8850,27 @@ fn update_required_on_a_retried_release_outranks_a_standing_401() {
     assert!(rig.player.check_invariants().is_empty());
 }
 
+/// An engine `Stop` that fails at the launch's expiry and again on the next heartbeat does not
+/// replace the sign-in problem the launch ended on with a retryable media one (#126).
+#[test]
+fn a_repeated_engine_stop_failure_keeps_the_401_a_launch_ended_on() {
+    let control = running_control();
+    let armed = control.armed.clone();
+    let mut rig = rig_awaiting_first_frame_with(control, quick_policy());
+    armed.lock().unwrap().session = Some(ControlFailure::Authentication);
+    rig.tick(300);
+    *rig.media.stop_failures.lock().unwrap() = 2;
+
+    rig.tick(20_000);
+    assert!(rig.phase().is_terminal(), "{:?}", rig.phase());
+    assert_eq!(rig.problem_kind(), Some(ProblemKind::Authentication));
+
+    rig.tick(20_500);
+    let problem = rig.player.state().problem.clone().expect("a problem");
+    assert_eq!(problem.kind, ProblemKind::Authentication, "{problem:?}");
+    assert!(!problem.retryable);
+}
+
 #[test]
 fn decoding_but_never_presenting_is_a_presentation_failure() {
     // Same phase, same silence on `FirstFrame` — but the engine is reporting decode samples, so
