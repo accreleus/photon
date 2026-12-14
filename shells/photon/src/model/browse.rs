@@ -550,9 +550,12 @@ impl AppModel {
             PaletteTarget::Game(app_id) if play => {
                 // The palette is gone; focus goes back to the lit nav item, so a refused launch
                 // (said in a toast) leaves the person where they were.
-                let id = elements::nav_item(self.route().destination());
-                self.want_focus = Some(FocusTarget::Element(id.to_owned()));
-                self.tile_play(app_id)?;
+                let nav = elements::nav_item(self.route().destination());
+                self.want_focus = Some(FocusTarget::Element(nav.to_owned()));
+                // Its Cancel comes back to the page under the palette: the tile that page
+                // remembers, else its lit nav item (U7, #106), never its Play.
+                let back = self.remembered_tile().unwrap_or_else(|| nav.to_owned());
+                self.pressing_play(Some(back), |model| model.tile_play(app_id))?;
             }
             PaletteTarget::Game(app_id) => {
                 self.navigate(Route::Game(app_id));
@@ -572,6 +575,21 @@ impl AppModel {
             }
         }
         Ok(())
+    }
+
+    /// The tile the route on screen remembers as focused last (a library or Search tile, a Home
+    /// rail's, a game page's More like this), if any.
+    fn remembered_tile(&self) -> Option<String> {
+        let route = self.route();
+        let id = match route {
+            Route::Home => self.home.focus.clone(),
+            _ => self.game.focus.get(&route).cloned(),
+        }?;
+        matches!(
+            elements::Target::parse(&id),
+            Some(elements::Target::Open(_) | elements::Target::HomeTile(..))
+        )
+        .then_some(id)
     }
 
     // --- the play history and the heartbeat ----------------------------------------------------

@@ -1131,11 +1131,16 @@ model's clock and holds the toast and the card; `loader_view.rs` draws them.
 - **Cancel** (the loader's button, Escape, a controller's B; the pilot's `end_session`): always-stop
   (core's launch cancel, then `Stop`, so a session the server created meanwhile is deleted too).
   Works from the press, before core's first publish. The loader goes at once and the frame comes
-  back where the launch was pressed (the model keeps the route it was pressed on, #106), on the
-  control that launched it: from the game's page, that page with Play focused; from a library or
-  search tile, that tile (its Play is drawn only on a focused or hovered tile); from Home, its Play or the tile; from the palette's ⌘Return, the
-  page under the palette (closed), focus on its lit nav item unless that page remembers a tile.
-  The cancelled session ending later moves nothing.
+  back where the launch was pressed (the model keeps the route it was pressed on and the control
+  that launched it, from the press through a press waiting for a cancelled session to end, #106):
+  from the game's page, that page with Play focused; from a library, search or More like this
+  tile, that tile (its Play is drawn only on a focused or hovered tile); from Home, its Play or
+  the tile; from a controller's X, the tile or stage it was pressed on, or the game page's Play;
+  from My sessions' Resume, that row's Resume while the row is still there; from the palette's
+  ⌘Return, the page under the palette (closed), focus on its lit nav item unless that page
+  remembers a tile. A game page whose game left the library meanwhile is not brought back: the
+  frame stays where the history fell back to, focus on a control drawn there (what the page
+  remembers, else its lit nav item). The cancelled session ending later moves nothing.
   Play pressed while it is still ending shows the loader and launches once it has gone.
 - **A sign-out or another server** drops every launch, toast and card.
 - **Refusals** are toasts over the page (design language §3.2 Toast: level 2, 384 pt wide, the
@@ -1410,8 +1415,8 @@ pilot) and names the control focus goes to in it.
   session (core's `ReattachTo`: the record is read again, then a fresh token from
   `POST /v1/sessions/{id}/signaling-token`, and no second launch), under the U7 loader. Its
   Cancel (Escape, B) lets go on this Mac only (core's `Detach`: media and input torn down, no
-  `DELETE`), back where it was pressed (Home's Continue playing, or the game's page), where it can
-  still be continued: a stray Escape never ends a game running for an hour; ending it is End
+  `DELETE`), back where it was pressed (Home's Continue playing, the game's page, or My sessions'
+  Resume), where it can still be continued: a stray Escape never ends a game running for an hour; ending it is End
   session's. Two live sessions: Home offers the newest, a game page its own. A session
   whose stop core confirmed (`Stopped`) is not offered again from a list read before it; a fresh
   list from the server that still lists it wins. The list is asked for again every 30 s while Home

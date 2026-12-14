@@ -1435,17 +1435,8 @@ impl AppModel {
     /// page's own (a library tile, a game page control): Back gives focus back to it.
     pub(super) fn note_route_focus(&mut self, id: &str) {
         let route = self.route();
-        // A tile's Play keeps the tile as the place to come back to, as on Home: the Play is
-        // drawn only on a focused or hovered tile (#106).
-        let tile = match elements::Target::parse(id) {
-            Some(elements::Target::Launch(app_id))
-                if matches!(route, Route::Library | Route::Search) =>
-            {
-                Some(elements::app_open(app_id))
-            }
-            _ => None,
-        };
-        let id = tile.as_deref().unwrap_or(id);
+        let id = pressed_control(id);
+        let id = id.as_str();
         let ours = match route {
             Route::Library | Route::Search => id.starts_with("library.app."),
             // The panel's rows close with it: never a place to come back to.
@@ -1493,6 +1484,21 @@ impl AppModel {
     /// A new runtime: nothing of a game page carries over from another server.
     pub(super) fn reset_game(&mut self) {
         self.game = GameUi::default();
+    }
+}
+
+/// The control a press on `id` leaves focus on, to come back to (#106): a tile's Play is its tile
+/// (a library, Home rail or More like this tile: the Play is drawn only on a focused or hovered
+/// tile), the launch options' Play the page's Play (the panel closes with the launch); any other
+/// control itself.
+pub(super) fn pressed_control(id: &str) -> String {
+    match elements::Target::parse(id) {
+        Some(elements::Target::Launch(app_id)) => elements::app_open(app_id),
+        Some(elements::Target::HomeTileLaunch(kind, app_id)) => elements::home_tile(kind, app_id),
+        Some(elements::Target::Fixed(elements::GAME_OPTIONS_LAUNCH)) => {
+            elements::GAME_LAUNCH.to_owned()
+        }
+        _ => id.to_owned(),
     }
 }
 

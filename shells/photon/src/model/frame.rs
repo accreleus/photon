@@ -233,6 +233,21 @@ impl AppModel {
         );
     }
 
+    /// Whether `route` is still one the frame can show: not a game page whose app has left the
+    /// loaded library (what [`Self::prune_history`] drops).
+    pub(super) fn route_in_library(&self, route: Route) -> bool {
+        let Route::Game(app_id) = route else {
+            return true;
+        };
+        let Some(runtime) = self.runtime() else {
+            return true;
+        };
+        match &runtime.snapshot().state.library {
+            LibraryState::Ready { items, .. } => items.iter().any(|item| item.id == app_id),
+            _ => true,
+        }
+    }
+
     /// Start a fresh history on [`START_ROUTE`]: a new server, a new sign-in.
     pub(super) fn reset_navigation(&mut self) {
         self.history = History::new(START_ROUTE);
@@ -351,6 +366,13 @@ impl AppModel {
     /// element, and the automation driver's click on a frame element. Refused for an id the frame
     /// does not draw now.
     pub fn activate(&mut self, id: &str) -> Result<(), String> {
+        // A Play pressed here: its Cancel gives focus back to the control pressed (#106).
+        let pressed = super::game::pressed_control(id);
+        self.pressing_play(Some(pressed), |model| model.activate_element(id))
+    }
+
+    /// [`Self::activate`], the press itself.
+    fn activate_element(&mut self, id: &str) -> Result<(), String> {
         // The HUD's chords and menu items: not elements on the screen (`model::session_hud`).
         match id {
             elements::HUD_SUMMON => return self.hud_summon(),

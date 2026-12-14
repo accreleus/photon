@@ -342,6 +342,7 @@ impl AppModel {
         let runtime = self.runtime().ok_or_else(|| "no runtime".to_owned())?;
         self.life.summary = None;
         self.live.launched.set(true);
+        self.live.presses.set(self.live.presses.get() + 1);
         self.live.launch_held.set(true);
         let snapshot = runtime.snapshot();
         self.live.launching.set(Some((
