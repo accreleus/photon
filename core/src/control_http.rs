@@ -24,7 +24,9 @@
 //! An HTTP error *status* is a normal response, not an `Err`. Only a transport-level failure
 //! (DNS, connect, TLS, timeout) is [`ApiError::Transport`], and [`ControlTransport::last_failure`]
 //! says whether it was a refused certificate or an unreachable server: the fix for the first is a
-//! trust decision, for the second a retry.
+//! trust decision, for the second a retry. A response whose status arrived but whose body was
+//! lost is still the server answering: an error status comes back as that status without its
+//! body, a success status as [`ApiError::Decode`].
 
 // In the browser build (#23) the blocking transport and the certificate review are compiled out
 // (the browser's own trust decides there); the types the shell names stay, and what only those
@@ -242,7 +244,7 @@ impl HttpTransport for ControlTransport {
         ) {
             Ok(response) => response,
             Err(SendError::Transport(failure)) => return Err(self.record(failure)),
-            Err(SendError::TooLarge(message)) => {
+            Err(SendError::TooLarge(message) | SendError::BodyLost(message)) => {
                 // The server answered, so the connection is not what failed.
                 self.clear_failure();
                 return Err(ApiError::Decode(message));
@@ -273,10 +275,14 @@ impl ControlTransport {
 /// Why [`send`] produced no response.
 #[cfg(not(target_family = "wasm"))] // blocking reqwest has no browser backend (#23)
 enum SendError {
-    /// Below HTTP: DNS, connect, TLS, timeout, or the connection failing mid-body.
+    /// Below HTTP: DNS, connect, TLS, timeout. Also the connection failing mid-body, until
+    /// [`send`] knows a status arrived.
     Transport(TransportFailure),
     /// The body grew past the caller's cap while it was being read.
     TooLarge(String),
+    /// A success status arrived but its body could not be read. The server answered, so this is
+    /// not an unreachable server.
+    BodyLost(String),
 }
 
 /// Execute one request against `base` and read the response, at most `max_body_bytes` of body.
@@ -323,7 +329,20 @@ fn send(
                 .map(|value| (name.as_str().to_owned(), value.to_owned()))
         })
         .collect();
-    let body = read_capped(response, max_body_bytes)?;
+    let body = match read_capped(response, max_body_bytes) {
+        Ok(body) => body,
+        // The status line and headers arrived, so the server answered; only its body was lost
+        // (stalled, truncated, reset). An error status is the answer by itself: hand it back
+        // without the body, so a `503` reads as the server failing, not as an unreachable one.
+        Err(SendError::Transport(_)) if status >= 400 => Vec::new(),
+        Err(SendError::Transport(failure)) => {
+            return Err(SendError::BodyLost(format!(
+                "the server answered {status} but its response could not be read: {}",
+                failure.message()
+            )))
+        }
+        Err(error) => return Err(error),
+    };
     let mut http = HttpResponse::new(status, body);
     http.headers = headers;
     Ok(http)
@@ -661,7 +680,9 @@ impl HttpTransport for OfferTransport {
             match error {
                 SendError::Transport(failure) => ApiError::Transport(failure.message().to_owned()),
                 // Reported as a refusal, not as an unreachable server: it answered.
-                SendError::TooLarge(message) => ApiError::Decode(message),
+                SendError::TooLarge(message) | SendError::BodyLost(message) => {
+                    ApiError::Decode(message)
+                }
             }
         })
     }

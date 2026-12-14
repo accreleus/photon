@@ -38,10 +38,10 @@ use quasar_client_core::media_candidate::{
     SdpRole, SystemMeasurementClock, TrackKind,
 };
 use quasar_client_core::player::{
-    Account, CancellationToken, ControlFailure, ControlPlane, HealthSample, HighlightItem,
-    LaunchIntent, LaunchResult, LibraryItem, PlaybackPhase, Player, PlayerAction, ProfileOption,
-    ServerSessionState, SessionRecord, SessionToken, SignInResult, SignalingCoordinates,
-    StreamDescription, StreamTelemetry,
+    Account, CancellationToken, ControlFailure, ControlPlane, ControlReach, HealthSample,
+    HighlightItem, LaunchIntent, LaunchResult, LibraryItem, PlaybackPhase, Player, PlayerAction,
+    ProfileOption, ServerSessionState, SessionRecord, SessionToken, SignInResult,
+    SignalingCoordinates, StreamDescription, StreamTelemetry,
 };
 use quasar_client_core::wire::{CodecSignature, MediaSignature, SdpSignature};
 use uuid::Uuid;
@@ -422,6 +422,7 @@ impl ControlPlane for FakeControl {
                 message: "the control plane is busy".into(),
                 retryable: true,
                 retry_after_secs: None,
+                reach: ControlReach::Answered,
             });
         }
         log.released.push(session_id);

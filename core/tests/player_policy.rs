@@ -23,8 +23,8 @@ use quasar_client_core::media_candidate::{
 };
 use quasar_client_core::player::{
     microphone_still_present, next_playback_phase, AuthenticationState, ControlFailure,
-    ControlPlane, HealthSample, HighlightItem, HighlightReason, HighlightsState, HostHold,
-    LaunchFailure, LaunchIntent, LaunchPolicy, LaunchResult, LaunchStage, LibraryItem,
+    ControlPlane, ControlReach, HealthSample, HighlightItem, HighlightReason, HighlightsState,
+    HostHold, LaunchFailure, LaunchIntent, LaunchPolicy, LaunchResult, LaunchStage, LibraryItem,
     LibraryItemKind, LibraryState, PlaybackEvent, PlaybackPhase, Player, PlayerAction, PlayerCodec,
     ProblemKind, ProfileOption, ProfilesState, ServerSessionState, SessionEndReason, SessionRecord,
     SessionToken, SignInResult, SignalingCoordinates, StreamDescription, StreamTelemetry,
@@ -281,6 +281,15 @@ impl FakeControl {
         for state in states {
             self.sessions.push_back(Ok(record(state)));
         }
+        self
+    }
+
+    /// Answer the next session polls with `reads`, in order.
+    fn with_session_reads(
+        mut self,
+        reads: impl IntoIterator<Item = Result<SessionRecord, ControlFailure>>,
+    ) -> Self {
+        self.sessions.extend(reads);
         self
     }
 
@@ -2131,6 +2140,7 @@ fn a_mint_refused_while_the_control_plane_restarts_leaves_no_problem_once_it_pla
         message: "server error 503 (agent_not_connected)".into(),
         retryable: true,
         retry_after_secs: None,
+        reach: ControlReach::Answered,
     });
     rig.tick(2_600);
     assert!(armed.lock().unwrap().mint.is_none(), "the mint consumed it");
@@ -2159,6 +2169,41 @@ fn a_mint_refused_while_the_control_plane_restarts_leaves_no_problem_once_it_pla
     }
     assert_eq!(rig.phase(), PlaybackPhase::Playing);
     assert_eq!(rig.problem_kind(), None, "the answered poll clears it");
+}
+
+#[test]
+fn a_mint_error_is_not_replaced_by_a_generic_server_failure() {
+    // A transient mint failure during a re-attach, then a record that reads `failed` with no
+    // message: the generic "could not run this session" says less than the problem already shown,
+    // and a mint's error is not a poll's stale one, so it stays.
+    let mut control = running_control();
+    control.sessions.clear();
+    control
+        .sessions
+        .extend((0..40).map(|_| Ok(record(ServerSessionState::Running))));
+    let armed = control.armed.clone();
+    let mut rig = Rig::signed_in(control);
+    rig.play();
+    rig.media.emit([CandidateEvent::Disconnected]);
+    rig.tick(2_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reattaching);
+    armed.lock().unwrap().mint = Some(ControlFailure::other(
+        "server error 503 (agent_not_connected)",
+        true,
+    ));
+    rig.tick(2_600);
+    assert_eq!(rig.problem_kind(), Some(ProblemKind::Control));
+    armed
+        .lock()
+        .unwrap()
+        .session_reads
+        .push_back(Ok(record(ServerSessionState::Failed)));
+    rig.tick(2_700);
+    let problem = rig.player.state().problem.clone().expect("a problem");
+    assert!(
+        problem.message.contains("agent_not_connected"),
+        "the mint's error, not the generic failure: {problem:?}"
+    );
 }
 
 #[test]
@@ -3417,6 +3462,7 @@ fn agent_not_connected() -> ControlFailure {
         message: "agent_not_connected".into(),
         retryable: true,
         retry_after_secs: None,
+        reach: ControlReach::Answered,
     }
 }
 
@@ -6029,6 +6075,7 @@ fn a_status_poll_that_fails_once_raises_a_problem_the_next_answer_clears() {
         message: "server error 503 (agent_not_connected)".into(),
         retryable: true,
         retry_after_secs: None,
+        reach: ControlReach::Answered,
     }));
     control
         .sessions
@@ -6060,6 +6107,7 @@ fn a_status_poll_refused_for_good_keeps_its_problem() {
         message: "refused".into(),
         retryable: false,
         retry_after_secs: None,
+        reach: ControlReach::Answered,
     }));
     control
         .sessions
@@ -9015,7 +9063,7 @@ fn a_declined_launch_is_rejected_not_failed() {
         ),
         (ControlFailure::QuotaExceeded, PlaybackPhase::Rejected),
         (
-            ControlFailure::other("the control plane is unreachable", true),
+            ControlFailure::unreachable("the control plane is unreachable"),
             PlaybackPhase::Failed,
         ),
     ] {
@@ -9287,11 +9335,11 @@ fn a_cold_start_is_not_failed_for_being_slow() {
 }
 
 #[test]
-fn a_booting_host_extends_the_rung_that_is_actually_waiting() {
+fn a_booting_host_holds_the_rung_that_is_actually_waiting() {
     // The client attaches as soon as the server reports `assigned`, so by the time the state
     // reads `starting` it has already left admission and is sitting in `Connecting` waiting for
-    // an offer from a host that is still coming up. The grace has to land on *that* rung — giving
-    // it to admission alone would excuse the one stage that was never the one waiting.
+    // an offer from a host that is still coming up. The wait has to hold *that* rung — holding
+    // admission alone would excuse the one stage that was never the one waiting.
     let mut rig = Rig::signed_in(
         FakeControl::new()
             .with_launch(Ok(LaunchResult {
@@ -9313,17 +9361,762 @@ fn a_booting_host_extends_the_rung_that_is_actually_waiting() {
         "the client attaches at assigned, before the host has finished booting"
     );
 
-    // Well past the bare 10s signaling budget, but inside 10s + the boot grace.
-    rig.tick(60_000);
-    assert!(
-        launch_failure(&rig).is_none(),
-        "a host reported as starting must not have its signaling rung failed for booting"
-    );
+    // Far past the bare 10s signaling budget, inside the server's 90s start watchdog plus the
+    // client's margin (240s from the first hold).
+    let mut now = 1_000;
+    while now < 230_000 {
+        now += 10_000;
+        rig.tick(now);
+        assert!(
+            launch_failure(&rig).is_none(),
+            "a host reported as starting must not have its signaling rung failed at {now}ms"
+        );
+    }
 
     // Still finite: a server wedged in `starting` eventually expires.
-    rig.tick(400_000);
-    let failure = launch_failure(&rig).expect("the extended budget still expires");
+    while now < 260_000 && launch_failure(&rig).is_none() {
+        now += 10_000;
+        rig.tick(now);
+    }
+    let failure = launch_failure(&rig).expect("the server-held wait still has a ceiling");
     assert_eq!(failure.stage, LaunchStage::Signaling);
+    assert!(
+        failure.detail.contains("still preparing the host"),
+        "the ceiling, not the dead-connection guard: {}",
+        failure.detail
+    );
+}
+
+#[test]
+fn a_fresh_build_that_sits_in_assigned_for_a_minute_still_launches() {
+    // A declined adoption: the server keeps the session `assigned` while the old runtime exits
+    // (up to 90s), then `starting`, then `running` (amendment 106). The client attached at
+    // `assigned`; its 30s signaling rung must not end a launch the server is still completing.
+    let mut rig = Rig::signed_in(
+        FakeControl::new()
+            .with_launch(Ok(LaunchResult {
+                session: record(ServerSessionState::Assigned),
+                signaling: signaling(),
+                webtransport: None,
+            }))
+            .with_sessions(std::iter::repeat_n(ServerSessionState::Assigned, 13))
+            .with_sessions(std::iter::repeat_n(ServerSessionState::Starting, 3)),
+    );
+    rig.launch();
+    let mut now = 1_000;
+    rig.tick(now);
+    assert_eq!(rig.phase(), PlaybackPhase::Connecting);
+    // 60s in `assigned`, then 15s in `starting`.
+    for _ in 0..15 {
+        now += 5_000;
+        rig.tick(now);
+        assert!(
+            launch_failure(&rig).is_none(),
+            "a server-held wait failed at {now}ms: {:?}",
+            launch_failure(&rig)
+        );
+        assert!(!rig.phase().is_terminal());
+    }
+    // `running`: the host is up and the media path completes.
+    now += 5_000;
+    rig.tick(now);
+    rig.media.emit_playing();
+    now += 1_000;
+    rig.tick(now);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    assert!(launch_failure(&rig).is_none());
+}
+
+#[test]
+fn a_server_held_wait_ends_with_the_server_stopping_the_session() {
+    // `stopping` ends the wait (amendment 106): the launch is abandoned with the server's end,
+    // not reported as a client watchdog failure. A poll that failed during the wait must not hide
+    // that end: the server's reason (a revoked entitlement) is what the user is told.
+    let revoked = |state| SessionRecord {
+        end_reason: Some(SessionEndReason::EntitlementRevoked),
+        ..record(state)
+    };
+    let mut rig = Rig::signed_in(
+        FakeControl::new()
+            .with_launch(Ok(LaunchResult {
+                session: record(ServerSessionState::Assigned),
+                signaling: signaling(),
+                webtransport: None,
+            }))
+            .with_sessions(std::iter::repeat_n(ServerSessionState::Assigned, 3))
+            .with_session_reads([
+                Err(ControlFailure::other("the control plane hiccuped", true)),
+                Ok(revoked(ServerSessionState::Stopping)),
+                Ok(revoked(ServerSessionState::Stopped)),
+            ]),
+    );
+    rig.launch();
+    let mut now = 1_000;
+    for _ in 0..10 {
+        rig.tick(now);
+        now += 5_000;
+        if rig.phase().is_terminal() {
+            break;
+        }
+    }
+    assert_eq!(
+        rig.phase(),
+        PlaybackPhase::Stopped,
+        "the server ending the session ends the launch with the server's end"
+    );
+    assert!(
+        launch_failure(&rig).is_none(),
+        "the server's end is not a client watchdog failure: {:?}",
+        launch_failure(&rig)
+    );
+    assert_eq!(
+        rig.player.state().session_end_reason,
+        Some(SessionEndReason::EntitlementRevoked)
+    );
+    assert_eq!(
+        rig.problem_kind(),
+        Some(ProblemKind::SessionEnded),
+        "the revocation notice, not the stale poll error: {:?}",
+        rig.player.state().problem
+    );
+}
+
+fn held_launch(control: FakeControl) -> Rig {
+    let mut rig = Rig::signed_in(control.with_launch(Ok(LaunchResult {
+        session: record(ServerSessionState::Assigned),
+        signaling: signaling(),
+        webtransport: None,
+    })));
+    rig.launch();
+    rig
+}
+
+fn unreachable_server() -> ControlFailure {
+    ControlFailure::unreachable("the control plane is unreachable")
+}
+
+#[test]
+fn one_failed_poll_after_a_heartbeat_gap_does_not_end_a_held_launch() {
+    // A suspended app resumes 50s later; its first poll fails. One failed read after a gap is no
+    // evidence of a dead connection.
+    let mut rig = held_launch(
+        FakeControl::new()
+            .with_sessions([ServerSessionState::Assigned])
+            .with_session_failures(1, unreachable_server())
+            .with_sessions(std::iter::repeat_n(ServerSessionState::Assigned, 8)),
+    );
+    rig.tick(1_000);
+    rig.tick(51_000);
+    rig.tick(52_000);
+    rig.tick(57_000);
+    assert!(
+        launch_failure(&rig).is_none(),
+        "a healthy launch ended: {:?}",
+        launch_failure(&rig)
+    );
+    assert!(!rig.phase().is_terminal());
+}
+
+#[test]
+fn a_failed_poll_before_a_suspend_does_not_end_a_held_launch_on_resume() {
+    // The last poll before the app was suspended failed; on resume the guard must wait for a
+    // fresh read rather than fire on the stale failure before polling at all.
+    let mut rig = held_launch(
+        FakeControl::new()
+            .with_sessions([ServerSessionState::Assigned])
+            .with_session_failures(1, unreachable_server())
+            .with_sessions(std::iter::repeat_n(ServerSessionState::Assigned, 8)),
+    );
+    rig.tick(1_000);
+    rig.tick(2_000);
+    rig.tick(62_000);
+    rig.tick(63_000);
+    assert!(
+        launch_failure(&rig).is_none(),
+        "a healthy launch ended: {:?}",
+        launch_failure(&rig)
+    );
+    assert!(!rig.phase().is_terminal());
+}
+
+#[test]
+fn a_server_asking_for_patience_is_not_a_dead_connection() {
+    // A `429` with `Retry-After` is the server answering: it is contact, not silence.
+    let mut rig = held_launch(
+        FakeControl::new()
+            .with_sessions([ServerSessionState::Assigned])
+            .with_session_failures(
+                64,
+                ControlFailure::Other {
+                    message: "rate limited".into(),
+                    retryable: true,
+                    retry_after_secs: Some(5),
+                    reach: ControlReach::Answered,
+                },
+            ),
+    );
+    let mut now = 1_000;
+    while now < 120_000 {
+        rig.tick(now);
+        assert!(
+            launch_failure(&rig).is_none(),
+            "a rate-limited poll ended the launch at {now}ms: {:?}",
+            launch_failure(&rig)
+        );
+        now += 5_000;
+    }
+}
+
+#[test]
+fn a_held_guard_during_a_takeover_ends_the_launch_locally() {
+    // Once a takeover retry has gone out (amendment 42), the session "keeps running" on the host:
+    // a server-held guard ends the launch locally, as the takeover timeout does, and never
+    // releases the session.
+    let mut rig = held_launch(
+        FakeControl::new()
+            .with_sessions([ServerSessionState::Assigned])
+            .with_session_failures(64, unreachable_server()),
+    );
+    rig.tick(100);
+    rig.media.emit([CandidateEvent::SdpObserved {
+        peer: PeerConnection::Video,
+        role: SdpRole::HostOffer,
+        signature: video_signature("H264"),
+    }]);
+    rig.tick(200);
+    rate_limited(&mut rig, PeerConnection::Video, 300);
+    let mut now = 300;
+    while now < 120_000 && !rig.phase().is_terminal() {
+        now += 5_000;
+        rig.tick(now);
+    }
+    let problem = rig.player.state().problem.clone().expect("a problem");
+    assert_eq!(
+        problem.kind,
+        ProblemKind::TakeoverRateLimited,
+        "{problem:?}"
+    );
+    assert!(
+        problem
+            .launch_failure
+            .as_ref()
+            .is_some_and(|failure| failure.detail.contains("lost contact")),
+        "{problem:?}"
+    );
+    assert!(
+        rig.control.lock().unwrap().stops.is_empty(),
+        "the session keeps running (amendment 42), so it is not released"
+    );
+}
+
+#[test]
+fn reattach_exhaustion_does_not_end_a_launch_the_server_still_holds() {
+    // A WebRTC attach made while the server still reports `assigned` (a WebTransport fallback
+    // after `session_not_ready`, say) keeps closing with `4409`. The reattach ladder running out
+    // must not end the launch: the server's state, the dead-connection guard or the ceiling does.
+    let mut rig = held_launch(
+        FakeControl::new().with_sessions(std::iter::repeat_n(ServerSessionState::Assigned, 400)),
+    );
+    let mut now = 1_000;
+    rig.tick(now);
+    while now < 120_000 {
+        rig.media
+            .emit([CandidateEvent::CloseObserved { code: 4409 }]);
+        now += 1_000;
+        rig.tick(now);
+        assert!(
+            launch_failure(&rig).is_none(),
+            "the ladder ended a server-held launch at {now}ms: {:?}",
+            launch_failure(&rig)
+        );
+        assert!(rig.control.lock().unwrap().stops.is_empty());
+    }
+    assert!(
+        rig.control.lock().unwrap().mints > 5,
+        "the attach stays pending and keeps retrying"
+    );
+    // Still finite: the server-held ceiling ends a server wedged in `assigned`.
+    while now < 300_000 && launch_failure(&rig).is_none() {
+        rig.media
+            .emit([CandidateEvent::CloseObserved { code: 4409 }]);
+        now += 1_000;
+        rig.tick(now);
+    }
+    let failure = launch_failure(&rig).expect("the server-held wait still has a ceiling");
+    assert!(
+        failure.detail.contains("still preparing the host"),
+        "{}",
+        failure.detail
+    );
+}
+
+#[test]
+fn a_dead_server_connection_still_fails_a_server_held_launch() {
+    // The hold trusts the server's lifecycle state; with no successful read the client can no
+    // longer learn it, so a guard (45s of silence) still ends the launch.
+    let mut rig = Rig::signed_in(
+        FakeControl::new()
+            .with_launch(Ok(LaunchResult {
+                session: record(ServerSessionState::Assigned),
+                signaling: signaling(),
+                webtransport: None,
+            }))
+            .with_sessions([ServerSessionState::Assigned])
+            .with_session_failures(
+                64,
+                ControlFailure::Other {
+                    message: "the control plane is unreachable".into(),
+                    retryable: true,
+                    retry_after_secs: None,
+                    reach: ControlReach::Unanswered,
+                },
+            ),
+    );
+    rig.launch();
+    // The last successful read lands at 1s; the first failed one at 6s.
+    rig.tick(1_000);
+    let mut now = 1_000;
+    while now < 46_000 {
+        now += 5_000;
+        rig.tick(now);
+        assert!(
+            launch_failure(&rig).is_none(),
+            "failed inside the guard at {now}ms: {:?}",
+            launch_failure(&rig)
+        );
+    }
+    now += 5_000;
+    rig.tick(now);
+    let failure = launch_failure(&rig).expect("a dead server connection fails the launch");
+    assert_eq!(failure.stage, LaunchStage::Signaling);
+    assert!(
+        failure.detail.contains("lost contact with the server"),
+        "{}",
+        failure.detail
+    );
+}
+
+#[test]
+fn a_hung_control_plane_still_hits_the_hold_ceiling() {
+    // A control plane that answers, but so slowly that each heartbeat blocks on its requests (a
+    // poll and a mint, 30 s each): the heartbeats land a minute apart. The spacing must not hold
+    // the ceiling off; it is measured from the hold's start on the monotonic clock.
+    let mut rig = held_launch(
+        FakeControl::new().with_sessions(std::iter::repeat_n(ServerSessionState::Assigned, 64)),
+    );
+    let mut now = 1_000;
+    rig.tick(now);
+    while now < 181_000 {
+        now += 60_000;
+        rig.tick(now);
+        assert!(
+            launch_failure(&rig).is_none(),
+            "failed inside the ceiling at {now}ms: {:?}",
+            launch_failure(&rig)
+        );
+    }
+    while now < 361_000 && launch_failure(&rig).is_none() {
+        now += 60_000;
+        rig.tick(now);
+    }
+    let failure = launch_failure(&rig).expect("long heartbeats still reach the hold ceiling");
+    assert!(
+        failure.detail.contains("still preparing the host"),
+        "{}",
+        failure.detail
+    );
+}
+
+#[test]
+fn a_hung_control_plane_with_unanswered_reads_still_loses_contact() {
+    // Every read times out, so every heartbeat is a minute late. The silence is counted by the
+    // reads that got no answer, not reset by the gaps they cause.
+    let mut rig = held_launch(
+        FakeControl::new()
+            .with_sessions([ServerSessionState::Assigned])
+            .with_session_failures(64, unreachable_server()),
+    );
+    let mut now = 1_000;
+    rig.tick(now);
+    while now < 241_000 && launch_failure(&rig).is_none() {
+        now += 60_000;
+        rig.tick(now);
+    }
+    let failure = launch_failure(&rig).expect("a hung control plane ends a held launch");
+    assert!(
+        failure.detail.contains("lost contact with the server"),
+        "{}",
+        failure.detail
+    );
+}
+
+#[test]
+fn a_server_that_recovers_on_the_deadline_heartbeat_is_read_before_it_is_judged() {
+    // The control plane comes back on the very heartbeat that reaches the silence deadline, and
+    // says the host is up. That answer is applied before the guard judges, so the launch goes on.
+    let mut rig = held_launch(
+        FakeControl::new()
+            .with_sessions([ServerSessionState::Assigned])
+            .with_session_failures(9, unreachable_server())
+            .with_sessions(std::iter::repeat_n(ServerSessionState::Running, 8)),
+    );
+    // Last answered read at 1s; unanswered ones at 6s..46s; the answer at 51s, 45s after the
+    // first unanswered read.
+    let mut now = 1_000;
+    rig.tick(now);
+    while now < 51_000 {
+        now += 5_000;
+        rig.tick(now);
+    }
+    assert!(
+        launch_failure(&rig).is_none(),
+        "the guard ended a launch the server had just answered for: {:?}",
+        launch_failure(&rig)
+    );
+    assert!(!rig.phase().is_terminal());
+    assert!(rig.control.lock().unwrap().stops.is_empty());
+}
+
+#[test]
+fn a_launch_the_server_runs_on_its_last_reattach_gets_a_fresh_ladder() {
+    // The WebRTC attach keeps closing while the server reports `assigned`; the server reports
+    // `running` while the ladder's last attempt is pending. Attempts against a host that was not
+    // up say nothing about it: one more failed attach must not exhaust the ladder and release the
+    // session the server has just started.
+    let control =
+        FakeControl::new().with_sessions(std::iter::repeat_n(ServerSessionState::Assigned, 400));
+    let armed = control.armed.clone();
+    let mut rig = held_launch(control);
+    let attempt = |rig: &Rig| {
+        rig.player
+            .state()
+            .session
+            .as_ref()
+            .map_or(0, |session| session.reconnect_attempt)
+    };
+    let mut now = 1_000;
+    rig.tick(now);
+    while attempt(&rig) < 5 && now < 300_000 {
+        if rig.phase() != PlaybackPhase::Reattaching {
+            rig.media
+                .emit([CandidateEvent::CloseObserved { code: 4409 }]);
+        }
+        now += 1_000;
+        rig.tick(now);
+    }
+    assert_eq!(attempt(&rig), 5, "the ladder's last attempt is pending");
+    assert_eq!(rig.phase(), PlaybackPhase::Reattaching);
+    assert!(launch_failure(&rig).is_none());
+
+    // The host is up.
+    armed
+        .lock()
+        .unwrap()
+        .session_reads
+        .extend((0..400).map(|_| Ok(record(ServerSessionState::Running))));
+    now += 1_000;
+    rig.tick(now);
+    // The pending attempt goes out, and that attach fails too.
+    while rig.phase() == PlaybackPhase::Reattaching && now < 400_000 {
+        now += 1_000;
+        rig.tick(now);
+    }
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 4409 }]);
+    now += 1_000;
+    rig.tick(now);
+    assert!(
+        launch_failure(&rig).is_none(),
+        "the spent ladder ended a launch the server runs: {:?}",
+        launch_failure(&rig)
+    );
+    assert!(!rig.phase().is_terminal());
+    assert!(rig.control.lock().unwrap().stops.is_empty());
+    assert_eq!(attempt(&rig), 1, "a fresh ladder once the server runs");
+}
+
+#[test]
+fn a_relay_outage_does_not_end_a_launch_the_server_still_holds() {
+    // `4500` (the relay to the host is down) during `assigned` puts the launch on the host-lost
+    // ladder. Running that ladder out must not end a launch the server still holds.
+    let mut rig = held_launch(
+        FakeControl::new().with_sessions(std::iter::repeat_n(ServerSessionState::Assigned, 400)),
+    );
+    let mut now = 1_000;
+    rig.tick(now);
+    while now < 120_000 {
+        rig.media
+            .emit([CandidateEvent::CloseObserved { code: 4500 }]);
+        now += 1_000;
+        rig.tick(now);
+        assert!(
+            launch_failure(&rig).is_none(),
+            "the host-lost ladder ended a server-held launch at {now}ms: {:?}",
+            launch_failure(&rig)
+        );
+        assert!(rig.control.lock().unwrap().stops.is_empty());
+    }
+    assert!(
+        rig.control.lock().unwrap().mints > 5,
+        "the attach stays pending and keeps retrying"
+    );
+    // Still finite: the server-held ceiling ends a server wedged in `assigned`.
+    while now < 300_000 && launch_failure(&rig).is_none() {
+        rig.media
+            .emit([CandidateEvent::CloseObserved { code: 4500 }]);
+        now += 1_000;
+        rig.tick(now);
+    }
+    let failure = launch_failure(&rig).expect("the server-held wait still has a ceiling");
+    assert!(
+        failure.detail.contains("still preparing the host"),
+        "{}",
+        failure.detail
+    );
+}
+
+#[test]
+fn a_rate_limit_without_retry_after_is_contact_not_silence() {
+    // A `429` (or a `5xx`) without `Retry-After` is still the server answering: only a request
+    // that got no response at all counts toward the dead-connection guard.
+    let mut rig = held_launch(
+        FakeControl::new()
+            .with_sessions([ServerSessionState::Assigned])
+            .with_session_failures(64, ControlFailure::other("rate limited", true)),
+    );
+    let mut now = 1_000;
+    while now < 120_000 {
+        rig.tick(now);
+        assert!(
+            launch_failure(&rig).is_none(),
+            "an answered poll ended the launch at {now}ms: {:?}",
+            launch_failure(&rig)
+        );
+        now += 5_000;
+    }
+}
+
+/// Tick a held launch every `step` ms from `now` until it fails or `until`; the time it ended.
+fn tick_until_failed(rig: &mut Rig, mut now: u64, step: u64, until: u64) -> u64 {
+    while now < until && launch_failure(rig).is_none() {
+        now += step;
+        rig.tick(now);
+    }
+    now
+}
+
+#[test]
+fn a_held_launch_in_a_pre_first_frame_ice_recovery_still_reaches_the_ceiling() {
+    // An ICE blip before the first frame puts the launch in `Reconnecting`. The server-held wait
+    // is judged in every phase before the first frame, so the ceiling still ends it, locally.
+    let mut rig = held_launch(
+        FakeControl::new().with_sessions(std::iter::repeat_n(ServerSessionState::Assigned, 400)),
+    );
+    rig.tick(1_000);
+    rig.media.emit([CandidateEvent::Interrupted {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(2_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+    let ended = tick_until_failed(&mut rig, 2_000, 5_000, 600_000);
+    let failure = launch_failure(&rig).expect("the ceiling ends a launch in `Reconnecting`");
+    assert!(ended <= 250_000, "ended at {ended}ms");
+    assert!(
+        failure.detail.contains("still preparing the host"),
+        "{}",
+        failure.detail
+    );
+    assert!(rig.phase().is_terminal());
+    assert!(
+        rig.control.lock().unwrap().stops.is_empty(),
+        "a launch the server still holds is the server's to end (ADR-0006): no DELETE"
+    );
+}
+
+#[test]
+fn a_relay_outage_on_the_silence_deadline_after_a_takeover_refusal_never_releases_the_session() {
+    // The host refused this device's peer (amendment 42), the control plane went silent, and a
+    // `4500` lands on the very heartbeat the silence guard trips. The `4500` clears the takeover
+    // retry before the guard is judged; the guard must still end the launch on this device only.
+    let mut rig = held_launch(
+        FakeControl::new()
+            .with_sessions([ServerSessionState::Assigned])
+            .with_session_failures(64, unreachable_server()),
+    );
+    rig.tick(100);
+    rig.media.emit([CandidateEvent::SdpObserved {
+        peer: PeerConnection::Video,
+        role: SdpRole::HostOffer,
+        signature: video_signature("H264"),
+    }]);
+    // The first unanswered read.
+    rig.tick(200);
+    rate_limited(&mut rig, PeerConnection::Video, 300);
+    let mut now = 300;
+    while now < 45_200 {
+        now += 5_000;
+        if now >= 45_200 {
+            rig.media
+                .emit([CandidateEvent::CloseObserved { code: 4500 }]);
+        }
+        rig.tick(now);
+    }
+    let failure = launch_failure(&rig).expect("the silence guard ends the launch");
+    assert!(
+        failure.detail.contains("lost contact"),
+        "{}",
+        failure.detail
+    );
+    assert!(rig.phase().is_terminal());
+    assert!(
+        rig.control.lock().unwrap().stops.is_empty(),
+        "the session keeps running for its other peer, and the server owns it: no DELETE"
+    );
+}
+
+#[test]
+fn silence_from_before_a_suspend_does_not_add_to_a_failed_read_after_the_resume() {
+    // Two unanswered reads, then the app is suspended for two minutes; the first read after the
+    // resume fails too. That is one blip after a resume, not 45s of silence.
+    let mut rig = held_launch(
+        FakeControl::new()
+            .with_sessions([ServerSessionState::Assigned])
+            .with_session_failures(400, unreachable_server()),
+    );
+    rig.tick(1_000);
+    rig.tick(2_000);
+    rig.tick(3_000);
+    rig.tick(123_000);
+    assert!(
+        launch_failure(&rig).is_none(),
+        "one failed read after a resume ended the launch: {:?}",
+        launch_failure(&rig)
+    );
+    // Silence accumulates again from the resume, and the guard still trips on it.
+    let mut now = 123_000;
+    while now < 167_000 {
+        now += 1_000;
+        rig.tick(now);
+        assert!(launch_failure(&rig).is_none(), "failed at {now}ms");
+    }
+    rig.tick(168_000);
+    let failure = launch_failure(&rig).expect("silence after the resume still trips the guard");
+    assert!(
+        failure.detail.contains("lost contact"),
+        "{}",
+        failure.detail
+    );
+    assert!(rig.control.lock().unwrap().stops.is_empty());
+}
+
+#[test]
+fn lost_contact_reports_the_last_concrete_failure() {
+    // A refused pin counts as no answer, and it is what the user can act on: the guard says so
+    // rather than only "lost contact".
+    let mut rig = held_launch(
+        FakeControl::new()
+            .with_sessions([ServerSessionState::Assigned])
+            .with_session_failures(
+                64,
+                ControlFailure::unreachable(
+                    "server certificate rejected: the presented leaf does not match the pin",
+                ),
+            ),
+    );
+    rig.tick(1_000);
+    tick_until_failed(&mut rig, 1_000, 5_000, 120_000);
+    let failure = launch_failure(&rig).expect("the guard ends the launch");
+    assert!(
+        failure.detail.contains("server certificate rejected"),
+        "{}",
+        failure.detail
+    );
+    assert!(rig.control.lock().unwrap().stops.is_empty());
+}
+
+#[test]
+fn a_refused_token_during_a_held_launch_ends_it_at_once() {
+    // A `401` on the session read: the token is dead, so the launch can never learn the server's
+    // state again. It ends now, as an authentication failure, not at the ceiling.
+    let mut rig = held_launch(
+        FakeControl::new()
+            .with_sessions([ServerSessionState::Assigned])
+            .with_session_failures(64, ControlFailure::Authentication),
+    );
+    rig.tick(1_000);
+    rig.tick(2_000);
+    let problem = rig.player.state().problem.clone().expect("a problem");
+    assert_eq!(problem.kind, ProblemKind::Authentication, "{problem:?}");
+    assert!(problem.launch_failure.is_some(), "{problem:?}");
+    assert!(rig.phase().is_terminal());
+    assert!(rig.control.lock().unwrap().stops.is_empty());
+}
+
+#[test]
+fn persistent_forbidden_reads_end_a_held_launch_with_the_refusal() {
+    // A `403` on the session read says nothing about the session's state: repeated, it is the
+    // same as silence, and the user is told the server refused.
+    let mut rig = held_launch(
+        FakeControl::new()
+            .with_sessions([ServerSessionState::Assigned])
+            .with_session_failures(
+                64,
+                ControlFailure::Other {
+                    message: "forbidden".into(),
+                    retryable: false,
+                    retry_after_secs: None,
+                    reach: ControlReach::Refused,
+                },
+            ),
+    );
+    rig.tick(1_000);
+    let ended = tick_until_failed(&mut rig, 1_000, 5_000, 120_000);
+    let failure = launch_failure(&rig).expect("persistent refusals end the launch");
+    assert!(ended < 60_000, "ended at {ended}ms");
+    assert!(failure.detail.contains("forbidden"), "{}", failure.detail);
+    assert!(rig.control.lock().unwrap().stops.is_empty());
+}
+
+#[test]
+fn an_absurd_server_start_timeout_does_not_disable_the_hold_ceiling() {
+    use quasar_client_core::player::lifecycle::{Budgets, Reconnectable};
+    use quasar_client_core::player::{RecordLaunch, SessionLifecycle};
+    let held = || SessionRecord {
+        launch: RecordLaunch {
+            lifecycle: Some(SessionLifecycle {
+                revision: 1,
+                generation: 1,
+                last_swap: None,
+                launch_phase: None,
+                ready_to_reveal: false,
+                reveal_reason: None,
+                needs_user: None,
+                end_reason: None,
+                failure_code: None,
+                reconnectable: Reconnectable {
+                    signaling: true,
+                    transport: false,
+                },
+                budgets: Budgets {
+                    start_timeout_s: u64::MAX,
+                    ..Budgets::default()
+                },
+            }),
+            ..RecordLaunch::default()
+        },
+        ..record(ServerSessionState::Starting)
+    };
+    let mut rig = held_launch(FakeControl::new().with_session_reads((0..400).map(|_| Ok(held()))));
+    rig.tick(1_000);
+    let ended = tick_until_failed(&mut rig, 1_000, 10_000, 3_600_000);
+    let failure = launch_failure(&rig).expect("the ceiling is clamped, not disabled");
+    assert!(ended <= 1_100_000, "ended at {ended}ms");
+    assert!(
+        failure.detail.contains("still preparing the host"),
+        "{}",
+        failure.detail
+    );
+    assert!(rig.control.lock().unwrap().stops.is_empty());
 }
 
 #[test]
@@ -9336,6 +10129,7 @@ fn a_capacity_refusal_with_a_backoff_lands_on_the_capacity_card() {
         message: "capacity_exhausted".into(),
         retryable: true,
         retry_after_secs: Some(30),
+        reach: ControlReach::Answered,
     })));
     rig.launch();
 
@@ -9354,6 +10148,7 @@ fn a_failure_without_a_backoff_hint_is_not_a_refusal() {
             message: "the control plane is unreachable".into(),
             retryable: true,
             retry_after_secs: None,
+            reach: ControlReach::Answered,
         },
         ControlFailure::other("bad gateway", false),
     ] {
@@ -9842,6 +10637,7 @@ fn problems_reach_the_bundle_as_they_were_raised() {
         message: "no capacity right now".into(),
         retryable: true,
         retry_after_secs: None,
+        reach: ControlReach::Answered,
     }));
     let mut rig = Rig::signed_in(control);
     rig.launch();
