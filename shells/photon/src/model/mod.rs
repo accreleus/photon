@@ -181,6 +181,10 @@ struct Live {
     /// pad's state then, so a button held into (and out of) the game cannot act on the frame,
     /// even when the session starts and ends between two polls (`model::frame`).
     launched: Cell<bool>,
+    /// Bumped by every launch the guard lets go (sent, or waiting for a cancelled session to
+    /// end) and every Continue playing: which press the model's note of where it was pressed
+    /// belongs to (`model::loading`, #106).
+    presses: Cell<u64>,
     /// A launch was asked for since the model's refresh last looked: the Steam warm heartbeat
     /// holds until it shows a session or a problem (`model::browse`).
     launch_held: Cell<bool>,
@@ -965,6 +969,7 @@ impl AppModel {
             shelf_fit: RefCell::new(Vec::new()),
             retiring: RefCell::new(Vec::new()),
             launched: Cell::new(false),
+            presses: Cell::new(0),
             launch_held: Cell::new(false),
             audio_hold: Cell::new(None),
             runtime_id: Cell::new(0),
@@ -1317,12 +1322,14 @@ impl AppModel {
                     if refused == SESSION_ON_SCREEN && launch_live.winding_down.get() {
                         *launch_live.queued.borrow_mut() = Some((id, choice));
                         launch_live.launched.set(true);
+                        launch_live.presses.set(launch_live.presses.get() + 1);
                         return true;
                     }
                     crate::log_line!("photon: app {id} not launched: {refused}");
                     return false;
                 }
                 launch_live.launched.set(true);
+                launch_live.presses.set(launch_live.presses.get() + 1);
                 launch_live.launch_held.set(true);
                 // Nothing the app plays under the loader is heard (the web client's holdAudio).
                 launch_live.hold_stream_audio(&launch_runtime, true);

@@ -814,6 +814,44 @@ fn ending_a_live_session_from_my_sessions_confirms_first() {
     assert_eq!(notice_of(&page).unwrap().0, "Session ended.");
 }
 
+/// #106 review: Resume on a My sessions row, cancelled under its loader: back on Account with
+/// focus on that row's Resume while the row is still there; once it is gone, on a control drawn.
+#[test]
+fn cancelling_a_resume_from_my_sessions_returns_to_its_row() {
+    for listed in [true, false] {
+        let store = Store::new();
+        let (mut rig, runtime) = account_rig(&store);
+        rig.model.activate(&Section::Sessions.id()).unwrap();
+        let resume = account::session_id(uuid::Uuid::from_u128(0x5e55), "resume");
+        rig.model.activate(&resume).unwrap();
+        rig.model.tick();
+        assert!(rig.model.loader_up(), "listed: {listed}");
+        if !listed {
+            let mut state = account_state();
+            state.resumable_sessions = Vec::new();
+            runtime.publish(state);
+            rig.model.tick();
+        }
+        let _ = rig.model.take_focus();
+        assert!(rig.model.cancel_launch());
+        assert_eq!(rig.model.route(), Route::Account, "listed: {listed}");
+        let Some(FocusTarget::Element(id)) = rig.model.take_focus() else {
+            panic!("focus on a control (listed: {listed})");
+        };
+        if listed {
+            assert_eq!(id, resume);
+        } else {
+            assert_ne!(id, resume);
+        }
+        assert!(
+            crate::elements::elements(&rig.model.screen())
+                .iter()
+                .any(|element| element.id == id && element.enabled),
+            "{id} is drawn (listed: {listed})"
+        );
+    }
+}
+
 #[test]
 fn a_wrong_current_password_is_said_and_the_fields_are_emptied() {
     let store = Store::new();

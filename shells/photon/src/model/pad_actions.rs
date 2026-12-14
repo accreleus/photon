@@ -64,15 +64,25 @@ impl AppModel {
                 elements::HOME_HERO_LAUNCH | elements::HOME_HERO_OPEN
             ))
         );
-        let played = if on_the_stage {
-            // Play, or Continue playing a live session (U9).
-            self.hero_play()
-        } else if self.game_on_screen().is_ok_and(|page| page == app_id) {
-            self.game_play(app_id)
+        let on_its_page = self.game_on_screen().is_ok_and(|page| page == app_id);
+        // Its Cancel gives focus back to the control X was pressed on (#106): the tile (never its
+        // Play, drawn only on a focused or hovered tile), the stage, or the page's Play.
+        let pressed = if on_its_page && !on_the_stage {
+            elements::GAME_LAUNCH.to_owned()
         } else {
-            // A tile: the person's default for the game (owner review 2026-11-25).
-            self.tile_play(app_id)
+            super::game::pressed_control(focused)
         };
+        let played = self.pressing_play(Some(pressed), |model| {
+            if on_the_stage {
+                // Play, or Continue playing a live session (U9).
+                model.hero_play()
+            } else if on_its_page {
+                model.game_play(app_id)
+            } else {
+                // A tile: the person's default for the game (owner review 2026-11-25).
+                model.tile_play(app_id)
+            }
+        });
         match played {
             Ok(()) => true,
             Err(refused) => {

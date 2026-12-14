@@ -9,9 +9,10 @@
 //!   running before the press and keeps running, U9): always-stop, so a session the server created after
 //!   the press is released too. It works from the press on. The loader goes at once and the frame
 //!   comes back where the launch was pressed ([`Following::origin`], #106), on the control that
-//!   launched it: the game's page with Play focused, a library tile, Home's Play or tile, the page
-//!   under the palette; a Play pressed while the cancelled session is still ending is sent as soon
-//!   as it has gone (the loader shows it meanwhile).
+//!   launched it while it is still drawn: the game's page with Play focused, a library or More
+//!   like this tile, Home's Play or tile, a My sessions row's Resume, the page under the palette;
+//!   never a game page whose game has left the library. A Play pressed while the cancelled session
+//!   is still ending is sent as soon as it has gone (the loader shows it meanwhile).
 //! - A launch the server refused leaves a toast over the page it was pressed on.
 //! - A session that ended with a failure holds its card (title, reason, the app log tail) until
 //!   the person picks Back to game, Try again or Copy details.
@@ -34,6 +35,15 @@ use crate::elements;
 /// the screen drops it at the next refresh after.
 pub const HANDOFF_MS: u64 = crate::design::tokens::DUR_FADE;
 
+/// Where a launch was pressed (#106): the route, and the control its Cancel gives focus back to
+/// (the tile, not its Play, which is drawn only on a focused or hovered tile; the palette's ⌘Return
+/// the tile the page under it remembers, else its lit nav item). `None`: what the route remembers.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Origin {
+    pub(super) route: Route,
+    pub(super) focus: Option<String>,
+}
+
 /// The launch being followed.
 pub(super) struct Following {
     pub(super) app_id: Uuid,
@@ -43,9 +53,9 @@ pub(super) struct Following {
     /// A Continue playing (core's `ReattachTo`), not a launch: a failure before it plays is a
     /// session that could not be rejoined (U9).
     pub(super) resume: bool,
-    /// The route the launch was pressed on (the frame's, under the loader, which no press can
+    /// Where the launch was pressed (the frame's route, under the loader, which no press can
     /// change while the loader is up): where its Cancel comes back to (#106).
-    pub(super) origin: Route,
+    pub(super) origin: Origin,
     /// The runtime had published this many states at the press: anything about this launch comes
     /// later.
     since: u64,
@@ -266,6 +276,9 @@ pub(super) struct LoadingUi {
     pub(super) represented: Option<quasar_client_core::player::PlayerProblem>,
     /// A loader's phrases differ launch to launch; fixed in tests through [`AppModel`]'s seed.
     launches: u64,
+    /// Where the last Play the guard let go was pressed, with the press it belongs to (the
+    /// runtime's `presses`): taken by that launch's following, sent or still waiting (#106).
+    pub(super) pressed: Option<(u64, Origin)>,
 }
 
 impl LoadingUi {
@@ -338,7 +351,7 @@ impl AppModel {
             .runtime()
             .map(|runtime| Self::app_name(&runtime.snapshot().state, app_id))
             .map(|name| loader.observe(&pending_session(app_id), &name, now));
-        let origin = self.route();
+        let origin = self.take_pressed();
         self.loading.following = Some(Following {
             app_id,
             session_id: None,
@@ -508,7 +521,10 @@ impl AppModel {
                     loader: Loader::new(now, self.loader_seed ^ self.loading.launches),
                     choice: LaunchChoice::ServerDefault,
                     resume: false,
-                    origin: self.route(),
+                    origin: Origin {
+                        route: self.route(),
+                        focus: None,
+                    },
                     since: publishes.saturating_sub(1),
                     stale: None,
                     problem_at_press: None,
@@ -777,8 +793,15 @@ impl AppModel {
             return;
         };
         if let Some(actions) = self.runtime_actions() {
+            // The press's place goes with it, now a launch of its own.
+            let waiting = self.live.presses.get();
             if !(actions.launch_with)(app_id, choice) {
                 crate::log_line!("photon: the launch pressed during a cancel was refused");
+            }
+            if let Some((press, _)) = self.loading.pressed.as_mut() {
+                if *press == waiting {
+                    *press = self.live.presses.get();
+                }
             }
         }
     }
@@ -876,36 +899,103 @@ impl AppModel {
         self.want_focus = Some(FocusTarget::Element(elements::GAME_LAUNCH.to_owned()));
     }
 
-    /// The frame, back on `origin` (the route `app_id`'s launch was pressed on) with focus on the
-    /// control that launched it (#106): on the game's own page, its Play; elsewhere what that
-    /// route remembers (a library tile, Home's Play or tile), else its lit nav item (the palette
-    /// closed over it).
-    fn return_to_origin(&mut self, app_id: Uuid, origin: Route) {
-        if origin == Route::Game(app_id) {
-            self.return_to_game(app_id);
-            return;
+    /// Run `press` (a Play: a press, a controller's X, the palette's ⌘Return); when it let a
+    /// launch go, note where it was pressed, `focus` the control its Cancel gives focus back to
+    /// (#106). A note made inside it (a more exact one) stands.
+    pub(super) fn pressing_play<T>(
+        &mut self,
+        focus: Option<String>,
+        press: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let route = self.route();
+        let before = self.live.presses.get();
+        let result = press(self);
+        let now = self.live.presses.get();
+        let noted = self
+            .loading
+            .pressed
+            .as_ref()
+            .is_some_and(|(press, _)| *press == now);
+        if now != before && !noted {
+            if let Some(id) = focus.as_deref() {
+                // Remembered on its page as well, as a press's own focus is: Back comes to it too.
+                if id.starts_with("home.") {
+                    self.home.focus = Some(id.to_owned());
+                }
+                self.note_route_focus(id);
+            }
+            self.loading.pressed = Some((now, Origin { route, focus }));
         }
-        if self.route() != origin {
-            self.navigate(origin);
+        result
+    }
+
+    /// Where the launch let go last was pressed, once; the frame's route when it was not noted (a
+    /// toast's Try again, a card's).
+    fn take_pressed(&mut self) -> Origin {
+        let now = self.live.presses.get();
+        self.loading
+            .pressed
+            .take()
+            .filter(|(press, _)| *press == now)
+            .map_or_else(
+                || Origin {
+                    route: self.route(),
+                    focus: None,
+                },
+                |(_, origin)| origin,
+            )
+    }
+
+    /// The frame, back where `app_id`'s launch was pressed (#106), with focus on the control that
+    /// launched it while it is still drawn: elsewhere what the route remembers (a game page's
+    /// Play, a library tile, Home's), else its lit nav item. A game page whose app has left the
+    /// library meanwhile is not brought back: the frame stays where the history fell back to.
+    fn return_to_origin(&mut self, app_id: Uuid, origin: Origin) {
+        if self.route_in_library(origin.route) && self.route() != origin.route {
+            self.navigate(origin.route);
         } else {
             self.follow_frame();
         }
+        let route = self.route();
         self.want_focus = None;
-        if origin == Route::Home {
+        let pressed = origin
+            .focus
+            .filter(|_| route == origin.route)
+            .or_else(|| (route == Route::Game(app_id)).then(|| elements::GAME_LAUNCH.to_owned()))
+            .filter(|id| self.drawn(id));
+        if let Some(id) = pressed {
+            if id.starts_with("home.") {
+                self.home.focus = Some(id.clone());
+            }
+            if id.starts_with("library.app.") || id.starts_with("home.") || id.starts_with("game.")
+            {
+                self.library.scroll = Some(super::ScrollRequest::Reveal(id.clone()));
+            }
+            self.want_focus = Some(FocusTarget::Element(id));
+            return;
+        }
+        if route == Route::Home {
             self.restore_home_focus();
         } else {
             self.restore_route_focus();
         }
         if self.want_focus.is_none() {
-            let nav = elements::nav_item(origin.destination());
+            let nav = elements::nav_item(route.destination());
             self.want_focus = Some(FocusTarget::Element(nav.to_owned()));
         }
     }
 
+    /// `id` is drawn, enabled, on the screen now.
+    fn drawn(&self, id: &str) -> bool {
+        crate::elements::elements(&self.screen())
+            .iter()
+            .any(|element| element.id == id && element.enabled)
+    }
+
     // --- the person's actions ---------------------------------------------------------------
 
-    /// Cancel the launch on screen, from the press on: always-stop, then back where it was pressed
-    /// (on the game page, Play focused). Returns whether there was one to cancel.
+    /// Cancel the launch on screen, from the press on: always-stop, then back where it was pressed,
+    /// on the control that launched it. Returns whether there was one to cancel.
     pub fn cancel_launch(&mut self) -> bool {
         let Some(runtime) = self.runtime() else {
             return false;
@@ -913,8 +1003,7 @@ impl AppModel {
         // A press waiting for a cancelled session to end is simply dropped.
         let queued = self.live.queued.borrow_mut().take();
         if let Some((app_id, _)) = queued {
-            // Pressed on the frame the last cancel came back to, which has not moved since.
-            let origin = self.route();
+            let origin = self.take_pressed();
             self.return_to_origin(app_id, origin);
             return true;
         }
@@ -932,7 +1021,7 @@ impl AppModel {
         following.cancelled = true;
         following.view = None;
         let app_id = following.app_id;
-        let origin = following.origin;
+        let origin = following.origin.clone();
         if following.resume {
             // Continue playing cancelled: only this device lets go. The session keeps running on
             // the server (core's `Detach`, no `DELETE`): a stray Escape must not end a game that
