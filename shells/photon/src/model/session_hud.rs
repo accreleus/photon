@@ -116,12 +116,9 @@ impl AppModel {
         let runtime = self.runtime()?;
         let published = runtime.snapshot();
         let session = self.session_shown(&published.state)?.clone();
-        if self
-            .loading
-            .following
-            .as_ref()
-            .is_some_and(|following| following.app_id == session.app_id && following.view.is_some())
-        {
+        if self.loading.following.as_ref().is_some_and(|following| {
+            following.app_id() == session.app_id && following.view().is_some()
+        }) {
             return None;
         }
         Some((std::sync::Arc::unwrap_or_clone(published.state), session))

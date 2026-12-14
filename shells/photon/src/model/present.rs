@@ -42,9 +42,9 @@ pub(super) fn screen(model: &AppModel) -> Screen {
                 .loading
                 .following
                 .as_ref()
-                .filter(|following| following.app_id == session.app_id)
+                .filter(|following| following.app_id() == session.app_id)
             {
-                Some(following) => following.view.clone(),
+                Some(following) => following.view().cloned(),
                 // Published before the press was followed: still the press's loader.
                 None => model.asked_loader(&published.state, session.app_id),
             };

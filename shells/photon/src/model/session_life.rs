@@ -55,8 +55,7 @@ impl AppModel {
     /// card and holds no Play.
     pub(super) fn leave_running(&mut self, session_id: Uuid, app_id: Uuid) {
         if let Some(following) = self.loading.following.as_mut() {
-            following.cancelled = true;
-            following.view = None;
+            following.mark_cancelled();
         }
         self.live.launching.set(None);
         self.live.video.set_visible(false);

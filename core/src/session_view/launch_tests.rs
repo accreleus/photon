@@ -374,3 +374,558 @@ fn play_refused_toast_capitalises_and_punctuates_reason() {
     assert_eq!(empty.title, " didn't start");
     assert_eq!(empty.body, "");
 }
+
+// --- Follow<O> state machine --------------------------------------------------------------------
+
+fn session_for(
+    app_id: Uuid,
+    session_id: Option<Uuid>,
+    phase: PlaybackPhase,
+    launch: u64,
+    progress: LaunchProgress,
+) -> ActiveSession {
+    ActiveSession {
+        id: session_id,
+        app_id,
+        phase,
+        server_state: Some(crate::player::ServerSessionState::Running),
+        progress: LaunchProgress { launch, ..progress },
+        ..pending_session(app_id)
+    }
+}
+
+fn all_signals_progress() -> LaunchProgress {
+    LaunchProgress {
+        signaling_open: true,
+        peer_connected: true,
+        first_frame: true,
+        input_open: true,
+        host_assigned: true,
+        server_running: true,
+        app_presented: true,
+        ..LaunchProgress::default()
+    }
+}
+
+fn press_follow<O>(
+    app_id: Uuid,
+    origin: O,
+    resume: bool,
+    since: u64,
+    stale: Option<ActiveSession>,
+    problem_at_press: Option<PlayerProblem>,
+) -> Follow<O> {
+    Follow::from_press(
+        FollowPress {
+            app_id,
+            choice: LaunchChoice::ServerDefault,
+            resume,
+            origin,
+            since,
+            stale,
+            problem_at_press,
+            started_ms: 1_000,
+            now_ms: 1_000,
+            seed: 42,
+            handoff_ms: 250,
+        },
+        Some("Rally Forever"),
+    )
+}
+
+#[test]
+fn follow_walks_pending_bound_revealed_handoff_over_and_ended() {
+    let sid = Uuid::from_u128(0x5e55);
+    let mut follow = press_follow(app(1), "game:1", false, 5, None, None);
+
+    assert_eq!(follow.state(), FollowState::Pending);
+    assert!(follow.is_pending());
+    assert!(!follow.is_bound());
+    assert!(!follow.is_cancelled());
+    assert!(!follow.is_ended());
+    assert!(follow.loader_up());
+    assert!(!follow.handoff_active());
+    assert!(follow.covers_launch());
+    assert_eq!(follow.session_id(), None);
+    assert_eq!(follow.view().expect("initial pending view").step, 0);
+
+    // Before core publishes anything new, pending view stays unchanged at the same timestamp.
+    let empty = PlayerState::default();
+    assert_eq!(
+        follow.observe(&empty, 5, "Rally Forever", 1_000),
+        FollowUpdate {
+            changed: false,
+            ended: false,
+        }
+    );
+
+    // Core publishes a starting session with signaling open: Pending -> Bound.
+    let starting = PlayerState {
+        session: Some(session_for(
+            app(1),
+            Some(sid),
+            PlaybackPhase::Signaling,
+            1,
+            LaunchProgress {
+                signaling_open: true,
+                host_assigned: true,
+                server_running: true,
+                ..LaunchProgress::default()
+            },
+        )),
+        ..PlayerState::default()
+    };
+    assert_eq!(
+        follow.observe(&starting, 6, "Rally Forever", 1_300),
+        FollowUpdate {
+            changed: true,
+            ended: false,
+        }
+    );
+    assert_eq!(follow.state(), FollowState::Bound);
+    assert!(!follow.is_pending());
+    assert!(follow.is_bound());
+    assert_eq!(follow.session_id(), Some(sid));
+    assert_eq!(follow.view().expect("bound view").step, 1);
+    assert_eq!(follow.step_times()[0], Some(300));
+    assert!(follow.loader_up());
+    assert!(follow.covers_launch());
+
+    // All signals arrive: Bound -> Revealed { at: 1_500 }, loader drops, handoff fade begins.
+    let playing = PlayerState {
+        session: Some(session_for(
+            app(1),
+            Some(sid),
+            PlaybackPhase::Playing,
+            1,
+            all_signals_progress(),
+        )),
+        ..PlayerState::default()
+    };
+    assert_eq!(
+        follow.observe(&playing, 7, "Rally Forever", 1_500),
+        FollowUpdate {
+            changed: true,
+            ended: false,
+        }
+    );
+    assert_eq!(follow.state(), FollowState::Revealed { at: 1_500 });
+    assert!(follow.view().is_none());
+    assert!(!follow.loader_up());
+    assert!(follow.handoff_active());
+    assert!(!follow.covers_launch());
+    // Cancel is refused once the loader has handed off.
+    assert_eq!(follow.cancel(), None);
+
+    // Just before handoff_ms: still Revealed, no change.
+    assert_eq!(
+        follow.observe(&playing, 7, "Rally Forever", 1_749),
+        FollowUpdate {
+            changed: false,
+            ended: false,
+        }
+    );
+    assert!(follow.handoff_active());
+
+    // At handoff_ms: Revealed -> HandoffOver with changed: true.
+    assert_eq!(
+        follow.observe(&playing, 7, "Rally Forever", 1_750),
+        FollowUpdate {
+            changed: true,
+            ended: false,
+        }
+    );
+    assert_eq!(follow.state(), FollowState::HandoffOver);
+    assert!(!follow.handoff_active());
+
+    // Subsequent observations while HandoffOver produce no change.
+    assert_eq!(
+        follow.observe(&playing, 7, "Rally Forever", 2_000),
+        FollowUpdate {
+            changed: false,
+            ended: false,
+        }
+    );
+
+    // Terminal session transitions to Ended { cancelled: false } and further observes are no-ops.
+    let stopped = PlayerState {
+        session: Some(session_for(
+            app(1),
+            Some(Uuid::from_u128(0x9999)),
+            PlaybackPhase::Stopped,
+            1,
+            all_signals_progress(),
+        )),
+        ..PlayerState::default()
+    };
+    // Different session_id is not owned, so bound Follow ends because its own session went away.
+    assert_eq!(
+        follow.observe(&stopped, 8, "Rally Forever", 2_100),
+        FollowUpdate {
+            changed: true,
+            ended: true,
+        }
+    );
+    assert_eq!(follow.state(), FollowState::Ended { cancelled: false });
+    assert!(follow.is_ended());
+    assert!(!follow.is_cancelled());
+    // Session id is not overwritten on end.
+    assert_eq!(follow.session_id(), Some(sid));
+    // Further observations on an Ended follow are idempotent no-ops.
+    assert_eq!(
+        follow.observe(&stopped, 9, "Rally Forever", 2_200),
+        FollowUpdate {
+            changed: false,
+            ended: false,
+        }
+    );
+}
+
+#[test]
+fn follow_zero_handoff_ms_reaches_handoff_over_on_reveal() {
+    let mut follow = Follow::from_press(
+        FollowPress {
+            app_id: app(1),
+            choice: LaunchChoice::ServerDefault,
+            resume: false,
+            origin: (),
+            since: 0,
+            stale: None,
+            problem_at_press: None,
+            started_ms: 100,
+            now_ms: 100,
+            seed: 1,
+            handoff_ms: 0,
+        },
+        None,
+    );
+    assert_eq!(follow.view(), None);
+    let playing = PlayerState {
+        session: Some(session_for(
+            app(1),
+            Some(Uuid::from_u128(1)),
+            PlaybackPhase::Playing,
+            1,
+            all_signals_progress(),
+        )),
+        ..PlayerState::default()
+    };
+    assert_eq!(
+        follow.observe(&playing, 1, "Rally Forever", 200),
+        FollowUpdate {
+            changed: true,
+            ended: false,
+        }
+    );
+    assert_eq!(follow.state(), FollowState::HandoffOver);
+    assert!(!follow.handoff_active());
+}
+
+#[test]
+fn follow_from_session_starts_bound_and_ends_when_session_disappears() {
+    let sid = Uuid::from_u128(0x5e55);
+    let session = session_for(
+        app(2),
+        Some(sid),
+        PlaybackPhase::Playing,
+        3,
+        all_signals_progress(),
+    );
+    let mut follow = Follow::from_session(&session, 10, "home", 5_000, 7, 200);
+    assert_eq!(follow.state(), FollowState::Bound);
+    assert!(follow.is_bound());
+    assert!(!follow.is_resume());
+    assert_eq!(follow.choice(), &LaunchChoice::ServerDefault);
+    assert_eq!(follow.app_id(), app(2));
+    assert_eq!(follow.session_id(), Some(sid));
+    assert!(follow.view().is_none());
+
+    let state = PlayerState {
+        session: Some(session),
+        ..PlayerState::default()
+    };
+    assert!(follow.owns(&state, 10).is_some());
+    assert_eq!(
+        follow.observe(&state, 10, "Orbital Garden", 5_000),
+        FollowUpdate {
+            changed: false,
+            ended: false,
+        }
+    );
+    assert_eq!(follow.state(), FollowState::Revealed { at: 5_000 });
+    assert!(follow.handoff_active());
+
+    // Session disappears without terminal phase -> Ended.
+    assert_eq!(
+        follow.observe(&PlayerState::default(), 11, "Orbital Garden", 5_050),
+        FollowUpdate {
+            changed: true,
+            ended: true,
+        }
+    );
+    assert_eq!(follow.state(), FollowState::Ended { cancelled: false });
+}
+
+#[test]
+fn follow_owns_and_answered_enforce_publish_gate_stale_launch_and_identity() {
+    let mut stale = pending_session(app(1));
+    stale.progress.launch = 3;
+    let old_problem = problem(ProblemKind::Media, "old");
+    let new_problem = problem(ProblemKind::NoHost, "busy");
+    let follow = press_follow(
+        app(1),
+        "origin",
+        false,
+        5,
+        Some(stale.clone()),
+        Some(old_problem.clone()),
+    );
+
+    // Same publish count: neither owned nor answered.
+    let fresh_session = session_for(
+        app(1),
+        Some(Uuid::from_u128(10)),
+        PlaybackPhase::Starting,
+        4,
+        LaunchProgress::default(),
+    );
+    let state_at_press = PlayerState {
+        session: Some(fresh_session.clone()),
+        problem: Some(new_problem.clone()),
+        ..PlayerState::default()
+    };
+    assert!(follow.owns(&state_at_press, 5).is_none());
+    assert!(!follow.answered(&state_at_press, 5));
+
+    // Stale launch number after press: not owned; answered only on a new problem.
+    let stale_same_problem = PlayerState {
+        session: Some(stale.clone()),
+        problem: Some(old_problem),
+        ..PlayerState::default()
+    };
+    assert!(follow.owns(&stale_same_problem, 6).is_none());
+    assert!(!follow.answered(&stale_same_problem, 6));
+
+    let stale_new_problem = PlayerState {
+        session: Some(stale),
+        problem: Some(new_problem.clone()),
+        ..PlayerState::default()
+    };
+    assert!(follow.owns(&stale_new_problem, 6).is_none());
+    assert!(follow.answered(&stale_new_problem, 6));
+
+    // Different app: not owned.
+    let other_app = PlayerState {
+        session: Some(session_for(
+            app(2),
+            Some(Uuid::from_u128(11)),
+            PlaybackPhase::Starting,
+            4,
+            LaunchProgress::default(),
+        )),
+        ..PlayerState::default()
+    };
+    assert!(follow.owns(&other_app, 6).is_none());
+
+    // Fresh session of this app after press: owned.
+    let fresh_state = PlayerState {
+        session: Some(fresh_session),
+        ..PlayerState::default()
+    };
+    assert!(follow.owns(&fresh_state, 6).is_some());
+}
+
+#[test]
+fn follow_keep_waiting_and_toggle_details_act_on_active_stall_and_rearm_budget() {
+    let mut follow = press_follow(app(1), "game:1", false, 0, None, None);
+    let empty = PlayerState::default();
+
+    // Not stalled yet: both are no-ops.
+    assert!(!follow.keep_waiting());
+    assert!(!follow.toggle_details());
+
+    // Advance past the Host stall budget while pending.
+    let stall_at = 1_000 + loader::LaunchPhase::Host.stall_ms();
+    assert_eq!(
+        follow.observe(&empty, 0, "Rally Forever", stall_at),
+        FollowUpdate {
+            changed: true,
+            ended: false,
+        }
+    );
+    let stalled = follow.view().expect("stalled view");
+    assert!(stalled.stall.is_some());
+    assert!(stalled.can_keep_waiting);
+    assert!(!stalled.details_open);
+    assert_eq!(stalled.rail[0], loader::StepState::Stalled);
+
+    // Toggle details open and closed.
+    assert!(follow.toggle_details());
+    assert!(follow.view().unwrap().details_open);
+    assert!(follow.toggle_details());
+    assert!(!follow.view().unwrap().details_open);
+    assert!(follow.toggle_details());
+    assert!(follow.view().unwrap().details_open);
+
+    // Keep waiting clears stall, details, and resets the stalled rail step immediately.
+    assert!(follow.keep_waiting());
+    let reset = follow.view().expect("reset view");
+    assert_eq!(reset.stall, None);
+    assert!(!reset.can_keep_waiting);
+    assert!(!reset.details_open);
+    assert_eq!(reset.rail[0], loader::StepState::Active);
+    // Second keep_waiting before the next stall is a no-op.
+    assert!(!follow.keep_waiting());
+
+    // Next observation stays unstalled for a full new budget, then stalls again.
+    let _ = follow.observe(&empty, 0, "Rally Forever", stall_at + 1_000);
+    assert_eq!(follow.view().unwrap().stall, None);
+    let _ = follow.observe(
+        &empty,
+        0,
+        "Rally Forever",
+        stall_at + 1_000 + loader::LaunchPhase::Host.stall_ms(),
+    );
+    assert!(follow.view().unwrap().stall.is_some());
+}
+
+#[test]
+fn follow_cancel_returns_plan_and_tracks_binding_through_wind_down() {
+    // Resume launch: detach_only is true.
+    let mut resume_follow = press_follow(app(1), "home:continue", true, 2, None, None);
+    assert_eq!(
+        resume_follow.cancel(),
+        Some(CancelPlan {
+            detach_only: true,
+            origin: "home:continue",
+        })
+    );
+    assert_eq!(
+        resume_follow.state(),
+        FollowState::Cancelled { bound: false }
+    );
+    assert!(resume_follow.is_cancelled());
+    assert!(!resume_follow.is_bound());
+    assert!(resume_follow.view().is_none());
+    assert!(!resume_follow.loader_up());
+    assert!(!resume_follow.covers_launch());
+    assert_eq!(resume_follow.cancel(), None);
+
+    // A non-terminal session arrives after a pending cancel: records bound: true without reviving
+    // the view or signalling a change, so a later clean disappearance still ends the follow.
+    let sid = Uuid::from_u128(0xabc);
+    let starting = PlayerState {
+        session: Some(session_for(
+            app(1),
+            Some(sid),
+            PlaybackPhase::Starting,
+            1,
+            LaunchProgress::default(),
+        )),
+        ..PlayerState::default()
+    };
+    assert_eq!(
+        resume_follow.observe(&starting, 3, "Rally Forever", 1_200),
+        FollowUpdate {
+            changed: false,
+            ended: false,
+        }
+    );
+    assert_eq!(
+        resume_follow.state(),
+        FollowState::Cancelled { bound: true }
+    );
+    assert!(resume_follow.is_bound());
+    assert_eq!(resume_follow.session_id(), Some(sid));
+    assert!(resume_follow.view().is_none());
+
+    // Session disappears cleanly (no terminal state, no problem): ends because bound is true.
+    assert_eq!(
+        resume_follow.observe(&PlayerState::default(), 4, "Rally Forever", 1_300),
+        FollowUpdate {
+            changed: true,
+            ended: true,
+        }
+    );
+    assert_eq!(
+        resume_follow.state(),
+        FollowState::Ended { cancelled: true }
+    );
+    assert!(resume_follow.is_cancelled());
+    assert!(resume_follow.is_ended());
+
+    // Fresh launch cancelled while bound: detach_only is false, terminal session ends it.
+    let mut launch_follow = press_follow(app(2), "library:tile:2", false, 0, None, None);
+    let starting_2 = PlayerState {
+        session: Some(session_for(
+            app(2),
+            Some(Uuid::from_u128(0xdef)),
+            PlaybackPhase::Starting,
+            1,
+            LaunchProgress::default(),
+        )),
+        ..PlayerState::default()
+    };
+    let _ = launch_follow.observe(&starting_2, 1, "Orbital Garden", 1_100);
+    assert_eq!(launch_follow.state(), FollowState::Bound);
+    assert_eq!(
+        launch_follow.cancel(),
+        Some(CancelPlan {
+            detach_only: false,
+            origin: "library:tile:2",
+        })
+    );
+    assert_eq!(
+        launch_follow.state(),
+        FollowState::Cancelled { bound: true }
+    );
+    let stopped_2 = PlayerState {
+        session: Some(session_for(
+            app(2),
+            Some(Uuid::from_u128(0xdef)),
+            PlaybackPhase::Stopped,
+            1,
+            LaunchProgress::default(),
+        )),
+        problem: Some(problem(ProblemKind::HostLost, "host gone")),
+        ..PlayerState::default()
+    };
+    assert_eq!(
+        launch_follow.observe(&stopped_2, 2, "Orbital Garden", 1_200),
+        FollowUpdate {
+            changed: true,
+            ended: true,
+        }
+    );
+    assert_eq!(
+        launch_follow.state(),
+        FollowState::Ended { cancelled: true }
+    );
+}
+
+#[test]
+fn follow_mark_cancelled_winds_down_after_handoff_and_blocks_cancel() {
+    let mut follow = press_follow(app(1), "game:1", false, 0, None, None);
+    let playing = PlayerState {
+        session: Some(session_for(
+            app(1),
+            Some(Uuid::from_u128(1)),
+            PlaybackPhase::Playing,
+            1,
+            all_signals_progress(),
+        )),
+        ..PlayerState::default()
+    };
+    let _ = follow.observe(&playing, 1, "Rally Forever", 1_200);
+    assert_eq!(follow.state(), FollowState::Revealed { at: 1_200 });
+    assert!(follow.handoff_active());
+
+    // `cancel()` refuses after handoff; `mark_cancelled()` transitions to Cancelled { bound: true }.
+    assert_eq!(follow.cancel(), None);
+    assert!(follow.mark_cancelled());
+    assert_eq!(follow.state(), FollowState::Cancelled { bound: true });
+    assert!(!follow.handoff_active());
+    assert!(follow.is_cancelled());
+    assert!(!follow.mark_cancelled());
+    assert_eq!(follow.cancel(), None);
+}
