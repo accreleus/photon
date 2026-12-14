@@ -19,14 +19,14 @@
 //! - A sign-out or another server drops all of it.
 
 use crate::model::lifecycle::CardKindUi;
-use quasar_client_core::player::{
-    ActiveSession, AuthenticationState, LaunchProgress, LibraryState, PlaybackPhase, PlayerAction,
-    PlayerState,
+use quasar_client_core::player::{ActiveSession, AuthenticationState, PlayerAction, PlayerState};
+pub(super) use quasar_client_core::session_view::launch::{
+    app_name, ending, launch_answered, pending_session, play_refused_toast, Ending, HeldCard,
+    LaunchChoice, ShownToast,
 };
 use uuid::Uuid;
 
-use super::game::LaunchChoice;
-use super::loader::{self, Failure, Loader, LoaderView, Toast};
+use super::loader::{self, Failure, Loader, LoaderView};
 use super::nav::Route;
 use super::{AppModel, Asked, FocusTarget};
 use crate::elements;
@@ -126,155 +126,17 @@ impl Following {
     }
 }
 
-/// A failure card held on screen until the person leaves it.
-#[derive(Clone)]
-pub(super) struct HeldCard {
-    pub(super) app_id: Uuid,
-    pub(super) session_id: Option<Uuid>,
-    pub(super) failure: Failure,
-    pub(super) details_open: bool,
-    pub(super) choice: LaunchChoice,
-    /// Copy details said "Copied" until then (the model's clock).
-    pub(super) copied_until: Option<u64>,
-    /// Its actions take no press before then (the model's clock): a card that appears mid-game
-    /// must not take the Return, Space or pad A the player was still holding for the game
-    /// ([`super::lifecycle::CARD_ARM_MS`]).
-    pub(super) armed_at_ms: u64,
-}
-
-/// How a launch that ended without a cancel shows.
-pub(super) enum Ending {
-    Toast(ShownToast),
-    Card(HeldCard),
-}
-
 /// The card's primary action, focused when it shows: Try again when the failure is safe to retry,
 /// else Back to game; a lifecycle card's own (`screens::FailurePanel::actions`).
 fn card_primary(failure: &Failure) -> &'static str {
     failure.kind.primary_control(failure.retryable)
 }
 
-/// The toast for a refusal, the card for a failure, nothing for a plain stop. `rejoin`: the
-/// session was being rejoined, or was a resume that never played, so a failure that is not a
-/// takeover or a lost host is a session that could not be rejoined (U9).
-fn ending(
-    state: &PlayerState,
-    app_id: Uuid,
-    session_id: Option<Uuid>,
-    choice: &LaunchChoice,
-    rejoin: bool,
-) -> Option<Ending> {
-    let problem = state.problem.as_ref()?;
-    let phase = state.session.as_ref().map(|session| session.phase);
-    let name = AppModel::app_name(state, app_id);
-    if loader::is_refusal(problem, phase)
-        || problem.kind == quasar_client_core::player::ProblemKind::Compatibility
-    {
-        return Some(Ending::Toast(ShownToast {
-            toast: loader::launch_toast(problem, &name),
-            until_ms: None,
-            details_open: false,
-            app_id,
-            choice: choice.clone(),
-            session_id: problem.session_id,
-        }));
-    }
-    let detail = || Some(problem.message.clone()).filter(|m| !m.trim().is_empty());
-    let failure = match loader::failure_card(problem) {
-        Some(failure) if rejoin && failure.kind == super::lifecycle::CardKind::Failure => {
-            super::lifecycle::rejoin_expired(detail())
-        }
-        Some(failure) => failure,
-        // A resume core refused outright (the session is no longer offered): its card, not a
-        // loader that goes with nothing said.
-        None if rejoin => super::lifecycle::rejoin_expired(detail()),
-        None => return None,
-    };
-    // The Details (code, detail, log tail, Copy) start closed, however short the log.
-    Some(Ending::Card(HeldCard {
-        app_id,
-        session_id,
-        failure,
-        details_open: false,
-        choice: choice.clone(),
-        copied_until: None,
-        armed_at_ms: 0,
-    }))
-}
-
-/// Whether core has answered a launch of `app_id` pressed at publish `since` (when `stale` was
-/// the session on record) with its end: a terminal session of that launch, or a problem and no
-/// session. Read straight off the published state, so it holds before a refresh takes it in.
-fn launch_answered(
-    app_id: Uuid,
-    since: u64,
-    stale: Option<&ActiveSession>,
-    problem_at_press: Option<&quasar_client_core::player::PlayerProblem>,
-    state: &PlayerState,
-    publishes: u64,
-) -> bool {
-    if publishes <= since {
-        return false;
-    }
-    match state.session.as_ref() {
-        // Still the session the press saw (core refused before it built one: a resume of a
-        // session that is gone, a Take back too late): a new problem is the answer.
-        Some(session)
-            if stale.is_some_and(|stale| stale.progress.launch == session.progress.launch) =>
-        {
-            state.problem.is_some() && state.problem.as_ref() != problem_at_press
-        }
-        Some(session) => session.app_id == app_id && session.phase.is_terminal(),
-        None => state.problem.is_some(),
-    }
-}
-
-/// The session a launch shows before core has published one for it: launching, nothing reached.
-fn pending_session(app_id: Uuid) -> ActiveSession {
-    ActiveSession {
-        id: None,
-        app_id,
-        phase: PlaybackPhase::Launching,
-        server_state: None,
-        stream: None,
-        state_detail: None,
-        reconnect_attempt: 0,
-        next_attempt_at_ms: None,
-        microphone: false,
-        stream_health: Default::default(),
-        background_media_active: false,
-        audio_output: None,
-        microphone_available: true,
-        progress: LaunchProgress::default(),
-        decoded_codec: None,
-        transport_fallback: None,
-        swap_target: None,
-    }
-}
-
-/// A toast over the frame: an info toast until its time is up, an error until the person
-/// dismisses it (its close, Escape, B) or what it says is resolved (core's problem goes, another
-/// launch starts, a sign-out).
-#[derive(Clone)]
-pub(super) struct ShownToast {
-    pub(super) toast: Toast,
-    /// When an info toast goes; `None` for one that stays.
-    pub(super) until_ms: Option<u64>,
-    pub(super) details_open: bool,
-    /// The launch it refused, for Try again.
-    pub(super) app_id: Uuid,
-    pub(super) choice: LaunchChoice,
-    /// The running session a refusal named (`home_in_use`, the quota), for Go to your session.
-    pub(super) session_id: Option<Uuid>,
-}
-
-impl ShownToast {
-    /// What the frame draws.
-    pub(super) fn panel(&self) -> crate::screens::ToastPanel {
-        crate::screens::ToastPanel {
-            toast: self.toast.clone(),
-            details_open: self.details_open,
-        }
+/// What the frame draws for a shown toast.
+pub(super) fn toast_panel(toast: &ShownToast) -> crate::screens::ToastPanel {
+    crate::screens::ToastPanel {
+        toast: toast.toast.clone(),
+        details_open: toast.details_open,
     }
 }
 
@@ -473,29 +335,11 @@ impl AppModel {
             .runtime()
             .map(|runtime| Self::app_name(&runtime.snapshot().state, app_id))
             .unwrap_or_default();
-        let mut chars = refused.chars();
-        let body = match chars.next() {
-            Some(first) => format!("{}{}.", first.to_uppercase(), chars.as_str()),
-            None => String::new(),
-        };
-        self.loading.refused = Some(super::loader::Toast {
-            variant: super::loader::ToastVariant::Danger,
-            title: format!("{name} didn't start"),
-            body,
-            action: None,
-            detail: None,
-        });
+        self.loading.refused = Some(play_refused_toast(&name, refused));
     }
 
     pub(super) fn app_name(state: &PlayerState, app_id: Uuid) -> String {
-        match &state.library {
-            LibraryState::Ready { items, .. } => items
-                .iter()
-                .find(|item| item.id == app_id)
-                .map(|item| item.name.clone()),
-            _ => None,
-        }
-        .unwrap_or_else(|| "the game".to_owned())
+        app_name(state, app_id)
     }
 
     /// Follow the published state on every refresh (the clocks move between publishes too).

@@ -584,9 +584,11 @@ fn frame_screen(
             .loading
             .toast
             .as_ref()
-            .map(super::loading::ShownToast::panel)
+            .map(super::loading::toast_panel)
             .or_else(|| match model.ending_now(state) {
-                Some(super::loading::Ending::Toast(toast)) => Some(toast.panel()),
+                Some(super::loading::Ending::Toast(toast)) => {
+                    Some(super::loading::toast_panel(&toast))
+                }
                 _ => None,
             })
             // A tile's Play the shell refused itself.
