@@ -988,6 +988,60 @@ fn the_hud_s_changes_are_logged_with_their_contract_fields() {
     );
 }
 
+/// An in-place swap keeps the encode tail (`signaling.md`, P2-02): the session's `stream` is the
+/// launch's, whatever the new app's defaults. Big Picture streams at 60; Rally Forever's default
+/// is 120, and the swapped session still reports 60 (#107: the HUD's retry read 120 here).
+#[test]
+fn a_swap_keeps_the_launch_s_stream() {
+    const BIG_PICTURE: &str = "a0000000-0000-4000-8000-000000000014";
+    const RALLY_FOREVER: &str = "a0000000-0000-4000-8000-000000000001";
+    let fake = fake();
+    let client = raw();
+    let url = |path: &str| format!("{}{path}", fake.api());
+    let launched: serde_json::Value = client
+        .post(url("/v1/sessions"))
+        .bearer_auth(fake.token())
+        .json(&json!({ "app_id": BIG_PICTURE }))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    let stream = launched["session"]["stream"].clone();
+    assert_eq!(stream["fps"], json!(60), "{launched}");
+    let id = launched["session"]["id"].as_str().unwrap().to_owned();
+    let session = || -> serde_json::Value {
+        client
+            .get(url(&format!("/v1/sessions/{id}")))
+            .bearer_auth(fake.token())
+            .send()
+            .unwrap()
+            .json::<serde_json::Value>()
+            .unwrap()["session"]
+            .clone()
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while session()["state"] != json!("running") {
+        assert!(Instant::now() < deadline, "never running: {}", session());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let swap = client
+        .post(url(&format!("/v1/sessions/{id}/swap")))
+        .bearer_auth(fake.token())
+        .json(&json!({ "app_id": RALLY_FOREVER }))
+        .send()
+        .unwrap();
+    assert_eq!(swap.status(), 202);
+    std::thread::sleep(Duration::from_millis(1200));
+    let swapped = session();
+    assert_eq!(swapped["app_id"], json!(RALLY_FOREVER), "{swapped}");
+    for field in ["width", "height", "fps", "bitrate_kbps"] {
+        assert_eq!(
+            swapped["stream"][field], stream[field],
+            "{field}: {swapped}"
+        );
+    }
+}
+
 // --- the Account page (U10) ---------------------------------------------------------------------
 
 const CURRENT_DEVICE: &str = "d0000000-0000-4000-8000-000000000003";
