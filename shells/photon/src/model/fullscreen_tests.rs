@@ -193,7 +193,10 @@ fn a_hud_full_screen_left_by_hand_stays_left() {
     rig.model.hud_fullscreen();
     window.settle(&mut rig);
     assert_eq!(window.take(), ["enter", "exit", "enter"]);
-    assert!(window.fullscreen, "the HUD's enter landed before the exit by hand");
+    assert!(
+        window.fullscreen,
+        "the HUD's enter landed before the exit by hand"
+    );
     window.leave_by_hand();
     for _ in 0..4 {
         window.settle(&mut rig);
