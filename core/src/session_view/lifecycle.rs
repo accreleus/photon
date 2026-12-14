@@ -35,9 +35,13 @@
 
 use uuid::Uuid;
 
+use super::launch::{app_name, HeldCard};
 use super::loader::Failure;
 use super::CardKind;
-use crate::player::{ActiveSession, PlaybackPhase, PlayerState, SessionEndReason, SessionRecord};
+use crate::player::{
+    ActiveSession, LibraryState, PlaybackPhase, PlayerAction, PlayerState, SessionEndReason,
+    SessionRecord,
+};
 
 /// How long a dropped stream is given to come back before the session is ended: the web client's
 /// `MINT_RETRY_BUDGET_MS` (quasar `web/src/pages/app/sessionRuntime.ts`), the same as core's
@@ -78,6 +82,14 @@ pub const SAMPLE_EVERY_MS: u64 = 1_000;
 /// ones are dropped first.
 pub const SAMPLES_MAX: usize = 36_000;
 
+/// How often the live sessions are asked for again while Home or a game page is on screen. The
+/// web client reads them once per visit to its page; Photon's pages stay up for hours, so a slow
+/// refresh keeps a session that ended elsewhere from being offered.
+pub const DISCOVER_EVERY_MS: u64 = 30_000;
+
+/// How many ended sessions [`Life`] remembers before evicting the oldest.
+pub const ENDED_KEPT: usize = 16;
+
 /// The named states of a session's life, as the screen shows them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -103,6 +115,18 @@ pub enum State {
     Failed,
     /// The session was ended here; its summary is over the frame.
     Ended,
+}
+
+impl State {
+    /// The named state for a failure card's [`CardKind`].
+    pub fn from_card(kind: CardKind) -> Self {
+        match kind {
+            CardKind::Failure => State::Failed,
+            CardKind::TakenOver => State::TakenOver,
+            CardKind::HostLost => State::HostLost,
+            CardKind::RejoinExpired => State::RejoinExpired,
+        }
+    }
 }
 
 /// The card for a session that could not be rejoined (the grace ran out) or resumed (the server
@@ -464,6 +488,435 @@ fn push_bounded(samples: &mut Vec<f64>, value: Option<f64>) {
         samples.remove(0);
     }
     samples.push(value);
+}
+
+// --- the session-life state machine ------------------------------------------------------------
+
+/// A session this device detached from as the app went to the background, kept on the host for a
+/// return within the grace ([`REJOIN_GRACE_MS`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Suspended {
+    pub session_id: Uuid,
+    pub app_id: Uuid,
+    /// When the app left (wall time, UNIX ms: the server's grace runs while the device sleeps).
+    pub left_unix_ms: i64,
+    /// The app is back in the foreground: the next refresh resumes the session, or reports it
+    /// ended.
+    pub back: bool,
+}
+
+/// How a session is resumed here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resume {
+    /// The person's Continue playing (or Take back): core's `ReattachTo`, which launches the
+    /// same app fresh when the session turns out unreachable before its first frame.
+    Continue,
+    /// The app's own rejoin on a return from the background: core's `RejoinTo`, which leaves an
+    /// unreachable session running on the server and reports it (the could-not-rejoin card).
+    Rejoin,
+}
+
+impl Resume {
+    /// core's action to resume `session_id` this way.
+    pub fn action(self, session_id: Uuid) -> PlayerAction {
+        match self {
+            Resume::Continue => PlayerAction::ReattachTo(session_id),
+            Resume::Rejoin => PlayerAction::RejoinTo(session_id),
+        }
+    }
+}
+
+/// What a return from the background (or a reload) with a session left running decides to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Suspension {
+    /// Inside the grace and core has finished detaching: resume the session via `RejoinTo`.
+    Rejoin { session_id: Uuid, app_id: Uuid },
+    /// Past the grace: show the could-not-rejoin card at once.
+    Expired { session_id: Uuid, app_id: Uuid },
+}
+
+/// Which page is offering a live session to continue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OfferScope {
+    /// Home: any live session of an app in the library.
+    Home,
+    /// A game page: only a live session of that game.
+    Game(Uuid),
+}
+
+/// What one observation of the session lifecycle ([`Life::observe`]) reports back to the shell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LifeUpdate {
+    /// Whether what the screen shows of the rejoin countdown changed.
+    pub changed: bool,
+    /// A session whose confirmed `Stopped` state was just observed for the first time.
+    pub ended: Option<Uuid>,
+    /// Whether this observation recorded a summary for a session that ended elsewhere (the shell
+    /// focuses its Dismiss control).
+    pub summary_recorded: bool,
+}
+
+/// What the shell passes to [`Life::view`] to derive the lifecycle's current [`LifeState`].
+#[derive(Debug, Clone, Copy)]
+pub struct LifeInputs<'a> {
+    pub state: &'a PlayerState,
+    pub card_shown: Option<&'a HeldCard>,
+    pub loader_up: bool,
+    pub session_shown: Option<&'a ActiveSession>,
+    pub offer_scope: Option<OfferScope>,
+    pub now_ms: u64,
+}
+
+/// The platform-independent lifecycle view derived by [`Life::view`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct LifeState {
+    pub state: State,
+    pub session_id: Option<Uuid>,
+    pub app_id: Option<Uuid>,
+    pub rejoin_left_ms: Option<u64>,
+    pub summary: Option<EndSummary>,
+}
+
+/// The session-life state machine (U9): tracks the session on screen for rejoin countdowns and
+/// end summaries, remembers sessions seen to end until a fresh server list arrives, paces
+/// periodic live-session discovery, and manages background/reload rejoin state.
+#[derive(Debug, Default)]
+pub struct Life {
+    /// The session on screen, recorded for the rejoin alert and the summary.
+    tracker: Tracker,
+    /// The summary of the session ended here, over the frame until it is dismissed.
+    summary: Option<EndSummary>,
+    /// Sessions this player saw end (newest last, [`ENDED_KEPT`] at most): never offered to
+    /// continue, until a fresh list from the server says otherwise.
+    ended: Vec<Uuid>,
+    /// The live-session list on record when a session was last marked ended: a different one
+    /// is the server's fresh answer.
+    list_at_mark: Option<Vec<SessionRecord>>,
+    /// The session whose confirmed stop was last marked.
+    stopped_seen: Option<Uuid>,
+    /// When the live sessions were last asked for (monotonic ms).
+    discovered_at: Option<u64>,
+    /// The session left running on the host when the app went to the background (iOS, tvOS) or
+    /// after a browser reload once signed in, until the return resumes it or reports it ended.
+    suspended: Option<Suspended>,
+    /// The session a reloaded page played (`session_id`, `app_id`, `left_unix_ms`), promoted to
+    /// `suspended` once the account is signed in.
+    reload: Option<(Uuid, Uuid, i64)>,
+}
+
+impl Life {
+    /// Reset the lifecycle state on sign-out or server switch, preserving a pending post-reload
+    /// rejoin (opening the saved server resets loading before the sign-in lands).
+    pub fn reset(&mut self) {
+        let reload = self.reload.take();
+        *self = Self {
+            reload,
+            ..Self::default()
+        };
+    }
+
+    /// Clear the previous session's summary and tracker when a new launch starts, so nothing
+    /// recorded of an earlier session (a takeover's samples, its rejoin) carries into the next.
+    pub fn begin_launch(&mut self) {
+        self.summary = None;
+        self.tracker = Tracker::default();
+    }
+
+    /// Follow the published `state` on every refresh: mark a newly confirmed `Stopped` session
+    /// ended (recording its summary if it ended elsewhere without a summary, card, toast or
+    /// problem), unmark sessions present in a fresh `resumable_sessions` list, and update the
+    /// rejoin/summary tracker from the session on screen.
+    pub fn observe(
+        &mut self,
+        state: &PlayerState,
+        fps: Option<f64>,
+        latency_ms: Option<f64>,
+        card_shown: bool,
+        toast_shown: bool,
+        now_ms: u64,
+    ) -> LifeUpdate {
+        let mut ended = None;
+        let mut summary_recorded = false;
+        if let Some(id) = state
+            .session
+            .as_ref()
+            .filter(|session| session_gone(Some(session), session.id.unwrap_or_default()))
+            .and_then(|session| session.id)
+            // Once per stop: the record stays published until the next launch, and a fresh list
+            // that unmarks it must not be undone at the next refresh.
+            .filter(|id| self.stopped_seen != Some(*id))
+        {
+            self.stopped_seen = Some(id);
+            self.list_at_mark = Some(state.resumable_sessions.clone());
+            self.note_ended(id);
+            ended = Some(id);
+            summary_recorded = self.record_ended_elsewhere(state, card_shown, toast_shown, now_ms);
+        }
+        self.follow_discovered(state);
+        let session = state.session_on_screen();
+        let changed = self.tracker.observe(session, fps, latency_ms, now_ms);
+        LifeUpdate {
+            changed,
+            ended,
+            summary_recorded,
+        }
+    }
+
+    /// The session ended without a press of End session and without raising a problem or card
+    /// (#35, #140): record the summary with why it ended, as End session's says "Ended by you".
+    /// A summary End session already recorded stands; any active problem card, toast or problem
+    /// on the state wins over a summary. Returns whether a new summary was recorded.
+    fn record_ended_elsewhere(
+        &mut self,
+        state: &PlayerState,
+        card_shown: bool,
+        toast_shown: bool,
+        now_ms: u64,
+    ) -> bool {
+        if self.summary.is_some() || card_shown || toast_shown || state.problem.is_some() {
+            return false;
+        }
+        let Some(reason) = state.session_end_reason.and_then(end_summary_reason) else {
+            return false;
+        };
+        let Some(session) = state.session.as_ref() else {
+            return false;
+        };
+        let name = app_name(state, session.app_id);
+        self.record_summary(name, reason, now_ms)
+    }
+
+    /// A list of live sessions other than the one on record when a session was marked ended is a
+    /// fresh answer from the server: what it lists as live is not ended (its word wins over a
+    /// stale mark).
+    fn follow_discovered(&mut self, state: &PlayerState) {
+        let Some(seen) = &self.list_at_mark else {
+            return;
+        };
+        if *seen != state.resumable_sessions {
+            let listed = &state.resumable_sessions;
+            self.ended
+                .retain(|id| !listed.iter().any(|record| record.id == *id));
+            self.list_at_mark = None;
+        }
+    }
+
+    /// Whether the slow live-session refresh is due: Home or a game page is on screen, the window
+    /// is key, the frame is showing, and at least [`DISCOVER_EVERY_MS`] has elapsed since the
+    /// last discovery (or none has run yet).
+    pub fn discover_due(
+        &self,
+        now_ms: u64,
+        on_offer_page: bool,
+        window_key: bool,
+        frame_showing: bool,
+    ) -> bool {
+        if !window_key || !on_offer_page || !frame_showing {
+            return false;
+        }
+        self.discovered_at
+            .is_none_or(|at| now_ms.saturating_sub(at) >= DISCOVER_EVERY_MS)
+    }
+
+    /// Record that a `DiscoverSessions` request went out at `now_ms`.
+    pub fn discovered(&mut self, now_ms: u64) {
+        self.discovered_at = Some(now_ms);
+    }
+
+    /// Remember a session left running on the host when the app entered the background.
+    pub fn leave_running(&mut self, session_id: Uuid, app_id: Uuid, left_unix_ms: i64) {
+        self.suspended = Some(Suspended {
+            session_id,
+            app_id,
+            left_unix_ms,
+            back: false,
+        });
+    }
+
+    /// The app is back in the foreground: mark any suspended session ready to act on once the
+    /// scene is key.
+    pub fn foreground(&mut self) {
+        if let Some(suspended) = self.suspended.as_mut() {
+            suspended.back = true;
+        }
+    }
+
+    /// The scene resigned active: undo a foreground mark not yet acted on, so a suspended
+    /// session is resumed only from an active scene.
+    pub fn resigned(&mut self) {
+        if let Some(suspended) = self.suspended.as_mut() {
+            suspended.back = false;
+        }
+    }
+
+    /// Record a session a reloaded page played at `left_unix_ms`, to rejoin as soon as the
+    /// account is signed in. Survives [`Self::reset`].
+    pub fn resume_after_reload(&mut self, session_id: Uuid, app_id: Uuid, left_unix_ms: i64) {
+        self.reload = Some((session_id, app_id, left_unix_ms));
+    }
+
+    /// Promote a pending reload rejoin into a returned suspended session once `signed_in`.
+    pub fn follow_reload(&mut self, signed_in: bool) {
+        if !signed_in {
+            return;
+        }
+        if let Some((session_id, app_id, left_unix_ms)) = self.reload.take() {
+            self.suspended = Some(Suspended {
+                session_id,
+                app_id,
+                left_unix_ms,
+                back: true,
+            });
+        }
+    }
+
+    /// Decide what to do with a suspended session once back in the foreground and `window_key`:
+    /// within [`REJOIN_GRACE_MS`], wait while a session is still on screen (detach not yet
+    /// published), then return [`Suspension::Rejoin`]; past the grace, return
+    /// [`Suspension::Expired`] at once. Consumes the suspended entry when returning `Some`.
+    pub fn follow_suspended(
+        &mut self,
+        window_key: bool,
+        now_unix_ms: i64,
+        on_screen: bool,
+    ) -> Option<Suspension> {
+        let suspended = self
+            .suspended
+            .filter(|suspended| suspended.back && window_key)?;
+        let in_grace = back_within_grace(suspended.left_unix_ms, now_unix_ms);
+        if in_grace && on_screen {
+            return None;
+        }
+        self.suspended = None;
+        Some(if in_grace {
+            Suspension::Rejoin {
+                session_id: suspended.session_id,
+                app_id: suspended.app_id,
+            }
+        } else {
+            Suspension::Expired {
+                session_id: suspended.session_id,
+                app_id: suspended.app_id,
+            }
+        })
+    }
+
+    /// Record the end summary for the tracked session, ended at `now_ms` for `end_reason`.
+    /// Returns whether a summary was recorded (`false` when the session never played).
+    pub fn record_summary(&mut self, app_name: String, end_reason: &str, now_ms: u64) -> bool {
+        self.summary = self.tracker.summary(app_name, end_reason, now_ms);
+        self.summary.is_some()
+    }
+
+    /// Clear the end summary over the frame. Returns whether one was present.
+    pub fn dismiss_summary(&mut self) -> bool {
+        self.summary.take().is_some()
+    }
+
+    /// The end summary over the frame, if any.
+    pub fn summary(&self) -> Option<&EndSummary> {
+        self.summary.as_ref()
+    }
+
+    /// Remember that session `id` is over here (ended, failed, refused), so a list read before
+    /// its end does not offer it again. Keeps at most [`ENDED_KEPT`] sessions, evicting the
+    /// oldest first.
+    pub fn note_ended(&mut self, id: Uuid) {
+        if !self.ended.contains(&id) {
+            if self.ended.len() >= ENDED_KEPT {
+                self.ended.remove(0);
+            }
+            self.ended.push(id);
+        }
+    }
+
+    /// Whether session `id` is currently remembered as ended here.
+    pub fn is_ended(&self, id: Uuid) -> bool {
+        self.ended.contains(&id)
+    }
+
+    /// The stream was being rejoined when the session ended, or the session was a resume that
+    /// never played: its failure is a rejoin that could not land.
+    pub fn rejoin_failed(&self, session_id: Option<Uuid>, resume: bool) -> bool {
+        self.tracker.ended_rejoining(session_id) || (resume && !self.tracker.played(session_id))
+    }
+
+    /// The live session to offer to continue in `scope` (`Home`: any app in the library;
+    /// `Game(app)`: only that app, if in the library), never one this player saw end.
+    pub fn continue_target<'a>(
+        &self,
+        state: &'a PlayerState,
+        scope: OfferScope,
+    ) -> Option<&'a SessionRecord> {
+        let LibraryState::Ready { items, .. } = &state.library else {
+            return None;
+        };
+        continue_target(
+            &state.resumable_sessions,
+            |app_id| {
+                let in_scope = match scope {
+                    OfferScope::Home => true,
+                    OfferScope::Game(target) => app_id == target,
+                };
+                in_scope && items.iter().any(|item| item.id == app_id)
+            },
+            |id| self.ended.contains(&id),
+        )
+    }
+
+    /// The rejoin alert's `(title, message, figure)` while the stream is being rejoined at
+    /// `now_ms`; `None` otherwise.
+    pub fn rejoin_alert(&self, now_ms: u64) -> Option<(String, String, String)> {
+        let (since, alive) = self.tracker.rejoin()?;
+        Some(rejoin_alert(rejoin_left_ms(since, now_ms), alive))
+    }
+
+    /// Derive the lifecycle's named state, subject session/app, rejoin countdown and summary.
+    pub fn view(&self, inputs: LifeInputs<'_>) -> LifeState {
+        let mut view = LifeState {
+            state: State::Idle,
+            session_id: None,
+            app_id: None,
+            rejoin_left_ms: None,
+            summary: self.summary.clone(),
+        };
+        if let Some(card) = inputs.card_shown {
+            view.state = State::from_card(card.failure.kind);
+            view.session_id = card.session_id;
+            view.app_id = Some(card.app_id);
+            return view;
+        }
+        if inputs.loader_up {
+            view.state = State::Launching;
+            return view;
+        }
+        if let Some(session) = inputs.session_shown {
+            view.session_id = session.id;
+            view.app_id = Some(session.app_id);
+            view.state = match self.tracker.rejoin() {
+                Some((since, _)) => {
+                    view.rejoin_left_ms = Some(rejoin_left_ms(since, inputs.now_ms));
+                    State::Rejoining
+                }
+                None => State::Playing,
+            };
+            return view;
+        }
+        if view.summary.is_some() {
+            view.state = State::Ended;
+            view.app_id = view.summary.as_ref().map(|summary| summary.app_id);
+            return view;
+        }
+        if let Some(record) = inputs
+            .offer_scope
+            .and_then(|scope| self.continue_target(inputs.state, scope))
+        {
+            view.state = State::ContinuePlaying;
+            view.session_id = Some(record.id);
+            view.app_id = Some(record.app_id);
+        }
+        view
+    }
 }
 
 #[cfg(test)]

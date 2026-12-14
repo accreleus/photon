@@ -814,7 +814,7 @@ impl AppModel {
             self.account_left();
         }
         // The end summary belongs to the page it showed over (U9): it goes with it.
-        self.life.summary = None;
+        self.life.dismiss_summary();
         if now == Route::Home {
             self.home.play_given = false;
             self.home_refresh(false);
