@@ -8763,6 +8763,43 @@ fn a_takeover_refusal_queued_within_budget_holds_the_deadline() {
     assert_eq!(rig.problem_kind(), Some(ProblemKind::TakeoverRateLimited));
 }
 
+/// A never-played `Reconnecting` keeps its stage clock (#110), but not a frozen stage: decode
+/// resuming moves the launch on to presentation with its own budget, exactly as it would have
+/// from `WaitingForFirstFrame` (#126).
+#[test]
+fn decode_resuming_in_a_pre_first_frame_reconnecting_advances_to_presentation() {
+    let mut rig = rig_awaiting_first_frame(LaunchPolicy::default());
+    rig.media.emit([CandidateEvent::Interrupted {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(300);
+    rig.media.emit([CandidateEvent::Recovered {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(400);
+    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting, "sanity");
+
+    rig.media.emit_metrics(vec![metric(
+        MetricName::DecodeMs,
+        MeasurementSource::CandidateInternal,
+        1,
+        4.0,
+    )]);
+    rig.tick(19_000);
+    rig.tick(20_500);
+    assert_eq!(
+        launch_failure(&rig),
+        None,
+        "decode resumed, so the decode deadline no longer applies"
+    );
+    assert!(!rig.phase().is_terminal(), "{:?}", rig.phase());
+
+    rig.tick(24_100);
+    let failure = launch_failure(&rig).expect("a typed launch failure");
+    assert_eq!(failure.stage, LaunchStage::Presentation);
+    assert!(rig.phase().is_terminal(), "{:?}", rig.phase());
+}
+
 #[test]
 fn decoding_but_never_presenting_is_a_presentation_failure() {
     // Same phase, same silence on `FirstFrame` — but the engine is reporting decode samples, so
