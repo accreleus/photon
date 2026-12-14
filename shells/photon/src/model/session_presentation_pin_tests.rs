@@ -8,7 +8,8 @@ use super::*;
 use crate::elements;
 use crate::model::lifecycle::{CardKind, State, CARD_ARM_MS, REJOIN_GRACE_MS};
 use crate::model::loader::{
-    Loader, LoaderView, StallKind, StepState, COPIED_MS, ELAPSED_SHOWN_MS, TRANSPORT_STALL_MS,
+    Loader, LoaderView, StallKind, StepState, ToastAction, ToastVariant, COPIED_MS,
+    ELAPSED_SHOWN_MS, TRANSPORT_STALL_MS,
 };
 use crate::model::nav::Route;
 use crate::model::FocusTarget;
@@ -123,15 +124,114 @@ fn copy_label(rig: &Rig) -> Option<&'static str> {
     }
 }
 
-// --- 1. Failure card or toast shown before the next refresh (`ending_now`) ----------------------
+fn launch_actions(runtime: &ScriptedRuntime) -> Vec<String> {
+    runtime
+        .dispatched
+        .borrow()
+        .iter()
+        .filter(|action| action.starts_with("Launch"))
+        .cloned()
+        .collect()
+}
 
-/// A refusal published before the next refresh (`ending_now`) suppresses both the loader and the
-/// frame's problem banner, and its actions (Details, Escape/Dismiss, Try again) act on the pending
-/// toast without waiting for `tick()`, whether the press was already absorbed into `following` or
-/// still waiting in `asked`.
+/// Like [`playing_home_rig`], starting the model's clock at `start_unix_ms` so tests can choose
+/// an initial loader seed with low bits set.
+fn playing_home_rig_at(
+    store: &Store,
+    state: PlayerState,
+    start_unix_ms: i64,
+) -> (Rig, Rc<ScriptedRuntime>) {
+    let log: Log = Rc::default();
+    let host = Rc::new(QueuedHost::default());
+    let runtimes = Rc::new(ScriptedRuntimes {
+        log: Rc::clone(&log),
+        made: RefCell::default(),
+        attempt: RefCell::new(Attempt::SignedIn),
+        lie: RefCell::new(None),
+        engine: Cell::new(true),
+    });
+    let reviewer = Arc::new(TableReviewer::default().offering(A, 1));
+    let input = Rc::new(FakeInput {
+        log: Rc::clone(&log),
+        attached: RefCell::default(),
+        interval: Cell::new(None),
+        polls: Cell::new(0),
+        ui_pads: RefCell::new(None),
+        captured: Cell::new(false),
+        hint_recall: Cell::new(false),
+        physical: Cell::new(0),
+        engages: Cell::new(0),
+    });
+    let video = Rc::new(FakeVideo {
+        log: Rc::clone(&log),
+        visible: Cell::new(true),
+        size: Cell::new(None),
+        busy: Cell::new(false),
+        layers: Cell::new(1),
+        tick: RefCell::new(None),
+    });
+    let device = Rc::new(FakeDevice {
+        decoders: Cell::new(Decoders::VideoToolbox),
+        form: Cell::new(Form::Phone),
+        pyrowave: Cell::new(crate::device::PyroWaveDecoder::NotYet),
+    });
+    let clock = Arc::new(SteppedClock(AtomicI64::new(start_unix_ms)));
+    let audio = crate::model::audio::FakeAudio::default();
+    let model = AppModel::new(
+        Platform {
+            host: Rc::clone(&host) as Rc<dyn Host>,
+            clock: Arc::clone(&clock) as Arc<dyn Clock>,
+            runtimes: Rc::clone(&runtimes) as Rc<dyn RuntimeFactory>,
+            reviewer: Arc::clone(&reviewer) as Arc<dyn super::super::Reviewer>,
+            video: Rc::clone(&video) as Rc<dyn VideoSurface>,
+            input: Rc::clone(&input) as Rc<dyn GameInput>,
+            device: Rc::clone(&device) as Rc<dyn Device>,
+            lifecycle: TEST_LIFECYCLE,
+            dev_login: false,
+            artwork: None,
+            audio: Arc::new(audio.clone()),
+            present: Default::default(),
+        },
+        Ok(store.open()),
+    );
+    let mut rig = Rig {
+        model,
+        host,
+        runtimes,
+        reviewer,
+        input,
+        video,
+        device,
+        log,
+        clock,
+        audio,
+    };
+    rig.add(A);
+    rig.runtime(0).sign_in_state();
+    rig.model.tick();
+    let runtime = rig.runtime(0);
+    runtime.publish(state);
+    rig.model.tick();
+    (rig, runtime)
+}
+
+// --- 1. Failure card or toast shown before the next refresh -------------------------------------
+
+/// A refusal published before the next refresh suppresses both the loader and the frame's problem
+/// banner, and its actions (Details, Escape/Dismiss, Try again) act on the pending toast without
+/// waiting for `tick()`, both when the launch was already observed by a prior refresh and when the
+/// press has not been refreshed yet.
 #[test]
 fn ending_now_toast_before_tick_suppresses_banner_and_handles_actions_from_asked_and_following() {
-    // Subcase A: press absorbed (`following`, unbound), then refused before the next tick.
+    let assert_no_host_toast = |panel: &crate::screens::ToastPanel| {
+        assert_eq!(panel.toast.variant, ToastVariant::Danger);
+        assert_eq!(panel.toast.title, "Launch failed");
+        assert!(panel.toast.body.contains("No host is available"));
+        assert_eq!(panel.toast.action, Some(ToastAction::TryAgain));
+        assert_eq!(panel.toast.detail.as_deref(), Some("no host available"));
+    };
+
+    // Subcase A: press already observed by a refresh, then refused before the next tick.
     let store = Store::new();
     let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
     rig.model.activate(elements::HOME_HERO_LAUNCH).unwrap();
@@ -145,20 +245,21 @@ fn ending_now_toast_before_tick_suppresses_banner_and_handles_actions_from_asked
     });
     runtime.publish(refused.clone());
 
-    // Before `tick()`: `pending_loader` yields to `ending_now`, so the frame shows the toast and
-    // its banner does not repeat the problem. (`loader_up()` still reads `following.view` until
-    // `hold_pending_toast()` or `tick()` clears `following`.)
+    // Before `tick()`: the pending refusal suppresses the loader on screen, so the frame shows the
+    // toast and its banner does not repeat the problem. (`loader_up()` stays true until an action
+    // holds the toast or `tick()` clears the followed launch.)
     assert!(rig.model.loader_up());
     let Screen::Frame(frame) = rig.model.screen() else {
         panic!("expected frame with pending toast");
     };
-    assert!(frame.toast.is_some(), "pending toast shows before tick");
+    let panel = frame.toast.expect("pending toast shows before tick");
+    assert_no_host_toast(&panel);
     assert_eq!(
         frame.problem, None,
-        "frame banner must not duplicate a problem represented by ending_now"
+        "frame banner must not duplicate a problem already shown as a pending toast"
     );
 
-    // Details toggle holds the pending toast (clearing `following`) and Back/Escape dismisses it
+    // Details toggle holds the pending toast (clearing the loader) and Back/Escape dismisses it
     // before any tick.
     rig.model.activate(elements::TOAST_DETAILS).unwrap();
     assert!(!rig.model.loader_up());
@@ -174,35 +275,49 @@ fn ending_now_toast_before_tick_suppresses_banner_and_handles_actions_from_asked
     };
     assert!(frame.toast.is_none());
 
-    // Subcase B: press still in `asked` (no tick yet), refused immediately, then Try again before tick.
+    // Subcase B: press not yet refreshed (no tick yet), refused immediately, then Try again before
+    // tick.
     let store = Store::new();
     let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
     rig.model.activate(elements::HOME_HERO_LAUNCH).unwrap();
+    let initial_launches = launch_actions(&runtime);
+    assert_eq!(initial_launches.len(), 1);
+    assert!(
+        initial_launches[0].contains(&format!("app_id: {}", app_id(2))),
+        "initial launch should target app 2: {}",
+        initial_launches[0]
+    );
     runtime.publish(refused);
 
     assert!(!rig.model.loader_up());
     let Screen::Frame(frame) = rig.model.screen() else {
-        panic!("expected frame with pending toast from asked");
+        panic!("expected frame with pending toast");
     };
-    assert!(frame.toast.is_some());
+    let panel = frame.toast.expect("pending toast shows before tick");
+    assert_no_host_toast(&panel);
     assert_eq!(frame.problem, None);
 
-    let before = launches(&runtime);
     rig.model.activate(elements::TOAST_ACTION).unwrap();
+    let after_retry = launch_actions(&runtime);
     assert_eq!(
-        launches(&runtime),
-        before + 1,
+        after_retry.len(),
+        initial_launches.len() + 1,
         "Try again acts on the pending toast before tick"
+    );
+    assert_eq!(
+        after_retry.last(),
+        initial_launches.first(),
+        "Try again dispatches a launch of app 2 with the same choice"
     );
     assert!(rig.model.loader_up());
 }
 
-/// An unabsorbed press (`asked`) that fails or a resume (`asked.resume`) refused before the next
-/// refresh shows its failure card through `ending_now` immediately: `loader_up()` drops, `life()`
-/// names the card state, and Details / Copy / Retry act on it before `tick()`.
+/// A launch press that fails, or a Continue playing press that is refused, before any refresh has
+/// run shows its failure card immediately: `loader_up()` drops, `life()` names the card state, and
+/// Details / Copy / Retry act on it before `tick()`.
 #[test]
 fn ending_now_card_before_tick_from_unabsorbed_press_and_resume() {
-    // Subcase A: unabsorbed launch press fails before tick.
+    // Subcase A: launch press fails before tick.
     let store = Store::new();
     let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
     rig.model.activate(elements::HOME_HERO_LAUNCH).unwrap();
@@ -224,12 +339,13 @@ fn ending_now_card_before_tick_from_unabsorbed_press_and_resume() {
         .model
         .take_clipboard()
         .is_some_and(|text| text.contains("Orbital Garden")));
+    rig.clock.advance(Duration::from_millis(CARD_ARM_MS));
     let before = launches(&runtime);
     rig.model.failure_retry().unwrap();
     assert_eq!(launches(&runtime), before + 1);
     assert!(!rig.model.failure_held());
 
-    // Subcase B: unabsorbed Continue playing (`asked.resume`) refused before tick shows RejoinExpired.
+    // Subcase B: Continue playing refused before tick shows RejoinExpired.
     let store = Store::new();
     let mut home = home_state(&NAMES);
     home.resumable_sessions = vec![live_record(SESSION, 3, Some(1_000))];
@@ -251,19 +367,19 @@ fn ending_now_card_before_tick_from_unabsorbed_press_and_resume() {
     assert_eq!(life.app_id, Some(app_id(3)));
 }
 
-// --- 2. Loader seed and start-time parity between press and absorb ------------------------------
+// --- 2. Loader seed and start-time parity across the first refresh ------------------------------
 
-/// Drawing the loader before `tick()` stamps the press's start time (`shown_ms`), and `absorb_asked`
+/// Drawing the loader before `tick()` stamps the launch's start time, and the subsequent refresh
 /// carries that exact start time forward so elapsed time and step timings measure from the first
 /// drawn frame rather than resetting at `tick()`. Without an earlier draw, `tick()` starts the
 /// clock at `tick()`'s own timestamp.
 #[test]
 fn loader_start_time_carries_from_first_press_draw_into_absorb() {
-    // Drawn at t0, absorbed at t0 + 2_000 ms: start stays t0.
+    // Drawn at t0, refreshed at t0 + 2_000 ms: start stays t0.
     let store = Store::new();
     let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
     rig.model.activate(elements::HOME_HERO_LAUNCH).unwrap();
-    let at_press = loader_on(&rig).expect("first press draw stamps shown_ms");
+    let at_press = loader_on(&rig).expect("first press draw stamps start time");
     assert_eq!(at_press.elapsed_ms, 0);
     assert_eq!(at_press.elapsed, None);
 
@@ -314,12 +430,15 @@ fn loader_start_time_carries_from_first_press_draw_into_absorb() {
     );
 }
 
-/// The loader seed follows `base_seed ^ launch_no` (starting at 1), keeps incrementing across
-/// consecutive launches, and stays consistent between `press_loader` and `absorb_asked` even when
-/// `launches > 0`.
+/// The loader seed follows `base_seed ^ launch_no` (starting at 1), keeps advancing across
+/// consecutive launches, and stays consistent between the pre-tick draw and the post-tick view on
+/// every launch. Uses a clock base with low bits set so XOR and addition diverge after `| 1`.
 #[test]
 fn loader_seed_parity_follows_xor_sequence_across_launches() {
-    let base_seed = u64::try_from(FixedClock.unix_ms()).unwrap_or(0);
+    // Low bits set (`...0b111`): for launches 1..=5, `(base ^ n) | 1` takes three distinct values
+    // (`...7`, `...5`, `...3`) and differs from `(base + n) | 1` on every launch.
+    let start_unix_ms = FixedClock.unix_ms() + 7;
+    let base_seed = u64::try_from(start_unix_ms).unwrap_or(0);
     let booting = |launch: u64| {
         loading_state(
             2,
@@ -337,26 +456,46 @@ fn loader_seed_parity_follows_xor_sequence_across_launches() {
             },
         )
     };
-    let expected_phrase = |launch_no: u64, state: &PlayerState| {
+    let phrase_for = |seed: u64, state: &PlayerState| {
         let session = state.session.as_ref().expect("booting session");
-        Loader::new(0, base_seed ^ launch_no)
+        Loader::new(0, seed)
             .observe(session, "Orbital Garden", 0)
             .line
     };
 
+    // Sanity check: the chosen clock base actually separates XOR from addition and exercises
+    // multiple distinct phrases across launches 1..=5.
+    let probe = booting(1);
+    let xor_phrases: Vec<String> = (1_u64..=5)
+        .map(|n| phrase_for(base_seed ^ n, &probe))
+        .collect();
+    let add_phrases: Vec<String> = (1_u64..=5)
+        .map(|n| phrase_for(base_seed.wrapping_add(n), &probe))
+        .collect();
+    assert_ne!(
+        xor_phrases, add_phrases,
+        "clock base must distinguish XOR from addition after Loader::new's `| 1`"
+    );
+    let distinct_xor: std::collections::HashSet<&str> =
+        xor_phrases.iter().map(String::as_str).collect();
+    assert!(
+        distinct_xor.len() >= 3,
+        "launches 1..=5 should span distinct phrases after `| 1`, got {xor_phrases:?}"
+    );
+
     let store = Store::new();
-    let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
-    for launch_no in 1_u64..=3 {
+    let (mut rig, runtime) = playing_home_rig_at(&store, home_state(&NAMES), start_unix_ms);
+    for launch_no in 1_u64..=5 {
         rig.model.activate(elements::HOME_HERO_LAUNCH).unwrap();
-        let before = loader_on(&rig).expect("press loader");
+        let before = loader_on(&rig).expect("pre-tick loader");
         rig.clock.advance(Duration::from_millis(250));
-        let before_tick = loader_on(&rig).expect("press loader after advance");
+        let before_tick = loader_on(&rig).expect("pre-tick loader after advance");
         assert_eq!(before_tick.elapsed_ms, 250);
         rig.model.tick();
-        let after_tick = loader_on(&rig).expect("absorbed loader");
+        let after_tick = loader_on(&rig).expect("post-tick loader");
         assert_eq!(
             before_tick, after_tick,
-            "launch {launch_no}: press and absorb must produce identical views"
+            "launch {launch_no}: pre-tick and post-tick loader views must match"
         );
         assert_eq!(before.elapsed_ms, 0);
 
@@ -366,7 +505,7 @@ fn loader_seed_parity_follows_xor_sequence_across_launches() {
         let view = loader_on(&rig).expect("booting loader");
         assert_eq!(
             view.line,
-            expected_phrase(launch_no, &state),
+            phrase_for(base_seed ^ launch_no, &state),
             "launch {launch_no}: getting-ready phrase must come from base_seed ^ {launch_no}"
         );
 
@@ -607,8 +746,8 @@ fn suspended_session_past_grace_before_detach_and_reload_past_grace() {
 // --- 6. Fresh-list unmark and the 16-item ended ring --------------------------------------------
 
 /// A fresh `resumable_sessions` list unmarks only the sessions it still lists, an identical
-/// re-published list never unmarks, and `stopped_seen` prevents the still-published `Stopped`
-/// session from being re-marked on the subsequent refresh.
+/// re-published list never unmarks, and a still-published `Stopped` session is marked only once
+/// so subsequent refreshes do not re-mark it after a fresh list overrides the mark.
 #[test]
 fn fresh_list_unmark_survives_next_tick_and_only_unmarks_listed_sessions() {
     let store = Store::new();
@@ -642,24 +781,28 @@ fn fresh_list_unmark_survives_next_tick_and_only_unmarks_listed_sessions() {
     rig.model.tick();
     assert_eq!(rig.model.life().state, State::Idle);
 
-    // Fresh list lists s1 only (with s2 still published as Stopped): s1 is unmarked, s2 stays marked.
+    // Keep s2 published as Stopped, and publish a fresh list that differs from the one marked at
+    // the stop (changed `state_detail` and omitting s1) and still lists s2: s2 is unmarked while
+    // s1 stays marked.
+    let mut fresh_s2 = live_record(s2, 2, Some(1_000));
+    fresh_s2.state_detail = Some("app presented".into());
     let mut fresh = loading_state(2, PlaybackPhase::Stopped, all_signals());
     fresh.session.as_mut().unwrap().id = Some(session_id(s2));
-    fresh.resumable_sessions = vec![live_record(s1, 1, Some(2_000))];
+    fresh.resumable_sessions = vec![fresh_s2];
     runtime.publish(fresh);
     rig.model.tick();
     assert_eq!(rig.model.life().state, State::ContinuePlaying);
-    assert_eq!(rig.model.life().session_id, Some(session_id(s1)));
+    assert_eq!(rig.model.life().session_id, Some(session_id(s2)));
 
-    // A second refresh with the same stopped session must not re-mark it.
+    // A second refresh with s2 still published as Stopped must not re-mark s2.
     rig.model.tick();
     assert_eq!(rig.model.life().state, State::ContinuePlaying);
-    assert_eq!(rig.model.life().session_id, Some(session_id(s1)));
+    assert_eq!(rig.model.life().session_id, Some(session_id(s2)));
 
-    // s2 was absent from the fresh list, so it remains marked ended.
-    let mut with_s2_again = home_state(&NAMES);
-    with_s2_again.resumable_sessions = vec![live_record(s2, 2, Some(1_000))];
-    runtime.publish(with_s2_again);
+    // s1 was absent from the fresh list, so it remains marked ended.
+    let mut with_s1_again = home_state(&NAMES);
+    with_s1_again.resumable_sessions = vec![live_record(s1, 1, Some(2_000))];
+    runtime.publish(with_s1_again);
     rig.model.tick();
     assert_eq!(rig.model.life().state, State::Idle);
 }
@@ -752,7 +895,12 @@ fn copied_label_boundary_and_redraw_at_exact_copied_ms() {
     let mut failed = loading_state(2, PlaybackPhase::Failed, LaunchProgress::default());
     failed.problem = Some(problem(ProblemKind::Media, "the stream gave out"));
     runtime.publish(failed);
-    while rig.model.tick() {}
+    for _ in 0..8 {
+        if !rig.model.tick() {
+            break;
+        }
+    }
+    assert!(!rig.model.tick(), "model did not settle after failure");
 
     rig.model
         .activate(elements::LOADER_FAILURE_DETAILS)
@@ -771,8 +919,9 @@ fn copied_label_boundary_and_redraw_at_exact_copied_ms() {
     assert!(!rig.model.tick(), "no further redraw once reverted");
 }
 
-/// Card arming blocks primary/exit actions for `CARD_ARM_MS` on both a `show_rejoin_expired` card
-/// and a pending card activated before `tick()`, while allowing Details and Copy immediately.
+/// Card arming blocks primary/exit actions for `CARD_ARM_MS` on both a rejoin-expired card after
+/// background grace expiry and a pending failure card held on activation before `tick()`, while
+/// allowing Details and Copy immediately.
 #[test]
 fn card_arming_blocks_actions_until_arm_ms_while_allowing_details_and_copy() {
     // Subcase A: rejoin-expired card from a suspended session past grace.
@@ -820,10 +969,15 @@ fn card_arming_blocks_actions_until_arm_ms_while_allowing_details_and_copy() {
     let mut failed = loading_state(2, PlaybackPhase::Failed, LaunchProgress::default());
     failed.problem = Some(problem(ProblemKind::Media, "the stream gave out"));
     runtime.publish(failed);
-    // No tick yet: activate holds the pending card and refuses until CARD_ARM_MS elapses.
+    // Drawing the pending card before `tick()` shows it without holding or arming it yet.
+    assert_eq!(card_kind(&rig), Some(CardKind::Failure));
+    rig.clock.advance(Duration::from_millis(500));
+    // No tick yet: activate holds the pending card and arms it from this timestamp.
     assert!(rig.model.activate(elements::LOADER_FAILURE_BACK).is_err());
     assert!(rig.model.failure_held());
-    rig.clock.advance(Duration::from_millis(CARD_ARM_MS));
+    rig.clock.advance(Duration::from_millis(CARD_ARM_MS - 1));
+    assert!(rig.model.activate(elements::LOADER_FAILURE_BACK).is_err());
+    rig.clock.advance(Duration::from_millis(1));
     rig.model.activate(elements::LOADER_FAILURE_BACK).unwrap();
     assert!(!rig.model.failure_held());
     assert_eq!(rig.model.route(), Route::Game(app_id(2)));
@@ -1061,14 +1215,128 @@ fn life_view_automation_json_shape_snapshot() {
     runtime.publish(loading_state(1, PlaybackPhase::Stopped, all_signals()));
     rig.model.tick();
     let ended = snap(&rig);
-    assert_eq!(ended["state"], json!("ended"));
-    assert_eq!(ended["focus"], json!(elements::SUMMARY_DISMISS));
-    assert_eq!(ended["session_id"], Value::Null);
-    assert_eq!(ended["app_id"], json!(app1));
-    assert_eq!(ended["rejoin_left_ms"], Value::Null);
     assert_eq!(sorted_keys(&ended["summary"]), SUMMARY_KEYS);
-    assert_eq!(ended["summary"]["app_id"], json!(app1));
-    assert_eq!(ended["summary"]["app_name"], json!("Rally Forever"));
-    assert_eq!(ended["summary"]["play_ms"], json!(42_000));
-    assert_eq!(ended["summary"]["end_reason"], json!("Ended by you"));
+    assert_eq!(
+        ended,
+        json!({
+            "state": "ended",
+            "focus": elements::SUMMARY_DISMISS,
+            "session_id": null,
+            "app_id": app1,
+            "rejoin_left_ms": null,
+            "summary": {
+                "app_id": app1,
+                "app_name": "Rally Forever",
+                "play_ms": 42_000,
+                "fps_p50": null,
+                "fps_p95": null,
+                "latency_p50_ms": null,
+                "latency_p95_ms": null,
+                "end_reason": "Ended by you",
+                "recommendation": "This profile was sustained; use it again for the next session.",
+            },
+        })
+    );
+}
+
+// --- 9. Live-session discovery cadence ----------------------------------------------------------
+
+/// While Home or a game page is on screen and the window is key, `tick()` dispatches
+/// `DiscoverSessions` once every 30 s, never before the full interval elapses, and never while
+/// the window is not key, on other routes, or while no frame is showing.
+#[test]
+fn discover_sessions_cadence_and_gates_through_tick() {
+    const DISCOVER_INTERVAL_MS: u64 = 30_000;
+
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+    let base = count_dispatched(&runtime, "DiscoverSessions");
+    assert!(base >= 1, "initial sign-in/Home should have discovered");
+
+    // No extra dispatch until the full 30_000 ms interval elapses.
+    rig.model.tick();
+    assert_eq!(count_dispatched(&runtime, "DiscoverSessions"), base);
+    rig.clock
+        .advance(Duration::from_millis(DISCOVER_INTERVAL_MS - 1));
+    rig.model.tick();
+    assert_eq!(
+        count_dispatched(&runtime, "DiscoverSessions"),
+        base,
+        "must not dispatch before 30_000 ms"
+    );
+    rig.clock.advance(Duration::from_millis(1));
+    rig.model.tick();
+    assert_eq!(
+        count_dispatched(&runtime, "DiscoverSessions"),
+        base + 1,
+        "must dispatch once at exact 30_000 ms on Home"
+    );
+    rig.model.tick();
+    assert_eq!(
+        count_dispatched(&runtime, "DiscoverSessions"),
+        base + 1,
+        "must not repeat immediately after dispatching"
+    );
+
+    // Same 30_000 ms cadence on a Game page.
+    assert!(rig.model.navigate(Route::Game(app_id(2))));
+    let on_game = count_dispatched(&runtime, "DiscoverSessions");
+    rig.clock
+        .advance(Duration::from_millis(DISCOVER_INTERVAL_MS - 1));
+    rig.model.tick();
+    assert_eq!(count_dispatched(&runtime, "DiscoverSessions"), on_game);
+    rig.clock.advance(Duration::from_millis(1));
+    rig.model.tick();
+    assert_eq!(
+        count_dispatched(&runtime, "DiscoverSessions"),
+        on_game + 1,
+        "must dispatch once at exact 30_000 ms on Game"
+    );
+
+    // Window not key: no dispatch even after the full interval; dispatches once key again.
+    rig.model.window_key_changed(false);
+    let before_unkey = count_dispatched(&runtime, "DiscoverSessions");
+    rig.clock
+        .advance(Duration::from_millis(DISCOVER_INTERVAL_MS));
+    rig.model.tick();
+    assert_eq!(
+        count_dispatched(&runtime, "DiscoverSessions"),
+        before_unkey,
+        "must not dispatch while window is not key"
+    );
+    rig.model.window_key_changed(true);
+    rig.model.tick();
+    assert_eq!(
+        count_dispatched(&runtime, "DiscoverSessions"),
+        before_unkey + 1,
+        "dispatches once window becomes key again after interval elapsed"
+    );
+
+    // Off Home/Game: no dispatch on Library, Search, or Account.
+    for route in [Route::Library, Route::Search, Route::Account] {
+        assert!(rig.model.navigate(route));
+        let before_route = count_dispatched(&runtime, "DiscoverSessions");
+        rig.clock
+            .advance(Duration::from_millis(DISCOVER_INTERVAL_MS));
+        rig.model.tick();
+        assert_eq!(
+            count_dispatched(&runtime, "DiscoverSessions"),
+            before_route,
+            "must not dispatch on {route:?}"
+        );
+    }
+
+    // No frame showing (still on Home and window key, but a session covers the frame): no dispatch.
+    assert!(rig.model.navigate(Route::Home));
+    runtime.publish(loading_state(1, PlaybackPhase::Playing, all_signals()));
+    rig.model.tick();
+    let during_session = count_dispatched(&runtime, "DiscoverSessions");
+    rig.clock
+        .advance(Duration::from_millis(DISCOVER_INTERVAL_MS));
+    rig.model.tick();
+    assert_eq!(
+        count_dispatched(&runtime, "DiscoverSessions"),
+        during_session,
+        "must not dispatch while no frame is showing"
+    );
 }
