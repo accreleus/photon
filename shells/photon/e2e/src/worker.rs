@@ -3486,7 +3486,8 @@ impl Worker {
         let state = self.state(run)?;
         if state["screen"]["kind"] == json!("session") {
             // End session, the loader's Cancel or the failure card's Back to game, whichever the
-            // screen offers (the last two land on the game's page).
+            // screen offers (a Cancel lands where Play was pressed, Back to game on the game's
+            // page).
             self.act(run, json!({"kind": "end_session"}))?;
         }
         let deadline = Instant::now() + Duration::from_secs(20);

@@ -1435,6 +1435,17 @@ impl AppModel {
     /// page's own (a library tile, a game page control): Back gives focus back to it.
     pub(super) fn note_route_focus(&mut self, id: &str) {
         let route = self.route();
+        // A tile's Play keeps the tile as the place to come back to, as on Home: the Play is
+        // drawn only on a focused or hovered tile (#106).
+        let tile = match elements::Target::parse(id) {
+            Some(elements::Target::Launch(app_id))
+                if matches!(route, Route::Library | Route::Search) =>
+            {
+                Some(elements::app_open(app_id))
+            }
+            _ => None,
+        };
+        let id = tile.as_deref().unwrap_or(id);
         let ours = match route {
             Route::Library | Route::Search => id.starts_with("library.app."),
             // The panel's rows close with it: never a place to come back to.
