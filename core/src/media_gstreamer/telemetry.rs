@@ -20,11 +20,12 @@ pub(crate) struct CandidateTelemetry {
     /// and nothing in the evidence would say so. Counting the discards makes that visible: a
     /// non-zero `metrics_discarded` on a run is a warning that the distribution is truncated.
     pub(super) discarded: Arc<AtomicU64>,
-    /// This engine run reported `RecoveryExhausted` for the video peer: it is stopping so policy
-    /// rebuilds every peer connection. One per run ([`GstreamerCandidate`]'s `telemetry`).
-    /// Set and read under the output lock, so nothing from this run reports `Reattached` after
-    /// that event; see [`Self::event`].
-    pub(super) rebuild_reported: Arc<AtomicBool>,
+    /// This engine run is finished: it reported `RecoveryExhausted` for the video peer (it is
+    /// stopping so policy rebuilds every peer connection), or a rebuild replaced it
+    /// ([`Self::retire`]). One per run ([`GstreamerCandidate`]'s `telemetry`). Set and read under
+    /// the output lock, so no progress event ([`is_run_progress`]) from this run reaches policy
+    /// after it; see [`Self::event`].
+    pub(super) retired: Arc<AtomicBool>,
 }
 
 /// Session-lifetime observation totals. Monotonic; never reset by a drain.
@@ -37,35 +38,81 @@ pub(super) struct ObservedTotals {
     pub(super) negotiations: AtomicU64,
 }
 
+/// The events that tell policy a run is negotiating, connecting or presenting: the ones a
+/// finished run must not report ([`CandidateTelemetry::retired`]). Losses, failures, closes and
+/// diagnostics still pass: they are true of the old run and policy already handles them late.
+pub(super) fn is_run_progress(event: &CandidateEvent) -> bool {
+    matches!(
+        event,
+        CandidateEvent::SignalingOpened
+            | CandidateEvent::SdpObserved { .. }
+            | CandidateEvent::TrickleIce { .. }
+            | CandidateEvent::PeerConnected { .. }
+            | CandidateEvent::TrackReady { .. }
+            | CandidateEvent::InputChannelReady { .. }
+            | CandidateEvent::FirstFrame
+            | CandidateEvent::Recovered { .. }
+            | CandidateEvent::Reattached
+            | CandidateEvent::SwapContinuous
+    )
+}
+
+fn event_name(event: &CandidateEvent) -> &'static str {
+    match event {
+        CandidateEvent::SignalingOpened => "SignalingOpened",
+        CandidateEvent::SdpObserved { .. } => "SdpObserved",
+        CandidateEvent::TrickleIce { .. } => "TrickleIce",
+        CandidateEvent::PeerConnected { .. } => "PeerConnected",
+        CandidateEvent::TrackReady { .. } => "TrackReady",
+        CandidateEvent::InputChannelReady { .. } => "InputChannelReady",
+        CandidateEvent::FirstFrame => "FirstFrame",
+        CandidateEvent::Recovered { .. } => "Recovered",
+        CandidateEvent::Reattached => "Reattached",
+        CandidateEvent::SwapContinuous => "SwapContinuous",
+        _ => "event",
+    }
+}
+
 impl CandidateTelemetry {
     pub(super) fn event(&self, event: CandidateEvent) {
-        if matches!(
-            event,
-            CandidateEvent::SdpObserved { .. } | CandidateEvent::TrickleIce { .. }
-        ) {
-            self.observed.negotiations.fetch_add(1, Ordering::Relaxed);
-        }
         if let Ok(mut output) = self.output.lock() {
-            match &event {
-                CandidateEvent::RecoveryExhausted {
-                    peer: PeerConnection::Video,
-                    ..
-                } => self.rebuild_reported.store(true, Ordering::SeqCst),
-                // A run that has reported the video peer lost is stopping for a rebuild. A frame
-                // its presentation worker submits after that (the restart's ICE landing just past
-                // the deadline, or one it had buffered) is, on a re-attach that asked for a video
-                // offer, its first frame and reports `Reattached`; policy would take that for the
-                // re-attach landing, mark the stopped engine attached and drop the rebuild it
-                // scheduled, leaving a frozen session.
-                CandidateEvent::Reattached if self.rebuild_reported.load(Ordering::SeqCst) => {
-                    crate::log_line!(
-                        "photon-gstreamer: Reattached not reported; this run already reported the video peer connection lost and is stopping for a rebuild"
-                    );
-                    return;
-                }
-                _ => {}
+            // A finished run is stopping, or already replaced. A late SDP answer, ICE result or
+            // frame from it (an answer callback firing during teardown, the restart's ICE landing
+            // just past the deadline, a buffered frame) would read to policy as the session making
+            // progress: `SdpObserved` moves a `Reattaching` session to `Signaling`, where the
+            // scheduled rebuild never runs; `Recovered`, `Reattached` or `FirstFrame` mark the
+            // stopped engine, or the replacement that has presented nothing, attached and ready.
+            if is_run_progress(&event) && self.retired.load(Ordering::SeqCst) {
+                crate::log_line!(
+                    "photon-gstreamer: {} not reported; this run is finished (video peer connection lost, or replaced by a rebuild)",
+                    event_name(&event)
+                );
+                return;
+            }
+            if matches!(
+                event,
+                CandidateEvent::SdpObserved { .. } | CandidateEvent::TrickleIce { .. }
+            ) {
+                self.observed.negotiations.fetch_add(1, Ordering::Relaxed);
+            }
+            if let CandidateEvent::RecoveryExhausted {
+                peer: PeerConnection::Video,
+                ..
+            } = event
+            {
+                self.retired.store(true, Ordering::SeqCst);
             }
             output.events.push(event);
+        }
+    }
+
+    /// A rebuild is replacing this run. From here on it reports no progress, and the progress it
+    /// queued since policy's last drain is dropped: the queue is shared with the replacement, and
+    /// policy, which has marked the replacement attached, would credit it to the new run.
+    pub(super) fn retire(&self) {
+        if let Ok(mut output) = self.output.lock() {
+            self.retired.store(true, Ordering::SeqCst);
+            output.events.retain(|event| !is_run_progress(event));
         }
     }
 
