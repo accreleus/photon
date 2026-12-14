@@ -465,6 +465,16 @@ fn life_observe_marks_stopped_once_and_unmarks_only_sessions_in_a_fresh_list() {
     // Next tick with the same Stopped s2 does not re-mark it.
     life.observe(&fresh, None, None, false, false, 500);
     assert!(!life.is_ended(s2));
+
+    // Once that fresh list has been applied, `list_at_mark` is cleared: a second differing list
+    // containing `s1` must not unmark `s1` (mutation C06).
+    let mut second_fresh = library_state(&[(1, "Alpha"), (2, "Beta")]);
+    second_fresh.resumable_sessions = vec![r1];
+    life.observe(&second_fresh, None, None, false, false, 600);
+    assert!(
+        life.is_ended(s1),
+        "second fresh list after an unmark must leave list_at_mark cleared"
+    );
 }
 
 #[test]
@@ -875,6 +885,24 @@ fn life_view_derives_every_state_with_exact_precedence() {
     assert_eq!(ended.state, State::Ended);
     assert_eq!(ended.app_id, Some(Uuid::from_u128(1)));
     assert!(ended.summary.is_some());
+
+    // A session on screen beats an existing summary: summary Some + session_shown Some -> Playing.
+    state.session = Some(playing_sess.clone());
+    life.observe(&state, Some(60.0), Some(10.0), false, false, 20_500);
+    assert!(life.summary().is_some());
+    let playing_over_summary = life.view(LifeInputs {
+        state: &state,
+        card_shown: None,
+        loader_up: false,
+        session_shown: Some(&playing_sess),
+        offer_scope: Some(OfferScope::Home),
+        now_ms: 21_000,
+    });
+    assert_eq!(playing_over_summary.state, State::Playing);
+    assert_eq!(playing_over_summary.session_id, playing_sess.id);
+    assert_eq!(playing_over_summary.app_id, Some(Uuid::from_u128(1)));
+    assert_eq!(playing_over_summary.rejoin_left_ms, None);
+    assert!(playing_over_summary.summary.is_some());
 
     // Loader beats session_shown, Ended and ContinuePlaying.
     let launching = life.view(LifeInputs {
