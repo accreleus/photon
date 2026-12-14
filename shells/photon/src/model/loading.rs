@@ -8,7 +8,7 @@
 //!   a launch in flight and stops the session (a Continue playing only detaches: the session was
 //!   running before the press and keeps running, U9): always-stop, so a session the server created after
 //!   the press is released too. It works from the press on. The loader goes at once and the frame
-//!   comes back where the launch was pressed ([`Following::origin`], #106), on the control that
+//!   comes back where the launch was pressed ([`Origin`], #106), on the control that
 //!   launched it while it is still drawn: the game's page with Play focused, a library or More
 //!   like this tile, Home's Play or tile, a My sessions row's Resume, the page under the palette;
 //!   never a game page whose game has left the library. A Play pressed while the cancelled session
@@ -21,8 +21,8 @@
 use crate::model::lifecycle::CardKindUi;
 use quasar_client_core::player::{ActiveSession, AuthenticationState, PlayerAction, PlayerState};
 pub(super) use quasar_client_core::session_view::launch::{
-    app_name, ending, launch_answered, pending_session, play_refused_toast, Ending, HeldCard,
-    LaunchChoice, ShownToast,
+    app_name, ending, launch_answered, pending_session, play_refused_toast, CancelPlan, Ending,
+    Follow, FollowPress, HeldCard, ShownToast,
 };
 use uuid::Uuid;
 
@@ -59,73 +59,6 @@ impl Origin {
     }
 }
 
-/// The launch being followed.
-pub(super) struct Following {
-    pub(super) app_id: Uuid,
-    pub(super) session_id: Option<Uuid>,
-    pub(super) loader: Loader,
-    pub(super) choice: LaunchChoice,
-    /// A Continue playing (core's `ReattachTo`), not a launch: a failure before it plays is a
-    /// session that could not be rejoined (U9).
-    pub(super) resume: bool,
-    /// Where the launch was pressed (the frame's route, under the loader, which no press can
-    /// change while the loader is up): where its Cancel comes back to (#106).
-    pub(super) origin: Origin,
-    /// The runtime had published this many states at the press: anything about this launch comes
-    /// later.
-    since: u64,
-    /// The session the snapshot held at the press (an earlier launch's): never this launch's.
-    stale: Option<ActiveSession>,
-    /// The player's problem at the press: a different one while the press's session is still the
-    /// stale one is core's answer (a resume refused before it built a session).
-    problem_at_press: Option<quasar_client_core::player::PlayerProblem>,
-    /// A session of this launch has been seen.
-    bound: bool,
-    /// Cancel was pressed: the loader is gone, the stop is on its way.
-    pub(super) cancelled: bool,
-    /// What the loader showed at the last refresh (`None` once revealed or cancelled).
-    pub(super) view: Option<LoaderView>,
-    /// When the loader handed off to the stream (the model's clock): its stage fades over the
-    /// first frames until [`HANDOFF_MS`] later.
-    pub(super) revealed_at: Option<u64>,
-    /// The handoff's fade is over.
-    pub(super) handoff_over: bool,
-}
-
-impl Following {
-    /// Whether `state`'s session is this launch's: published after the press, of this app, not
-    /// the launch the press saw, and the same session once one was seen.
-    fn owns<'a>(&self, state: &'a PlayerState, publishes: u64) -> Option<&'a ActiveSession> {
-        let session = state.session.as_ref()?;
-        // Core numbers its launches (`LaunchProgress::launch`): a session of the launch the press
-        // saw is never this one's, even when it ended the same way.
-        let fresh = publishes > self.since
-            && self
-                .stale
-                .as_ref()
-                .is_none_or(|stale| stale.progress.launch != session.progress.launch);
-        let same = session.app_id == self.app_id
-            && match (self.session_id, session.id) {
-                (Some(old), Some(new)) => old == new,
-                _ => true,
-            };
-        ((self.bound || fresh) && same).then_some(session)
-    }
-
-    /// Whether core has answered this launch with its end (a terminal session of its own, or a
-    /// problem and no session), whether or not a refresh has taken the answer in.
-    fn answered(&self, state: &PlayerState, publishes: u64) -> bool {
-        launch_answered(
-            self.app_id,
-            self.since,
-            self.stale.as_ref(),
-            self.problem_at_press.as_ref(),
-            state,
-            publishes,
-        )
-    }
-}
-
 /// The card's primary action, focused when it shows: Try again when the failure is safe to retry,
 /// else Back to game; a lifecycle card's own (`screens::FailurePanel::actions`).
 fn card_primary(failure: &Failure) -> &'static str {
@@ -142,7 +75,7 @@ pub(super) fn toast_panel(toast: &ShownToast) -> crate::screens::ToastPanel {
 
 #[derive(Default)]
 pub(super) struct LoadingUi {
-    pub(super) following: Option<Following>,
+    pub(super) following: Option<Follow<Origin>>,
     pub(super) card: Option<HeldCard>,
     pub(super) toast: Option<ShownToast>,
     /// A tile's Play the shell refused itself (a launch already out, no runtime): said over the
@@ -161,16 +94,14 @@ pub(super) struct LoadingUi {
 impl LoadingUi {
     /// The loader is on screen (a launch followed, not revealed, not cancelled).
     pub(super) fn loader_up(&self) -> bool {
-        self.following
-            .as_ref()
-            .is_some_and(|following| following.view.as_ref().is_some_and(|v| !v.revealed))
+        self.following.as_ref().is_some_and(Follow::loader_up)
     }
 
     /// The session on screen is being cancelled: the frame shows instead.
     pub(super) fn cancelling(&self, session: &ActiveSession) -> bool {
-        self.following
-            .as_ref()
-            .is_some_and(|following| following.cancelled && following.app_id == session.app_id)
+        self.following.as_ref().is_some_and(|following| {
+            following.is_cancelled() && following.app_id() == session.app_id
+        })
     }
 }
 
@@ -222,28 +153,26 @@ impl AppModel {
         // The same seed and start the press's loader was drawn with (`press_loader`).
         let seed = self.next_loader_seed();
         self.loading.launches += 1;
-        let mut loader = Loader::new(shown_ms.get().unwrap_or(now), seed);
-        let view = self
+        let initial_name = self
             .runtime()
-            .map(|runtime| Self::app_name(&runtime.snapshot().state, app_id))
-            .map(|name| loader.observe(&pending_session(app_id), &name, now));
+            .map(|runtime| Self::app_name(&runtime.snapshot().state, app_id));
         let origin = self.take_pressed();
-        self.loading.following = Some(Following {
-            app_id,
-            session_id: None,
-            loader,
-            choice,
-            resume: resume.is_some(),
-            origin,
-            since: publishes,
-            stale,
-            problem_at_press,
-            bound: false,
-            cancelled: false,
-            revealed_at: None,
-            handoff_over: false,
-            view,
-        });
+        self.loading.following = Some(Follow::from_press(
+            FollowPress {
+                app_id,
+                choice,
+                resume: resume.is_some(),
+                origin,
+                since: publishes,
+                stale,
+                problem_at_press,
+                started_ms: shown_ms.get().unwrap_or(now),
+                now_ms: now,
+                seed,
+                handoff_ms: HANDOFF_MS,
+            },
+            initial_name.as_deref(),
+        ));
     }
 
     /// The loader for a press not taken in yet (`asked`) whose session core has already published:
@@ -300,13 +229,16 @@ impl AppModel {
             .loading
             .following
             .as_ref()
-            .filter(|following| !following.cancelled && !following.bound)
+            .filter(|following| following.is_pending())
         {
             // Answered meanwhile: its toast or card shows instead.
             if self.ending_now(state).is_some() {
                 return None;
             }
-            return following.view.clone().map(|view| (following.app_id, view));
+            return following
+                .view()
+                .cloned()
+                .map(|view| (following.app_id(), view));
         }
         if let Some((app_id, _)) = self.live.queued.borrow().as_ref() {
             return Some(fresh(*app_id));
@@ -373,22 +305,14 @@ impl AppModel {
         if self.loading.following.is_none() {
             if let Some(session) = self.session_shown(state) {
                 self.loading.launches += 1;
-                self.loading.following = Some(Following {
-                    app_id: session.app_id,
-                    session_id: session.id,
-                    loader: Loader::new(now, self.loader_seed ^ self.loading.launches),
-                    choice: LaunchChoice::ServerDefault,
-                    resume: false,
-                    origin: Origin::at(self.route()),
-                    since: publishes.saturating_sub(1),
-                    stale: None,
-                    problem_at_press: None,
-                    bound: true,
-                    cancelled: false,
-                    revealed_at: None,
-                    handoff_over: false,
-                    view: None,
-                });
+                self.loading.following = Some(Follow::from_session(
+                    session,
+                    publishes,
+                    Origin::at(self.route()),
+                    now,
+                    self.loader_seed ^ self.loading.launches,
+                    HANDOFF_MS,
+                ));
                 self.loading.card = None;
                 changed = true;
             }
@@ -396,62 +320,20 @@ impl AppModel {
         let Some(following) = self.loading.following.as_mut() else {
             return changed;
         };
-        let name = Self::app_name(state, following.app_id);
-        match following.owns(state, publishes).cloned() {
-            Some(session) if !session.phase.is_terminal() => {
-                following.bound = true;
-                following.session_id = session.id.or(following.session_id);
-                let view = (!following.cancelled)
-                    .then(|| following.loader.observe(&session, &name, now))
-                    .filter(|view| !view.revealed);
-                if following.view != view {
-                    following.view = view;
-                    changed = true;
-                }
-                // The handoff: stamped once, at the refresh that revealed the stream; the
-                // screen changes again when its fade is over.
-                if !following.cancelled && following.loader.revealed() {
-                    let at = *following.revealed_at.get_or_insert(now);
-                    if !following.handoff_over && now.saturating_sub(at) >= HANDOFF_MS {
-                        following.handoff_over = true;
-                        changed = true;
-                    }
-                }
-            }
-            Some(_) => {
-                let following = self.loading.following.take().expect("followed above");
-                self.launch_ended(state, following);
-                changed = true;
-            }
-            // This launch's own session went away without a terminal state (the player let it go),
-            // or the launch was answered with a problem and no session at all.
-            None if following.bound || following.answered(state, publishes) => {
-                let following = self.loading.following.take().expect("followed above");
-                self.launch_ended(state, following);
-                changed = true;
-            }
-            // Not published yet: the loader runs on its clock from the press.
-            None => {
-                let view = (!following.cancelled)
-                    .then(|| {
-                        following
-                            .loader
-                            .observe(&pending_session(following.app_id), &name, now)
-                    })
-                    .filter(|view| !view.revealed);
-                if following.view != view {
-                    following.view = view;
-                    changed = true;
-                }
-            }
+        let name = Self::app_name(state, following.app_id());
+        let update = following.observe(state, publishes, &name, now);
+        changed |= update.changed;
+        if update.ended {
+            let following = self.loading.following.take().expect("followed above");
+            self.launch_ended(state, following);
         }
         changed
     }
 
     /// The followed launch ended: nothing more for a cancel (the frame came back at the cancel),
     /// a toast for a refusal, the card for a failure, nothing for a plain stop.
-    fn launch_ended(&mut self, state: &PlayerState, following: Following) {
-        if following.cancelled {
+    fn launch_ended(&mut self, state: &PlayerState, following: Follow<Origin>) {
+        if following.is_cancelled() {
             // The cancelled session has gone: a Play pressed meanwhile can go now.
             self.live.winding_down.set(false);
             return;
@@ -460,12 +342,12 @@ impl AppModel {
             return;
         };
         self.loading.represented = Some(problem.clone());
-        let rejoin = self.rejoin_failed(following.session_id, following.resume);
+        let rejoin = self.rejoin_failed(following.session_id(), following.is_resume());
         match ending(
             state,
-            following.app_id,
-            following.session_id,
-            &following.choice,
+            following.app_id(),
+            following.session_id(),
+            following.choice(),
             rejoin,
         ) {
             Some(Ending::Toast(toast)) => self.hold_toast(toast),
@@ -690,20 +572,21 @@ impl AppModel {
                 .flatten();
         }
         let following = self.loading.following.as_ref().filter(|following| {
-            !following.cancelled && (following.bound || following.answered(state, publishes))
+            !following.is_cancelled()
+                && (following.is_bound() || following.answered(state, publishes))
         })?;
         let ended = state
             .session
             .as_ref()
             .is_none_or(|session| session.phase.is_terminal());
-        let rejoin = self.rejoin_failed(following.session_id, following.resume);
+        let rejoin = self.rejoin_failed(following.session_id(), following.is_resume());
         ended
             .then(|| {
                 ending(
                     state,
-                    following.app_id,
-                    following.session_id,
-                    &following.choice,
+                    following.app_id(),
+                    following.session_id(),
+                    following.choice(),
                     rejoin,
                 )
             })
@@ -890,19 +773,17 @@ impl AppModel {
         // A press not yet taken in by the refresh is the launch to cancel.
         self.absorb_asked();
         // Only while the loader is up: after the handoff, ending the session is End session's.
-        let Some(following) = self
-            .loading
-            .following
-            .as_mut()
-            .filter(|following| !following.cancelled && following.view.is_some())
-        else {
+        let Some((app_id, plan)) = self.loading.following.as_mut().and_then(|following| {
+            let app_id = following.app_id();
+            following.cancel().map(|plan| (app_id, plan))
+        }) else {
             return false;
         };
-        following.cancelled = true;
-        following.view = None;
-        let app_id = following.app_id;
-        let origin = following.origin.clone();
-        if following.resume {
+        let CancelPlan {
+            detach_only,
+            origin,
+        } = plan;
+        if detach_only {
             // Continue playing cancelled: only this device lets go. The session keeps running on
             // the server (core's `Detach`, no `DELETE`): a stray Escape must not end a game that
             // has been running for an hour. Ending it is End session's, explicitly.
@@ -935,16 +816,11 @@ impl AppModel {
         self.record_summary(&state);
         runtime.dispatch(PlayerAction::Stop);
         let shown = self.session_shown(&state).map(|session| session.app_id);
-        let Some(following) = self
-            .loading
-            .following
-            .as_mut()
-            .filter(|following| !following.cancelled && Some(following.app_id) == shown)
-        else {
+        if !self.loading.following.as_mut().is_some_and(|following| {
+            Some(following.app_id()) == shown && following.mark_cancelled()
+        }) {
             return true;
-        };
-        following.cancelled = true;
-        following.view = None;
+        }
         self.live.launching.set(None);
         self.live.winding_down.set(true);
         self.live.video.set_visible(false);
@@ -957,22 +833,8 @@ impl AppModel {
         let Some(following) = self.loading.following.as_mut() else {
             return false;
         };
-        let stalled = following
-            .view
-            .as_ref()
-            .is_some_and(|view| view.can_keep_waiting);
+        let stalled = following.keep_waiting();
         if stalled {
-            following.loader.keep_waiting();
-            if let Some(view) = following.view.as_mut() {
-                view.stall = None;
-                view.can_keep_waiting = false;
-                view.details_open = false;
-                for state in &mut view.rail {
-                    if *state == loader::StepState::Stalled {
-                        *state = loader::StepState::Active;
-                    }
-                }
-            }
             self.want_focus = Some(FocusTarget::Element(elements::LOADER_CANCEL.to_owned()));
         }
         stalled
@@ -981,14 +843,10 @@ impl AppModel {
     /// The stall's Details: open or close the explanation under its sentence. Returns whether
     /// there was a stall to explain.
     pub fn loader_toggle_details(&mut self) -> bool {
-        let Some(following) = self.loading.following.as_mut() else {
-            return false;
-        };
-        let Some(view) = following.view.as_mut().filter(|view| view.stall.is_some()) else {
-            return false;
-        };
-        view.details_open = following.loader.toggle_details();
-        true
+        self.loading
+            .following
+            .as_mut()
+            .is_some_and(Follow::toggle_details)
     }
 
     /// A card the screen already shows but the refresh has not held yet: held now, so an action on
@@ -1110,7 +968,7 @@ impl AppModel {
     /// The loader's step times for the pilot (ms after Play, by step name).
     pub fn loader_steps(&self) -> Option<(Uuid, [Option<u64>; loader::STEP_COUNT])> {
         let following = self.loading.following.as_ref()?;
-        Some((following.app_id, following.loader.step_times()))
+        Some((following.app_id(), following.step_times()))
     }
 
     /// A failure card is on screen.
@@ -1122,9 +980,10 @@ impl AppModel {
     /// The handoff's fade is under way for `app_id`'s session: the loader's stage still shows over
     /// the first frames, fading out.
     pub(super) fn handoff_shown(&self, app_id: Uuid) -> bool {
-        self.loading.following.as_ref().is_some_and(|following| {
-            following.app_id == app_id && following.revealed_at.is_some() && !following.handoff_over
-        })
+        self.loading
+            .following
+            .as_ref()
+            .is_some_and(|following| following.app_id() == app_id && following.handoff_active())
     }
 
     /// A launch followed from its press until its handoff, cancelled or not shown yet included:
@@ -1135,7 +994,7 @@ impl AppModel {
                 .loading
                 .following
                 .as_ref()
-                .is_some_and(|following| !following.cancelled && !following.loader.revealed())
+                .is_some_and(Follow::covers_launch)
             || self.loader_up()
     }
 
