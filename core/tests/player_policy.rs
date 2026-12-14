@@ -9340,7 +9340,7 @@ fn a_host_that_stays_assigned_for_a_minute_after_attach_still_launches() {
             }))
             .with_sessions(
                 std::iter::repeat_with(|| ServerSessionState::Assigned)
-                    .take(2)
+                    .take(13)
                     .chain([ServerSessionState::Starting, ServerSessionState::Running]),
             ),
     )
@@ -9355,17 +9355,20 @@ fn a_host_that_stays_assigned_for_a_minute_after_attach_still_launches() {
         PlaybackPhase::Connecting,
         "attached at assigned"
     );
-    // A minute in `assigned`, well past the bare 10 s signaling budget.
-    rig.tick(60_000);
-    assert!(
-        launch_failure(&rig).is_none(),
-        "a host still clearing a declined runtime must not fail the signaling rung"
-    );
-    for _ in 0..7 {
-        rig.tick(1_000);
+    // A minute in `assigned`, polled every 5 s, well past the bare 10 s signaling budget.
+    // `tick` takes the absolute clock in milliseconds.
+    for second in (6..=61).step_by(5) {
+        rig.tick(second * 1_000);
+        assert!(
+            launch_failure(&rig).is_none(),
+            "a host still clearing a declined runtime must not fail the signaling rung"
+        );
+    }
+    for second in 62..=64 {
+        rig.tick(second * 1_000);
     }
     rig.media.emit_playing();
-    rig.tick(1_000);
+    rig.tick(65_000);
     assert_eq!(rig.phase(), PlaybackPhase::Playing);
 }
 
