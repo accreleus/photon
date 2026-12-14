@@ -1389,8 +1389,10 @@ the drawing in `hud_view.rs`.
 
 U9: what happens around the stream, from the web client's Home and session page (`AppHomeNext`'s
 live session and Resume, `SessionPage`'s resume, takeover and host-lost screens, `sessionRuntime`'s
-mint retry budget, `sessionSummary.ts` and `home/panels.tsx`). Every rule is in `model/lifecycle.rs`
-(GPUI-free, unit-tested in `lifecycle_tests.rs`), followed on the model in `model/session_life.rs`
+mint retry budget, `sessionSummary.ts` and `home/panels.tsx`). Every rule is in core's session
+presentation model, `core/src/session_view/lifecycle.rs` (pure, unit-tested in `lifecycle_tests.rs`
+beside it); `model/lifecycle.rs` re-exports them and maps each state and card action to its control.
+They are followed on the model in `model/session_life.rs`
 (`life_tests.rs`); the view draws the cards (`loader_view::failure`), the rejoin alert
 (`hud_view`) and the summary (`loader_view::summary`). Every state has a name (`state.life` in the
 pilot) and names the control focus goes to in it.
