@@ -106,6 +106,8 @@ class Session {
     // Input-channel replies received on this attach (part of the media count).
     this.pongs = 0;
     this.presented = 0;
+    // Counts peer-connection sets: work queued for one set never touches the next.
+    this.peerSet = 0;
     this.connect(url, offers, false, false);
   }
 
@@ -214,10 +216,14 @@ class Session {
         // The request this offer answers, if one was waiting on this socket.
         const restart = this.restarts[pc];
         emit(this.gen, "sdp", pc, "host_offer", message.sdp);
-        this.inOrder(pc, () => this.answer(pc, message.sdp, epoch, restart));
+        const set = this.peerSet;
+        this.inOrder(pc, () => this.answer(pc, message.sdp, epoch, restart, set));
       } else if (message.type === "ice" && message.candidate) {
         const candidate = message.candidate;
+        const set = this.peerSet;
         this.inOrder(pc, async () => {
+          // A candidate for a peer set a rebuild has since replaced is not the new set's.
+          if (set !== this.peerSet) return;
           try {
             await this.peer(pc).addIceCandidate(candidate);
           } catch {
@@ -248,8 +254,12 @@ class Session {
     });
   }
 
-  async answer(pc, sdp, epoch, restart) {
-    const superseded = () => epoch !== this.offerEpoch[pc] || this.closed;
+  async answer(pc, sdp, epoch, restart, set = this.peerSet) {
+    const superseded = () =>
+      set !== this.peerSet || epoch !== this.offerEpoch[pc] || this.closed;
+    // Queued behind other work, an offer can come due after a rebuild: it never reaches the
+    // rebuilt peer.
+    if (superseded()) return;
     try {
       const peer = this.peer(pc);
       await peer.setRemoteDescription({ type: "offer", sdp });
@@ -490,6 +500,7 @@ class Session {
     this.channel = null;
     this.offerEpoch.video += 1;
     this.offerEpoch.audio += 1;
+    this.peerSet += 1;
     this.inbound = { video: Promise.resolve(), audio: Promise.resolve() };
     this.up = { video: false, audio: false };
     this.interrupted = { video: false, audio: false };

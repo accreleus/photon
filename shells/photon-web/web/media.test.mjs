@@ -709,3 +709,32 @@ test("the installed page handlers hold the lock in full screen with capture, eit
   media.unlockPointer();
   assert.equal(unlocks(), 3);
 });
+
+test("an offer queued behind slow work before a rebuild never reaches the rebuilt peer", async (t) => {
+  const { g, ws } = session(t);
+  const Orig = globalThis.RTCPeerConnection;
+  const releases = [];
+  globalThis.RTCPeerConnection = class extends Orig {
+    async setRemoteDescription(offer) {
+      this.remote = offer.sdp;
+      if (offer.sdp.includes("slow")) await new Promise((resolve) => releases.push(resolve));
+    }
+    async addIceCandidate(candidate) { (this.candidates ??= []).push(candidate); }
+  };
+  t.after(() => { globalThis.RTCPeerConnection = Orig; });
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 slow" });
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 stale" });
+  ws.receive({ type: "ice", pc: "video", candidate: { candidate: "stale" } });
+  await tick();
+  media.reattach(JSON.stringify({ gen: g, url: "wss://host/s-rebuilt", offers: { video: true, audio: true }, rebuild: true }));
+  const next = sockets.at(-1);
+  next.open();
+  next.receive({ type: "offer", pc: "video", sdp: "v=0 fresh" });
+  for (const release of releases) release();
+  await settle();
+  const all = [...ws.sent, ...next.sent].filter((m) => m.type === "answer");
+  assert.deepEqual(all.map((m) => m.sdp), ["answer to v=0 fresh"]);
+  const rebuilt = peers.at(-1);
+  assert.equal(rebuilt.remote, "v=0 fresh", "the rebuilt peer saw only the fresh offer");
+  assert.deepEqual(rebuilt.candidates ?? [], [], "no candidate from the replaced set reached it");
+});
