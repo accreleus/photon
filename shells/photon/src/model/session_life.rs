@@ -3,7 +3,7 @@
 //! end summary. The rules are [`super::lifecycle`]'s; this file connects them to the published
 //! state, the model's clock and the frame.
 
-use crate::model::lifecycle::CardKindUi;
+use crate::model::lifecycle::{CardKindUi, StateUi};
 use quasar_client_core::player::{
     LibraryState, PlayerAction, PlayerState, SessionEndReason, SessionRecord,
 };
