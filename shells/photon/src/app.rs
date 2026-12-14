@@ -867,6 +867,7 @@ fn window_actions(cx: &mut Context<PhotonView>) {
             cx.notify();
         });
     });
+    view::install_palette_escape(cx);
 }
 
 /// How long the window's state rests before it is written (a drag or a live resize reports many

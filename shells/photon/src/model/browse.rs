@@ -466,6 +466,25 @@ impl AppModel {
         self.library.palette.is_some()
     }
 
+    /// Whether the palette is the visible top layer on screen: inside the frame, open, and not
+    /// covered by Couch mode's prompt or on-screen keyboard.
+    pub fn palette_visible(&self) -> bool {
+        self.frame_showing()
+            && self.palette_open()
+            && !self.couch_prompt_open()
+            && !self.keyboard_open()
+    }
+
+    /// Window-level Escape fallback (issue #100): closes a visible palette and returns whether it
+    /// did so, so the view consumes the key only then and propagates it otherwise.
+    pub fn escape_palette(&mut self) -> bool {
+        if !self.palette_visible() {
+            return false;
+        }
+        self.close_palette();
+        true
+    }
+
     /// The palette's field changed: the results follow, the first row selected.
     pub fn palette_query_changed(&mut self, text: &str) {
         if let Some(palette) = self.library.palette.as_mut() {

@@ -143,8 +143,7 @@ impl AppModel {
         }
         // The palette is the top layer over the frame: Back closes it, whatever has focus (a Go
         // shortcut or a click can leave it drawn with its field unfocused, issue #90).
-        if self.frame_showing() && self.palette_open() {
-            self.close_palette();
+        if self.escape_palette() {
             return true;
         }
         // The launch options panel is the top layer: Back (Escape, B) closes it first.

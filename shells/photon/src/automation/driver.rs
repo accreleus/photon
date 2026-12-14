@@ -841,12 +841,14 @@ impl Driver {
                     NavigateTo::Back => "back",
                     NavigateTo::Forward => "forward",
                 };
+                let palette_was_open = model.palette_open();
                 let moved = match to {
                     NavigateTo::Route(route) => model.navigate(route),
                     NavigateTo::Back => model.go_back(),
                     NavigateTo::Forward => model.go_forward(),
                 };
-                if !moved {
+                let palette_closed = palette_was_open && !model.palette_open();
+                if !moved && !palette_closed {
                     return Err(fail(format!(
                         "navigate {target}: nothing to do (already there, or no route that way)"
                     )));

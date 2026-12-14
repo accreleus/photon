@@ -202,6 +202,30 @@ fn field<V: ModelView>(
     Rc::new(move |text, window, app| listener(text, window, app))
 }
 
+/// Window-level Escape fallback for the palette (issue #100): when no GPUI element has focus,
+/// Escape dispatches at the window root, outside `PhotonPalette` and `PhotonFrame`. Closes a
+/// visible palette via the model rule and consumes the key; propagates otherwise so every other
+/// Escape binding keeps working and an unmatched Escape stays unconsumed.
+pub fn install_palette_escape<V: ModelView>(cx: &mut Context<V>) {
+    let this = cx.weak_entity();
+    let app: &mut App = cx;
+    app.on_action(move |_: &crate::screens::PaletteClose, cx| {
+        let closed = this
+            .update(cx, |view, cx| {
+                if view.model().escape_palette() {
+                    cx.notify();
+                    true
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(false);
+        if !closed {
+            cx.propagate();
+        }
+    });
+}
+
 /// The screens' actions, each a call on `model`'s methods. Launch and End session hold the live
 /// runtime as it is now (`AppModel::runtime_actions`); the video region reports its layout
 /// through `AppModel::video_hook`, which a layout may call.
