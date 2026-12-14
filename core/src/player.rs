@@ -3161,6 +3161,11 @@ pub struct Player {
     /// Peer connections the engine has reported connected this attach. Both must be up before
     /// the launch is waiting on a frame rather than on negotiation.
     peers_connected: BTreeSet<PeerConnection>,
+    /// The engine has reported a decode sample (`DecodeMs` or `FrameAgeMs`) since this attach
+    /// began. Cleared wherever `peers_connected` is, so a reattach never counts the previous
+    /// attach's frames. `stream_health` keeps a ten-second window across a reattach, so it
+    /// cannot answer this on its own (#126).
+    decoded_this_attach: bool,
     /// Video codecs this device told the server it can decode, retained from the capability
     /// report so an offer naming something else can be refused loudly (NCR-11).
     ///
@@ -3333,6 +3338,7 @@ impl Player {
             video_answer_declined: false,
             problem_is_informational: false,
             peers_connected: BTreeSet::new(),
+            decoded_this_attach: false,
             decodable: None,
             decode_heights: [0; 3],
             event_observer: None,
@@ -5283,6 +5289,17 @@ impl Player {
         // the FFI boundary. Dropping these samples is what left the HUD unable to say anything
         // about how the stream was behaving (#101).
         self.stream_health.ingest(&output.metrics);
+        if self.session_is_live()
+            && output.metrics.iter().any(|sample| {
+                matches!(
+                    sample.name,
+                    crate::media_candidate::MetricName::DecodeMs
+                        | crate::media_candidate::MetricName::FrameAgeMs
+                ) && sample.value.is_finite()
+            })
+        {
+            self.decoded_this_attach = true;
+        }
         for sample in &output.metrics {
             if sample.name == crate::media_candidate::MetricName::PresentIntervalMs
                 && sample.value.is_finite()
@@ -5906,16 +5923,19 @@ impl Player {
             // its clock keeps running through the flip instead of restarting. After the first
             // frame this is recovery, not a launch, and has no launch deadline.
             //
-            // The stage still advances as it would in `WaitingForFirstFrame` (#126): decode
-            // resuming moves the launch on to presentation, with that stage's own budget, rather
-            // than failing it at a decode stage it has got past. It never moves back.
-            PlaybackPhase::Reconnecting if !self.watchdog.ever_played => {
-                Some(if self.frames_are_decoding() {
+            // The stage still advances as `WaitingForFirstFrame` would (#126): once both peers
+            // of this attach are connected and this attach has decoded frames, the launch moves
+            // on to presentation with that stage's own budget, rather than failing at a decode
+            // stage it has got past. Both conditions are this attach's own: a peer still
+            // negotiating keeps the launch in signaling, and samples from an earlier attach do
+            // not count. It never moves back.
+            PlaybackPhase::Reconnecting if !self.watchdog.ever_played => Some(
+                if self.peers_connected.len() >= 2 && self.frames_are_decoding() {
                     LaunchStage::Presentation
                 } else {
                     self.watchdog.last_stage.unwrap_or(LaunchStage::Signaling)
-                })
-            }
+                },
+            ),
             _ => None,
         }
     }
@@ -5925,7 +5945,13 @@ impl Player {
     /// This is the whole basis for telling a decode failure from a presentation failure: a
     /// `DecodeMs` or `FrameAgeMs` sample means frames are arriving and being decoded, so a
     /// missing first frame is the render path's fault, not the decoder's.
+    ///
+    /// Only this attach's samples count (#126): `stream_health`'s window spans a reattach, and a
+    /// sample the previous attach decoded says nothing about whether this one is.
     fn frames_are_decoding(&self) -> bool {
+        if !self.decoded_this_attach {
+            return false;
+        }
         let health = self.stream_health.summarize(None);
         health.decode_ms.is_some() || health.frame_age_p95_ms.is_some()
     }
@@ -6725,6 +6751,7 @@ impl Player {
         self.shutdown_media();
         // The host is gone; both peer connections went with it.
         self.peers_connected.clear();
+        self.decoded_this_attach = false;
         self.apply_playback_event(PlaybackEvent::HostLost);
         self.set_problem(PlayerProblem::new(
             ProblemKind::HostLost,
@@ -6793,6 +6820,7 @@ impl Player {
         // because the two stale entries already satisfied the "both connected" test — putting the
         // session in a first-frame wait with nothing negotiated.
         self.peers_connected.clear();
+        self.decoded_this_attach = false;
         self.schedule_next_attempt();
     }
 
@@ -7049,6 +7077,7 @@ impl Player {
         // Without it, a reattach inherited the previous attach's two entries and the next
         // `TrackReady` walked straight into `WaitingForFirstFrame` with nothing renegotiated.
         self.peers_connected.clear();
+        self.decoded_this_attach = false;
         // A first attach builds everything; a reattach re-points the *same* engine instance at
         // fresh coordinates, keeping the decoder and the presentation surface across a drop.
         //
@@ -8181,6 +8210,7 @@ impl Player {
         // its latched failure, or its memory of having played.
         self.watchdog = LaunchWatchdog::default();
         self.peers_connected.clear();
+        self.decoded_this_attach = false;
         // A fresh session must not inherit the previous one's sampling clock or a backoff a
         // struggling stats endpoint earned against a session that no longer exists.
         self.last_health_sample_at_ms = None;
