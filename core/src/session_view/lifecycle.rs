@@ -37,7 +37,7 @@ use uuid::Uuid;
 
 use super::loader::Failure;
 use super::CardKind;
-use crate::player::{ActiveSession, PlaybackPhase, PlayerState, SessionRecord};
+use crate::player::{ActiveSession, PlaybackPhase, PlayerState, SessionEndReason, SessionRecord};
 
 /// How long a dropped stream is given to come back before the session is ended: the web client's
 /// `MINT_RETRY_BUDGET_MS` (quasar `web/src/pages/app/sessionRuntime.ts`), the same as core's
@@ -56,6 +56,17 @@ pub const ENDED_BY_YOU: &str = "Ended by you";
 /// Why a session whose game closed by itself ended (`game_exited`, `app_exited`; #35), as the
 /// summary says it.
 pub const GAME_CLOSED: &str = "The game closed";
+
+/// Why a session the host ended after the viewer's connection dropped (`client_disconnected`,
+/// `idle_timeout`; #140) ended, as the summary says it.
+pub const CONNECTION_LOST: &str = "Lost connection to the host";
+
+/// Why a session an administrator stopped (`admin_stopped`; #140) ended, as the summary says it.
+pub const ENDED_BY_ADMIN: &str = "Ended by an administrator";
+
+/// Why a session the server ended (`host_draining`, `agent_restarted`, `session_lost`, `other`,
+/// or a reason this client does not know; #140) ended, as the summary says it.
+pub const ENDED_BY_SERVER: &str = "The session was ended by the server";
 
 /// Play's words for a live session (the stage's and the game page's).
 pub const CONTINUE_PLAYING: &str = "Continue playing";
@@ -222,6 +233,31 @@ pub fn rejoin_alert(left_ms: u64, media_alive: bool) -> (String, String, String)
 }
 
 // --- the end summary ---------------------------------------------------------------------------
+
+/// Why a session ended elsewhere stopped, as the summary says it; `None` when the end belongs to
+/// the person (`user_stopped`, whose End session already recorded [`ENDED_BY_YOU`]) or to a
+/// failure/problem card. Exhaustive over [`SessionEndReason`] so a new variant is a compile-time
+/// decision; unknown wire values reach this as [`SessionEndReason::Other`].
+pub fn end_summary_reason(reason: SessionEndReason) -> Option<&'static str> {
+    match reason {
+        SessionEndReason::GameExited | SessionEndReason::AppExited => Some(GAME_CLOSED),
+        SessionEndReason::ClientDisconnected | SessionEndReason::IdleTimeout => {
+            Some(CONNECTION_LOST)
+        }
+        SessionEndReason::AdminStopped => Some(ENDED_BY_ADMIN),
+        SessionEndReason::HostDraining
+        | SessionEndReason::AgentRestarted
+        | SessionEndReason::SessionLost
+        | SessionEndReason::Other => Some(ENDED_BY_SERVER),
+        SessionEndReason::UserStopped
+        | SessionEndReason::EntitlementRevoked
+        | SessionEndReason::HostLost
+        | SessionEndReason::StartTimedOut
+        | SessionEndReason::LaunchFailed
+        | SessionEndReason::SignalingFailed
+        | SessionEndReason::StreamUnsustainable => None,
+    }
+}
 
 /// One figure of the summary: its label, and its value (drawn in mono).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
