@@ -206,16 +206,19 @@ fn field<V: ModelView>(
 /// Window-scoped Escape fallback for the palette (issues #100, #121): when no GPUI element has
 /// focus in `window`, Escape is dispatched at the window root with an empty context stack, outside
 /// `PhotonPalette` and `PhotonFrame`, so no binding takes it. This keystroke observer runs after
-/// GPUI has dispatched the key and only when nothing stopped it: it closes a visible palette for
-/// an unmodified Escape that no binding claimed (`event.action` is `None`), that came from
+/// GPUI has dispatched the key: also after a binding consumed it (then `event.action` is
+/// `Some(action)`, which the guard below skips), but not after an interceptor or a raw key handler
+/// stopped it. It closes a visible palette for an unmodified Escape that no binding claimed
+/// (`event.action` is `None`), that came from
 /// `window`, and with `window.focused(cx)` equal to `None`, and consumes the key only when
 /// `escape_palette` closed one. A focused control's own Escape binding runs first and claims the
 /// key (or, when it lets it through, focus is not `None`), so the fallback never preempts it.
 ///
 /// No binding or app-wide listener is involved, so nothing is left armed between keystrokes
 /// (a programmatic `PaletteClose`, or GPUI replaying pending keystrokes, finds no stale state),
-/// and the subscription is the only owner of the callback: keep it on the view, so it drops
-/// with the view and its window rather than piling up when windows are recreated.
+/// and the subscription owns the callback: GPUI keeps the observer in an app-wide registry only
+/// while the subscription lives, so keep it on the view, so it drops with the view and its window
+/// rather than piling up when windows are recreated.
 ///
 /// A keystroke GPUI resolved as character input (`InputPreference::CharacterInput`) skipped the
 /// bindings; it is a text field's, not the fallback's.
