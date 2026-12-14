@@ -4071,13 +4071,50 @@ fn parse_lsappinfo_int(output: &str, key: &str) -> Option<i32> {
     digits.parse().ok()
 }
 
+/// How long one `lsappinfo` call may take before the frontmost app counts as unknown. A wedged
+/// Launch Services must not stretch the key-window wait past its own deadline.
+#[cfg(target_os = "macos")]
+const LSAPPINFO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Run `lsappinfo` with `args`, killing it if it runs past `timeout`.
+#[cfg(target_os = "macos")]
+fn lsappinfo_within(args: &[&str], timeout: std::time::Duration) -> Option<std::process::Output> {
+    run_within(
+        std::process::Command::new("/usr/bin/lsappinfo").args(args),
+        timeout,
+    )
+}
+
+/// Run `command` to completion, or kill it and return `None` once `timeout` has passed.
+fn run_within(
+    command: &mut std::process::Command,
+    timeout: std::time::Duration,
+) -> Option<std::process::Output> {
+    let mut child = command
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return child.wait_with_output().ok(),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
 /// Ask macOS Launch Services (`lsappinfo`) which application is currently frontmost.
 #[cfg(target_os = "macos")]
 fn query_frontmost_app() -> Option<FrontmostApp> {
-    let front = std::process::Command::new("/usr/bin/lsappinfo")
-        .arg("front")
-        .output()
-        .ok()?;
+    let front = lsappinfo_within(&["front"], LSAPPINFO_TIMEOUT)?;
     if !front.status.success() {
         return None;
     }
@@ -4085,12 +4122,12 @@ fn query_frontmost_app() -> Option<FrontmostApp> {
     if asn.is_empty() || asn.contains("NULL") {
         return None;
     }
-    let info = std::process::Command::new("/usr/bin/lsappinfo")
-        .args([
+    let info = lsappinfo_within(
+        &[
             "-all", "info", "-only", "bundleid", "-only", "name", "-only", "pid", &asn,
-        ])
-        .output()
-        .ok()?;
+        ],
+        LSAPPINFO_TIMEOUT,
+    )?;
     if !info.status.success() {
         return None;
     }
@@ -4754,6 +4791,24 @@ mod hidden_window_tests {
             }
             other => panic!("expected ProductFail with unknown frontmost, got {other:?}"),
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hung_frontmost_query_is_killed_at_its_deadline() {
+        let started = std::time::Instant::now();
+        let output = run_within(
+            std::process::Command::new("/bin/sleep").arg("5"),
+            std::time::Duration::from_millis(200),
+        );
+        assert!(output.is_none(), "a hung command reads as unknown");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        let ok = run_within(
+            std::process::Command::new("/bin/echo").arg("front"),
+            std::time::Duration::from_secs(2),
+        )
+        .expect("a quick command completes");
+        assert_eq!(String::from_utf8_lossy(&ok.stdout).trim(), "front");
     }
 
     #[test]
