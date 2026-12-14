@@ -297,3 +297,58 @@ fn the_could_not_rejoin_card_does_not_blame_the_server() {
     );
     assert_eq!(card.detail.as_deref(), Some("video: recovery exhausted"));
 }
+
+/// #140: every non-card host/server end reason maps to its summary copy, unknown wire values map
+/// through `Other` to the server copy, and `user_stopped` / card-raising reasons map to `None`.
+#[test]
+fn end_summary_reason_maps_every_session_end_reason() {
+    assert_eq!(
+        end_summary_reason(SessionEndReason::GameExited),
+        Some(GAME_CLOSED)
+    );
+    assert_eq!(
+        end_summary_reason(SessionEndReason::AppExited),
+        Some(GAME_CLOSED)
+    );
+    assert_eq!(
+        end_summary_reason(SessionEndReason::ClientDisconnected),
+        Some(CONNECTION_LOST)
+    );
+    assert_eq!(
+        end_summary_reason(SessionEndReason::IdleTimeout),
+        Some(CONNECTION_LOST)
+    );
+    assert_eq!(
+        end_summary_reason(SessionEndReason::AdminStopped),
+        Some(ENDED_BY_ADMIN)
+    );
+    for reason in [
+        SessionEndReason::HostDraining,
+        SessionEndReason::AgentRestarted,
+        SessionEndReason::SessionLost,
+        SessionEndReason::Other,
+    ] {
+        assert_eq!(
+            end_summary_reason(reason),
+            Some(ENDED_BY_SERVER),
+            "{reason:?}"
+        );
+    }
+    let unknown_wire: crate::api::generated::SessionEndReason =
+        serde_json::from_str(r#""future_end_reason""#).expect("unknown wire reason decodes");
+    assert_eq!(
+        end_summary_reason(SessionEndReason::from(&unknown_wire)),
+        Some(ENDED_BY_SERVER)
+    );
+    for reason in [
+        SessionEndReason::UserStopped,
+        SessionEndReason::EntitlementRevoked,
+        SessionEndReason::HostLost,
+        SessionEndReason::StartTimedOut,
+        SessionEndReason::LaunchFailed,
+        SessionEndReason::SignalingFailed,
+        SessionEndReason::StreamUnsustainable,
+    ] {
+        assert_eq!(end_summary_reason(reason), None, "{reason:?}");
+    }
+}

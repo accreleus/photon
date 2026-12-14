@@ -7,10 +7,11 @@
 //! action is ([`CardKindUi`], [`action_control`]).
 
 pub use quasar_client_core::session_view::lifecycle::{
-    back_within_grace, continue_target, countdown, kept_through_background, percentile, play_time,
-    recommendation, rejoin_alert, rejoin_expired, rejoin_left_ms, rejoining, session_gone,
-    EndSummary, Figure, State, Tracker, CARD_ARM_MS, CONTINUE_PLAYING, ENDED_BY_YOU, GAME_CLOSED,
-    REJOIN_GRACE_MS, SAMPLES_MAX, SAMPLE_EVERY_MS,
+    back_within_grace, continue_target, countdown, end_summary_reason, kept_through_background,
+    percentile, play_time, recommendation, rejoin_alert, rejoin_expired, rejoin_left_ms, rejoining,
+    session_gone, EndSummary, Figure, State, Tracker, CARD_ARM_MS, CONNECTION_LOST,
+    CONTINUE_PLAYING, ENDED_BY_ADMIN, ENDED_BY_SERVER, ENDED_BY_YOU, GAME_CLOSED, REJOIN_GRACE_MS,
+    SAMPLES_MAX, SAMPLE_EVERY_MS,
 };
 pub use quasar_client_core::session_view::CardKind;
 use quasar_client_core::ui::ActionId;

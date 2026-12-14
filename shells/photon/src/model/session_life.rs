@@ -4,9 +4,7 @@
 //! state, the model's clock and the frame.
 
 use crate::model::lifecycle::{CardKindUi, StateUi};
-use quasar_client_core::player::{
-    LibraryState, PlayerAction, PlayerState, SessionEndReason, SessionRecord,
-};
+use quasar_client_core::player::{LibraryState, PlayerAction, PlayerState, SessionRecord};
 use uuid::Uuid;
 
 use super::game::LaunchChoice;
@@ -101,7 +99,7 @@ impl AppModel {
             self.life.stopped_seen = Some(id);
             self.life.list_at_mark = Some(state.resumable_sessions.clone());
             self.note_ended(id);
-            self.record_game_closed(state);
+            self.record_ended_elsewhere(state);
         }
         self.follow_discovered(state);
         let session = state.session_on_screen();
@@ -451,26 +449,29 @@ impl AppModel {
         }
     }
 
-    /// The game closed by itself (`game_exited`, `app_exited`; #35): the session is over without
-    /// a card, so the summary says why, as End session's says "Ended by you". A summary End
-    /// session already recorded stands.
-    fn record_game_closed(&mut self, state: &PlayerState) {
+    /// The session ended without a press of End session and without raising a problem or card
+    /// (#35, #140): record the summary with why it ended, as End session's says "Ended by you",
+    /// and focus its Dismiss. A summary End session already recorded stands; any active problem
+    /// card, toast or problem on the state wins over a summary.
+    fn record_ended_elsewhere(&mut self, state: &PlayerState) {
         if self.life.summary.is_some()
-            || !matches!(
-                state.session_end_reason,
-                Some(SessionEndReason::GameExited | SessionEndReason::AppExited)
-            )
+            || self.card_shown(state).is_some()
+            || self.loading.toast.is_some()
+            || state.problem.is_some()
         {
             return;
         }
+        let Some(reason) = state
+            .session_end_reason
+            .and_then(lifecycle::end_summary_reason)
+        else {
+            return;
+        };
         let Some(session) = state.session.as_ref() else {
             return;
         };
         let name = Self::app_name(state, session.app_id);
-        self.life.summary = self
-            .life
-            .tracker
-            .summary(name, lifecycle::GAME_CLOSED, self.now_ms());
+        self.life.summary = self.life.tracker.summary(name, reason, self.now_ms());
         if self.life.summary.is_some() {
             self.want_focus = Some(FocusTarget::Element(elements::SUMMARY_DISMISS.to_owned()));
         }
