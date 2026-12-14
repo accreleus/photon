@@ -2,7 +2,9 @@
 //! end, decided once here and drawn by every form. Pure: every rule takes the time as an
 //! argument, and nothing here knows about a UI toolkit or a platform.
 //!
-//! [`loader`] is the launch loader (steps, stalls, waits, failure cards and toasts); [`lifecycle`]
+//! [`loader`] is the launch loader (steps, stalls, waits, failure cards and toasts); [`launch`]
+//! holds the launch presentation's pure leaves (launch choices, pending sessions, launch endings
+//! and held cards/toasts); [`lifecycle`]
 //! is the session's life around the stream (Continue playing, rejoining, the background grace and
 //! the end summary). [`CardKind`]
 //! names the card a session that ended badly holds, and its actions (registry [`ActionId`]s), the
@@ -10,6 +12,7 @@
 
 use crate::ui::{ActionId, LabelContext};
 
+pub mod launch;
 pub mod lifecycle;
 pub mod loader;
 pub mod switch;
