@@ -114,6 +114,9 @@ pub struct Worker {
     pilot_costs: Vec<f64>,
     /// The resource scenarios' records, for `resource-budget`.
     soak: Map<String, Value>,
+    /// Host 1-minute load average samples taken at scenario boundaries (supplementing the
+    /// periodic sampler when present, and standing in for it when not).
+    host_load_samples: Vec<f64>,
 }
 
 /// Progress lines on stderr: no address, token or path in them.
@@ -182,13 +185,15 @@ pub fn main(args: Args) -> i32 {
             return 3;
         }
     }
-    let offset_ms = match pilot.state() {
-        Ok(state) => now_ms() - state["t_ms"].as_i64().unwrap_or(0),
+    let initial_state = match pilot.state() {
+        Ok(state) => state,
         Err(error) => {
             say!("no state from the pilot: {error}");
             return 3;
         }
     };
+    let offset_ms = now_ms() - initial_state["t_ms"].as_i64().unwrap_or(0);
+    let initial_focus = WindowFocus::from_state(&initial_state);
     let mut worker = Worker {
         pilot,
         api,
@@ -198,14 +203,15 @@ pub fn main(args: Args) -> i32 {
         sessions: BTreeSet::new(),
         early: Vec::new(),
         gone: None,
-        window_visible: true,
-        window_key: true,
+        window_visible: initial_focus.visible != Some(false),
+        window_key: initial_focus.key != Some(false),
         continue_seen_ms: None,
         history: Vec::new(),
         sampler: None,
         boundaries: Vec::new(),
         pilot_costs: Vec::new(),
         soak: Map::new(),
+        host_load_samples: Vec::new(),
     };
     worker.sampler = worker
         .args
@@ -231,6 +237,9 @@ impl Worker {
         // Waits look only at what happens from here on.
         run.cursor = run.seen.len();
         run.start = run.cursor;
+        run.visible_at_start = self.window_visible;
+        run.key_at_start = self.window_key;
+        self.record_host_load();
         self.set_phase(&entry.id);
         self.boundary(&format!("{} start", entry.id));
         say!("{} ...", entry.id);
@@ -238,9 +247,11 @@ impl Worker {
             return;
         };
         self.after_entry(&mut run);
+        self.record_host_load();
         // Another app took the foreground during it (the window hidden or no longer key): what it
-        // measured is the window manager's, not the app's. Bring Photon back and run it once more;
-        // a second failure is a real one.
+        // measured is the window manager's, not the app's. Bring Photon back, wait until the app
+        // reports its window key, and run it once more; if it never becomes key, report an
+        // environment error rather than running into a product failure.
         let failed = outcome.is_err() || run.criteria.iter().any(|c| c["pass"] == json!(false));
         let reason = retry_reason(
             &run.seen[run.start.min(run.seen.len())..],
@@ -265,14 +276,34 @@ impl Worker {
                 "{}: {reason}; bringing Photon back and running it once more",
                 entry.id
             );
-            let key = self.bring_back(&mut run);
+            let wait = self.bring_back(&mut run);
+            if let Some(env_error) = wait.env_error_reason(&reason, KEY_WINDOW_TIMEOUT) {
+                say!("{}: {env_error}", entry.id);
+                run.notes.push(format!(
+                    "retry aborted ({env_error}); the first attempt {first}"
+                ));
+                run.observed.insert(
+                    "window_not_key".into(),
+                    json!({
+                        "trigger": reason,
+                        "first_attempt": first,
+                        "wait_timeout_ms": KEY_WINDOW_TIMEOUT.as_millis() as u64,
+                    }),
+                );
+                self.finish(entry, &mut run, Some(("error", env_error)));
+                return;
+            }
+            let polls = match wait {
+                KeyWindowWait::BecameKey { polls } => polls,
+                _ => 0,
+            };
             let Some(mut again) = self.open_run(entry, true) else {
                 let error = outcome.err().map(|reason| ("error", reason));
                 self.finish(entry, &mut run, error);
                 return;
             };
             again.notes.push(format!(
-                "retried once: {reason}; the first attempt {first}; activated, window key: {key}"
+                "retried once: {reason}; the first attempt {first}; activated, window key: true ({polls} polls)"
             ));
             again.retried = Some(reason);
             outcome = match self.run_entry(entry, &mut again) {
@@ -280,6 +311,7 @@ impl Worker {
                 None => return,
             };
             self.after_entry(&mut again);
+            self.record_host_load();
             run = again;
         }
         let error = outcome.err().map(|reason| ("error", reason));
@@ -407,7 +439,7 @@ impl Worker {
                     Ok(())
                 }
                 (Kind::Telemetry, _) => self.telemetry(entry, run),
-                (Kind::ActLatency, _) => self.act_latency(entry, run),
+                (Kind::ActLatency, _) => return self.act_latency(entry, run),
                 (Kind::Stop, _) => self.stop(entry, run),
                 (Kind::Idle, _) => self.idle(entry, run),
                 (Kind::LaunchCycles, _) => self.launch_cycles(entry, run),
@@ -424,24 +456,90 @@ impl Worker {
         }
     }
 
-    /// The pilot's `activate`, then wait (at most 10 s) for AppKit to say the window is key and
-    /// visible again. Answers whether it is.
-    fn bring_back(&mut self, run: &mut Run) -> bool {
+    /// Reactivate Photon (`activate`) and poll `state` up to [`KEY_WINDOW_TIMEOUT`] until the app
+    /// reports its window key (and not hidden), then confirm it is still key after a brief paint
+    /// wait. Returns [`KeyWindowWait::BecameKey`] only when the window is verified key.
+    fn bring_back(&mut self, run: &mut Run) -> KeyWindowWait {
+        struct WorkerPoller<'a> {
+            worker: &'a mut Worker,
+            run: &'a mut Run,
+            started: Instant,
+        }
+        impl KeyWindowPoller for WorkerPoller<'_> {
+            fn elapsed(&self) -> Duration {
+                self.started.elapsed()
+            }
+            fn poll_focus(&mut self) -> Result<WindowFocus, String> {
+                self.worker
+                    .state(self.run)
+                    .map(|state| WindowFocus::from_state(&state))
+            }
+            fn reactivate(&mut self) {
+                let _ = self
+                    .worker
+                    .pilot
+                    .request(json!({"cmd": "activate"}), Duration::from_secs(5));
+            }
+            fn wait_step(&mut self, step: Duration) {
+                let _ = self.worker.wait_event(self.run, step, |event| {
+                    let became_key =
+                        event["event"] == json!("window_key") && event["key"] == json!(true);
+                    let became_visible = event["event"] == json!("window_visibility")
+                        && event["visible"] == json!(true);
+                    (became_key || became_visible).then_some(())
+                });
+            }
+        }
         let _ = self
             .pilot
             .request(json!({"cmd": "activate"}), Duration::from_secs(5));
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !(self.window_key && self.window_visible) && Instant::now() < deadline {
-            let _ = self.wait_event(run, Duration::from_millis(250), |event| {
-                (event["event"] == json!("window_key")).then_some(())
-            });
-        }
-        // A moment for the first frame after it came back.
+        let mut poller = WorkerPoller {
+            worker: self,
+            run,
+            started: Instant::now(),
+        };
+        let wait = wait_for_key_window_with(KEY_WINDOW_TIMEOUT, KEY_WINDOW_POLL, &mut poller);
+        let KeyWindowWait::BecameKey { polls } = wait else {
+            return wait;
+        };
+        // A moment for the first frame after it came back, then re-verify the window is still key.
         let _ = self
             .pilot
             .wait_for(json!({"frame_painted": true}), Duration::from_millis(500));
         self.pump(run);
-        self.window_key && self.window_visible
+        match self.state(run) {
+            Ok(state) => {
+                let focus = WindowFocus::from_state(&state);
+                if focus.is_key_and_visible() {
+                    KeyWindowWait::BecameKey { polls }
+                } else {
+                    KeyWindowWait::TimedOut {
+                        polls: polls + 1,
+                        last: Some(focus),
+                    }
+                }
+            }
+            Err(error) => KeyWindowWait::Error(error),
+        }
+    }
+
+    fn record_host_load(&mut self) {
+        if let Some(avg) = crate::resources::host_load_avg() {
+            self.host_load_samples.push(avg[0]);
+        }
+    }
+
+    fn host_load(&self) -> Option<crate::timings::HostLoad> {
+        let current = crate::resources::host_load_avg()?;
+        let mut samples = self.host_load_samples.clone();
+        if let Some(sampler) = &self.sampler {
+            samples.extend(sampler.host_load_1m_samples());
+        }
+        Some(crate::timings::HostLoad::from_samples(
+            crate::resources::host_cpus(),
+            current,
+            &samples,
+        ))
     }
 
     // --- events --------------------------------------------------------------------------------
@@ -487,28 +585,71 @@ impl Worker {
     /// The run's cheap acts so far (`timings::is_cheap_act`: the palette, a HUD tab, the
     /// microphone, a page of the frame), act to first painted frame: at least `min_acts` judged,
     /// none unanswered, and the 95th percentile within `budget_refreshes` display refreshes (2.4:
-    /// 40 ms at 60 Hz). Every act's p95 (`timings.json`'s `act_latency`) is reported beside it,
-    /// not judged. Council round 1, CF-3.
-    fn act_latency(&mut self, entry: &Entry, run: &mut Run) -> Result<(), String> {
+    /// 40 ms at 60 Hz). Every act's p95 (`timings.json`'s `act_latency`) and the host load
+    /// observed across the run are recorded beside it; when host load meets or exceeds
+    /// `high_load_per_cpu` (default `0.75` per logical CPU), a p95-only budget miss is reported
+    /// as a warning/skip rather than a failure (#107). Council round 1, CF-3.
+    fn act_latency(&mut self, entry: &Entry, run: &mut Run) -> Option<Result<(), String>> {
         let refreshes = entry.number("budget_refreshes", 2.4);
         let min_acts = usize::try_from(entry.whole("min_acts", 30)).unwrap_or(usize::MAX);
-        let state = self.state(run)?;
+        let high_load_per_cpu =
+            entry.number("high_load_per_cpu", crate::timings::HIGH_LOAD_PER_CPU);
+        let state = match self.state(run) {
+            Ok(state) => state,
+            Err(error) => return Some(Err(error)),
+        };
         let refresh_hz = state["window"]["refresh_hz"].as_f64().unwrap_or(60.0);
         let acts = crate::timings::cheap_acts(&self.history);
-        let (pass, observed) =
-            crate::timings::judge_cheap_acts(&acts, refresh_hz, refreshes, min_acts);
+        let host_load = self.host_load();
+        let (verdict, observed) = crate::timings::judge_cheap_acts_with_load(
+            &acts,
+            refresh_hz,
+            refreshes,
+            min_acts,
+            host_load.as_ref(),
+            high_load_per_cpu,
+        );
         let overall = crate::timings::derive(&self.history, None)["act_latency"].clone();
         run.observed.insert("cheap_acts".into(), observed.clone());
         run.observed.insert("act_latency".into(), overall);
-        run.criterion(
-            "cheap_act_latency_p95_in_budget",
-            Some(pass),
-            observed,
-            json!(format!(
-                "at least {min_acts} cheap acts, none unanswered, p95 <= {refreshes} refreshes"
-            )),
-        );
-        Ok(())
+        if let Some(load) = &host_load {
+            run.observed
+                .insert("host_load".into(), load.to_json(high_load_per_cpu));
+        }
+        let expected = json!(format!(
+            "at least {min_acts} cheap acts, none unanswered, p95 <= {refreshes} refreshes"
+        ));
+        match verdict {
+            crate::timings::ActLatencyVerdict::Pass => {
+                run.criterion(
+                    "cheap_act_latency_p95_in_budget",
+                    Some(true),
+                    observed,
+                    expected,
+                );
+                Some(Ok(()))
+            }
+            crate::timings::ActLatencyVerdict::Fail => {
+                run.criterion(
+                    "cheap_act_latency_p95_in_budget",
+                    Some(false),
+                    observed,
+                    expected,
+                );
+                Some(Ok(()))
+            }
+            crate::timings::ActLatencyVerdict::HighLoadSkip(warning) => {
+                run.criterion(
+                    "cheap_act_latency_p95_in_budget",
+                    None,
+                    Value::Null,
+                    expected,
+                );
+                self.after_entry(run);
+                self.finish(entry, run, Some(("skipped", warning)));
+                None
+            }
+        }
     }
 
     fn note_session(&mut self, run: &mut Run, id: &str) {
@@ -591,6 +732,15 @@ impl Worker {
     fn state(&mut self, run: &mut Run) -> Result<Value, String> {
         let state = self.pilot.state().map_err(|error| short(&error));
         self.pump(run);
+        if let Ok(state) = &state {
+            let focus = WindowFocus::from_state(state);
+            if let Some(key) = focus.key {
+                self.window_key = key;
+            }
+            if let Some(visible) = focus.visible {
+                self.window_visible = visible;
+            }
+        }
         state
     }
 
@@ -3631,6 +3781,120 @@ impl Worker {
     }
 }
 
+/// How long [`Worker::bring_back`] waits for the app to report its window key after reactivating.
+pub const KEY_WINDOW_TIMEOUT: Duration = Duration::from_secs(5);
+/// How often [`Worker::bring_back`] polls `state` while waiting for the window to become key.
+pub const KEY_WINDOW_POLL: Duration = Duration::from_millis(100);
+/// Re-issue `activate` every this many polls if AppKit has not yet made the window key.
+const REACTIVATE_EVERY_POLLS: usize = 10;
+
+/// What the app's `state["window"]` reports about key and visible status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowFocus {
+    pub key: Option<bool>,
+    pub visible: Option<bool>,
+}
+
+impl WindowFocus {
+    pub fn from_state(state: &Value) -> Self {
+        let window = &state["window"];
+        Self {
+            key: window["key"].as_bool(),
+            visible: window["visible"].as_bool(),
+        }
+    }
+
+    /// True when the app explicitly reports its window key and not hidden (`visible` may be
+    /// `None` before the first visibility callback on a newly opened window).
+    pub fn is_key_and_visible(self) -> bool {
+        self.key == Some(true) && self.visible != Some(false)
+    }
+}
+
+/// Outcome of reactivating Photon and polling until the app reports its window key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyWindowWait {
+    /// The app reported its window key (and not hidden) within the wait bound.
+    BecameKey { polls: usize },
+    /// The wait timed out without the window becoming key: an environment error, not a product
+    /// failure.
+    TimedOut {
+        polls: usize,
+        last: Option<WindowFocus>,
+    },
+    /// Polling `state` failed (the pilot connection went away or refused).
+    Error(String),
+}
+
+impl KeyWindowWait {
+    pub fn is_key(&self) -> bool {
+        matches!(self, KeyWindowWait::BecameKey { .. })
+    }
+
+    /// Environment-error reason for `scenario.json` when the retry cannot start from a verified
+    /// key window. `None` when [`Self::BecameKey`].
+    pub fn env_error_reason(&self, trigger: &str, timeout: Duration) -> Option<String> {
+        match self {
+            KeyWindowWait::BecameKey { .. } => None,
+            KeyWindowWait::TimedOut { polls, last } => {
+                let state = match last {
+                    Some(w) => format!("key={:?}, visible={:?}", w.key, w.visible),
+                    None => "no state".into(),
+                };
+                Some(format!(
+                    "window not key after reactivating (waited {:.1}s, {polls} polls, last {state}; triggered by: {trigger})",
+                    timeout.as_secs_f64()
+                ))
+            }
+            KeyWindowWait::Error(err) => Some(format!(
+                "window not key: could not verify window state after reactivating ({err}; triggered by: {trigger})"
+            )),
+        }
+    }
+}
+
+/// Operations used by [`wait_for_key_window_with`]: polling the app's reported window focus,
+/// re-issuing activation, and waiting between polls.
+pub trait KeyWindowPoller {
+    fn elapsed(&self) -> Duration;
+    fn poll_focus(&mut self) -> Result<WindowFocus, String>;
+    fn reactivate(&mut self);
+    fn wait_step(&mut self, step: Duration);
+}
+
+/// Poll `poller` until the app reports its window key (and not hidden) or `timeout` elapses.
+pub fn wait_for_key_window_with(
+    timeout: Duration,
+    poll_interval: Duration,
+    poller: &mut impl KeyWindowPoller,
+) -> KeyWindowWait {
+    let mut polls = 0usize;
+    loop {
+        polls += 1;
+        let focus = match poller.poll_focus() {
+            Ok(focus) => {
+                if focus.is_key_and_visible() {
+                    return KeyWindowWait::BecameKey { polls };
+                }
+                focus
+            }
+            Err(error) => return KeyWindowWait::Error(error),
+        };
+        let elapsed = poller.elapsed();
+        if elapsed >= timeout {
+            return KeyWindowWait::TimedOut {
+                polls,
+                last: Some(focus),
+            };
+        }
+        if polls.is_multiple_of(REACTIVATE_EVERY_POLLS) {
+            poller.reactivate();
+        }
+        let step = poll_interval.min(timeout.saturating_sub(elapsed));
+        poller.wait_step(step);
+    }
+}
+
 /// Why a scenario that `failed` should run once more: another app took the foreground while it
 /// ran (the window hidden, or no longer key, in `seen`, its own events), or it began that way.
 /// `None` when it did not fail, or the window stayed in front throughout: then a failure is real.
@@ -3867,6 +4131,141 @@ mod hidden_window_tests {
         let visible = json!({"state": {"window": {"key": false, "visible": true}}});
         assert_eq!(hidden_window_note(&visible, &predicate), None);
         assert_eq!(hidden_window_note(&json!({}), &predicate), None);
+    }
+
+    struct FakePoller {
+        responses: std::collections::VecDeque<Result<WindowFocus, String>>,
+        elapsed: Duration,
+        reactivations: usize,
+    }
+
+    impl FakePoller {
+        fn new(responses: impl IntoIterator<Item = Result<WindowFocus, String>>) -> Self {
+            Self {
+                responses: responses.into_iter().collect(),
+                elapsed: Duration::ZERO,
+                reactivations: 0,
+            }
+        }
+    }
+
+    impl KeyWindowPoller for FakePoller {
+        fn elapsed(&self) -> Duration {
+            self.elapsed
+        }
+        fn poll_focus(&mut self) -> Result<WindowFocus, String> {
+            self.responses.pop_front().unwrap_or(Ok(WindowFocus {
+                key: Some(false),
+                visible: Some(true),
+            }))
+        }
+        fn reactivate(&mut self) {
+            self.reactivations += 1;
+        }
+        fn wait_step(&mut self, step: Duration) {
+            self.elapsed += step;
+        }
+    }
+
+    #[test]
+    fn key_window_wait_succeeds_once_app_reports_key_and_visible() {
+        let not_key = Ok(WindowFocus {
+            key: Some(false),
+            visible: Some(true),
+        });
+        let hidden_key = Ok(WindowFocus {
+            key: Some(true),
+            visible: Some(false),
+        });
+        let ready = Ok(WindowFocus {
+            key: Some(true),
+            visible: None, // before first visibility callback
+        });
+        let mut poller = FakePoller::new([not_key.clone(), hidden_key, not_key, ready]);
+        let wait = wait_for_key_window_with(KEY_WINDOW_TIMEOUT, KEY_WINDOW_POLL, &mut poller);
+        assert_eq!(wait, KeyWindowWait::BecameKey { polls: 4 });
+        assert!(wait.is_key());
+        assert_eq!(
+            wait.env_error_reason("the window was not key when it began", KEY_WINDOW_TIMEOUT),
+            None
+        );
+        assert_eq!(poller.reactivations, 0);
+    }
+
+    #[test]
+    fn key_window_wait_times_out_as_environment_error_when_never_key() {
+        let mut poller = FakePoller::new([]);
+        let wait = wait_for_key_window_with(
+            Duration::from_millis(2500),
+            Duration::from_millis(100),
+            &mut poller,
+        );
+        assert_eq!(
+            wait,
+            KeyWindowWait::TimedOut {
+                polls: 26,
+                last: Some(WindowFocus {
+                    key: Some(false),
+                    visible: Some(true),
+                }),
+            }
+        );
+        assert!(!wait.is_key());
+        assert_eq!(poller.reactivations, 2);
+        let reason = wait
+            .env_error_reason(
+                "the window was not key when it began",
+                Duration::from_millis(2500),
+            )
+            .expect("environment error reason");
+        assert!(reason.contains("window not key"), "{reason}");
+        assert!(reason.contains("key=Some(false)"), "{reason}");
+    }
+
+    #[test]
+    fn key_window_wait_reports_pilot_error_immediately() {
+        let mut poller = FakePoller::new([
+            Ok(WindowFocus {
+                key: Some(false),
+                visible: Some(true),
+            }),
+            Err("pilot connection is gone".into()),
+        ]);
+        let wait = wait_for_key_window_with(KEY_WINDOW_TIMEOUT, KEY_WINDOW_POLL, &mut poller);
+        assert_eq!(
+            wait,
+            KeyWindowWait::Error("pilot connection is gone".into())
+        );
+        let reason = wait
+            .env_error_reason("the window was not key when it began", KEY_WINDOW_TIMEOUT)
+            .expect("error reason");
+        assert!(reason.contains("window not key"), "{reason}");
+        assert!(reason.contains("pilot connection is gone"), "{reason}");
+    }
+
+    #[test]
+    fn window_focus_parses_state_json() {
+        assert!(
+            WindowFocus::from_state(&json!({"window": {"key": true, "visible": true}}))
+                .is_key_and_visible()
+        );
+        assert!(
+            WindowFocus::from_state(&json!({"window": {"key": true, "visible": null}}))
+                .is_key_and_visible()
+        );
+        assert!(
+            !WindowFocus::from_state(&json!({"window": {"key": true, "visible": false}}))
+                .is_key_and_visible()
+        );
+        assert!(
+            !WindowFocus::from_state(&json!({"window": {"key": false, "visible": true}}))
+                .is_key_and_visible()
+        );
+        assert!(
+            !WindowFocus::from_state(&json!({"window": {"key": null, "visible": true}}))
+                .is_key_and_visible()
+        );
+        assert!(!WindowFocus::from_state(&json!({})).is_key_and_visible());
     }
 }
 
