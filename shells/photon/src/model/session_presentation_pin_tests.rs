@@ -430,8 +430,10 @@ fn loader_start_time_carries_from_first_press_draw_across_first_tick() {
 }
 
 /// The loader seed follows `base_seed ^ launch_no` (starting at 1), keeps advancing across
-/// consecutive launches, and stays consistent between the pre-tick draw and the post-tick view on
-/// every launch. Uses a clock base with low bits set so XOR and addition diverge after `| 1`.
+/// consecutive launches, as read after the first refresh. Before that refresh a press shows a
+/// session still launching, whose steps carry no seeded phrase, so the seed a press draws with is
+/// not visible and not pinned here; the views' equality pins only their start time. Uses a clock
+/// base with low bits set so XOR and addition diverge after `| 1`.
 #[test]
 fn loader_seed_parity_follows_xor_sequence_across_launches() {
     // Low bits set (`...0b111`): for launches 1..=5, `(base ^ n) | 1` takes three distinct values
