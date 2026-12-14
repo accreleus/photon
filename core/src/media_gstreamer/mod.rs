@@ -800,6 +800,16 @@ where
         audio.with_probe(probe.clone()),
     );
     let mut video = video;
+    // TEST-ONLY: `PHOTON_TEST_HOLD_CLIENT_REBUILD_S` holds the engine's own rebuild of its peer
+    // connections (lab tests). Read only in a build with the `test-hold-rebuild` feature; the
+    // audio peer's recovery is never held.
+    if let Some(hold) = signaling::rebuild_hold_from_env() {
+        crate::log_line!(
+            "photon-gstreamer: TEST-ONLY: client rebuild held for {} s after video media stops",
+            hold.as_secs()
+        );
+        video.recovery.hold_rebuilds_for(hold);
+    }
 
     // One clock and one running-time origin across both peer connections, so the clocked audio
     // sink and the display-paced video path cannot drift without bound (review item 5).

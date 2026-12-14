@@ -102,5 +102,8 @@ pub mod automation;
 // ship, so like `automation` it is a debug-build feature only.
 #[cfg(all(feature = "fake-engine", not(debug_assertions)))]
 compile_error!("the `fake-engine` feature is for debug builds only (debug_assertions on)");
+// TEST-ONLY: core's hold on the engine's own peer-connection rebuild (lab tests). Never shipped.
+#[cfg(all(feature = "test-hold-rebuild", not(debug_assertions)))]
+compile_error!("the `test-hold-rebuild` feature is for debug builds only (debug_assertions on)");
 #[cfg(all(photon_macos, feature = "snapshots"))]
 pub mod snapshot;
