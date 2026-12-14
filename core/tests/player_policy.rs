@@ -14344,6 +14344,237 @@ mod typed_lifecycle {
         assert_eq!(rig.problem_kind(), Some(ProblemKind::Control));
     }
 
+    fn failed_with_reason(
+        revision: u64,
+        reason: Option<SessionEndReason>,
+        message: &str,
+    ) -> SessionRecord {
+        let mut ended = lifecycle(revision, None);
+        ended.end_reason = reason;
+        SessionRecord {
+            error_message: Some(message.into()),
+            end_reason: reason,
+            ..typed(ServerSessionState::Failed, ended)
+        }
+    }
+
+    fn stopping_with_reason(revision: u64, reason: SessionEndReason) -> SessionRecord {
+        let mut ending = lifecycle(revision, None);
+        ending.end_reason = Some(reason);
+        SessionRecord {
+            end_reason: Some(reason),
+            state_detail: Some("tearing down".into()),
+            ..typed(ServerSessionState::Stopping, ending)
+        }
+    }
+
+    fn diagnostics_logs_contain(rig: &mut Rig, needle: &str) -> bool {
+        rig.player.dispatch(PlayerAction::BuildDiagnostics);
+        let bundle = rig.player.diagnostics().expect("diagnostics bundle");
+        let json: serde_json::Value =
+            serde_json::from_str(&bundle.json).expect("valid diagnostics json");
+        json["engine_log"]["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry["line"].as_str())
+            .any(|line| line.contains(needle))
+    }
+
+    #[test]
+    fn a_played_session_ended_by_idle_timeout_failed_record_stops_without_a_problem() {
+        // #144: when the host's idle deadline ends a played session whose transport dropped, the
+        // server's terminal record is `failed` with `end_reason: idle_timeout` and an
+        // `error_message` ("idle: transport lost"). That is a clean end with no problem card; the
+        // server's words go to the log only.
+        let mut control = running_control();
+        control.sessions.clear();
+        control.sessions.push_back(Ok(ready(1)));
+        control.sessions.extend((2..=6).map(|r| {
+            Ok(failed_with_reason(
+                r,
+                Some(SessionEndReason::IdleTimeout),
+                "idle: transport lost",
+            ))
+        }));
+        let mut rig = Rig::signed_in(control);
+        rig.play();
+        rig.media.emit([CandidateEvent::Disconnected]);
+        poll_from(&mut rig, 2_000, 4);
+        assert_eq!(rig.phase(), PlaybackPhase::Stopped);
+        assert!(
+            rig.player.state().problem.is_none(),
+            "no problem card: {:?}",
+            rig.player.state().problem
+        );
+        assert_eq!(
+            rig.player.state().session_end_reason,
+            Some(SessionEndReason::IdleTimeout)
+        );
+        assert!(
+            diagnostics_logs_contain(&mut rig, "idle: transport lost"),
+            "server error_message should be recorded in diagnostics logs"
+        );
+    }
+
+    #[test]
+    fn a_played_session_ended_by_client_disconnected_failed_record_stops_without_a_problem() {
+        // #144: `client_disconnected` on a played session's `failed` record behaves the same way,
+        // including when the end reason arrives only in `launch.lifecycle.end_reason`.
+        let mut ended = lifecycle(2, None);
+        ended.end_reason = Some(SessionEndReason::ClientDisconnected);
+        let failed = SessionRecord {
+            error_message: Some("idle: transport lost".into()),
+            end_reason: None,
+            ..typed(ServerSessionState::Failed, ended)
+        };
+        let mut control = running_control();
+        control.sessions.clear();
+        control.sessions.push_back(Ok(ready(1)));
+        control.sessions.push_back(Ok(failed));
+        let mut rig = Rig::signed_in(control);
+        rig.play();
+        rig.tick(2_000);
+        assert_eq!(rig.phase(), PlaybackPhase::Stopped);
+        assert!(
+            rig.player.state().problem.is_none(),
+            "no problem card: {:?}",
+            rig.player.state().problem
+        );
+        assert_eq!(
+            rig.player.state().session_end_reason,
+            Some(SessionEndReason::ClientDisconnected)
+        );
+        assert!(
+            diagnostics_logs_contain(&mut rig, "idle: transport lost"),
+            "server error_message should be recorded in diagnostics logs"
+        );
+    }
+
+    #[test]
+    fn a_played_session_stopping_with_idle_timeout_then_failed_stops_without_a_problem() {
+        // #144: when the client sees `stopping` (`end_reason: idle_timeout`, `state_detail:
+        // "tearing down"`) before the terminal `failed` record, it also ends `Stopped` with
+        // `idle_timeout` and no problem; and when `bye` triggers an end-reason wait that reads
+        // `failed` (`idle_timeout`), it adopts `idle_timeout` too.
+        let mut control = running_control();
+        control.sessions.clear();
+        control.sessions.push_back(Ok(ready(1)));
+        control
+            .sessions
+            .push_back(Ok(stopping_with_reason(2, SessionEndReason::IdleTimeout)));
+        control.sessions.push_back(Ok(failed_with_reason(
+            3,
+            Some(SessionEndReason::IdleTimeout),
+            "idle: transport lost",
+        )));
+        let mut rig = Rig::signed_in(control);
+        rig.play();
+        rig.tick(2_000);
+        assert_eq!(rig.phase(), PlaybackPhase::Stopping);
+        assert_eq!(
+            rig.player.state().session_end_reason,
+            Some(SessionEndReason::IdleTimeout)
+        );
+        rig.tick(3_000);
+        assert_eq!(rig.phase(), PlaybackPhase::Stopped);
+        assert!(rig.player.state().problem.is_none());
+        assert_eq!(
+            rig.player.state().session_end_reason,
+            Some(SessionEndReason::IdleTimeout)
+        );
+
+        // `bye` (`CloseCode::Normal`) waiting for the end reason reads `failed` (`idle_timeout`).
+        // With no 202 body on the release, the reason can come only from that `failed` read.
+        let control = FakeControl {
+            stop_body: Some(None),
+            ..running_control()
+        };
+        let armed = control.armed.clone();
+        let mut rig = Rig::signed_in(control);
+        rig.play();
+        armed.lock().unwrap().session_reads = [
+            Ok(ready(1)),
+            Ok(failed_with_reason(
+                2,
+                Some(SessionEndReason::IdleTimeout),
+                "idle: transport lost",
+            )),
+        ]
+        .into();
+        rig.media
+            .emit([CandidateEvent::CloseObserved { code: 1000 }]);
+        rig.tick(2_000);
+        assert_eq!(rig.phase(), PlaybackPhase::Stopped);
+        assert!(rig.player.state().problem.is_none());
+        assert_eq!(
+            rig.player.state().session_end_reason,
+            Some(SessionEndReason::IdleTimeout)
+        );
+    }
+
+    #[test]
+    fn a_never_played_session_failed_with_idle_timeout_stays_a_launch_failure() {
+        // #144: if the session never played, an idle-timeout or client-disconnected `failed`
+        // record ("idle: transport never established") stays a launch failure with its card.
+        for reason in [
+            SessionEndReason::IdleTimeout,
+            SessionEndReason::ClientDisconnected,
+        ] {
+            let mut rig = launch_on(
+                booting(1),
+                vec![
+                    booting(2),
+                    failed_with_reason(3, Some(reason), "idle: transport never established"),
+                ],
+            );
+            rig.tick(100);
+            rig.tick(200);
+            assert_eq!(rig.phase(), PlaybackPhase::Failed, "{reason:?}");
+            let problem = rig.player.state().problem.clone().expect("a failure card");
+            assert_eq!(problem.kind, ProblemKind::Control, "{reason:?}");
+            assert_eq!(
+                problem.message, "idle: transport never established",
+                "{reason:?}"
+            );
+            assert!(problem.retryable, "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn a_played_session_failed_for_other_reasons_stays_a_failure() {
+        // #144 regression guards: `host_lost`, `launch_failed`, and a `failed` record with no end
+        // reason all remain failures even after the session has played.
+        let cases = [
+            (
+                Some(SessionEndReason::HostLost),
+                "the host went away",
+                ProblemKind::HostLost,
+            ),
+            (
+                Some(SessionEndReason::LaunchFailed),
+                "failed to launch",
+                ProblemKind::Control,
+            ),
+            (None, "encoder crashed", ProblemKind::Control),
+        ];
+        for (reason, message, expected_kind) in cases {
+            let mut control = running_control();
+            control.sessions.clear();
+            control.sessions.push_back(Ok(ready(1)));
+            control
+                .sessions
+                .push_back(Ok(failed_with_reason(2, reason, message)));
+            let mut rig = Rig::signed_in(control);
+            rig.play();
+            rig.tick(2_000);
+            assert_eq!(rig.phase(), PlaybackPhase::Failed, "{reason:?}");
+            let problem = rig.player.state().problem.clone().expect("a failure card");
+            assert_eq!(problem.kind, expected_kind, "{reason:?}");
+            assert_eq!(problem.message, message, "{reason:?}");
+        }
+    }
+
     #[test]
     fn host_lost_prose_on_a_typed_live_record_is_not_a_host_loss() {
         let prose = |revision| SessionRecord {

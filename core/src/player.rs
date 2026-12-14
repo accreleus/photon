@@ -7218,26 +7218,44 @@ impl Player {
 
     // --- server records -----------------------------------------------------------
 
-    /// Take the end reason from a record that says the server is ending the session.
-    /// A game that closed by itself after it played (#35): the server failed the session with
-    /// `end_reason: app_exited`, and it is not `app_exited_early` (no video at all).
-    fn game_closed(&self, record: &SessionRecord) -> bool {
-        record.state == ServerSessionState::Failed
-            && self.watchdog.ever_played
-            && record
-                .end_reason
-                .or_else(|| record.launch.lifecycle.as_ref()?.end_reason)
-                == Some(SessionEndReason::AppExited)
-            && record.launch.failure_code.as_deref() != Some("app_exited_early")
+    /// The end reason a record carries, reading the top-level field first and falling back to the
+    /// typed lifecycle projection.
+    fn record_end_reason(record: &SessionRecord) -> Option<SessionEndReason> {
+        record
+            .end_reason
+            .or_else(|| record.launch.lifecycle.as_ref()?.end_reason)
     }
 
+    /// A `failed` server record that is a session end, not a failure: the session had already
+    /// played, and the server failed it only because the app exited by itself (#35, excluding
+    /// `app_exited_early` where no video ever played) or because the host's idle/disconnect
+    /// deadline ended it after peer loss (#144). First writer wins, matching `adopt_end_reason`:
+    /// an end reason already adopted from an earlier `stopping` record wins over a later one.
+    fn ended_not_failed(&self, record: &SessionRecord) -> Option<SessionEndReason> {
+        if record.state != ServerSessionState::Failed || !self.watchdog.ever_played {
+            return None;
+        }
+        let reason = self
+            .state
+            .session_end_reason
+            .or_else(|| Self::record_end_reason(record))?;
+        match reason {
+            SessionEndReason::AppExited
+                if record.launch.failure_code.as_deref() != Some("app_exited_early") =>
+            {
+                Some(SessionEndReason::AppExited)
+            }
+            SessionEndReason::IdleTimeout | SessionEndReason::ClientDisconnected => Some(reason),
+            _ => None,
+        }
+    }
+
+    /// Take the end reason from a record that says the server is ending the session.
     fn adopt_end_reason(&mut self, record: &SessionRecord) {
-        if self.game_closed(record) {
-            // A failed record that is the game's end says why too (the poll and the end-reason
-            // wait after a host `bye` both read it here).
-            self.state
-                .session_end_reason
-                .get_or_insert(SessionEndReason::AppExited);
+        if let Some(reason) = self.ended_not_failed(record) {
+            // A failed record that is a clean session end says why too (the poll and the
+            // end-reason wait after a host `bye` both read it here).
+            self.state.session_end_reason.get_or_insert(reason);
             return;
         }
         if !matches!(
@@ -7249,7 +7267,7 @@ impl Player {
         // Only a server-driven end carries a reason; a live record never overwrites one.
         // First writer wins, as on the server: a later record never replaces a held reason.
         let before = self.state.session_end_reason;
-        self.state.session_end_reason = before.or(record.end_reason);
+        self.state.session_end_reason = before.or_else(|| Self::record_end_reason(record));
         // Losing access is not an error, but the user must be told why the stream ended
         // (control-api.md: a client "reads the session to tell the user why"). Surfaced as a
         // non-retryable `SessionEnded` problem, which a shell shows as a notice (ACC-129).
@@ -7496,12 +7514,30 @@ impl Player {
         // stream failure the user must see, carrying the server's own words. The offline reaper's
         // failure is a lost host (`end_reason: host_lost`; an older server says so only in
         // `state_detail`).
-        // A game that closed by itself after it played is the game's end, not a failure (#35,
-        // ACC-129): the server fails the session with `end_reason: app_exited`, and a shell goes
-        // back to the library as it does for `game_exited`. One that exited before any video
-        // (`failure_code: app_exited_early`) stays a launch failure.
-        let game_closed = self.game_closed(&record);
-        if record.state == ServerSessionState::Failed && self.problem_slot_free() && !game_closed {
+        // Some `failed` records on a session that already played are ends, not failures: a game
+        // that closed by itself (`end_reason: app_exited`, excluding `app_exited_early`, #35,
+        // ACC-129), and a session the host ended on its idle/disconnect deadline (`idle_timeout`
+        // or `client_disconnected`, #144). Those end `Stopped` with no problem; any server
+        // `error_message` goes to the log, never into a problem card or summary.
+        let ended_not_failed = self.ended_not_failed(&record);
+        if let Some(reason) = ended_not_failed {
+            if let Some(message) = record
+                .error_message
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+            {
+                let line = format!(
+                    "player: server ended played session as failed (end_reason={reason:?}): {message}"
+                );
+                crate::log_line!("{line}");
+                self.diagnostics.record_log(LogLevel::Info, &line);
+            }
+        }
+        if record.state == ServerSessionState::Failed
+            && self.problem_slot_free()
+            && ended_not_failed.is_none()
+        {
             let message = record
                 .error_message
                 .clone()
@@ -7539,7 +7575,7 @@ impl Player {
             }
             ServerSessionState::Stopping => PlaybackEvent::StopRequested,
             ServerSessionState::Stopped => PlaybackEvent::Stopped,
-            ServerSessionState::Failed if game_closed => PlaybackEvent::Stopped,
+            ServerSessionState::Failed if ended_not_failed.is_some() => PlaybackEvent::Stopped,
             ServerSessionState::Failed => PlaybackEvent::Failed,
         };
         // A launch learns its session id here. `set_session_id` takes the `held` lock only when
@@ -10847,6 +10883,181 @@ mod wire_projection_tests {
         assert!(!projected.eligible, "risky is not eligible");
         assert!(projected.risky);
         assert_eq!(projected.reasons, vec!["network is marginal".to_string()]);
+    }
+
+    #[test]
+    fn stopping_with_idle_timeout_then_failed_without_end_reason_stops_without_a_problem() {
+        use crate::media_candidate::{
+            CandidateConfig, CandidateRuntime, NativeSurface, NoMediaEngine, SystemMeasurementClock,
+        };
+
+        let make_player = |ever_played: bool| {
+            let control = ControlClient::new(
+                ScriptedHttp(crate::sync::Mutex::new(Vec::new())),
+                crate::control::ClientConfig::new(),
+                crate::control::CredentialTransport::from_base_url("https://server.test"),
+            );
+            let runtime = CandidateRuntime {
+                surface: NativeSurface::headless(1920, 1080),
+                clock: Arc::new(SystemMeasurementClock::new()),
+                config: CandidateConfig::default(),
+            };
+            let mut player = Player::new(Box::new(control), Box::new(NoMediaEngine), runtime);
+            let session_id = Uuid::from_u128(1);
+            let app_id = Uuid::from_u128(2);
+            player.state.session = Some(ActiveSession {
+                id: Some(session_id),
+                app_id,
+                phase: if ever_played {
+                    PlaybackPhase::Playing
+                } else {
+                    PlaybackPhase::Connecting
+                },
+                server_state: Some(ServerSessionState::Running),
+                stream: None,
+                state_detail: None,
+                reconnect_attempt: 0,
+                next_attempt_at_ms: None,
+                microphone: false,
+                stream_health: StreamHealth::default(),
+                background_media_active: false,
+                audio_output: None,
+                microphone_available: true,
+                progress: LaunchProgress::default(),
+                decoded_codec: None,
+                transport_fallback: None,
+                swap_target: None,
+            });
+            player.watchdog.ever_played = ever_played;
+            player
+        };
+        let make_record =
+            |state, end_reason, state_detail: Option<&str>, error_message: Option<&str>| {
+                SessionRecord {
+                    id: Uuid::from_u128(1),
+                    app_id: Uuid::from_u128(2),
+                    state,
+                    state_detail: state_detail.map(str::to_owned),
+                    stream: StreamDescription {
+                        width: 1920,
+                        height: 1080,
+                        fps: 60,
+                        bitrate_kbps: 15_000,
+                        codec: None,
+                        microphone_granted: false,
+                        rungs: Vec::new(),
+                        external_resize_supported: None,
+                        external_width: None,
+                        external_height: None,
+                        external_owner: None,
+                        render_width: None,
+                        render_height: None,
+                        ui_scale: None,
+                    },
+                    stream_profile_id: None,
+                    started_at_unix_ms: None,
+                    host_id: None,
+                    end_reason,
+                    error_message: error_message.map(str::to_owned),
+                    transport: None,
+                    launch: RecordLaunch::default(),
+                }
+            };
+
+        // Played session: `stopping` carries `idle_timeout` ("tearing down"), then `failed`
+        // arrives with only `error_message: "idle: transport lost"` (end_reason omitted).
+        let mut player = make_player(true);
+        player.apply_server_record(make_record(
+            ServerSessionState::Stopping,
+            Some(SessionEndReason::IdleTimeout),
+            Some("tearing down"),
+            None,
+        ));
+        assert_eq!(
+            player.state.session.as_ref().map(|s| s.phase),
+            Some(PlaybackPhase::Stopping)
+        );
+        assert_eq!(
+            player.state.session_end_reason,
+            Some(SessionEndReason::IdleTimeout)
+        );
+
+        player.apply_server_record(make_record(
+            ServerSessionState::Failed,
+            None,
+            None,
+            Some("idle: transport lost"),
+        ));
+        assert_eq!(
+            player.state.session.as_ref().map(|s| s.phase),
+            Some(PlaybackPhase::Stopped)
+        );
+        assert!(
+            player.state.problem.is_none(),
+            "unexpected problem: {:?}",
+            player.state.problem
+        );
+        assert_eq!(
+            player.state.session_end_reason,
+            Some(SessionEndReason::IdleTimeout)
+        );
+        player.build_diagnostics();
+        let bundle = player.diagnostics().expect("diagnostics bundle");
+        assert!(
+            bundle.json.contains("idle: transport lost"),
+            "server error_message should be logged in diagnostics"
+        );
+
+        // First writer wins: an earlier `stopping` with `host_draining` is not replaced by a
+        // later `failed` carrying `idle_timeout`, so the `failed` stays a failure.
+        let mut first_writer = make_player(true);
+        first_writer.apply_server_record(make_record(
+            ServerSessionState::Stopping,
+            Some(SessionEndReason::HostDraining),
+            Some("tearing down"),
+            None,
+        ));
+        first_writer.apply_server_record(make_record(
+            ServerSessionState::Failed,
+            Some(SessionEndReason::IdleTimeout),
+            None,
+            Some("host drain fault"),
+        ));
+        assert_eq!(
+            first_writer.state.session_end_reason,
+            Some(SessionEndReason::HostDraining)
+        );
+        assert_eq!(
+            first_writer.state.session.as_ref().map(|s| s.phase),
+            Some(PlaybackPhase::Failed)
+        );
+        assert_eq!(
+            first_writer.state.problem.as_ref().map(|p| &p.kind),
+            Some(&ProblemKind::Control)
+        );
+
+        // Never-played session: `stopping` with `idle_timeout` then `failed` ("idle: transport
+        // never established") stays a launch failure.
+        let mut never_played = make_player(false);
+        never_played.apply_server_record(make_record(
+            ServerSessionState::Stopping,
+            Some(SessionEndReason::IdleTimeout),
+            Some("tearing down"),
+            None,
+        ));
+        never_played.apply_server_record(make_record(
+            ServerSessionState::Failed,
+            Some(SessionEndReason::IdleTimeout),
+            None,
+            Some("idle: transport never established"),
+        ));
+        assert_eq!(
+            never_played.state.session.as_ref().map(|s| s.phase),
+            Some(PlaybackPhase::Failed)
+        );
+        let problem = never_played.state.problem.expect("failure card");
+        assert_eq!(problem.kind, ProblemKind::Control);
+        assert_eq!(problem.message, "idle: transport never established");
     }
 }
 
