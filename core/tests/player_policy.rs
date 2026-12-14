@@ -8800,6 +8800,56 @@ fn decode_resuming_in_a_pre_first_frame_reconnecting_advances_to_presentation() 
     assert!(rig.phase().is_terminal(), "{:?}", rig.phase());
 }
 
+/// After a poll 401, the release `DELETE` answered with a 426 is update-required, and that wins
+/// over the sign-in problem: signing in again would only be refused by the version gate (#126).
+#[test]
+fn update_required_on_the_release_outranks_a_standing_401() {
+    let mut control = running_control();
+    control.stop_reply = Some(client_too_old());
+    let armed = control.armed.clone();
+    let mut rig = rig_awaiting_first_frame_with(control, quick_policy());
+    armed.lock().unwrap().session = Some(ControlFailure::Authentication);
+    rig.tick(300);
+    assert_eq!(rig.problem_kind(), Some(ProblemKind::Authentication));
+
+    rig.tick(20_000);
+    assert!(rig.phase().is_terminal(), "{:?}", rig.phase());
+    assert_update_required(rig.player.state());
+    assert!(rig.player.check_invariants().is_empty());
+}
+
+/// The same 426 on a retried release: the first `DELETE` fails transiently, the retry is refused
+/// by the version gate. Update-required replaces the sign-in problem, and with it the note that
+/// the release is still being retried, which is no longer true (#126).
+#[test]
+fn update_required_on_a_retried_release_outranks_a_standing_401() {
+    let mut control = running_control();
+    control.stop_failures = 1;
+    control.stop_reply = Some(client_too_old());
+    let armed = control.armed.clone();
+    let mut rig = rig_awaiting_first_frame_with(control, quick_policy());
+    armed.lock().unwrap().session = Some(ControlFailure::Authentication);
+    rig.tick(300);
+
+    rig.tick(20_000);
+    let problem = rig.player.state().problem.clone().expect("a problem");
+    assert_eq!(problem.kind, ProblemKind::Authentication, "{problem:?}");
+    assert!(
+        problem.message.contains("still being retried"),
+        "{problem:?}"
+    );
+
+    rig.tick(30_000);
+    rig.tick(40_000);
+    assert_update_required(rig.player.state());
+    let problem = rig.player.state().problem.clone().expect("a problem");
+    assert!(
+        !problem.message.contains("still being retried"),
+        "{problem:?}"
+    );
+    assert!(rig.player.check_invariants().is_empty());
+}
+
 #[test]
 fn decoding_but_never_presenting_is_a_presentation_failure() {
     // Same phase, same silence on `FirstFrame` — but the engine is reporting decode samples, so
