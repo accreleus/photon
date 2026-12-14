@@ -52,6 +52,8 @@ pub struct PhotonView {
     /// game's input from the UI while captured (the keystroke interceptor, the mouse guard).
     input: Rc<Input>,
     _keystrokes: gpui::Subscription,
+    /// Escape with nothing focused closes a visible palette; drops with the view (issue #121).
+    _palette_escape: gpui::Subscription,
     /// Draws again when the system's appearance changes (browse surfaces follow it).
     _appearance: gpui::Subscription,
     /// The model's refresh ([`view::refresh`]).
@@ -137,7 +139,9 @@ impl PhotonView {
         });
         let appearance = cx.observe_window_appearance(window, |_, _, cx| cx.notify());
         photon::platform::linux::follow_display(window, cx);
-        window_actions(window, cx);
+        window_actions(cx);
+        // Escape with nothing focused closes a visible palette (`view::install_palette_escape`).
+        let palette_escape = view::install_palette_escape(window, cx);
         photon::log_line!(
             "photon: {} game controller(s) connected",
             photon::platform::connected_gamepads()
@@ -284,6 +288,7 @@ impl PhotonView {
             _activation: activation,
             input,
             _keystrokes: keystrokes,
+            _palette_escape: palette_escape,
             _appearance: appearance,
             _refresh: refresh,
             _woken: woken,
@@ -363,7 +368,7 @@ impl PhotonView {
 /// The window's app-wide actions that the macOS host takes from its menu bar's items, reached on
 /// Linux by their chords alone: Minimize and Zoom, Keyboard Shortcuts (a prompt), Couch mode and
 /// Launch Games in Full Screen.
-fn window_actions(window: &Window, cx: &mut Context<PhotonView>) {
+fn window_actions(cx: &mut Context<PhotonView>) {
     use photon::screens::{Minimize, ShowShortcuts, ToggleCouch, ToggleLaunchFullscreen, Zoom};
     let this = cx.weak_entity();
     let on_window = move |cx: &mut gpui::App, f: &dyn Fn(&mut Window, &mut gpui::App)| {
@@ -399,7 +404,6 @@ fn window_actions(window: &Window, cx: &mut Context<PhotonView>) {
             cx.notify();
         });
     });
-    view::install_palette_escape(window, cx);
 }
 
 /// How far in from the window's edge a press resizes it (client-side decorations draw no frame

@@ -254,13 +254,6 @@ pub fn key_bindings(os: Os) -> Vec<KeyBinding> {
     let chord = |chord: Chord| keys::keystroke(chord, os);
     let key = |keys: &str| Some(keys.to_owned());
     [
-        // Window-level Escape fallback (issue #100): when no GPUI element has focus, Escape is
-        // dispatched from the window root with an empty context stack, outside `PhotonPalette` and
-        // `PhotonFrame`. GPUI ranks a contextless binding at the deepest active context depth, so
-        // `view::install_palette_escape` scopes the handler to its window, closes a visible
-        // palette only when `window.focused(cx)` is `None`, and calls `cx.propagate()` otherwise
-        // so enclosing contexts' own Escape bindings still run.
-        bound(key("escape"), PaletteClose, None),
         bound(key("enter"), Submit, Some("PhotonForm && !ToolkitButton")),
         // Escape backs out of a form as a controller's B does (the dialogs have their own).
         bound(key("escape"), Cancel, Some("PhotonForm")),
@@ -4852,7 +4845,6 @@ mod tests {
         assert_eq!(
             keys,
             [
-                "escape",
                 "enter",
                 "escape",
                 "escape",
@@ -4913,6 +4905,30 @@ mod tests {
                 "right",
             ]
         );
+    }
+
+    /// Issue #121: every Escape binding has a context. With nothing focused, Escape reaches the
+    /// window root with an empty context stack and no binding takes it: the palette's fallback is
+    /// a keystroke observer on the view (`view::install_palette_escape`), not a contextless
+    /// binding whose handler would need to know where the key came from.
+    #[test]
+    fn escape_is_bound_only_inside_a_context() {
+        for os in Os::ALL {
+            for binding in key_bindings(os) {
+                let keys: Vec<String> = binding
+                    .keystrokes()
+                    .iter()
+                    .map(|keystroke| keystroke.unparse())
+                    .collect();
+                if keys == ["escape"] {
+                    assert!(
+                        binding.predicate().is_some(),
+                        "{os:?}: {} is bound to Escape with no context",
+                        binding.action().name()
+                    );
+                }
+            }
+        }
     }
 
     /// On an Apple TV the remote's Menu (`escape`) and Play/Pause (`space`) summon the session
