@@ -5038,6 +5038,37 @@ fn back_from_a_game_page_gives_focus_back_to_its_tile() {
     );
 }
 
+/// #106 re-review: Play now in the launch options does not replace the page's remembered
+/// Change with Play, so focus comes back to Change after the session, as on develop.
+#[test]
+fn play_now_in_the_launch_options_keeps_change_remembered() {
+    use super::nav::Route;
+    let store = Store::new();
+    let names = ["Rally Forever", "Orbital Garden", "Night Train"];
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&names));
+    let game = Route::Game(uuid::Uuid::from_u128(1));
+    assert!(rig.model.navigate(game));
+    let mut state = with_menu(home_state(&names), 1, rig.clock.unix_ms());
+    state.account.profile_preferences = quasar_client_core::player::AccountResource {
+        status: quasar_client_core::player::AccountStatus::Ready,
+        value: Some(Default::default()),
+        failure: None,
+    };
+    runtime.publish(state);
+    rig.model.tick();
+    rig.model
+        .activate(crate::elements::GAME_SETTINGS_CHANGE)
+        .unwrap();
+    rig.model
+        .activate(crate::elements::GAME_OPTIONS_LAUNCH)
+        .unwrap();
+    assert_eq!(
+        rig.model.game.focus.get(&game).map(String::as_str),
+        Some(crate::elements::GAME_SETTINGS_CHANGE),
+        "the page still remembers Change"
+    );
+}
+
 /// Change opens the launch options (U6's seam) over the page; Back (Escape, B) or Close shuts
 /// them and focus goes back to Change; leaving the page shuts them too.
 #[test]
