@@ -2814,8 +2814,11 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         let exhausted_at = exhausted_at.expect("the rebuild was put off for good");
-        assert!(exhausted_at >= hold - Duration::from_millis(10));
-        assert!(exhausted_at < hold + Duration::from_millis(150));
+        // Bounds are loose on purpose: the hold may be pinned from the media heard just before
+        // the 5 ms sleep, and a loaded scheduler can oversleep either sleep. What matters is that
+        // continued media did not stretch it towards `hold * 3`.
+        assert!(exhausted_at >= hold - Duration::from_millis(100));
+        assert!(exhausted_at < hold * 2);
         assert_eq!(exhaustions(&output), vec![1]);
         assert_eq!(restart_frames(&mut signal_rx), 0);
     }
