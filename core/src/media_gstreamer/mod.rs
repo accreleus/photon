@@ -1934,6 +1934,19 @@ impl GstreamerCandidate {
         None
     }
 
+    /// A rebuild is replacing the current run: fence what it reports ([`CandidateTelemetry::retire`])
+    /// and restart the swap watch's frame count, so frames the old run presented after the watch
+    /// opened never count toward the replacement's continuity. The count is read after `retire`,
+    /// which holds the output lock while it stops the old run counting.
+    fn retire_run(&mut self) {
+        if let Some(observer) = &self.observer {
+            observer.telemetry.retire();
+        }
+        if let Some(watch) = self.swap_watch.as_mut() {
+            watch.frames_at_swap = self.observed.presented_frames.load(Ordering::SeqCst);
+        }
+    }
+
     fn telemetry(&self, runtime: &CandidateRuntime) -> CandidateTelemetry {
         CandidateTelemetry {
             output: self.output.clone(),
@@ -1942,6 +1955,7 @@ impl GstreamerCandidate {
             discarded: self.metrics_discarded.clone(),
             retired: Arc::new(AtomicBool::new(false)),
             replaced: Arc::new(AtomicBool::new(false)),
+            displaced: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -2315,11 +2329,22 @@ impl MediaCandidate for GstreamerCandidate {
                 // The old run's worker can still report while it tears down, into the queue the
                 // rebuilt run shares: none of its progress may reach policy as the new run's, and
                 // none of its failures, losses or closes may end the new run (#118).
-                if let Some(observer) = &self.observer {
-                    observer.telemetry.retire();
-                }
+                self.retire_run();
                 if let Some(session) = self.session.take() {
                     session.stop();
+                }
+                // Another client took the session over, or it ended, before the old run stopped
+                // (#125 review). Policy ends the session on the signal it is about to drain; the
+                // replacement's token would only displace the client that won.
+                if self
+                    .observer
+                    .as_ref()
+                    .is_some_and(|observer| !observer.telemetry.clear_for_replacement())
+                {
+                    crate::log_line!(
+                        "photon-gstreamer: rebuild abandoned; the session was taken over or ended"
+                    );
+                    return Ok(());
                 }
                 // New peer connections are the `signaling.md` "PeerConnection loss" path: they
                 // need offers whatever `mode` said, so the rebuilt engine asks on open.
@@ -3144,6 +3169,7 @@ pub(crate) mod tests {
             discarded: Arc::new(AtomicU64::new(0)),
             retired: Arc::new(AtomicBool::new(false)),
             replaced: Arc::new(AtomicBool::new(false)),
+            displaced: Arc::new(AtomicBool::new(false)),
         };
         (Arc::new(CandidateObserver::new(telemetry)), output)
     }
@@ -3325,6 +3351,7 @@ pub(crate) mod tests {
         let replacement = CandidateTelemetry {
             retired: Arc::new(AtomicBool::new(false)),
             replaced: Arc::new(AtomicBool::new(false)),
+            displaced: Arc::new(AtomicBool::new(false)),
             ..old.telemetry.clone()
         };
         replacement.event(CandidateEvent::FirstFrame);
@@ -3392,12 +3419,117 @@ pub(crate) mod tests {
         let replacement = CandidateTelemetry {
             retired: Arc::new(AtomicBool::new(false)),
             replaced: Arc::new(AtomicBool::new(false)),
+            displaced: Arc::new(AtomicBool::new(false)),
             ..old.telemetry.clone()
         };
         replacement.event(pipeline_failure("the replacement's own"));
         assert_eq!(
             lifecycle_in(&output),
             vec![pipeline_failure("the replacement's own")]
+        );
+    }
+
+    /// The signals that end this client's session whichever run carried them: a takeover by
+    /// another client (`taken_over`, `4410`), a session that is gone (`4404`), the host's `bye`
+    /// (`1000`).
+    fn session_enders() -> Vec<CandidateEvent> {
+        vec![
+            CandidateEvent::SignalingError {
+                peer: PeerConnection::Video,
+                code: Some(crate::wire::SignalingErrorCode::TakenOver),
+                message: "taken over".into(),
+            },
+            CandidateEvent::CloseObserved { code: 4410 },
+            CandidateEvent::CloseObserved { code: 4404 },
+            CandidateEvent::CloseObserved { code: 1000 },
+        ]
+    }
+
+    /// #125 review: another client took the session over while a rebuild replaced the run. The
+    /// old run's `taken_over` and `4410`, queued before the rebuild or reported while it tore
+    /// down, are about the session, not the run: they still reach policy, and the replacement
+    /// does not attach (its token would displace the client that won). Only once the replacement
+    /// is cleared to attach is a `4410` on the old socket its own doing, and fenced.
+    #[test]
+    fn a_takeover_during_a_rebuild_still_ends_the_session() {
+        let (old, output) = observer_fixture();
+        let enders = session_enders();
+        let (queued, teardown) = enders.split_at(2);
+        for event in queued {
+            old.telemetry.event(event.clone());
+        }
+        old.telemetry.retire();
+        for event in teardown {
+            old.telemetry.event(event.clone());
+        }
+        assert_eq!(lifecycle_in(&output), enders);
+        assert!(
+            !old.telemetry.clear_for_replacement(),
+            "the replacement must not displace the client that took over"
+        );
+
+        let (old, output) = observer_fixture();
+        old.telemetry.retire();
+        assert!(old.telemetry.clear_for_replacement());
+        old.telemetry
+            .event(CandidateEvent::CloseObserved { code: 4410 });
+        assert_eq!(
+            lifecycle_in(&output),
+            Vec::new(),
+            "the replacement's own attach displaced the old socket"
+        );
+    }
+
+    /// #125 review: policy records the codec a run decoded; a replaced run's must not stand for
+    /// the replacement's.
+    #[test]
+    fn a_replaced_run_s_decoded_codec_never_reaches_policy() {
+        let (old, output) = observer_fixture();
+        old.telemetry.event(CandidateEvent::DecodedCodec {
+            mime_type: "video/H264".into(),
+            h264_profile: None,
+        });
+        old.telemetry.retire();
+        old.telemetry.event(CandidateEvent::DecodedCodec {
+            mime_type: "video/H265".into(),
+            h264_profile: None,
+        });
+        assert_eq!(lifecycle_in(&output), Vec::new());
+    }
+
+    /// #125 review: frames the old run presented after the swap watch opened, before the rebuild
+    /// retired it, must not count toward the replacement's continuity either.
+    #[test]
+    fn frames_presented_before_retirement_never_satisfy_the_swap_watch() {
+        let mut candidate = GstreamerCandidate::new();
+        let runtime = observer_fixture().0.telemetry.runtime.clone();
+        let old = candidate.telemetry(&runtime);
+        candidate.observer = Some(Arc::new(CandidateObserver::new(old.clone())));
+        candidate.swap_watch = Some(SwapWatch {
+            frames_at_swap: 0,
+            negotiations_at_swap: 0,
+            observed_at: Instant::now(),
+        });
+        for _ in 1..SWAP_CONTINUITY_FRAMES {
+            old.metric(
+                MetricName::PresentIntervalMs,
+                crate::media_candidate::MeasurementSource::PresentationAdapter,
+                16.7,
+            );
+        }
+        candidate.retire_run();
+        let replacement = candidate.telemetry(&runtime);
+        replacement.metric(
+            MetricName::PresentIntervalMs,
+            crate::media_candidate::MeasurementSource::PresentationAdapter,
+            16.7,
+        );
+        assert!(
+            !candidate
+                .drain()
+                .events
+                .contains(&CandidateEvent::SwapContinuous),
+            "the old run's frames proved the swap"
         );
     }
 

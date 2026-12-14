@@ -32,6 +32,12 @@ pub(crate) struct CandidateTelemetry {
     /// [`is_run_scoped`]. A run retired only by its own `RecoveryExhausted` has no replacement yet,
     /// and its losses still pass.
     pub(super) replaced: Arc<AtomicBool>,
+    /// The replacement is cleared to attach ([`Self::clear_for_replacement`]). Its attach, the
+    /// last for the session, displaces this run's socket with `4410` if it is still open, so from
+    /// here on a session-ending signal ([`ends_the_session`]) from this run is its replacement's
+    /// own doing and fenced like any other run-scoped event. Until then it is a real takeover or
+    /// end and reaches policy.
+    pub(super) displaced: Arc<AtomicBool>,
 }
 
 /// Session-lifetime observation totals. Monotonic; never reset by a drain.
@@ -98,7 +104,28 @@ pub(super) fn is_run_scoped(event: &CandidateEvent) -> bool {
             | CandidateEvent::CloseObserved { .. }
             | CandidateEvent::SignalingError { .. }
             | CandidateEvent::DecoderObserved { .. }
+            | CandidateEvent::DecodedCodec { .. }
     )
+}
+
+/// The run-scoped events that end this client's session, not just the run that carried them:
+/// another client took the session over (`taken_over`, `4410`; amendment 54, terminal for this
+/// client, which must not mint a token or reconnect), the session is gone (`4404`), or the host
+/// ended it (`bye`, `1000`). Retiring a run never fences these: a rebuild that hid them would
+/// attach its replacement with an already-minted token and displace the client that won
+/// (#125 review). Only the replacement's own attach ([`CandidateTelemetry::displaced`]) makes
+/// them the old run's business.
+pub(super) fn ends_the_session(event: &CandidateEvent) -> bool {
+    match event {
+        CandidateEvent::CloseObserved { code } => matches!(
+            CloseCode::from_u16(*code),
+            CloseCode::TakenOver | CloseCode::SessionNotFound | CloseCode::Normal
+        ),
+        CandidateEvent::SignalingError { code, .. } => {
+            matches!(code, Some(crate::wire::SignalingErrorCode::TakenOver))
+        }
+        _ => false,
+    }
 }
 
 /// A replaced run's run-scoped event, kept as evidence and nothing more: policy ignores a
@@ -117,7 +144,7 @@ impl CandidateTelemetry {
             // A replaced run's failure, loss or close is about a pipeline and socket that are
             // gone; policy would apply it to the replacement (#118). Checked under the output
             // lock, as `retire` sets it, so nothing slips in between.
-            if is_run_scoped(&event) && self.replaced.load(Ordering::SeqCst) {
+            if self.fenced(&event) {
                 output.events.push(replaced_run_diagnostic(&event));
                 return;
             }
@@ -156,17 +183,41 @@ impl CandidateTelemetry {
     /// same way: the queue is shared with the replacement, and policy, which has marked the
     /// replacement attached, would credit the progress to the new run and end it for the
     /// failure (#118). Run-scoped events become diagnostics, in place.
+    /// A session-ending signal ([`ends_the_session`]) is not fenced: it still reaches policy.
     pub(super) fn retire(&self) {
         if let Ok(mut output) = self.output.lock() {
             self.retired.store(true, Ordering::SeqCst);
             self.replaced.store(true, Ordering::SeqCst);
             output.events.retain(|event| !is_run_progress(event));
             for event in output.events.iter_mut() {
-                if is_run_scoped(event) {
+                if self.fenced(event) {
                     *event = replaced_run_diagnostic(event);
                 }
             }
         }
+    }
+
+    /// Whether this replaced run's `event` is kept from policy. Called under the output lock.
+    fn fenced(&self, event: &CandidateEvent) -> bool {
+        is_run_scoped(event)
+            && self.replaced.load(Ordering::SeqCst)
+            && (!ends_the_session(event) || self.displaced.load(Ordering::SeqCst))
+    }
+
+    /// The retired run has stopped; may its replacement attach? `false` when a session-ending
+    /// signal from this run is waiting for policy: the session is over, and an attach would only
+    /// displace the client that took it over. Otherwise the replacement attaches, and from here
+    /// on a `4410` on this run's socket is that attach's doing ([`Self::displaced`]). Checked
+    /// and set under the output lock, so no such signal lands in between.
+    pub(super) fn clear_for_replacement(&self) -> bool {
+        let Ok(output) = self.output.lock() else {
+            return true;
+        };
+        if output.events.iter().any(ends_the_session) {
+            return false;
+        }
+        self.displaced.store(true, Ordering::SeqCst);
+        true
     }
 
     /// Record a metric from a thread that must not block — the Core Animation presented handler.
