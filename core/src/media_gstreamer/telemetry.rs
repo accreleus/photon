@@ -676,6 +676,521 @@ pub(super) fn number(entry: &gst::Structure, field: &str) -> Option<f64> {
     None
 }
 
+/// One ICE candidate resolved from a `local-candidate` or `remote-candidate` stats entry.
+///
+/// Every field is optional because GStreamer versions differ in which `RTCIceCandidateStats`
+/// members they populate, and debug logging reports what exists rather than failing.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(super) struct IceCandidateInfo {
+    pub(super) address: Option<String>,
+    pub(super) port: Option<u64>,
+    pub(super) candidate_type: Option<String>,
+    pub(super) protocol: Option<String>,
+}
+
+/// The active/nominated ICE candidate pair parsed from one `webrtcbin` `get-stats` snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SelectedIcePair {
+    pub(super) pair_id: String,
+    pub(super) local_id: Option<String>,
+    pub(super) remote_id: Option<String>,
+    pub(super) local: Option<IceCandidateInfo>,
+    pub(super) remote: Option<IceCandidateInfo>,
+    /// Pair `state` field when `webrtcbin` populates it (absent in GStreamer 1.24–1.28, where
+    /// `_get_stats_from_ice_transport` emits only the selected pair without W3C pair-state fields).
+    pub(super) state: Option<String>,
+}
+
+/// One `candidate-pair` entry's id and optional state, kept for fallback diagnostics when no
+/// selected pair can be identified.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CandidatePairSummary {
+    pub(super) id: String,
+    pub(super) state: Option<String>,
+}
+
+/// Outcome of locating the selected ICE candidate pair in a `get-stats` structure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum IcePairLookup {
+    Selected(Box<SelectedIcePair>),
+    Unidentified(Vec<CandidatePairSummary>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IceStatsEntryKind {
+    Transport,
+    CandidatePair,
+    LocalCandidate,
+    RemoteCandidate,
+}
+
+struct RawCandidatePair {
+    id: String,
+    aliases: Vec<String>,
+    local_id: Option<String>,
+    remote_id: Option<String>,
+    selected: Option<bool>,
+    nominated: Option<bool>,
+    state: Option<String>,
+}
+
+fn string_or_nick(entry: &gst::Structure, field: &str) -> Option<String> {
+    if let Ok(value) = entry.get::<Option<String>>(field) {
+        return value.filter(|text| !text.is_empty());
+    }
+    entry
+        .value(field)
+        .ok()
+        .and_then(|value| value.serialize().ok())
+        .map(|serialized| serialized.trim_matches('"').to_owned())
+        .filter(|text| !text.is_empty() && text != "NULL")
+}
+
+fn uint_field(entry: &gst::Structure, field: &str) -> Option<u64> {
+    if let Ok(value) = entry.get::<u32>(field) {
+        return Some(u64::from(value));
+    }
+    if let Ok(value) = entry.get::<u64>(field) {
+        return Some(value);
+    }
+    if let Ok(value) = entry.get::<i32>(field) {
+        return u64::try_from(value).ok();
+    }
+    if let Ok(value) = entry.get::<i64>(field) {
+        return u64::try_from(value).ok();
+    }
+    None
+}
+
+fn ice_stats_entry_kind(entry: &gst::Structure) -> Option<IceStatsEntryKind> {
+    if let Ok(stats_type) = entry.get::<gst_webrtc::WebRTCStatsType>("type") {
+        return match stats_type {
+            gst_webrtc::WebRTCStatsType::Transport => Some(IceStatsEntryKind::Transport),
+            gst_webrtc::WebRTCStatsType::CandidatePair => Some(IceStatsEntryKind::CandidatePair),
+            gst_webrtc::WebRTCStatsType::LocalCandidate => Some(IceStatsEntryKind::LocalCandidate),
+            gst_webrtc::WebRTCStatsType::RemoteCandidate => {
+                Some(IceStatsEntryKind::RemoteCandidate)
+            }
+            _ => None,
+        };
+    }
+    if let Some(kind) = string_or_nick(entry, "type") {
+        let kind = kind.to_ascii_lowercase();
+        return match kind.as_str() {
+            "transport" => Some(IceStatsEntryKind::Transport),
+            "candidate-pair" => Some(IceStatsEntryKind::CandidatePair),
+            "local-candidate" => Some(IceStatsEntryKind::LocalCandidate),
+            "remote-candidate" => Some(IceStatsEntryKind::RemoteCandidate),
+            _ => None,
+        };
+    }
+    let name = entry.name().to_ascii_lowercase();
+    if name.contains("candidate-pair") {
+        Some(IceStatsEntryKind::CandidatePair)
+    } else if name.contains("candidate") && name.contains("local") {
+        Some(IceStatsEntryKind::LocalCandidate)
+    } else if name.contains("candidate") && name.contains("remote") {
+        Some(IceStatsEntryKind::RemoteCandidate)
+    } else if name.starts_with("transport") {
+        Some(IceStatsEntryKind::Transport)
+    } else {
+        None
+    }
+}
+
+fn parse_candidate_info(entry: &gst::Structure) -> IceCandidateInfo {
+    IceCandidateInfo {
+        address: string_or_nick(entry, "address").or_else(|| string_or_nick(entry, "ip")),
+        port: uint_field(entry, "port"),
+        candidate_type: string_or_nick(entry, "candidate-type"),
+        protocol: string_or_nick(entry, "protocol"),
+    }
+}
+
+fn insert_candidate_aliases(
+    map: &mut std::collections::HashMap<String, IceCandidateInfo>,
+    field_name: &str,
+    entry: &gst::Structure,
+    info: IceCandidateInfo,
+) {
+    let mut keys = Vec::with_capacity(3);
+    if let Some(id) = string_or_nick(entry, "id") {
+        keys.push(id);
+    }
+    if !field_name.is_empty() && !keys.iter().any(|existing| existing == field_name) {
+        keys.push(field_name.to_owned());
+    }
+    let struct_name = entry.name().as_str();
+    if !struct_name.is_empty() && !keys.iter().any(|existing| existing == struct_name) {
+        keys.push(struct_name.to_owned());
+    }
+    for key in keys {
+        map.entry(key).or_insert_with(|| info.clone());
+    }
+}
+
+/// Extract the selected/nominated ICE candidate pair and resolve its local and remote candidate
+/// entries from a `webrtcbin` `get-stats` structure.
+///
+/// In GStreamer 1.24–1.28 (`gstwebrtcstats.c`), `webrtcbin` emits `transport-stats_*` with
+/// `selected-candidate-pair-id` pointing at `ice-candidate-pair_*`, and only populates
+/// `local-candidate-id` / `remote-candidate-id` on that pair once `get_selected_candidate_pair`
+/// returns one — without `nominated`, `selected`, or `state` fields. Later GStreamer releases or
+/// W3C-complete reports may emit multiple `candidate-pair` entries carrying those fields; this
+/// parser handles both shapes defensively.
+pub(super) fn parse_selected_ice_pair(stats: &gst::StructureRef) -> IcePairLookup {
+    let mut selected_pair_ids: Vec<String> = Vec::new();
+    let mut local_candidates: std::collections::HashMap<String, IceCandidateInfo> =
+        std::collections::HashMap::new();
+    let mut remote_candidates: std::collections::HashMap<String, IceCandidateInfo> =
+        std::collections::HashMap::new();
+    let mut pairs: Vec<RawCandidatePair> = Vec::new();
+
+    for (field_name, value) in stats.iter() {
+        let Ok(entry) = value.get::<gst::Structure>() else {
+            continue;
+        };
+        let field_name = field_name.as_str();
+        match ice_stats_entry_kind(&entry) {
+            Some(IceStatsEntryKind::Transport) => {
+                if let Some(pair_id) = string_or_nick(&entry, "selected-candidate-pair-id") {
+                    selected_pair_ids.push(pair_id);
+                }
+            }
+            Some(IceStatsEntryKind::LocalCandidate) => {
+                let info = parse_candidate_info(&entry);
+                insert_candidate_aliases(&mut local_candidates, field_name, &entry, info);
+            }
+            Some(IceStatsEntryKind::RemoteCandidate) => {
+                let info = parse_candidate_info(&entry);
+                insert_candidate_aliases(&mut remote_candidates, field_name, &entry, info);
+            }
+            Some(IceStatsEntryKind::CandidatePair) => {
+                let id = string_or_nick(&entry, "id").unwrap_or_else(|| {
+                    if !field_name.is_empty() {
+                        field_name.to_owned()
+                    } else {
+                        entry.name().to_string()
+                    }
+                });
+                let mut aliases = Vec::with_capacity(2);
+                if !field_name.is_empty() && field_name != id {
+                    aliases.push(field_name.to_owned());
+                }
+                let struct_name = entry.name().as_str();
+                if !struct_name.is_empty()
+                    && struct_name != id
+                    && !aliases.iter().any(|existing| existing == struct_name)
+                {
+                    aliases.push(struct_name.to_owned());
+                }
+                pairs.push(RawCandidatePair {
+                    id,
+                    aliases,
+                    local_id: string_or_nick(&entry, "local-candidate-id"),
+                    remote_id: string_or_nick(&entry, "remote-candidate-id"),
+                    selected: entry.get::<bool>("selected").ok(),
+                    nominated: entry.get::<bool>("nominated").ok(),
+                    state: string_or_nick(&entry, "state"),
+                });
+            }
+            None => {}
+        }
+    }
+
+    let chosen = pairs
+        .iter()
+        .filter_map(|pair| {
+            // GStreamer emits an empty `ice-candidate-pair_*` before ICE picks a pair.
+            if pair.local_id.is_none() && pair.remote_id.is_none() {
+                return None;
+            }
+            let transport_selected = selected_pair_ids
+                .iter()
+                .any(|sid| sid == &pair.id || pair.aliases.iter().any(|alias| alias == sid));
+            let state_succeeded = pair
+                .state
+                .as_deref()
+                .is_some_and(|state| state.eq_ignore_ascii_case("succeeded"));
+            let rank = if pair.selected == Some(true) {
+                Some(0_u8)
+            } else if transport_selected
+                && pair.selected != Some(false)
+                && pair.nominated != Some(false)
+            {
+                Some(if state_succeeded { 1 } else { 2 })
+            } else if pair.nominated == Some(true) {
+                Some(if state_succeeded { 3 } else { 4 })
+            } else if state_succeeded
+                && pair.selected != Some(false)
+                && pair.nominated != Some(false)
+            {
+                Some(5)
+            } else if pair.selected.is_none() && pair.nominated.is_none() && pair.state.is_none() {
+                Some(6)
+            } else {
+                None
+            };
+            rank.map(|rank| (rank, pair))
+        })
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, pair)| pair);
+
+    match chosen {
+        Some(pair) => {
+            let local = pair
+                .local_id
+                .as_deref()
+                .and_then(|id| local_candidates.get(id).cloned());
+            let remote = pair
+                .remote_id
+                .as_deref()
+                .and_then(|id| remote_candidates.get(id).cloned());
+            IcePairLookup::Selected(Box::new(SelectedIcePair {
+                pair_id: pair.id.clone(),
+                local_id: pair.local_id.clone(),
+                remote_id: pair.remote_id.clone(),
+                local,
+                remote,
+                state: pair.state.clone(),
+            }))
+        }
+        None => IcePairLookup::Unidentified(
+            pairs
+                .into_iter()
+                .map(|pair| CandidatePairSummary {
+                    id: pair.id,
+                    state: pair.state,
+                })
+                .collect(),
+        ),
+    }
+}
+
+fn format_endpoint(candidate: &IceCandidateInfo) -> String {
+    match (&candidate.address, candidate.port) {
+        (Some(addr), Some(port)) if addr.contains(':') => format!("[{addr}]:{port}"),
+        (Some(addr), Some(port)) => format!("{addr}:{port}"),
+        (Some(addr), None) => format!("{addr}:?"),
+        (None, Some(port)) => format!("?:{port}"),
+        (None, None) => "?:?".to_owned(),
+    }
+}
+
+pub(super) fn ice_connection_state_label(
+    state: gst_webrtc::WebRTCICEConnectionState,
+) -> &'static str {
+    match state {
+        gst_webrtc::WebRTCICEConnectionState::New => "new",
+        gst_webrtc::WebRTCICEConnectionState::Checking => "checking",
+        gst_webrtc::WebRTCICEConnectionState::Connected => "connected",
+        gst_webrtc::WebRTCICEConnectionState::Completed => "completed",
+        gst_webrtc::WebRTCICEConnectionState::Failed => "failed",
+        gst_webrtc::WebRTCICEConnectionState::Disconnected => "disconnected",
+        gst_webrtc::WebRTCICEConnectionState::Closed => "closed",
+        _ => "unknown",
+    }
+}
+
+pub(super) fn is_ice_connected(state: gst_webrtc::WebRTCICEConnectionState) -> bool {
+    matches!(
+        state,
+        gst_webrtc::WebRTCICEConnectionState::Connected
+            | gst_webrtc::WebRTCICEConnectionState::Completed
+    )
+}
+
+/// Format a selected ICE candidate pair into the single-line `QUASAR_MEDIA_DEBUG` log entry.
+pub(super) fn format_selected_ice_pair(
+    peer: PeerConnectionId,
+    pair: &SelectedIcePair,
+    ice_state: Option<gst_webrtc::WebRTCICEConnectionState>,
+) -> String {
+    let local = match (&pair.local, &pair.local_id) {
+        (Some(info), _) => format!(
+            "{} {}/{}",
+            format_endpoint(info),
+            info.candidate_type.as_deref().unwrap_or("?"),
+            info.protocol.as_deref().unwrap_or("?"),
+        ),
+        (None, Some(id)) => format!("unresolved({id}) ?/?"),
+        (None, None) => "<missing> ?/?".to_owned(),
+    };
+    let remote = match (&pair.remote, &pair.remote_id) {
+        (Some(info), _) => format!(
+            "{} {}",
+            format_endpoint(info),
+            info.candidate_type.as_deref().unwrap_or("?"),
+        ),
+        (None, Some(id)) => format!("unresolved({id}) ?"),
+        (None, None) => "<missing> ?".to_owned(),
+    };
+    let state = pair
+        .state
+        .as_deref()
+        .or_else(|| ice_state.map(ice_connection_state_label))
+        .unwrap_or("unknown");
+    format!(
+        "photon-gstreamer: {} ice pair local={local} remote={remote} state={state}",
+        peer.as_str(),
+    )
+}
+
+fn format_candidate_pair_summaries(entries: &[CandidatePairSummary]) -> String {
+    if entries.is_empty() {
+        return "no candidate-pair entries".to_owned();
+    }
+    entries
+        .iter()
+        .map(|entry| {
+            format!(
+                "{} state={}",
+                entry.id,
+                entry.state.as_deref().unwrap_or("absent")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Format a diagnostic line when no selected ICE candidate pair could be identified.
+pub(super) fn format_unidentified_ice_pairs(
+    peer: PeerConnectionId,
+    entries: &[CandidatePairSummary],
+    ice_state: Option<gst_webrtc::WebRTCICEConnectionState>,
+) -> String {
+    let state = ice_state.map_or("unknown", ice_connection_state_label);
+    let summary = format_candidate_pair_summaries(entries);
+    format!(
+        "photon-gstreamer: {} ice pair none state={state}: {summary}",
+        peer.as_str(),
+    )
+}
+
+/// What triggered an ICE candidate-pair `get-stats` reading under `QUASAR_MEDIA_DEBUG`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum IcePairLogTrigger {
+    IceStateChange,
+    StatsPoll,
+}
+
+/// Per-peer deduplication and trigger state for `QUASAR_MEDIA_DEBUG` ICE pair logging.
+///
+/// Logs:
+/// 1. the first selected-pair reading after ICE reaches `Connected`/`Completed`,
+/// 2. every `ice-connection-state` notification (without duplicating an identical racing poll),
+/// 3. regular stats polls while ICE is not `Connected`/`Completed` or whenever the selected pair
+///    changes, without repeating identical lines every second.
+///
+/// When no selected pair can be identified, logs the `candidate-pair` entries' ids and states once
+/// per distinct summary rather than staying silent or spamming every tick.
+#[derive(Debug)]
+pub(super) struct IcePairLogState {
+    ice_state: gst_webrtc::WebRTCICEConnectionState,
+    awaiting_connected_pair: bool,
+    last_pair: Option<SelectedIcePair>,
+    last_pair_ice_state: Option<gst_webrtc::WebRTCICEConnectionState>,
+    last_unidentified_summary: Option<String>,
+    last_unidentified_ice_state: Option<gst_webrtc::WebRTCICEConnectionState>,
+}
+
+impl Default for IcePairLogState {
+    fn default() -> Self {
+        Self {
+            ice_state: gst_webrtc::WebRTCICEConnectionState::New,
+            awaiting_connected_pair: false,
+            last_pair: None,
+            last_pair_ice_state: None,
+            last_unidentified_summary: None,
+            last_unidentified_ice_state: None,
+        }
+    }
+}
+
+impl IcePairLogState {
+    pub(super) fn note_ice_state(&mut self, state: gst_webrtc::WebRTCICEConnectionState) {
+        self.ice_state = state;
+        self.awaiting_connected_pair = is_ice_connected(state);
+    }
+
+    pub(super) fn decide(
+        &mut self,
+        peer: PeerConnectionId,
+        trigger: IcePairLogTrigger,
+        override_ice_state: Option<gst_webrtc::WebRTCICEConnectionState>,
+        lookup: IcePairLookup,
+    ) -> Option<String> {
+        let ice_state = override_ice_state.unwrap_or(self.ice_state);
+        let connected = is_ice_connected(ice_state);
+
+        match lookup {
+            IcePairLookup::Selected(pair) => {
+                let pair = *pair;
+                let pair_changed = self.last_pair.as_ref() != Some(&pair);
+                let state_changed = self.last_pair_ice_state != Some(ice_state);
+                let should_log = match trigger {
+                    IcePairLogTrigger::IceStateChange => pair_changed || state_changed,
+                    IcePairLogTrigger::StatsPoll => {
+                        if connected {
+                            self.awaiting_connected_pair || pair_changed
+                        } else {
+                            pair_changed || state_changed
+                        }
+                    }
+                };
+                if connected && ice_state == self.ice_state {
+                    self.awaiting_connected_pair = false;
+                }
+                self.last_unidentified_summary = None;
+                self.last_unidentified_ice_state = None;
+                if should_log {
+                    let line = format_selected_ice_pair(peer, &pair, Some(ice_state));
+                    self.last_pair = Some(pair);
+                    self.last_pair_ice_state = Some(ice_state);
+                    Some(line)
+                } else {
+                    None
+                }
+            }
+            IcePairLookup::Unidentified(entries) => {
+                if trigger == IcePairLogTrigger::StatsPoll
+                    && ice_state == gst_webrtc::WebRTCICEConnectionState::New
+                    && entries.is_empty()
+                {
+                    return None;
+                }
+                let pair_disappeared = self.last_pair.is_some();
+                let interested = trigger == IcePairLogTrigger::IceStateChange
+                    || !connected
+                    || self.awaiting_connected_pair
+                    || pair_disappeared;
+                if !interested {
+                    return None;
+                }
+                let summary = format_candidate_pair_summaries(&entries);
+                let same_summary = self.last_unidentified_summary.as_deref() == Some(&summary);
+                let same_state = self.last_unidentified_ice_state == Some(ice_state);
+                let duplicate = match trigger {
+                    IcePairLogTrigger::StatsPoll => same_summary,
+                    IcePairLogTrigger::IceStateChange => same_summary && same_state,
+                };
+                if duplicate {
+                    return None;
+                }
+                self.last_pair = None;
+                self.last_pair_ice_state = None;
+                self.last_unidentified_summary = Some(summary);
+                self.last_unidentified_ice_state = Some(ice_state);
+                Some(format_unidentified_ice_pairs(
+                    peer,
+                    &entries,
+                    Some(ice_state),
+                ))
+            }
+        }
+    }
+}
+
 /// How long the video branch may receive RTP while its decoder produces nothing before the
 /// engine asks the sender for a keyframe, and how often it asks again while that lasts (#42).
 /// One stats tick: at any frame rate the decoder outputs many frames a second, so a whole tick
@@ -1402,6 +1917,442 @@ mod tests {
         let not_a_decoder = an_element("identity");
         assert_eq!(
             total_fec_counters(std::slice::from_ref(&not_a_decoder)),
+            None
+        );
+    }
+
+    // --- ICE candidate-pair debug logging (`QUASAR_MEDIA_DEBUG`) ---------------------------
+
+    /// Real GStreamer 1.24–1.28 `webrtcbin` `get-stats` shape: `transport-stats_*` points
+    /// `selected-candidate-pair-id` at `ice-candidate-pair_*`, which carries only
+    /// `local-candidate-id` and `remote-candidate-id` (no `nominated`/`selected`/`state` fields),
+    /// and the candidate entries use `WebRTCStatsType` enums with `address`/`port`/
+    /// `candidate-type`/`protocol`.
+    #[test]
+    fn ice_pair_parses_webrtcbins_real_structure_shape() {
+        initialize_gstreamer().unwrap();
+        let local_id = "ice-candidate-local_1_192.0.2.1_54321";
+        let remote_id = "ice-candidate-remote_1_198.51.100.7_41234";
+        let pair_id = "ice-candidate-pair_webrtcicetransport0";
+        let transport_id = "transport-stats_webrtcdtlstransport0";
+
+        let local = gst::Structure::builder(local_id)
+            .field("type", gst_webrtc::WebRTCStatsType::LocalCandidate)
+            .field("id", local_id)
+            .field("transport-id", transport_id)
+            .field("address", "192.0.2.1")
+            .field("port", 54321_u32)
+            .field("candidate-type", "host")
+            .field("protocol", "udp")
+            .build();
+        let remote = gst::Structure::builder(remote_id)
+            .field("type", gst_webrtc::WebRTCStatsType::RemoteCandidate)
+            .field("id", remote_id)
+            .field("transport-id", transport_id)
+            .field("address", "198.51.100.7")
+            .field("port", 41234_u32)
+            .field("candidate-type", "host")
+            .field("protocol", "udp")
+            .build();
+        let pair = gst::Structure::builder(pair_id)
+            .field("type", gst_webrtc::WebRTCStatsType::CandidatePair)
+            .field("id", pair_id)
+            .field("local-candidate-id", local_id)
+            .field("remote-candidate-id", remote_id)
+            .build();
+        let transport = gst::Structure::builder(transport_id)
+            .field("type", gst_webrtc::WebRTCStatsType::Transport)
+            .field("id", transport_id)
+            .field("selected-candidate-pair-id", pair_id)
+            .build();
+        let stats = gst::Structure::builder("application/x-webrtc-stats")
+            .field(transport_id, transport)
+            .field(pair_id, pair)
+            .field(local_id, local)
+            .field(remote_id, remote)
+            .build();
+
+        let IcePairLookup::Selected(selected) = parse_selected_ice_pair(&stats) else {
+            panic!("expected a selected ICE pair");
+        };
+        assert_eq!(selected.pair_id, pair_id);
+        assert_eq!(selected.state, None);
+        assert_eq!(
+            format_selected_ice_pair(
+                PeerConnectionId::Video,
+                &selected,
+                Some(gst_webrtc::WebRTCICEConnectionState::Connected),
+            ),
+            "photon-gstreamer: video ice pair local=192.0.2.1:54321 host/udp remote=198.51.100.7:41234 host state=connected"
+        );
+    }
+
+    /// When multiple `candidate-pair` entries are present with W3C fields (`nominated`,
+    /// `selected`, `state`), prefer `selected=true` over `nominated=true` over unnominated pairs,
+    /// and surface the pair's own `state` field when present.
+    #[test]
+    fn ice_pair_prefers_selected_or_nominated_entry_among_multiple_pairs() {
+        initialize_gstreamer().unwrap();
+        let local_host = gst::Structure::builder("local-host")
+            .field("type", gst_webrtc::WebRTCStatsType::LocalCandidate)
+            .field("id", "local-host")
+            .field("address", "192.0.2.10")
+            .field("port", 50000_u32)
+            .field("candidate-type", "host")
+            .field("protocol", "udp")
+            .build();
+        let local_relay = gst::Structure::builder("local-relay")
+            .field("type", gst_webrtc::WebRTCStatsType::LocalCandidate)
+            .field("id", "local-relay")
+            .field("address", "203.0.113.5")
+            .field("port", 60000_u32)
+            .field("candidate-type", "relay")
+            .field("protocol", "udp")
+            .build();
+        let remote_srflx = gst::Structure::builder("remote-srflx")
+            .field("type", gst_webrtc::WebRTCStatsType::RemoteCandidate)
+            .field("id", "remote-srflx")
+            .field("address", "198.51.100.20")
+            .field("port", 3478_u32)
+            .field("candidate-type", "srflx")
+            .field("protocol", "udp")
+            .build();
+
+        let waiting_pair = gst::Structure::builder("pair-waiting")
+            .field("type", gst_webrtc::WebRTCStatsType::CandidatePair)
+            .field("id", "pair-waiting")
+            .field("local-candidate-id", "local-host")
+            .field("remote-candidate-id", "remote-srflx")
+            .field("nominated", false)
+            .field("state", "in-progress")
+            .build();
+        let nominated_pair = gst::Structure::builder("pair-nominated")
+            .field("type", gst_webrtc::WebRTCStatsType::CandidatePair)
+            .field("id", "pair-nominated")
+            .field("local-candidate-id", "local-host")
+            .field("remote-candidate-id", "remote-srflx")
+            .field("nominated", true)
+            .field("state", "succeeded")
+            .build();
+        let selected_pair = gst::Structure::builder("pair-selected")
+            .field("type", gst_webrtc::WebRTCStatsType::CandidatePair)
+            .field("id", "pair-selected")
+            .field("local-candidate-id", "local-relay")
+            .field("remote-candidate-id", "remote-srflx")
+            .field("nominated", true)
+            .field("selected", true)
+            .field("state", "succeeded")
+            .build();
+
+        let stats = gst::Structure::builder("application/x-webrtc-stats")
+            .field("local-host", local_host)
+            .field("local-relay", local_relay)
+            .field("remote-srflx", remote_srflx)
+            .field("pair-waiting", waiting_pair)
+            .field("pair-nominated", nominated_pair)
+            .field("pair-selected", selected_pair)
+            .build();
+
+        let IcePairLookup::Selected(selected) = parse_selected_ice_pair(&stats) else {
+            panic!("expected selected pair");
+        };
+        assert_eq!(selected.pair_id, "pair-selected");
+        assert_eq!(
+            format_selected_ice_pair(
+                PeerConnectionId::Audio,
+                &selected,
+                Some(gst_webrtc::WebRTCICEConnectionState::Completed),
+            ),
+            "photon-gstreamer: audio ice pair local=203.0.113.5:60000 relay/udp remote=198.51.100.20:3478 srflx state=succeeded"
+        );
+    }
+
+    /// Missing candidate fields or an unresolved remote candidate id must degrade gracefully to
+    /// what exists rather than failing or panicking; IPv6 addresses are bracketed cleanly.
+    #[test]
+    fn ice_pair_logs_what_exists_when_fields_or_candidates_are_missing() {
+        initialize_gstreamer().unwrap();
+        let local = gst::Structure::builder("local-v6")
+            .field("type", gst_webrtc::WebRTCStatsType::LocalCandidate)
+            .field("id", "local-v6")
+            .field("ip", "2001:db8::1")
+            .field("port", 51000_i32)
+            .field("candidate-type", "host")
+            // `protocol` intentionally omitted
+            .build();
+        let pair = gst::Structure::builder("pair-partial")
+            .field("type", gst_webrtc::WebRTCStatsType::CandidatePair)
+            .field("id", "pair-partial")
+            .field("local-candidate-id", "local-v6")
+            .field("remote-candidate-id", "remote-missing")
+            .build();
+        let stats = gst::Structure::builder("application/x-webrtc-stats")
+            .field("local-v6", local)
+            .field("pair-partial", pair)
+            .build();
+
+        let IcePairLookup::Selected(selected) = parse_selected_ice_pair(&stats) else {
+            panic!("expected partial selected pair");
+        };
+        assert_eq!(
+            format_selected_ice_pair(PeerConnectionId::Video, &selected, None),
+            "photon-gstreamer: video ice pair local=[2001:db8::1]:51000 host/? remote=unresolved(remote-missing) ? state=unknown"
+        );
+    }
+
+    /// Before ICE picks a pair, GStreamer emits an `ice-candidate-pair_*` structure with no
+    /// `local-candidate-id` or `remote-candidate-id`. And if multiple pairs exist with none
+    /// nominated/selected/succeeded, report all candidate-pair ids and states so logs are never
+    /// silent.
+    #[test]
+    fn ice_pair_reports_unidentified_pair_ids_and_states() {
+        initialize_gstreamer().unwrap();
+        let empty_pair = gst::Structure::builder("ice-candidate-pair_webrtcicetransport0")
+            .field("type", gst_webrtc::WebRTCStatsType::CandidatePair)
+            .field("id", "ice-candidate-pair_webrtcicetransport0")
+            .build();
+        let transport = gst::Structure::builder("transport-stats_webrtcdtlstransport0")
+            .field("type", gst_webrtc::WebRTCStatsType::Transport)
+            .field("id", "transport-stats_webrtcdtlstransport0")
+            .field(
+                "selected-candidate-pair-id",
+                "ice-candidate-pair_webrtcicetransport0",
+            )
+            .build();
+        let stats_empty = gst::Structure::builder("application/x-webrtc-stats")
+            .field("transport-stats_webrtcdtlstransport0", transport)
+            .field("ice-candidate-pair_webrtcicetransport0", empty_pair)
+            .build();
+
+        let lookup = parse_selected_ice_pair(&stats_empty);
+        assert_eq!(
+            lookup,
+            IcePairLookup::Unidentified(vec![CandidatePairSummary {
+                id: "ice-candidate-pair_webrtcicetransport0".to_owned(),
+                state: None,
+            }])
+        );
+        if let IcePairLookup::Unidentified(entries) = lookup {
+            assert_eq!(
+                format_unidentified_ice_pairs(
+                    PeerConnectionId::Video,
+                    &entries,
+                    Some(gst_webrtc::WebRTCICEConnectionState::Checking),
+                ),
+                "photon-gstreamer: video ice pair none state=checking: ice-candidate-pair_webrtcicetransport0 state=absent"
+            );
+        }
+
+        let pair_a = gst::Structure::builder("pair-a")
+            .field("type", gst_webrtc::WebRTCStatsType::CandidatePair)
+            .field("id", "pair-a")
+            .field("local-candidate-id", "l1")
+            .field("remote-candidate-id", "r1")
+            .field("nominated", false)
+            .field("state", "in-progress")
+            .build();
+        let pair_b = gst::Structure::builder("pair-b")
+            .field("type", gst_webrtc::WebRTCStatsType::CandidatePair)
+            .field("id", "pair-b")
+            .field("local-candidate-id", "l2")
+            .field("remote-candidate-id", "r2")
+            .field("nominated", false)
+            .field("state", "waiting")
+            .build();
+        let stats_unnominated = gst::Structure::builder("application/x-webrtc-stats")
+            .field("pair-a", pair_a)
+            .field("pair-b", pair_b)
+            .build();
+
+        assert_eq!(
+            parse_selected_ice_pair(&stats_unnominated),
+            IcePairLookup::Unidentified(vec![
+                CandidatePairSummary {
+                    id: "pair-a".to_owned(),
+                    state: Some("in-progress".to_owned()),
+                },
+                CandidatePairSummary {
+                    id: "pair-b".to_owned(),
+                    state: Some("waiting".to_owned()),
+                },
+            ])
+        );
+    }
+
+    fn sample_pair(local_port: u64, remote_port: u64) -> SelectedIcePair {
+        SelectedIcePair {
+            pair_id: "ice-candidate-pair_webrtcicetransport0".to_owned(),
+            local_id: Some(format!("ice-candidate-local_1_192.0.2.1_{local_port}")),
+            remote_id: Some(format!("ice-candidate-remote_1_198.51.100.7_{remote_port}")),
+            local: Some(IceCandidateInfo {
+                address: Some("192.0.2.1".to_owned()),
+                port: Some(local_port),
+                candidate_type: Some("host".to_owned()),
+                protocol: Some("udp".to_owned()),
+            }),
+            remote: Some(IceCandidateInfo {
+                address: Some("198.51.100.7".to_owned()),
+                port: Some(remote_port),
+                candidate_type: Some("host".to_owned()),
+                protocol: Some("udp".to_owned()),
+            }),
+            state: None,
+        }
+    }
+
+    /// Exercise the three logging triggers and deduplication:
+    /// 1. first stats reading after Connected/Completed logs once, then stays quiet while unchanged;
+    /// 2. every `ice-connection-state` notify logs the pair (without duplicating a racing poll);
+    /// 3. regular polls while not Connected/Completed stay quiet when unchanged, and log
+    ///    immediately whenever the selected pair changes (in any state);
+    /// 4. unidentified pairs log once rather than repeating every second.
+    #[test]
+    fn ice_pair_log_state_deduplicates_polls_and_logs_state_or_pair_changes() {
+        use gst_webrtc::WebRTCICEConnectionState as Ice;
+
+        let mut tracker = IcePairLogState::default();
+        let pair_a = sample_pair(54321, 41234);
+        let pair_b = sample_pair(59999, 41234);
+        let unidentified = || {
+            IcePairLookup::Unidentified(vec![CandidatePairSummary {
+                id: "ice-candidate-pair_webrtcicetransport0".to_owned(),
+                state: None,
+            }])
+        };
+
+        // Before ICE leaves New with no candidate-pair entries yet: stay quiet.
+        assert_eq!(
+            tracker.decide(
+                PeerConnectionId::Video,
+                IcePairLogTrigger::StatsPoll,
+                None,
+                IcePairLookup::Unidentified(Vec::new()),
+            ),
+            None
+        );
+
+        // Checking notify with no pair yet: logs once; subsequent identical polls stay quiet.
+        tracker.note_ice_state(Ice::Checking);
+        let line = tracker
+            .decide(
+                PeerConnectionId::Video,
+                IcePairLogTrigger::IceStateChange,
+                Some(Ice::Checking),
+                unidentified(),
+            )
+            .expect("unidentified pair must log once on Checking");
+        assert!(line.contains("ice pair none state=checking"));
+        assert_eq!(
+            tracker.decide(
+                PeerConnectionId::Video,
+                IcePairLogTrigger::StatsPoll,
+                None,
+                unidentified(),
+            ),
+            None,
+            "identical unidentified reading must not repeat every second"
+        );
+
+        // Connected notify races ahead of pair selection (still unidentified), so the first
+        // regular stats poll after Connected must log the pair when it appears.
+        tracker.note_ice_state(Ice::Connected);
+        let line = tracker
+            .decide(
+                PeerConnectionId::Video,
+                IcePairLogTrigger::IceStateChange,
+                Some(Ice::Connected),
+                unidentified(),
+            )
+            .expect("Connected notify logs unidentified state change");
+        assert!(line.contains("state=connected"));
+
+        let first_connected = tracker
+            .decide(
+                PeerConnectionId::Video,
+                IcePairLogTrigger::StatsPoll,
+                None,
+                IcePairLookup::Selected(Box::new(pair_a.clone())),
+            )
+            .expect("first stats reading after Connected must log the selected pair");
+        assert_eq!(
+            first_connected,
+            "photon-gstreamer: video ice pair local=192.0.2.1:54321 host/udp remote=198.51.100.7:41234 host state=connected"
+        );
+
+        // Subsequent identical polls while Connected stay silent.
+        assert_eq!(
+            tracker.decide(
+                PeerConnectionId::Video,
+                IcePairLogTrigger::StatsPoll,
+                None,
+                IcePairLookup::Selected(Box::new(pair_a.clone())),
+            ),
+            None
+        );
+
+        // Pair changes while still Connected -> logs immediately.
+        let migrated = tracker
+            .decide(
+                PeerConnectionId::Video,
+                IcePairLogTrigger::StatsPoll,
+                None,
+                IcePairLookup::Selected(Box::new(pair_b.clone())),
+            )
+            .expect("a selected-pair change while Connected must log");
+        assert!(migrated.contains("local=192.0.2.1:59999"));
+
+        // Disconnected notify -> logs even though the pair itself did not change; identical
+        // regular polls while Disconnected do not repeat every second.
+        tracker.note_ice_state(Ice::Disconnected);
+        let disconnected = tracker
+            .decide(
+                PeerConnectionId::Video,
+                IcePairLogTrigger::IceStateChange,
+                Some(Ice::Disconnected),
+                IcePairLookup::Selected(Box::new(pair_b.clone())),
+            )
+            .expect("Disconnected notify must log the active pair");
+        assert!(disconnected.contains("state=disconnected"));
+        assert_eq!(
+            tracker.decide(
+                PeerConnectionId::Video,
+                IcePairLogTrigger::StatsPoll,
+                None,
+                IcePairLookup::Selected(Box::new(pair_b.clone())),
+            ),
+            None,
+            "identical poll while Disconnected must not repeat every second"
+        );
+
+        // Pair changes during Disconnected -> logs on regular poll.
+        let changed_while_disconnected = tracker
+            .decide(
+                PeerConnectionId::Video,
+                IcePairLogTrigger::StatsPoll,
+                None,
+                IcePairLookup::Selected(Box::new(pair_a.clone())),
+            )
+            .expect("pair change while Disconnected must log");
+        assert!(changed_while_disconnected.contains("local=192.0.2.1:54321"));
+
+        // Completed notify logs once; a racing poll on Completed does not duplicate it.
+        tracker.note_ice_state(Ice::Completed);
+        let completed = tracker
+            .decide(
+                PeerConnectionId::Video,
+                IcePairLogTrigger::IceStateChange,
+                Some(Ice::Completed),
+                IcePairLookup::Selected(Box::new(pair_a.clone())),
+            )
+            .expect("Completed notify must log");
+        assert!(completed.contains("state=completed"));
+        assert_eq!(
+            tracker.decide(
+                PeerConnectionId::Video,
+                IcePairLogTrigger::StatsPoll,
+                None,
+                IcePairLookup::Selected(Box::new(pair_a)),
+            ),
             None
         );
     }

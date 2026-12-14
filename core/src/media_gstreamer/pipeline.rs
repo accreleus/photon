@@ -36,6 +36,8 @@ pub(super) struct PeerPipeline {
     pub(super) stats: Arc<Mutex<PeerStats>>,
     /// Whether the raw stats structure has already been dumped for diagnosis.
     pub(super) stats_dumped: Arc<AtomicBool>,
+    /// Debug-only ICE candidate-pair logging state (`QUASAR_MEDIA_DEBUG`).
+    pub(super) ice_pair_log: Arc<Mutex<IcePairLogState>>,
     /// The microphone send branch, once a host offer has asked for one (MED-06).
     pub(super) microphone: Arc<Mutex<Option<MicrophoneBranch>>>,
     /// A `SetMicrophone` that arrived before the audio offer did.
@@ -403,6 +405,8 @@ impl PeerPipeline {
             }
         });
 
+        let ice_pair_log = Arc::new(Mutex::new(IcePairLogState::default()));
+        let notify_ice_pair_log = ice_pair_log.clone();
         webrtc.connect_notify(Some("ice-connection-state"), move |element, _| {
             let state =
                 element.property::<gst_webrtc::WebRTCICEConnectionState>("ice-connection-state");
@@ -410,6 +414,32 @@ impl PeerPipeline {
                 "photon-gstreamer: {} ICE connection state={state:?}",
                 peer.as_str()
             );
+            if std::env::var_os("QUASAR_MEDIA_DEBUG").is_some() {
+                let _ = run_gstreamer_callback(|| {
+                    if let Ok(mut tracker) = notify_ice_pair_log.lock() {
+                        tracker.note_ice_state(state);
+                    }
+                    // Drop the lock before emitting `get-stats`: if `webrtcbin` is already closed,
+                    // it replies to the promise synchronously on this thread.
+                    let promise_tracker = notify_ice_pair_log.clone();
+                    let promise = gst::Promise::with_change_func(move |reply| {
+                        let _ = run_gstreamer_callback(|| {
+                            if let Ok(Some(stats)) = reply {
+                                log_ice_candidate_pair(
+                                    peer,
+                                    stats,
+                                    IcePairLogTrigger::IceStateChange,
+                                    Some(state),
+                                    &promise_tracker,
+                                );
+                            }
+                            Ok(())
+                        });
+                    });
+                    element.emit_by_name::<()>("get-stats", &[&None::<gst::Pad>, &promise]);
+                    Ok(())
+                });
+            }
         });
 
         Ok(Self {
@@ -433,6 +463,7 @@ impl PeerPipeline {
             fec_decoders,
             stats: Arc::new(Mutex::new(PeerStats::default())),
             stats_dumped: Arc::new(AtomicBool::new(false)),
+            ice_pair_log,
             microphone: Arc::new(Mutex::new(None)),
             microphone_pending: Arc::new(Mutex::new(None)),
             microphone_negotiated: Arc::new(AtomicBool::new(false)),
@@ -1238,34 +1269,45 @@ impl PeerPipeline {
         let slot = self.stats.clone();
         let peer = self.peer;
         let dumped = self.stats_dumped.clone();
+        let ice_pair_log = self.ice_pair_log.clone();
         let promise = gst::Promise::with_change_func(move |reply| {
-            let Ok(Some(stats)) = reply else {
-                return;
-            };
-            let parsed = PeerStats::from_structure(stats);
-            if std::env::var_os("QUASAR_MEDIA_DEBUG").is_some() {
-                crate::log_line!("photon-gstreamer: {} stats {parsed:?}", peer.as_str());
-                // If nothing parsed, say what was actually there — once. A silent all-`None`
-                // reading looks exactly like a healthy idle link, which is how the first live
-                // run reported no loss on a connection that was failing.
-                let has_inbound = stats.iter().any(|(_, value)| {
-                    value
-                        .get::<gst::Structure>()
-                        .is_ok_and(|entry| stats_section(&entry).contains("inbound"))
-                });
-                if has_inbound
-                    && parsed == PeerStats::default()
-                    && !dumped.swap(true, Ordering::SeqCst)
-                {
-                    crate::log_line!(
-                        "photon-gstreamer: {} raw get-stats structure (no field parsed): {stats}",
-                        peer.as_str()
+            let _ = run_gstreamer_callback(|| {
+                let Ok(Some(stats)) = reply else {
+                    return Ok(());
+                };
+                let parsed = PeerStats::from_structure(stats);
+                if std::env::var_os("QUASAR_MEDIA_DEBUG").is_some() {
+                    crate::log_line!("photon-gstreamer: {} stats {parsed:?}", peer.as_str());
+                    log_ice_candidate_pair(
+                        peer,
+                        stats,
+                        IcePairLogTrigger::StatsPoll,
+                        None,
+                        &ice_pair_log,
                     );
+                    // If nothing parsed, say what was actually there — once. A silent all-`None`
+                    // reading looks exactly like a healthy idle link, which is how the first live
+                    // run reported no loss on a connection that was failing.
+                    let has_inbound = stats.iter().any(|(_, value)| {
+                        value
+                            .get::<gst::Structure>()
+                            .is_ok_and(|entry| stats_section(&entry).contains("inbound"))
+                    });
+                    if has_inbound
+                        && parsed == PeerStats::default()
+                        && !dumped.swap(true, Ordering::SeqCst)
+                    {
+                        crate::log_line!(
+                            "photon-gstreamer: {} raw get-stats structure (no field parsed): {stats}",
+                            peer.as_str()
+                        );
+                    }
                 }
-            }
-            if let Ok(mut slot) = slot.lock() {
-                *slot = parsed;
-            }
+                if let Ok(mut slot) = slot.lock() {
+                    *slot = parsed;
+                }
+                Ok(())
+            });
         });
         self.webrtc
             .emit_by_name::<()>("get-stats", &[&None::<gst::Pad>, &promise]);
@@ -1927,6 +1969,31 @@ pub(super) fn run_gstreamer_callback(
             .unwrap_or("unknown panic payload");
         anyhow::anyhow!("panic contained at GStreamer callback boundary: {detail}")
     })?
+}
+
+/// Parse and log the selected ICE candidate pair from a `get-stats` reply under
+/// `QUASAR_MEDIA_DEBUG`.
+///
+/// Ignores `application/x-gst-promise` error replies (emitted synchronously when `webrtcbin` is
+/// closed) and releases the tracker lock before logging.
+fn log_ice_candidate_pair(
+    peer: PeerConnectionId,
+    stats: &gst::StructureRef,
+    trigger: IcePairLogTrigger,
+    override_ice_state: Option<gst_webrtc::WebRTCICEConnectionState>,
+    tracker: &Mutex<IcePairLogState>,
+) {
+    if stats.name() == "application/x-gst-promise" && stats.has_field("error") {
+        return;
+    }
+    let lookup = parse_selected_ice_pair(stats);
+    let line = tracker
+        .lock()
+        .ok()
+        .and_then(|mut state| state.decide(peer, trigger, override_ice_state, lookup));
+    if let Some(line) = line {
+        crate::log_line!("{line}");
+    }
 }
 
 /// Re-select a pipeline clock after `CLOCK_LOST`.
