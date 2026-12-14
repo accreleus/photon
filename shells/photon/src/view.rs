@@ -4,14 +4,14 @@
 //! iOS/tvOS view (`apple-mobile`) each hold an [`AppModel`] and implement [`ModelView`].
 
 use quasar_client_core::timing::Duration;
-use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
     px, AnyWindowHandle, App, AsyncApp, BackgroundExecutor, Bounds, Context, FocusHandle,
-    ForegroundExecutor, Pixels, RenderImage, SharedString, Task, WeakEntity, Window,
+    ForegroundExecutor, InputPreference, Pixels, RenderImage, SharedString, Subscription, Task,
+    WeakEntity, Window,
 };
 use quasar_client_core::artwork::{backing_px, rows_wanted, Decoded};
 
@@ -203,50 +203,39 @@ fn field<V: ModelView>(
     Rc::new(move |text, window, app| listener(text, window, app))
 }
 
-/// Window-scoped Escape fallback for the palette (issue #100): when no GPUI element has focus in
-/// `window`, Escape dispatches at the window root with an empty context stack, outside
-/// `PhotonPalette` and `PhotonFrame`. Because GPUI ranks a contextless binding at the deepest
-/// active context depth (so `PaletteClose` can run ahead of an enclosing context's own Escape
-/// binding when a child such as `ToolkitButton` has focus), this handler closes a visible palette
-/// only when the keystroke came from `window` with `window.focused(cx)` equal to `None`, and calls
-/// `cx.propagate()` otherwise.
-pub fn install_palette_escape<V: ModelView>(window: &Window, cx: &mut Context<V>) {
-    let this = cx.weak_entity();
+/// Window-scoped Escape fallback for the palette (issues #100, #121): when no GPUI element has
+/// focus in `window`, Escape is dispatched at the window root with an empty context stack, outside
+/// `PhotonPalette` and `PhotonFrame`, so no binding takes it. This keystroke observer runs after
+/// GPUI has dispatched the key and only when nothing stopped it: it closes a visible palette for
+/// an unmodified Escape that no binding claimed (`event.action` is `None`), that came from
+/// `window`, and with `window.focused(cx)` equal to `None`, and consumes the key only when
+/// `escape_palette` closed one. A focused control's own Escape binding runs first and claims the
+/// key (or, when it lets it through, focus is not `None`), so the fallback never preempts it.
+///
+/// No binding or app-wide listener is involved, so nothing is left armed between keystrokes
+/// (a programmatic `PaletteClose`, or GPUI replaying pending keystrokes, finds no stale state),
+/// and the subscription is the only owner of the callback: keep it on the view, so it drops
+/// with the view and its window rather than piling up when windows are recreated.
+///
+/// A keystroke GPUI resolved as character input (`InputPreference::CharacterInput`) skipped the
+/// bindings; it is a text field's, not the fallback's.
+#[must_use = "the fallback lives as long as this subscription: keep it on the view"]
+pub fn install_palette_escape<V: ModelView>(window: &Window, cx: &mut Context<V>) -> Subscription {
     let target = window.window_handle();
-    let unfocused_on_target = Rc::new(Cell::new(false));
-    let track = Rc::clone(&unfocused_on_target);
-    let app: &mut App = cx;
-    // `App::on_action` receives no `&Window` (and the dispatching window is popped from
-    // `App::windows` while it dispatches), so observe each keystroke on the way in to record
-    // whether it came from `target` with `window.focused(cx).is_none()`.
-    app.intercept_keystrokes(move |event, window, cx| {
-        track.set(
-            window.window_handle() == target
-                && window.focused(cx).is_none()
-                && event.keystroke.key == "escape"
-                && !event.keystroke.modifiers.modified(),
-        );
-    })
-    .detach();
-    app.on_action(move |_: &crate::screens::PaletteClose, cx| {
-        if !unfocused_on_target.replace(false) {
-            cx.propagate();
+    cx.observe_keystrokes(move |view, event, window, cx| {
+        let keystroke = &event.keystroke;
+        let unclaimed_escape = event.action.is_none()
+            && event.input_preference == InputPreference::KeyBindings
+            && keystroke.key == "escape"
+            && !keystroke.modifiers.modified();
+        if !unclaimed_escape || window.window_handle() != target || window.focused(cx).is_some() {
             return;
         }
-        let closed = this
-            .update(cx, |view, cx| {
-                if view.model().escape_palette() {
-                    cx.notify();
-                    true
-                } else {
-                    false
-                }
-            })
-            .unwrap_or(false);
-        if !closed {
-            cx.propagate();
+        if view.model().escape_palette() {
+            cx.notify();
+            cx.stop_propagation();
         }
-    });
+    })
 }
 
 /// The screens' actions, each a call on `model`'s methods. Launch and End session hold the live

@@ -170,6 +170,8 @@ pub struct PhotonView {
     _visibility: gpui::Subscription,
     /// Follows the window's moves, resizes, full screen and display (U11).
     _bounds: gpui::Subscription,
+    /// Escape with nothing focused closes a visible palette; drops with the view (issue #121).
+    _palette_escape: gpui::Subscription,
     /// The window's state, kept in this Mac's preferences once it has settled.
     window_state: WindowState,
     /// The model's refresh ([`view::refresh`]), restarted when the window comes back in sight.
@@ -406,7 +408,9 @@ impl PhotonView {
         });
         // The menu bar's window items (U11): app-wide handlers, so the items are live whatever
         // has focus; they act on this window.
-        window_actions(window, cx);
+        window_actions(cx);
+        // Escape with nothing focused closes a visible palette (`view::install_palette_escape`).
+        let palette_escape = view::install_palette_escape(window, cx);
         let bounds = cx.observe_window_bounds(window, |view, window, cx| {
             view.window_changed(window, cx);
         });
@@ -551,6 +555,7 @@ impl PhotonView {
             _appearance: appearance,
             _visibility: visibility,
             _bounds: bounds,
+            _palette_escape: palette_escape,
             window_state,
             refresh_task: refresh,
             _woken: woken,
@@ -829,7 +834,7 @@ impl PhotonView {
 /// The menu bar's window and app items (U11): Window > Minimize (⌘M) and Zoom, Help > Keyboard
 /// Shortcuts (a sheet), and View > Launch Games in Full Screen (the model's setting). App-wide
 /// handlers, so AppKit enables the items whatever has focus; each acts on the view's window.
-fn window_actions(window: &Window, cx: &mut Context<PhotonView>) {
+fn window_actions(cx: &mut Context<PhotonView>) {
     use photon::screens::{Minimize, ShowShortcuts, ToggleCouch, ToggleLaunchFullscreen, Zoom};
     let this = cx.weak_entity();
     let on_window = move |cx: &mut gpui::App, f: &dyn Fn(&mut Window, &mut gpui::App)| {
@@ -867,7 +872,6 @@ fn window_actions(window: &Window, cx: &mut Context<PhotonView>) {
             cx.notify();
         });
     });
-    view::install_palette_escape(window, cx);
 }
 
 /// How long the window's state rests before it is written (a drag or a live resize reports many
