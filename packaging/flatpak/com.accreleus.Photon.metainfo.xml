@@ -25,6 +25,11 @@
     <internet>always</internet>
   </requires>
   <releases>
+    <release version="0.6.0-alpha.2" date="2026-12-15" type="development">
+      <description>
+        <p>Second public alpha: sessions recover from network loss instead of ending, end summaries say why a session ended, and microphone or audio trouble no longer ends a session.</p>
+      </description>
+    </release>
     <release version="0.6.0-alpha.1" date="2026-12-05" type="development">
       <description>
         <p>First public alpha: sign in, browse a Quasar library and play.</p>
