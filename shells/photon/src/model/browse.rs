@@ -554,8 +554,11 @@ impl AppModel {
                 self.want_focus = Some(FocusTarget::Element(nav.to_owned()));
                 // Its Cancel comes back to the page under the palette: the tile that page
                 // remembers, else its lit nav item (U7, #106), never its Play.
+                // Should that tile go meanwhile, its lit nav item.
                 let back = self.remembered_tile().unwrap_or_else(|| nav.to_owned());
-                self.pressing_play(Some(back), |model| model.tile_play(app_id))?;
+                self.pressing_play_or(Some(back), Some(nav.to_owned()), |model| {
+                    model.tile_play(app_id)
+                })?;
             }
             PaletteTarget::Game(app_id) => {
                 self.navigate(Route::Game(app_id));
