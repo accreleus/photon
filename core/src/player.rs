@@ -3083,6 +3083,10 @@ pub struct Player {
     /// while the stream plays clears it: the control plane is back and the session plays on, so
     /// the problem is stale. While a re-attach is still pending it stays up.
     transient_problem: Option<PlayerProblem>,
+    /// The recoverable `HostLost` problem [`Self::begin_host_lost`] raised while recovery tries
+    /// to re-attach (#136). Withdrawn when recovery brings the session back to `Playing`, and
+    /// forgotten if any other problem replaces it or a fresh session starts.
+    host_lost_problem: Option<PlayerProblem>,
     /// The mic setting the current session was launched with.
     launch_microphone: bool,
     /// Set by `reattach_to` to the intent a fresh launch of the same app would use, cleared the
@@ -3310,6 +3314,7 @@ impl Player {
             swap_seen_swapping: false,
             swap_fence: None,
             transient_problem: None,
+            host_lost_problem: None,
             launch_microphone: false,
             reattach_relaunch: None,
             rejoin_only: false,
@@ -3732,7 +3737,10 @@ impl Player {
                 self.publish_stream_health();
             }
             PlayerAction::FocusLost => self.release_held_input(),
-            PlayerAction::DismissProblem => self.state.problem = None,
+            PlayerAction::DismissProblem => {
+                self.state.problem = None;
+                self.host_lost_problem = None;
+            }
             PlayerAction::BuildDiagnostics => self.build_diagnostics(),
             PlayerAction::Cancel | PlayerAction::Stop => self.stop(),
             PlayerAction::Detach => self.detach(),
@@ -6753,11 +6761,13 @@ impl Player {
         self.peers_connected.clear();
         self.decoded_this_attach = false;
         self.apply_playback_event(PlaybackEvent::HostLost);
-        self.set_problem(PlayerProblem::new(
+        let problem = PlayerProblem::new(
             ProblemKind::HostLost,
             "the host serving this session went away",
             true,
-        ));
+        );
+        self.set_problem(problem.clone());
+        self.host_lost_problem = Some(problem);
         self.schedule_next_attempt();
     }
 
@@ -7740,6 +7750,11 @@ impl Player {
         if before == PlaybackPhase::Playing && !now_playing {
             self.release_held_input();
         }
+        // Recovery brought the session back to live playback: withdraw the recoverable HostLost
+        // problem `begin_host_lost` raised for the outage, leaving any other problem intact (#136).
+        if now_playing {
+            self.clear_host_lost_problem();
+        }
         // The session's final burst, if any, has been attempted. A launch that ended before it
         // learned an id leaves nothing attachable, so what an earlier session left held goes.
         if after.is_terminal() && !before.is_terminal() {
@@ -8113,6 +8128,7 @@ impl Player {
         self.current_stream_profile_id = None;
         self.signaling_only_recovery = false;
         self.peer_connections_lost = false;
+        self.host_lost_problem = None;
         self.media_recovery_in_flight = [false; 2];
         // The episode bound is per session, like the reattach budget.
         self.signaling_episodes = 0;
@@ -8657,9 +8673,18 @@ impl Player {
     fn set_problem(&mut self, problem: PlayerProblem) {
         self.state.problem = Some(problem);
         self.problem_is_informational = false;
-        // Any problem set from here on is not the failed poll's: only the poll's own branch
-        // remembers it again, after this (#38).
+        // Any problem set from here on is not the failed poll's or a prior host-loss's: only
+        // those branches remember it again, after this (#38, #136).
         self.transient_problem = None;
+        self.host_lost_problem = None;
+    }
+
+    fn clear_host_lost_problem(&mut self) {
+        if self.host_lost_problem.take().is_some_and(|raised| {
+            raised.kind == ProblemKind::HostLost && self.state.problem.as_ref() == Some(&raised)
+        }) {
+            self.state.problem = None;
+        }
     }
 
     /// Show `problem` without letting it hold back a later server reason for the session ending

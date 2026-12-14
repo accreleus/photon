@@ -14912,3 +14912,106 @@ fn audio_exhaustion_schedules_bounded_delayed_retries_and_restores_on_reattach()
         ]
     );
 }
+
+#[test]
+fn host_lost_problem_clears_once_rebuild_and_reattach_reach_playing() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+
+    // Video ICE ladder exhausts -> full drop into Reattaching, then policy issues Rebuild.
+    rig.media.emit([CandidateEvent::RecoveryExhausted {
+        peer: PeerConnection::Video,
+        attempts: 3,
+    }]);
+    rig.tick(2_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reattaching);
+
+    rig.tick(10_000);
+    assert_eq!(
+        rig.media.log.lock().unwrap().reattach_modes(),
+        vec![ReattachMode::Rebuild],
+    );
+
+    // RelayUnavailable (4500) while the media path is down enters HostLost and raises the
+    // recoverable HostLost problem.
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 4500 }]);
+    rig.tick(11_000);
+    assert_eq!(rig.phase(), PlaybackPhase::HostLost);
+    assert_eq!(rig.problem_kind(), Some(ProblemKind::HostLost));
+
+    // Backoff elapses -> policy re-attaches; Reattached + FirstFrame bring the session back to
+    // Playing, which must withdraw the HostLost problem that announced the outage (#136).
+    rig.tick(20_000);
+    rig.media
+        .emit([CandidateEvent::Reattached, CandidateEvent::FirstFrame]);
+    rig.tick(21_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    assert_eq!(
+        rig.player.state().problem,
+        None,
+        "HostLost problem raised during recovery must clear once playback resumes"
+    );
+}
+
+#[test]
+fn unrelated_standing_problem_is_not_cleared_when_recovery_reaches_playing() {
+    // Part 1: an Authentication problem raised after HostLost (replacing it) survives recovery.
+    let control = running_control();
+    let armed = control.armed.clone();
+    let mut rig = Rig::signed_in(control);
+    rig.play();
+
+    rig.media.emit([CandidateEvent::RecoveryExhausted {
+        peer: PeerConnection::Video,
+        attempts: 3,
+    }]);
+    rig.tick(2_000);
+    rig.tick(10_000);
+    assert_eq!(
+        rig.media.log.lock().unwrap().reattach_modes(),
+        vec![ReattachMode::Rebuild],
+    );
+
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 4500 }]);
+    rig.tick(11_000);
+    assert_eq!(rig.phase(), PlaybackPhase::HostLost);
+    assert_eq!(rig.problem_kind(), Some(ProblemKind::HostLost));
+
+    armed
+        .lock()
+        .unwrap()
+        .session_reads
+        .push_back(Err(ControlFailure::Authentication));
+    rig.tick(12_000);
+    assert_eq!(rig.problem_kind(), Some(ProblemKind::Authentication));
+
+    rig.tick(20_000);
+    rig.media
+        .emit([CandidateEvent::Reattached, CandidateEvent::FirstFrame]);
+    rig.tick(21_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    assert_eq!(
+        rig.problem_kind(),
+        Some(ProblemKind::Authentication),
+        "recovery reaching Playing must not clear an unrelated Authentication problem"
+    );
+
+    // Part 2: an Authentication problem already standing before a Rebuild recovery also survives.
+    rig.media.emit([CandidateEvent::RecoveryExhausted {
+        peer: PeerConnection::Video,
+        attempts: 3,
+    }]);
+    rig.tick(22_000);
+    rig.tick(30_000);
+    rig.media
+        .emit([CandidateEvent::Reattached, CandidateEvent::FirstFrame]);
+    rig.tick(31_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    assert_eq!(
+        rig.problem_kind(),
+        Some(ProblemKind::Authentication),
+        "Rebuild recovery reaching Playing must leave a standing Authentication problem intact"
+    );
+}
