@@ -8772,6 +8772,102 @@ fn decode_resuming_in_a_pre_first_frame_reconnecting_advances_to_presentation() 
     assert!(rig.phase().is_terminal(), "{:?}", rig.phase());
 }
 
+/// The advance needs negotiation finished too: a pre-first-frame `Reconnecting` with the audio
+/// peer still negotiating stays in signaling even when the video peer reports a decode sample,
+/// as the same launch would have stayed in `Signaling` (#126).
+#[test]
+fn a_pre_first_frame_reconnecting_with_audio_negotiating_stays_in_signaling() {
+    let mut rig = Rig::signed_in(running_control()).with_launch_policy(LaunchPolicy::default());
+    rig.launch();
+    rig.tick(100);
+    rig.media.emit([
+        CandidateEvent::SdpObserved {
+            peer: PeerConnection::Video,
+            role: SdpRole::HostOffer,
+            signature: video_signature("H264"),
+        },
+        CandidateEvent::PeerConnected {
+            peer: PeerConnection::Video,
+        },
+    ]);
+    rig.tick(200);
+    assert_eq!(rig.phase(), PlaybackPhase::Signaling, "sanity");
+    rig.media.emit([CandidateEvent::Interrupted {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(300);
+    rig.media.emit([CandidateEvent::Recovered {
+        peer: PeerConnection::Video,
+    }]);
+    rig.media.emit_metrics(vec![metric(
+        MetricName::DecodeMs,
+        MeasurementSource::CandidateInternal,
+        1,
+        4.0,
+    )]);
+    rig.tick(400);
+    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting, "sanity");
+
+    rig.tick(31_000);
+    let failure = launch_failure(&rig).expect("a typed launch failure");
+    assert_eq!(failure.stage, LaunchStage::Signaling);
+}
+
+/// Decode samples from an earlier attach do not move a later attach on to presentation: after a
+/// pre-first-frame drop and reattach, the new attach is timed at decode until it decodes itself
+/// (#126).
+#[test]
+fn decode_samples_from_an_earlier_attach_do_not_advance_the_launch() {
+    let mut rig = rig_awaiting_first_frame(LaunchPolicy::default());
+    rig.media.emit_metrics(vec![metric(
+        MetricName::DecodeMs,
+        MeasurementSource::CandidateInternal,
+        1,
+        4.0,
+    )]);
+    rig.tick(300);
+
+    rig.media.emit([CandidateEvent::Disconnected]);
+    rig.tick(1_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reattaching, "sanity");
+    rig.tick(20_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Connecting, "sanity");
+    rig.media.emit([
+        CandidateEvent::SdpObserved {
+            peer: PeerConnection::Video,
+            role: SdpRole::HostOffer,
+            signature: video_signature("H264"),
+        },
+        CandidateEvent::PeerConnected {
+            peer: PeerConnection::Video,
+        },
+        CandidateEvent::PeerConnected {
+            peer: PeerConnection::Audio,
+        },
+    ]);
+    rig.tick(21_000);
+    assert_eq!(rig.phase(), PlaybackPhase::WaitingForFirstFrame, "sanity");
+    rig.media.emit([CandidateEvent::Interrupted {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(21_100);
+    rig.media.emit([CandidateEvent::Recovered {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(21_200);
+    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting, "sanity");
+
+    rig.tick(27_000);
+    assert_eq!(
+        launch_failure(&rig),
+        None,
+        "the earlier attach's sample must not start a 5 s presentation clock"
+    );
+    rig.tick(41_500);
+    let failure = launch_failure(&rig).expect("a typed launch failure");
+    assert_eq!(failure.stage, LaunchStage::Decode);
+}
+
 /// After a poll 401, the release `DELETE` answered with a 426 is update-required, and that wins
 /// over the sign-in problem: signing in again would only be refused by the version gate (#126).
 #[test]
