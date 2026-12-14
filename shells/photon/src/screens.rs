@@ -256,9 +256,10 @@ pub fn key_bindings(os: Os) -> Vec<KeyBinding> {
     [
         // Window-level Escape fallback (issue #100): when no GPUI element has focus, Escape is
         // dispatched from the window root with an empty context stack, outside `PhotonPalette` and
-        // `PhotonFrame`. Listed first so any context-specific Escape binding matching at the
-        // deepest context still runs ahead of it; the global handler (`view::install_palette_escape`)
-        // closes a visible palette and consumes the key, and calls `cx.propagate()` otherwise.
+        // `PhotonFrame`. GPUI ranks a contextless binding at the deepest active context depth, so
+        // `view::install_palette_escape` scopes the handler to its window, closes a visible
+        // palette only when `window.focused(cx)` is `None`, and calls `cx.propagate()` otherwise
+        // so enclosing contexts' own Escape bindings still run.
         bound(key("escape"), PaletteClose, None),
         bound(key("enter"), Submit, Some("PhotonForm && !ToolkitButton")),
         // Escape backs out of a form as a controller's B does (the dialogs have their own).

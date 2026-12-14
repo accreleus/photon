@@ -394,7 +394,7 @@ impl MobileView {
     fn new(start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
         photon::theme::install(cx);
         screens::bind_keys(cx);
-        view::install_palette_escape(cx);
+        view::install_palette_escape(window, cx);
         // The accessibility settings the host pushed before creating the view; later changes
         // arrive as `Command::Accessibility`.
         cx.set_reduce_motion(platform::reduce_motion());

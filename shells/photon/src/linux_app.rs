@@ -137,7 +137,7 @@ impl PhotonView {
         });
         let appearance = cx.observe_window_appearance(window, |_, _, cx| cx.notify());
         photon::platform::linux::follow_display(window, cx);
-        window_actions(cx);
+        window_actions(window, cx);
         photon::log_line!(
             "photon: {} game controller(s) connected",
             photon::platform::connected_gamepads()
@@ -363,7 +363,7 @@ impl PhotonView {
 /// The window's app-wide actions that the macOS host takes from its menu bar's items, reached on
 /// Linux by their chords alone: Minimize and Zoom, Keyboard Shortcuts (a prompt), Couch mode and
 /// Launch Games in Full Screen.
-fn window_actions(cx: &mut Context<PhotonView>) {
+fn window_actions(window: &Window, cx: &mut Context<PhotonView>) {
     use photon::screens::{Minimize, ShowShortcuts, ToggleCouch, ToggleLaunchFullscreen, Zoom};
     let this = cx.weak_entity();
     let on_window = move |cx: &mut gpui::App, f: &dyn Fn(&mut Window, &mut gpui::App)| {
@@ -399,7 +399,7 @@ fn window_actions(cx: &mut Context<PhotonView>) {
             cx.notify();
         });
     });
-    view::install_palette_escape(cx);
+    view::install_palette_escape(window, cx);
 }
 
 /// How far in from the window's edge a press resizes it (client-side decorations draw no frame

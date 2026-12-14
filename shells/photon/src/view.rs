@@ -4,6 +4,7 @@
 //! iOS/tvOS view (`apple-mobile`) each hold an [`AppModel`] and implement [`ModelView`].
 
 use quasar_client_core::timing::Duration;
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -202,14 +203,36 @@ fn field<V: ModelView>(
     Rc::new(move |text, window, app| listener(text, window, app))
 }
 
-/// Window-level Escape fallback for the palette (issue #100): when no GPUI element has focus,
-/// Escape dispatches at the window root, outside `PhotonPalette` and `PhotonFrame`. Closes a
-/// visible palette via the model rule and consumes the key; propagates otherwise so every other
-/// Escape binding keeps working and an unmatched Escape stays unconsumed.
-pub fn install_palette_escape<V: ModelView>(cx: &mut Context<V>) {
+/// Window-scoped Escape fallback for the palette (issue #100): when no GPUI element has focus in
+/// `window`, Escape dispatches at the window root with an empty context stack, outside
+/// `PhotonPalette` and `PhotonFrame`. Because GPUI ranks a contextless binding at the deepest
+/// active context depth (so `PaletteClose` can run ahead of an enclosing context's own Escape
+/// binding when a child such as `ToolkitButton` has focus), this handler closes a visible palette
+/// only when the keystroke came from `window` with `window.focused(cx)` equal to `None`, and calls
+/// `cx.propagate()` otherwise.
+pub fn install_palette_escape<V: ModelView>(window: &Window, cx: &mut Context<V>) {
     let this = cx.weak_entity();
+    let target = window.window_handle();
+    let unfocused_on_target = Rc::new(Cell::new(false));
+    let track = Rc::clone(&unfocused_on_target);
     let app: &mut App = cx;
+    // `App::on_action` receives no `&Window` (and the dispatching window is popped from
+    // `App::windows` while it dispatches), so observe each keystroke on the way in to record
+    // whether it came from `target` with `window.focused(cx).is_none()`.
+    app.intercept_keystrokes(move |event, window, cx| {
+        track.set(
+            window.window_handle() == target
+                && window.focused(cx).is_none()
+                && event.keystroke.key == "escape"
+                && !event.keystroke.modifiers.modified(),
+        );
+    })
+    .detach();
     app.on_action(move |_: &crate::screens::PaletteClose, cx| {
+        if !unfocused_on_target.replace(false) {
+            cx.propagate();
+            return;
+        }
         let closed = this
             .update(cx, |view, cx| {
                 if view.model().escape_palette() {
