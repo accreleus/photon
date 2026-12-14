@@ -254,6 +254,12 @@ pub fn key_bindings(os: Os) -> Vec<KeyBinding> {
     let chord = |chord: Chord| keys::keystroke(chord, os);
     let key = |keys: &str| Some(keys.to_owned());
     [
+        // Window-level Escape fallback (issue #100): when no GPUI element has focus, Escape is
+        // dispatched from the window root with an empty context stack, outside `PhotonPalette` and
+        // `PhotonFrame`. Listed first so any context-specific Escape binding matching at the
+        // deepest context still runs ahead of it; the global handler (`view::install_palette_escape`)
+        // closes a visible palette and consumes the key, and calls `cx.propagate()` otherwise.
+        bound(key("escape"), PaletteClose, None),
         bound(key("enter"), Submit, Some("PhotonForm && !ToolkitButton")),
         // Escape backs out of a form as a controller's B does (the dialogs have their own).
         bound(key("escape"), Cancel, Some("PhotonForm")),
@@ -4845,6 +4851,7 @@ mod tests {
         assert_eq!(
             keys,
             [
+                "escape",
                 "enter",
                 "escape",
                 "escape",

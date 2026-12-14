@@ -3884,6 +3884,49 @@ fn back_closes_a_drawn_palette_before_the_page_moves() {
     assert_ne!(rig.model.route(), Route::Game(uuid::Uuid::from_u128(2)));
 }
 
+/// Issue #100: the window-level Escape fallback (`escape_palette`) closes a visible palette and
+/// returns true so the view consumes the key; when no palette is visible (closed, covered by the
+/// on-screen keyboard, or outside the frame) it returns false so the key propagates.
+#[test]
+fn escape_palette_closes_a_visible_palette_and_leaves_other_layers_alone() {
+    use super::library::PaletteCommand;
+    use super::nav::Route;
+    let store = Store::new();
+    let (mut rig, _) = library_rig(&store, &["Rally Forever", "Orbital Garden"]);
+    assert!(rig.model.navigate(Route::Game(uuid::Uuid::from_u128(2))));
+    assert!(!rig.model.escape_palette(), "closed palette does nothing");
+
+    // Open inside the frame: closes the palette, restores nav focus, keeps the route.
+    rig.model.palette_command(PaletteCommand::Open);
+    let _ = rig.model.take_focus();
+    assert!(rig.model.palette_visible());
+    assert!(rig.model.escape_palette());
+    assert!(!rig.model.palette_open());
+    assert_eq!(rig.model.route(), Route::Game(uuid::Uuid::from_u128(2)));
+    assert!(
+        matches!(rig.model.take_focus(), Some(FocusTarget::Element(id)) if id.starts_with("nav."))
+    );
+    assert!(!rig.model.escape_palette(), "already closed");
+
+    // Covered by the on-screen keyboard: does not close the palette underneath.
+    rig.model
+        .pad_activate(crate::elements::FRAME_SEARCH)
+        .unwrap();
+    assert!(rig.model.palette_open());
+    assert!(rig.model.keyboard_open());
+    assert!(!rig.model.palette_visible());
+    assert!(!rig.model.escape_palette());
+    assert!(rig.model.palette_open());
+    assert!(rig.model.keyboard_open());
+
+    // Closing the keyboard makes the palette the visible top layer again.
+    rig.model.keyboard_input(super::keyboard::Input::Close);
+    assert!(!rig.model.keyboard_open());
+    assert!(rig.model.palette_visible());
+    assert!(rig.model.escape_palette());
+    assert!(!rig.model.palette_open());
+}
+
 /// PR #387 review: the palette's results scroll the selection into view on a key's or a pad's
 /// move only: the moves count goes up for Up and Down, not for typing (which starts at the top)
 /// nor for anything a pointer does.

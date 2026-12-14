@@ -399,6 +399,7 @@ fn window_actions(cx: &mut Context<PhotonView>) {
             cx.notify();
         });
     });
+    view::install_palette_escape(cx);
 }
 
 /// How far in from the window's edge a press resizes it (client-side decorations draw no frame
