@@ -115,6 +115,7 @@ class Session {
   async sample() {
     const peer = this.pcs.video;
     if (!peer || this.closed) return;
+    const set = this.peerSet;
     let inbound = null;
     let reports = 0;
     let pairRtt = null;
@@ -130,7 +131,9 @@ class Session {
     } catch {
       return;
     }
-    if (this.closed) return;
+    // A rebuild during the await retired this peer: its counters are not the new peer's, and as
+    // the baseline they would give the replacement's first sample a negative bitrate.
+    if (this.closed || set !== this.peerSet) return;
     // Everything the video peer receives, for core's media-silence watch (amendment 110): RTP,
     // the host's RTCP sender reports (they keep coming on a static screen) and input replies.
     // Only a path that carries nothing stops all three.
@@ -258,8 +261,9 @@ class Session {
     const superseded = () =>
       set !== this.peerSet || epoch !== this.offerEpoch[pc] || this.closed;
     // Queued behind other work, an offer can come due after a rebuild: it never reaches the
-    // rebuilt peer.
-    if (superseded()) return;
+    // rebuilt peer. A newer offer for the same peer does not stop this one being applied: a
+    // candidate queued between the two needs a remote description to apply to.
+    if (set !== this.peerSet || this.closed) return;
     try {
       const peer = this.peer(pc);
       await peer.setRemoteDescription({ type: "offer", sdp });
