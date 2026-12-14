@@ -220,7 +220,7 @@ class Session {
         const restart = this.restarts[pc];
         emit(this.gen, "sdp", pc, "host_offer", message.sdp);
         const set = this.peerSet;
-        this.inOrder(pc, () => this.answer(pc, message.sdp, epoch, restart, set));
+        this.inOrder(pc, () => this.answer(pc, message.sdp, epoch, restart, set, ws));
       } else if (message.type === "ice" && message.candidate) {
         const candidate = message.candidate;
         const set = this.peerSet;
@@ -257,7 +257,9 @@ class Session {
     });
   }
 
-  async answer(pc, sdp, epoch, restart, set = this.peerSet) {
+  /** Answer `pc`'s offer from socket `ws`. The answer is for that socket only: the host that
+   *  made the offer is behind it. */
+  async answer(pc, sdp, epoch, restart, set = this.peerSet, ws = this.ws) {
     const superseded = () =>
       set !== this.peerSet || epoch !== this.offerEpoch[pc] || this.closed;
     // Queued behind other work, an offer can come due after a rebuild: it never reaches the
@@ -272,6 +274,10 @@ class Session {
       if (superseded()) return;
       await peer.setLocalDescription(answer);
       if (superseded()) return;
+      // An in-place re-attach replaced the socket while the answer was being made, and no new
+      // offer came (peer set and epoch unchanged). The new socket never sent this offer, so the
+      // answer is not its to carry; the replacement's own offer, if one comes, is answered.
+      if (ws !== this.ws) return;
       const sent = this.send({ type: "answer", pc, sdp: answer.sdp });
       if (sent) this.restartDone(pc, restart);
       emit(this.gen, "sdp", pc, "client_answer", answer.sdp);
