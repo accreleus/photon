@@ -8632,6 +8632,65 @@ fn connected_but_never_decoding_is_a_decode_failure() {
     );
 }
 
+/// A 401 on the session poll during a launch is a dead sign-in, and stays the reason the launch
+/// ended: the launch watchdog expiring later must not replace it with a retryable "the session
+/// could not start" (#109). Retrying cannot work; signing in again can.
+#[test]
+fn a_401_during_a_launch_outlives_the_launch_watchdog() {
+    let control = running_control();
+    let armed = control.armed.clone();
+    let mut rig = rig_awaiting_first_frame_with(control, quick_policy());
+    armed.lock().unwrap().session = Some(ControlFailure::Authentication);
+    rig.tick(300);
+    assert_eq!(rig.problem_kind(), Some(ProblemKind::Authentication));
+
+    rig.tick(20_000);
+    assert!(rig.phase().is_terminal(), "{:?}", rig.phase());
+    let problem = rig.player.state().problem.clone().expect("a problem");
+    assert_eq!(problem.kind, ProblemKind::Authentication, "{problem:?}");
+    assert!(!problem.retryable, "a retry cannot cure a dead sign-in");
+    assert_eq!(
+        problem.launch_failure.map(|failure| failure.stage),
+        Some(LaunchStage::Decode),
+        "the stage the launch never got past is still named"
+    );
+}
+
+/// The same 401 while a takeover retry is pending (amendment 42): the launch still ends locally,
+/// without releasing the session, but on the sign-in problem rather than a retryable
+/// `TakeoverRateLimited` (#109).
+#[test]
+fn a_401_during_a_rate_limited_launch_outlives_the_launch_watchdog() {
+    let control = running_control();
+    let armed = control.armed.clone();
+    let mut rig = Rig::signed_in(control);
+    rig.launch();
+    rig.tick(100);
+    rig.media.emit([CandidateEvent::SdpObserved {
+        peer: PeerConnection::Video,
+        role: SdpRole::HostOffer,
+        signature: video_signature("H264"),
+    }]);
+    rig.tick(200);
+    rate_limited(&mut rig, PeerConnection::Video, 300);
+    armed.lock().unwrap().session = Some(ControlFailure::Authentication);
+    rig.tick(2_000);
+    assert_eq!(rig.problem_kind(), Some(ProblemKind::Authentication));
+
+    rig.tick(60_400);
+    rig.tick(80_000);
+    rig.tick(91_500);
+    assert_eq!(rig.phase(), PlaybackPhase::Failed);
+    let problem = rig.player.state().problem.clone().expect("a problem");
+    assert_eq!(problem.kind, ProblemKind::Authentication, "{problem:?}");
+    assert!(!problem.retryable, "a retry cannot cure a dead sign-in");
+    assert!(
+        rig.control.lock().unwrap().stops.is_empty(),
+        "the session keeps running (amendment 42), so it is not released"
+    );
+    assert!(rig.player.check_invariants().is_empty());
+}
+
 #[test]
 fn decoding_but_never_presenting_is_a_presentation_failure() {
     // Same phase, same silence on `FirstFrame` — but the engine is reporting decode samples, so
