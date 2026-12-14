@@ -8735,6 +8735,34 @@ fn a_mid_session_reconnecting_has_no_launch_deadline() {
     assert_eq!(launch_failure(&rig), None);
 }
 
+/// A first frame the engine queued inside the decode budget is a launch that came up, even when
+/// the heartbeat that drains it falls just past the deadline: the frame is applied before the
+/// watchdog judges the stage, not discarded with the launch it would have completed (#126).
+#[test]
+fn a_first_frame_queued_within_budget_is_not_lost_to_the_deadline() {
+    let mut rig = rig_awaiting_first_frame(LaunchPolicy::default());
+    rig.tick(20_000);
+    assert_eq!(rig.phase(), PlaybackPhase::WaitingForFirstFrame);
+    // Queued at 20,100 ms, inside the 20 s budget the stage started at 200 ms.
+    rig.media.emit([CandidateEvent::FirstFrame]);
+    rig.tick(20_250);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    assert_eq!(launch_failure(&rig), None);
+    assert!(rig.player.check_invariants().is_empty());
+}
+
+/// Likewise a takeover refusal queued inside the budget arms its hold (amendment 42) before the
+/// watchdog judges the stage, so the launch is held rather than failed (#126).
+#[test]
+fn a_takeover_refusal_queued_within_budget_holds_the_deadline() {
+    let mut rig = rig_awaiting_first_frame(LaunchPolicy::default());
+    rig.tick(20_000);
+    rate_limited(&mut rig, PeerConnection::Video, 20_250);
+    assert_eq!(rig.phase(), PlaybackPhase::WaitingForFirstFrame);
+    assert_eq!(launch_failure(&rig), None);
+    assert_eq!(rig.problem_kind(), Some(ProblemKind::TakeoverRateLimited));
+}
+
 #[test]
 fn decoding_but_never_presenting_is_a_presentation_failure() {
     // Same phase, same silence on `FirstFrame` — but the engine is reporting decode samples, so
