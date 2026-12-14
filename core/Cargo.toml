@@ -67,6 +67,14 @@ gstreamer-macos = [
     "dep:gst-rtp",
 ]
 
+# TEST-ONLY, never in a shipped app: with `PHOTON_TEST_HOLD_CLIENT_REBUILD_S=N` set, the GStreamer
+# engine holds its own move to new peer connections (the host-ICE-lost rule and the video ladder's
+# `RecoveryExhausted`) for N s after the video peer's media stopped, so a lab test can watch what the
+# host does first. Without this feature the variable is never read. Needs `gstreamer-macos` or
+# `gstreamer-linux` to compile anything; the shell's `test-hold-rebuild` passes it through, and its
+# lib refuses it in builds without debug assertions.
+test-hold-rebuild = []
+
 # tvOS only: register Photon's patched `applemedia` (linked by shells/photon/apple-mobile/build.sh from
 # scripts/build/build-gstreamer-patched-tvos.sh) instead of the official framework's stock plugin.
 tvos-patched-applemedia = ["gstreamer-macos"]

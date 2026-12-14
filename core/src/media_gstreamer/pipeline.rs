@@ -1336,6 +1336,14 @@ impl PeerPipeline {
             || self.recovery.held()
             || !self.recovery.host_ice_lost()
         {
+            self.recovery.note_rebuild_hold_expired(self.peer);
+            return false;
+        }
+        // TEST-ONLY (`test-hold-rebuild`): the engine's own rebuild is held; the ladder runs on.
+        if self
+            .recovery
+            .defer_rebuild(self.peer, "host ICE lost", false)
+        {
             return false;
         }
         let newly = !self.recovery.rebuild_due.swap(true, Ordering::SeqCst);
@@ -1380,11 +1388,29 @@ impl PeerPipeline {
     /// event and from the terminal error this returns (review item 8).
     pub(super) fn escalate_recovery(&self) -> anyhow::Result<()> {
         let spent = self.recovery.attempts.load(Ordering::SeqCst) as u32;
+        // TEST-ONLY (`test-hold-rebuild`, never in a shipped build): while the engine's own
+        // rebuild is held, the host-ICE-lost rule does not end the ladder, and a spent ladder
+        // waits for the hold's end before it reports `RecoveryExhausted`.
+        let rebuild_held = self.recovery.rebuild_held();
+        if !rebuild_held {
+            self.recovery.note_rebuild_hold_expired(self.peer);
+        }
         // #64: once the host's ICE has failed too, the attempts left cannot help either. The
         // latch carries a decision the engine already took, whatever was heard since.
-        let host_ice_lost =
-            self.recovery.rebuild_due.load(Ordering::SeqCst) || self.recovery.host_ice_lost();
+        let host_ice_lost = !rebuild_held
+            && (self.recovery.rebuild_due.load(Ordering::SeqCst) || self.recovery.host_ice_lost());
         if host_ice_lost || spent >= self.recovery.config.ice_restart_attempts {
+            if rebuild_held
+                && self
+                    .recovery
+                    .defer_rebuild(self.peer, "recovery ladder exhausted", true)
+            {
+                // Still in flight, due again when the hold ends.
+                if let Ok(mut deadline) = self.recovery.deadline.lock() {
+                    *deadline = self.recovery.rebuild_hold_until();
+                }
+                return Ok(());
+            }
             if let Some(telemetry) = &self.telemetry {
                 telemetry.event(CandidateEvent::RecoveryExhausted {
                     peer: candidate_peer(self.peer),

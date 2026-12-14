@@ -187,6 +187,10 @@ automation = ["dep:serde", "dep:serde_json", "uuid/serde"]
 # and no decoder. Debug builds only (a `compile_error!` otherwise, `src/lib.rs`). README, "Offline
 # (fake) stack". `PHOTON_FAKE_ENGINE_STEP_MS` sets the time between loader steps (default 150).
 fake-engine = ["quasar-client-core/fake-engine"]
+# TEST-ONLY: core's `test-hold-rebuild`, the `PHOTON_TEST_HOLD_CLIENT_REBUILD_S` hold on the engine's
+# own rebuild of its peer connections, for lab tests. Debug builds only (a `compile_error!`
+# otherwise, `src/lib.rs`); `scripts/build/photon-macos-app.sh --features test-hold-rebuild`.
+test-hold-rebuild = ["quasar-client-core/test-hold-rebuild"]
 # iOS and tvOS: link core's GStreamer engine (`gstreamer-macos`, which builds the Apple adapter and
 # its `CAMetalLayer` present path on iOS and tvOS too) over the official GStreamer XCFramework's
 # monolithic `libGStreamer.a`. Opt-in: the sys crates need pkg-config shims over that archive and
