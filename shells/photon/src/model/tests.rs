@@ -5766,6 +5766,9 @@ fn a_launch_that_was_not_sent_keeps_the_games_own_settings() {
 #[path = "loading_tests.rs"]
 mod loading_tests;
 
+#[path = "fullscreen_tests.rs"]
+mod fullscreen_tests;
+
 #[path = "pad_tests.rs"]
 mod pad_tests;
 
