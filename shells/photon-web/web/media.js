@@ -276,8 +276,14 @@ class Session {
       if (superseded()) return;
       // An in-place re-attach replaced the socket while the answer was being made, and no new
       // offer came (peer set and epoch unchanged). The new socket never sent this offer, so the
-      // answer is not its to carry; the replacement's own offer, if one comes, is answered.
-      if (ws !== this.ws) return;
+      // answer is not its to carry. But the host may still be waiting on it (the relay does not
+      // replay a delivered offer), so the peer asks the new socket for a fresh offer, the way a
+      // re-attach asks for one on open, and answers that (#125 review). A request already
+      // waiting there brings the offer anyway; one made before the socket opens goes out then.
+      if (ws !== this.ws) {
+        if (!this.restarts[pc]) this.restartIce(pc);
+        return;
+      }
       const sent = this.send({ type: "answer", pc, sdp: answer.sdp });
       if (sent) this.restartDone(pc, restart);
       emit(this.gen, "sdp", pc, "client_answer", answer.sdp);
