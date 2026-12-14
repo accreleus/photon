@@ -5188,14 +5188,14 @@ impl Player {
         }
         // Before the id check: a launch the server never acknowledged is exactly the case the
         // admission deadline exists for, and it has no session id to poll with.
-        self.advance_launch_watchdog(false);
+        self.advance_launch_watchdog();
         self.advance_app_present_cap();
-        // `Stopping` too: only reachable here if the watchdog drained the engine's queue before
-        // judging an expired stage (#126) and an event in it stopped the session. The next
-        // heartbeat finishes the stop, as it would for any other.
-        if self.state.session.as_ref().is_none_or(|session| {
-            session.phase.is_terminal() || session.phase == PlaybackPhase::Stopping
-        }) {
+        if self
+            .state
+            .session
+            .as_ref()
+            .is_none_or(|session| session.phase.is_terminal())
+        {
             return;
         }
         if self.resubmit_due_launch() {
@@ -5248,7 +5248,7 @@ impl Player {
         self.drain_media_events();
         // Again after the drain: this tick's events may have advanced the ladder, and the next
         // stage's clock should start now rather than a heartbeat late.
-        self.advance_launch_watchdog(true);
+        self.advance_launch_watchdog();
         self.advance_recovery();
         self.advance_takeover_retries();
         self.advance_audio_retries();
@@ -5934,14 +5934,7 @@ impl Player {
     ///
     /// Clock-driven rather than timer-driven: policy holds no threads, and the heartbeat the shell
     /// already sends is the only clock it needs.
-    ///
-    /// `drained` says whether the engine's queue was drained earlier in this heartbeat. When it
-    /// was not and a stage's deadline has passed, the queue is drained first and the stage judged
-    /// again (#126): a `FirstFrame` or a takeover refusal the engine queued inside the budget
-    /// must count, not be discarded with the launch it would have completed or held. The
-    /// heartbeat's first call stays ahead of the session-id check, since a launch the server never
-    /// acknowledged is the case the admission deadline exists for.
-    fn advance_launch_watchdog(&mut self, drained: bool) {
+    fn advance_launch_watchdog(&mut self) {
         // Once a session has played, it is not launching any more — it is recovering. A
         // reattach that stalls after two hours of play is a `Reconnecting` failure, and telling
         // that user "the session could not start" would be both wrong and confusing.
@@ -6012,12 +6005,6 @@ impl Player {
         let elapsed = u128::from(self.now_monotonic_ms.saturating_sub(started));
         if elapsed < budget {
             return;
-        }
-        if !drained && self.media_started {
-            // Drained here ahead of the heartbeat's own attach-then-drain: only once media has
-            // started, so the engine is attached and nothing it queued can predate the attach.
-            self.drain_media_events();
-            return self.advance_launch_watchdog(true);
         }
         let seconds = budget / 1000;
         let detail = match stage {
