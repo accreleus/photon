@@ -269,8 +269,8 @@ scenario measures: its paints wait for the window manager. A scenario that fails
 during it (or that began that way) is run once more: the runner sends the pilot's `activate`
 (automation builds only), polls `state` up to 5 s until the app reports its window key (and not
 hidden), and reruns it, appending to the same event files. If the window never becomes key within
-the timeout, the retry is skipped and the scenario is marked as an environment `error` (`window not
-key`) rather than a product failure. Otherwise the second attempt's verdict is the scenario's; a
+the timeout, the retry is skipped. The scenario is marked as an environment `error` (`window not
+key`) only when `lsappinfo` shows another app frontmost; otherwise it is recorded as a `fail`. Otherwise the second attempt's verdict is the scenario's; a
 second failure is a real one. The retry and its reason are in the scenario's `result.json`
 (`retried`, and a note in `reasons` with the first attempt's outcome) and in `timings.json`
 `retries`. Acts answered while the window was hidden stay out of `act_latency` in both attempts. A
