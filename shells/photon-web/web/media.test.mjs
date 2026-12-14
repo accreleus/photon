@@ -723,6 +723,8 @@ test("an offer queued behind slow work before a rebuild never reaches the rebuil
   };
   t.after(() => { globalThis.RTCPeerConnection = Orig; });
   ws.receive({ type: "offer", pc: "video", sdp: "v=0 slow" });
+  await tick();
+  assert.equal(releases.length, 1, "the slow setRemoteDescription is in flight");
   ws.receive({ type: "offer", pc: "video", sdp: "v=0 stale" });
   ws.receive({ type: "ice", pc: "video", candidate: { candidate: "stale" } });
   await tick();
@@ -737,4 +739,60 @@ test("an offer queued behind slow work before a rebuild never reaches the rebuil
   const rebuilt = peers.at(-1);
   assert.equal(rebuilt.remote, "v=0 fresh", "the rebuilt peer saw only the fresh offer");
   assert.deepEqual(rebuilt.candidates ?? [], [], "no candidate from the replaced set reached it");
+});
+
+test("a candidate between two offers for the same peer applies to the first offer's description", async (t) => {
+  const { ws } = session(t);
+  const Orig = globalThis.RTCPeerConnection;
+  globalThis.RTCPeerConnection = class extends Orig {
+    async addIceCandidate(candidate) {
+      if (!this.remote) throw new Error("InvalidStateError: no remote description");
+      (this.candidates ??= []).push(candidate);
+    }
+  };
+  t.after(() => { globalThis.RTCPeerConnection = Orig; });
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 first" });
+  ws.receive({ type: "ice", pc: "video", candidate: { candidate: "between" } });
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 second" });
+  await settle();
+  const peer = peers.at(-1);
+  assert.deepEqual((peer.candidates ?? []).map((c) => c.candidate), ["between"]);
+  assert.deepEqual(ws.sent.filter((m) => m.type === "answer").map((m) => m.sdp), ["answer to v=0 second"]);
+});
+
+test("a stats sample still awaiting the retired peer's getStats never reaches the rebuilt one", async (t) => {
+  const { g, ws } = session(t);
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 initial" });
+  await settle();
+  const old = peers.at(-1);
+  let release;
+  old.getStats = () => new Promise((resolve) => {
+    release = () => resolve(new Map([["0", {
+      type: "inbound-rtp", kind: "video", packetsReceived: 90000, framesDecoded: 9000,
+      bytesReceived: 900000000, timestamp: 1,
+    }]]));
+  });
+  t.mock.timers.tick(500);
+  await tick();
+  assert.ok(release, "the old peer's getStats is in flight");
+  media.reattach(JSON.stringify({ gen: g, url: "wss://host/s-rebuilt", offers: { video: true, audio: true }, rebuild: true }));
+  const next = sockets.at(-1);
+  next.open();
+  next.receive({ type: "offer", pc: "video", sdp: "v=0 fresh" });
+  await settle();
+  const rebuilt = peers.at(-1);
+  assert.notEqual(rebuilt, old);
+  clearEvents();
+  release();
+  await settle();
+  assert.deepEqual(eventsFor(g).filter((e) => e[0] === "media"), [], "the retired peer's count was reported");
+  rebuilt.stats = [{ type: "inbound-rtp", kind: "video", packetsReceived: 10, framesDecoded: 5, bytesReceived: 1000, timestamp: 2 }];
+  t.mock.timers.tick(500);
+  await settle();
+  rebuilt.stats = [{ type: "inbound-rtp", kind: "video", packetsReceived: 20, framesDecoded: 10, bytesReceived: 2000, timestamp: 1002 }];
+  t.mock.timers.tick(500);
+  await settle();
+  const stats = eventsFor(g).filter((e) => e[0] === "stats").map((e) => e[1]);
+  assert.equal(stats.length, 1, "the replacement's first sample is its baseline");
+  assert.equal(stats[0].kbps, 8);
 });
