@@ -796,3 +796,28 @@ test("a stats sample still awaiting the retired peer's getStats never reaches th
   assert.equal(stats.length, 1, "the replacement's first sample is its baseline");
   assert.equal(stats[0].kbps, 8);
 });
+
+test("an answer still being made when signaling reconnects in place never goes out on the new socket", async (t) => {
+  const { g, ws } = session(t);
+  const Orig = globalThis.RTCPeerConnection;
+  let release;
+  globalThis.RTCPeerConnection = class extends Orig {
+    async createAnswer() {
+      await new Promise((resolve) => { release = resolve; });
+      return { type: "answer", sdp: `answer to ${this.remote}` };
+    }
+  };
+  t.after(() => { globalThis.RTCPeerConnection = Orig; });
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 old socket's" });
+  await settle();
+  assert.ok(release, "createAnswer is pending");
+  // In place, keeping video: same peer set, no new offer, so no epoch bump.
+  media.reattach(JSON.stringify({ gen: g, url: "wss://host/s2" }));
+  const next = sockets.at(-1);
+  assert.notEqual(next, ws);
+  next.open();
+  release();
+  await settle();
+  assert.deepEqual(next.sent.filter((m) => m.type === "answer"), [], "the new socket never sent that offer");
+  assert.deepEqual(ws.sent.filter((m) => m.type === "answer"), []);
+});
