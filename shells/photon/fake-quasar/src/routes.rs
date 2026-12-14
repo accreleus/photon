@@ -996,7 +996,7 @@ async fn launch(Extract(state): Shared, headers: HeaderMap, body: Bytes) -> Resp
         other => other,
     };
     let now = Instant::now();
-    let session = Sess {
+    let mut session = Sess {
         id: Uuid::new_v4(),
         app_id,
         created: now,
@@ -1013,6 +1013,14 @@ async fn launch(Extract(state): Shared, headers: HeaderMap, body: Bytes) -> Resp
     };
     let mut response = state.fixtures.launch.clone();
     response["session"] = session_json(&state, &session, now);
+    // The stream resolved at launch is the session's for good, as the server keeps it: a swap
+    // (P2-02) or a later catalogue change does not move it. A display PATCH still overrides it.
+    for field in ["width", "height", "fps", "bitrate_kbps"] {
+        let value = response["session"]["stream"][field].clone();
+        if !value.is_null() {
+            session.display.entry(field.to_owned()).or_insert(value);
+        }
+    }
     if script.webtransport() {
         // The agent streams at the session's rate, as the host would: the launch's, which a
         // swap keeps (`session_json`).
