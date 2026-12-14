@@ -459,10 +459,12 @@ fn cancelling_a_resume_detaches_and_never_ends_the_session() {
     assert!(rig.model.cancel_launch());
     assert_eq!(count_dispatched(&runtime, "Detach"), 1);
     assert_eq!(count_dispatched(&runtime, "Stop"), 0, "no DELETE");
+    // #106: back where it was continued from (Home), on its Continue playing, where it can still
+    // be continued.
+    assert_eq!(rig.model.route(), Route::Home);
     assert_eq!(
-        rig.model.route(),
-        Route::Game(uuid::Uuid::from_u128(3)),
-        "back on its page, where it can still be continued"
+        rig.model.take_focus(),
+        Some(FocusTarget::Element(elements::HOME_HERO_LAUNCH.to_owned()))
     );
 }
 

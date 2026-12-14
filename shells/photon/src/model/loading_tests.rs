@@ -133,13 +133,14 @@ fn the_loader_follows_a_launch_from_play_to_the_handoff() {
     assert!(!rig.model.cancel_launch());
 }
 
-/// Cancel stops the session (cancel and stop), hides the loader at once, and the frame comes back
-/// on the game's page with Play focused.
+/// Cancel stops the session (cancel and stop), hides the loader at once, and a launch pressed on
+/// the game's page comes back on that page with Play focused.
 #[test]
 fn cancel_always_stops_and_returns_to_the_game_with_play_focused() {
     let store = Store::new();
     let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
-    rig.model.activate(elements::HOME_HERO_LAUNCH).unwrap();
+    rig.model.navigate(Route::Game(uuid::Uuid::from_u128(2)));
+    rig.model.activate(elements::GAME_LAUNCH).unwrap();
     rig.model.tick();
     runtime.publish(loading_state(
         2,
@@ -172,6 +173,121 @@ fn cancel_always_stops_and_returns_to_the_game_with_play_focused() {
     rig.model.tick();
     assert!(!rig.model.failure_held());
     assert!(matches!(rig.model.screen(), Screen::Frame(_)));
+}
+
+/// Cancel `app`'s launch just pressed, before or after core's first publish for it: the frame
+/// comes back at once.
+fn cancel_where_pressed(rig: &mut Rig, runtime: &ScriptedRuntime, app: u128, published: bool) {
+    if published {
+        rig.model.tick();
+        runtime.publish(loading_state(
+            app,
+            PlaybackPhase::Starting,
+            LaunchProgress {
+                launch: 1,
+                ..LaunchProgress::default()
+            },
+        ));
+        rig.model.tick();
+        assert!(loader_on(rig).is_some(), "the loader is up");
+    }
+    let _ = rig.model.take_focus();
+    assert!(rig.model.cancel_launch());
+    assert!(matches!(rig.model.screen(), Screen::Frame(_)));
+}
+
+/// #106: a launch from a library tile never went through the game's page; cancelling it comes
+/// back on the library with focus on that tile, before or after core's first publish, and
+/// the cancelled session ending later moves nothing.
+#[test]
+fn cancel_from_a_library_tile_returns_to_that_tile() {
+    for published in [false, true] {
+        let store = Store::new();
+        let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+        rig.model.navigate(Route::Library);
+        let app = uuid::Uuid::from_u128(1);
+        rig.model.activate(&elements::app_launch(app)).unwrap();
+        cancel_where_pressed(&mut rig, &runtime, 1, published);
+        assert_eq!(rig.model.route(), Route::Library, "published: {published}");
+        // The tile: its Play is drawn only on a focused or hovered tile.
+        assert_eq!(
+            rig.model.take_focus(),
+            Some(FocusTarget::Element(elements::app_open(app))),
+            "published: {published}"
+        );
+        runtime.publish(loading_state(
+            1,
+            PlaybackPhase::Stopped,
+            LaunchProgress {
+                launch: 1,
+                ..LaunchProgress::default()
+            },
+        ));
+        rig.model.tick();
+        assert_eq!(rig.model.route(), Route::Library);
+        assert!(matches!(rig.model.screen(), Screen::Frame(_)));
+    }
+}
+
+/// #106: Home's stage Play, cancelled, comes back on Home with its Play focused.
+#[test]
+fn cancel_from_homes_play_returns_to_home() {
+    for published in [false, true] {
+        let store = Store::new();
+        let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+        rig.model.activate(elements::HOME_HERO_LAUNCH).unwrap();
+        cancel_where_pressed(&mut rig, &runtime, 2, published);
+        assert_eq!(rig.model.route(), Route::Home, "published: {published}");
+        assert_eq!(
+            rig.model.take_focus(),
+            Some(FocusTarget::Element(elements::HOME_HERO_LAUNCH.into())),
+            "published: {published}"
+        );
+    }
+}
+
+/// #106: a Home tile's Play, cancelled, comes back on Home with focus on that tile.
+#[test]
+fn cancel_from_a_home_tile_returns_to_that_tile() {
+    use crate::screens::RailKind;
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+    let app = uuid::Uuid::from_u128(2);
+    rig.model
+        .activate(&elements::home_tile_launch(RailKind::Highlights, app))
+        .unwrap();
+    cancel_where_pressed(&mut rig, &runtime, 2, true);
+    assert_eq!(rig.model.route(), Route::Home);
+    assert_eq!(
+        rig.model.take_focus(),
+        Some(FocusTarget::Element(elements::home_tile(
+            RailKind::Highlights,
+            app
+        )))
+    );
+}
+
+/// #106: the palette's ⌘Return, cancelled, comes back on the page under the palette (closed),
+/// focus on its lit nav item, as a refused ⌘Return leaves it.
+#[test]
+fn cancel_from_the_palettes_play_returns_to_the_page_under_it() {
+    use super::super::library::PaletteCommand;
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+    rig.model.navigate(Route::Library);
+    rig.model.palette_command(PaletteCommand::Toggle);
+    rig.model.palette_query_changed("orbit");
+    rig.model.palette_command(PaletteCommand::Play);
+    assert!(!rig.model.palette_open());
+    cancel_where_pressed(&mut rig, &runtime, 2, true);
+    assert_eq!(rig.model.route(), Route::Library);
+    assert!(!rig.model.palette_open());
+    assert_eq!(
+        rig.model.take_focus(),
+        Some(FocusTarget::Element(
+            elements::nav_item(Route::Library.destination()).into()
+        ))
+    );
 }
 
 /// The frame's toast now.
@@ -583,10 +699,11 @@ fn a_failure_shows_its_card_before_the_refresh_holds_it() {
     assert!(!rig.model.failure_held(), "held once, and left");
 }
 
-/// A launch hero-pressed on Home, its session published starting: the rig, the runtime.
+/// A launch pressed on its game page, its session published starting: the rig, the runtime.
 fn launched(store: &Store) -> (Rig, Rc<ScriptedRuntime>) {
     let (mut rig, runtime) = playing_home_rig(store, home_state(&NAMES));
-    rig.model.activate(elements::HOME_HERO_LAUNCH).unwrap();
+    rig.model.navigate(Route::Game(uuid::Uuid::from_u128(2)));
+    rig.model.activate(elements::GAME_LAUNCH).unwrap();
     rig.model.tick();
     runtime.publish(loading_state(
         2,
@@ -626,7 +743,8 @@ fn a_sign_out_leaves_no_card_behind() {
 fn cancel_works_before_the_first_publish() {
     let store = Store::new();
     let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
-    rig.model.activate(elements::HOME_HERO_LAUNCH).unwrap();
+    rig.model.navigate(Route::Game(uuid::Uuid::from_u128(2)));
+    rig.model.activate(elements::GAME_LAUNCH).unwrap();
     // The loader is on screen at once.
     let Screen::Session(screen) = rig.model.screen() else {
         panic!("the loader from the press");
