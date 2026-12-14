@@ -8044,7 +8044,21 @@ impl Player {
                 }
                 Err(error) => {
                     self.cleanup_attempts = self.cleanup_attempts.saturating_add(1);
-                    self.media_problem(error.to_string(), true);
+                    // A sign-in or update-required problem says what the user must do, and a
+                    // retryable media one would hide it: an ended launch's teardown retries `Stop`
+                    // on the next heartbeat (#126). The failure is still logged.
+                    let actionable = self.state.problem.as_ref().is_some_and(|problem| {
+                        matches!(
+                            problem.kind,
+                            ProblemKind::Authentication | ProblemKind::Compatibility
+                        )
+                    });
+                    if actionable {
+                        self.diagnostics
+                            .record_log(LogLevel::Warning, &format!("engine stop failed: {error}"));
+                    } else {
+                        self.media_problem(error.to_string(), true);
+                    }
                     complete = false;
                 }
             }
