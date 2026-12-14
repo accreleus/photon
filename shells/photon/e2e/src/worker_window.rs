@@ -78,7 +78,7 @@ impl Worker {
     fn minimize_and_restore(&mut self, run: &mut Run, case: &str) -> Result<(), String> {
         // Start from a key window: a runner that lost the foreground would otherwise read the
         // key status already gone as the minimise.
-        let key_before = self.bring_back(run);
+        let key_before = self.bring_back(run).is_key();
         run.observed
             .insert(format!("{case}_key_before_minimize"), json!(key_before));
         let minimised = self.minimized_part(run, case);

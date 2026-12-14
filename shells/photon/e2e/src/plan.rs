@@ -234,6 +234,7 @@ impl Kind {
             Kind::ActLatency => &[
                 ("budget_refreshes", Positive(100.0)),
                 ("min_acts", Whole(100_000)),
+                ("high_load_per_cpu", Positive(100.0)),
             ],
             Kind::Stop => &[
                 ("timeout_s", Positive(MAX_WAIT_S)),
@@ -872,6 +873,20 @@ mod tests {
         assert!(kinds[5].is_err());
         // The budget covers the holds.
         assert!(plan.budget_s() > 180.0 + 20.0 * 20.0 + 720.0);
+    }
+
+    #[test]
+    fn act_latency_accepts_optional_high_load_threshold() {
+        let plan = parse(
+            r#"{"name": "x", "scenarios": [
+                {"scenario": "act-latency", "params": {"budget_refreshes": 2.4, "min_acts": 30, "high_load_per_cpu": 0.75}},
+                {"scenario": "act-latency", "params": {"high_load_per_cpu": 0}}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(plan.entries[0].kind, Ok(Kind::ActLatency));
+        assert_eq!(plan.entries[0].number("high_load_per_cpu", 1.0), 0.75);
+        assert!(plan.entries[1].kind.is_err());
     }
 
     #[test]
