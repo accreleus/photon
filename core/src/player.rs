@@ -5905,8 +5905,16 @@ impl Player {
             // the launch, waiting on the stage it was on, so that stage stays the one timed and
             // its clock keeps running through the flip instead of restarting. After the first
             // frame this is recovery, not a launch, and has no launch deadline.
+            //
+            // The stage still advances as it would in `WaitingForFirstFrame` (#126): decode
+            // resuming moves the launch on to presentation, with that stage's own budget, rather
+            // than failing it at a decode stage it has got past. It never moves back.
             PlaybackPhase::Reconnecting if !self.watchdog.ever_played => {
-                Some(self.watchdog.last_stage.unwrap_or(LaunchStage::Signaling))
+                Some(if self.frames_are_decoding() {
+                    LaunchStage::Presentation
+                } else {
+                    self.watchdog.last_stage.unwrap_or(LaunchStage::Signaling)
+                })
             }
             _ => None,
         }
