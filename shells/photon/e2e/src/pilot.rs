@@ -148,7 +148,11 @@ impl Pilot {
     }
 
     pub fn state(&mut self) -> Result<Value, PilotError> {
-        self.request(json!({"cmd": "state"}), Duration::from_secs(15))
+        self.state_within(Duration::from_secs(15))
+    }
+
+    pub fn state_within(&mut self, within: Duration) -> Result<Value, PilotError> {
+        self.request(json!({"cmd": "state"}), within)
     }
 
     /// Every event received so far and not yet taken, in order.
