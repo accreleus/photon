@@ -120,8 +120,14 @@ fn the_launch_enters_and_its_end_leaves() {
     play(&mut rig, &runtime, &mut window, 1);
     assert_eq!(window.take(), ["enter"]);
     assert!(window.fullscreen);
-    end(&mut rig, &runtime, &mut window, 1);
+    // The exit is asked at End session's own frame, not after the server's stop answers.
+    assert!(rig.model.end_session());
+    window.frame(&mut rig);
     assert_eq!(window.take(), ["exit"]);
+    runtime.publish(session_state(2, PlaybackPhase::Stopped, 1));
+    window.settle(&mut rig);
+    assert!(!rig.model.screen().is_session());
+    assert!(window.take().is_empty(), "asked once");
     assert!(!window.fullscreen);
 }
 
@@ -187,6 +193,7 @@ fn a_hud_full_screen_left_by_hand_stays_left() {
     rig.model.hud_fullscreen();
     window.settle(&mut rig);
     assert_eq!(window.take(), ["enter", "exit", "enter"]);
+    assert!(window.fullscreen, "the HUD's enter landed before the exit by hand");
     window.leave_by_hand();
     for _ in 0..4 {
         window.settle(&mut rig);
