@@ -33,6 +33,7 @@ struct ProbeState {
     written: Vec<(PeerConnectionId, u64)>,
     builds: BTreeMap<PeerConnectionId, u32>,
     exchanges: BTreeMap<PeerConnectionId, (Arc<AtomicBool>, OfferQueue)>,
+    on_driver_close: Option<Box<dyn FnOnce() + Send>>,
 }
 
 pub(crate) struct EngineProbe {
@@ -75,7 +76,20 @@ impl EngineProbe {
         self.state().hold.insert((pc, epoch));
     }
 
+    /// Run `action` when the engine's read of a frame leaves the driver's close queued, before
+    /// the engine's next turn: a command it sends is then ahead of that close.
+    pub(crate) fn on_driver_close(&self, action: impl FnOnce() + Send + 'static) {
+        self.state().on_driver_close = Some(Box::new(action));
+    }
+
     // Engine side.
+
+    pub(super) fn driver_close_queued(&self) {
+        let action = self.state().on_driver_close.take();
+        if let Some(action) = action {
+            action();
+        }
+    }
 
     pub(super) fn pipeline_built(
         &self,

@@ -889,5 +889,6 @@ async function answerAfterClose(t, alsoAsked) {
 test("an answer made after the socket closed, before its replacement exists, asks the replacement for the offer", (t) =>
   answerAfterClose(t, false));
 
+// A coalescing check, not the regression proof (it passes without the fix; the case above is).
 test("that request is coalesced with one already pending for the next socket", (t) =>
   answerAfterClose(t, true));
