@@ -854,3 +854,40 @@ test("an answer dropped while the new socket is still connecting asks for the of
   next.open();
   assert.deepEqual(next.sent.filter((m) => m.type === "restart_ice"), [{ type: "restart_ice", pc: "audio" }]);
 });
+
+/** An answer finished after the socket closed but before core replaced it: the socket identity
+ *  still matches, so only the failed send can tell that the host never got it. */
+async function answerAfterClose(t, alsoAsked) {
+  const { g, ws } = session(t);
+  const Orig = globalThis.RTCPeerConnection;
+  let release;
+  globalThis.RTCPeerConnection = class extends Orig {
+    async createAnswer() {
+      await new Promise((resolve) => { release = resolve; });
+      return { type: "answer", sdp: `answer to ${this.remote}` };
+    }
+  };
+  t.after(() => { globalThis.RTCPeerConnection = Orig; });
+  ws.receive({ type: "offer", pc: "audio", sdp: "v=0 old socket's" });
+  await settle();
+  ws.close();
+  release();
+  await settle();
+  assert.deepEqual(ws.sent.filter((m) => m.type === "answer"), [], "a closed socket carries nothing");
+  // A signaling-only re-attach that asks for neither peer: the dropped answer still needs an offer.
+  media.reattach(JSON.stringify({ gen: g, url: "wss://host/s2" }));
+  const next = sockets.at(-1);
+  if (alsoAsked) media.restartIce(g, "audio");
+  next.open();
+  assert.deepEqual(
+    next.sent.filter((m) => m.type === "restart_ice"),
+    [{ type: "restart_ice", pc: "audio" }],
+    "one request for the stranded peer",
+  );
+}
+
+test("an answer made after the socket closed, before its replacement exists, asks the replacement for the offer", (t) =>
+  answerAfterClose(t, false));
+
+test("that request is coalesced with one already pending for the next socket", (t) =>
+  answerAfterClose(t, true));
