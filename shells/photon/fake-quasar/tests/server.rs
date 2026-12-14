@@ -1034,12 +1034,8 @@ fn a_swap_keeps_the_launch_s_stream() {
     std::thread::sleep(Duration::from_millis(1200));
     let swapped = session();
     assert_eq!(swapped["app_id"], json!(RALLY_FOREVER), "{swapped}");
-    for field in ["width", "height", "fps", "bitrate_kbps"] {
-        assert_eq!(
-            swapped["stream"][field], stream[field],
-            "{field}: {swapped}"
-        );
-    }
+    // The whole stream, codec included, is the launch's.
+    assert_eq!(swapped["stream"], stream, "{swapped}");
 }
 
 // --- the Account page (U10) ---------------------------------------------------------------------
