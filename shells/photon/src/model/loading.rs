@@ -38,10 +38,25 @@ pub const HANDOFF_MS: u64 = crate::design::tokens::DUR_FADE;
 /// Where a launch was pressed (#106): the route, and the control its Cancel gives focus back to
 /// (the tile, not its Play, which is drawn only on a focused or hovered tile; the palette's ⌘Return
 /// the tile the page under it remembers, else its lit nav item). `None`: what the route remembers.
+/// Kept apart from the page's remembered focus, which only a Cancel's focus changes.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Origin {
     pub(super) route: Route,
     pub(super) focus: Option<String>,
+    /// Focused instead when `focus` is no longer drawn (the palette's ⌘Return: its lit nav item),
+    /// before what the route remembers.
+    pub(super) fallback: Option<String>,
+}
+
+impl Origin {
+    /// `route`, with nothing noted of the control pressed.
+    fn at(route: Route) -> Self {
+        Self {
+            route,
+            focus: None,
+            fallback: None,
+        }
+    }
 }
 
 /// The launch being followed.
@@ -521,10 +536,7 @@ impl AppModel {
                     loader: Loader::new(now, self.loader_seed ^ self.loading.launches),
                     choice: LaunchChoice::ServerDefault,
                     resume: false,
-                    origin: Origin {
-                        route: self.route(),
-                        focus: None,
-                    },
+                    origin: Origin::at(self.route()),
                     since: publishes.saturating_sub(1),
                     stale: None,
                     problem_at_press: None,
@@ -642,7 +654,9 @@ impl AppModel {
         };
         let state = runtime.snapshot().state;
         if let Some(Ending::Toast(toast)) = self.ending_now(&state) {
-            self.live.asked.borrow_mut().take();
+            if self.live.asked.borrow_mut().take().is_some() {
+                self.forget_pressed();
+            }
             self.loading.following = None;
             self.loading.represented = state.problem.clone();
             self.hold_toast(toast);
@@ -797,6 +811,8 @@ impl AppModel {
             let waiting = self.live.presses.get();
             if !(actions.launch_with)(app_id, choice) {
                 crate::log_line!("photon: the launch pressed during a cancel was refused");
+                self.forget_pressed();
+                return;
             }
             if let Some((press, _)) = self.loading.pressed.as_mut() {
                 if *press == waiting {
@@ -901,10 +917,21 @@ impl AppModel {
 
     /// Run `press` (a Play: a press, a controller's X, the palette's ⌘Return); when it let a
     /// launch go, note where it was pressed, `focus` the control its Cancel gives focus back to
-    /// (#106). A note made inside it (a more exact one) stands.
+    /// (#106). A note made inside it (a more exact one) stands. The page's remembered focus is
+    /// left alone: only a Cancel that gives focus back changes it.
     pub(super) fn pressing_play<T>(
         &mut self,
         focus: Option<String>,
+        press: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.pressing_play_or(focus, None, press)
+    }
+
+    /// [`Self::pressing_play`], with `fallback` focused on Cancel when `focus` is no longer drawn.
+    pub(super) fn pressing_play_or<T>(
+        &mut self,
+        focus: Option<String>,
+        fallback: Option<String>,
         press: impl FnOnce(&mut Self) -> Result<T, String>,
     ) -> Result<T, String> {
         let route = self.route();
@@ -917,14 +944,12 @@ impl AppModel {
             .as_ref()
             .is_some_and(|(press, _)| *press == now);
         if now != before && !noted {
-            if let Some(id) = focus.as_deref() {
-                // Remembered on its page as well, as a press's own focus is: Back comes to it too.
-                if id.starts_with("home.") {
-                    self.home.focus = Some(id.to_owned());
-                }
-                self.note_route_focus(id);
-            }
-            self.loading.pressed = Some((now, Origin { route, focus }));
+            let origin = Origin {
+                route,
+                focus,
+                fallback,
+            };
+            self.loading.pressed = Some((now, origin));
         }
         result
     }
@@ -937,13 +962,21 @@ impl AppModel {
             .pressed
             .take()
             .filter(|(press, _)| *press == now)
-            .map_or_else(
-                || Origin {
-                    route: self.route(),
-                    focus: None,
-                },
-                |(_, origin)| origin,
-            )
+            .map_or_else(|| Origin::at(self.route()), |(_, origin)| origin)
+    }
+
+    /// The press whose launch is discarded before it is followed (a toast or a card held at once,
+    /// a waiting press refused when sent): its note of where it was pressed goes with it.
+    fn forget_pressed(&mut self) {
+        let now = self.live.presses.get();
+        if self
+            .loading
+            .pressed
+            .as_ref()
+            .is_some_and(|(press, _)| *press == now)
+        {
+            self.loading.pressed = None;
+        }
     }
 
     /// The frame, back where `app_id`'s launch was pressed (#106), with focus on the control that
@@ -957,16 +990,20 @@ impl AppModel {
             self.follow_frame();
         }
         let route = self.route();
+        let there = route == origin.route;
         self.want_focus = None;
         let pressed = origin
             .focus
-            .filter(|_| route == origin.route)
+            .filter(|_| there)
             .or_else(|| (route == Route::Game(app_id)).then(|| elements::GAME_LAUNCH.to_owned()))
-            .filter(|id| self.drawn(id));
+            .filter(|id| self.drawn(id))
+            .or_else(|| origin.fallback.filter(|id| there && self.drawn(id)));
         if let Some(id) = pressed {
+            // The page remembers it from now: Back, and a summary's Dismiss, come to it too.
             if id.starts_with("home.") {
                 self.home.focus = Some(id.clone());
             }
+            self.note_route_focus(&id);
             if id.starts_with("library.app.") || id.starts_with("home.") || id.starts_with("game.")
             {
                 self.library.scroll = Some(super::ScrollRequest::Reveal(id.clone()));
@@ -1122,7 +1159,9 @@ impl AppModel {
         };
         let state = runtime.snapshot().state;
         if let Some(Ending::Card(mut card)) = self.ending_now(&state) {
-            self.live.asked.borrow_mut().take();
+            if self.live.asked.borrow_mut().take().is_some() {
+                self.forget_pressed();
+            }
             self.loading.following = None;
             self.loading.represented = state.problem.clone();
             card.armed_at_ms = self.now_ms() + super::lifecycle::CARD_ARM_MS;

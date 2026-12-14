@@ -426,6 +426,156 @@ fn cancel_from_the_palettes_play_over_a_remembered_tile_returns_to_it() {
     assert_eq!(rig.model.take_focus(), Some(FocusTarget::Element(tile)));
 }
 
+/// #106 re-review: the palette's ⌘Return over a game page that remembers a More like this tile,
+/// and the tile goes from the page while the loader is up (its game left the library): Cancel
+/// focuses the page's lit nav item, as the palette leaves it, never the page's Play.
+#[test]
+fn cancel_from_the_palettes_play_after_its_remembered_tile_went_focuses_the_nav_item() {
+    use super::super::library::PaletteCommand;
+    use crate::screens::RailKind;
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+    let page = Route::Game(uuid::Uuid::from_u128(1));
+    rig.model.navigate(page);
+    let gone = uuid::Uuid::from_u128(3);
+    let tile = elements::home_tile(RailKind::Related, gone);
+    assert!(drawn(&rig, &tile), "{tile} is drawn");
+    rig.model.reveal(&tile);
+    rig.model.palette_command(PaletteCommand::Toggle);
+    rig.model.palette_query_changed("orbit");
+    rig.model.palette_command(PaletteCommand::Play);
+    rig.model.tick();
+    let mut state = loading_state(
+        2,
+        PlaybackPhase::Starting,
+        LaunchProgress {
+            launch: 1,
+            ..LaunchProgress::default()
+        },
+    );
+    if let quasar_client_core::player::LibraryState::Ready { items, .. } = &mut state.library {
+        items.retain(|item| item.id != gone);
+    }
+    runtime.publish(state);
+    rig.model.tick();
+    assert!(loader_on(&rig).is_some(), "the loader is up");
+    let _ = rig.model.take_focus();
+    assert!(rig.model.cancel_launch());
+    assert_eq!(rig.model.route(), page);
+    assert!(!drawn(&rig, &tile), "the tile has gone");
+    assert_eq!(
+        rig.model.take_focus(),
+        Some(FocusTarget::Element(
+            elements::nav_item(page.destination()).into()
+        ))
+    );
+}
+
+/// #106 re-review: X on a library tile leaves the library's remembered focus alone. A session
+/// that played and was ended comes back on the library, and the summary's Dismiss gives focus
+/// to the tile remembered before the press, as it did before #106.
+#[test]
+fn x_on_a_tile_then_end_session_keeps_the_remembered_tile() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+    rig.model.navigate(Route::Library);
+    let remembered = elements::app_open(uuid::Uuid::from_u128(1));
+    rig.model.reveal(&remembered);
+    assert!(rig
+        .model
+        .pad_play(&elements::app_open(uuid::Uuid::from_u128(3))));
+    rig.model.tick();
+    let session = |phase: PlaybackPhase| {
+        let progress = match phase {
+            PlaybackPhase::Starting => LaunchProgress::default(),
+            _ => all_signals(),
+        };
+        let mut state = loading_state(3, phase, progress);
+        let session = state.session.as_mut().expect("a session");
+        session.id = Some(uuid::Uuid::from_u128(0x5e55_0003));
+        session.progress.launch = 1;
+        state
+    };
+    runtime.publish(session(PlaybackPhase::Starting));
+    rig.model.tick();
+    runtime.publish(session(PlaybackPhase::Playing));
+    rig.model.tick();
+    assert!(!rig.model.loader_up(), "playing");
+    rig.clock.advance(Duration::from_secs(42));
+    rig.model.tick();
+    assert!(rig.model.end_session());
+    runtime.publish(session(PlaybackPhase::Stopped));
+    rig.model.tick();
+    assert_eq!(rig.model.route(), Route::Library);
+    assert!(rig.model.summary().is_some(), "the summary");
+    let _ = rig.model.take_focus();
+    rig.model.activate(elements::SUMMARY_DISMISS).unwrap();
+    assert_eq!(
+        rig.model.take_focus(),
+        Some(FocusTarget::Element(remembered))
+    );
+}
+
+/// #106 re-review: a launch whose press is discarded before the refresh takes it in (a toast or a
+/// card held at once) leaves no note of where it was pressed behind.
+#[test]
+fn a_press_discarded_before_it_is_followed_leaves_no_origin() {
+    for card in [false, true] {
+        let store = Store::new();
+        let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+        rig.model.navigate(Route::Library);
+        rig.model
+            .activate(&elements::app_launch(uuid::Uuid::from_u128(2)))
+            .unwrap();
+        assert!(rig.model.loading.pressed.is_some(), "noted at the press");
+        if card {
+            let mut failed = loading_state(2, PlaybackPhase::Failed, LaunchProgress::default());
+            failed.problem = Some(problem(ProblemKind::Media, "the stream gave out"));
+            runtime.publish(failed);
+            rig.model.hold_pending_card();
+            assert!(rig.model.loading.card.is_some(), "the card is held");
+        } else {
+            let mut refused = loading_state(2, PlaybackPhase::Rejected, LaunchProgress::default());
+            refused.problem = Some(PlayerProblem {
+                launch_refusal: Some(LaunchOutcomeKind::NoHostAvailable),
+                ..problem(ProblemKind::NoHost, "no host")
+            });
+            runtime.publish(refused);
+            assert!(rig.model.toast_toggle_details(), "the toast is held");
+        }
+        assert!(rig.model.loading.pressed.is_none(), "card: {card}");
+    }
+}
+
+/// #106 re-review: a Play pressed while a cancelled session was ending, refused when it is sent,
+/// leaves no note of where it was pressed behind.
+#[test]
+fn a_queued_play_refused_when_sent_leaves_no_origin() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+    rig.model.navigate(Route::Library);
+    rig.model
+        .activate(&elements::app_launch(uuid::Uuid::from_u128(1)))
+        .unwrap();
+    cancel_where_pressed(&mut rig, &runtime, 1, true);
+    assert!(rig
+        .model
+        .pad_play(&elements::app_open(uuid::Uuid::from_u128(2))));
+    assert!(rig.model.loading.pressed.is_some(), "noted while it waits");
+    rig.model.can_play = false;
+    runtime.publish(loading_state(
+        1,
+        PlaybackPhase::Stopped,
+        LaunchProgress {
+            launch: 1,
+            ..LaunchProgress::default()
+        },
+    ));
+    rig.model.tick();
+    assert!(rig.model.live.queued.borrow().is_none(), "it was sent");
+    assert!(rig.model.loading.pressed.is_none());
+}
+
 /// The frame's toast now.
 fn shown_toast(rig: &mut Rig) -> Option<crate::screens::ToastPanel> {
     let Screen::Frame(frame) = rig.model.screen() else {
@@ -1347,6 +1497,10 @@ fn a_queued_tile_play_cancelled_returns_to_its_tile() {
             assert_eq!(launches(&runtime), before + 1, "sent once it has gone");
             assert!(loader_on(&rig).is_some(), "the press's loader");
         }
+        // The library remembers another tile now: only the press's own note brings focus back
+        // to the tile X was pressed on.
+        rig.model
+            .reveal(&elements::app_open(uuid::Uuid::from_u128(3)));
         let _ = rig.model.take_focus();
         assert!(rig.model.cancel_launch(), "sent: {sent}");
         assert_eq!(rig.model.route(), Route::Library, "sent: {sent}");
