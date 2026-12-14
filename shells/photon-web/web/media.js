@@ -285,7 +285,15 @@ class Session {
         return;
       }
       const sent = this.send({ type: "answer", pc, sdp: answer.sdp });
-      if (sent) this.restartDone(pc, restart);
+      if (sent) {
+        this.restartDone(pc, restart);
+      } else {
+        // The socket closed after the offer came but before core replaced it, so its identity
+        // still matches and the answer is simply lost. The host still waits on one, and a
+        // signaling-only re-attach would ask for no offer: the peer needs one on the next socket,
+        // asked for on open together with any request already pending there (#127).
+        this.pendingRestart[pc] = true;
+      }
       emit(this.gen, "sdp", pc, "client_answer", answer.sdp);
     } catch (error) {
       if (superseded()) return;
