@@ -7907,7 +7907,16 @@ impl Player {
                             .as_ref()
                             .is_some_and(|problem| problem.kind == ProblemKind::Media);
                     self.release_retry_note = false;
-                    let raised_problem = self.problem_slot_free() || retry_note_only;
+                    // A standing sign-in problem (a 401 during the launch, #109) yields too:
+                    // signing in again would only meet the same version gate, so updating is the
+                    // one cure. It may also carry a retry note this refusal has made false (#126).
+                    let sign_in_only = self
+                        .state
+                        .problem
+                        .as_ref()
+                        .is_some_and(|problem| problem.kind == ProblemKind::Authentication);
+                    let raised_problem =
+                        self.problem_slot_free() || retry_note_only || sign_in_only;
                     if raised_problem {
                         self.set_problem(compatibility_problem(&error));
                     }
