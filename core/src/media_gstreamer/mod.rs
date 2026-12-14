@@ -1941,6 +1941,7 @@ impl GstreamerCandidate {
             observed: self.observed.clone(),
             discarded: self.metrics_discarded.clone(),
             retired: Arc::new(AtomicBool::new(false)),
+            replaced: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -2312,7 +2313,8 @@ impl MediaCandidate for GstreamerCandidate {
                     }
                 );
                 // The old run's worker can still report while it tears down, into the queue the
-                // rebuilt run shares: none of its progress may reach policy as the new run's.
+                // rebuilt run shares: none of its progress may reach policy as the new run's, and
+                // none of its failures, losses or closes may end the new run (#118).
                 if let Some(observer) = &self.observer {
                     observer.telemetry.retire();
                 }
@@ -3141,6 +3143,7 @@ pub(crate) mod tests {
             observed: Arc::new(ObservedTotals::default()),
             discarded: Arc::new(AtomicU64::new(0)),
             retired: Arc::new(AtomicBool::new(false)),
+            replaced: Arc::new(AtomicBool::new(false)),
         };
         (Arc::new(CandidateObserver::new(telemetry)), output)
     }
@@ -3321,10 +3324,81 @@ pub(crate) mod tests {
 
         let replacement = CandidateTelemetry {
             retired: Arc::new(AtomicBool::new(false)),
+            replaced: Arc::new(AtomicBool::new(false)),
             ..old.telemetry.clone()
         };
         replacement.event(CandidateEvent::FirstFrame);
         assert_eq!(progress_in(&output), vec![CandidateEvent::FirstFrame]);
+    }
+
+    /// The events that would end, drop or re-route the session policy is running. From a run a
+    /// rebuild replaced they are about a pipeline and a socket that are already gone.
+    fn lifecycle_in(output: &Arc<Mutex<CandidateOutput>>) -> Vec<CandidateEvent> {
+        output
+            .lock()
+            .unwrap()
+            .events
+            .iter()
+            .filter(|event| {
+                !matches!(
+                    event,
+                    CandidateEvent::Diagnostic { .. } | CandidateEvent::Log { .. }
+                )
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn pipeline_failure(message: &str) -> CandidateEvent {
+        CandidateEvent::Failed {
+            message: message.into(),
+            kind: crate::media_candidate::FailureKind::Pipeline,
+        }
+    }
+
+    /// #118: a rebuild for changed ICE server URLs retired the old run, but its `Failed`, queued
+    /// since policy's last drain or reported while it tore down, still reached policy, which
+    /// ended the replacement and released the session. Nothing from a replaced run may end,
+    /// drop or close the session; its failure stays as evidence, a diagnostic. The
+    /// replacement's own failure still reaches policy.
+    #[test]
+    fn a_replaced_run_s_failure_never_ends_the_replacement() {
+        let (old, output) = observer_fixture();
+        old.telemetry
+            .event(pipeline_failure("queued before the rebuild"));
+        old.telemetry.retire();
+        old.telemetry
+            .event(pipeline_failure("reported during teardown"));
+        old.telemetry.event(CandidateEvent::Disconnected);
+        old.telemetry
+            .event(CandidateEvent::CloseObserved { code: 1006 });
+        old.telemetry.event(CandidateEvent::RecoveryExhausted {
+            peer: PeerConnection::Video,
+            attempts: 3,
+        });
+        assert_eq!(lifecycle_in(&output), Vec::new());
+        let diagnostics = output
+            .lock()
+            .unwrap()
+            .events
+            .iter()
+            .filter(|event| {
+                matches!(event, CandidateEvent::Diagnostic { message }
+                    if message.contains("replaced") && !message.starts_with("app swap"))
+            })
+            .count();
+        assert_eq!(diagnostics, 5, "each dropped event is kept as evidence");
+
+        let replacement = CandidateTelemetry {
+            retired: Arc::new(AtomicBool::new(false)),
+            replaced: Arc::new(AtomicBool::new(false)),
+            ..old.telemetry.clone()
+        };
+        replacement.event(pipeline_failure("the replacement's own"));
+        assert_eq!(
+            lifecycle_in(&output),
+            vec![pipeline_failure("the replacement's own")]
+        );
     }
 
     /// A scanout-timed frame is attributed to the presentation adapter, a submit-timed one is not.

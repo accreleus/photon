@@ -26,6 +26,12 @@ pub(crate) struct CandidateTelemetry {
     /// the output lock, so no progress event ([`is_run_progress`]) from this run reaches policy
     /// after it; see [`Self::event`].
     pub(super) retired: Arc<AtomicBool>,
+    /// A rebuild replaced this run ([`Self::retire`]): stronger than [`Self::retired`]. The
+    /// session policy is running is now the replacement's, so nothing this run reports about its
+    /// own pipeline or socket (a failure, a loss, a close) may reach policy either; see
+    /// [`is_run_scoped`]. A run retired only by its own `RecoveryExhausted` has no replacement yet,
+    /// and its losses still pass.
+    pub(super) replaced: Arc<AtomicBool>,
 }
 
 /// Session-lifetime observation totals. Monotonic; never reset by a drain.
@@ -40,7 +46,9 @@ pub(super) struct ObservedTotals {
 
 /// The events that tell policy a run is negotiating, connecting or presenting: the ones a
 /// finished run must not report ([`CandidateTelemetry::retired`]). Losses, failures, closes and
-/// diagnostics still pass: they are true of the old run and policy already handles them late.
+/// diagnostics still pass while the run has no replacement: they are true of the old run and
+/// policy already handles them late. Once a rebuild has replaced it they do not
+/// ([`is_run_scoped`]).
 pub(super) fn is_run_progress(event: &CandidateEvent) -> bool {
     matches!(
         event,
@@ -73,9 +81,46 @@ fn event_name(event: &CandidateEvent) -> &'static str {
     }
 }
 
+/// The events a run reports about its own pipeline and socket that would end, drop or re-route
+/// the session policy is running: a failure, a loss, a recovery step, a close, a signaling error,
+/// the decoder it chose. Once a rebuild has replaced the run ([`CandidateTelemetry::replaced`])
+/// they describe a pipeline and a socket that are gone, and policy would apply them to the
+/// replacement: a `Failed` tore down the rebuilt stream and released the session (#118). Device
+/// state (microphone, audio output), diagnostics and log lines are not about the run and pass.
+pub(super) fn is_run_scoped(event: &CandidateEvent) -> bool {
+    matches!(
+        event,
+        CandidateEvent::Failed { .. }
+            | CandidateEvent::Disconnected
+            | CandidateEvent::Interrupted { .. }
+            | CandidateEvent::RecoveryAttempt { .. }
+            | CandidateEvent::RecoveryExhausted { .. }
+            | CandidateEvent::CloseObserved { .. }
+            | CandidateEvent::SignalingError { .. }
+            | CandidateEvent::DecoderObserved { .. }
+    )
+}
+
+/// A replaced run's run-scoped event, kept as evidence and nothing more: policy ignores a
+/// diagnostic that is not about an app swap.
+fn replaced_run_diagnostic(event: &CandidateEvent) -> CandidateEvent {
+    CandidateEvent::Diagnostic {
+        message: format!(
+            "not reported to policy; from an engine run a rebuild replaced: {event:?}"
+        ),
+    }
+}
+
 impl CandidateTelemetry {
     pub(super) fn event(&self, event: CandidateEvent) {
         if let Ok(mut output) = self.output.lock() {
+            // A replaced run's failure, loss or close is about a pipeline and socket that are
+            // gone; policy would apply it to the replacement (#118). Checked under the output
+            // lock, as `retire` sets it, so nothing slips in between.
+            if is_run_scoped(&event) && self.replaced.load(Ordering::SeqCst) {
+                output.events.push(replaced_run_diagnostic(&event));
+                return;
+            }
             // A finished run is stopping, or already replaced. A late SDP answer, ICE result or
             // frame from it (an answer callback firing during teardown, the restart's ICE landing
             // just past the deadline, a buffered frame) would read to policy as the session making
@@ -106,13 +151,21 @@ impl CandidateTelemetry {
         }
     }
 
-    /// A rebuild is replacing this run. From here on it reports no progress, and the progress it
-    /// queued since policy's last drain is dropped: the queue is shared with the replacement, and
-    /// policy, which has marked the replacement attached, would credit it to the new run.
+    /// A rebuild is replacing this run. From here on it reports no progress and no run-scoped
+    /// event ([`is_run_scoped`]), and what it queued since policy's last drain is fenced the
+    /// same way: the queue is shared with the replacement, and policy, which has marked the
+    /// replacement attached, would credit the progress to the new run and end it for the
+    /// failure (#118). Run-scoped events become diagnostics, in place.
     pub(super) fn retire(&self) {
         if let Ok(mut output) = self.output.lock() {
             self.retired.store(true, Ordering::SeqCst);
+            self.replaced.store(true, Ordering::SeqCst);
             output.events.retain(|event| !is_run_progress(event));
+            for event in output.events.iter_mut() {
+                if is_run_scoped(event) {
+                    *event = replaced_run_diagnostic(event);
+                }
+            }
         }
     }
 
