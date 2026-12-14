@@ -8064,16 +8064,25 @@ impl Player {
                 }
                 Err(error) => {
                     self.cleanup_attempts = self.cleanup_attempts.saturating_add(1);
-                    // A sign-in or update-required problem says what the user must do, and a
-                    // retryable media one would hide it: an ended launch's teardown retries `Stop`
-                    // on the next heartbeat (#126). The failure is still logged.
+                    // A launch that ended without ever playing on a sign-in or update-required
+                    // problem keeps it: that says what the user must do, and a retryable media
+                    // problem from its teardown's retried `Stop` would hide it (#126). The
+                    // failure is still logged. Anywhere else (a detach, a mid-session stop) the
+                    // failure is shown as before; either way the cleanup stays pending and a
+                    // later heartbeat retries the `Stop`.
+                    let ended_launch = !self.watchdog.ever_played
+                        && self
+                            .state
+                            .session
+                            .as_ref()
+                            .is_some_and(|session| session.phase.is_terminal());
                     let actionable = self.state.problem.as_ref().is_some_and(|problem| {
                         matches!(
                             problem.kind,
                             ProblemKind::Authentication | ProblemKind::Compatibility
                         )
                     });
-                    if actionable {
+                    if ended_launch && actionable {
                         self.diagnostics
                             .record_log(LogLevel::Warning, &format!("engine stop failed: {error}"));
                     } else {

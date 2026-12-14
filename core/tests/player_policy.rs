@@ -8939,6 +8939,71 @@ fn a_repeated_engine_stop_failure_keeps_the_401_a_launch_ended_on() {
     assert!(!problem.retryable);
 }
 
+/// A session that played, with a mid-session 401 standing.
+fn rig_playing_with_a_standing_401() -> (Rig, Arc<Mutex<Armed>>) {
+    let control = running_control();
+    let armed = control.armed.clone();
+    let mut rig = rig_awaiting_first_frame_with(control, quick_policy());
+    rig.media.emit([CandidateEvent::FirstFrame]);
+    rig.tick(300);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing, "sanity");
+    armed.lock().unwrap().session = Some(ControlFailure::Authentication);
+    rig.tick(2_000);
+    assert_eq!(
+        rig.problem_kind(),
+        Some(ProblemKind::Authentication),
+        "sanity"
+    );
+    assert_eq!(rig.phase(), PlaybackPhase::Playing, "sanity");
+    (rig, armed)
+}
+
+fn accepted_stops(rig: &Rig) -> usize {
+    // The fake logs only a `Stop` it accepted.
+    rig.media
+        .log
+        .lock()
+        .unwrap()
+        .count(|c| matches!(c, CandidateCommand::Stop))
+}
+
+/// The guard above is for an ended launch only. Detaching from a session that played shows the
+/// engine's failed `Stop` over a standing 401, as it did before (#126).
+#[test]
+fn a_failed_stop_on_detach_is_shown_over_a_mid_session_401() {
+    let (mut rig, _armed) = rig_playing_with_a_standing_401();
+    *rig.media.stop_failures.lock().unwrap() = 1;
+    rig.player.dispatch(PlayerAction::Detach);
+    let problem = rig.player.state().problem.clone().expect("a problem");
+    assert_eq!(problem.kind, ProblemKind::Media, "{problem:?}");
+    assert!(problem.retryable, "{problem:?}");
+    assert_eq!(accepted_stops(&rig), 0);
+}
+
+/// Likewise a stop of a session that played: the failed `Stop` is shown over the standing 401,
+/// and the cleanup stays pending, so a later heartbeat retries it (#126).
+#[test]
+fn a_failed_stop_of_a_played_session_is_shown_over_a_401_and_retried() {
+    let (mut rig, _armed) = rig_playing_with_a_standing_401();
+    *rig.media.stop_failures.lock().unwrap() = 1;
+    rig.player.dispatch(PlayerAction::Stop);
+    let problem = rig.player.state().problem.clone().expect("a problem");
+    assert_eq!(problem.kind, ProblemKind::Media, "{problem:?}");
+    assert_eq!(accepted_stops(&rig), 0);
+
+    let mut now = 2_000;
+    while accepted_stops(&rig) == 0 && now < 60_000 {
+        now += 500;
+        rig.tick(now);
+    }
+    assert_eq!(
+        accepted_stops(&rig),
+        1,
+        "a later heartbeat retried the Stop"
+    );
+    assert!(rig.player.check_invariants().is_empty());
+}
+
 #[test]
 fn decoding_but_never_presenting_is_a_presentation_failure() {
     // Same phase, same silence on `FirstFrame` — but the engine is reporting decode samples, so
