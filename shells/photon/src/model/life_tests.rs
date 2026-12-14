@@ -460,6 +460,98 @@ fn idle_timeout_while_playing_leaves_a_connection_lost_summary() {
     );
 }
 
+/// #144: a played session that passes through `stopping` (`idle_timeout`, "tearing down") and then
+/// lands on the server's terminal `failed` record (mapped by core to `PlaybackPhase::Stopped` with
+/// no problem and `server_state: Failed`) lands in `State::Ended` with the "Lost connection to the
+/// host" summary and no failure card.
+#[test]
+fn played_session_ending_via_stopping_idle_timeout_then_failed_shows_connection_lost_summary() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, session_state(1, PlaybackPhase::Playing));
+    rig.model.tick();
+    rig.clock.advance(Duration::from_secs(35));
+    rig.model.tick();
+    let _ = rig.model.take_focus();
+
+    let mut stopping = session_state(1, PlaybackPhase::Stopping);
+    if let Some(session) = stopping.session.as_mut() {
+        session.server_state = Some(ServerSessionState::Stopping);
+        session.state_detail = Some("tearing down".into());
+    }
+    stopping.session_end_reason = Some(SessionEndReason::IdleTimeout);
+    runtime.publish(stopping);
+    rig.model.tick();
+
+    let mut ended = session_state(1, PlaybackPhase::Stopped);
+    if let Some(session) = ended.session.as_mut() {
+        session.server_state = Some(ServerSessionState::Failed);
+    }
+    ended.session_end_reason = Some(SessionEndReason::IdleTimeout);
+    runtime.publish(ended);
+    rig.model.tick();
+
+    let life = rig.model.life();
+    assert_eq!(life.state, State::Ended);
+    assert_eq!(life.focus.as_deref(), Some(elements::SUMMARY_DISMISS));
+    let summary = life.summary.expect("the summary");
+    assert_eq!(summary.end_reason, "Lost connection to the host");
+    assert_eq!(summary.play_ms, 35_000);
+    assert_eq!(card_kind(&rig), None);
+    assert_eq!(
+        rig.model.take_focus(),
+        Some(FocusTarget::Element(elements::SUMMARY_DISMISS.to_owned()))
+    );
+}
+
+/// #144: the never-played variant (`idle_timeout` on a session that never reached `Playing`,
+/// "idle: transport never established") stays a launch failure card with no end summary.
+#[test]
+fn never_played_session_ending_via_idle_timeout_failed_shows_failure_card_without_summary() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+    rig.model.activate(elements::HOME_HERO_LAUNCH).unwrap();
+    rig.model.tick();
+    assert!(rig.model.loader_up());
+
+    let mut connecting = session_state(2, PlaybackPhase::Connecting);
+    if let Some(session) = connecting.session.as_mut() {
+        session.progress.first_frame = false;
+        session.progress.app_presented = false;
+    }
+    runtime.publish(connecting);
+    rig.model.tick();
+
+    let mut stopping = session_state(2, PlaybackPhase::Stopping);
+    if let Some(session) = stopping.session.as_mut() {
+        session.progress.first_frame = false;
+        session.progress.app_presented = false;
+        session.server_state = Some(ServerSessionState::Stopping);
+        session.state_detail = Some("tearing down".into());
+    }
+    stopping.session_end_reason = Some(SessionEndReason::IdleTimeout);
+    runtime.publish(stopping);
+    rig.model.tick();
+
+    let mut failed = session_state(2, PlaybackPhase::Failed);
+    if let Some(session) = failed.session.as_mut() {
+        session.progress.first_frame = false;
+        session.progress.app_presented = false;
+        session.server_state = Some(ServerSessionState::Failed);
+    }
+    failed.session_end_reason = Some(SessionEndReason::IdleTimeout);
+    failed.problem = Some(problem(
+        ProblemKind::Control,
+        "idle: transport never established",
+    ));
+    runtime.publish(failed);
+    rig.model.tick();
+
+    assert_eq!(card_kind(&rig), Some(CardKind::Failure));
+    assert_eq!(rig.model.life().state, State::Failed);
+    assert!(rig.model.summary().is_none());
+    assert!(rig.model.life().summary.is_none());
+}
+
 /// #140: `admin_stopped` leaves the summary saying an administrator ended it.
 #[test]
 fn admin_stopped_leaves_an_administrator_summary() {
