@@ -6148,6 +6148,9 @@ mod launch_caller_pin_tests;
 #[path = "move_followup_pin_tests.rs"]
 mod move_followup_pin_tests;
 
+#[path = "pr3_pin_tests.rs"]
+mod pr3_pin_tests;
+
 #[path = "account_tests.rs"]
 mod account_tests;
 
