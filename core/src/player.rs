@@ -7374,7 +7374,13 @@ impl Player {
         // admission budget grows once rather than the watchdog firing on a working launch: by the
         // server's own start watchdog when it says it (`budgets.start_timeout_s`; past it the
         // server fails the session itself), else by [`BOOT_GRACE`].
-        if record.state == ServerSessionState::Starting {
+        // `assigned` counts too (#101): a host that declined to adopt a warm runtime keeps the
+        // session `assigned` while that runtime exits, before it reports `starting`, and the
+        // client has already attached and is waiting on the signaling rung.
+        if matches!(
+            record.state,
+            ServerSessionState::Assigned | ServerSessionState::Starting
+        ) {
             let grace_ms = record
                 .launch
                 .lifecycle

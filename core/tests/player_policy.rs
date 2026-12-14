@@ -9327,6 +9327,74 @@ fn a_booting_host_extends_the_rung_that_is_actually_waiting() {
 }
 
 #[test]
+fn a_host_that_stays_assigned_for_a_minute_after_attach_still_launches() {
+    // #101: a host that declines to adopt a warm runtime builds the session fresh, and keeps it
+    // `assigned` while the declined runtime exits. The client has attached at `assigned`, so the
+    // signaling rung is the one waiting; the boot grace must cover it before `starting` arrives.
+    let mut rig = Rig::signed_in(
+        FakeControl::new()
+            .with_launch(Ok(LaunchResult {
+                session: record(ServerSessionState::Assigned),
+                signaling: signaling(),
+                webtransport: None,
+            }))
+            .with_sessions(
+                std::iter::repeat_with(|| ServerSessionState::Assigned)
+                    .take(2)
+                    .chain([ServerSessionState::Starting, ServerSessionState::Running]),
+            ),
+    )
+    .with_launch_policy(LaunchPolicy {
+        signaling: Duration::from_secs(10),
+        ..quick_policy()
+    });
+    rig.launch();
+    rig.tick(1_000);
+    assert_eq!(
+        rig.phase(),
+        PlaybackPhase::Connecting,
+        "attached at assigned"
+    );
+    // A minute in `assigned`, well past the bare 10 s signaling budget.
+    rig.tick(60_000);
+    assert!(
+        launch_failure(&rig).is_none(),
+        "a host still clearing a declined runtime must not fail the signaling rung"
+    );
+    for _ in 0..7 {
+        rig.tick(1_000);
+    }
+    rig.media.emit_playing();
+    rig.tick(1_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+}
+
+#[test]
+fn a_host_that_stays_assigned_past_the_grace_still_fails_the_launch() {
+    // The grace is granted once (a `max`): a server wedged in `assigned` still expires.
+    let mut rig = Rig::signed_in(
+        FakeControl::new()
+            .with_launch(Ok(LaunchResult {
+                session: record(ServerSessionState::Assigned),
+                signaling: signaling(),
+                webtransport: None,
+            }))
+            .with_sessions(std::iter::repeat_with(|| ServerSessionState::Assigned).take(64)),
+    )
+    .with_launch_policy(LaunchPolicy {
+        signaling: Duration::from_secs(10),
+        ..quick_policy()
+    });
+    rig.launch();
+    rig.tick(1_000);
+    rig.tick(60_000);
+    assert!(launch_failure(&rig).is_none(), "inside the grace");
+    rig.tick(400_000);
+    let failure = launch_failure(&rig).expect("the extended budget still expires");
+    assert_eq!(failure.stage, LaunchStage::Signaling);
+}
+
+#[test]
 fn a_capacity_refusal_with_a_backoff_lands_on_the_capacity_card() {
     // `503 capacity_exhausted` arrives as a typed `LaunchError` on the launch endpoint, but as a
     // generic retryable failure with a `Retry-After` anywhere else. Both are the server saying
