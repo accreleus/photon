@@ -5900,6 +5900,14 @@ impl Player {
             } else {
                 LaunchStage::Decode
             }),
+            // An ICE interruption before the first frame (#110) moves the launch here, and a
+            // `Recovered` with no frame leaves it here: nothing in policy moves it on. It is still
+            // the launch, waiting on the stage it was on, so that stage stays the one timed and
+            // its clock keeps running through the flip instead of restarting. After the first
+            // frame this is recovery, not a launch, and has no launch deadline.
+            PlaybackPhase::Reconnecting if !self.watchdog.ever_played => {
+                Some(self.watchdog.last_stage.unwrap_or(LaunchStage::Signaling))
+            }
             _ => None,
         }
     }

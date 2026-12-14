@@ -8691,6 +8691,50 @@ fn a_401_during_a_rate_limited_launch_outlives_the_launch_watchdog() {
     assert!(rig.player.check_invariants().is_empty());
 }
 
+/// Before the first frame, a video ICE interruption that recovers leaves the phase in
+/// `Reconnecting` with nothing attached that can move it on. The launch deadline keeps running
+/// through it, so the launch fails at the stage it never got past instead of waiting on the
+/// engine's own timer forever (#110).
+#[test]
+fn a_recovered_interruption_before_the_first_frame_keeps_the_launch_deadline() {
+    let mut rig = rig_awaiting_first_frame(LaunchPolicy::default());
+    rig.media.emit([CandidateEvent::Interrupted {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(300);
+    rig.media.emit([CandidateEvent::Recovered {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(400);
+    assert_eq!(
+        rig.phase(),
+        PlaybackPhase::Reconnecting,
+        "sanity: the stuck state"
+    );
+
+    rig.tick(200_000);
+    let failure = launch_failure(&rig).expect("a typed launch failure");
+    assert_eq!(failure.stage, LaunchStage::Decode);
+    assert!(rig.phase().is_terminal(), "{:?}", rig.phase());
+}
+
+/// After the first frame the same `Reconnecting` is recovery, not a launch: no launch deadline
+/// applies to it (#110 changes only the pre-first-frame case).
+#[test]
+fn a_mid_session_reconnecting_has_no_launch_deadline() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+    rig.media.emit([CandidateEvent::Interrupted {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(2_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+
+    rig.tick(200_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+    assert_eq!(launch_failure(&rig), None);
+}
+
 #[test]
 fn decoding_but_never_presenting_is_a_presentation_failure() {
     // Same phase, same silence on `FirstFrame` — but the engine is reporting decode samples, so
