@@ -2021,6 +2021,7 @@ mod tests {
             discarded: Arc::new(AtomicU64::new(0)),
             retired: Arc::new(AtomicBool::new(false)),
             replaced: Arc::new(AtomicBool::new(false)),
+            displaced: Arc::new(AtomicBool::new(false)),
         };
         let pipeline = match peer {
             PeerConnectionId::Video => PeerPipeline::base(
