@@ -256,6 +256,11 @@ enum Command {
     /// went out headless. See [`CandidateCommand::RebindSurface`].
     RebindSurface(NativeSurface),
     Stop,
+    /// Stop because a rebuild is replacing this run, not because the user stopped. The engine
+    /// first takes in what its socket has already received ([`drain_before_rebuild`]), so a
+    /// takeover the host has already sent reaches policy before the replacement may attach
+    /// (#127).
+    StopForRebuild,
 }
 
 /// The engine's own bounded log ring (NCR-15).
@@ -549,17 +554,30 @@ impl InteractiveSession {
     /// Callers on the Swift main actor use this and let [`Drop`] do the waiting on a detached
     /// thread (MED-08).
     pub fn signal_stop(&self) {
+        self.signal_stop_with(Command::Stop);
+    }
+
+    fn signal_stop_with(&self, command: Command) {
         if self.stopping.swap(true, Ordering::SeqCst) {
             return;
         }
-        let _ = self.command_tx.send(Command::Stop);
+        let _ = self.command_tx.send(command);
     }
 
     /// Cooperative, bounded teardown that waits for the engine to finish. Safe to call more than
     /// once. Only for callers that must observe teardown before continuing — the harness, and
     /// reattach, which must not leave two sockets on the same session.
     pub fn stop(&self) {
-        self.signal_stop();
+        self.stop_with(Command::Stop);
+    }
+
+    /// [`Self::stop`] for a rebuild ([`Command::StopForRebuild`]): the same bounded wait.
+    fn stop_for_rebuild(&self) {
+        self.stop_with(Command::StopForRebuild);
+    }
+
+    fn stop_with(&self, command: Command) {
+        self.signal_stop_with(command);
         let done = self
             .done_rx
             .lock()
@@ -737,6 +755,80 @@ struct RunEngineParams {
     ice_servers: Vec<crate::player::IceServerConfig>,
     #[cfg(test)]
     probe: Option<Arc<EngineProbe>>,
+}
+
+/// The most frames a rebuild's stop takes in from the old socket ([`drain_before_rebuild`]).
+const MAX_REBUILD_DRAIN_FRAMES: usize = 64;
+/// How long a rebuild's stop gives the old socket ([`drain_before_rebuild`]). Not a wait for the
+/// host: bytes already in the socket buffer become readable only once the runtime's I/O driver
+/// has seen them, which takes a turn of the runtime, not a round trip.
+const REBUILD_DRAIN_WINDOW: Duration = Duration::from_millis(20);
+
+/// A rebuild is stopping this run: take in what its socket has already received, without
+/// waiting, before the replacement may attach (#127). The engine's select favours commands, so a
+/// takeover (`taken_over` and `4410`, amendment 54), a `bye` or a `4404` the host sent before the
+/// stop could otherwise sit unread as the run exits. Reported here, it reaches telemetry while
+/// the run is not yet displaced, so `clear_for_replacement` refuses the rebuild and policy ends
+/// the session. Only frames that end signaling are acted on: an offer or candidate for peer
+/// connections about to be torn down is skipped, and nothing is sent.
+///
+/// Bounded: at most [`MAX_REBUILD_DRAIN_FRAMES`] frames within [`REBUILD_DRAIN_WINDOW`], so a
+/// frame still on its way is not waited for. What arrives after this is indistinguishable from
+/// the replacement displacing this socket, since a `4410` names no winner.
+async fn drain_before_rebuild(
+    websocket: &mut Option<SignalingSocket>,
+    video: &mut PeerPipeline,
+    audio: &PeerPipeline,
+    signal_rx: &mut mpsc::UnboundedReceiver<OutgoingSignal>,
+    observer: &Arc<dyn SessionObserver>,
+    telemetry: &Option<CandidateTelemetry>,
+) {
+    let Some(socket) = websocket.as_mut() else {
+        return;
+    };
+    let deadline = tokio::time::Instant::now() + REBUILD_DRAIN_WINDOW;
+    for _ in 0..MAX_REBUILD_DRAIN_FRAMES {
+        let Ok(inbound) = tokio::time::timeout_at(deadline, socket.next()).await else {
+            return;
+        };
+        let code = match inbound {
+            Some(Ok(Message::Close(frame))) => frame
+                .as_ref()
+                .map(|frame| u16::from(frame.code))
+                .unwrap_or(1000),
+            Some(Ok(Message::Text(text))) => {
+                let Ok(crate::wire::InboundFrame::Known(frame)) =
+                    crate::wire::decode_inbound(&text)
+                else {
+                    continue;
+                };
+                if !matches!(frame, SignalingFrame::Error { .. } | SignalingFrame::Bye) {
+                    continue;
+                }
+                // The driver reports the error and, for a frame that ends signaling, queues its
+                // close with the code policy should hear (`taken_over`: `4410`).
+                match handle_signal(frame, video, audio) {
+                    Ok(true) => continue,
+                    Ok(false) => {
+                        let mut reported = None;
+                        while let Ok(outbound) = signal_rx.try_recv() {
+                            if matches!(outbound.message, Message::Close(_)) {
+                                reported = outbound.close_reported_as;
+                            }
+                        }
+                        reported.unwrap_or(1000)
+                    }
+                    Err(_) => return,
+                }
+            }
+            Some(Ok(_)) => continue,
+            // A dropped socket says nothing about the session: no takeover to report.
+            Some(Err(_)) | None => return,
+        };
+        crate::log_line!("photon-gstreamer: signaling closed before the rebuild: code={code}");
+        report_socket_loss(video, audio, observer, telemetry, code);
+        return;
+    }
 }
 
 async fn run_engine<S>(
@@ -956,6 +1048,23 @@ where
                 }
                 Some(Command::RebindSurface(surface)) => {
                     video.rebind_presentation_surface(surface);
+                }
+                Some(Command::StopForRebuild) => {
+                    if !close_observed {
+                        drain_before_rebuild(
+                            &mut websocket,
+                            &mut video,
+                            &audio,
+                            &mut signal_rx,
+                            &observer,
+                            &telemetry,
+                        )
+                        .await;
+                    }
+                    // Nothing this run reads after the drain can be told apart from the
+                    // replacement's own displacement: the socket goes with the run.
+                    websocket = None;
+                    requested_stop = true;
                 }
                 Some(Command::Stop) | None => requested_stop = true,
             },
@@ -2331,7 +2440,7 @@ impl MediaCandidate for GstreamerCandidate {
                 // none of its failures, losses or closes may end the new run (#118).
                 self.retire_run();
                 if let Some(session) = self.session.take() {
-                    session.stop();
+                    session.stop_for_rebuild();
                 }
                 // Another client took the session over, or it ended, before the old run stopped
                 // (#125 review). Policy ends the session on the signal it is about to drain; the
@@ -3715,6 +3824,108 @@ pub(crate) mod tests {
             }
         });
         (port, frames)
+    }
+
+    /// #127: a rebuild must not hide a takeover the old socket has already received. Another
+    /// device took the session over and its `4410` sits unread on this run's socket when the
+    /// rebuild stops the run. The engine's select is biased toward commands, so it handled the stop
+    /// and exited without reading the close; policy never heard of the takeover, the telemetry
+    /// queue held no session-ending signal, and `clear_for_replacement` let the rebuild attach and
+    /// displace the client that won.
+    #[test]
+    fn a_takeover_already_on_the_socket_when_a_rebuild_stops_the_run_still_ends_the_session() {
+        takeover_unread_at_rebuild_stop(vec![Message::Close(Some(
+            tokio_tungstenite::tungstenite::protocol::CloseFrame {
+                code: 4410.into(),
+                reason: "taken over".into(),
+            },
+        ))]);
+    }
+
+    /// The same, when the host's `error {code: "taken_over"}` frame (amendment 54) is what sits
+    /// unread: the driver turns it into `4410` for policy.
+    #[test]
+    fn a_taken_over_error_unread_when_a_rebuild_stops_the_run_still_ends_the_session() {
+        takeover_unread_at_rebuild_stop(vec![Message::Text(
+            r#"{"type":"error","code":"taken_over","message":"taken over"}"#.into(),
+        )]);
+    }
+
+    /// Run an engine, have the host send `frames`, and stop the run for a rebuild before it reads
+    /// them; the takeover must still reach policy and refuse the replacement.
+    fn takeover_unread_at_rebuild_stop(frames: Vec<Message>) {
+        initialize_gstreamer().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let connect_url = format!("ws://127.0.0.1:{port}/v1/signal?token=rebuild-drain-test");
+            let (command_tx, command_rx) = mpsc::unbounded_channel();
+            let output = Arc::new(Mutex::new(CandidateOutput::default()));
+            let telemetry = CandidateTelemetry {
+                output: output.clone(),
+                runtime: CandidateRuntime {
+                    surface: crate::media_candidate::NativeSurface::headless(1280, 720),
+                    clock: Arc::new(FixedClock),
+                    config: crate::media_candidate::CandidateConfig::default(),
+                },
+                observed: Arc::new(ObservedTotals::default()),
+                discarded: Arc::new(AtomicU64::new(0)),
+                retired: Arc::new(AtomicBool::new(false)),
+                replaced: Arc::new(AtomicBool::new(false)),
+                displaced: Arc::new(AtomicBool::new(false)),
+            };
+            let observer: Arc<dyn SessionObserver> = Arc::new(SilentObserver);
+            let config = crate::media_candidate::CandidateConfig {
+                trust: trust(None, true),
+                ..crate::media_candidate::CandidateConfig::default()
+            };
+            let engine = tokio::spawn(run_engine(
+                RunEngineParams {
+                    connect_url,
+                    observer,
+                    telemetry: Some(telemetry.clone()),
+                    config,
+                    reattach: false,
+                    ice_servers: Vec::new(),
+                    probe: None,
+                },
+                signaling_test_sink(),
+                command_rx,
+            ));
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut server = tokio_tungstenite::accept_async(stream).await.unwrap();
+            // The engine takes the socket in and goes idle on it.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+
+            // The rebuild retires the run and stops it as the takeover's close lands. One thread,
+            // and nothing here yields between the two, so the engine's next turn finds both the
+            // stop and the close ready.
+            telemetry.retire();
+            for frame in frames {
+                server.send(frame).await.unwrap();
+            }
+            command_tx.send(Command::StopForRebuild).unwrap();
+            let _ = tokio::time::timeout(Duration::from_secs(5), engine)
+                .await
+                .expect("the engine stops");
+
+            assert!(
+                output
+                    .lock()
+                    .unwrap()
+                    .events
+                    .contains(&CandidateEvent::CloseObserved { code: 4410 }),
+                "the takeover reaches policy"
+            );
+            assert!(
+                !telemetry.clear_for_replacement(),
+                "and the replacement does not attach over the client that won"
+            );
+        });
     }
 
     /// A fresh launch (`reattach: false`) is CONNECT-SPEC step 7: "DO NOT SEND ANYTHING ON
