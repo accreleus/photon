@@ -198,7 +198,7 @@ fn tick_reports_change_on_loader_progress_and_handoff_end() {
     assert!(handoff_on(&rig));
 
     rig.clock.advance(Duration::from_millis(HANDOFF_MS - 1));
-    rig.model.tick();
+    assert!(!rig.model.tick(), "no change 1 ms before the handoff's end");
     assert!(handoff_on(&rig), "still fading 1 ms before its end");
 
     rig.clock.advance(Duration::from_millis(1));
@@ -335,8 +335,8 @@ fn successful_tile_play_clears_the_stale_refused_toast() {
     rig.model.palette_command(PaletteCommand::Toggle);
     rig.model.palette_query_changed("night");
     rig.model.palette_command(PaletteCommand::Play);
+    // The toast is drawn on a frame screen, so it can only be read again once the loader goes.
     assert!(rig.model.loader_up(), "Night Train's Play went through");
-    assert_eq!(toast_on(&rig), None);
 
     // Cancelled: the stale refusal does not come back.
     assert!(rig.model.cancel_launch());
