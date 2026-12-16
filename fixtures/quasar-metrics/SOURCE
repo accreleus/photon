@@ -1,17 +1,17 @@
 # Provenance of metrics.json (ACC-45 / P06-019). metrics.json is a byte-for-byte copy.
 repo:   accreleus/quasar
 path:   docs/session-trace/metrics.json
-ref:    develop
-sha:    b130c5c95c568df86d7ff8a9d622564b21934e01
-blob:   3349e529580dc18d82dd071cc19a948e8e7ee761
-bytes:  91609
-fnv1a64: f96c1b0125d0a7b8
-manifest_version: 2026-08-24.1
-fetched: 2026-12-09, read-only, at that sha (protocol bump to git-0914984, which adds wt_decode_errors, amendment 100)
+ref:    integration/0.6.8
+sha:    b994722aa2ef94d870f921034eea517fb3bbd071
+blob:   108c1cb258300396ca2269646c6ad6196b28a825
+bytes:  96985
+fnv1a64: eac039d54bac1bf8
+manifest_version: 2026-12-14.1
+fetched: 2026-12-17, read-only, at that sha (protocol bump to git-955963a, which adds the amendment 113 browser keys)
+# Vendored from the 0.6.8 integration branch, not develop: 0.6.8 work reaches develop in one PR
+# at the end, so develop's manifest lags the signed contract until then. Re-vendor from the 0.6.8
+# release tag when 0.6.8 ships.
 # `blob` is the git blob id of the file at `sha` (check: `git hash-object metrics.json`); the test
 # asserts bytes and fnv1a64 so an edit to the copy is caught without a hashing dependency.
 # protocol.pin names the quasar-protocol submodule revision, a different repository. This SHA is
-# the Quasar source commit the metric names are checked against. Re-fetch at the commit the 0.6.0
-# tag resolves to when it exists (P06-082).
-# ACC-46: the same blob (ea3b21b) is at 7aa3eb9, the Quasar revision the wire fixtures were re-derived
-# against, so metrics.json need not be re-vendored for that bump.
+# the Quasar source commit the metric names are checked against.

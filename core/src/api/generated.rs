@@ -3516,6 +3516,10 @@ impl AgentJobsPendingResponse {
 #[doc = "    \"encode_ms_p95\": {"]
 #[doc = "      \"type\": \"number\""]
 #[doc = "    },"]
+#[doc = "    \"encoder_forced_keyframes\": {"]
+#[doc = "      \"description\": \"Amendment 113 (accreleus/quasar#1694, #1446, #1755), additive. CUMULATIVE for the session: keyframes the encoder produced off its GOP schedule (counted from its last keyframe), whatever asked (agent-api.md session_metrics). Absent on PyroWave. Absent means not measured, never zero.\","]
+#[doc = "      \"type\": \"integer\""]
+#[doc = "    },"]
 #[doc = "    \"external_owner\": {"]
 #[doc = "      \"description\": \"Who owns the external size — 'auto' (the ladder) or 'pinned' (a user/admin PATCH). Rides the size echo, so it is present only while the size is off the launch size.\","]
 #[doc = "      \"type\": \"string\""]
@@ -3692,6 +3696,9 @@ pub struct AgentMetrics {
     pub encode_ms_p50: ::std::option::Option<f64>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub encode_ms_p95: ::std::option::Option<f64>,
+    #[doc = "Amendment 113 (accreleus/quasar#1694, #1446, #1755), additive. CUMULATIVE for the session: keyframes the encoder produced off its GOP schedule (counted from its last keyframe), whatever asked (agent-api.md session_metrics). Absent on PyroWave. Absent means not measured, never zero."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub encoder_forced_keyframes: ::std::option::Option<i64>,
     #[doc = "Who owns the external size — 'auto' (the ladder) or 'pinned' (a user/admin PATCH). Rides the size echo, so it is present only while the size is off the launch size."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub external_owner: ::std::option::Option<::std::string::String>,
@@ -3810,6 +3817,7 @@ impl ::std::default::Default for AgentMetrics {
             encode_ms_max: Default::default(),
             encode_ms_p50: Default::default(),
             encode_ms_p95: Default::default(),
+            encoder_forced_keyframes: Default::default(),
             external_owner: Default::default(),
             external_resize_supported: Default::default(),
             fps: Default::default(),
@@ -6311,6 +6319,10 @@ impl ::std::convert::TryFrom<::std::string::String> for ApplyRunState {
 #[doc = "    \"jitter_buffer_ms\": {"]
 #[doc = "      \"type\": \"number\""]
 #[doc = "    },"]
+#[doc = "    \"nack_count\": {"]
+#[doc = "      \"description\": \"Amendment 113 (accreleus/quasar#1694, #1446, #1755), additive. WebRTC only: CUMULATIVE video NACK feedback packets sent (each may ask for several media packets), inbound-rtp nackCount, summed over the page view's peer connections.\","]
+#[doc = "      \"type\": \"integer\""]
+#[doc = "    },"]
 #[doc = "    \"network_pacing_ms\": {"]
 #[doc = "      \"type\": \"number\""]
 #[doc = "    },"]
@@ -6356,6 +6368,10 @@ impl ::std::convert::TryFrom<::std::string::String> for ApplyRunState {
 #[doc = "      \"description\": \"Intervals the window actually contained. Below 5 every other present_* key is omitted rather than computed from a fragment.\","]
 #[doc = "      \"type\": \"integer\""]
 #[doc = "    },"]
+#[doc = "    \"retransmitted_packets_received\": {"]
+#[doc = "      \"description\": \"Amendment 113 (accreleus/quasar#1694, #1446, #1755), additive. WebRTC only: CUMULATIVE video retransmissions received, inbound-rtp retransmittedPacketsReceived, summed over the page view's peer connections; reported only while RTX is negotiated.\","]
+#[doc = "      \"type\": \"integer\""]
+#[doc = "    },"]
 #[doc = "    \"rtt_ms\": {"]
 #[doc = "      \"type\": \"number\""]
 #[doc = "    },"]
@@ -6367,8 +6383,16 @@ impl ::std::convert::TryFrom<::std::string::String> for ApplyRunState {
 #[doc = "      \"description\": \"RTP capture-time to browser present (ms), median over a rolling ring of up to 600 RVFC samples. Identical in value to glass_to_glass_ms, which it replaces; both are posted this release so no stored series breaks. Additive, approved by Michael 2026-08-23.\","]
 #[doc = "      \"type\": \"number\""]
 #[doc = "    },"]
+#[doc = "    \"total_freezes_duration_ms\": {"]
+#[doc = "      \"description\": \"Amendment 113 (accreleus/quasar#1694, #1446, #1755), additive. WebRTC only: CUMULATIVE ms of video freeze for the page view, inbound-rtp totalFreezesDuration × 1000, summed over the page view's peer connections.\","]
+#[doc = "      \"type\": \"number\""]
+#[doc = "    },"]
 #[doc = "    \"wt_arrival_jitter_ms\": {"]
 #[doc = "      \"description\": \"Amendment 66 (accreleus/quasar#1317), additive. A WebTransport session's smoothed video frame arrival jitter in ms (the change in transit time between consecutive decoded frames, averaged over about 16 frames): the input to the client's display cushion, whose size is playout_target_ms. Absent on a PyroWave session and on WebRTC.\","]
+#[doc = "      \"type\": \"number\""]
+#[doc = "    },"]
+#[doc = "    \"wt_audio_arrival_p99_ms\": {"]
+#[doc = "      \"description\": \"Amendment 113 (accreleus/quasar#1694, #1446, #1755), additive. WebTransport only: the 99th percentile, over the window's audio packets (each once, at its first copy's arrival), of arrival minus capture_us above the lowest that difference has been on this connection, ms. A standing queue shows. Absent for a window with no audio packet (control-api.md).\","]
 #[doc = "      \"type\": \"number\""]
 #[doc = "    },"]
 #[doc = "    \"wt_audio_buffer_ms\": {"]
@@ -6397,6 +6421,14 @@ impl ::std::convert::TryFrom<::std::string::String> for ApplyRunState {
 #[doc = "    },"]
 #[doc = "    \"wt_keyframe_requests\": {"]
 #[doc = "      \"description\": \"Amendment 63 (accreleus/quasar#1035), additive. keyframe_request messages a WebTransport client put on the wire in the sample's window (transport-webtransport.md Loss recovery), whoever asked: the decoder, a frame given up as late, a tab shown again. Requests merged by the client's spacing window count once. A WebRTC session never posts it.\","]
+#[doc = "      \"type\": \"integer\""]
+#[doc = "    },"]
+#[doc = "    \"wt_reorder_late_p99_ms\": {"]
+#[doc = "      \"description\": \"Amendment 113 (accreleus/quasar#1694, #1446, #1755), additive. WebTransport only: the 99th percentile, over the gap-filling datagrams of the client's last closed one-second reorder window, of how long after the gap-opening datagram each arrived, ms. Not limited by the NACK hold budget, but at most 150 ms; up to 5 ms under the true value. Absent when wt_reorder_late_samples is under 8, and with it when no window closed since the previous sample (control-api.md).\","]
+#[doc = "      \"type\": \"number\""]
+#[doc = "    },"]
+#[doc = "    \"wt_reorder_late_samples\": {"]
+#[doc = "      \"description\": \"Amendment 113 (accreleus/quasar#1694, #1446, #1755), additive. WebTransport only: datagrams that filled a gap in the client's last closed one-second reorder window (the one wt_reorder_late_p99_ms describes); posted with it, at most once per window.\","]
 #[doc = "      \"type\": \"integer\""]
 #[doc = "    }"]
 #[doc = "  }"]
@@ -6465,6 +6497,9 @@ pub struct BrowserMetrics {
     pub is_hidden: ::std::option::Option<i64>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub jitter_buffer_ms: ::std::option::Option<f64>,
+    #[doc = "Amendment 113 (accreleus/quasar#1694, #1446, #1755), additive. WebRTC only: CUMULATIVE video NACK feedback packets sent (each may ask for several media packets), inbound-rtp nackCount, summed over the page view's peer connections."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub nack_count: ::std::option::Option<i64>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub network_pacing_ms: ::std::option::Option<f64>,
     #[doc = "CUMULATIVE receiver loss. WebRTC: getStats packetsLost. WebTransport (amendment 63): video fragments the client found missing, each counted once when first NACKed, whether or not the resend arrived."]
@@ -6498,6 +6533,9 @@ pub struct BrowserMetrics {
     #[doc = "Intervals the window actually contained. Below 5 every other present_* key is omitted rather than computed from a fragment."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub present_n: ::std::option::Option<i64>,
+    #[doc = "Amendment 113 (accreleus/quasar#1694, #1446, #1755), additive. WebRTC only: CUMULATIVE video retransmissions received, inbound-rtp retransmittedPacketsReceived, summed over the page view's peer connections; reported only while RTX is negotiated."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub retransmitted_packets_received: ::std::option::Option<i64>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub rtt_ms: ::std::option::Option<f64>,
     #[doc = "RVFC captureTime has a current validated sample (0/1); stale/missing/invalid captureTime resets it. Not proof of abs-capture-time RTP negotiation."]
@@ -6506,9 +6544,15 @@ pub struct BrowserMetrics {
     #[doc = "RTP capture-time to browser present (ms), median over a rolling ring of up to 600 RVFC samples. Identical in value to glass_to_glass_ms, which it replaces; both are posted this release so no stored series breaks. Additive, approved by Michael 2026-08-23."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub rvfc_capture_to_display_ms: ::std::option::Option<f64>,
+    #[doc = "Amendment 113 (accreleus/quasar#1694, #1446, #1755), additive. WebRTC only: CUMULATIVE ms of video freeze for the page view, inbound-rtp totalFreezesDuration × 1000, summed over the page view's peer connections."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub total_freezes_duration_ms: ::std::option::Option<f64>,
     #[doc = "Amendment 66 (accreleus/quasar#1317), additive. A WebTransport session's smoothed video frame arrival jitter in ms (the change in transit time between consecutive decoded frames, averaged over about 16 frames): the input to the client's display cushion, whose size is playout_target_ms. Absent on a PyroWave session and on WebRTC."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub wt_arrival_jitter_ms: ::std::option::Option<f64>,
+    #[doc = "Amendment 113 (accreleus/quasar#1694, #1446, #1755), additive. WebTransport only: the 99th percentile, over the window's audio packets (each once, at its first copy's arrival), of arrival minus capture_us above the lowest that difference has been on this connection, ms. A standing queue shows. Absent for a window with no audio packet (control-api.md)."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub wt_audio_arrival_p99_ms: ::std::option::Option<f64>,
     #[doc = "Amendment 68 (accreleus/quasar#1346), additive. A WebTransport session's audio playout buffer: the LEAST audio queued in the ring at a quantum since the previous sample, ms. 0 means the ring ran empty and played silence; a value at wt_audio_target_ms means it was never in danger. Absent before any audio has played and on WebRTC, which reports the browser's jitter buffer instead."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub wt_audio_buffer_ms: ::std::option::Option<f64>,
@@ -6530,6 +6574,12 @@ pub struct BrowserMetrics {
     #[doc = "Amendment 63 (accreleus/quasar#1035), additive. keyframe_request messages a WebTransport client put on the wire in the sample's window (transport-webtransport.md Loss recovery), whoever asked: the decoder, a frame given up as late, a tab shown again. Requests merged by the client's spacing window count once. A WebRTC session never posts it."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub wt_keyframe_requests: ::std::option::Option<i64>,
+    #[doc = "Amendment 113 (accreleus/quasar#1694, #1446, #1755), additive. WebTransport only: the 99th percentile, over the gap-filling datagrams of the client's last closed one-second reorder window, of how long after the gap-opening datagram each arrived, ms. Not limited by the NACK hold budget, but at most 150 ms; up to 5 ms under the true value. Absent when wt_reorder_late_samples is under 8, and with it when no window closed since the previous sample (control-api.md)."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub wt_reorder_late_p99_ms: ::std::option::Option<f64>,
+    #[doc = "Amendment 113 (accreleus/quasar#1694, #1446, #1755), additive. WebTransport only: datagrams that filled a gap in the client's last closed one-second reorder window (the one wt_reorder_late_p99_ms describes); posted with it, at most once per window."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub wt_reorder_late_samples: ::std::option::Option<i64>,
 }
 impl ::std::default::Default for BrowserMetrics {
     fn default() -> Self {
@@ -6556,6 +6606,7 @@ impl ::std::default::Default for BrowserMetrics {
             input_trace: Default::default(),
             is_hidden: Default::default(),
             jitter_buffer_ms: Default::default(),
+            nack_count: Default::default(),
             network_pacing_ms: Default::default(),
             packets_lost: Default::default(),
             playout_target_ms: Default::default(),
@@ -6568,10 +6619,13 @@ impl ::std::default::Default for BrowserMetrics {
             present_interval_sd_ms: Default::default(),
             present_long_frames: Default::default(),
             present_n: Default::default(),
+            retransmitted_packets_received: Default::default(),
             rtt_ms: Default::default(),
             rvfc_capture_time_available: Default::default(),
             rvfc_capture_to_display_ms: Default::default(),
+            total_freezes_duration_ms: Default::default(),
             wt_arrival_jitter_ms: Default::default(),
+            wt_audio_arrival_p99_ms: Default::default(),
             wt_audio_buffer_ms: Default::default(),
             wt_audio_target_ms: Default::default(),
             wt_audio_underruns: Default::default(),
@@ -6579,6 +6633,8 @@ impl ::std::default::Default for BrowserMetrics {
             wt_decode_errors: Default::default(),
             wt_fec_repaired: Default::default(),
             wt_keyframe_requests: Default::default(),
+            wt_reorder_late_p99_ms: Default::default(),
+            wt_reorder_late_samples: Default::default(),
         }
     }
 }
@@ -19814,6 +19870,13 @@ impl HostPolicy {
 #[doc = "    },"]
 #[doc = "    \"revision\": {"]
 #[doc = "      \"$ref\": \"#/$defs/RH05Revision\""]
+#[doc = "    },"]
+#[doc = "    \"warnings\": {"]
+#[doc = "      \"description\": \"Amendment 114, signed off 2026-12-16. Advice shown before approval. Absent or empty means no warning. A warning is never a failure and never changes available, remedy, the prerequisites, their digest or the review ID.\","]
+#[doc = "      \"type\": \"array\","]
+#[doc = "      \"items\": {"]
+#[doc = "        \"$ref\": \"#/$defs/HostPolicyReviewWarning\""]
+#[doc = "      }"]
 #[doc = "    }"]
 #[doc = "  }"]
 #[doc = "}"]
@@ -19834,6 +19897,9 @@ pub struct HostPolicyApprovalPreview {
     #[doc = "Exact resolved values proposed for this group."]
     pub resolved: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
     pub revision: Rh05Revision,
+    #[doc = "Amendment 114, signed off 2026-12-16. Advice shown before approval. Absent or empty means no warning. A warning is never a failure and never changes available, remedy, the prerequisites, their digest or the review ID."]
+    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+    pub warnings: ::std::vec::Vec<HostPolicyReviewWarning>,
 }
 impl HostPolicyApprovalPreview {
     pub fn builder() -> builder::HostPolicyApprovalPreview {
@@ -20645,6 +20711,61 @@ impl<'de> ::serde::Deserialize<'de> for HostPolicyRetryRequestGroup {
             .map_err(|e: self::error::ConversionError| {
                 <D::Error as ::serde::de::Error>::custom(e.to_string())
             })
+    }
+}
+#[doc = "Amendment 114, signed off 2026-12-16. code is an open set: a client shows message for an unknown code and ignores its other fields. Code-specific fields appear only on their code."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"Amendment 114, signed off 2026-12-16. code is an open set: a client shows message for an unknown code and ignores its other fields. Code-specific fields appear only on their code.\","]
+#[doc = "  \"type\": \"object\","]
+#[doc = "  \"required\": ["]
+#[doc = "    \"code\","]
+#[doc = "    \"message\""]
+#[doc = "  ],"]
+#[doc = "  \"properties\": {"]
+#[doc = "    \"code\": {"]
+#[doc = "      \"description\": \"Open set. Defined: vulkan_encode_excluded (an explicit or deployment vulkan that can encode on a GPU reported with vulkan_encode_excluded, amendment 112; one warning per such GPU).\","]
+#[doc = "      \"type\": \"string\""]
+#[doc = "    },"]
+#[doc = "    \"gpu_index\": {"]
+#[doc = "      \"description\": \"vulkan_encode_excluded only: the GPU's capacity.gpus[].index.\","]
+#[doc = "      \"type\": \"integer\","]
+#[doc = "      \"minimum\": 0.0"]
+#[doc = "    },"]
+#[doc = "    \"message\": {"]
+#[doc = "      \"type\": \"string\""]
+#[doc = "    },"]
+#[doc = "    \"recommended\": {"]
+#[doc = "      \"description\": \"vulkan_encode_excluded only: the encoder the automatic choice would use on that GPU.\","]
+#[doc = "      \"allOf\": ["]
+#[doc = "        {"]
+#[doc = "          \"$ref\": \"#/$defs/Encoder\""]
+#[doc = "        }"]
+#[doc = "      ]"]
+#[doc = "    }"]
+#[doc = "  },"]
+#[doc = "  \"additionalProperties\": true"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct HostPolicyReviewWarning {
+    #[doc = "Open set. Defined: vulkan_encode_excluded (an explicit or deployment vulkan that can encode on a GPU reported with vulkan_encode_excluded, amendment 112; one warning per such GPU)."]
+    pub code: ::std::string::String,
+    #[doc = "vulkan_encode_excluded only: the GPU's capacity.gpus[].index."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub gpu_index: ::std::option::Option<u64>,
+    pub message: ::std::string::String,
+    #[doc = "vulkan_encode_excluded only: the encoder the automatic choice would use on that GPU."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub recommended: ::std::option::Option<Encoder>,
+}
+impl HostPolicyReviewWarning {
+    pub fn builder() -> builder::HostPolicyReviewWarning {
+        Default::default()
     }
 }
 #[doc = "`HostRestartRequest`"]
@@ -48261,6 +48382,8 @@ pub mod builder {
         encode_ms_max: ::std::result::Result<::std::option::Option<f64>, ::std::string::String>,
         encode_ms_p50: ::std::result::Result<::std::option::Option<f64>, ::std::string::String>,
         encode_ms_p95: ::std::result::Result<::std::option::Option<f64>, ::std::string::String>,
+        encoder_forced_keyframes:
+            ::std::result::Result<::std::option::Option<i64>, ::std::string::String>,
         external_owner: ::std::result::Result<
             ::std::option::Option<::std::string::String>,
             ::std::string::String,
@@ -48333,6 +48456,7 @@ pub mod builder {
                 encode_ms_max: Ok(Default::default()),
                 encode_ms_p50: Ok(Default::default()),
                 encode_ms_p95: Ok(Default::default()),
+                encoder_forced_keyframes: Ok(Default::default()),
                 external_owner: Ok(Default::default()),
                 external_resize_supported: Ok(Default::default()),
                 fps: Ok(Default::default()),
@@ -48500,6 +48624,16 @@ pub mod builder {
             self.encode_ms_p95 = value
                 .try_into()
                 .map_err(|e| format!("error converting supplied value for encode_ms_p95: {e}"));
+            self
+        }
+        pub fn encoder_forced_keyframes<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<i64>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.encoder_forced_keyframes = value.try_into().map_err(|e| {
+                format!("error converting supplied value for encoder_forced_keyframes: {e}")
+            });
             self
         }
         pub fn external_owner<T>(mut self, value: T) -> Self
@@ -48870,6 +49004,7 @@ pub mod builder {
                 encode_ms_max: value.encode_ms_max?,
                 encode_ms_p50: value.encode_ms_p50?,
                 encode_ms_p95: value.encode_ms_p95?,
+                encoder_forced_keyframes: value.encoder_forced_keyframes?,
                 external_owner: value.external_owner?,
                 external_resize_supported: value.external_resize_supported?,
                 fps: value.fps?,
@@ -48925,6 +49060,7 @@ pub mod builder {
                 encode_ms_max: Ok(value.encode_ms_max),
                 encode_ms_p50: Ok(value.encode_ms_p50),
                 encode_ms_p95: Ok(value.encode_ms_p95),
+                encoder_forced_keyframes: Ok(value.encoder_forced_keyframes),
                 external_owner: Ok(value.external_owner),
                 external_resize_supported: Ok(value.external_resize_supported),
                 fps: Ok(value.fps),
@@ -50767,6 +50903,7 @@ pub mod builder {
         input_trace: ::std::result::Result<::std::option::Option<i64>, ::std::string::String>,
         is_hidden: ::std::result::Result<::std::option::Option<i64>, ::std::string::String>,
         jitter_buffer_ms: ::std::result::Result<::std::option::Option<f64>, ::std::string::String>,
+        nack_count: ::std::result::Result<::std::option::Option<i64>, ::std::string::String>,
         network_pacing_ms: ::std::result::Result<::std::option::Option<f64>, ::std::string::String>,
         packets_lost: ::std::result::Result<::std::option::Option<i64>, ::std::string::String>,
         playout_target_ms: ::std::result::Result<::std::option::Option<f64>, ::std::string::String>,
@@ -50786,12 +50923,18 @@ pub mod builder {
         present_long_frames:
             ::std::result::Result<::std::option::Option<i64>, ::std::string::String>,
         present_n: ::std::result::Result<::std::option::Option<i64>, ::std::string::String>,
+        retransmitted_packets_received:
+            ::std::result::Result<::std::option::Option<i64>, ::std::string::String>,
         rtt_ms: ::std::result::Result<::std::option::Option<f64>, ::std::string::String>,
         rvfc_capture_time_available:
             ::std::result::Result<::std::option::Option<i64>, ::std::string::String>,
         rvfc_capture_to_display_ms:
             ::std::result::Result<::std::option::Option<f64>, ::std::string::String>,
+        total_freezes_duration_ms:
+            ::std::result::Result<::std::option::Option<f64>, ::std::string::String>,
         wt_arrival_jitter_ms:
+            ::std::result::Result<::std::option::Option<f64>, ::std::string::String>,
+        wt_audio_arrival_p99_ms:
             ::std::result::Result<::std::option::Option<f64>, ::std::string::String>,
         wt_audio_buffer_ms:
             ::std::result::Result<::std::option::Option<f64>, ::std::string::String>,
@@ -50804,6 +50947,10 @@ pub mod builder {
         wt_decode_errors: ::std::result::Result<::std::option::Option<i64>, ::std::string::String>,
         wt_fec_repaired: ::std::result::Result<::std::option::Option<i64>, ::std::string::String>,
         wt_keyframe_requests:
+            ::std::result::Result<::std::option::Option<i64>, ::std::string::String>,
+        wt_reorder_late_p99_ms:
+            ::std::result::Result<::std::option::Option<f64>, ::std::string::String>,
+        wt_reorder_late_samples:
             ::std::result::Result<::std::option::Option<i64>, ::std::string::String>,
     }
     impl ::std::default::Default for BrowserMetrics {
@@ -50831,6 +50978,7 @@ pub mod builder {
                 input_trace: Ok(Default::default()),
                 is_hidden: Ok(Default::default()),
                 jitter_buffer_ms: Ok(Default::default()),
+                nack_count: Ok(Default::default()),
                 network_pacing_ms: Ok(Default::default()),
                 packets_lost: Ok(Default::default()),
                 playout_target_ms: Ok(Default::default()),
@@ -50843,10 +50991,13 @@ pub mod builder {
                 present_interval_sd_ms: Ok(Default::default()),
                 present_long_frames: Ok(Default::default()),
                 present_n: Ok(Default::default()),
+                retransmitted_packets_received: Ok(Default::default()),
                 rtt_ms: Ok(Default::default()),
                 rvfc_capture_time_available: Ok(Default::default()),
                 rvfc_capture_to_display_ms: Ok(Default::default()),
+                total_freezes_duration_ms: Ok(Default::default()),
                 wt_arrival_jitter_ms: Ok(Default::default()),
+                wt_audio_arrival_p99_ms: Ok(Default::default()),
                 wt_audio_buffer_ms: Ok(Default::default()),
                 wt_audio_target_ms: Ok(Default::default()),
                 wt_audio_underruns: Ok(Default::default()),
@@ -50854,6 +51005,8 @@ pub mod builder {
                 wt_decode_errors: Ok(Default::default()),
                 wt_fec_repaired: Ok(Default::default()),
                 wt_keyframe_requests: Ok(Default::default()),
+                wt_reorder_late_p99_ms: Ok(Default::default()),
+                wt_reorder_late_samples: Ok(Default::default()),
             }
         }
     }
@@ -51078,6 +51231,16 @@ pub mod builder {
                 .map_err(|e| format!("error converting supplied value for jitter_buffer_ms: {e}"));
             self
         }
+        pub fn nack_count<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<i64>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.nack_count = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for nack_count: {e}"));
+            self
+        }
         pub fn network_pacing_ms<T>(mut self, value: T) -> Self
         where
             T: ::std::convert::TryInto<::std::option::Option<f64>>,
@@ -51198,6 +51361,16 @@ pub mod builder {
                 .map_err(|e| format!("error converting supplied value for present_n: {e}"));
             self
         }
+        pub fn retransmitted_packets_received<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<i64>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.retransmitted_packets_received = value.try_into().map_err(|e| {
+                format!("error converting supplied value for retransmitted_packets_received: {e}")
+            });
+            self
+        }
         pub fn rtt_ms<T>(mut self, value: T) -> Self
         where
             T: ::std::convert::TryInto<::std::option::Option<f64>>,
@@ -51228,6 +51401,16 @@ pub mod builder {
             });
             self
         }
+        pub fn total_freezes_duration_ms<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<f64>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.total_freezes_duration_ms = value.try_into().map_err(|e| {
+                format!("error converting supplied value for total_freezes_duration_ms: {e}")
+            });
+            self
+        }
         pub fn wt_arrival_jitter_ms<T>(mut self, value: T) -> Self
         where
             T: ::std::convert::TryInto<::std::option::Option<f64>>,
@@ -51235,6 +51418,16 @@ pub mod builder {
         {
             self.wt_arrival_jitter_ms = value.try_into().map_err(|e| {
                 format!("error converting supplied value for wt_arrival_jitter_ms: {e}")
+            });
+            self
+        }
+        pub fn wt_audio_arrival_p99_ms<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<f64>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.wt_audio_arrival_p99_ms = value.try_into().map_err(|e| {
+                format!("error converting supplied value for wt_audio_arrival_p99_ms: {e}")
             });
             self
         }
@@ -51308,6 +51501,26 @@ pub mod builder {
             });
             self
         }
+        pub fn wt_reorder_late_p99_ms<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<f64>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.wt_reorder_late_p99_ms = value.try_into().map_err(|e| {
+                format!("error converting supplied value for wt_reorder_late_p99_ms: {e}")
+            });
+            self
+        }
+        pub fn wt_reorder_late_samples<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<i64>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.wt_reorder_late_samples = value.try_into().map_err(|e| {
+                format!("error converting supplied value for wt_reorder_late_samples: {e}")
+            });
+            self
+        }
     }
     impl ::std::convert::TryFrom<BrowserMetrics> for super::BrowserMetrics {
         type Error = super::error::ConversionError;
@@ -51337,6 +51550,7 @@ pub mod builder {
                 input_trace: value.input_trace?,
                 is_hidden: value.is_hidden?,
                 jitter_buffer_ms: value.jitter_buffer_ms?,
+                nack_count: value.nack_count?,
                 network_pacing_ms: value.network_pacing_ms?,
                 packets_lost: value.packets_lost?,
                 playout_target_ms: value.playout_target_ms?,
@@ -51349,10 +51563,13 @@ pub mod builder {
                 present_interval_sd_ms: value.present_interval_sd_ms?,
                 present_long_frames: value.present_long_frames?,
                 present_n: value.present_n?,
+                retransmitted_packets_received: value.retransmitted_packets_received?,
                 rtt_ms: value.rtt_ms?,
                 rvfc_capture_time_available: value.rvfc_capture_time_available?,
                 rvfc_capture_to_display_ms: value.rvfc_capture_to_display_ms?,
+                total_freezes_duration_ms: value.total_freezes_duration_ms?,
                 wt_arrival_jitter_ms: value.wt_arrival_jitter_ms?,
+                wt_audio_arrival_p99_ms: value.wt_audio_arrival_p99_ms?,
                 wt_audio_buffer_ms: value.wt_audio_buffer_ms?,
                 wt_audio_target_ms: value.wt_audio_target_ms?,
                 wt_audio_underruns: value.wt_audio_underruns?,
@@ -51360,6 +51577,8 @@ pub mod builder {
                 wt_decode_errors: value.wt_decode_errors?,
                 wt_fec_repaired: value.wt_fec_repaired?,
                 wt_keyframe_requests: value.wt_keyframe_requests?,
+                wt_reorder_late_p99_ms: value.wt_reorder_late_p99_ms?,
+                wt_reorder_late_samples: value.wt_reorder_late_samples?,
             })
         }
     }
@@ -51388,6 +51607,7 @@ pub mod builder {
                 input_trace: Ok(value.input_trace),
                 is_hidden: Ok(value.is_hidden),
                 jitter_buffer_ms: Ok(value.jitter_buffer_ms),
+                nack_count: Ok(value.nack_count),
                 network_pacing_ms: Ok(value.network_pacing_ms),
                 packets_lost: Ok(value.packets_lost),
                 playout_target_ms: Ok(value.playout_target_ms),
@@ -51400,10 +51620,13 @@ pub mod builder {
                 present_interval_sd_ms: Ok(value.present_interval_sd_ms),
                 present_long_frames: Ok(value.present_long_frames),
                 present_n: Ok(value.present_n),
+                retransmitted_packets_received: Ok(value.retransmitted_packets_received),
                 rtt_ms: Ok(value.rtt_ms),
                 rvfc_capture_time_available: Ok(value.rvfc_capture_time_available),
                 rvfc_capture_to_display_ms: Ok(value.rvfc_capture_to_display_ms),
+                total_freezes_duration_ms: Ok(value.total_freezes_duration_ms),
                 wt_arrival_jitter_ms: Ok(value.wt_arrival_jitter_ms),
+                wt_audio_arrival_p99_ms: Ok(value.wt_audio_arrival_p99_ms),
                 wt_audio_buffer_ms: Ok(value.wt_audio_buffer_ms),
                 wt_audio_target_ms: Ok(value.wt_audio_target_ms),
                 wt_audio_underruns: Ok(value.wt_audio_underruns),
@@ -51411,6 +51634,8 @@ pub mod builder {
                 wt_decode_errors: Ok(value.wt_decode_errors),
                 wt_fec_repaired: Ok(value.wt_fec_repaired),
                 wt_keyframe_requests: Ok(value.wt_keyframe_requests),
+                wt_reorder_late_p99_ms: Ok(value.wt_reorder_late_p99_ms),
+                wt_reorder_late_samples: Ok(value.wt_reorder_late_samples),
             }
         }
     }
@@ -61986,6 +62211,10 @@ pub mod builder {
             ::std::string::String,
         >,
         revision: ::std::result::Result<super::Rh05Revision, ::std::string::String>,
+        warnings: ::std::result::Result<
+            ::std::vec::Vec<super::HostPolicyReviewWarning>,
+            ::std::string::String,
+        >,
     }
     impl ::std::default::Default for HostPolicyApprovalPreview {
         fn default() -> Self {
@@ -62001,6 +62230,7 @@ pub mod builder {
                 remedy: Err("no value supplied for remedy".to_string()),
                 resolved: Err("no value supplied for resolved".to_string()),
                 revision: Err("no value supplied for revision".to_string()),
+                warnings: Ok(Default::default()),
             }
         }
     }
@@ -62097,6 +62327,16 @@ pub mod builder {
                 .map_err(|e| format!("error converting supplied value for revision: {e}"));
             self
         }
+        pub fn warnings<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::vec::Vec<super::HostPolicyReviewWarning>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.warnings = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for warnings: {e}"));
+            self
+        }
     }
     impl ::std::convert::TryFrom<HostPolicyApprovalPreview> for super::HostPolicyApprovalPreview {
         type Error = super::error::ConversionError;
@@ -62113,6 +62353,7 @@ pub mod builder {
                 remedy: value.remedy?,
                 resolved: value.resolved?,
                 revision: value.revision?,
+                warnings: value.warnings?,
             })
         }
     }
@@ -62128,6 +62369,7 @@ pub mod builder {
                 remedy: Ok(value.remedy),
                 resolved: Ok(value.resolved),
                 revision: Ok(value.revision),
+                warnings: Ok(value.warnings),
             }
         }
     }
@@ -62768,6 +63010,89 @@ pub mod builder {
         fn from(value: super::HostPolicyRetryRequest) -> Self {
             Self {
                 group: Ok(value.group),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct HostPolicyReviewWarning {
+        code: ::std::result::Result<::std::string::String, ::std::string::String>,
+        gpu_index: ::std::result::Result<::std::option::Option<u64>, ::std::string::String>,
+        message: ::std::result::Result<::std::string::String, ::std::string::String>,
+        recommended:
+            ::std::result::Result<::std::option::Option<super::Encoder>, ::std::string::String>,
+    }
+    impl ::std::default::Default for HostPolicyReviewWarning {
+        fn default() -> Self {
+            Self {
+                code: Err("no value supplied for code".to_string()),
+                gpu_index: Ok(Default::default()),
+                message: Err("no value supplied for message".to_string()),
+                recommended: Ok(Default::default()),
+            }
+        }
+    }
+    impl HostPolicyReviewWarning {
+        pub fn code<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.code = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for code: {e}"));
+            self
+        }
+        pub fn gpu_index<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<u64>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.gpu_index = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for gpu_index: {e}"));
+            self
+        }
+        pub fn message<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.message = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for message: {e}"));
+            self
+        }
+        pub fn recommended<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<super::Encoder>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.recommended = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for recommended: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<HostPolicyReviewWarning> for super::HostPolicyReviewWarning {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: HostPolicyReviewWarning,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                code: value.code?,
+                gpu_index: value.gpu_index?,
+                message: value.message?,
+                recommended: value.recommended?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::HostPolicyReviewWarning> for HostPolicyReviewWarning {
+        fn from(value: super::HostPolicyReviewWarning) -> Self {
+            Self {
+                code: Ok(value.code),
+                gpu_index: Ok(value.gpu_index),
+                message: Ok(value.message),
+                recommended: Ok(value.recommended),
             }
         }
     }
