@@ -51,8 +51,8 @@ use quasar_client_core::artwork::{hero_art, logo_art, tile_art};
 use quasar_client_core::capability::CodecMap;
 use quasar_client_core::player::{
     AccountAction, AccountResource, AccountStatus, AppDetails, AppProfiles, FieldUpdate,
-    LibraryItem, LibraryItemKind, LibraryState, PlayHistoryEntry, PlayerAction, PlayerCodec,
-    PlayerState, ProfilePreferences, ProfilePreferencesPatch,
+    LibraryItem, LibraryItemKind, LibraryState, PlayHistoryEntry, PlayerAction, PlayerState,
+    ProfilePreferences, ProfilePreferencesPatch,
 };
 use uuid::Uuid;
 
@@ -200,71 +200,7 @@ pub fn selection(
     }
 }
 
-/// What a launch asks core for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LaunchChoice {
-    /// No profile: the server starts its own pick (`PlayerAction::Launch { profile_id: None }`).
-    ServerDefault,
-    /// Ultra-low latency (PyroWave) with this profile: `pyrowave: true` and no codec
-    /// (`PlayerAction::LaunchPyroWave`, amendment 58).
-    PyroWave { profile_id: String },
-    /// This profile, and this codec when one was chosen. A risky row with a codec goes as core's
-    /// manual envelope (`LaunchManual`: the server's verdict is a warning there), a clean one as
-    /// `LaunchWithCodec`, one with no codec as `Launch { profile_id }`.
-    Profile {
-        profile_id: String,
-        codec: Option<PlayerCodec>,
-        risky: bool,
-    },
-}
-
-impl LaunchChoice {
-    /// core's action for this choice. `microphone`: negotiate a microphone channel (U12: when
-    /// this Mac can capture; the session starts with it off).
-    pub fn action(&self, app_id: Uuid, microphone: bool) -> PlayerAction {
-        match self {
-            LaunchChoice::PyroWave { profile_id } => PlayerAction::LaunchPyroWave {
-                app_id,
-                profile_id: Some(profile_id.clone()),
-                microphone,
-            },
-            LaunchChoice::ServerDefault => PlayerAction::Launch {
-                app_id,
-                profile_id: None,
-                microphone,
-            },
-            LaunchChoice::Profile {
-                profile_id,
-                codec: None,
-                ..
-            } => PlayerAction::Launch {
-                app_id,
-                profile_id: Some(profile_id.clone()),
-                microphone,
-            },
-            LaunchChoice::Profile {
-                profile_id,
-                codec: Some(codec),
-                risky: true,
-            } => PlayerAction::LaunchManual {
-                app_id,
-                profile_id: profile_id.clone(),
-                microphone,
-                codec: Some(codec.clone()),
-            },
-            LaunchChoice::Profile {
-                profile_id,
-                codec: Some(codec),
-                risky: false,
-            } => PlayerAction::LaunchWithCodec {
-                app_id,
-                profile_id: profile_id.clone(),
-                microphone,
-                codec: codec.clone(),
-            },
-        }
-    }
-}
+pub use quasar_client_core::session_view::launch::LaunchChoice;
 
 /// What a launch does to this game's own settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1434,7 +1370,15 @@ impl AppModel {
     /// Remember `id` as the element focused on the route on screen, when it is one of that
     /// page's own (a library tile, a game page control): Back gives focus back to it.
     pub(super) fn note_route_focus(&mut self, id: &str) {
+        // The panel's rows close with it: never a place to come back to. Checked on the id as
+        // pressed, before Play now is read as the page's Play (#106 re-review: Change stays
+        // remembered).
+        if id.starts_with("game.options.") {
+            return;
+        }
         let route = self.route();
+        let id = pressed_control(id);
+        let id = id.as_str();
         let ours = match route {
             Route::Library | Route::Search => id.starts_with("library.app."),
             // The panel's rows close with it: never a place to come back to.
@@ -1482,6 +1426,21 @@ impl AppModel {
     /// A new runtime: nothing of a game page carries over from another server.
     pub(super) fn reset_game(&mut self) {
         self.game = GameUi::default();
+    }
+}
+
+/// The control a press on `id` leaves focus on, to come back to (#106): a tile's Play is its tile
+/// (a library, Home rail or More like this tile: the Play is drawn only on a focused or hovered
+/// tile), the launch options' Play the page's Play (the panel closes with the launch); any other
+/// control itself.
+pub(super) fn pressed_control(id: &str) -> String {
+    match elements::Target::parse(id) {
+        Some(elements::Target::Launch(app_id)) => elements::app_open(app_id),
+        Some(elements::Target::HomeTileLaunch(kind, app_id)) => elements::home_tile(kind, app_id),
+        Some(elements::Target::Fixed(elements::GAME_OPTIONS_LAUNCH)) => {
+            elements::GAME_LAUNCH.to_owned()
+        }
+        _ => id.to_owned(),
     }
 }
 

@@ -814,7 +814,7 @@ impl AppModel {
             self.account_left();
         }
         // The end summary belongs to the page it showed over (U9): it goes with it.
-        self.life.summary = None;
+        self.life.dismiss_summary();
         if now == Route::Home {
             self.home.play_given = false;
             self.home_refresh(false);
@@ -885,6 +885,7 @@ impl AppModel {
         let runtime = self.runtime().ok_or_else(|| "no runtime".to_owned())?;
         self.home.asked = false;
         self.library.history_asked = false;
+        self.library.settled = false;
         runtime.dispatch(PlayerAction::LoadLibrary {
             now_unix_ms: self.clock.unix_ms(),
         });

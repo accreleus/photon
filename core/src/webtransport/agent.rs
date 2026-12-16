@@ -12,9 +12,9 @@
 //!
 //! Dev and test only. It is not an agent: it authorises nothing beyond comparing one token.
 
+use crate::timing::{Duration, SystemTime, UNIX_EPOCH};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use serde_json::{json, Value};

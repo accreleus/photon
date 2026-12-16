@@ -1,7 +1,8 @@
 # Quasar wire fixtures
 
-Three deterministic compatibility packs — not recordings from a live server. `git-730d128/` is
-Photon's current contract (amendment 96) and is re-derived against the Quasar revision recorded in
+Three deterministic compatibility packs — not recordings from a live server. `git-0914984/` is
+Photon's current contract (amendment 109; the wire it carries is unchanged since amendment 96, so
+the pack moved from `git-730d128` by rename only) and is re-derived against the Quasar revision recorded in
 its manifest; `git-ab2f4ac/` is the previous protocol release (amendment 69, what Quasar 0.6.3
 speaks), kept so it stays tested after the pin moved; and `p9-02/` is the older `legacy` release
 that defines the additive boundary (no `ice_servers`, no microphone m-line, no `4410`, no

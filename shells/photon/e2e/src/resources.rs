@@ -20,6 +20,21 @@ use serde_json::{json, Value};
 /// How often the sampler reads the app.
 pub const EVERY: Duration = Duration::from_secs(1);
 
+/// Host 1-, 5-, and 15-minute load averages (`getloadavg(3)`).
+pub fn host_load_avg() -> Option<[f64; 3]> {
+    let mut avg = [0.0f64; 3];
+    // SAFETY: `avg` holds 3 `f64` slots and we pass 3.
+    let got = unsafe { libc::getloadavg(avg.as_mut_ptr(), 3) };
+    (got >= 1 && avg[0].is_finite()).then_some(avg)
+}
+
+/// Logical CPU count on this host (at least 1).
+pub fn host_cpus() -> usize {
+    std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
+}
+
 /// One reading of the app's counters, cumulative since it started.
 #[derive(Debug, Clone, Copy)]
 pub struct Raw {
@@ -155,6 +170,8 @@ struct Shared {
     origin: Instant,
     origin_unix_ms: i64,
     samples: Mutex<Vec<Value>>,
+    /// Host 1-minute load average sampled alongside each periodic tick: `(ts_unix_ms, load_1m)`.
+    load_1m: Mutex<Vec<(i64, f64)>>,
     last: Mutex<Option<Raw>>,
     /// What each periodic reading cost the sampler (µs).
     cost_us: Mutex<Vec<f64>>,
@@ -182,13 +199,20 @@ impl Shared {
         let cost = started.elapsed().as_secs_f64() * 1e6;
         let phase = self.phase();
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
-        let row = sample_row(&raw, last.as_ref(), &phase, self.unix_ms(raw.at));
+        let unix_ms = self.unix_ms(raw.at);
+        let row = sample_row(&raw, last.as_ref(), &phase, unix_ms);
         *last = Some(raw);
         drop(last);
         self.samples
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(row);
+        if let Some(avg) = host_load_avg() {
+            self.load_1m
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((unix_ms, avg[0]));
+        }
         self.cost_us
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -212,6 +236,7 @@ impl Sampler {
             origin: Instant::now(),
             origin_unix_ms: crate::now_ms(),
             samples: Mutex::new(Vec::new()),
+            load_1m: Mutex::new(Vec::new()),
             last: Mutex::new(None),
             cost_us: Mutex::new(Vec::new()),
             stop: AtomicBool::new(false),
@@ -272,6 +297,15 @@ impl Sampler {
     pub fn samples(&self) -> Vec<Value> {
         self.shared
             .samples
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Host 1-minute load averages observed on the sampler's periodic ticks as `(ts_unix_ms, load_1m)`.
+    pub fn host_load_1m_samples(&self) -> Vec<(i64, f64)> {
+        self.shared
+            .load_1m
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()

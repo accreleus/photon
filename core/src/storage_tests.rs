@@ -1,8 +1,9 @@
 //! The storage rules against in-memory adapters. Each test names the rule it pins (a-g, as listed
 //! in the module documentation).
 
+use crate::sync::Mutex;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use super::*;
 use crate::player::{Account, PlayerProblem, TokenExpiry};
@@ -1335,7 +1336,7 @@ fn remove_meanwhile(
 ) -> std::thread::JoinHandle<Result<(), StorageError>> {
     let storage = Arc::clone(storage);
     let remover = std::thread::spawn(move || storage.remove(id));
-    std::thread::sleep(std::time::Duration::from_millis(150));
+    std::thread::sleep(crate::timing::Duration::from_millis(150));
     remover
 }
 
@@ -1883,7 +1884,7 @@ fn order_c_a_sign_in_filed_during_the_sign_out_survives_it() {
                     NOW,
                 )
             }));
-            std::thread::sleep(std::time::Duration::from_millis(150));
+            std::thread::sleep(crate::timing::Duration::from_millis(150));
         }),
     ));
 

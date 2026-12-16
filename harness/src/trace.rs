@@ -3,7 +3,7 @@
 //! Runs the full login -> probe -> library -> profiles -> launch -> signaling -> media -> input
 //! -> stop sequence and prints exactly one line per transition, in the order CONNECT-SPEC Step 0
 //! lists. It drives [`quasar_client_core::player::Player`] — the same policy object a native
-//! shell drives through `FfiPlayer` (`core/src/ffi_player.rs`): construct with a trust policy,
+//! shell drives: construct with a trust policy,
 //! sign in, report device capabilities, load the library, load profiles, launch with a profile,
 //! then a `Synchronize` tick cadence carries the launch through signaling and media attach and,
 //! at the end, `Stop`. This module is not a second implementation of that sequence; it is the
@@ -467,8 +467,7 @@ pub fn run<T: HttpTransport + Send + Sync + 'static>(
     emit("login_ok", format!("login ok (user {})", account.username));
 
     // Step 3: device probe, before any launch, same device_key as login (control-api.md §B.6),
-    // via `PlayerAction::ReportCapabilities` — the same action `FfiPlayer::report_capabilities`
-    // dispatches.
+    // via `PlayerAction::ReportCapabilities` — the same action a shell dispatches.
     let report = Capabilities::macos_videotoolbox(
         "quasar-harness-trace",
         OsInfo {

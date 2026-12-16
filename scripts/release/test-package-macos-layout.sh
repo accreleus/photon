@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
 # scripts/release/test-package-macos-layout.sh — asserts a produced Photon.app matches the
-# post-refactor/apple-shared-dedup (#144) bundle layout: no standalone
-# libquasar_client_core.dylib (the core is statically linked into the executable via the
-# apple-shared xcframework now), the full staged GStreamer plugin set present, and the main
-# binary's load commands free of /opt/homebrew or absolute worktree paths.
+# GPUI bundle layout: no standalone libquasar_client_core.dylib (the core is statically linked into
+# the executable), the full staged GStreamer plugin set present, and every binary's load commands
+# free of /opt/homebrew or absolute worktree paths.
 #
 #   scripts/release/test-package-macos-layout.sh <Photon.app>
 #
 # Run this against any produced bundle -- scripts/release/package-macos.sh's real output, or (since it
-# needs no signing identity) scripts/dev/dev-app.sh's -- both stage the runtime with the same
+# needs no signing identity) a dev bundle from scripts/build/photon-macos-app.sh -- both stage the runtime with the same
 # scripts/build/stage-gstreamer-macos.sh, which is also this test's plugin-manifest source: the
 # `plugins=(...)` array in that script is read directly, not duplicated here, so this test
 # cannot drift from what actually gets staged.
@@ -37,7 +36,7 @@ echo "==> testing bundle layout: $APP_BUNDLE"
 # ── 1. No standalone libquasar_client_core.dylib ────────────────────────────────────────
 echo "--> no standalone libquasar_client_core.dylib"
 if find "$APP_BUNDLE" -name 'libquasar_client_core.dylib' | grep -q .; then
-    fail "$APP_BUNDLE still contains libquasar_client_core.dylib -- the core should be statically linked (refactor/apple-shared-dedup, #144), not staged as a standalone dylib"
+    fail "$APP_BUNDLE still contains libquasar_client_core.dylib -- the core should be statically linked, not staged as a standalone dylib"
 fi
 echo "    OK"
 

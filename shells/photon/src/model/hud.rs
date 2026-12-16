@@ -647,7 +647,7 @@ impl Readout {
             freezes_per_s: None,
             media_up: session.phase == PlaybackPhase::Playing,
             delivered: health.decoded_fps.is_some() || session.progress.first_frame,
-            presented: session.progress.first_frame && !session.progress.app_booting,
+            presented: session.progress.first_frame && session.progress.app_presented,
         }
     }
 
@@ -1264,58 +1264,6 @@ pub fn scale_percent(scale: UiScale) -> u32 {
 
 // --- the games section and the swap ------------------------------------------------------------
 
-/// What a swap the server reported has come to (`swapOutcome`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SwapOutcome {
-    Pending,
-    Done,
-    Failed(String),
-}
-
-/// Read the swap from core: done once the session's app is the target (core moves it only when
-/// the engine proved the stream carried on); failed when the server rolled back or rejected it,
-/// or the session ended.
-pub fn swap_outcome(session: Option<&ActiveSession>, target: Uuid) -> SwapOutcome {
-    let Some(session) = session else {
-        return SwapOutcome::Failed("The session ended during the switch.".into());
-    };
-    if session.app_id == target && session.phase != PlaybackPhase::Swapping {
-        return SwapOutcome::Done;
-    }
-    let detail = session.state_detail.as_deref().unwrap_or_default();
-    if let Some(at) = detail.find("rolled back:") {
-        let reason = detail[at + "rolled back:".len()..].trim();
-        return SwapOutcome::Failed(if reason.is_empty() {
-            "The switch failed and the previous app was restored.".into()
-        } else {
-            reason.to_owned()
-        });
-    }
-    if detail.contains("rolled back") {
-        return SwapOutcome::Failed("The switch failed and the previous app was restored.".into());
-    }
-    if detail == "swap rejected" {
-        return SwapOutcome::Failed("The switch could not be started.".into());
-    }
-    SwapOutcome::Pending
-}
-
-/// A refused swap in words a player can act on (`explain`).
-pub fn swap_refusal(code: Option<&str>, message: &str) -> String {
-    match code {
-        Some("home_not_provisioned") => "That app's library isn't set up on this host. Exit and \
-                                         launch it from the library instead."
-            .into(),
-        Some("parent_app_disabled") => "That app has been disabled by an admin.".into(),
-        Some("forbidden") => "You don't have access to that app.".into(),
-        Some("session_not_swappable" | "conflict") => {
-            "That app can't be swapped into this session right now.".into()
-        }
-        _ if message.trim().is_empty() => "Could not switch apps.".into(),
-        _ => message.to_owned(),
-    }
-}
-
 // --- alerts ----------------------------------------------------------------------------------
 
 /// What an alert is about.
@@ -1330,6 +1278,31 @@ pub enum AlertKind {
     Audio,
     /// The session left WebTransport for WebRTC (OF2-P): said once, the stream carries on.
     Transport,
+    /// The game switcher's news (core's `SwitchNote`): "Now playing …", or why the switch did not
+    /// happen.
+    Switch,
+}
+
+/// How long the switcher's "Now playing" banner stays (the web client's toast default).
+pub const SWITCH_NEWS_MS: u64 = 4_000;
+
+/// How long the switcher's failure or slow-switch banner stays: long enough to read twice.
+pub const SWITCH_PROBLEM_MS: u64 = 10_000;
+
+/// The switcher's note as a banner over the picture: on every form, captured or not.
+pub fn switch_alert(note: &quasar_client_core::session_view::switch::SwitchNote) -> Alert {
+    Alert {
+        kind: AlertKind::Switch,
+        tone: if note.is_problem() {
+            Tone::Warning
+        } else {
+            Tone::Success
+        },
+        title: note.title(),
+        message: note.body(),
+        figure: None,
+        dismissable: false,
+    }
 }
 
 /// How long the transport fallback's note stays over the picture once it plays (model clock).
@@ -1364,6 +1337,8 @@ pub fn transport_fallback_alert(reason: &str) -> Alert {
 #[cfg_attr(feature = "automation", derive(serde::Serialize))]
 #[cfg_attr(feature = "automation", serde(rename_all = "snake_case"))]
 pub enum Tone {
+    /// Good news (a switch landed).
+    Success,
     Warning,
     Critical,
 }
@@ -1487,6 +1462,7 @@ pub fn alerts(
     out.sort_by_key(|alert| match alert.tone {
         Tone::Critical => 0,
         Tone::Warning => 1,
+        Tone::Success => 2,
     });
     out
 }
@@ -1720,14 +1696,8 @@ impl Mic {
     }
 }
 
-/// A swap in flight, as the loader's scene shows it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "automation", derive(serde::Serialize))]
-pub struct SwapView {
-    pub app_id: Uuid,
-    pub name: String,
-    pub elapsed_ms: u64,
-}
+/// The game switcher's scene: core's `session_view::switch::SwitchView` (stage, words, timing).
+pub type SwapView = quasar_client_core::session_view::switch::SwitchView;
 
 /// What an open shelf's content depth is remembered by (`room::hud_depth_fit`): the section, how
 /// it is shown, the dock, the region's width (to [`SHELF_WIDTH_STEP`]) and what it holds (the

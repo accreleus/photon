@@ -1,40 +1,23 @@
 [package]
 name = "quasar-client-core"
-version = "0.6.0-alpha.1"
+version = "0.6.0-alpha.2"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Shared Rust core for the Quasar native client (protocol, orchestration, media trait)."
 
-# The core is consumed three ways: as a Rust `lib` by the harness (P9-09) and any Rust
-# shell (egui), and as a `staticlib`/`cdylib` by the UniFFI-bound native shells (SwiftUI on
-# Apple, Compose on Android). UniFFI needs the dynamic + static archives; the plain `lib`
-# keeps `cargo test` / `cargo check` and downstream Rust crates (the harness) working.
+# The core is a plain Rust library, consumed by the harness (P9-09) and by the GPUI shell.
 [lib]
 name = "quasar_client_core"
-crate-type = ["lib", "staticlib", "cdylib"]
-
-# A tiny binary that drives `uniffi-bindgen` against this crate's own proc-macro metadata.
-# Run as `cargo run --features cli --bin uniffi-bindgen -- …` (see scripts/build/build-ios-core.sh).
-# This is the canonical proc-macro-mode bindgen entrypoint — it pins the generator to the
-# exact `uniffi` version this crate links, so a global `uniffi-bindgen` cannot drift from it.
-[[bin]]
-name = "uniffi-bindgen"
-path = "src/bin/uniffi_bindgen.rs"
-required-features = ["cli"]
 
 [lints]
 workspace = true
 
 [features]
-# `cli` builds the `uniffi-bindgen` helper binary (pulls in uniffi's bindgen tooling). Off by
-# default so a plain `cargo build` / `cargo test` of the library stays lean.
-cli = ["uniffi/cli"]
-
 # The control-plane HTTP transport (`control_http`): a blocking `reqwest` client built over the
 # core's own trust policy (`tls_pin`), redirect rule (`server_url::is_allowed_redirect`) and
 # plain-HTTP gate, plus the certificate review a server is added with. For Rust shells and the
-# harness; the UniFFI shells bring their own transport through `FfiHttpTransport`.
+# harness.
 http-client = ["dep:reqwest"]
 
 # The library's artwork (`artwork`): which image a tile shows, at which `?w=`, and the cache that
@@ -52,6 +35,9 @@ artwork = ["http-client", "dep:image"]
 # harness built `--release` for measurement runs must still build. It never reaches a shipped app:
 # nothing but the harness and that debug-only shell feature turns it on.
 fake-engine = []
+# The browser build's worker threads (`crate::thread` over `wasm_thread`, #23). Only meaningful on
+# wasm32 built with atomics and shared memory (`shells/photon-web`); compiles nothing elsewhere.
+web-threads = ["dep:wasm_thread"]
 
 # NCR-05 GStreamer candidate: the Apple engine on macOS, and on iOS and tvOS over the official
 # GStreamer XCFramework's static archive (the same adapter; on iOS and tvOS its plugins are
@@ -81,7 +67,15 @@ gstreamer-macos = [
     "dep:gst-rtp",
 ]
 
-# tvOS only: register Photon's patched `applemedia` (linked by scripts/build/build-tvos-core.sh from
+# TEST-ONLY, never in a shipped app: with `PHOTON_TEST_HOLD_CLIENT_REBUILD_S=N` set, the GStreamer
+# engine holds its own move to new peer connections (the host-ICE-lost rule and the video ladder's
+# `RecoveryExhausted`) for N s after the video peer's media stopped, so a lab test can watch what the
+# host does first. Without this feature the variable is never read. Needs `gstreamer-macos` or
+# `gstreamer-linux` to compile anything; refused in builds without debug assertions (`src/lib.rs`).
+# The shell's `test-hold-rebuild` passes it through and refuses it the same way.
+test-hold-rebuild = []
+
+# tvOS only: register Photon's patched `applemedia` (linked by shells/photon/apple-mobile/build.sh from
 # scripts/build/build-gstreamer-patched-tvos.sh) instead of the official framework's stock plugin.
 tvos-patched-applemedia = ["gstreamer-macos"]
 
@@ -126,11 +120,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 regress = "0.11.1"
 thiserror = "2"
-uniffi = { version = "0.31" }
 
 # Types the generated OpenAPI models (`api::generated`, Track A3) render `format: uuid` and
 # `format: date-time` fields as. Pure-Rust, no system deps; both carry `serde` so the models
-# round-trip on the wire. Converted to `String` at the UniFFI boundary (see `control`/`ffi`).
+# round-trip on the wire. Converted to `String` where a shell needs one.
 uuid = { version = "1", features = ["serde", "v4"] }
 # Wipes the passwords a change carries when the policy drops them (P06-097). Already in the
 # graph through rustls; pure Rust, no default features needed.
@@ -311,8 +304,28 @@ wayland-backend = { version = "0.3", optional = true, features = ["client_system
 wayland-protocols = { version = "0.32", optional = true, features = ["client"] }
 libc = { version = "0.2", optional = true }
 
+# --- the browser build (wasm32-unknown-unknown, #23) -------------------------------------------
+# `crate::timing`'s clock (`performance.now()` / `Date.now()`), and the browser's entropy for
+# `ring` (rustls, always compiled for `tls_pin`) and `uuid`, plus the browser clock rustls-pki-types
+# reads. Nothing here is compiled for any native target. The browser is the only wasm target:
+# WASI is not supported (it has std's clock and threads, and none of these crates' browser APIs).
+[target.'cfg(target_family = "wasm")'.dependencies]
+web-time = "1"
+getrandom02 = { package = "getrandom", version = "0.2", features = ["js"] }
+getrandom04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
+uuid = { version = "1", features = ["js"] }
+# `crate::thread`: Web Worker threads over shared memory (the version `gpui_web` uses), feature
+# `web-threads` only: the crate needs nightly features (a build with atomics, `shells/photon-web`).
+wasm_thread = { version = "0.3", features = ["es_modules"], optional = true }
+# `crate::logging` writes to the browser console there (stderr goes nowhere).
+web-sys = { version = "0.3", features = ["console", "Window"] }
+wasm-bindgen = "0.2"
+ring = { version = "0.17", features = ["wasm32_unknown_unknown_js"] }
+rustls-pki-types = { version = "1", features = ["web"] }
+
+# `build.rs` generates `core::ui`'s action registry from `design/semantics.json`.
 [build-dependencies]
-uniffi = { version = "0.31", features = ["build"] }
+serde_json = "1"
 
 # Test-only: an in-process TLS server with a self-signed certificate, so the signaling connect's
 # trust decisions are asserted against a real handshake rather than against a mocked verifier

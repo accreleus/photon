@@ -7,7 +7,7 @@
 //! [`super::spatial`] (where an arrow moves focus) and [`super::ui_input`] (a pad's presses as UI
 //! input). This file only connects them to the model.
 
-use std::time::{Duration, Instant};
+use quasar_client_core::timing::{Duration, Instant};
 
 use quasar_client_core::player::{AuthenticationState, LibraryState};
 use uuid::Uuid;
@@ -107,11 +107,15 @@ impl AppModel {
     /// Go to `route`; focus follows to its nav item, so the keyboard stays inside the frame and
     /// a second press of the same shortcut does nothing new. Returns whether the route changed
     /// (not when the frame is not on screen, or `route` is already the one on screen).
+    ///
+    /// What is over the page closes, whether the route changes or not: the account menu, and the
+    /// palette (a Go shortcut pressed under it goes there as picking its row does, issue #90).
     pub fn navigate(&mut self, route: Route) -> bool {
         if !self.frame_showing() {
             return false;
         }
         self.account_menu = false;
+        self.library.palette = None;
         // A frame that came back (a session ended) since the last publish is followed first, so
         // its return handling cannot run after this route change and undo its focus.
         self.follow_frame();
@@ -133,8 +137,19 @@ impl AppModel {
     /// Back one route (⌘[, Escape, a controller's B, the bar's back button). Returns whether
     /// there was one.
     pub fn go_back(&mut self) -> bool {
+        // The on-screen keyboard is modal over every screen (including the palette when opened on
+        // its search field): Back closes it first, before the palette and before history.
+        if self.keyboard_open() {
+            self.keyboard_input(super::keyboard::Input::Close);
+            return true;
+        }
         // Couch mode's prompt over Home is the top layer: Back closes it.
         if self.couch_prompt_back() {
+            return true;
+        }
+        // The palette is the top layer over the frame: Back closes it, whatever has focus (a Go
+        // shortcut or a click can leave it drawn with its field unfocused, issue #90).
+        if self.escape_palette() {
             return true;
         }
         // The launch options panel is the top layer: Back (Escape, B) closes it first.
@@ -182,6 +197,10 @@ impl AppModel {
         let before = self.route();
         let moved = self.frame_showing() && self.history.forward();
         if moved {
+            // A page change closes the palette, as a Go shortcut does (#90).
+            if self.palette_open() {
+                self.close_palette();
+            }
             self.focus_nav();
             self.route_changed(before);
         }
@@ -212,6 +231,21 @@ impl AppModel {
             },
             Route::Library,
         );
+    }
+
+    /// Whether `route` is still one the frame can show: not a game page whose app has left the
+    /// loaded library (what [`Self::prune_history`] drops).
+    pub(super) fn route_in_library(&self, route: Route) -> bool {
+        let Route::Game(app_id) = route else {
+            return true;
+        };
+        let Some(runtime) = self.runtime() else {
+            return true;
+        };
+        match &runtime.snapshot().state.library {
+            LibraryState::Ready { items, .. } => items.iter().any(|item| item.id == app_id),
+            _ => true,
+        }
     }
 
     /// Start a fresh history on [`START_ROUTE`]: a new server, a new sign-in.
@@ -332,6 +366,13 @@ impl AppModel {
     /// element, and the automation driver's click on a frame element. Refused for an id the frame
     /// does not draw now.
     pub fn activate(&mut self, id: &str) -> Result<(), String> {
+        // A Play pressed here: its Cancel gives focus back to the control pressed (#106).
+        let pressed = super::game::pressed_control(id);
+        self.pressing_play(Some(pressed), |model| model.activate_element(id))
+    }
+
+    /// [`Self::activate`], the press itself.
+    fn activate_element(&mut self, id: &str) -> Result<(), String> {
         // The HUD's chords and menu items: not elements on the screen (`model::session_hud`).
         match id {
             elements::HUD_SUMMON => return self.hud_summon(),

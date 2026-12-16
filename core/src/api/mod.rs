@@ -39,7 +39,7 @@
 //!
 //! The control-plane client ([`crate::control`]) is built over the subset of these types
 //! re-exported below; the `uuid::Uuid` / `chrono::DateTime<Utc>` typing they carry is
-//! internal to the core and converted to `String` at the UniFFI boundary.
+//! internal to the core and converted to `String` where a shell needs one.
 
 // `generated.rs` is a generated artifact (`cargo typify` + `scripts/codegen/postprocess-api.py`, both run
 // by `scripts/codegen/gen-api.sh`). It is rustfmt-clean but is not written to the workspace clippy lint
@@ -59,7 +59,7 @@ pub use generated::{
     ProfilesResponse, ProfilesResponseConfidence, Role, Session, SessionEnvelope, SessionList,
     SessionState, SignalingCoords, SignalingEnvelope, StatsRequest, StatsRequestClient,
     StatsRequestSamplesItem, StatsRequestSamplesItemClientHealth, Stream, StreamExternalOwner,
-    Transport, TransportOptions, User,
+    Transport, TransportOptions, TransportPreference, User,
 };
 
 #[cfg(test)]

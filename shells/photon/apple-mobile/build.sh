@@ -29,7 +29,7 @@
 # --fake-engine (debug only): every player is built with core's fake engine instead (loader steps,
 # then synthetic frames, no network), for the `launch` seed. GStreamer is not linked.
 #
-# Rust: the stable toolchain (Photon's pinned 1.96.0 has no iOS/tvOS std installed on the build
+# Rust: the stable toolchain (Photon's pinned 1.100.0 has no iOS/tvOS std installed on the build
 # Mac; the tvOS targets are tier 2 with a prebuilt std on current stable). Needs xcodegen.
 # Output: apple-mobile/xcode/build/<platform>/Build/Products/{Debug,Release}-<sdk>/Photon.app
 # (--device: xcode/build/<platform>-device/Build/Products/{Debug,Release}-<iphoneos|appletvos>/Photon.app)
@@ -101,7 +101,7 @@ else
   features+=(media)
   # The official distribution is one monolithic archive, not separate Unix libraries. These
   # pkg-config descriptors describe that archive to the GStreamer and GLib sys crates, without
-  # Homebrew (as scripts/build/build-tvos-core.sh does). The staticlib does not bundle it: the app
+  # Homebrew (as the retired Swift tvOS build did). The staticlib does not bundle it: the app
   # links it below.
   pc="$root/build/tvos-deps/pkgconfig-$target"
   mkdir -p "$pc"
@@ -123,15 +123,16 @@ PCFILE
     candidate="$root/build/tvos-deps/photon-applemedia/$applemedia_slice/libphotonapplemedia.a"
     [ -f "$candidate" ] && patched="$candidate"
   fi
-  # What libGStreamer.a's objects need from the SDK (the list the Swift tvOS shell linked, plus
+  # What libGStreamer.a's objects need from the SDK (the list the retired Swift tvOS shell linked, plus
   # OpenGLES for the archive's GL plugin, which the stock plugin registry pulls in).
   sdk_libs="-framework AVFoundation -framework AudioToolbox -framework CoreAudio -framework CoreMedia -framework CoreVideo -framework VideoToolbox -framework OpenGLES -framework UIKit -lc++ -lz -liconv -lresolv $platform_libs"
   media_ldflags="-L$gst -lGStreamer $sdk_libs"
-  # Cargo also builds core's `cdylib` (its UniFFI crate type) as a dependency, and that dylib is
-  # linked for real: give its link the same SDK libraries, or it fails on CoreMedia's symbols.
-  # Nothing here ships: the app links the staticlib.
+  # Core used to be built as a `cdylib` too (its UniFFI crate type), whose link needed these SDK
+  # libraries; that crate type is gone. The flags are kept for any other link step Cargo runs here
+  # (not re-verified on a device or simulator after the UniFFI removal). Nothing here ships: the
+  # app links the staticlib.
   # With the patched applemedia, core registers it under its renamed entry point
-  # (`gst_plugin_photonapplemedia_register`), so that dylib's link needs the archive as well.
+  # (`gst_plugin_photonapplemedia_register`), so such a link needs the archive as well.
   link_args=""
   [ -n "$patched" ] && link_args="-C link-arg=$patched"
   for flag in $sdk_libs; do link_args="$link_args -C link-arg=$flag"; done
@@ -156,12 +157,28 @@ fi
   ${cargo_args[@]+"${cargo_args[@]}"} ${feature_args[@]+"${feature_args[@]}"})
 mkdir -p "$here/xcode/lib/$platform"
 cp "$here/../target/$target/$profile/libphoton_mobile.a" "$here/xcode/lib/$platform/"
+# The bundle's versions (project.yml): CFBundleShortVersionString is core's MAJOR.MINOR.PATCH,
+# CFBundleVersion BUILD_NUM (the CI run number) else 1, and PhotonBuildVersion the full
+# version, pre-release included, which App Store Connect would refuse in either Apple key.
+build_version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/core/Cargo.toml" | head -1)"
+[ -n "$build_version" ] || { echo "build.sh: no version in core/Cargo.toml" >&2; exit 1; }
+marketing_version="${build_version%%[-+]*}"
+bundle_build="${BUILD_NUM:-1}"
+for v in "$marketing_version" "$bundle_build"; do
+  if ! [[ "$v" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+    echo "build.sh: '$v' is not a bundle version App Store Connect accepts (up to three integers)" >&2
+    exit 1
+  fi
+done
+version_args=(MARKETING_VERSION="$marketing_version" CURRENT_PROJECT_VERSION="$bundle_build"
+  PHOTON_BUILD_VERSION="$build_version")
+echo "==> Version: $build_version (CFBundleShortVersionString $marketing_version, CFBundleVersion $bundle_build)"
 cd "$here/xcode"
 xcodegen generate --quiet
 if [ "$device" = 0 ]; then
   xcodebuild -project PhotonMobile.xcodeproj -scheme "$scheme" -configuration "$configuration" \
     -sdk "$sdk" -arch arm64 -derivedDataPath "build/$platform" CODE_SIGNING_ALLOWED=NO \
-    PHOTON_MEDIA_LDFLAGS="$media_ldflags" build -quiet
+    PHOTON_MEDIA_LDFLAGS="$media_ldflags" "${version_args[@]}" build -quiet
   app="$here/xcode/build/$platform/Build/Products/$configuration-$sdk/Photon.app"
   echo "built: $app ($(du -sh "$app" | cut -f1); executable $(du -h "$app/Photon" | cut -f1))"
   exit 0
@@ -238,7 +255,8 @@ xcodebuild -project PhotonMobile.xcodeproj -scheme "$scheme" -configuration "$co
   -destination "$destination" -derivedDataPath "build/$platform-device" \
   -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
   CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM="$team" \
-  PRODUCT_BUNDLE_IDENTIFIER="$bundle_id" PHOTON_MEDIA_LDFLAGS="$media_ldflags" build -quiet
+  PRODUCT_BUNDLE_IDENTIFIER="$bundle_id" PHOTON_MEDIA_LDFLAGS="$media_ldflags" \
+  "${version_args[@]}" build -quiet
 app="$here/xcode/build/$platform-device/Build/Products/$configuration-$sdk/Photon.app"
 echo "built: $app ($(du -sh "$app" | cut -f1); executable $(du -h "$app/Photon" | cut -f1))"
 [ "$install" = 1 ] || exit 0

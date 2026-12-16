@@ -75,8 +75,12 @@ fn rig(tap_blurs: bool) -> Rig {
     let handle = cx
         .open_window(size(px(WIDTH), px(HEIGHT)), move |_, app: &mut App| {
             let mut actions = Actions::inert();
-            actions.submit_address =
-                Rc::new(move |_: &mut Window, _: &mut App| count.set(count.get() + 1));
+            // Continue is a kit button: its press reaches the model as its element id.
+            actions.activate = Rc::new(move |id: &str, _: &mut Window, _: &mut App| {
+                if id == photon::elements::ADD_SERVER_SUBMIT {
+                    count.set(count.get() + 1);
+                }
+            });
             let ui = Ui {
                 actions,
                 focus: Focus::new(app),

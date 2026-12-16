@@ -205,7 +205,7 @@ stable identity do not have any of this. The `PHOTON_DEV_*` sign-in touches no s
   decision.
 
 Real-Keychain round trip (debug build, `.dev` services only, every item deleted at the end):
-`cargo +1.96.0 test --locked --test keychain -- --ignored --test-threads=1`. It also runs
+`cargo +1.100.0 test --locked --test keychain -- --ignored --test-threads=1`. It also runs
 `--forget-dev-keychain`'s deletion, which removes every `.dev` item the test binary may delete;
 items the app created are refused to it (-25244), left and reported.
 
@@ -507,7 +507,7 @@ MacBook Pro).
 
 ```sh
 cd shells/photon
-cargo +1.96.0 build --locked   # target/debug/photon
+cargo +1.100.0 build --locked   # target/debug/photon
 ./target/debug/photon          # closing the window quits (and ends any session first)
 ```
 
@@ -594,7 +594,7 @@ Photon.app with its media probe, and the offline e2e plans (`smoke-offline`, `fa
 run by `photon-e2e` (`e2e/README.md`) against an `automation,fake-engine` Photon.app in a real
 window, each bundle's path printed; with no GUI session that step says SKIPPED (`--no-e2e` skips
 it). Needs the Metal toolchain (`xcodebuild -downloadComponent
-MetalToolchain`) and Rust 1.96.0. CI's `photon-macos` job runs the same script (manual dispatch).
+MetalToolchain`) and Rust 1.100.0. CI's `photon-macos` job runs the same script (manual dispatch).
 
 ### Dev sign-in (debug builds only)
 
@@ -608,7 +608,7 @@ PHOTON_DEV_API=https://<server>:<port> \
 PHOTON_DEV_TOKEN=<bearer token> \
 PHOTON_DEV_TLS_SHA256=<sha-256 of the server's leaf, from your own openssl s_client; self-signed servers only> \
 PHOTON_DEV_APP_ID=<app uuid, optional: launched once the library loads> \
-./target/debug/photon          # after `cargo +1.96.0 build --locked`
+./target/debug/photon          # after `cargo +1.100.0 build --locked`
 ```
 
 The certificate is reviewed through the same core path as the add-server screen and pinned only
@@ -625,7 +625,7 @@ compiles it out unless `debug_assertions` is on: in a release build `enabled()` 
 `false` and the variable's name is not in the binary. Check it:
 
 ```sh
-cargo +1.96.0 build --locked --release
+cargo +1.100.0 build --locked --release
 strings target/release/photon | grep -c PHOTON_INPUT_TRACE   # 0
 strings target/debug/photon   | grep -c PHOTON_INPUT_TRACE   # non-zero (after a debug build)
 ```
@@ -640,7 +640,7 @@ carries it. The dev bundle (profile `dev-app`, `debug_assertions` on) can:
 D=$(mktemp -d)   # a private (0700) directory for the socket
 scripts/build/photon-macos-app.sh --features automation --run -- --automation "$D/pilot.sock"
 # or, unbundled:
-cd shells/photon && cargo +1.96.0 run --locked --features automation -- --automation "$D/pilot.sock"
+cd shells/photon && cargo +1.100.0 run --locked --features automation -- --automation "$D/pilot.sock"
 ```
 
 The app starts as usual and also serves newline-delimited JSON on that Unix socket. Who can open
@@ -904,7 +904,7 @@ have. Energy is the kernel's per-task estimate (`energy_mw`), not a power meter.
 ### Running the soak
 
 ```sh
-cd shells/photon && cargo +1.96.0 build --locked -p photon-e2e
+cd shells/photon && cargo +1.100.0 build --locked -p photon-e2e
 ./target/debug/photon-e2e run soak-offline-short     # about 6 min
 ./target/debug/photon-e2e run soak-offline           # about 40 min; by hand
 PHOTON_SOAK=1 scripts/check/check-photon-macos.sh    # the gate, with the short soak in step 7
@@ -1025,7 +1025,7 @@ Two dev-only pieces let the whole app run on one Mac with no Quasar and no netwo
 Run it (from the repository root; the fake prints one JSON line, which becomes the dev sign-in):
 
 ```sh
-(cd shells/photon && cargo +1.96.0 build --locked -p fake-quasar)
+(cd shells/photon && cargo +1.100.0 build --locked -p fake-quasar)
 shells/photon/target/debug/fake-quasar > "$TMPDIR/fake-quasar.json" &
 until [ -s "$TMPDIR/fake-quasar.json" ]; do sleep 0.2; done
 eval "$(python3 -I -c 'import json, sys; print("export PHOTON_DEV_API=%(api)s PHOTON_DEV_TOKEN=%(token)s PHOTON_DEV_TLS_SHA256=%(tls_sha256)s" % json.load(open(sys.argv[1])))' "$TMPDIR/fake-quasar.json")"
@@ -1071,8 +1071,9 @@ timings.
 
 The web client's launch screen (`SessionLoader.tsx`, `loaderPhases.ts`, `launchStall.ts`,
 `gettingReady.ts`, `launchProgress.ts`, `capacityRetry.ts`, `sessionFailure.ts`, `libraryGrid.ts`'s
-`presentLaunchError`). Every rule is in `model/loader.rs` (pure, on a clock passed in, unit-tested
-with the web client's cases in `loader_tests.rs`); `model/loading.rs` follows the launch on the
+`presentLaunchError`). Every rule is in core's session presentation model,
+`core/src/session_view/loader.rs` (pure, on a clock passed in, unit-tested with the web client's
+cases in `loader_tests.rs` beside it; the shell reaches it as `model::loader`); `model/loading.rs` follows the launch on the
 model's clock and holds the toast and the card; `loader_view.rs` draws them.
 
 - **Signals, not prose.** The four steps are core's `LaunchProgress` (`ActiveSession::progress`):
@@ -1130,7 +1131,16 @@ model's clock and holds the toast and the card; `loader_view.rs` draws them.
 - **Cancel** (the loader's button, Escape, a controller's B; the pilot's `end_session`): always-stop
   (core's launch cancel, then `Stop`, so a session the server created meanwhile is deleted too).
   Works from the press, before core's first publish. The loader goes at once and the frame comes
-  back on the game's page with Play focused; the cancelled session ending later moves nothing.
+  back where the launch was pressed (the model keeps the route it was pressed on and the control
+  that launched it, from the press through a press waiting for a cancelled session to end, #106):
+  from the game's page, that page with Play focused; from a library, search or More like this
+  tile, that tile (its Play is drawn only on a focused or hovered tile); from Home, its Play or
+  the tile; from a controller's X, the tile or stage it was pressed on, or the game page's Play;
+  from My sessions' Resume, that row's Resume while the row is still there; from the palette's
+  ⌘Return, the page under the palette (closed), focus on its lit nav item unless that page
+  remembers a tile. A game page whose game left the library meanwhile is not brought back: the
+  frame stays where the history fell back to, focus on a control drawn there (what the page
+  remembers, else its lit nav item). The cancelled session ending later moves nothing.
   Play pressed while it is still ending shows the loader and launches once it has gone.
 - **A sign-out or another server** drops every launch, toast and card.
 - **Refusals** are toasts over the page (design language §3.2 Toast: level 2, 384 pt wide, the
@@ -1388,8 +1398,10 @@ the drawing in `hud_view.rs`.
 
 U9: what happens around the stream, from the web client's Home and session page (`AppHomeNext`'s
 live session and Resume, `SessionPage`'s resume, takeover and host-lost screens, `sessionRuntime`'s
-mint retry budget, `sessionSummary.ts` and `home/panels.tsx`). Every rule is in `model/lifecycle.rs`
-(GPUI-free, unit-tested in `lifecycle_tests.rs`), followed on the model in `model/session_life.rs`
+mint retry budget, `sessionSummary.ts` and `home/panels.tsx`). Every rule is in core's session
+presentation model, `core/src/session_view/lifecycle.rs` (pure, unit-tested in `lifecycle_tests.rs`
+beside it); `model/lifecycle.rs` re-exports them and maps each state and card action to its control.
+They are followed on the model in `model/session_life.rs`
 (`life_tests.rs`); the view draws the cards (`loader_view::failure`), the rejoin alert
 (`hud_view`) and the summary (`loader_view::summary`). Every state has a name (`state.life` in the
 pilot) and names the control focus goes to in it.
@@ -1403,8 +1415,9 @@ pilot) and names the control focus goes to in it.
   session (core's `ReattachTo`: the record is read again, then a fresh token from
   `POST /v1/sessions/{id}/signaling-token`, and no second launch), under the U7 loader. Its
   Cancel (Escape, B) lets go on this Mac only (core's `Detach`: media and input torn down, no
-  `DELETE`), back on the game's page: a stray Escape never ends a game running for an hour; ending
-  it is End session's. Two live sessions: Home offers the newest, a game page its own. A session
+  `DELETE`), back where it was pressed (Home's Continue playing, the game's page, or My sessions'
+  Resume), where it can still be continued: a stray Escape never ends a game running for an hour; ending it is End
+  session's. Two live sessions: Home offers the newest, a game page its own. A session
   whose stop core confirmed (`Stopped`) is not offered again from a list read before it; a fresh
   list from the server that still lists it wins. The list is asked for again every 30 s while Home
   or a game page is on screen and the window is key (the web client reads it once per visit;
@@ -2025,10 +2038,10 @@ The look, motion and layout follow `docs/spec/photon-design-language.md` (on the
   HUD).
 
   **Determinism.** The Gaussian weights are computed on the CPU and handed to the shader, and the
-  glass library is compiled with fast math off, so GPUs differ only in rounding. Screens that draw
-  blurred glass (the renderer writes their names to `glass.list` beside the PNGs) are compared
-  with ±1 per channel by the gate and the regen script (`photon-snapshots --near-pixels`); every
-  other screen stays byte-exact. The renderer prints the GPU and macOS version it drew on.
+  glass library is compiled with fast math off, so GPUs differ only in rounding. Every screen is
+  compared with ±1 per channel by the gate and the regen script (`photon-snapshots --near-pixels`):
+  glass rounds apart most, but plain screens' antialiasing can move a pixel by one level too. The
+  renderer still lists the glass screens in `glass.list`. The renderer prints the GPU and macOS version it drew on.
 
   Neither path needed a toolkit change, so nothing goes upstream for it; the fork's custom-draw
   hook is the upstream contract this relies on. Increase Contrast or Reduce Transparency: no blur,
@@ -2297,7 +2310,7 @@ Every screen from fixed state to a PNG, with no real server and no window server
 
 ```sh
 cd shells/photon
-cargo +1.96.0 run --locked --features snapshots --bin photon-snapshots
+cargo +1.100.0 run --locked --features snapshots --bin photon-snapshots
 # options: -- --out DIR      (default ../../docs/evidence/gpui-screens)
 #          -- --only NAME    (substring of a fixture or file name: --only sign-in-empty draws
 #                             both themes, --only sign-in-empty-light the light one; naming a
@@ -2305,8 +2318,9 @@ cargo +1.96.0 run --locked --features snapshots --bin photon-snapshots
 #          -- --all-light    (light for every screen, not only the key screens)
 #          -- --list         (print the file names a run writes, drawing nothing)
 #          -- --same-pixels A.png B.png   (exit 0 when the two decode to the same pixels)
+#          -- --near-pixels A.png B.png   (the same within ±1 per channel: the gate's comparison)
 
-# the committed set, keeping origin/develop's bytes for every PNG whose pixels did not change:
+# the committed set, keeping the base ref's bytes for every PNG within ±1 per channel of it:
 scripts/dev/photon-snapshots-regen.sh        # from the repo root; PHOTON_SNAPSHOT_BASE=<ref>
 ```
 
@@ -2321,25 +2335,26 @@ draws the full set, every screen dark and light, into a temporary directory and 
 deterministic: a screen drawn twice is the same file, which the gate checks on a few screens.
 `scripts/dev/photon-snapshots-regen.sh` renders the committed set into the directory, removes
 what is no longer drawn, and puts back the base ref's bytes for every PNG whose decoded pixels
-equal the base's, so a regeneration changes only the screens that changed.
+are within ±1 per channel of the base's, so a regeneration changes only the screens that changed.
 
-**Glass screens** compare with a tolerance. A screen that draws blurred glass (the renderer lists
-them in `glass.list` beside the PNGs it writes) may move by one level per channel on another
-GPU, so the gate accepts it when `photon-snapshots --near-pixels` (±1 per channel) holds and the
-regen script keeps the base's bytes then; every other screen stays byte-exact. Each run prints
+**Screens compare with a tolerance.** Any screen may move by one level per channel on another GPU
+(blurred glass most, the renderer lists those in `glass.list`; plain screens' antialiasing too: on
+2026-12-06 two library screens drawn on an M4 Pro differed from the committed set by one pixel), so
+the gate accepts it when `photon-snapshots --near-pixels` (±1 per channel) holds and the regen
+script keeps the base's bytes then. Each run prints
 `photon-snapshots: drawing on GPU …, macOS …` on stderr, so a log says what drew it.
 
 Regenerate the whole set, never a few: `scripts/check/check-photon-macos.sh` (step 4) renders
 every screen dark and light into a temporary directory (the count must be `--list --all-light`'s,
 every PNG 1400 px tall at its window's width, every dark file with its light one, session
 surfaces identical in both), draws four screens again and requires byte-identical files, and
-then checks the committed set in `docs/evidence/gpui-screens` by byte comparison with that
-render: every committed PNG must be byte-identical to the file the renderer draws now (a glass
-screen: within ±1 per channel, above; a
-mismatch names the file: regenerate snapshots), a committed PNG the renderer no longer draws
+then checks the committed set in `docs/evidence/gpui-screens` against that render: every
+committed PNG must be byte-identical to the file the renderer draws now or within ±1 per channel
+of it (above; a mismatch names the file: regenerate snapshots), a committed PNG the renderer no longer draws
 fails, and so does a key screen (`--list`: every screen dark, the key screens light) that is not
 committed. A code change that alters no screen therefore needs no snapshot commit; one that alters
-a screen fails until the set is regenerated. The renders are byte-deterministic on the gate's Mac;
+a screen fails until the set is regenerated. The tolerance has a cost: a deliberate change of one
+level per channel (a 1/255 colour or alpha tweak) passes unnoticed and is not re-committed. The renders are byte-deterministic on the gate's Mac;
 a macOS release that changes the encoder's bytes shows as every file mismatching, and the answer
 is the same regeneration.
 
@@ -2366,7 +2381,7 @@ both passes, the ring from the start: Home's Play; a Highlights tile with the st
 library tile; the game page's Play; Leave Couch mode; the on-screen keyboard over the sign-in, on
 its masked password). The
 lifecycle fixtures (U9) each show a named state with the ring on the control it names: `home-continue-playing` and `game-continue-playing` (a session left running, the ring on Continue playing), the cards `lifecycle-taken-over` (Take back), `lifecycle-host-lost` (Back to library) and `lifecycle-rejoin-expired` (Launch again), the rejoin alert with its time left (`lifecycle-rejoining`: the picture still moving; `lifecycle-rejoining-dropped`: it stopped), and the end summary over Home (`frame-summary`: the ring on its Dismiss, where focus lands; `frame-summary-focus`: on Play, moved away from it). The loader
-fixtures go through the loader's own rules on a fixed clock (`model::loader::Loader`): each step of
+fixtures go through the loader's own rules on a fixed clock (`quasar_client_core::session_view::loader::Loader`): each step of
 the track, Steam's shaders at 42 % while Rally Forever boots, the transport stall at 12.5 s (its Details closed and open), the
 capacity wait's countdown, and the failure card of a boot that never presented with fake-quasar's
 log tail, its Details closed (the ring on Try again) and open (the ring on Copy details); the toasts are a `no_host_available` error with Try again (closed and open Details) a `host_not_ready` info toast and a `home_host_unavailable` warning (`frame-toast-warning`); `add-server-unreachable` says the plain sentence with the socket error under Details (closed and open). The Home fixtures go through the model's own rules
@@ -2447,11 +2462,11 @@ the socket's round trip, half-close and refusals). Only `--features automation,f
 `tests/offline_stack.rs` (Offline (fake) stack, above). The model tests and these build
 only on a Mac; CI runs them only in the `photon-macos` job (`scripts/check/check-photon-macos.sh`).
 
-`cargo +1.96.0 test --locked --features snapshots --test keyboard` runs the keyboard checks;
+`cargo +1.100.0 test --locked --features snapshots --test keyboard` runs the keyboard checks;
 `--test capture` the capture checks (click-to-capture, ⌃⌥⇧Z, Escape, Cmd-Q while captured, Tab
 and Return while released, and the storage screens' Tab, Space and Escape while released), each event routed through `GameInput` before GPUI as the monitor
 does;
-`cargo +1.96.0 test --locked --lib` the app model's wiring, the runtime's threading and storage;
+`cargo +1.100.0 test --locked --lib` the app model's wiring, the runtime's threading and storage;
 `--test video_layer` the per-player video layer.
 
 ## Dependencies
@@ -2465,8 +2480,8 @@ holds the single commit. That makes the lock file the pin, so every command abov
 with `cargo tree --locked -i sotf-gpui-toolkit-gpui` (one entry) and `cargo tree --locked -d`.
 Bump with `cargo update -p sotf-gpui-toolkit-gpui`, a deliberate lock change.
 
-The kit rev is the newest commit that builds on Rust 1.96.0 (CI's pin); later commits use
-`Option::map_or_default`, stable only from 1.97. The toolkit's `[patch.crates-io] block` entry is
+The kit rev was the newest commit that built on Rust 1.96.0, CI's pin before 1.100.0; later commits
+use `Option::map_or_default`, stable only from 1.97. The toolkit's `[patch.crates-io] block` entry is
 copied, because patches do not propagate through git dependencies.
 
 `gpui_macos` itself is vendored (`third_party/gpui_macos`, through `[patch]`) at the locked

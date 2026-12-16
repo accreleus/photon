@@ -887,7 +887,7 @@ impl Rig {
     }
 
     /// Like `Rig::new`, but the `Player` is armed with `expect_shell_surface` — the real shell's
-    /// own construction path (`FfiPlayer::new`), which waits for the shell to call
+    /// own construction path, which waits for the shell to call
     /// `attach_surface` before ever issuing `Attach`. `Rig::new`'s plain construction instead
     /// matches every direct `Player::new` caller that is not a shell (`quasar-harness` included):
     /// an explicitly headless, already-final `NativeSurface`, attaching on the spot — see
@@ -899,8 +899,8 @@ impl Rig {
         let cancel_on_launch = control.cancel_on_launch.clone();
         let gate = control.session_gate.clone();
         let runtime = CandidateRuntime {
-            // The real shell's placeholder (`NativeSurface::headless(1, 1)`, see
-            // `ffi_player.rs`'s `FfiPlayer::new`) rather than `with_candidate`'s deliberately-
+            // The real shell's placeholder (`NativeSurface::headless(1, 1)`)
+            // rather than `with_candidate`'s deliberately-
             // sized one — distinguishing the two is the whole point of this rig.
             surface: NativeSurface::headless(1, 1),
             clock: Arc::new(SystemMeasurementClock::new()),
@@ -2112,6 +2112,56 @@ fn a_transient_drop_restarts_ice_instead_of_re_minting_a_token() {
 }
 
 #[test]
+fn a_mint_refused_while_the_control_plane_restarts_leaves_no_problem_once_it_plays_on() {
+    // #67: the re-attach's first signaling mint answered `503 agent_not_connected` (the agent
+    // had not re-registered yet); the retry worked and the stream played on, but the 503 stayed
+    // up as the player's problem for the rest of the session.
+    let mut control = running_control();
+    control.sessions.clear();
+    control
+        .sessions
+        .extend((0..40).map(|_| Ok(record(ServerSessionState::Running))));
+    let armed = control.armed.clone();
+    let mut rig = Rig::signed_in(control);
+    rig.play();
+    rig.media.emit([CandidateEvent::Disconnected]);
+    rig.tick(2_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reattaching);
+    armed.lock().unwrap().mint = Some(ControlFailure::Other {
+        message: "server error 503 (agent_not_connected)".into(),
+        retryable: true,
+        retry_after_secs: None,
+    });
+    rig.tick(2_600);
+    assert!(armed.lock().unwrap().mint.is_none(), "the mint consumed it");
+    assert_eq!(
+        rig.problem_kind(),
+        Some(ProblemKind::Control),
+        "reported while it is the latest word"
+    );
+    rig.tick(2_700);
+    if rig.phase() == PlaybackPhase::Reattaching {
+        assert_eq!(
+            rig.problem_kind(),
+            Some(ProblemKind::Control),
+            "an answered poll does not clear it while the re-attach is pending"
+        );
+    }
+    let mut step = 3_000;
+    while rig.phase() == PlaybackPhase::Reattaching && step < 60_000 {
+        rig.tick(step);
+        step += 500;
+    }
+    rig.media.emit_playing();
+    for _ in 0..6 {
+        rig.tick(step);
+        step += 1_000;
+    }
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    assert_eq!(rig.problem_kind(), None, "the answered poll clears it");
+}
+
+#[test]
 fn a_full_drop_mints_a_fresh_token_and_reattaches() {
     let mut rig = Rig::signed_in(running_control());
     rig.play();
@@ -3057,6 +3107,30 @@ fn a_terminal_record_with_host_lost_detail_schedules_nothing() {
     assert_eq!(session.next_attempt_at_ms, None);
 }
 
+/// The offline reaper's row (`failed`, `state_detail: host_lost`, its reason in `error_message`,
+/// no `failure_code`) is a lost host, not a generic server failure: the host-lost card must fire
+/// against a real server, and it said so only in the detail.
+#[test]
+fn a_reaped_session_is_reported_as_a_lost_host_with_the_servers_words() {
+    let control = running_control();
+    let armed = control.armed.clone();
+    let mut rig = Rig::signed_in(control);
+    rig.play();
+    armed.lock().unwrap().session_reads = [Ok(SessionRecord {
+        state_detail: Some("host_lost".into()),
+        error_message: Some("host stopped sending heartbeats".into()),
+        ..record(ServerSessionState::Failed)
+    })]
+    .into();
+    rig.tick(2_000);
+    let problem = rig.player.state().problem.clone().expect("a problem");
+    assert_eq!(problem.kind, ProblemKind::HostLost);
+    assert_eq!(problem.message, "host stopped sending heartbeats");
+    let server = problem.server_failure.expect("the server's record");
+    assert_eq!(server.failure_code, None);
+    assert_eq!(server.state_detail.as_deref(), Some("host_lost"));
+}
+
 // --- signaling re-attach (P06-013, issue #275) ---------------------------------------------
 //
 // `signaling.md` §Mid-session reconnection: a client whose signaling socket closes while its peer
@@ -3149,6 +3223,7 @@ fn p06_013_reattach_transcripts() {
                     audio: true,
                 } => "restart_ice:audio",
                 ReattachMode::RequestOffers { .. } => "restart_ice:none (malformed)",
+                ReattachMode::Rebuild => "rebuild:video+audio",
             })
             .collect();
         let expected: Vec<&str> = expect["reattaches"]
@@ -5942,6 +6017,62 @@ fn a_session_launched_without_a_microphone_says_so_instead_of_doing_nothing() {
 }
 
 #[test]
+fn a_status_poll_that_fails_once_raises_a_problem_the_next_answer_clears() {
+    // #38: a poll lost to a transport error (the network away, the control plane restarting)
+    // raised a problem that stayed over a session playing on long after the next poll answered.
+    let mut control = running_control();
+    control.sessions.clear();
+    control
+        .sessions
+        .extend((0..3).map(|_| Ok(record(ServerSessionState::Running))));
+    control.sessions.push_back(Err(ControlFailure::Other {
+        message: "server error 503 (agent_not_connected)".into(),
+        retryable: true,
+        retry_after_secs: None,
+    }));
+    control
+        .sessions
+        .extend((0..12).map(|_| Ok(record(ServerSessionState::Running))));
+    let mut rig = Rig::signed_in(control);
+    rig.play();
+    let mut seen = false;
+    for step in 1..=10 {
+        rig.tick(1_000 + step * 1_000);
+        seen |= rig.problem_kind() == Some(ProblemKind::Control);
+    }
+    assert!(
+        seen,
+        "the failed poll is reported while it is the latest word"
+    );
+    assert_eq!(rig.problem_kind(), None, "the next answer clears it");
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+}
+
+#[test]
+fn a_status_poll_refused_for_good_keeps_its_problem() {
+    // Only a retryable poll failure is cleared by the next answer (#38).
+    let mut control = running_control();
+    control.sessions.clear();
+    control
+        .sessions
+        .extend((0..3).map(|_| Ok(record(ServerSessionState::Running))));
+    control.sessions.push_back(Err(ControlFailure::Other {
+        message: "refused".into(),
+        retryable: false,
+        retry_after_secs: None,
+    }));
+    control
+        .sessions
+        .extend((0..12).map(|_| Ok(record(ServerSessionState::Running))));
+    let mut rig = Rig::signed_in(control);
+    rig.play();
+    for step in 1..=10 {
+        rig.tick(1_000 + step * 1_000);
+    }
+    assert_eq!(rig.problem_kind(), Some(ProblemKind::Control));
+}
+
+#[test]
 fn swapping_the_app_keeps_media_continuous() {
     // POL-12: swap keeps the same PeerConnection, tracks and DataChannel — there must be no
     // renegotiation, no teardown, and no new attach.
@@ -8501,6 +8632,378 @@ fn connected_but_never_decoding_is_a_decode_failure() {
     );
 }
 
+/// A 401 on the session poll during a launch is a dead sign-in, and stays the reason the launch
+/// ended: the launch watchdog expiring later must not replace it with a retryable "the session
+/// could not start" (#109). Retrying cannot work; signing in again can.
+#[test]
+fn a_401_during_a_launch_outlives_the_launch_watchdog() {
+    let control = running_control();
+    let armed = control.armed.clone();
+    let mut rig = rig_awaiting_first_frame_with(control, quick_policy());
+    armed.lock().unwrap().session = Some(ControlFailure::Authentication);
+    rig.tick(300);
+    assert_eq!(rig.problem_kind(), Some(ProblemKind::Authentication));
+
+    rig.tick(20_000);
+    assert!(rig.phase().is_terminal(), "{:?}", rig.phase());
+    let problem = rig.player.state().problem.clone().expect("a problem");
+    assert_eq!(problem.kind, ProblemKind::Authentication, "{problem:?}");
+    assert!(!problem.retryable, "a retry cannot cure a dead sign-in");
+    assert_eq!(
+        problem.launch_failure.map(|failure| failure.stage),
+        Some(LaunchStage::Decode),
+        "the stage the launch never got past is still named"
+    );
+}
+
+/// The same 401 while a takeover retry is pending (amendment 42): the launch still ends locally,
+/// without releasing the session, but on the sign-in problem rather than a retryable
+/// `TakeoverRateLimited` (#109).
+#[test]
+fn a_401_during_a_rate_limited_launch_outlives_the_launch_watchdog() {
+    let control = running_control();
+    let armed = control.armed.clone();
+    let mut rig = Rig::signed_in(control);
+    rig.launch();
+    rig.tick(100);
+    rig.media.emit([CandidateEvent::SdpObserved {
+        peer: PeerConnection::Video,
+        role: SdpRole::HostOffer,
+        signature: video_signature("H264"),
+    }]);
+    rig.tick(200);
+    rate_limited(&mut rig, PeerConnection::Video, 300);
+    armed.lock().unwrap().session = Some(ControlFailure::Authentication);
+    rig.tick(2_000);
+    assert_eq!(rig.problem_kind(), Some(ProblemKind::Authentication));
+
+    rig.tick(60_400);
+    rig.tick(80_000);
+    rig.tick(91_500);
+    assert_eq!(rig.phase(), PlaybackPhase::Failed);
+    let problem = rig.player.state().problem.clone().expect("a problem");
+    assert_eq!(problem.kind, ProblemKind::Authentication, "{problem:?}");
+    assert!(!problem.retryable, "a retry cannot cure a dead sign-in");
+    assert!(
+        rig.control.lock().unwrap().stops.is_empty(),
+        "the session keeps running (amendment 42), so it is not released"
+    );
+    assert!(rig.player.check_invariants().is_empty());
+}
+
+/// Before the first frame, a video ICE interruption that recovers leaves the phase in
+/// `Reconnecting` with nothing attached that can move it on. The launch deadline keeps running
+/// through it, so the launch fails at the stage it never got past instead of waiting on the
+/// engine's own timer forever (#110).
+#[test]
+fn a_recovered_interruption_before_the_first_frame_keeps_the_launch_deadline() {
+    let mut rig = rig_awaiting_first_frame(LaunchPolicy::default());
+    rig.media.emit([CandidateEvent::Interrupted {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(300);
+    rig.media.emit([CandidateEvent::Recovered {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(400);
+    assert_eq!(
+        rig.phase(),
+        PlaybackPhase::Reconnecting,
+        "sanity: the stuck state"
+    );
+
+    rig.tick(200_000);
+    let failure = launch_failure(&rig).expect("a typed launch failure");
+    assert_eq!(failure.stage, LaunchStage::Decode);
+    assert!(rig.phase().is_terminal(), "{:?}", rig.phase());
+}
+
+/// After the first frame the same `Reconnecting` is recovery, not a launch: no launch deadline
+/// applies to it (#110 changes only the pre-first-frame case).
+#[test]
+fn a_mid_session_reconnecting_has_no_launch_deadline() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+    rig.media.emit([CandidateEvent::Interrupted {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(2_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+
+    rig.tick(200_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+    assert_eq!(launch_failure(&rig), None);
+}
+
+/// A never-played `Reconnecting` keeps its stage clock (#110), but not a frozen stage: decode
+/// resuming moves the launch on to presentation with its own budget, exactly as it would have
+/// from `WaitingForFirstFrame` (#126).
+#[test]
+fn decode_resuming_in_a_pre_first_frame_reconnecting_advances_to_presentation() {
+    let mut rig = rig_awaiting_first_frame(LaunchPolicy::default());
+    rig.media.emit([CandidateEvent::Interrupted {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(300);
+    rig.media.emit([CandidateEvent::Recovered {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(400);
+    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting, "sanity");
+
+    rig.media.emit_metrics(vec![metric(
+        MetricName::DecodeMs,
+        MeasurementSource::CandidateInternal,
+        1,
+        4.0,
+    )]);
+    rig.tick(19_000);
+    rig.tick(20_500);
+    assert_eq!(
+        launch_failure(&rig),
+        None,
+        "decode resumed, so the decode deadline no longer applies"
+    );
+    assert!(!rig.phase().is_terminal(), "{:?}", rig.phase());
+
+    rig.tick(24_100);
+    let failure = launch_failure(&rig).expect("a typed launch failure");
+    assert_eq!(failure.stage, LaunchStage::Presentation);
+    assert!(rig.phase().is_terminal(), "{:?}", rig.phase());
+}
+
+/// The advance needs negotiation finished too: a pre-first-frame `Reconnecting` with the audio
+/// peer still negotiating stays in signaling even when the video peer reports a decode sample,
+/// as the same launch would have stayed in `Signaling` (#126).
+#[test]
+fn a_pre_first_frame_reconnecting_with_audio_negotiating_stays_in_signaling() {
+    let mut rig = Rig::signed_in(running_control()).with_launch_policy(LaunchPolicy::default());
+    rig.launch();
+    rig.tick(100);
+    rig.media.emit([
+        CandidateEvent::SdpObserved {
+            peer: PeerConnection::Video,
+            role: SdpRole::HostOffer,
+            signature: video_signature("H264"),
+        },
+        CandidateEvent::PeerConnected {
+            peer: PeerConnection::Video,
+        },
+    ]);
+    rig.tick(200);
+    assert_eq!(rig.phase(), PlaybackPhase::Signaling, "sanity");
+    rig.media.emit([CandidateEvent::Interrupted {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(300);
+    rig.media.emit([CandidateEvent::Recovered {
+        peer: PeerConnection::Video,
+    }]);
+    rig.media.emit_metrics(vec![metric(
+        MetricName::DecodeMs,
+        MeasurementSource::CandidateInternal,
+        1,
+        4.0,
+    )]);
+    rig.tick(400);
+    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting, "sanity");
+
+    rig.tick(31_000);
+    let failure = launch_failure(&rig).expect("a typed launch failure");
+    assert_eq!(failure.stage, LaunchStage::Signaling);
+}
+
+/// Decode samples from an earlier attach do not move a later attach on to presentation: after a
+/// pre-first-frame drop and reattach, the new attach is timed at decode until it decodes itself
+/// (#126).
+#[test]
+fn decode_samples_from_an_earlier_attach_do_not_advance_the_launch() {
+    let mut rig = rig_awaiting_first_frame(LaunchPolicy::default());
+    rig.media.emit_metrics(vec![metric(
+        MetricName::DecodeMs,
+        MeasurementSource::CandidateInternal,
+        1,
+        4.0,
+    )]);
+    rig.tick(300);
+
+    rig.media.emit([CandidateEvent::Disconnected]);
+    rig.tick(1_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reattaching, "sanity");
+    rig.tick(20_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Connecting, "sanity");
+    rig.media.emit([
+        CandidateEvent::SdpObserved {
+            peer: PeerConnection::Video,
+            role: SdpRole::HostOffer,
+            signature: video_signature("H264"),
+        },
+        CandidateEvent::PeerConnected {
+            peer: PeerConnection::Video,
+        },
+        CandidateEvent::PeerConnected {
+            peer: PeerConnection::Audio,
+        },
+    ]);
+    rig.tick(21_000);
+    assert_eq!(rig.phase(), PlaybackPhase::WaitingForFirstFrame, "sanity");
+    rig.media.emit([CandidateEvent::Interrupted {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(21_100);
+    rig.media.emit([CandidateEvent::Recovered {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(21_200);
+    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting, "sanity");
+
+    rig.tick(27_000);
+    assert_eq!(
+        launch_failure(&rig),
+        None,
+        "the earlier attach's sample must not start a 5 s presentation clock"
+    );
+    rig.tick(41_500);
+    let failure = launch_failure(&rig).expect("a typed launch failure");
+    assert_eq!(failure.stage, LaunchStage::Decode);
+}
+
+/// After a poll 401, the release `DELETE` answered with a 426 is update-required, and that wins
+/// over the sign-in problem: signing in again would only be refused by the version gate (#126).
+#[test]
+fn update_required_on_the_release_outranks_a_standing_401() {
+    let mut control = running_control();
+    control.stop_reply = Some(client_too_old());
+    let armed = control.armed.clone();
+    let mut rig = rig_awaiting_first_frame_with(control, quick_policy());
+    armed.lock().unwrap().session = Some(ControlFailure::Authentication);
+    rig.tick(300);
+    assert_eq!(rig.problem_kind(), Some(ProblemKind::Authentication));
+
+    rig.tick(20_000);
+    assert!(rig.phase().is_terminal(), "{:?}", rig.phase());
+    assert_update_required(rig.player.state());
+    assert!(rig.player.check_invariants().is_empty());
+}
+
+/// The same 426 on a retried release: the first `DELETE` fails transiently, the retry is refused
+/// by the version gate. Update-required replaces the sign-in problem, and with it the note that
+/// the release is still being retried, which is no longer true (#126).
+#[test]
+fn update_required_on_a_retried_release_outranks_a_standing_401() {
+    let mut control = running_control();
+    control.stop_failures = 1;
+    control.stop_reply = Some(client_too_old());
+    let armed = control.armed.clone();
+    let mut rig = rig_awaiting_first_frame_with(control, quick_policy());
+    armed.lock().unwrap().session = Some(ControlFailure::Authentication);
+    rig.tick(300);
+
+    rig.tick(20_000);
+    let problem = rig.player.state().problem.clone().expect("a problem");
+    assert_eq!(problem.kind, ProblemKind::Authentication, "{problem:?}");
+    assert!(
+        problem.message.contains("still being retried"),
+        "{problem:?}"
+    );
+
+    rig.tick(30_000);
+    rig.tick(40_000);
+    assert_update_required(rig.player.state());
+    let problem = rig.player.state().problem.clone().expect("a problem");
+    assert!(
+        !problem.message.contains("still being retried"),
+        "{problem:?}"
+    );
+    assert!(rig.player.check_invariants().is_empty());
+}
+
+/// An engine `Stop` that fails at the launch's expiry and again on the next heartbeat does not
+/// replace the sign-in problem the launch ended on with a retryable media one (#126).
+#[test]
+fn a_repeated_engine_stop_failure_keeps_the_401_a_launch_ended_on() {
+    let control = running_control();
+    let armed = control.armed.clone();
+    let mut rig = rig_awaiting_first_frame_with(control, quick_policy());
+    armed.lock().unwrap().session = Some(ControlFailure::Authentication);
+    rig.tick(300);
+    *rig.media.stop_failures.lock().unwrap() = 2;
+
+    rig.tick(20_000);
+    assert!(rig.phase().is_terminal(), "{:?}", rig.phase());
+    assert_eq!(rig.problem_kind(), Some(ProblemKind::Authentication));
+
+    rig.tick(20_500);
+    let problem = rig.player.state().problem.clone().expect("a problem");
+    assert_eq!(problem.kind, ProblemKind::Authentication, "{problem:?}");
+    assert!(!problem.retryable);
+}
+
+/// A session that played, with a mid-session 401 standing.
+fn rig_playing_with_a_standing_401() -> (Rig, Arc<Mutex<Armed>>) {
+    let control = running_control();
+    let armed = control.armed.clone();
+    let mut rig = rig_awaiting_first_frame_with(control, quick_policy());
+    rig.media.emit([CandidateEvent::FirstFrame]);
+    rig.tick(300);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing, "sanity");
+    armed.lock().unwrap().session = Some(ControlFailure::Authentication);
+    rig.tick(2_000);
+    assert_eq!(
+        rig.problem_kind(),
+        Some(ProblemKind::Authentication),
+        "sanity"
+    );
+    assert_eq!(rig.phase(), PlaybackPhase::Playing, "sanity");
+    (rig, armed)
+}
+
+fn accepted_stops(rig: &Rig) -> usize {
+    // The fake logs only a `Stop` it accepted.
+    rig.media
+        .log
+        .lock()
+        .unwrap()
+        .count(|c| matches!(c, CandidateCommand::Stop))
+}
+
+/// The guard above is for an ended launch only. Detaching from a session that played shows the
+/// engine's failed `Stop` over a standing 401, as it did before (#126).
+#[test]
+fn a_failed_stop_on_detach_is_shown_over_a_mid_session_401() {
+    let (mut rig, _armed) = rig_playing_with_a_standing_401();
+    *rig.media.stop_failures.lock().unwrap() = 1;
+    rig.player.dispatch(PlayerAction::Detach);
+    let problem = rig.player.state().problem.clone().expect("a problem");
+    assert_eq!(problem.kind, ProblemKind::Media, "{problem:?}");
+    assert!(problem.retryable, "{problem:?}");
+    assert_eq!(accepted_stops(&rig), 0);
+}
+
+/// Likewise a stop of a session that played: the failed `Stop` is shown over the standing 401,
+/// and the cleanup stays pending, so a later heartbeat retries it (#126).
+#[test]
+fn a_failed_stop_of_a_played_session_is_shown_over_a_401_and_retried() {
+    let (mut rig, _armed) = rig_playing_with_a_standing_401();
+    *rig.media.stop_failures.lock().unwrap() = 1;
+    rig.player.dispatch(PlayerAction::Stop);
+    let problem = rig.player.state().problem.clone().expect("a problem");
+    assert_eq!(problem.kind, ProblemKind::Media, "{problem:?}");
+    assert_eq!(accepted_stops(&rig), 0);
+
+    let mut now = 2_000;
+    while accepted_stops(&rig) == 0 && now < 60_000 {
+        now += 500;
+        rig.tick(now);
+    }
+    assert_eq!(
+        accepted_stops(&rig),
+        1,
+        "a later heartbeat retried the Stop"
+    );
+    assert!(rig.player.check_invariants().is_empty());
+}
+
 #[test]
 fn decoding_but_never_presenting_is_a_presentation_failure() {
     // Same phase, same silence on `FirstFrame` — but the engine is reporting decode samples, so
@@ -9196,6 +9699,77 @@ fn a_booting_host_extends_the_rung_that_is_actually_waiting() {
 }
 
 #[test]
+fn a_host_that_stays_assigned_for_a_minute_after_attach_still_launches() {
+    // #101: a host that declines to adopt a warm runtime builds the session fresh, and keeps it
+    // `assigned` while the declined runtime exits. The client has attached at `assigned`, so the
+    // signaling rung is the one waiting; the boot grace must cover it before `starting` arrives.
+    let mut rig = Rig::signed_in(
+        FakeControl::new()
+            .with_launch(Ok(LaunchResult {
+                session: record(ServerSessionState::Assigned),
+                signaling: signaling(),
+                webtransport: None,
+            }))
+            .with_sessions(
+                std::iter::repeat_with(|| ServerSessionState::Assigned)
+                    .take(13)
+                    .chain([ServerSessionState::Starting, ServerSessionState::Running]),
+            ),
+    )
+    .with_launch_policy(LaunchPolicy {
+        signaling: Duration::from_secs(10),
+        ..quick_policy()
+    });
+    rig.launch();
+    rig.tick(1_000);
+    assert_eq!(
+        rig.phase(),
+        PlaybackPhase::Connecting,
+        "attached at assigned"
+    );
+    // A minute in `assigned`, polled every 5 s, well past the bare 10 s signaling budget.
+    // `tick` takes the absolute clock in milliseconds.
+    for second in (6..=61).step_by(5) {
+        rig.tick(second * 1_000);
+        assert!(
+            launch_failure(&rig).is_none(),
+            "a host still clearing a declined runtime must not fail the signaling rung"
+        );
+    }
+    for second in 62..=64 {
+        rig.tick(second * 1_000);
+    }
+    rig.media.emit_playing();
+    rig.tick(65_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+}
+
+#[test]
+fn a_host_that_stays_assigned_past_the_grace_still_fails_the_launch() {
+    // The grace is granted once (a `max`): a server wedged in `assigned` still expires.
+    let mut rig = Rig::signed_in(
+        FakeControl::new()
+            .with_launch(Ok(LaunchResult {
+                session: record(ServerSessionState::Assigned),
+                signaling: signaling(),
+                webtransport: None,
+            }))
+            .with_sessions(std::iter::repeat_with(|| ServerSessionState::Assigned).take(64)),
+    )
+    .with_launch_policy(LaunchPolicy {
+        signaling: Duration::from_secs(10),
+        ..quick_policy()
+    });
+    rig.launch();
+    rig.tick(1_000);
+    rig.tick(60_000);
+    assert!(launch_failure(&rig).is_none(), "inside the grace");
+    rig.tick(400_000);
+    let failure = launch_failure(&rig).expect("the extended budget still expires");
+    assert_eq!(failure.stage, LaunchStage::Signaling);
+}
+
+#[test]
 fn a_capacity_refusal_with_a_backoff_lands_on_the_capacity_card() {
     // `503 capacity_exhausted` arrives as a typed `LaunchError` on the launch endpoint, but as a
     // generic retryable failure with a `Retry-After` anywhere else. Both are the server saying
@@ -9865,7 +10439,10 @@ fn a_bundle_builds_before_anything_has_been_launched() {
     assert_eq!(section_named(&sections, "transitions").1, 0);
     assert_eq!(section_named(&sections, "engine_log").1, 0);
     // The static facts are there regardless.
-    assert_eq!(json["client"]["client_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        json["client"]["client_version"],
+        quasar_client_core::CLIENT_BUILD_VERSION
+    );
     assert!(json["protocol"]["contract_version"].is_string());
 }
 
@@ -10199,7 +10776,7 @@ fn fixture_json(pack: &str, name: &str) -> serde_json::Value {
 /// like an ordinary hang-up produced a two-tab displacement loop.
 #[test]
 fn every_close_code_in_the_packs_drives_the_policy_to_a_phase() {
-    for pack in ["git-730d128", "git-ab2f4ac", "p9-02"] {
+    for pack in ["git-0914984", "git-ab2f4ac", "p9-02"] {
         let control = fixture_json(pack, "control.json");
         let codes = control["websocket_close_codes"]
             .as_object()
@@ -10448,7 +11025,7 @@ fn exhausted_recovery_names_the_last_close_code_in_the_failure() {
 /// host that is no longer rendering is an input the user did not make.
 #[test]
 fn every_input_message_in_the_packs_reaches_the_engine_through_the_policy() {
-    for pack in ["git-730d128", "git-ab2f4ac", "p9-02"] {
+    for pack in ["git-0914984", "git-ab2f4ac", "p9-02"] {
         let input = fixture_json(pack, "input.json");
         let messages = input["messages"].as_array().expect("input messages");
 
@@ -12837,7 +13414,9 @@ fn a_pad_keeps_flowing_through_a_signaling_only_recovery() {
 mod launch_progress {
     use super::*;
     use quasar_client_core::launch_outcome::LaunchOutcomeKind;
-    use quasar_client_core::player::{LaunchProgress, LaunchWait, RecordLaunch, ServerFailure};
+    use quasar_client_core::player::{
+        LaunchProgress, LaunchWait, RecordLaunch, ServerFailure, APP_PRESENT_REVEAL_MAX,
+    };
 
     fn progress(rig: &Rig) -> LaunchProgress {
         rig.player
@@ -12975,6 +13554,219 @@ mod launch_progress {
                 state_detail: Some("app_exited_early".into()),
             }))
         );
+    }
+
+    /// #484 §3.2: the reveal waits for the app, not the engine's first frame.
+    mod app_presented {
+        use super::*;
+
+        fn booting() -> SessionRecord {
+            SessionRecord {
+                state_detail: Some("app booting".into()),
+                launch: RecordLaunch {
+                    app_booting: true,
+                    ..RecordLaunch::default()
+                },
+                ..record(ServerSessionState::Running)
+            }
+        }
+
+        fn presented() -> SessionRecord {
+            SessionRecord {
+                state_detail: Some("app presented".into()),
+                ..record(ServerSessionState::Running)
+            }
+        }
+
+        fn control(reads: Vec<SessionRecord>) -> FakeControl {
+            let mut control = FakeControl::new().with_launch(Ok(LaunchResult {
+                session: booting(),
+                signaling: signaling(),
+                webtransport: None,
+            }));
+            control.sessions.extend(reads.into_iter().map(Ok));
+            control
+        }
+
+        #[test]
+        fn a_first_frame_while_the_app_boots_does_not_present_it() {
+            let mut rig = Rig::signed_in(control(vec![booting(); 4]));
+            rig.play();
+            let now = progress(&rig);
+            assert!(now.first_frame && now.app_booting, "{now:?}");
+            assert!(!now.app_presented, "{now:?}");
+        }
+
+        #[test]
+        fn app_presented_presents_and_stays_presented() {
+            let mut reads = vec![booting(), presented()];
+            reads.extend(vec![booting(); 4]);
+            let mut rig = Rig::signed_in(control(reads));
+            rig.play();
+            assert!(!progress(&rig).app_presented);
+            rig.tick(2_000);
+            assert!(progress(&rig).app_presented, "{:?}", progress(&rig));
+            rig.tick(3_000);
+            let later = progress(&rig);
+            assert!(
+                later.app_booting,
+                "the record says booting again: {later:?}"
+            );
+            assert!(
+                later.app_presented,
+                "but the reveal never walks back: {later:?}"
+            );
+        }
+
+        #[test]
+        fn a_running_session_that_never_says_booting_presents_on_its_first_tick() {
+            // No app container, or an older agent (fail-open rule 1).
+            let mut rig = Rig::signed_in(running_control());
+            rig.launch();
+            rig.tick(100);
+            assert!(progress(&rig).app_presented, "{:?}", progress(&rig));
+        }
+
+        #[test]
+        fn a_new_generation_reporting_running_before_booting_has_not_presented() {
+            // A resume that lands mid-swap: `swapping`, then the new generation's plain
+            // `running` (node-agent #749 emits it before that generation's `app booting`).
+            let swapping = SessionRecord {
+                state_detail: Some("swapping".into()),
+                ..record(ServerSessionState::Running)
+            };
+            let plain = record(ServerSessionState::Running);
+            let reads = vec![
+                swapping.clone(),
+                plain.clone(),
+                booting(),
+                plain.clone(),
+                presented(),
+                plain,
+            ];
+            let mut control = FakeControl::new().with_launch(Ok(LaunchResult {
+                session: swapping,
+                signaling: signaling(),
+                webtransport: None,
+            }));
+            control.sessions.extend(reads.into_iter().map(Ok));
+            let mut rig = Rig::signed_in(control);
+            rig.launch();
+            for at in [100, 200, 300, 400] {
+                rig.tick(at);
+                assert!(
+                    !progress(&rig).app_presented,
+                    "at {at}: {:?}",
+                    progress(&rig)
+                );
+            }
+            rig.tick(500);
+            assert!(progress(&rig).app_presented, "{:?}", progress(&rig));
+        }
+
+        fn swap_detail(detail: &str) -> SessionRecord {
+            SessionRecord {
+                state_detail: Some(detail.into()),
+                ..record(ServerSessionState::Running)
+            }
+        }
+
+        fn launch_on(first: SessionRecord, reads: Vec<SessionRecord>) -> Rig {
+            let mut control = FakeControl::new().with_launch(Ok(LaunchResult {
+                session: first,
+                signaling: signaling(),
+                webtransport: None,
+            }));
+            control.sessions.extend(reads.into_iter().map(Ok));
+            let mut rig = Rig::signed_in(control);
+            rig.launch();
+            rig
+        }
+
+        #[test]
+        fn a_rolled_back_or_rejected_swap_presents_the_app_still_up() {
+            for end in ["swap failed; rolled back: the app crashed", "swap rejected"] {
+                let mut rig = launch_on(
+                    swap_detail("swapping"),
+                    vec![swap_detail("swapping"), swap_detail(end), swap_detail(end)],
+                );
+                rig.tick(100);
+                assert!(!progress(&rig).app_presented, "{end}");
+                rig.tick(200);
+                assert!(progress(&rig).app_presented, "{end}: {:?}", progress(&rig));
+            }
+        }
+
+        #[test]
+        fn a_swap_that_boots_its_app_presents_on_swap_complete() {
+            let mut rig = launch_on(
+                swap_detail("swapping"),
+                vec![
+                    swap_detail("swapping"),
+                    booting(),
+                    swap_detail("swap complete"),
+                ],
+            );
+            rig.tick(100);
+            rig.tick(200);
+            assert!(!progress(&rig).app_presented, "{:?}", progress(&rig));
+            rig.tick(300);
+            assert!(progress(&rig).app_presented, "{:?}", progress(&rig));
+        }
+
+        #[test]
+        fn the_cap_counts_from_running_not_from_play() {
+            // A long admission (the session not running for over the cap) is not the app's boot.
+            let cap = APP_PRESENT_REVEAL_MAX.as_millis() as u64;
+            let mut reads = vec![record(ServerSessionState::Starting); 3];
+            reads.extend(vec![booting(); 4]);
+            let mut rig = launch_on(record(ServerSessionState::Starting), reads);
+            rig.tick(cap / 2);
+            rig.tick(cap - 1);
+            rig.tick(cap + 10);
+            let first_running = cap + 1_000;
+            rig.media.emit_playing();
+            rig.tick(first_running);
+            assert!(progress(&rig).server_running, "{:?}", progress(&rig));
+            assert!(!progress(&rig).app_presented, "{:?}", progress(&rig));
+            rig.tick(first_running + cap - 1);
+            assert!(!progress(&rig).app_presented, "{:?}", progress(&rig));
+            rig.tick(first_running + cap);
+            assert!(
+                progress(&rig).app_presented,
+                "{:?} {:?}",
+                rig.phase(),
+                progress(&rig)
+            );
+        }
+
+        #[test]
+        fn a_session_not_yet_running_has_not_presented() {
+            let mut control = FakeControl::new().with_launch(Ok(LaunchResult {
+                session: record(ServerSessionState::Starting),
+                signaling: signaling(),
+                webtransport: None,
+            }));
+            control.sessions.extend(
+                [ServerSessionState::Assigned, ServerSessionState::Starting].map(|s| Ok(record(s))),
+            );
+            let mut rig = Rig::signed_in(control);
+            rig.launch();
+            rig.tick(100);
+            rig.tick(200);
+            assert!(!progress(&rig).app_presented, "{:?}", progress(&rig));
+        }
+
+        #[test]
+        fn an_app_that_never_presents_is_revealed_at_the_cap() {
+            let cap = APP_PRESENT_REVEAL_MAX.as_millis() as u64;
+            let mut rig = Rig::signed_in(control(vec![booting(); 8]));
+            rig.play();
+            rig.tick(cap - 1);
+            assert!(!progress(&rig).app_presented, "{:?}", progress(&rig));
+            rig.tick(cap);
+            assert!(progress(&rig).app_presented, "{:?}", progress(&rig));
+        }
     }
 }
 
@@ -13357,5 +14149,1100 @@ fn a_reattach_says_the_hold_again_a_release_included() {
     assert!(
         holds(&rig, true) > held,
         "the second reattach says the hold"
+    );
+}
+
+/// Amendment 108: a server that serves the lifecycle typed drives the reveal, the end and the swap
+/// from those fields, never from `state_detail` or the client's own reveal clock.
+mod typed_lifecycle {
+    use super::*;
+    use quasar_client_core::player::lifecycle::{
+        Budgets, LastSwap, LaunchPhase, Reconnectable, RevealReason, SwapOutcome,
+    };
+    use quasar_client_core::player::{
+        LaunchProgress, RecordLaunch, SessionLifecycle, SwapRefusal, APP_PRESENT_REVEAL_MAX,
+    };
+
+    fn progress(rig: &Rig) -> LaunchProgress {
+        rig.player
+            .state()
+            .session
+            .as_ref()
+            .expect("a session")
+            .progress
+            .clone()
+    }
+
+    fn lifecycle(revision: u64, phase: Option<LaunchPhase>) -> SessionLifecycle {
+        let ready = phase == Some(LaunchPhase::Ready);
+        SessionLifecycle {
+            revision,
+            generation: 1,
+            last_swap: None,
+            launch_phase: phase,
+            ready_to_reveal: ready,
+            reveal_reason: ready.then_some(RevealReason::AppDrawn),
+            needs_user: None,
+            end_reason: None,
+            failure_code: None,
+            reconnectable: Reconnectable {
+                signaling: true,
+                transport: false,
+            },
+            budgets: Budgets::default(),
+        }
+    }
+
+    fn typed(state: ServerSessionState, lifecycle: SessionLifecycle) -> SessionRecord {
+        SessionRecord {
+            launch: RecordLaunch {
+                app_booting: lifecycle.launch_phase == Some(LaunchPhase::Booting),
+                lifecycle: Some(lifecycle),
+                ..RecordLaunch::default()
+            },
+            ..record(state)
+        }
+    }
+
+    fn booting(revision: u64) -> SessionRecord {
+        typed(
+            ServerSessionState::Running,
+            lifecycle(revision, Some(LaunchPhase::Booting)),
+        )
+    }
+
+    fn ready(revision: u64) -> SessionRecord {
+        typed(
+            ServerSessionState::Running,
+            lifecycle(revision, Some(LaunchPhase::Ready)),
+        )
+    }
+
+    fn launch_on(first: SessionRecord, reads: Vec<SessionRecord>) -> Rig {
+        let mut control = FakeControl::new().with_launch(Ok(LaunchResult {
+            session: first,
+            signaling: signaling(),
+            webtransport: None,
+        }));
+        control.sessions.extend(reads.into_iter().map(Ok));
+        let mut rig = Rig::signed_in(control);
+        rig.launch();
+        rig
+    }
+
+    #[test]
+    fn the_reveal_is_the_servers_and_the_client_keeps_no_cap() {
+        let cap = APP_PRESENT_REVEAL_MAX.as_millis() as u64;
+        let mut reads: Vec<_> = (2..=6).map(booting).collect();
+        reads.push(ready(7));
+        let mut rig = launch_on(booting(1), reads);
+        rig.media.emit_playing();
+        rig.tick(100);
+        assert!(progress(&rig).app_booting);
+        // Well past the legacy cap: an older server's client would reveal here on its own clock.
+        for (step, at) in [cap, cap * 2, cap * 3, cap * 4].into_iter().enumerate() {
+            rig.tick(at);
+            assert!(
+                !progress(&rig).app_presented,
+                "read {step} at {at} ms: {:?}",
+                progress(&rig)
+            );
+        }
+        rig.tick(cap * 5);
+        let revealed = progress(&rig);
+        assert!(
+            revealed.app_presented && !revealed.app_booting,
+            "{revealed:?}"
+        );
+    }
+
+    #[test]
+    fn detail_prose_is_not_read_on_a_typed_record() {
+        // `app presented` in the prose of a record whose server has not revealed: no reveal.
+        let prose = |revision| SessionRecord {
+            state_detail: Some("app presented".into()),
+            ..booting(revision)
+        };
+        let mut rig = launch_on(prose(1), (2..=5).map(prose).collect());
+        for at in [100, 200, 300] {
+            rig.tick(at);
+            assert!(!progress(&rig).app_presented, "{:?}", progress(&rig));
+        }
+    }
+
+    #[test]
+    fn a_record_with_a_lower_revision_is_dropped() {
+        let mut rig = launch_on(ready(5), vec![booting(4), booting(3), booting(6)]);
+        rig.tick(100);
+        let after_stale = progress(&rig);
+        assert!(after_stale.app_presented, "{after_stale:?}");
+        assert!(!after_stale.app_booting, "revision 4 must not apply over 5");
+        assert_eq!(after_stale.lifecycle.as_ref().map(|l| l.revision), Some(5));
+        rig.tick(200);
+        assert_eq!(progress(&rig).lifecycle.map(|l| l.revision), Some(5));
+        rig.tick(300);
+        let newer = progress(&rig);
+        assert_eq!(newer.lifecycle.as_ref().map(|l| l.revision), Some(6));
+        assert!(newer.app_booting, "a higher revision applies: {newer:?}");
+    }
+
+    #[test]
+    fn a_host_lost_end_reason_is_the_host_lost_card() {
+        let mut failed = lifecycle(3, None);
+        failed.end_reason = Some(SessionEndReason::HostLost);
+        let failed = SessionRecord {
+            error_message: Some("the host went away".into()),
+            ..typed(ServerSessionState::Failed, failed)
+        };
+        let mut rig = launch_on(ready(1), vec![ready(2), failed]);
+        rig.tick(100);
+        rig.tick(200);
+        assert_eq!(rig.problem_kind(), Some(ProblemKind::HostLost));
+    }
+
+    fn app_exited(revision: u64, failure_code: Option<&str>) -> SessionRecord {
+        let mut ended = lifecycle(revision, None);
+        ended.end_reason = Some(SessionEndReason::AppExited);
+        let mut record = SessionRecord {
+            error_message: Some("app exited with code 124".into()),
+            end_reason: Some(SessionEndReason::AppExited),
+            ..typed(ServerSessionState::Failed, ended)
+        };
+        record.launch.failure_code = failure_code.map(str::to_owned);
+        record
+    }
+
+    #[test]
+    fn a_game_that_closes_after_it_played_ends_without_a_problem() {
+        // #35: the server fails the session with `end_reason: app_exited` when the app exits by
+        // itself; after it played, that is the game's end (ACC-129), not a failure card.
+        let mut control = running_control();
+        control.sessions.clear();
+        control.sessions.push_back(Ok(ready(1)));
+        control
+            .sessions
+            .extend((2..=12).map(|r| Ok(app_exited(r, None))));
+        let mut rig = Rig::signed_in(control);
+        rig.play();
+        poll_from(&mut rig, 2_000, 4);
+        assert_eq!(rig.problem_kind(), None);
+        assert_eq!(rig.phase(), PlaybackPhase::Stopped);
+        assert_eq!(
+            rig.player.state().session_end_reason,
+            Some(SessionEndReason::AppExited)
+        );
+    }
+
+    #[test]
+    fn an_app_that_exits_before_any_video_is_still_a_launch_failure() {
+        let mut rig = launch_on(
+            booting(1),
+            vec![booting(2), app_exited(3, Some("app_exited_early"))],
+        );
+        rig.tick(100);
+        rig.tick(200);
+        assert_eq!(rig.problem_kind(), Some(ProblemKind::Control));
+    }
+
+    fn failed_with_reason(
+        revision: u64,
+        reason: Option<SessionEndReason>,
+        message: &str,
+    ) -> SessionRecord {
+        let mut ended = lifecycle(revision, None);
+        ended.end_reason = reason;
+        SessionRecord {
+            error_message: Some(message.into()),
+            end_reason: reason,
+            ..typed(ServerSessionState::Failed, ended)
+        }
+    }
+
+    fn stopping_with_reason(revision: u64, reason: SessionEndReason) -> SessionRecord {
+        let mut ending = lifecycle(revision, None);
+        ending.end_reason = Some(reason);
+        SessionRecord {
+            end_reason: Some(reason),
+            state_detail: Some("tearing down".into()),
+            ..typed(ServerSessionState::Stopping, ending)
+        }
+    }
+
+    fn diagnostics_logs_contain(rig: &mut Rig, needle: &str) -> bool {
+        rig.player.dispatch(PlayerAction::BuildDiagnostics);
+        let bundle = rig.player.diagnostics().expect("diagnostics bundle");
+        let json: serde_json::Value =
+            serde_json::from_str(&bundle.json).expect("valid diagnostics json");
+        json["engine_log"]["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry["line"].as_str())
+            .any(|line| line.contains(needle))
+    }
+
+    #[test]
+    fn a_played_session_ended_by_idle_timeout_failed_record_stops_without_a_problem() {
+        // #144: when the host's idle deadline ends a played session whose transport dropped, the
+        // server's terminal record is `failed` with `end_reason: idle_timeout` and an
+        // `error_message` ("idle: transport lost"). That is a clean end with no problem card; the
+        // server's words go to the log only.
+        let mut control = running_control();
+        control.sessions.clear();
+        control.sessions.push_back(Ok(ready(1)));
+        control.sessions.extend((2..=6).map(|r| {
+            Ok(failed_with_reason(
+                r,
+                Some(SessionEndReason::IdleTimeout),
+                "idle: transport lost",
+            ))
+        }));
+        let mut rig = Rig::signed_in(control);
+        rig.play();
+        rig.media.emit([CandidateEvent::Disconnected]);
+        poll_from(&mut rig, 2_000, 4);
+        assert_eq!(rig.phase(), PlaybackPhase::Stopped);
+        assert!(
+            rig.player.state().problem.is_none(),
+            "no problem card: {:?}",
+            rig.player.state().problem
+        );
+        assert_eq!(
+            rig.player.state().session_end_reason,
+            Some(SessionEndReason::IdleTimeout)
+        );
+        assert!(
+            diagnostics_logs_contain(&mut rig, "idle: transport lost"),
+            "server error_message should be recorded in diagnostics logs"
+        );
+    }
+
+    #[test]
+    fn a_played_session_ended_by_client_disconnected_failed_record_stops_without_a_problem() {
+        // #144: `client_disconnected` on a played session's `failed` record behaves the same way,
+        // including when the end reason arrives only in `launch.lifecycle.end_reason`.
+        let mut ended = lifecycle(2, None);
+        ended.end_reason = Some(SessionEndReason::ClientDisconnected);
+        let failed = SessionRecord {
+            error_message: Some("idle: transport lost".into()),
+            end_reason: None,
+            ..typed(ServerSessionState::Failed, ended)
+        };
+        let mut control = running_control();
+        control.sessions.clear();
+        control.sessions.push_back(Ok(ready(1)));
+        control.sessions.push_back(Ok(failed));
+        let mut rig = Rig::signed_in(control);
+        rig.play();
+        rig.tick(2_000);
+        assert_eq!(rig.phase(), PlaybackPhase::Stopped);
+        assert!(
+            rig.player.state().problem.is_none(),
+            "no problem card: {:?}",
+            rig.player.state().problem
+        );
+        assert_eq!(
+            rig.player.state().session_end_reason,
+            Some(SessionEndReason::ClientDisconnected)
+        );
+        assert!(
+            diagnostics_logs_contain(&mut rig, "idle: transport lost"),
+            "server error_message should be recorded in diagnostics logs"
+        );
+    }
+
+    #[test]
+    fn a_played_session_stopping_with_idle_timeout_then_failed_stops_without_a_problem() {
+        // #144: when the client sees `stopping` (`end_reason: idle_timeout`, `state_detail:
+        // "tearing down"`) before the terminal `failed` record, it also ends `Stopped` with
+        // `idle_timeout` and no problem; and when `bye` triggers an end-reason wait that reads
+        // `failed` (`idle_timeout`), it adopts `idle_timeout` too.
+        let mut control = running_control();
+        control.sessions.clear();
+        control.sessions.push_back(Ok(ready(1)));
+        control
+            .sessions
+            .push_back(Ok(stopping_with_reason(2, SessionEndReason::IdleTimeout)));
+        control.sessions.push_back(Ok(failed_with_reason(
+            3,
+            Some(SessionEndReason::IdleTimeout),
+            "idle: transport lost",
+        )));
+        let mut rig = Rig::signed_in(control);
+        rig.play();
+        rig.tick(2_000);
+        assert_eq!(rig.phase(), PlaybackPhase::Stopping);
+        assert_eq!(
+            rig.player.state().session_end_reason,
+            Some(SessionEndReason::IdleTimeout)
+        );
+        rig.tick(3_000);
+        assert_eq!(rig.phase(), PlaybackPhase::Stopped);
+        assert!(rig.player.state().problem.is_none());
+        assert_eq!(
+            rig.player.state().session_end_reason,
+            Some(SessionEndReason::IdleTimeout)
+        );
+
+        // `bye` (`CloseCode::Normal`) waiting for the end reason reads `failed` (`idle_timeout`).
+        // With no 202 body on the release, the reason can come only from that `failed` read.
+        let control = FakeControl {
+            stop_body: Some(None),
+            ..running_control()
+        };
+        let armed = control.armed.clone();
+        let mut rig = Rig::signed_in(control);
+        rig.play();
+        armed.lock().unwrap().session_reads = [
+            Ok(ready(1)),
+            Ok(failed_with_reason(
+                2,
+                Some(SessionEndReason::IdleTimeout),
+                "idle: transport lost",
+            )),
+        ]
+        .into();
+        rig.media
+            .emit([CandidateEvent::CloseObserved { code: 1000 }]);
+        rig.tick(2_000);
+        assert_eq!(rig.phase(), PlaybackPhase::Stopped);
+        assert!(rig.player.state().problem.is_none());
+        assert_eq!(
+            rig.player.state().session_end_reason,
+            Some(SessionEndReason::IdleTimeout)
+        );
+    }
+
+    #[test]
+    fn a_never_played_session_failed_with_idle_timeout_stays_a_launch_failure() {
+        // #144: if the session never played, an idle-timeout or client-disconnected `failed`
+        // record ("idle: transport never established") stays a launch failure with its card.
+        for reason in [
+            SessionEndReason::IdleTimeout,
+            SessionEndReason::ClientDisconnected,
+        ] {
+            let mut rig = launch_on(
+                booting(1),
+                vec![
+                    booting(2),
+                    failed_with_reason(3, Some(reason), "idle: transport never established"),
+                ],
+            );
+            rig.tick(100);
+            rig.tick(200);
+            assert_eq!(rig.phase(), PlaybackPhase::Failed, "{reason:?}");
+            let problem = rig.player.state().problem.clone().expect("a failure card");
+            assert_eq!(problem.kind, ProblemKind::Control, "{reason:?}");
+            assert_eq!(
+                problem.message, "idle: transport never established",
+                "{reason:?}"
+            );
+            assert!(problem.retryable, "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn a_played_session_failed_for_other_reasons_stays_a_failure() {
+        // #144 regression guards: `host_lost`, `launch_failed`, and a `failed` record with no end
+        // reason all remain failures even after the session has played.
+        let cases = [
+            (
+                Some(SessionEndReason::HostLost),
+                "the host went away",
+                ProblemKind::HostLost,
+            ),
+            (
+                Some(SessionEndReason::LaunchFailed),
+                "failed to launch",
+                ProblemKind::Control,
+            ),
+            (None, "encoder crashed", ProblemKind::Control),
+        ];
+        for (reason, message, expected_kind) in cases {
+            let mut control = running_control();
+            control.sessions.clear();
+            control.sessions.push_back(Ok(ready(1)));
+            control
+                .sessions
+                .push_back(Ok(failed_with_reason(2, reason, message)));
+            let mut rig = Rig::signed_in(control);
+            rig.play();
+            rig.tick(2_000);
+            assert_eq!(rig.phase(), PlaybackPhase::Failed, "{reason:?}");
+            let problem = rig.player.state().problem.clone().expect("a failure card");
+            assert_eq!(problem.kind, expected_kind, "{reason:?}");
+            assert_eq!(problem.message, message, "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn host_lost_prose_on_a_typed_live_record_is_not_a_host_loss() {
+        let prose = |revision| SessionRecord {
+            state_detail: Some("host_lost".into()),
+            ..ready(revision)
+        };
+        let mut rig = Rig::signed_in({
+            let mut control = running_control();
+            control.sessions.clear();
+            control.sessions.extend((1..=12).map(|r| Ok(prose(r))));
+            control
+        });
+        rig.play();
+        poll_from(&mut rig, 1_000, 6);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing);
+        assert_eq!(rig.problem_kind(), None);
+    }
+
+    fn poll_from(rig: &mut Rig, from: u64, polls: u64) {
+        for step in 1..=polls {
+            rig.tick(from + step * 1_000);
+        }
+    }
+
+    fn with_swap(
+        revision: u64,
+        app: Uuid,
+        swap: Option<(u128, Uuid, SwapOutcome)>,
+    ) -> SessionRecord {
+        let mut typed_lifecycle = lifecycle(revision, Some(LaunchPhase::Ready));
+        typed_lifecycle.last_swap = swap.map(|(id, target, outcome)| LastSwap {
+            swap_id: Uuid::from_u128(id),
+            target_app_id: target,
+            outcome,
+            generation: 1,
+        });
+        SessionRecord {
+            app_id: app,
+            ..typed(ServerSessionState::Running, typed_lifecycle)
+        }
+    }
+
+    fn swap_rig(before: SessionRecord, reads: Vec<SessionRecord>) -> Rig {
+        let mut control = running_control();
+        control.sessions.clear();
+        control.sessions.push_back(Ok(before));
+        control.sessions.extend(reads.into_iter().map(Ok));
+        let mut rig = Rig::signed_in(control);
+        rig.play();
+        rig
+    }
+
+    fn announced(rig: &Rig) -> usize {
+        rig.media
+            .log
+            .lock()
+            .unwrap()
+            .count(|c| matches!(c, CandidateCommand::SourceSwapped { .. }))
+    }
+
+    #[test]
+    fn a_completed_last_swap_finishes_the_swap_once() {
+        let next = Uuid::from_u128(0xB101);
+        let mut reads = vec![with_swap(
+            2,
+            app_id(),
+            Some((1, next, SwapOutcome::InProgress)),
+        )];
+        reads.extend((3..=14).map(|r| with_swap(r, next, Some((1, next, SwapOutcome::Completed)))));
+        let mut rig = swap_rig(with_swap(1, app_id(), None), reads);
+        rig.player.dispatch(PlayerAction::SwapApp { app_id: next });
+        assert_eq!(rig.phase(), PlaybackPhase::Swapping);
+        poll_from(&mut rig, 2_000, 8);
+        assert_eq!(announced(&rig), 1, "told once, after the server committed");
+        rig.media.emit([CandidateEvent::SwapContinuous]);
+        rig.tick(20_000);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing);
+        assert_eq!(rig.player.state().session.as_ref().unwrap().app_id, next);
+    }
+
+    #[test]
+    fn the_session_names_the_swap_core_follows_until_it_is_over() {
+        // #32: the phase reads `Playing` again at the next poll while the old app plays on, so
+        // a shell learns that a swap is still followed from `swap_target`, not from the phase.
+        let next = Uuid::from_u128(0xB104);
+        let mut reads: Vec<_> = (2..=6)
+            .map(|r| with_swap(r, app_id(), Some((1, next, SwapOutcome::InProgress))))
+            .collect();
+        reads.extend((7..=20).map(|r| with_swap(r, next, Some((1, next, SwapOutcome::Completed)))));
+        let mut rig = swap_rig(with_swap(1, app_id(), None), reads);
+        let target = |rig: &Rig| rig.player.state().session.as_ref().unwrap().swap_target;
+        rig.player.dispatch(PlayerAction::SwapApp { app_id: next });
+        assert_eq!(target(&rig), Some(next));
+        poll_from(&mut rig, 2_000, 3);
+        assert_eq!(
+            target(&rig),
+            Some(next),
+            "still followed while the server swaps"
+        );
+        poll_from(&mut rig, 5_000, 6);
+        assert_eq!(announced(&rig), 1);
+        rig.media.emit([CandidateEvent::SwapContinuous]);
+        rig.tick(20_000);
+        assert_eq!(target(&rig), None);
+        assert_eq!(rig.player.state().session.as_ref().unwrap().app_id, next);
+    }
+
+    #[test]
+    fn a_refused_swap_clears_the_target() {
+        let next = Uuid::from_u128(0xB105);
+        let reads = (2..=14)
+            .map(|r| with_swap(r, app_id(), Some((1, next, SwapOutcome::RolledBack))))
+            .collect();
+        let mut rig = swap_rig(with_swap(1, app_id(), None), reads);
+        rig.player.dispatch(PlayerAction::SwapApp { app_id: next });
+        poll_from(&mut rig, 2_000, 4);
+        let session = rig.player.state().session.clone().unwrap();
+        assert_eq!(session.swap_target, None);
+        assert_eq!(session.app_id, app_id());
+    }
+
+    #[test]
+    fn a_rolled_back_last_swap_ends_it_and_the_view_says_so() {
+        let next = Uuid::from_u128(0xB102);
+        let reads = (2..=14)
+            .map(|r| with_swap(r, app_id(), Some((1, next, SwapOutcome::RolledBack))))
+            .collect();
+        let mut rig = swap_rig(with_swap(1, app_id(), None), reads);
+        rig.player.dispatch(PlayerAction::SwapApp { app_id: next });
+        poll_from(&mut rig, 2_000, 6);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing, "not stuck swapping");
+        assert_eq!(announced(&rig), 0);
+        let session = rig.player.state().session.clone().unwrap();
+        assert_eq!(session.app_id, app_id());
+        assert_eq!(
+            session.swap_refusal(),
+            Some(SwapRefusal::RolledBack { reason: None })
+        );
+    }
+
+    #[test]
+    fn an_earlier_completed_swap_is_not_this_swap_done() {
+        // The session already swapped to `next` once (swap 1) and back; a new swap to `next`
+        // must wait for its own swap id, not finish on swap 1's `completed`.
+        let next = Uuid::from_u128(0xB103);
+        let earlier = Some((1, next, SwapOutcome::Completed));
+        let mut reads: Vec<_> = (2..=4).map(|r| with_swap(r, next, earlier)).collect();
+        reads.extend((5..=16).map(|r| with_swap(r, next, Some((2, next, SwapOutcome::Completed)))));
+        let mut rig = swap_rig(with_swap(1, app_id(), earlier), reads);
+        rig.player.dispatch(PlayerAction::SwapApp { app_id: next });
+        poll_from(&mut rig, 2_000, 3);
+        assert_eq!(announced(&rig), 0, "swap 1's outcome is fenced off");
+        poll_from(&mut rig, 5_000, 6);
+        assert_eq!(announced(&rig), 1);
+    }
+}
+
+/// #49: each "PeerConnection loss" rebuild is one attempt of the ordinary reattach budget, so an
+/// engine whose rebuilt ladder keeps running out ends the session at the budget, as any other
+/// unrecoverable drop does, and every re-attach on the way was a rebuild.
+#[test]
+fn rebuilding_the_peer_connections_spends_the_reattach_budget() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+    let mut now = 1_000u64;
+    for _ in 0..40 {
+        rig.media.emit([CandidateEvent::RecoveryExhausted {
+            peer: PeerConnection::Video,
+            attempts: 3,
+        }]);
+        now += 10_000;
+        rig.tick(now);
+        if rig.phase().is_terminal() {
+            break;
+        }
+    }
+    assert_eq!(rig.phase(), PlaybackPhase::Failed);
+    let modes = rig.media.log.lock().unwrap().reattach_modes();
+    assert_eq!(
+        modes,
+        vec![ReattachMode::Rebuild; 5],
+        "one rebuild per attempt of the budget"
+    );
+}
+
+#[test]
+fn status_poll_does_not_walk_reconnecting_back_to_playing_while_video_recovers() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+
+    rig.media.emit([CandidateEvent::RecoveryAttempt {
+        peer: PeerConnection::Video,
+        attempt: 1,
+    }]);
+    rig.tick(2_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+
+    // Advance past several status-poll intervals while video ICE recovery is still in flight.
+    for now in (5_000..=20_000).step_by(3_000) {
+        rig.tick(now);
+        assert_eq!(
+            rig.phase(),
+            PlaybackPhase::Reconnecting,
+            "server Running poll must not walk Reconnecting back to Playing over a frozen frame"
+        );
+    }
+
+    rig.media.emit([CandidateEvent::Recovered {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(21_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+}
+
+#[test]
+fn browser_ice_ladder_exhaustion_rebuilds_and_returns_to_playing_on_first_frame() {
+    use quasar_client_core::ice_recovery::{IceRecoveryAction, IceRecoveryLadder};
+    use quasar_client_core::timing::{Duration, Instant};
+
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+
+    let mut ladder = IceRecoveryLadder::new(CandidateConfig {
+        ice_restart_attempts: 2,
+        ice_restart_timeout: Duration::from_secs(8),
+        ice_restart_backoff: Duration::from_secs(5),
+        ..CandidateConfig::default()
+    });
+    let t0 = Instant::now();
+    ladder.on_signaling_opened(t0);
+
+    let emit_ladder = |rig: &mut Rig, actions: Vec<IceRecoveryAction>| {
+        let events: Vec<_> = actions
+            .into_iter()
+            .filter_map(|a| match a {
+                IceRecoveryAction::Event(ev) => Some(ev),
+                IceRecoveryAction::SendRestartIce(_) => None,
+            })
+            .collect();
+        rig.media.emit(events);
+    };
+
+    // Disconnected -> attempt 1 -> Reconnecting, stays Reconnecting across polls.
+    emit_ladder(
+        &mut rig,
+        ladder.on_ice_disconnected(PeerConnection::Video, t0),
+    );
+    rig.tick(2_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+
+    // Attempt 2 at +8s, then exhausted at +21s.
+    emit_ladder(&mut rig, ladder.tick(t0 + Duration::from_secs(8)));
+    rig.tick(10_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+
+    emit_ladder(&mut rig, ladder.tick(t0 + Duration::from_secs(21)));
+    rig.tick(22_000);
+    // Advance past reattach backoff so policy mints and sends ReattachMode::Rebuild.
+    rig.tick(30_000);
+    assert_eq!(
+        rig.media.log.lock().unwrap().reattach_modes(),
+        vec![ReattachMode::Rebuild],
+        "exhausted ladder must trigger ReattachMode::Rebuild"
+    );
+
+    // Browser opens replacement socket (emits SignalingOpened, NOT Reattached) and then FirstFrame.
+    rig.media.emit([CandidateEvent::SignalingOpened]);
+    rig.tick(31_000);
+    assert_ne!(
+        rig.phase(),
+        PlaybackPhase::Playing,
+        "must wait for new FirstFrame after video re-offer"
+    );
+    rig.media.emit([CandidateEvent::FirstFrame]);
+    rig.tick(32_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+}
+
+#[test]
+fn audio_peer_trouble_and_exhaustion_do_not_interrupt_or_tear_down_healthy_video() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+
+    // Audio ICE blip / recovery attempt keeps healthy video Playing and issues no reattach.
+    rig.media.emit([CandidateEvent::RecoveryAttempt {
+        peer: PeerConnection::Audio,
+        attempt: 1,
+    }]);
+    rig.tick(2_000);
+    assert_eq!(
+        rig.phase(),
+        PlaybackPhase::Playing,
+        "audio recovery attempt must not interrupt healthy video"
+    );
+
+    // Audio exhaustion surfaces a non-fatal "continuing without sound" problem without tearing down video.
+    rig.media.emit([CandidateEvent::RecoveryExhausted {
+        peer: PeerConnection::Audio,
+        attempts: 3,
+    }]);
+    rig.tick(3_000);
+    assert_eq!(
+        rig.phase(),
+        PlaybackPhase::Playing,
+        "audio exhaustion must not trigger Reattaching or teardown"
+    );
+    let problem = rig
+        .player
+        .state()
+        .problem
+        .clone()
+        .expect("non-fatal audio problem");
+    assert!(
+        problem.message.contains("continuing without sound"),
+        "expected 'continuing without sound' problem, got: {}",
+        problem.message
+    );
+    assert!(problem.retryable, "audio loss is non-fatal");
+    let log = rig.media.log.lock().unwrap();
+    assert!(
+        log.reattach_modes().is_empty(),
+        "audio exhaustion must not trigger a reattach"
+    );
+    assert_eq!(log.count(|c| matches!(c, CandidateCommand::Stop)), 0);
+    drop(log);
+
+    // Diagnostics recorded the audio attempt and exhaustion.
+    rig.player.dispatch(PlayerAction::BuildDiagnostics);
+    let bundle = rig.player.diagnostics().expect("diagnostics bundle");
+    let json: serde_json::Value =
+        serde_json::from_str(&bundle.json).expect("valid diagnostics json");
+    let recoveries = json["recovery"]["items"]
+        .as_array()
+        .expect("diagnostics recovery items array");
+    assert!(
+        recoveries
+            .iter()
+            .any(|r| r["peer"] == "Audio" && r["attempt"] == 1 && r["exhausted"] == false),
+        "expected audio attempt 1 in diagnostics: {recoveries:?}"
+    );
+    assert!(
+        recoveries
+            .iter()
+            .any(|r| r["peer"] == "Audio" && r["attempt"] == 3 && r["exhausted"] == true),
+        "expected audio exhaustion in diagnostics: {recoveries:?}"
+    );
+}
+
+#[test]
+fn peer_connections_lost_clears_when_rebuilt_attach_confirms_via_connected_or_first_frame() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+
+    // Exhaust video ICE recovery so policy triggers a Rebuild reattach.
+    rig.media.emit([CandidateEvent::RecoveryExhausted {
+        peer: PeerConnection::Video,
+        attempts: 3,
+    }]);
+    rig.tick(2_000);
+    rig.tick(10_000);
+    assert_eq!(
+        rig.media.log.lock().unwrap().reattach_modes(),
+        vec![ReattachMode::Rebuild]
+    );
+
+    // Browser rebuild path reports SignalingOpened, PeerConnected{Video}, FirstFrame (no Recovered/Reattached).
+    rig.media.emit([
+        CandidateEvent::SignalingOpened,
+        CandidateEvent::PeerConnected {
+            peer: PeerConnection::Video,
+        },
+        CandidateEvent::FirstFrame,
+    ]);
+    rig.tick(12_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+
+    // A signaling-only drop after the rebuild must reattach in place, never Rebuild.
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 1006 }]);
+    rig.tick(14_000);
+    rig.tick(20_000);
+    assert_eq!(
+        rig.media.log.lock().unwrap().reattach_modes(),
+        vec![ReattachMode::Rebuild, ReattachMode::InPlace],
+        "signaling-only drop after rebuild must reattach in place"
+    );
+
+    // Reattached restores Playing; a subsequent full drop (Disconnected) must use REQUEST_ALL, not Rebuild.
+    rig.media.emit([CandidateEvent::Reattached]);
+    rig.tick(22_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+
+    rig.media.emit([CandidateEvent::Disconnected]);
+    rig.tick(24_000);
+    rig.tick(32_000);
+    assert_eq!(
+        rig.media.log.lock().unwrap().reattach_modes(),
+        vec![
+            ReattachMode::Rebuild,
+            ReattachMode::InPlace,
+            ReattachMode::REQUEST_ALL,
+        ],
+        "peer_connections_lost must be cleared after rebuild confirmation so a later drop does not force Rebuild"
+    );
+}
+
+#[test]
+fn audio_warning_is_informational_clears_on_recovery_and_does_not_hide_server_end_reason() {
+    // Part 1: audio recovers -> informational "continuing without sound" warning clears.
+    let control = running_control();
+    let armed = control.armed.clone();
+    let mut rig = Rig::signed_in(control);
+    rig.play();
+
+    rig.media.emit([CandidateEvent::RecoveryExhausted {
+        peer: PeerConnection::Audio,
+        attempts: 3,
+    }]);
+    rig.tick(3_000);
+    assert!(rig
+        .player
+        .state()
+        .problem
+        .as_ref()
+        .is_some_and(|p| p.message.contains("continuing without sound")));
+
+    rig.media.emit([CandidateEvent::Recovered {
+        peer: PeerConnection::Audio,
+    }]);
+    rig.tick(4_000);
+    assert!(
+        rig.player.state().problem.is_none(),
+        "audio recovery must clear the informational continuing-without-sound warning"
+    );
+
+    // Part 2: while audio warning is shown, a server failure reason is NOT hidden by it.
+    rig.media.emit([CandidateEvent::RecoveryExhausted {
+        peer: PeerConnection::Audio,
+        attempts: 3,
+    }]);
+    rig.tick(5_000);
+    assert!(rig
+        .player
+        .state()
+        .problem
+        .as_ref()
+        .is_some_and(|p| p.message.contains("continuing without sound")));
+
+    armed.lock().unwrap().session_reads = [Ok(SessionRecord {
+        error_message: Some("host hardware fault".into()),
+        ..record(ServerSessionState::Failed)
+    })]
+    .into();
+    rig.tick(10_000);
+    let problem = rig
+        .player
+        .state()
+        .problem
+        .clone()
+        .expect("server failure problem");
+    assert_eq!(
+        problem.message, "host hardware fault",
+        "informational audio warning must not hide a later server failure reason"
+    );
+}
+
+#[test]
+fn audio_exhaustion_schedules_bounded_delayed_retries_and_restores_on_reattach() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+
+    let audio_restarts = |rig: &Rig| {
+        rig.media
+            .log
+            .lock()
+            .unwrap()
+            .count(|c| matches!(c, CandidateCommand::RestartIce(PeerConnection::Audio)))
+    };
+
+    // Exhaustion at t = 3_000 schedules retry 1 at +15_000 (18_000).
+    rig.media.emit([CandidateEvent::RecoveryExhausted {
+        peer: PeerConnection::Audio,
+        attempts: 3,
+    }]);
+    rig.tick(3_000);
+    rig.tick(17_000);
+    assert_eq!(audio_restarts(&rig), 0, "retry must wait for backoff");
+
+    // At 18_000, retry 1 goes out; while unanswered, no second retry is sent.
+    rig.tick(18_000);
+    assert_eq!(audio_restarts(&rig), 1);
+    rig.tick(50_000);
+    assert_eq!(
+        audio_restarts(&rig),
+        1,
+        "must not send a second unanswered audio restart while one is in flight"
+    );
+
+    // Retry 1 exhausts -> retry 2 at +30_000 (80_000).
+    rig.media.emit([CandidateEvent::RecoveryExhausted {
+        peer: PeerConnection::Audio,
+        attempts: 3,
+    }]);
+    rig.tick(50_000);
+    rig.tick(80_000);
+    assert_eq!(audio_restarts(&rig), 2);
+
+    // Retry 2 exhausts -> retry 3 at +60_000 (140_000).
+    rig.media.emit([CandidateEvent::RecoveryExhausted {
+        peer: PeerConnection::Audio,
+        attempts: 3,
+    }]);
+    rig.tick(80_000);
+    rig.tick(140_000);
+    assert_eq!(audio_restarts(&rig), 3);
+
+    // Retry 3 exhausts -> bounded at 3 retries; no 4th RestartIce even much later.
+    rig.media.emit([CandidateEvent::RecoveryExhausted {
+        peer: PeerConnection::Audio,
+        attempts: 3,
+    }]);
+    rig.tick(140_000);
+    rig.tick(400_000);
+    assert_eq!(audio_restarts(&rig), 3, "delayed audio retries are bounded");
+
+    // A signaling-only drop while audio is lost asks for a fresh audio offer on reattach.
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 1006 }]);
+    rig.tick(401_000);
+    rig.tick(410_000);
+    assert_eq!(
+        rig.media.log.lock().unwrap().reattach_modes(),
+        vec![ReattachMode::RequestOffers {
+            video: false,
+            audio: true,
+        }],
+        "next reattach must request a fresh audio offer to restore lost sound"
+    );
+
+    // Once audio connects on the new socket, the warning clears and later reattaches go back to InPlace.
+    rig.media.emit([
+        CandidateEvent::Reattached,
+        CandidateEvent::PeerConnected {
+            peer: PeerConnection::Audio,
+        },
+    ]);
+    rig.tick(412_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    assert!(
+        rig.player.state().problem.is_none(),
+        "audio PeerConnected after reattach must clear the continuing-without-sound warning"
+    );
+
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 1006 }]);
+    rig.tick(414_000);
+    rig.tick(420_000);
+    assert_eq!(
+        rig.media.log.lock().unwrap().reattach_modes(),
+        vec![
+            ReattachMode::RequestOffers {
+                video: false,
+                audio: true,
+            },
+            ReattachMode::InPlace,
+        ]
+    );
+}
+
+#[test]
+fn host_lost_problem_clears_once_rebuild_and_reattach_reach_playing() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+
+    // Video ICE ladder exhausts -> full drop into Reattaching, then policy issues Rebuild.
+    rig.media.emit([CandidateEvent::RecoveryExhausted {
+        peer: PeerConnection::Video,
+        attempts: 3,
+    }]);
+    rig.tick(2_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reattaching);
+
+    rig.tick(10_000);
+    assert_eq!(
+        rig.media.log.lock().unwrap().reattach_modes(),
+        vec![ReattachMode::Rebuild],
+    );
+
+    // RelayUnavailable (4500) while the media path is down enters HostLost and raises the
+    // recoverable HostLost problem.
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 4500 }]);
+    rig.tick(11_000);
+    assert_eq!(rig.phase(), PlaybackPhase::HostLost);
+    assert_eq!(rig.problem_kind(), Some(ProblemKind::HostLost));
+
+    // Backoff elapses -> policy re-attaches; Reattached + FirstFrame bring the session back to
+    // Playing, which must withdraw the HostLost problem that announced the outage (#136).
+    rig.tick(20_000);
+    rig.media
+        .emit([CandidateEvent::Reattached, CandidateEvent::FirstFrame]);
+    rig.tick(21_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    assert_eq!(
+        rig.player.state().problem,
+        None,
+        "HostLost problem raised during recovery must clear once playback resumes"
+    );
+}
+
+#[test]
+fn unrelated_standing_problem_is_not_cleared_when_recovery_reaches_playing() {
+    // Part 1: an Authentication problem raised after HostLost (replacing it) survives recovery.
+    let control = running_control();
+    let armed = control.armed.clone();
+    let mut rig = Rig::signed_in(control);
+    rig.play();
+
+    rig.media.emit([CandidateEvent::RecoveryExhausted {
+        peer: PeerConnection::Video,
+        attempts: 3,
+    }]);
+    rig.tick(2_000);
+    rig.tick(10_000);
+    assert_eq!(
+        rig.media.log.lock().unwrap().reattach_modes(),
+        vec![ReattachMode::Rebuild],
+    );
+
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 4500 }]);
+    rig.tick(11_000);
+    assert_eq!(rig.phase(), PlaybackPhase::HostLost);
+    assert_eq!(rig.problem_kind(), Some(ProblemKind::HostLost));
+
+    armed
+        .lock()
+        .unwrap()
+        .session_reads
+        .push_back(Err(ControlFailure::Authentication));
+    rig.tick(12_000);
+    assert_eq!(rig.problem_kind(), Some(ProblemKind::Authentication));
+
+    rig.tick(20_000);
+    rig.media
+        .emit([CandidateEvent::Reattached, CandidateEvent::FirstFrame]);
+    rig.tick(21_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    assert_eq!(
+        rig.problem_kind(),
+        Some(ProblemKind::Authentication),
+        "recovery reaching Playing must not clear an unrelated Authentication problem"
+    );
+
+    // Part 2: an Authentication problem already standing before a Rebuild recovery also survives.
+    rig.media.emit([CandidateEvent::RecoveryExhausted {
+        peer: PeerConnection::Video,
+        attempts: 3,
+    }]);
+    rig.tick(22_000);
+    rig.tick(30_000);
+    rig.media
+        .emit([CandidateEvent::Reattached, CandidateEvent::FirstFrame]);
+    rig.tick(31_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    assert_eq!(
+        rig.problem_kind(),
+        Some(ProblemKind::Authentication),
+        "Rebuild recovery reaching Playing must leave a standing Authentication problem intact"
     );
 }

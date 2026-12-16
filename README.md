@@ -48,7 +48,7 @@ Needs an Apple Silicon Mac with Xcode, [Homebrew](https://brew.sh) and
 
 ```sh
 brew install gstreamer libnice-gstreamer pkgconf meson ninja
-rustup toolchain install 1.96.0
+rustup toolchain install 1.100.0
 xcodebuild -downloadComponent MetalToolchain   # GPUI compiles Metal shaders; skip if doctor says ok
 scripts/build/photon-build.sh macos --install
 ```

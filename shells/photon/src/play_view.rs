@@ -48,25 +48,7 @@ pub(super) fn play_body(word: &str, enabled: bool, busy: bool) -> gpui::Div {
         .child(word.to_owned())
 }
 
-/// A primary action that is not Play itself (the failure card's Launch again, "Go to your
-/// session"): the same `play-fill` / `play-ink` pair, height and radius, without the play glyph,
-/// so a primary looks primary wherever it is (§3.2). Its label is the secondary's
-/// (`BUTTON_LABEL`, the kit's weight): the fill alone says which is primary.
-pub(super) fn primary(id: &str, word: &str, ui: &Ui, cx: &mut App) -> gpui::Div {
-    let body = action_body(word)
-        .min_h(len(metrics::PLAY_H))
-        .min_w(len(metrics::PLAY_MIN_W))
-        .px(len(tokens::S5))
-        .rounded(len(tokens::R_MD));
-    ringed(
-        id,
-        tokens::R_MD,
-        ui,
-        control(id, word, body, false, true, ui, cx),
-    )
-}
-
-/// [`primary`] at the control height, for a toast (council round 3: at Play's 44 pt and least
+/// A primary at the control height, for a toast (council round 3: at Play's 44 pt and least
 /// width a toast's Try again stood far larger than its Details): the height, corners and side
 /// room of the disclosure beside it.
 pub(super) fn primary_compact(id: &str, word: &str, ui: &Ui, cx: &mut App) -> gpui::Div {

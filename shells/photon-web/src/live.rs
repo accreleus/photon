@@ -1,0 +1,321 @@
+//! The live player: photon's app model over this origin's control plane, signed in with the web
+//! app's token (`seed`), drawn by photon's own screens, as the macOS and mobile hosts do.
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::{Context, IntoElement, Render, Task, Window};
+use photon::model::platform::{Reviewer, RuntimeFactory, SystemClock};
+use photon::model::{AppModel, Lifecycle, Platform};
+use photon::runtime::{PlayerRuntime, Runtime};
+use photon::screens::{self, Chrome, Focus, Screen, Ui};
+use photon::storage::AppStorage;
+use photon::view::{self, GpuiHost, ModelView};
+use quasar_client_core::control_http::{CertificateReview, ReviewError};
+use quasar_client_core::media_candidate::TrustPolicy;
+
+use crate::page;
+use crate::transport::XhrControlPlane;
+
+/// Builds a server's runtime over `XMLHttpRequest`: core's own player on a worker thread.
+struct WebRuntimes;
+
+impl RuntimeFactory for WebRuntimes {
+    fn open(
+        &self,
+        server_url: &str,
+        trust: TrustPolicy,
+        device_key: Option<String>,
+    ) -> Result<Rc<dyn Runtime>, String> {
+        let control = Arc::new(XhrControlPlane::new(server_url.to_owned()));
+        // Artwork is fetched without the token: its 401 is no sign-out.
+        let artwork = Arc::new(XhrControlPlane::new(server_url.to_owned()).without_sign_out());
+        // The browser's WebRTC (`media`), or core's fake engine in a `fake-engine` build.
+        #[cfg(feature = "fake-engine")]
+        let runtime = PlayerRuntime::over(control, trust, device_key)?;
+        #[cfg(not(feature = "fake-engine"))]
+        let runtime = PlayerRuntime::over_with(
+            control,
+            trust,
+            device_key,
+            Box::new(crate::media::BrowserCandidate::new()),
+        )?;
+        let runtime = runtime.with_artwork(artwork);
+        Ok(Rc::new(runtime) as Rc<dyn Runtime>)
+    }
+
+    /// The browser's own (`media`), or core's fake one.
+    fn media_engine(&self) -> bool {
+        true
+    }
+}
+
+/// The browser as a device: the desktop form, and the browser's decoders behind WebRTC.
+struct WebDevice;
+
+impl photon::model::Device for WebDevice {
+    /// This page's device facts, so core reports its capabilities on the device row the shared
+    /// web-app token is bound to (`seed::storage` keeps that row's key). The server plans this
+    /// page's launches from that row (`control-api.md` §The choice: "the launching device's
+    /// fresh probe"), which otherwise holds the web app's own report, WebTransport and all.
+    /// `None` without the web app's key: a report under another key is a row nothing reads.
+    fn facts(&self) -> Option<photon::device::DeviceFacts> {
+        page::device_facts()
+            .key
+            .map(|_| photon::device::DeviceFacts {
+                client_name: "Photon (browser)".into(),
+                os: quasar_client_core::capability::OsInfo {
+                    name: "Web".into(),
+                    version: String::new(),
+                    arch: "wasm32".into(),
+                },
+                display: None,
+            })
+    }
+
+    fn decoders(&self) -> photon::device::Decoders {
+        let facts = page::device_facts();
+        photon::device::Decoders::Browser(photon::device::BrowserCodecs {
+            hevc: facts.hevc,
+            av1: facts.av1,
+            max_height: facts.max_height,
+        })
+    }
+
+    fn pyrowave_decoder(&self) -> photon::device::PyroWaveDecoder {
+        photon::device::PyroWaveDecoder::NotYet
+    }
+
+    fn form(&self) -> photon::device::Form {
+        photon::device::Form::Desktop
+    }
+}
+
+/// A browser cannot review a certificate: its own trust decides.
+struct NoReview;
+
+impl Reviewer for NoReview {
+    fn review(&self, _base_url: &str) -> Result<CertificateReview, ReviewError> {
+        Err(ReviewError::Unreachable(
+            "a browser cannot review a server certificate".into(),
+        ))
+    }
+}
+
+pub struct LiveView {
+    model: AppModel,
+    focus: Focus,
+    first: bool,
+    library_seen: bool,
+    session_drawn: bool,
+    /// The session recorded for a reload ([`page::note_playing`]), and when it was last looked at.
+    kept: Option<(uuid::Uuid, uuid::Uuid)>,
+    kept_checked: Option<quasar_client_core::timing::Instant>,
+    _refresh: Task<()>,
+    _follow: Task<()>,
+}
+
+impl ModelView for LiveView {
+    fn model(&mut self) -> &mut AppModel {
+        &mut self.model
+    }
+
+    fn focus(&self) -> Option<&Focus> {
+        Some(&self.focus)
+    }
+}
+
+impl LiveView {
+    /// The view over `storage` (`seed::storage`).
+    pub fn new(storage: AppStorage, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let clock = Arc::new(SystemClock);
+        let platform = Platform {
+            host: Rc::new(GpuiHost::in_window(window, cx)),
+            clock,
+            runtimes: Rc::new(WebRuntimes),
+            reviewer: Arc::new(NoReview),
+            video: Rc::new(crate::video::WebVideo::new(cx)),
+            input: crate::input::WebInput::install(),
+            device: Rc::new(WebDevice),
+            lifecycle: Lifecycle::DESKTOP,
+            dev_login: false,
+            artwork: Some(view::artwork(None)),
+            audio: Arc::new(photon::model::audio::NoAudio),
+            present: Default::default(),
+        };
+        let mut model = AppModel::new(platform, Ok(storage));
+        let wake = photon::wake::Wake::default();
+        model.set_wake(wake.clone());
+        // A reload in a session: rejoin it at once, inside the server's short grace.
+        if let Some((session, app, left)) = page::take_rejoin() {
+            photon::log_line!("photon-web: rejoining the session this tab played before reloading");
+            model.resume_after_reload(session, app, left);
+        }
+        page::keep_through_reload();
+        LiveView {
+            model,
+            focus: Focus::new(cx),
+            first: true,
+            library_seen: false,
+            session_drawn: false,
+            kept: None,
+            kept_checked: None,
+            _refresh: view::refresh(cx),
+            _follow: follow(wake, cx),
+        }
+    }
+}
+
+/// How often the page looks whether the player published (`follow`).
+const FOLLOW: std::time::Duration = std::time::Duration::from_millis(8);
+
+/// Follow the player's publishes as they happen rather than at the next 100 ms refresh, as the
+/// native shells do through [`photon::wake::Wake`]: a sign-in, then the library, each reach the
+/// screen a frame later instead of up to a refresh later. The player raises the wake on its
+/// worker, and a worker cannot wake the page's executor (gpui_web's single-threaded dispatcher
+/// drains no mailbox), so the page looks every few milliseconds instead and ticks the model only
+/// when it was raised. A look is a lock and a flag; the media engine's own pump (`web/media.js`)
+/// runs every 4 ms, and a hidden tab's timers are slowed by the browser.
+fn follow(wake: photon::wake::Wake, cx: &mut Context<LiveView>) -> Task<()> {
+    cx.spawn(async move |this, cx| loop {
+        cx.background_executor().timer(FOLLOW).await;
+        if !wake.take_raised() {
+            continue;
+        }
+        let alive = this.update(cx, |view, cx| {
+            if view.model.tick() {
+                cx.notify();
+            }
+        });
+        if alive.is_err() {
+            break;
+        }
+    })
+}
+
+impl LiveView {
+    /// Keep the tab's record of the session it plays current, for a reload. Looked at no more
+    /// than twice a second while a session is on screen, and once as it leaves.
+    fn note_kept(&mut self, session: bool) {
+        use quasar_client_core::timing::{Duration, Instant};
+        if !session && self.kept.is_none() {
+            return;
+        }
+        if session
+            && self
+                .kept_checked
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(500))
+        {
+            return;
+        }
+        self.kept_checked = Some(Instant::now());
+        let kept = if session {
+            self.model.kept_session()
+        } else {
+            None
+        };
+        if kept != self.kept {
+            self.kept = kept;
+            page::note_playing(kept);
+        }
+    }
+}
+
+impl Render for LiveView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.first {
+            self.first = false;
+            window.on_next_frame(|_, _| page::ready("live"));
+        }
+        let viewport = window.viewport_size();
+        photon::theme::sync_layout(
+            photon::theme::Layout::DESKTOP
+                .with_text(self.model.text_scale(photon::theme::system_text_scale())),
+            window,
+            cx,
+        );
+        photon::theme::set_viewport(photon::theme::unscaled(viewport.width), cx);
+        self.model
+            .set_grid_width(screens::laid_out_width(&self.focus.library_scroll));
+        self.model.set_reduce_motion(cx.reduce_motion());
+        self.model
+            .set_backing_scale(f64::from(window.scale_factor()));
+        self.model.set_viewport(
+            f64::from(f32::from(viewport.width)),
+            f64::from(f32::from(viewport.height)),
+        );
+        let screen = Rc::new(self.model.screen());
+        if !self.library_seen && library_has_titles(&screen) {
+            self.library_seen = true;
+            window.on_next_frame(|_, _| page::library_ready());
+        }
+        // In a session the canvas is transparent where photon leaves the picture's region
+        // unpainted, so the page's <video> under it shows; elsewhere it is opaque. The page hides
+        // its classic link while a session is on screen.
+        let session = screen.is_session();
+        if session != self.session_drawn {
+            self.session_drawn = session;
+            window.set_background_appearance(if session {
+                gpui::WindowBackgroundAppearance::Transparent
+            } else {
+                gpui::WindowBackgroundAppearance::Opaque
+            });
+            page::mark_session(session);
+        }
+        self.note_kept(session);
+        // Full screen as the native views have it (the HUD's button, the menu, launch in full
+        // screen): the page's, since the picture is a <video> under the canvas. Asked on the
+        // frame after the click or key, inside the browser's user-activation window; the page's
+        // `fullscreenchange` (Esc included) is what `is_fullscreen` reads.
+        self.model.set_window_fullscreen(window.is_fullscreen());
+        if self.model.follow_fullscreen(session) {
+            let asked = crate::media::js_toggle_fullscreen();
+            photon::log_line!("photon-web: full screen asked ({asked})");
+        }
+        let system = photon::theme::system_appearance(window);
+        photon::theme::set_preference(cx, self.model.theme_choice());
+        photon::theme::sync(cx, system, screen.is_session());
+        view::apply_scroll(&mut self.model, &screen, &self.focus);
+        if self.model.has_ui_commands() {
+            cx.defer_in(window, |view, window, cx| {
+                view::apply_ui_commands(view, window, cx)
+            });
+        }
+        let ring = view::ring(&self.model, &screen, window, cx);
+        let art = view::library_art(
+            &mut self.model,
+            &screen,
+            f32::from(viewport.width),
+            window.scale_factor(),
+            &self.focus,
+            ring.focused.as_deref(),
+        );
+        view::report_art_paints(self, window, cx);
+        let ui = Ui {
+            actions: view::actions(&self.model, &screen, cx),
+            focus: self.focus.clone(),
+            chrome: Chrome::macos(),
+            form: self.model.form(),
+            ring,
+            art,
+            keyboard: self.model.keyboard_view(),
+        };
+        if let Some(target) = self.model.take_focus() {
+            let handle = view::focus_handle(&self.focus, target, cx);
+            window.defer(cx, move |window, cx| window.focus(&handle, cx));
+        }
+        screens::render(&screen, &ui, cx)
+    }
+}
+
+/// The library (or Home) shows titles: what "usable" means for the cold-start measurement.
+fn library_has_titles(screen: &Screen) -> bool {
+    match screen {
+        Screen::Frame(frame) => match &frame.page {
+            screens::Page::Library(library) => !library.items.is_empty(),
+            screens::Page::Home(home) => !home.rails.is_empty(),
+            _ => false,
+        },
+        _ => false,
+    }
+}

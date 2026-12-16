@@ -3,13 +3,14 @@
 //! [`ScriptedRuntime`] until the test releases it, so "a late result arrives after the person
 //! moved on" is a sequence the test writes out, not a race.
 
+use quasar_client_core::sync::Mutex;
+use quasar_client_core::timing::Duration;
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
-use std::time::Duration;
+use std::sync::{mpsc, Arc};
 
 use quasar_client_core::control::{
     ApiError, HttpMethod, HttpRequest, HttpResponse, HttpTransport, TransportBaseUrl,
@@ -413,7 +414,7 @@ struct ScriptedRuntime {
     shut_down: Cell<bool>,
     finished: Cell<bool>,
     /// Every `wait_finished` quitting made: when, and with what budget.
-    waits: RefCell<Vec<(std::time::Instant, Duration)>>,
+    waits: RefCell<Vec<(quasar_client_core::timing::Instant, Duration)>>,
     /// Every surface attached, as the model handed it over.
     attached: RefCell<Vec<NativeSurface>>,
     /// Every capability report queued: the facts and the decoders it was asked for.
@@ -532,7 +533,7 @@ impl Runtime for ScriptedRuntime {
     fn wait_finished(&self, budget: Duration) -> bool {
         self.waits
             .borrow_mut()
-            .push((std::time::Instant::now(), budget));
+            .push((quasar_client_core::timing::Instant::now(), budget));
         self.log.borrow_mut().push(format!("{}.wait", self.name));
         self.finished.get()
     }
@@ -604,7 +605,7 @@ impl RuntimeFactory for ScriptedRuntimes {
                 state: Arc::new(PlayerState::default()),
                 publishes: 0,
                 changes: 0,
-                at: std::time::Instant::now(),
+                at: quasar_client_core::timing::Instant::now(),
                 steps_at: Default::default(),
                 advertised: None,
             }),
@@ -933,7 +934,7 @@ impl Rig {
 
     /// Wait (bounded) for the storage thread, then act on what it sent.
     fn local(&mut self) {
-        let started = std::time::Instant::now();
+        let started = quasar_client_core::timing::Instant::now();
         while started.elapsed() < Duration::from_secs(5) {
             if self.model.drain() {
                 return;
@@ -1640,6 +1641,7 @@ fn the_capability_report_decodes_what_the_device_says() {
         Decoders::Nothing,
         Decoders::VideoToolbox,
         Decoders::Hardware(crate::device::HardwareProbe(h264_only)),
+        Decoders::Browser(crate::device::BrowserCodecs::default()),
     ] {
         let store = Store::new();
         let mut rig = Rig::new(&store, TableReviewer::default().offering(A, 1));
@@ -1670,6 +1672,10 @@ fn the_capability_report_decodes_what_the_device_says() {
             Decoders::VideoToolbox | Decoders::Hardware(_) => {
                 assert!(report.codecs().h264);
                 assert_eq!(report.decode_heights()[0], 2160);
+            }
+            Decoders::Browser(_) => {
+                assert!(report.codecs().h264);
+                assert!(!report.codecs().hevc);
             }
         }
     }
@@ -2053,6 +2059,7 @@ fn playing() -> PlayerState {
         progress: Default::default(),
         decoded_codec: None,
         transport_fallback: None,
+        swap_target: None,
     });
     // Its engine has attached (a session past launch has).
     if let Some(session) = state.session.as_mut() {
@@ -2160,14 +2167,14 @@ fn a_slow_release_does_not_block_the_caller() {
     rig.model.tick();
     store.slow.store(true, Ordering::SeqCst);
     rig.model.sign_out(); // a slow Keychain delete queued
-    let started = std::time::Instant::now();
+    let started = quasar_client_core::timing::Instant::now();
     let backgrounding = rig.model.entered_background();
     assert!(
         started.elapsed() < Duration::from_millis(100),
         "the UI thread waited {:?}",
         started.elapsed()
     );
-    let started = std::time::Instant::now();
+    let started = quasar_client_core::timing::Instant::now();
     let outcome = std::thread::spawn(move || backgrounding.wait())
         .join()
         .unwrap();
@@ -2222,7 +2229,7 @@ fn a_signed_out_app_has_nothing_to_release() {
     let backgrounding = rig.model.entered_background();
     assert_eq!(runtime.launch_cancels.get(), 0);
     assert!(runtime.jobs.borrow().is_empty(), "something to wait on");
-    let started = std::time::Instant::now();
+    let started = quasar_client_core::timing::Instant::now();
     let outcome = backgrounding.wait();
     assert_eq!(
         outcome,
@@ -2287,7 +2294,7 @@ impl Server {
     }
 
     fn wait_for_the_launch(&self) {
-        let started = std::time::Instant::now();
+        let started = quasar_client_core::timing::Instant::now();
         while !self.launch_inside.load(Ordering::SeqCst) {
             assert!(
                 started.elapsed() < Duration::from_secs(5),
@@ -2403,7 +2410,7 @@ fn rig_over_a_real_player(
     );
     rig.background(); // the Keychain reads; the runtime is built and restores its sign-in
     let runtime = rig.model.runtime().expect("a runtime");
-    let started = std::time::Instant::now();
+    let started = quasar_client_core::timing::Instant::now();
     while !matches!(
         runtime.snapshot().state.authentication,
         AuthenticationState::SignedIn { .. }
@@ -2467,7 +2474,7 @@ fn a_release_that_fails_once_is_retried_inside_the_budget() {
     let launched = launch_and_hold(runtime.as_ref(), &server);
     let backgrounding = rig.model.entered_background();
     launched.send(()).unwrap();
-    let started = std::time::Instant::now();
+    let started = quasar_client_core::timing::Instant::now();
     let outcome = backgrounding.wait();
     assert_eq!(outcome.session, Release::Released, "{outcome:?}");
     assert_eq!(
@@ -2493,7 +2500,7 @@ fn a_release_that_never_lands_is_reported_as_not_released() {
     let launched = launch_and_hold(runtime.as_ref(), &server);
     let backgrounding = rig.model.entered_background();
     launched.send(()).unwrap();
-    let started = std::time::Instant::now();
+    let started = quasar_client_core::timing::Instant::now();
     let outcome = backgrounding.wait();
     assert_eq!(outcome.session, Release::NotReleased, "{outcome:?}");
     assert!(
@@ -2524,7 +2531,7 @@ fn quitting_waits_within_the_platforms_budget() {
             .local
             .run(move || std::thread::sleep(storage_hold))
             .unwrap();
-        let started = std::time::Instant::now();
+        let started = quasar_client_core::timing::Instant::now();
         rig.model.quit_handle().quit();
         let waits = runtime.waits.borrow().clone();
         assert_eq!(waits.len(), 1, "{lifecycle:?}");
@@ -2614,7 +2621,7 @@ fn the_fixture_control_plane_signs_in_and_loads_the_library() {
     runtime.dispatch(PlayerAction::LoadLibrary {
         now_unix_ms: FixedClock.unix_ms(),
     });
-    let started = std::time::Instant::now();
+    let started = quasar_client_core::timing::Instant::now();
     loop {
         let state = runtime.snapshot().state;
         if let LibraryState::Ready { items, .. } = &state.library {
@@ -3117,7 +3124,7 @@ fn settle_art(
     id: uuid::Uuid,
     asset: &quasar_client_core::artwork::ArtAsset,
 ) -> super::TileArt {
-    let started = std::time::Instant::now();
+    let started = quasar_client_core::timing::Instant::now();
     loop {
         let shown = rig.model.tile_art(id, Some(asset), 128, true);
         if !matches!(shown, super::TileArt::Loading) || started.elapsed() > Duration::from_secs(5) {
@@ -3543,6 +3550,54 @@ fn a_favourite_moves_at_once_and_a_refusal_rolls_back() {
     );
 }
 
+/// The first beat waits for the library's first load to end: core's player runs one request at
+/// a time, so a beat queued ahead of the load would hold the first titles back by the server's
+/// time over the warm call.
+#[test]
+fn the_first_steam_warm_beat_waits_for_the_library() {
+    use quasar_client_core::player::LibraryState;
+    let store = Store::new();
+    let mut rig = Rig::assembled(
+        &store,
+        TableReviewer::default().offering(A, 1),
+        Form::Mac,
+        TEST_LIFECYCLE,
+        (true, Decoders::VideoToolbox),
+    );
+    rig.add(A);
+    rig.runtime(0).sign_in_state();
+    rig.model.tick();
+    let runtime = rig.runtime(0);
+    let beats = |runtime: &ScriptedRuntime| {
+        runtime
+            .dispatched
+            .borrow()
+            .iter()
+            .filter(|action| action.contains("KeepSteamWarm"))
+            .count()
+    };
+    let mut state = signed_in();
+    state.library = LibraryState::Loading;
+    runtime.publish(state.clone());
+    rig.model.tick();
+    assert_eq!(beats(&runtime), 0, "signed in, the library still loading");
+    state.library = LibraryState::Failed;
+    runtime.publish(state.clone());
+    rig.model.tick();
+    assert_eq!(beats(&runtime), 1, "a failed load ends the wait too");
+    state.library = LibraryState::Ready {
+        items: Vec::new(),
+        loaded_at_unix_ms: 0,
+    };
+    runtime.publish(state);
+    rig.model.tick();
+    assert_eq!(
+        beats(&runtime),
+        1,
+        "loaded: the period runs on, no second beat"
+    );
+}
+
 /// The heartbeat (`PUT /v1/me/steam-warm`): once when the library opens, every 60 s while it
 /// stays open; nothing while the window is hidden (the web client's hidden tab), while a launch
 /// is out, or off the library's routes; coming back beats at once. A visible window that is not
@@ -3742,6 +3797,176 @@ fn the_palette_finds_a_game_and_opens_its_page() {
     );
 }
 
+/// Issue #90: a Go shortcut (⌘1, ⌘2, ⌘,) pressed while the palette is open goes there and
+/// closes the palette, as picking a palette row does; focus goes where the new route puts it,
+/// not to a field that is no longer drawn. Pressing the shortcut of the route already on screen
+/// closes it too.
+#[test]
+fn a_go_shortcut_under_the_palette_closes_it() {
+    use super::library::PaletteCommand;
+    use super::nav::Destination;
+    let store = Store::new();
+    let (mut rig, _) = library_rig(&store, &["Rally Forever", "Orbital Garden"]);
+    for destination in [
+        Destination::Library,
+        Destination::Account,
+        Destination::Home,
+    ] {
+        rig.model.palette_command(PaletteCommand::Open);
+        assert!(rig.model.palette_open());
+        let _ = rig.model.take_focus();
+        let _ = rig.model.go_to(destination);
+        assert!(
+            !rig.model.palette_open(),
+            "{destination:?} closes the palette"
+        );
+        assert!(frame_of(&rig).palette.is_none());
+        assert_eq!(rig.model.route(), destination.route());
+        // Focus goes where the route puts it (its nav item; Account's first section), never
+        // to the palette's field.
+        assert!(
+            matches!(rig.model.take_focus(), Some(FocusTarget::Element(id)) if !id.starts_with("palette.")),
+            "{destination:?} moves focus off the palette"
+        );
+    }
+    // The route on screen already: nothing to move to, but the palette still closes.
+    rig.model.palette_command(PaletteCommand::Open);
+    assert!(!rig.model.go_to(Destination::Home));
+    assert!(!rig.model.palette_open());
+}
+
+/// Issue #90: Forward (⌘]) under the palette moves the page and closes the palette, as a Go
+/// shortcut does, so nothing is left drawn with its field unfocused.
+#[test]
+fn forward_under_the_palette_closes_it() {
+    use super::library::PaletteCommand;
+    use super::nav::Destination;
+    let store = Store::new();
+    let (mut rig, _) = library_rig(&store, &["Rally Forever", "Orbital Garden"]);
+    let start = rig.model.route();
+    assert!(rig.model.go_to(Destination::Account));
+    assert!(rig.model.go_back());
+    rig.model.palette_command(PaletteCommand::Open);
+    assert!(rig.model.palette_open());
+    let _ = rig.model.take_focus();
+    assert!(rig.model.go_forward());
+    assert_ne!(rig.model.route(), start);
+    assert_eq!(rig.model.route(), Destination::Account.route());
+    assert!(!rig.model.palette_open(), "Forward closes the palette");
+    assert!(
+        matches!(rig.model.take_focus(), Some(FocusTarget::Element(id)) if !id.starts_with("palette.")),
+        "focus goes to the new page, not the palette"
+    );
+}
+
+/// Issue #90: Back (Escape, ⌘[, B) with the palette still drawn closes it first, whatever has
+/// focus, and does not move the page under it.
+#[test]
+fn back_closes_a_drawn_palette_before_the_page_moves() {
+    use super::library::PaletteCommand;
+    use super::nav::Route;
+    let store = Store::new();
+    let (mut rig, _) = library_rig(&store, &["Rally Forever", "Orbital Garden"]);
+    assert!(rig.model.navigate(Route::Game(uuid::Uuid::from_u128(2))));
+    rig.model.palette_command(PaletteCommand::Open);
+    let _ = rig.model.take_focus();
+    assert!(
+        rig.model.go_back(),
+        "Back did something: it closed the palette"
+    );
+    assert!(!rig.model.palette_open());
+    assert_eq!(rig.model.route(), Route::Game(uuid::Uuid::from_u128(2)));
+    assert!(
+        matches!(rig.model.take_focus(), Some(FocusTarget::Element(id)) if id.starts_with("nav."))
+    );
+    // Nothing over the page now: the next Back moves the page.
+    assert!(rig.model.go_back());
+    assert_ne!(rig.model.route(), Route::Game(uuid::Uuid::from_u128(2)));
+}
+
+/// Issue #100: the window-level Escape fallback (`escape_palette`) closes a visible palette and
+/// returns true so the view consumes the key; when no palette is visible (closed, covered by the
+/// on-screen keyboard, or outside the frame) it returns false so the key propagates.
+#[test]
+fn escape_palette_closes_a_visible_palette_and_leaves_other_layers_alone() {
+    use super::library::PaletteCommand;
+    use super::nav::Route;
+    let store = Store::new();
+    let (mut rig, _) = library_rig(&store, &["Rally Forever", "Orbital Garden"]);
+    assert!(rig.model.navigate(Route::Game(uuid::Uuid::from_u128(2))));
+    assert!(!rig.model.escape_palette(), "closed palette does nothing");
+
+    // Open inside the frame: closes the palette, restores nav focus, keeps the route.
+    rig.model.palette_command(PaletteCommand::Open);
+    let _ = rig.model.take_focus();
+    assert!(rig.model.palette_visible());
+    assert!(rig.model.escape_palette());
+    assert!(!rig.model.palette_open());
+    assert_eq!(rig.model.route(), Route::Game(uuid::Uuid::from_u128(2)));
+    assert!(
+        matches!(rig.model.take_focus(), Some(FocusTarget::Element(id)) if id.starts_with("nav."))
+    );
+    assert!(!rig.model.escape_palette(), "already closed");
+
+    // Covered by the on-screen keyboard: does not close the palette underneath.
+    rig.model
+        .pad_activate(crate::elements::FRAME_SEARCH)
+        .unwrap();
+    assert!(rig.model.palette_open());
+    assert!(rig.model.keyboard_open());
+    assert!(!rig.model.palette_visible());
+    assert!(!rig.model.escape_palette());
+    assert!(rig.model.palette_open());
+    assert!(rig.model.keyboard_open());
+
+    // Closing the keyboard makes the palette the visible top layer again.
+    rig.model.keyboard_input(super::keyboard::Input::Close);
+    assert!(!rig.model.keyboard_open());
+    assert!(rig.model.palette_visible());
+    assert!(rig.model.escape_palette());
+    assert!(!rig.model.palette_open());
+}
+
+/// Issue #100 review: `go_back()` closes an open on-screen keyboard first, before the palette
+/// underneath it and before moving history.
+#[test]
+fn go_back_closes_on_screen_keyboard_before_palette_and_history() {
+    use super::nav::Route;
+    let store = Store::new();
+    let (mut rig, _) = library_rig(&store, &["Rally Forever", "Orbital Garden"]);
+    assert_eq!(rig.model.route(), Route::Library);
+    assert!(rig.model.can_go_back(), "Home is behind Library in history");
+
+    // Open the palette with the on-screen keyboard over its search field.
+    rig.model
+        .pad_activate(crate::elements::FRAME_SEARCH)
+        .unwrap();
+    assert!(rig.model.palette_open());
+    assert!(rig.model.keyboard_open());
+
+    // First Back: closes the on-screen keyboard alone, leaving the palette open on Library.
+    assert!(rig.model.go_back());
+    assert!(!rig.model.keyboard_open(), "Back closes the keyboard first");
+    assert!(
+        rig.model.palette_open(),
+        "palette stays open when Back closes the keyboard above it"
+    );
+    assert_eq!(
+        rig.model.route(),
+        Route::Library,
+        "Back must not move history under the keyboard and palette"
+    );
+
+    // Second Back: closes the palette, still keeping the route.
+    assert!(rig.model.go_back());
+    assert!(!rig.model.palette_open());
+    assert_eq!(rig.model.route(), Route::Library);
+
+    // Third Back: moves history back to Home.
+    assert!(rig.model.go_back());
+    assert_eq!(rig.model.route(), Route::Home);
+}
+
 /// PR #387 review: the palette's results scroll the selection into view on a key's or a pad's
 /// move only: the moves count goes up for Up and Down, not for typing (which starts at the top)
 /// nor for anything a pointer does.
@@ -3870,7 +4095,7 @@ fn a_600_title_library_is_organised_inside_a_frame_and_drawn_in_part() {
     ];
     for (name, choices) in cases {
         let runs = 5;
-        let started = std::time::Instant::now();
+        let started = quasar_client_core::timing::Instant::now();
         let mut library = None;
         for _ in 0..runs {
             library = Some(library_of(
@@ -4813,6 +5038,37 @@ fn back_from_a_game_page_gives_focus_back_to_its_tile() {
     );
 }
 
+/// #106 re-review: Play now in the launch options does not replace the page's remembered
+/// Change with Play, so focus comes back to Change after the session, as on develop.
+#[test]
+fn play_now_in_the_launch_options_keeps_change_remembered() {
+    use super::nav::Route;
+    let store = Store::new();
+    let names = ["Rally Forever", "Orbital Garden", "Night Train"];
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&names));
+    let game = Route::Game(uuid::Uuid::from_u128(1));
+    assert!(rig.model.navigate(game));
+    let mut state = with_menu(home_state(&names), 1, rig.clock.unix_ms());
+    state.account.profile_preferences = quasar_client_core::player::AccountResource {
+        status: quasar_client_core::player::AccountStatus::Ready,
+        value: Some(Default::default()),
+        failure: None,
+    };
+    runtime.publish(state);
+    rig.model.tick();
+    rig.model
+        .activate(crate::elements::GAME_SETTINGS_CHANGE)
+        .unwrap();
+    rig.model
+        .activate(crate::elements::GAME_OPTIONS_LAUNCH)
+        .unwrap();
+    assert_eq!(
+        rig.model.game.focus.get(&game).map(String::as_str),
+        Some(crate::elements::GAME_SETTINGS_CHANGE),
+        "the page still remembers Change"
+    );
+}
+
 /// Change opens the launch options (U6's seam) over the page; Back (Escape, B) or Close shuts
 /// them and focus goes back to Change; leaving the page shuts them too.
 #[test]
@@ -5541,6 +5797,9 @@ fn a_launch_that_was_not_sent_keeps_the_games_own_settings() {
 #[path = "loading_tests.rs"]
 mod loading_tests;
 
+#[path = "fullscreen_tests.rs"]
+mod fullscreen_tests;
+
 #[path = "pad_tests.rs"]
 mod pad_tests;
 
@@ -5756,12 +6015,105 @@ fn a_swap_core_refused_ends_with_its_words() {
         "the loader's scene from the press"
     );
     rig.worker(0);
-    let hud = hud_of(&rig);
-    assert!(hud.swap.is_none());
-    assert_eq!(
-        hud.notice.as_deref(),
-        Some("That app can't be swapped into this session right now.")
+    // Core's switch model: the scene says why for a moment, and a toast that outlives it.
+    let words = "That app can't be swapped into this session right now.";
+    let scene = hud_of(&rig).swap.expect("the result on the scene");
+    assert_eq!(scene.line(), words);
+    let banner = |rig: &Rig| {
+        hud_of(rig)
+            .alerts
+            .into_iter()
+            .find(|alert| alert.kind == super::hud::AlertKind::Switch)
+    };
+    let alert = banner(&rig).expect("a banner over the picture");
+    assert_eq!(alert.message, words);
+    assert_eq!(alert.tone, super::hud::Tone::Warning);
+    rig.clock.advance(Duration::from_millis(
+        quasar_client_core::session_view::switch::SWITCH_RESULT_MS,
+    ));
+    rig.model.tick();
+    assert!(hud_of(&rig).swap.is_none(), "the scene clears");
+    assert!(banner(&rig).is_some(), "the banner outlives it");
+    rig.clock
+        .advance(Duration::from_millis(super::hud::SWITCH_PROBLEM_MS));
+    rig.model.tick();
+    assert!(banner(&rig).is_none(), "then goes");
+}
+
+/// A switch core takes holds the scene until core has the new app, then says "Now playing" in a
+/// banner over the picture that goes by itself (core's switch model, every form).
+#[test]
+fn a_finished_swap_says_now_playing() {
+    use quasar_client_core::player::PlaybackPhase;
+    let store = Store::new();
+    let (mut rig, runtime) = hud_rig(&store);
+    rig.model.hud_summon().expect("summoned");
+    runtime.player.borrow_mut().swap = (Some(PlaybackPhase::Swapping), None);
+    rig.model.activate("hud.tab.games").expect("the section");
+    let target = uuid::Uuid::from_u128(2);
+    rig.model
+        .activate(&crate::elements::hud_game(target))
+        .expect("a game");
+    rig.worker(0);
+    let mut state = (*runtime.snapshot().state).clone();
+    let session = state.session.as_mut().expect("a session");
+    session.phase = PlaybackPhase::Swapping;
+    session.state_detail = Some("swapping".into());
+    runtime.publish(state.clone());
+    rig.model.tick();
+    let scene = hud_of(&rig).swap.expect("held while switching");
+    assert_eq!(scene.title(), "Switching to Orbital Garden");
+    let session = state.session.as_mut().expect("a session");
+    session.phase = PlaybackPhase::Playing;
+    session.app_id = target;
+    session.state_detail = Some("swap complete".into());
+    runtime.publish(state);
+    rig.model.tick();
+    assert!(hud_of(&rig).swap.is_none(), "the stream shows");
+    let banner = |rig: &Rig| {
+        hud_of(rig)
+            .alerts
+            .into_iter()
+            .find(|alert| alert.kind == super::hud::AlertKind::Switch)
+    };
+    let alert = banner(&rig).expect("a banner over the picture");
+    assert_eq!(alert.title, "Now playing Orbital Garden");
+    assert_eq!(alert.message, "Stream quality unchanged.");
+    assert_eq!(alert.tone, super::hud::Tone::Success);
+    rig.clock
+        .advance(Duration::from_millis(super::hud::SWITCH_NEWS_MS));
+    rig.model.tick();
+    assert!(banner(&rig).is_none(), "news goes by itself");
+}
+
+/// A switch's banner belongs to its session: a new session (a relaunch within the banner's time)
+/// never shows the last one's "Couldn't switch".
+#[test]
+fn a_switch_banner_never_crosses_into_a_new_session() {
+    let store = Store::new();
+    let (mut rig, runtime) = hud_rig(&store);
+    rig.model.hud_summon().expect("summoned");
+    runtime.player.borrow_mut().swap = (
+        Some(quasar_client_core::player::PlaybackPhase::Playing),
+        Some("Nope.".into()),
     );
+    rig.model.activate("hud.tab.games").expect("the section");
+    rig.model
+        .activate(&crate::elements::hud_game(uuid::Uuid::from_u128(2)))
+        .expect("a game");
+    rig.worker(0);
+    let banner = |rig: &Rig| {
+        hud_of(rig)
+            .alerts
+            .into_iter()
+            .any(|alert| alert.kind == super::hud::AlertKind::Switch)
+    };
+    assert!(banner(&rig));
+    let mut state = (*runtime.snapshot().state).clone();
+    state.session.as_mut().expect("a session").id = Some(uuid::Uuid::from_u128(0xbeef));
+    runtime.publish(state);
+    rig.model.tick();
+    assert!(!banner(&rig), "the new session starts clean");
 }
 
 /// The controller drives the summoned HUD: B steps back, RB changes section.
@@ -5786,6 +6138,15 @@ fn a_controller_drives_the_summoned_hud() {
 
 #[path = "life_tests.rs"]
 mod life_tests;
+
+#[path = "session_presentation_pin_tests.rs"]
+mod session_presentation_pin_tests;
+
+#[path = "launch_caller_pin_tests.rs"]
+mod launch_caller_pin_tests;
+
+#[path = "move_followup_pin_tests.rs"]
+mod move_followup_pin_tests;
 
 #[path = "account_tests.rs"]
 mod account_tests;
@@ -6228,7 +6589,7 @@ fn a_game_focus_rests_on_has_its_stage_art_decoded_ahead() {
         .advance(Duration::from_millis(super::art::STAGE_REST_MS));
     rig.host.run_timers();
     rig.model.drain();
-    let started = std::time::Instant::now();
+    let started = quasar_client_core::timing::Instant::now();
     while !held(&mut rig) && started.elapsed() < Duration::from_secs(5) {
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -6268,7 +6629,7 @@ fn a_game_focus_rests_on_has_its_stage_art_decoded_ahead() {
         .advance(Duration::from_millis(super::art::SCROLLING_MS));
     rig.host.run_timers();
     rig.model.drain();
-    let started = std::time::Instant::now();
+    let started = quasar_client_core::timing::Instant::now();
     while !held(&mut rig) && started.elapsed() < Duration::from_secs(5) {
         std::thread::sleep(Duration::from_millis(2));
     }

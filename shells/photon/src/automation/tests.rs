@@ -2,6 +2,7 @@
 //! (`model::fixture`), with no window: requests in, answers and events out, in order. And one
 //! round trip over the socket, and what the socket refuses.
 
+use quasar_client_core::timing::{Duration, Instant};
 use std::any::Any;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
@@ -9,7 +10,6 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{mpsc, Arc};
-use std::time::{Duration, Instant};
 
 use quasar_client_core::media_candidate::NativeSurface;
 use quasar_client_core::storage::StoreError;
@@ -1120,4 +1120,56 @@ fn an_act_is_drawn_at_once_and_a_query_is_not() {
     rig.ok(json!({"cmd": "act", "target": "add-server.address", "kind": "type", "text": "a"}));
     assert!(rig.driver.take_acted(), "an act is");
     assert!(!rig.driver.take_acted(), "once");
+}
+
+/// Issue #100: `navigate` to the route already on screen closes an open palette and reports
+/// success (not "nothing to do"), while keeping `AppModel::navigate`'s route-changed return value
+/// unchanged. With the palette closed, or when `forward` does not close it, it still refuses.
+#[test]
+fn navigate_to_current_route_with_palette_open_succeeds() {
+    let mut rig = Rig::new();
+    rig.turn();
+    rig.ok(json!({"cmd": "act", "target": "add-server.address", "kind": "type", "text": SERVER}));
+    rig.ok(json!({"cmd": "act", "target": "add-server.submit", "kind": "click"}));
+    rig.ok(json!({"cmd": "wait_for", "predicate": {"element": "certificate.trust"}, "timeout_ms": 5000}));
+    rig.ok(json!({"cmd": "act", "target": "certificate.trust", "kind": "click"}));
+    rig.ok(json!({"cmd": "wait_for", "predicate": {"screen": "sign-in"}, "timeout_ms": 5000}));
+    rig.ok(json!({"cmd": "act", "target": "sign-in.email", "kind": "type", "text": "alex@example.com"}));
+    rig.ok(json!({"cmd": "act", "target": "sign-in.password", "kind": "type", "text": "correct horse"}));
+    rig.ok(json!({"cmd": "act", "target": "sign-in.submit", "kind": "click"}));
+    rig.ok(json!({"cmd": "wait_for", "predicate": {"screen": "home"}, "timeout_ms": 15000}));
+
+    // Palette open on Home: navigating to Home closes the palette and succeeds.
+    rig.ok(json!({"cmd": "act", "kind": "palette", "command": "toggle"}));
+    assert!(rig.model.palette_open());
+    rig.ok(json!({"cmd": "act", "kind": "navigate", "to": "home"}));
+    assert!(!rig.model.palette_open(), "navigate closed the palette");
+    let state = rig.ok(json!({"cmd": "state"}));
+    assert_eq!(state["route"]["name"], json!("home"));
+
+    // Palette closed on Home: navigating to Home is still a no-op error.
+    let refused = rig.request(json!({"cmd": "act", "kind": "navigate", "to": "home"}));
+    assert_eq!(refused["ok"], json!(false), "{refused}");
+
+    // Palette open with nothing forward: `forward` neither moves nor closes it, so it still fails.
+    rig.ok(json!({"cmd": "act", "kind": "palette", "command": "toggle"}));
+    assert!(rig.model.palette_open());
+    let refused = rig.request(json!({"cmd": "act", "kind": "navigate", "to": "forward"}));
+    assert_eq!(refused["ok"], json!(false), "{refused}");
+    assert!(rig.model.palette_open(), "forward left the palette open");
+
+    // Navigate to Library, then open palette + on-screen keyboard: `navigate back` closes the
+    // keyboard first, keeping the palette open and staying on Library.
+    rig.ok(json!({"cmd": "act", "kind": "navigate", "to": "library"}));
+    rig.model.pad_activate(elements::FRAME_SEARCH).unwrap();
+    assert!(rig.model.palette_open());
+    assert!(rig.model.keyboard_open());
+    rig.ok(json!({"cmd": "act", "kind": "navigate", "to": "back"}));
+    assert!(
+        !rig.model.keyboard_open(),
+        "navigate back closes the keyboard first"
+    );
+    assert!(rig.model.palette_open(), "palette stays open");
+    let state = rig.ok(json!({"cmd": "state"}));
+    assert_eq!(state["route"]["name"], json!("library"));
 }

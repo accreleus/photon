@@ -228,7 +228,7 @@ pub trait HttpTransport {
     /// leaving the foreground, releasing its session) that cannot wait out the transport's
     /// default. Defaulted to "no per-request bound": a transport with no timeout of its own to
     /// shorten (a test double) ignores it.
-    fn set_request_limit(&self, _limit: Option<std::time::Duration>) {}
+    fn set_request_limit(&self, _limit: Option<crate::timing::Duration>) {}
 }
 
 /// A shared reference is a transport too — `execute` only needs `&self`.
@@ -236,7 +236,7 @@ impl<T: HttpTransport + ?Sized> HttpTransport for &T {
     fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
         (**self).execute(request)
     }
-    fn set_request_limit(&self, limit: Option<std::time::Duration>) {
+    fn set_request_limit(&self, limit: Option<crate::timing::Duration>) {
         (**self).set_request_limit(limit);
     }
 }
@@ -250,7 +250,7 @@ impl<T: HttpTransport + ?Sized> HttpTransport for std::sync::Arc<T> {
     fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
         (**self).execute(request)
     }
-    fn set_request_limit(&self, limit: Option<std::time::Duration>) {
+    fn set_request_limit(&self, limit: Option<crate::timing::Duration>) {
         (**self).set_request_limit(limit);
     }
 }
@@ -343,7 +343,7 @@ impl CredentialTransport {
     /// disagreement between the two is logged; a plain `http://` server that both sides agree on
     /// is the ordinary refusal and says nothing extra.
     ///
-    /// The one binding every player construction uses (`FfiPlayer::new`, `update_trust`, and
+    /// The one binding every player construction uses (`update_trust` and
     /// [`crate::server_player::build_player`]), so no shell decides it for itself.
     pub fn bound(declared: &str, transport_base: &str) -> Self {
         if !crate::server_url::same_origin(declared, transport_base) {
@@ -477,12 +477,12 @@ impl<T: HttpTransport> Client<T> {
     }
 
     /// [`HttpTransport::set_request_limit`] on this client's transport.
-    pub fn set_request_limit(&self, limit: Option<std::time::Duration>) {
+    pub fn set_request_limit(&self, limit: Option<crate::timing::Duration>) {
         self.transport.set_request_limit(limit);
     }
 
     /// Replace the credential decision, when the shell's stored server address changes under a
-    /// live client (`FfiPlayer::update_trust`).
+    /// live client.
     pub fn set_credential_transport(&mut self, credential_transport: CredentialTransport) {
         self.credential_transport = credential_transport;
     }

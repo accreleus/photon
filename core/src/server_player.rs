@@ -1,7 +1,6 @@
 //! Building a [`Player`] for one server — the assembly every shell used to write by hand.
 //!
-//! `FfiPlayer::new` and the Linux shell's `PlayerRuntime::new` each built the same five things in
-//! their own words: a control client bound to the server's credential decision, a candidate
+//! The shells each built the same five things in their own words: a control client bound to the server's credential decision, a candidate
 //! runtime carrying the server's trust policy and a placeholder surface, a per-process retry
 //! jitter seed, and (on Apple) the surface-attach wait. [`build_player`] is that assembly once, so
 //! the next shell calls it instead of writing a third copy.
@@ -129,16 +128,17 @@ pub const fn platform_has_media_engine() -> bool {
 
 /// Per-process jitter seed, so clients refused together do not retry together.
 fn process_jitter_seed() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    crate::timing::SystemTime::now()
+        .duration_since(crate::timing::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_nanos() as u64)
         .unwrap_or(0)
-        ^ u64::from(std::process::id())
+        ^ u64::from(crate::thread::process_id())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sync::Mutex;
 
     /// The engine flag says what the candidate is: absent exactly when it is `NoMediaEngine`.
     #[test]
@@ -153,7 +153,6 @@ mod tests {
         ActiveSession, PlaybackPhase, PlayerAction, PlayerState, ProblemKind,
         IDLE_HEARTBEAT_INTERVAL, SESSION_HEARTBEAT_INTERVAL,
     };
-    use std::sync::Mutex;
 
     /// Records every path it is asked for and answers nothing. Reports `base` as its own base
     /// URL.
@@ -322,12 +321,16 @@ mod tests {
             progress: Default::default(),
             decoded_codec: None,
             transport_fallback: None,
+            swap_target: None,
         });
         assert_eq!(in_session.heartbeat_interval(), SESSION_HEARTBEAT_INTERVAL);
-        assert_eq!(IDLE_HEARTBEAT_INTERVAL, std::time::Duration::from_secs(2));
+        assert_eq!(
+            IDLE_HEARTBEAT_INTERVAL,
+            crate::timing::Duration::from_secs(2)
+        );
         assert_eq!(
             SESSION_HEARTBEAT_INTERVAL,
-            std::time::Duration::from_millis(500)
+            crate::timing::Duration::from_millis(500)
         );
     }
 }

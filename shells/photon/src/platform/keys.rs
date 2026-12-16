@@ -213,6 +213,9 @@ pub const fn convention(chord: Chord, os: Os) -> Option<Option<&'static str>> {
         }
         // Every other chord as the Mac has it.
         (_, Os::IOs | Os::TvOs) => None,
+        // In a browser F11 is the browser's own full screen (a page never gets it, and the
+        // picture would not fill it): no key there, the HUD's button is the way.
+        (Chord::Fullscreen, _) if cfg!(target_family = "wasm") => Some(None),
         // The PC convention for full screen; Ctrl+Ctrl+F is no chord.
         (Chord::Fullscreen, _) => Some(Some("f11")),
         // Ctrl+Ctrl+C would be Copy.

@@ -165,7 +165,7 @@ pub(super) fn attach_video_branch(
     present_pacer: PresentPacer,
     instrumentation: VideoBranchInstrumentation,
     fatal_tx: mpsc::UnboundedSender<FatalReason>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<VideoFlow> {
     let VideoBranchInstrumentation {
         latency,
         cpu_maps,
@@ -234,6 +234,12 @@ pub(super) fn attach_video_branch(
         .static_pad("src")
         .expect("video decoder has src pad");
     trace_pad_buffers(&decoder_src, "decoder output frames", 600);
+    let flow = VideoFlow {
+        rtp_packets: count_pad_buffers(source),
+        access_units: count_pad_buffers(&parser_src),
+        decoded: count_pad_buffers(&decoder_src),
+        keyframe_pad: depay.static_pad("sink").expect("depayloader has sink pad"),
+    };
 
     // Glass-to-glass: read the sender's always-on `abs-capture-time` RTP header extension before
     // the depayloader, keyed by the PTS the jitter buffer has already stamped on the packet — the
@@ -398,7 +404,65 @@ pub(super) fn attach_video_branch(
         },
         platform::present_tail_label(),
     );
-    Ok(())
+    Ok(flow)
+}
+
+/// The video branch's own buffer counts at three points, and the pad a keyframe request leaves
+/// from (#42). The engine's ticker reads them. They are this branch's counts, not `get-stats`':
+/// after an SSRC change `get-stats` can carry a stale `inbound-rtp` section that stops growing
+/// while packets still arrive, and it says nothing about what the decoder made of them.
+#[derive(Clone)]
+pub(super) struct VideoFlow {
+    rtp_packets: Arc<AtomicU64>,
+    access_units: Arc<AtomicU64>,
+    decoded: Arc<AtomicU64>,
+    /// The depayloader's sink pad. An upstream `GstForceKeyUnit` pushed from here reaches
+    /// webrtcbin's RTP session, which sends the sender an RTCP PLI (or FIR), whichever the
+    /// offer's `a=rtcp-fb` negotiated. That is how a WebRTC receiver asks for a keyframe; no
+    /// signaling message is involved.
+    keyframe_pad: gst::Pad,
+}
+
+/// One reading of [`VideoFlow`]'s counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct FlowReading {
+    /// RTP packets that reached the branch from webrtcbin.
+    pub(super) rtp_packets: u64,
+    /// Access units the parser handed the decoder.
+    pub(super) access_units: u64,
+    /// Frames the decoder produced.
+    pub(super) decoded: u64,
+}
+
+impl VideoFlow {
+    pub(super) fn reading(&self) -> FlowReading {
+        FlowReading {
+            rtp_packets: self.rtp_packets.load(Ordering::Relaxed),
+            access_units: self.access_units.load(Ordering::Relaxed),
+            decoded: self.decoded.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Ask the sender for a keyframe with every parameter set ahead of it. Returns whether the
+    /// event was handled upstream (webrtcbin turns it into RTCP; the sender's answer is a
+    /// keyframe, or nothing if it ignores PLI).
+    pub(super) fn request_keyframe(&self) -> bool {
+        let event = gst_video::UpstreamForceKeyUnitEvent::builder()
+            .all_headers(true)
+            .build();
+        self.keyframe_pad.push_event(event)
+    }
+}
+
+/// Count every buffer that crosses `pad`.
+fn count_pad_buffers(pad: &gst::Pad) -> Arc<AtomicU64> {
+    let count = Arc::new(AtomicU64::new(0));
+    let probe_count = count.clone();
+    pad.add_probe(gst::PadProbeType::BUFFER, move |_pad, _info| {
+        probe_count.fetch_add(1, Ordering::Relaxed);
+        gst::PadProbeReturn::Ok
+    });
+    count
 }
 
 pub(super) fn trace_pad_buffers(pad: &gst::Pad, stage: &'static str, interval: u64) {
@@ -883,6 +947,56 @@ mod tests {
 
     /// Exercises the exact dynamic-pad callback body that previously unwound through GObject and
     /// aborted the whole app. Element/property drift must surface as a normal test failure.
+    /// #42: a keyframe request leaves the branch as an upstream all-headers `GstForceKeyUnit`
+    /// on the pad webrtcbin feeds it from, where its RTP session turns it into an RTCP PLI/FIR.
+    #[test]
+    fn a_keyframe_request_reaches_the_rtp_source_as_force_key_unit() {
+        if skip_without_hardware_decode(
+            "a_keyframe_request_reaches_the_rtp_source_as_force_key_unit",
+        ) {
+            return;
+        }
+        initialize_gstreamer().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::<bool>::new()));
+        let source_seen = seen.clone();
+        let pipeline = gst::Pipeline::new();
+        let source = gst::Pad::builder(gst::PadDirection::Src)
+            .event_function(move |_pad, _parent, event| {
+                if let Ok(request) = gst_video::UpstreamForceKeyUnitEvent::parse(&event) {
+                    source_seen.lock().unwrap().push(request.all_headers);
+                }
+                true
+            })
+            .build();
+        let (fatal_tx, _fatal_rx) = mpsc::unbounded_channel();
+        let flow = attach_video_branch(
+            &pipeline,
+            &source,
+            VideoCodec::H264,
+            PresentPacer::default(),
+            VideoBranchInstrumentation {
+                latency: Arc::new(Mutex::new(LatencyInstrument::new())),
+                cpu_maps: Arc::new(AtomicU64::new(0)),
+                telemetry: None,
+                native_surface_supported: true,
+                abs_capture_time_ext_id: Arc::new(AtomicU32::new(ABS_CAPTURE_TIME_EXT_ABSENT)),
+            },
+            fatal_tx,
+        )
+        .unwrap();
+        assert_eq!(flow.reading(), FlowReading::default());
+        // Pads are flushing until activated, as they are in a playing pipeline.
+        source.set_active(true).unwrap();
+        let depay = pipeline.by_name("video-depayloader").unwrap();
+        depay.static_pad("sink").unwrap().set_active(true).unwrap();
+        assert!(flow.request_keyframe(), "handled upstream");
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![true],
+            "one request, all headers"
+        );
+    }
+
     #[test]
     fn video_branches_build_without_panicking() {
         // The branch links `vtdec_hw` to a caps-filtered parser output, and that link is only

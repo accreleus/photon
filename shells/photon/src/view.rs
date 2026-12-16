@@ -3,17 +3,17 @@
 //! model's focus requests as the screens' focus handles. The macOS view (`src/app.rs`) and the
 //! iOS/tvOS view (`apple-mobile`) each hold an [`AppModel`] and implement [`ModelView`].
 
+use quasar_client_core::timing::Duration;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
 use gpui::{
     px, AnyWindowHandle, App, AsyncApp, BackgroundExecutor, Bounds, Context, FocusHandle,
-    ForegroundExecutor, Pixels, RenderImage, SharedString, Task, WeakEntity, Window,
+    ForegroundExecutor, InputPreference, Pixels, RenderImage, SharedString, Subscription, Task,
+    WeakEntity, Window,
 };
 use quasar_client_core::artwork::{backing_px, rows_wanted, Decoded};
-use uuid::Uuid;
 
 use crate::model::nav::Route;
 use crate::model::platform::{Host, Job};
@@ -22,8 +22,8 @@ use crate::model::{
     AppModel, ArtImage, Artwork, FocusTarget, Rect, ScrollRequest, UiCommand, PREFETCH_ROWS,
 };
 use crate::screens::{
-    Actions, Art, ArtSet, BoolCb, Cb, DirectionCb, Focus, GridFrame, IdCb, PaletteCb,
-    PaletteCommand, Ring, RouteCb, Screen, StrCb, TextCb, TileArt,
+    Actions, Art, ArtSet, BoolCb, Cb, DirectionCb, Focus, GridFrame, PaletteCb, PaletteCommand,
+    Ring, RouteCb, Screen, StrCb, TextCb, TileArt,
 };
 use crate::theme::tokens;
 
@@ -190,15 +190,6 @@ fn cb<V: ModelView>(cx: &mut Context<V>, run: impl Fn(&mut AppModel) + 'static) 
     Rc::new(move |window, app| listener(&(), window, app))
 }
 
-/// An action that runs a model method with an id, then redraws.
-fn id_cb<V: ModelView>(cx: &mut Context<V>, run: impl Fn(&mut AppModel, Uuid) + 'static) -> IdCb {
-    let listener = cx.listener(move |this: &mut V, id: &Uuid, _, cx| {
-        run(this.model(), *id);
-        cx.notify();
-    });
-    Rc::new(move |id, window, app| listener(&id, window, app))
-}
-
 /// A field's `on_text_change`: keep the text, and re-render so the kit input gets it back as its
 /// value (a controlled input keeps uncommitted edits only while its value is unchanged).
 fn field<V: ModelView>(
@@ -210,6 +201,44 @@ fn field<V: ModelView>(
         cx.notify();
     });
     Rc::new(move |text, window, app| listener(text, window, app))
+}
+
+/// Window-scoped Escape fallback for the palette (issues #100, #121): when no GPUI element has
+/// focus in `window`, Escape is dispatched at the window root with an empty context stack, outside
+/// `PhotonPalette` and `PhotonFrame`, so no binding takes it. This keystroke observer runs after
+/// GPUI has dispatched the key: also after a binding consumed it (then `event.action` is
+/// `Some(action)`, which the guard below skips), but not after an interceptor or a raw key handler
+/// stopped it. It closes a visible palette for an unmodified Escape that no binding claimed
+/// (`event.action` is `None`), that came from
+/// `window`, and with `window.focused(cx)` equal to `None`, and consumes the key only when
+/// `escape_palette` closed one. A focused control's own Escape binding runs first and claims the
+/// key (or, when it lets it through, focus is not `None`), so the fallback never preempts it.
+///
+/// No binding or app-wide listener is involved, so nothing is left armed between keystrokes
+/// (a programmatic `PaletteClose`, or GPUI replaying pending keystrokes, finds no stale state),
+/// and the subscription owns the callback: GPUI keeps the observer in an app-wide registry only
+/// while the subscription lives, so keep it on the view, so it drops with the view and its window
+/// rather than piling up when windows are recreated.
+///
+/// A keystroke GPUI resolved as character input (`InputPreference::CharacterInput`) skipped the
+/// bindings; it is a text field's, not the fallback's.
+#[must_use = "the fallback lives as long as this subscription: keep it on the view"]
+pub fn install_palette_escape<V: ModelView>(window: &Window, cx: &mut Context<V>) -> Subscription {
+    let target = window.window_handle();
+    cx.observe_keystrokes(move |view, event, window, cx| {
+        let keystroke = &event.keystroke;
+        let unclaimed_escape = event.action.is_none()
+            && event.input_preference == InputPreference::KeyBindings
+            && keystroke.key == "escape"
+            && !keystroke.modifiers.modified();
+        if !unclaimed_escape || window.window_handle() != target || window.focused(cx).is_some() {
+            return;
+        }
+        if view.model().escape_palette() {
+            cx.notify();
+            cx.stop_propagation();
+        }
+    })
 }
 
 /// The screens' actions, each a call on `model`'s methods. Launch and End session hold the live
@@ -229,19 +258,12 @@ pub fn actions<V: ModelView>(model: &AppModel, drawn: &Rc<Screen>, cx: &mut Cont
     let remember: BoolCb = Rc::new(move |checked, window, app| remember(&checked, window, app));
     actions.remember_changed = remember;
     actions.submit_address = cb(cx, AppModel::submit_address);
-    actions.trust_certificate = cb(cx, AppModel::trust_certificate);
     actions.back = cb(cx, AppModel::back);
     actions.form_back = cb(cx, AppModel::form_escape);
-    actions.accept_lan = cb(cx, AppModel::accept_lan);
     actions.sign_in = cb(cx, AppModel::sign_in);
     actions.change_server = cb(cx, AppModel::change_server);
     actions.sign_out = cb(cx, AppModel::sign_out);
-    actions.add_server = cb(cx, AppModel::add_server);
-    actions.confirm_remove = cb(cx, AppModel::confirm_remove);
     actions.cancel_remove = cb(cx, AppModel::cancel_remove);
-    actions.open_server = id_cb(cx, AppModel::open_server);
-    actions.remove_server = id_cb(cx, AppModel::ask_remove);
-    actions.dismiss_not_remembered = cb(cx, AppModel::dismiss_not_remembered);
     if let Some(runtime) = model.runtime_actions() {
         let launch = runtime.launch;
         actions.launch = Rc::new(move |id, _, _| launch(id));
@@ -371,7 +393,7 @@ pub fn render_image(decoded: Decoded) -> RenderImage {
         height,
         mut rgba,
     } = decoded;
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     let buffer = image::RgbaImage::from_raw(width, height, rgba)

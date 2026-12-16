@@ -26,8 +26,8 @@
 //!   without turning pacing off, or pacing was armed before the first tick) presents on arrival
 //!   once no tick has come for [`TICK_WATCHDOG`].
 
+use crate::timing::{Duration, Instant};
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
 
 use crate::media_shared::present::PresentFrame;
 

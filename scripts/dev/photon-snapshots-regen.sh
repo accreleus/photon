@@ -8,18 +8,18 @@
 # light; README, "Screen snapshots") into a temporary directory, replaces every PNG in
 # docs/evidence/gpui-screens with it (a screen no longer drawn is removed), then, for each PNG the
 # base ref (PHOTON_SNAPSHOT_BASE, default origin/develop) also has, puts the base's bytes back when
-# the two decode to the same pixels (within ±1 per channel for a screen that draws blurred glass,
-# the renderer's glass.list: another GPU rounds the blur apart). A screen that did not change
+# the two decode to the same pixels within ±1 per channel (another GPU rounds blurred glass and
+# antialiasing apart, the gate's tolerance too). A screen that did not change
 # therefore keeps the base's bytes exactly, and the diff holds only the screens that changed.
 # Commit the whole directory after.
 #
-# Needs: macOS with the Metal toolchain, the Rust toolchain CI pins (1.96.0, override with
+# Needs: macOS with the Metal toolchain, the Rust toolchain CI pins (1.100.0, override with
 # PHOTON_RUST_TOOLCHAIN), and the base ref fetched (git fetch origin).
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SHELL_DIR="$REPO_ROOT/shells/photon"
-TOOLCHAIN="${PHOTON_RUST_TOOLCHAIN:-1.96.0}"
+TOOLCHAIN="${PHOTON_RUST_TOOLCHAIN:-1.100.0}"
 BASE="${PHOTON_SNAPSHOT_BASE:-origin/develop}"
 SET="docs/evidence/gpui-screens"
 
@@ -47,9 +47,7 @@ for png in "$REPO_ROOT/$SET/"*.png; do
         continue
     fi
     git -C "$REPO_ROOT" show "$BASE:$SET/$name" >"$work/base.png"
-    if "$renderer" --same-pixels "$png" "$work/base.png" \
-        || { grep -qxF "$name" "$work/new/glass.list" \
-            && "$renderer" --near-pixels "$png" "$work/base.png"; }; then
+    if "$renderer" --near-pixels "$png" "$work/base.png"; then
         cp "$work/base.png" "$png"
         kept=$((kept + 1))
     else

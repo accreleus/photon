@@ -76,6 +76,7 @@ fn router(state: Arc<State>) -> Router {
             "/v1/me/region-input",
             get(region_input).patch(patch_region_input),
         )
+        .route("/v1/settings/descriptor", get(settings_descriptor))
         .route("/v1/me/play-history", get(play_history))
         .route("/v1/me/highlights", get(highlights))
         .route("/v1/me/steam-warm", put(no_content))
@@ -342,7 +343,10 @@ fn session_json(state: &State, session: &Sess, now: Instant) -> Value {
     };
     out["started_at"] = json!(view.running_since.map(at));
     out["ended_at"] = json!(view.ended_after.map(at));
-    if let Some(app) = find_app(state, &view.app_id.to_string()) {
+    // The launch's app sets the stream for good: an in-place swap changes only the pixels
+    // flowing into the encoder (`signaling.md`, P2-02), so the stream keeps its size and rate
+    // whatever the new app's defaults.
+    if let Some(app) = find_app(state, &session.app_id.to_string()) {
         let stream = &mut out["stream"];
         for (field, default) in [
             ("width", "default_width"),
@@ -797,6 +801,15 @@ async fn region_input(Extract(state): Shared, headers: HeaderMap) -> Response {
     json_response(200, body)
 }
 
+/// The optional `settings-descriptor.json` fixture, else `404` as an older server answers.
+async fn settings_descriptor(Extract(state): Shared, headers: HeaderMap) -> Response {
+    authed!(state, headers);
+    match &state.fixtures.settings_descriptor {
+        Some(body) => json_response(200, body.clone()),
+        None => error(&state, 404, "not_found"),
+    }
+}
+
 async fn patch_region_input(Extract(state): Shared, headers: HeaderMap, body: Bytes) -> Response {
     authed!(state, headers);
     if state.world().account == AccountFailure::PreferencesFail {
@@ -1000,12 +1013,18 @@ async fn launch(Extract(state): Shared, headers: HeaderMap, body: Bytes) -> Resp
     };
     let mut response = state.fixtures.launch.clone();
     response["session"] = session_json(&state, &session, now);
+    // The stream resolved at launch is the session's for good, as the server keeps it: a swap
+    // (P2-02) or a later catalogue change does not move it. A display PATCH still overrides it.
+    for field in ["width", "height", "fps", "bitrate_kbps"] {
+        let value = response["session"]["stream"][field].clone();
+        if !value.is_null() {
+            session.display.entry(field.to_owned()).or_insert(value);
+        }
+    }
     if script.webtransport() {
-        // The agent streams at the session's rate, as the host would.
+        // The agent streams at the session's rate, as the host would: the launch's, which a
+        // swap keeps (`session_json`).
         let fps = response["session"]["stream"]["fps"].as_u64().unwrap_or(60);
-        // The agent's rate is the session's for good: an in-place swap to an app with another
-        // default rate keeps it, as the stream on screen does.
-        session.display.insert("fps".into(), json!(fps));
         let pin_mismatch = script == Launch::PyroWavePinMismatch;
         match state
             .wt_agents

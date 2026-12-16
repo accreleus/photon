@@ -6,9 +6,9 @@
 //! phase, the waits and the act deadlines. What only the view can do (move focus, capture the
 //! window) goes through [`PilotHost`]. The headless test drives it the same way with no window.
 
+use quasar_client_core::timing::{Duration, Instant};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
-use std::time::{Duration, Instant};
 
 use quasar_client_core::input_capture::{CaptureState, Disposition};
 use quasar_client_core::player::{ActiveSession, PlaybackPhase, PlayerProblem, PlayerState};
@@ -841,12 +841,14 @@ impl Driver {
                     NavigateTo::Back => "back",
                     NavigateTo::Forward => "forward",
                 };
+                let palette_was_open = model.palette_open();
                 let moved = match to {
                     NavigateTo::Route(route) => model.navigate(route),
                     NavigateTo::Back => model.go_back(),
                     NavigateTo::Forward => model.go_forward(),
                 };
-                if !moved {
+                let palette_closed = palette_was_open && !model.palette_open();
+                if !moved && !palette_closed {
                     return Err(fail(format!(
                         "navigate {target}: nothing to do (already there, or no route that way)"
                     )));
@@ -1397,7 +1399,7 @@ impl Driver {
         if let Some(published) = &snapshot {
             self.follow_signals(&published.state, published.at, &published.steps_at);
         }
-        self.follow_problem(state, now);
+        self.follow_problem(model, state, now);
         self.follow_life(model, now);
         let (stale, live): (Vec<PendingAct>, Vec<PendingAct>) = std::mem::take(&mut self.acts)
             .into_iter()
@@ -1520,7 +1522,7 @@ impl Driver {
 
     /// A `problem` event when the player's problem appears or its classification changes, and
     /// `{"kind": "none"}` when it goes.
-    fn follow_problem(&mut self, state: Option<&PlayerState>, now: Instant) {
+    fn follow_problem(&mut self, model: &AppModel, state: Option<&PlayerState>, now: Instant) {
         let current = state
             .and_then(|state| state.problem.as_ref())
             .map(classification);
@@ -1532,7 +1534,7 @@ impl Driver {
             _ => fields([("kind", json!("none"))]),
         };
         if let Some(problem) = state.and_then(|state| state.problem.as_ref()) {
-            event.insert("message".into(), json!(problem.message));
+            event.insert("message".into(), json!(model.masked(&problem.message)));
         }
         self.problem = current;
         self.emit("problem", now, event);
@@ -1655,12 +1657,23 @@ impl Driver {
         let elements: Vec<Value> = elements::elements(&screen)
             .into_iter()
             .map(|element| {
-                json!({
+                let mut value = json!({
                     "id": element.id,
                     "kind": element.kind.as_str(),
                     "label": element.label,
                     "enabled": element.enabled,
-                })
+                });
+                // A kit control says, as drawn, which registry action it is and its role
+                // (#13): read from the frame drawn last, not from a second table.
+                if let Some((action, label)) = crate::theme::drawn_action(&element.id) {
+                    value["action"] = json!(action.as_str());
+                    value["role"] = json!(match action.spec().role() {
+                        quasar_client_core::ui::Role::Destructive => "destructive",
+                        quasar_client_core::ui::Role::Neutral => "neutral",
+                    });
+                    value["drawn_label"] = json!(label);
+                }
+                value
             })
             .collect();
         let stats = match (player.as_ref(), session) {
@@ -1720,7 +1733,7 @@ impl Driver {
                     .and_then(|state| state.problem.as_ref())
                     .map_or(Value::Null, |problem| {
                         let mut value = classification(problem);
-                        value["message"] = json!(problem.message);
+                        value["message"] = json!(model.masked(&problem.message));
                         value
                     }),
             ),
@@ -2223,7 +2236,7 @@ fn build() -> Value {
     .filter_map(|(name, on)| on.then_some(name))
     .collect();
     json!({
-        "core_version": quasar_client_core::CLIENT_VERSION,
+        "core_version": quasar_client_core::CLIENT_BUILD_VERSION,
         "contract_version": quasar_client_core::CONTRACT_VERSION,
         "features": features,
         "debug_assertions": cfg!(debug_assertions),
@@ -2261,8 +2274,8 @@ fn stats(state: &PlayerState, session: &ActiveSession) -> Value {
 
 /// The wall clock in unix milliseconds: the clock bench mode's present times are on.
 fn unix_ms_now() -> f64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    quasar_client_core::timing::SystemTime::now()
+        .duration_since(quasar_client_core::timing::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs_f64() * 1000.0)
         .unwrap_or(0.0)
 }

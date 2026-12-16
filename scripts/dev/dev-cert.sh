@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # scripts/dev/dev-cert.sh — create the stable self-signed "Quasar Dev" code-signing identity
-# used by scripts/dev/dev-app.sh for LOCAL testing. Run once per machine.
+# used by scripts/build/photon-macos-app.sh for LOCAL testing. Run once per machine.
 #
-# See dev-app.sh for why a stable identity is needed (ad-hoc's cdhash-based designated
+# See photon-macos-app.sh for why a stable identity is needed (ad-hoc's cdhash-based designated
 # requirement changes every rebuild). A self-signed identity does NOT stabilize modern
 # Keychain partition ACLs; see docs/keychain-development.md for that limitation.
 #

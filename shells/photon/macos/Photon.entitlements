@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  Photon.app (GPUI shell) entitlements. Not sandboxed (Developer ID path, like the SwiftUI shell:
-  shells/macos/Resources/QuasarClient.entitlements explains each choice). One entitlement: the
+  Photon.app (GPUI shell) entitlements. Not sandboxed (Developer ID path; docs/legacy-shell-parity.md
+  explains each choice). One entitlement: the
   hardened runtime kills a process that opens a capture device without audio-input, before TCC.
 -->
 <plist version="1.0">

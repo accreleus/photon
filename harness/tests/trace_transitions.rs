@@ -9,7 +9,7 @@
 //! implementation: every request still goes through the real
 //! [`quasar_client_core::control::Client`], driven by the real
 //! [`quasar_client_core::player::Player`] — `quasar_harness::trace::run` builds a `Player` over
-//! this transport and dispatches the same actions a shell's `FfiPlayer` would, so this test
+//! this transport and dispatches the same actions a shell would, so this test
 //! exercises the same request-building, response-decoding, and lifecycle-policy code a live run
 //! does. Only the wire itself is faked.
 

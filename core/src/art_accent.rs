@@ -237,14 +237,14 @@ mod tests {
     fn the_top_bucket_wins_and_a_small_patch_is_not_enough() {
         // 3/4 grey, 1/4 green: the green survives (25 % > 8 %) and speaks for the image.
         let mut image = solid(32, 32, [128, 128, 128]);
-        for pixel in image.chunks_exact_mut(4).take(32 * 8) {
+        for pixel in image.as_chunks_mut::<4>().0.iter_mut().take(32 * 8) {
             pixel.copy_from_slice(&[40, 180, 60, 255]);
         }
         let accent = ArtAccent::extract(32, 32, &image).expect("accent");
         assert!((accent.hue - 145.0).abs() < 10.0, "{accent:?}");
         // 2 rows of 32 (6 %): too little.
         let mut image = solid(32, 32, [128, 128, 128]);
-        for pixel in image.chunks_exact_mut(4).take(32 * 2) {
+        for pixel in image.as_chunks_mut::<4>().0.iter_mut().take(32 * 2) {
             pixel.copy_from_slice(&[40, 180, 60, 255]);
         }
         assert_eq!(ArtAccent::extract(32, 32, &image), None);
@@ -254,10 +254,10 @@ mod tests {
     fn a_large_image_is_sampled_not_read_whole() {
         // 2240 × 1400 (a hero at 2x): the strided sample still finds the hue, quickly.
         let image = solid(2240, 1400, [40, 90, 220]);
-        let started = std::time::Instant::now();
+        let started = crate::timing::Instant::now();
         let accent = ArtAccent::extract(2240, 1400, &image).expect("accent");
         assert!((accent.hue - 264.0).abs() < 8.0, "{accent:?}");
-        assert!(started.elapsed() < std::time::Duration::from_millis(50));
+        assert!(started.elapsed() < crate::timing::Duration::from_millis(50));
         // A size that does not fit u32 arithmetic is refused, not wrapped.
         assert_eq!(ArtAccent::extract(70_000, 70_000, &image), None);
     }

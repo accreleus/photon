@@ -20,15 +20,19 @@
 //! - [`playout`] — the engine-neutral adaptive receiver playout (jitter-buffer) policy.
 //! - [`delay_budget`] — the same question for audio: how much delay each stage of the audio path
 //!   holds relative to the video playout target, answered as the depths the engine programs.
-//! - [`ffi_player`] — the UniFFI boundary for [`player`]: one object, three calls (`state`,
-//!   `dispatch`, `send_input`).
-//! - [`ffi`] — the stateless FFI helpers a shell measures and converts with (versions, input and
-//!   keymap conversion, the health classifier, the device probe). The lifecycle it used to export
-//!   lives in [`player`].
+//! - [`ffi_media`] — the media runtime setup and the audio-device lists a shell calls (plain Rust
+//!   functions; the name is historical).
 //! - [`logging`] — diagnostic lines on stderr that cannot panic ([`log_line!`]).
 
 // Log through `log_line!`: `eprintln!` panics when stderr cannot be written.
 #![warn(clippy::print_stderr, clippy::print_stdout)]
+
+// TEST-ONLY: `test-hold-rebuild` holds the GStreamer engine's own peer-connection rebuild for lab
+// tests and must never ship. Refused here, where Cargo resolves the feature, so no consumer (the
+// player shell, the harness, the Apple static library) can turn it on in a build without debug
+// assertions. The shell keeps its own guard too.
+#[cfg(all(feature = "test-hold-rebuild", not(debug_assertions)))]
+compile_error!("the `test-hold-rebuild` feature is for debug builds only (debug_assertions on)");
 
 /// The add-server trust flow: address, review, pin, LAN acknowledgement, what is stored (#332).
 pub mod add_server;
@@ -47,15 +51,11 @@ pub mod control;
 pub mod delay_budget;
 /// NCR-15 — the redacted, inspectable diagnostic bundle.
 pub mod diagnostics;
-pub mod ffi;
-/// P06-097 — the FFI mirror of the Player's account state and actions.
-pub mod ffi_account;
-pub mod ffi_player;
 pub mod health;
+pub mod ice_recovery;
 pub mod input;
 pub mod input_capture;
 pub mod keymap;
-pub mod launch_options;
 pub mod launch_outcome;
 pub mod logging;
 pub mod media;
@@ -64,7 +64,11 @@ pub mod media_candidate;
 /// and no decoder, for the harness and for a shell's offline stack.
 #[cfg(feature = "fake-engine")]
 pub mod media_fake;
+pub mod media_silence;
 pub mod player;
+pub mod session_view;
+/// What each action is: its role, tone, target and words, from `design/semantics.json` (#13).
+pub mod ui;
 // #101 — the windowed reduction of the engine's metric stream that the latency HUD renders.
 /// The library's artwork (`artwork`): tile and hero crops, served widths, and a cache that fetches,
 /// keeps and decodes images off the caller's thread.
@@ -85,8 +89,14 @@ pub mod signaling;
 /// over a shell's vault and list-store adapters.
 pub mod storage;
 pub mod stream_health;
+/// Mutex and RwLock that never block a browser page's thread (#23).
+pub mod sync;
 #[cfg(test)]
 mod test_rng;
+/// `std::thread` with threads a browser can start (#23).
+pub mod thread;
+/// `std::time` with a clock that also works in a browser (#23).
+pub mod timing;
 /// Per-server transport trust for the signaling socket (#102).
 pub mod tls_pin;
 /// ST-01 — the client's discrete trace events (`POST /v1/sessions/{id}/trace/events`).
@@ -139,14 +149,24 @@ pub mod ffi_media;
 /// Sent to the server in the P9-01 login handshake
 /// (`contract_version`). Kept in lock-step with `/protocol.pin` and the submodule's tag by
 /// the CI `protocol-pin` drift check.
-pub const CONTRACT_VERSION: &str = "git-730d128";
+pub const CONTRACT_VERSION: &str = "git-0914984";
 
-/// Client semver, sent as `client_version` in the P9-01 login handshake.
-pub const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Client semver as the wire carries it: `client_version` in the P9-01 login handshake, the
+/// `X-Quasar-Client-Version` header and the capability report. `control-api.md` makes it a strict
+/// `MAJOR.MINOR.PATCH`, with no pre-release or build suffix. A login carrying a malformed value is
+/// refused with `426` by a server that sets a version floor, so a pre-release build (`0.6.0-alpha.1`)
+/// presents its release core (`0.6.0`). The full string is [`CLIENT_BUILD_VERSION`].
+pub const CLIENT_VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION_MAJOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_MINOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_PATCH"),
+);
 
-// Wire up the UniFFI scaffolding for the proc-macro-exported items (see `ffi`). This emits the
-// FFI entry points + metadata `uniffi-bindgen` reads to generate the Swift/Kotlin bindings.
-uniffi::setup_scaffolding!();
+/// The crate version as built, pre-release suffix included (`0.6.0-alpha.1`). For people
+/// (diagnostics, error text), never for the wire: see [`CLIENT_VERSION`].
+pub const CLIENT_BUILD_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[cfg(test)]
 mod tests {
@@ -156,5 +176,18 @@ mod tests {
     fn versions_are_present() {
         assert!(!CONTRACT_VERSION.is_empty());
         assert!(!CLIENT_VERSION.is_empty());
+    }
+
+    #[test]
+    fn the_wire_version_is_strict_semver_and_the_build_version_extends_it() {
+        let parts: Vec<&str> = CLIENT_VERSION.split('.').collect();
+        assert!(
+            parts.len() == 3
+                && parts
+                    .iter()
+                    .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())),
+            "{CLIENT_VERSION:?} is not MAJOR.MINOR.PATCH"
+        );
+        assert!(CLIENT_BUILD_VERSION.starts_with(CLIENT_VERSION));
     }
 }

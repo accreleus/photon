@@ -24,6 +24,7 @@ use crate::model::hud::{
 };
 use crate::theme::PointerHover as _;
 use crate::theme::{self, color, hud as m, len, metrics, text_len, tokens};
+use quasar_client_core::ui::ActionId;
 
 /// Which of the HUD layer's parts a box holds: all of them over the picture, or (the split
 /// layout, the HUD drawn in the pad's pane: `HudView::below`) the picture's (the swap scene, the
@@ -48,7 +49,7 @@ pub(super) fn layer(
     let docks = parts != Parts::Picture;
     if let Some(swap) = &hud.swap {
         return if picture {
-            super::loader_view::swap(session, &swap.name, ui)
+            super::loader_view::swap(session, swap, ui)
         } else {
             div().into_any_element()
         };
@@ -78,6 +79,7 @@ fn alerts(alerts: &[Alert], at_bottom: bool, ui: &Ui, cx: &mut App) -> gpui::Sta
         .gap(len(tokens::S2));
     for alert in alerts {
         let stripe = match alert.tone {
+            Tone::Success => tokens::SUCCESS,
             Tone::Warning => tokens::WARNING,
             Tone::Critical => tokens::DANGER,
         };
@@ -137,9 +139,15 @@ fn alerts(alerts: &[Alert], at_bottom: bool, ui: &Ui, cx: &mut App) -> gpui::Sta
             card.into_any_element()
         });
     }
+    // Good news only ("Now playing"): announced politely, as a status; anything else interrupts.
+    let news_only = alerts.iter().all(|alert| alert.tone == Tone::Success);
     div()
         .id("hud-alerts")
-        .role(gpui::Role::Alert)
+        .role(if news_only {
+            gpui::Role::Status
+        } else {
+            gpui::Role::Alert
+        })
         .absolute()
         .when(!at_bottom, |host| host.top(len(m::EDGE_INSET)))
         .when(at_bottom, |host| host.bottom(len(m::EDGE_INSET)))
@@ -785,6 +793,7 @@ fn icon_button(
     } else {
         tokens::TEXT_2
     };
+    crate::theme::record_ink(id, ink);
     let shared = SharedString::from(id.to_owned());
     // The accessible name carries the shortcut the tooltip shows.
     let name = accessible_name(label, tip);
@@ -835,7 +844,7 @@ fn icon_button(
         body = body
             .track_focus_element(&handle)
             .cursor_pointer()
-            .hover_pointer(|style| style.bg(color(tokens::GLASS_CONTROL)))
+            .hover_pointer(move |style| style.bg(color(tokens::GLASS_CONTROL)))
             .on_click(move |_, window, cx| press(window, cx))
             .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
@@ -972,7 +981,7 @@ fn anchored(id: &str, ui: &Ui, control: gpui::Div) -> gpui::Stateful<gpui::Div> 
 
 /// The actions the item set shows: capture, microphone, full screen, end session; each with its
 /// tooltip.
-fn action(hud: &HudView, id: &str, ui: &Ui, cx: &mut App) -> (gpui::Div, &'static str) {
+fn action(hud: &HudView, id: &str, ui: &Ui, cx: &mut App) -> (AnyElement, &'static str) {
     let tip = match id {
         elements::HUD_CAPTURE => crate::chord_text!("Capture or release input ({})", Release),
         elements::HUD_MIC => hud
@@ -981,7 +990,7 @@ fn action(hud: &HudView, id: &str, ui: &Ui, cx: &mut App) -> (gpui::Div, &'stati
             .filter(|_| hud.mic.pending.is_none())
             .unwrap_or(mic_label(&hud.mic)),
         elements::HUD_FULLSCREEN => crate::chord_text!("Full screen ({})", Fullscreen),
-        _ => "End session",
+        _ => ActionId::SessionEnd.spec().label(),
     };
     let button = match id {
         elements::HUD_CAPTURE => icon_button(
@@ -1000,7 +1009,8 @@ fn action(hud: &HudView, id: &str, ui: &Ui, cx: &mut App) -> (gpui::Div, &'stati
             activate(ui, elements::HUD_CAPTURE),
             ui,
             cx,
-        ),
+        )
+        .into_any_element(),
         // A press shows the state it asked for at once, its glyph and its words; the fill
         // follows once core says the engine has it (CF-3).
         elements::HUD_MIC => icon_button(
@@ -1022,7 +1032,8 @@ fn action(hud: &HudView, id: &str, ui: &Ui, cx: &mut App) -> (gpui::Div, &'stati
             activate(ui, elements::HUD_MIC),
             ui,
             cx,
-        ),
+        )
+        .into_any_element(),
         elements::HUD_FULLSCREEN => icon_button(
             id,
             Glyph::Fullscreen,
@@ -1032,20 +1043,20 @@ fn action(hud: &HudView, id: &str, ui: &Ui, cx: &mut App) -> (gpui::Div, &'stati
             activate(ui, elements::HUD_FULLSCREEN),
             ui,
             cx,
-        ),
-        // End session: the session's own action (its focus and Return, as the overlay's was).
-        _ => icon_button(
-            elements::HUD_EXIT,
+        )
+        .into_any_element(),
+        // End session: the session's own action, drawn through the kit's opaque glyph constructor
+        // so it is destructive on every form and dock (owner decision 1, issue #13).
+        _ => super::kit::action_glyph(
+            ActionId::SessionEnd,
+            super::kit::At::new(elements::HUD_EXIT),
             Glyph::Exit,
-            "End session",
-            "End session",
-            // Neutral at rest, as every other bar glyph (council round 1): the bar is not
-            // alarming, and End session asks nothing more than a press.
-            Look::default(),
+            ActionId::SessionEnd.spec().label(),
             Rc::clone(&ui.actions.end_session),
             ui,
             cx,
-        ),
+        )
+        .into_any_element(),
     };
     (button, tip)
 }
@@ -1223,21 +1234,107 @@ fn note(text: impl Into<SharedString>) -> gpui::Div {
         .child(text.into())
 }
 
-/// Switch game (`GamesPane`): the library, the app playing first and not pickable.
+/// Switch game (`GamesPane`): the library, the app playing first and not pickable. On every form
+/// but the TV's one row of covers across, without their names (the accessible label carries the
+/// name, the one playing ringed; owner decision 2 of #13), scrolling across with the focused cover
+/// kept in view. The TV keeps its named grid, read from across the room.
 fn games(hud: &HudView, ui: &Ui, cx: &mut App) -> gpui::Div {
-    let mut row = wrap_row().gap(len(tokens::S3));
-    for game in &hud.games {
-        row = row.child(game_tile(game, ui, cx));
+    let note = note("Keeps this session and its stream: no reconnect, same resolution.");
+    if ui.form == crate::device::Form::Tv {
+        let mut grid = wrap_row().gap(len(tokens::S3));
+        for game in &hud.games {
+            grid = grid.child(game_tile(game, ui, cx));
+        }
+        return section(beside(hud), "Switch game", note, grid);
     }
-    section(
-        beside(hud),
-        "Switch game",
-        note("Keeps this session and its stream: no reconnect, same resolution."),
-        row,
+    let scroll = &ui.focus.hud_games;
+    // The covers are the scroll's own children, so a cover's index is its item. Scrolled to
+    // only when the ring moves onto another cover: a wheel or trackpad then browses the row
+    // without being pulled back to the focused one each frame.
+    let ringed_on = hud
+        .games
+        .iter()
+        .position(|game| ui.ring.shows_on(&game.id()));
+    if ui.focus.hud_games_shown.replace(ringed_on) != ringed_on {
+        if let Some(index) = ringed_on {
+            scroll.scroll_to_item(index);
+        }
+    }
+    // Room for the focus ring round the first and last cover, which the scroll would clip
+    // (off the TV the ring has no bloom: its offset and line fit in S1).
+    let room = tokens::S1;
+    let mut row = div()
+        .id("hud-games-row")
+        .flex()
+        .w_full()
+        .gap(len(tokens::S2))
+        .p(len(room))
+        .track_scroll(scroll)
+        .overflow_x_scroll();
+    for game in &hud.games {
+        row = row.child(game_cover(game, ui, cx));
+    }
+    section(beside(hud), "Switch game", note, div().min_w_0().child(row))
+}
+
+/// One game of Switch game's row: its cover alone, ringed when it is the one playing (which is
+/// not pickable); its name only in its accessible label.
+fn game_cover(
+    game: &crate::model::hud::GameRow,
+    ui: &Ui,
+    cx: &mut App,
+) -> gpui::Stateful<gpui::Div> {
+    let id = game.id();
+    let cover = div()
+        .relative()
+        .flex_none()
+        .w(len(m::GAME_TILE_W))
+        .h(len(m::GAME_TILE_H))
+        .rounded(len(tokens::R_CONTROL))
+        .overflow_hidden()
+        .child(super::library_view::cover(
+            &id,
+            game.app_id,
+            &game.name,
+            ui.art.get(&game.app_id),
+            m::GAME_TILE_W,
+            m::GAME_TILE_H,
+            tokens::T_BASE,
+            tokens::R_CONTROL,
+        ));
+    let body = div()
+        .flex_none()
+        .p(len(m::GAME_RING_GAP))
+        .rounded(len(tokens::R_CONTROL + m::GAME_RING_GAP))
+        .border(px(m::GAME_RING))
+        .border_color(if game.current {
+            color(tokens::TEXT)
+        } else {
+            theme::clear(tokens::TEXT)
+        })
+        .when(!game.current, |body| {
+            body.hover_pointer(|style| style.border_color(color(tokens::LINE_3)))
+        })
+        .child(cover);
+    let label = if game.current {
+        format!("{} · Playing", game.name)
+    } else {
+        format!("Switch to {}", game.name)
+    };
+    let radius = tokens::R_CONTROL + m::GAME_RING_GAP;
+    anchored(
+        &id,
+        ui,
+        ringed(
+            &id,
+            radius,
+            ui,
+            control(&id, &label, body, game.current, !game.current, ui, cx),
+        ),
     )
 }
 
-/// One game of Switch game (`GamesPane`'s `.qs`): its cover through the library's artwork cache
+/// One game of Switch game on the TV (`GamesPane`'s `.qs`): its cover through the library's artwork cache
 /// (the placeholder with its initials while there is none), its name beside it, and Playing on
 /// the one on screen, which is not pickable.
 fn game_tile(

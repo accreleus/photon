@@ -1,0 +1,894 @@
+// node --test shells/photon-web/web/media.test.mjs — the media engine's signaling rules that need
+// no browser: one `restart_ice` per peer connection at a time (accreleus/quasar#1774).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+const sockets = [];
+const peers = [];
+const events = [];
+class FakeSocket {
+  static OPEN = 1;
+  constructor(url) {
+    this.url = url;
+    this.readyState = 0;
+    this.sent = [];
+    sockets.push(this);
+  }
+  send(text) { this.sent.push(JSON.parse(text)); }
+  close() { this.readyState = 3; }
+  open() { this.readyState = 1; this.onopen?.(); }
+  receive(message) { this.onmessage?.({ data: JSON.stringify(message) }); }
+  restarts(pc) { return this.sent.filter((m) => m.type === "restart_ice" && m.pc === pc).length; }
+}
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+class FakePeer {
+  constructor(config = {}) {
+    this.config = config;
+    this.configurations = [config];
+    this.closed = false;
+    this.iceConnectionState = "new";
+    this.connectionState = "new";
+    peers.push(this);
+  }
+  setConfiguration(config) {
+    this.config = config;
+    this.configurations.push(config);
+  }
+  async setRemoteDescription(offer) { await tick(); this.remote = offer.sdp; }
+  async createAnswer() { await tick(); return { type: "answer", sdp: `answer to ${this.remote}` }; }
+  async setLocalDescription() { await tick(); }
+  async getStats() {
+    await tick();
+    return new Map((this.stats ?? []).map((report, index) => [String(index), report]));
+  }
+  setIceState(state) {
+    this.iceConnectionState = state;
+    this.oniceconnectionstatechange?.();
+  }
+  emitVideoTrack() {
+    this.ontrack?.({
+      track: { kind: "video" },
+      streams: [{ id: "stream" }],
+      receiver: {},
+    });
+  }
+  close() { this.closed = true; }
+}
+let frameCallbacks = [];
+let nextFrameCallbackId = 1;
+const fakeVideo = {
+  style: {},
+  srcObject: null,
+  muted: false,
+  play() { return Promise.resolve(); },
+  requestVideoFrameCallback(cb) {
+    const id = nextFrameCallbackId++;
+    frameCallbacks.push({ id, cb });
+    return id;
+  },
+  cancelVideoFrameCallback(id) {
+    frameCallbacks = frameCallbacks.filter((entry) => entry.id !== id);
+  },
+};
+const fireVideoFrame = () => {
+  const current = frameCallbacks;
+  frameCallbacks = [];
+  for (const entry of current) entry.cb();
+};
+globalThis.WebSocket = FakeSocket;
+globalThis.RTCPeerConnection = FakePeer;
+globalThis.location = { search: "", host: "test" };
+globalThis.document = {
+  getElementById: (id) => (id === "play-video" ? fakeVideo : null),
+  createElement: () => ({ style: {}, srcObject: null, play: () => Promise.resolve() }),
+  body: { appendChild() {} },
+};
+
+const engine = await import("./media.js");
+engine.install({
+  photon_media_event(json) {
+    events.push(JSON.parse(json));
+  },
+});
+const media = globalThis.photonMedia;
+const eventsFor = (g) => events.filter((e) => e[0] === g).map((e) => e.slice(1));
+const clearEvents = () => { events.length = 0; };
+const settle = async () => { for (let i = 0; i < 20; i += 1) await tick(); };
+let gen = 100;
+/** A session on an open socket; stopped when the test ends. */
+function session(t, offers, iceServers) {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  clearEvents();
+  const g = (gen += 1);
+  media.attach(JSON.stringify({ gen: g, url: "wss://host/s", offers, iceServers }));
+  t.after(() => media.stop(g));
+  const ws = sockets.at(-1);
+  ws.open();
+  return { g, ws };
+}
+
+test("a burst of restart requests sends one per peer connection", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  media.attach(JSON.stringify({ gen: 1, url: "wss://host/s", offers: { video: true, audio: true } }));
+  const ws = sockets.at(-1);
+  ws.open();
+  media.restartIce(1, "video");
+  media.restartIce(1, "video");
+  media.restartIce(1, "audio");
+  assert.equal(ws.restarts("video"), 1);
+  assert.equal(ws.restarts("audio"), 1);
+  media.stop(1);
+});
+
+test("an answered offer lets the next request through", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  media.attach(JSON.stringify({ gen: 2, url: "wss://host/s" }));
+  const ws = sockets.at(-1);
+  ws.open();
+  media.restartIce(2, "video");
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 offer" });
+  await settle();
+  assert.ok(ws.sent.some((m) => m.type === "answer" && m.pc === "video"));
+  media.restartIce(2, "video");
+  assert.equal(ws.restarts("video"), 2);
+  media.stop(2);
+});
+
+test("a request with no offer in time is sent again once, if one is still wanted", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  media.attach(JSON.stringify({ gen: 3, url: "wss://host/s" }));
+  const ws = sockets.at(-1);
+  ws.open();
+  media.restartIce(3, "audio");
+  t.mock.timers.tick(8000);
+  assert.equal(ws.restarts("audio"), 1, "no request was waiting: nothing more is sent");
+  media.restartIce(3, "audio");
+  media.restartIce(3, "audio");
+  media.restartIce(3, "audio");
+  assert.equal(ws.restarts("audio"), 2);
+  t.mock.timers.tick(8000);
+  assert.equal(ws.restarts("audio"), 3, "the waiting requests go as one");
+  media.stop(3);
+});
+
+test("only the newest of crossing offers is answered", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  media.attach(JSON.stringify({ gen: 4, url: "wss://host/s" }));
+  const ws = sockets.at(-1);
+  ws.open();
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 first" });
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 second" });
+  await settle();
+  const answers = ws.sent.filter((m) => m.type === "answer");
+  assert.deepEqual(answers.map((m) => m.sdp), ["answer to v=0 second"]);
+  media.stop(4);
+});
+
+test("a replacement socket asks afresh, and a late answer from the old one does not end its wait", async (t) => {
+  const { g, ws } = session(t);
+  media.restartIce(g, "video");
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 old" });
+  media.reattach(JSON.stringify({ gen: g, url: "wss://host/s2", offers: { video: true } }));
+  const next = sockets.at(-1);
+  next.open();
+  assert.equal(next.restarts("video"), 1);
+  await settle();
+  media.restartIce(g, "video");
+  assert.equal(next.restarts("video"), 1, "the new socket's request still waits");
+  next.receive({ type: "offer", pc: "video", sdp: "v=0 new" });
+  await settle();
+  media.restartIce(g, "video");
+  assert.equal(next.restarts("video"), 2);
+});
+
+test("a request while the socket is not open goes when it opens", (t) => {
+  const { g, ws } = session(t);
+  media.reattach(JSON.stringify({ gen: g, url: "wss://host/s2", offers: {} }));
+  const next = sockets.at(-1);
+  media.restartIce(g, "audio");
+  assert.equal(next.restarts("audio"), 0);
+  next.open();
+  assert.equal(next.restarts("audio"), 1);
+  assert.equal(ws.restarts("audio"), 0);
+});
+
+test("an offer from before the request does not end its wait; a host error does", async (t) => {
+  const { g, ws } = session(t);
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 unasked" });
+  media.restartIce(g, "video");
+  await settle();
+  media.restartIce(g, "video");
+  assert.equal(ws.restarts("video"), 1);
+  ws.receive({ type: "error", pc: "video", code: "x", message: "refused" });
+  media.restartIce(g, "video");
+  assert.equal(ws.restarts("video"), 2);
+});
+
+test("a stopped session sends nothing and leaves no timer", (t) => {
+  const { g, ws } = session(t);
+  media.restartIce(g, "video");
+  media.stop(g);
+  media.restartIce(g, "video");
+  t.mock.timers.tick(8000);
+  assert.equal(ws.restarts("video"), 1);
+});
+
+test("reattach with video offer emits opened (not reattached) and re-emits first frame", async (t) => {
+  const { g, ws } = session(t);
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 initial" });
+  await settle();
+  const peer = peers.at(-1);
+  peer.emitVideoTrack();
+  fireVideoFrame();
+  assert.ok(eventsFor(g).some((e) => e[0] === "frame"), "initial first frame emitted");
+
+  clearEvents();
+  const freshIce = [{ urls: ["turn:fresh.example:3478"], username: "u2", credential: "p2" }];
+  media.reattach(JSON.stringify({
+    gen: g,
+    url: "wss://host/s2",
+    offers: { video: true, audio: true },
+    iceServers: freshIce,
+    rebuild: false,
+  }));
+  const next = sockets.at(-1);
+  next.open();
+  const afterOpen = eventsFor(g);
+  assert.ok(afterOpen.some((e) => e[0] === "opened"), "re-offered reattach emits opened");
+  assert.ok(!afterOpen.some((e) => e[0] === "reattached"), "re-offered video must not emit reattached");
+  assert.equal(next.restarts("video"), 1);
+  assert.deepEqual(peer.config.iceServers, freshIce, "fresh iceServers applied to live peer");
+
+  fireVideoFrame();
+  assert.ok(eventsFor(g).some((e) => e[0] === "frame"), "first-frame latch reset on re-offer");
+});
+
+test("in-place reattach keeping video emits opened and reattached without closing peers", async (t) => {
+  const { g, ws } = session(t);
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 initial" });
+  await settle();
+  const peer = peers.at(-1);
+  peer.emitVideoTrack();
+  fireVideoFrame();
+
+  clearEvents();
+  media.reattach(JSON.stringify({
+    gen: g,
+    url: "wss://host/s2",
+    offers: { video: false, audio: false },
+    rebuild: false,
+  }));
+  const next = sockets.at(-1);
+  next.open();
+  const kinds = eventsFor(g).map((e) => e[0]);
+  assert.deepEqual(kinds, ["opened", "reattached"]);
+  assert.equal(peer.closed, false);
+  assert.equal(next.restarts("video"), 0);
+});
+
+test("rebuild reattach closes old peers, builds new ones with fresh iceServers, and re-emits frame", async (t) => {
+  const initialIce = [{ urls: ["stun:old.example:3478"] }];
+  const { g, ws } = session(t, null, initialIce);
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 initial" });
+  await settle();
+  const oldPeer = peers.at(-1);
+  assert.deepEqual(oldPeer.config.iceServers, initialIce);
+  oldPeer.emitVideoTrack();
+  fireVideoFrame();
+
+  clearEvents();
+  const freshIce = [{ urls: ["turn:new.example:3478"], username: "u", credential: "c" }];
+  media.reattach(JSON.stringify({
+    gen: g,
+    url: "wss://host/s-rebuild",
+    offers: { video: true, audio: true },
+    iceServers: freshIce,
+    rebuild: true,
+  }));
+  assert.equal(oldPeer.closed, true, "rebuild closes old peer connection");
+  // Late state change on the closed old peer must be ignored.
+  oldPeer.setIceState("failed");
+  assert.equal(eventsFor(g).length, 0);
+
+  const next = sockets.at(-1);
+  next.open();
+  const openKinds = eventsFor(g).map((e) => e[0]);
+  assert.ok(openKinds.includes("opened"));
+  assert.ok(!openKinds.includes("reattached"));
+  assert.equal(next.restarts("video"), 1);
+  assert.equal(next.restarts("audio"), 1);
+
+  next.receive({ type: "offer", pc: "video", sdp: "v=0 rebuilt" });
+  await settle();
+  const newPeer = peers.at(-1);
+  assert.notEqual(newPeer, oldPeer, "rebuild creates a fresh peer connection");
+  assert.deepEqual(newPeer.config.iceServers, freshIce, "rebuilt peer uses fresh iceServers");
+  newPeer.emitVideoTrack();
+  fireVideoFrame();
+  assert.ok(eventsFor(g).some((e) => e[0] === "frame"), "rebuilt peer re-emits first frame");
+});
+
+test("ICE disconnected then failed reports interrupted then ice-failed (not swallowed)", async (t) => {
+  const { g, ws } = session(t);
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 initial" });
+  await settle();
+  const peer = peers.at(-1);
+  peer.setIceState("connected");
+  clearEvents();
+
+  peer.setIceState("disconnected");
+  peer.setIceState("disconnected");
+  peer.setIceState("failed");
+  peer.setIceState("failed");
+  assert.deepEqual(eventsFor(g), [
+    ["interrupted", "video"],
+    ["ice-failed", "video"],
+  ]);
+
+  clearEvents();
+  peer.setIceState("connected");
+  assert.deepEqual(eventsFor(g), [["recovered", "video"]]);
+});
+
+test("devsignal query parameter is ignored and never rewrites the signaling URL", (t) => {
+  const prevSearch = globalThis.location.search;
+  globalThis.location.search = "?devsignal";
+  t.after(() => { globalThis.location.search = prevSearch; });
+  const { ws } = session(t);
+  assert.equal(ws.url, "wss://host/s");
+});
+
+test("audio DTLS failure emits non-fatal audio-failed while video DTLS failure goes to the ICE ladder", async (t) => {
+  const { g, ws } = session(t);
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 video" });
+  ws.receive({ type: "offer", pc: "audio", sdp: "v=0 audio" });
+  await settle();
+  const audioPeer = peers.at(-1);
+  const videoPeer = peers.at(-2);
+  clearEvents();
+
+  audioPeer.connectionState = "failed";
+  audioPeer.iceConnectionState = "connected";
+  audioPeer.onconnectionstatechange?.();
+  assert.ok(eventsFor(g).some((e) => e[0] === "audio-failed"), "audio DTLS failure is audio-failed");
+  assert.ok(!eventsFor(g).some((e) => e[0] === "failed"), "audio DTLS failure must not emit fatal failed");
+
+  clearEvents();
+  videoPeer.connectionState = "failed";
+  videoPeer.iceConnectionState = "connected";
+  videoPeer.onconnectionstatechange?.();
+  // A failed video peer goes to core's recovery, never to a fatal failure that ends the session.
+  assert.deepEqual(eventsFor(g), [["conn-failed", "video"]]);
+});
+
+test("a connection that fails while ICE is only disconnected goes to core's recovery, not a fatal failure", async (t) => {
+  // Chrome can move connectionState to `failed` (ICE consent lost) while iceConnectionState still
+  // says `disconnected`; the page must take the ICE ladder (ice-failed), never end the session.
+  const { g, ws } = session(t);
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 initial" });
+  await settle();
+  const peer = peers.at(-1);
+  peer.setIceState("connected");
+  peer.setIceState("disconnected");
+  clearEvents();
+
+  peer.connectionState = "failed";
+  peer.iceConnectionState = "disconnected";
+  peer.onconnectionstatechange?.();
+  // Amendment 110: an early `failed` keeps restart_ice; core's silence watch decides the rebuild.
+  assert.deepEqual(eventsFor(g), [["conn-failed", "video"]]);
+
+  // ICE then reporting `failed` itself is the browser's own word on it: rebuild at once.
+  clearEvents();
+  peer.setIceState("failed");
+  assert.deepEqual(eventsFor(g), [["ice-failed", "video"]]);
+});
+
+test("a failed video peer is re-armed once it connects again, so a second outage is told too", async (t) => {
+  const { g, ws } = session(t);
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 initial" });
+  await settle();
+  const peer = peers.at(-1);
+  peer.setIceState("connected");
+  clearEvents();
+
+  peer.connectionState = "failed";
+  peer.iceConnectionState = "disconnected";
+  peer.onconnectionstatechange?.();
+  peer.connectionState = "connected";
+  peer.onconnectionstatechange?.();
+  peer.connectionState = "failed";
+  peer.onconnectionstatechange?.();
+  assert.deepEqual(eventsFor(g), [["conn-failed", "video"], ["conn-failed", "video"]]);
+});
+
+test("a video offer that cannot be negotiated mid-session goes to the ladder; at launch it fails", async (t) => {
+  const { g, ws } = session(t);
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 initial" });
+  await settle();
+  const peer = peers.at(-1);
+  peer.setIceState("connected");
+  clearEvents();
+
+  peer.setRemoteDescription = async () => { throw new Error("InvalidStateError"); };
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 restart" });
+  await settle();
+  assert.deepEqual(eventsFor(g).filter((e) => e[0] === "ice-failed" || e[0] === "failed"), [["ice-failed", "video"]]);
+});
+
+test("a video offer that cannot be negotiated before the stream ever connected is a launch failure", async (t) => {
+  const { g, ws } = session(t);
+  const Orig = globalThis.RTCPeerConnection;
+  globalThis.RTCPeerConnection = class extends Orig {
+    async setRemoteDescription() { throw new Error("bad sdp"); }
+  };
+  t.after(() => { globalThis.RTCPeerConnection = Orig; });
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 broken" });
+  await settle();
+  assert.ok(eventsFor(g).some((e) => e[0] === "failed" && e[1] === "pipeline"));
+  assert.ok(!eventsFor(g).some((e) => e[0] === "ice-failed"));
+});
+
+test("each stats sample reports the video peer's media count: RTP, sender reports and input replies", async (t) => {
+  const { g, ws } = session(t);
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 initial" });
+  await settle();
+  const peer = peers.at(-1);
+  peer.stats = [
+    { type: "inbound-rtp", kind: "video", packetsReceived: 1200, framesDecoded: 600, timestamp: 1 },
+    { type: "remote-outbound-rtp", kind: "video", reportsSent: 7 },
+  ];
+  clearEvents();
+  t.mock.timers.tick(500);
+  await settle();
+  // No picture yet: a launch waiting for its first frame is not watched for stalls.
+  assert.deepEqual(eventsFor(g).filter((e) => e[0] === "media").at(-1), ["media", 1207, false]);
+
+  peer.emitVideoTrack();
+  fireVideoFrame();
+  clearEvents();
+  t.mock.timers.tick(500);
+  await settle();
+  const media = eventsFor(g).filter((e) => e[0] === "media");
+  assert.deepEqual(media.at(-1), ["media", 1207, true]);
+
+  // The same count when nothing arrives: core's watch sees no advance.
+  clearEvents();
+  t.mock.timers.tick(500);
+  await settle();
+  assert.deepEqual(eventsFor(g).filter((e) => e[0] === "media").at(-1), ["media", 1207, true]);
+
+  // A hidden page is not watched for stalls.
+  const prev = globalThis.document.visibilityState;
+  globalThis.document.visibilityState = "hidden";
+  t.after(() => { globalThis.document.visibilityState = prev; });
+  clearEvents();
+  t.mock.timers.tick(500);
+  await settle();
+  assert.deepEqual(eventsFor(g).filter((e) => e[0] === "media").at(-1), ["media", 1207, false]);
+});
+
+test("connected pads are reported, standard or not, with button values and axes", async () => {
+  const { gamepadReport } = await import("./media.js");
+  const pad = (over) => ({
+    index: 0, id: "Xbox Wireless Controller", connected: true, mapping: "standard",
+    buttons: Array.from({ length: 17 }, (_, i) => ({ value: i === 0 ? 1 : 0, pressed: i === 0 })),
+    axes: [0.25, -1, 0, 0.75],
+    ...over,
+  });
+  const warn = console.warn;
+  console.warn = () => {};
+  let report;
+  try {
+    report = gamepadReport([pad({}), null, pad({ index: 1, id: "Odd Pad", mapping: "" }), pad({ index: 2, connected: false })]);
+  } finally {
+    console.warn = warn;
+  }
+  // #97: a pad with no standard layout is forwarded as it is, read in standard order by core.
+  assert.equal(report.length, 2);
+  assert.equal(report[1].index, 1);
+  assert.equal(report[1].id, "Odd Pad");
+  assert.equal(report[1].buttons.length, 17);
+  assert.equal(report[0].index, 0);
+  assert.equal(report[0].buttons[0], 1);
+  assert.equal(report[0].buttons.length, 17);
+  assert.deepEqual(report[0].axes, [0.25, -1, 0, 0.75]);
+  // A button reported pressed with no value counts as 1.
+  assert.equal(gamepadReport([pad({ buttons: [{ pressed: true }] })])[0].buttons[0], 1);
+  assert.deepEqual(gamepadReport(undefined), []);
+});
+
+test("a pad with no standard layout is named once per pad id, not on every poll", async () => {
+  const { gamepadReport } = await import("./media.js");
+  const warned = [];
+  const warn = console.warn;
+  console.warn = (...args) => warned.push(args.join(" "));
+  try {
+    const odd = { index: 0, id: "Generic USB Joystick", connected: true, mapping: "", buttons: [], axes: [] };
+    assert.equal(gamepadReport([odd]).length, 1);
+    gamepadReport([odd]);
+    gamepadReport([{ ...odd, id: "Other Joystick" }]);
+    gamepadReport([{ ...odd, mapping: "standard", id: "Standard Pad" }]);
+  } finally {
+    console.warn = warn;
+  }
+  assert.equal(warned.filter((line) => line.includes("Generic USB Joystick")).length, 1);
+  assert.equal(warned.filter((line) => line.includes("Other Joystick")).length, 1);
+  assert.equal(warned.filter((line) => line.includes("may be wrong")).length, 2);
+});
+
+test("full screen is asked of the page's root, and left when the page is already in it", async () => {
+  const { toggleFullscreen } = await import("./media.js");
+  const asked = [];
+  const root = { requestFullscreen: (options) => { asked.push(options); return Promise.resolve(); } };
+  let exited = 0;
+  const doc = { documentElement: root, fullscreenElement: null, exitFullscreen: () => { exited += 1; return Promise.resolve(); } };
+  assert.equal(toggleFullscreen(doc), "enter");
+  assert.deepEqual(asked, [{ navigationUI: "hide" }]);
+  doc.fullscreenElement = root;
+  assert.equal(toggleFullscreen(doc), "exit");
+  assert.equal(exited, 1);
+  // A refusal (no user activation) is caught and logged, never an unhandled rejection.
+  const warned = [];
+  const warn = console.warn;
+  console.warn = (...args) => warned.push(args.join(" "));
+  try {
+    const refusing = { documentElement: { requestFullscreen: () => Promise.reject(new TypeError("Permissions check failed")) }, fullscreenElement: null };
+    assert.equal(toggleFullscreen(refusing), "enter");
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(warned.some((line) => line.includes("Permissions check failed")), warned.join("|"));
+  } finally {
+    console.warn = warn;
+  }
+  assert.equal(toggleFullscreen(undefined), "none");
+});
+
+// #96: the Keyboard Lock on Escape, held while input is captured and the page is in full screen.
+function fakeKeyboard({ refuse = false, pending = false } = {}) {
+  const kb = { locks: 0, unlocks: 0, keys: [], settle: null };
+  kb.lock = (keys) => {
+    kb.locks += 1;
+    kb.keys.push(keys);
+    if (refuse) return Promise.reject(new Error("not allowed"));
+    if (!pending) return Promise.resolve();
+    return new Promise((resolve, reject) => { kb.settle = { resolve, reject }; });
+  };
+  kb.unlock = () => { kb.unlocks += 1; };
+  return kb;
+}
+
+test("the keyboard lock follows captured and full screen together", async () => {
+  const { keyboardLocker } = await import("./media.js");
+  const kb = fakeKeyboard();
+  const lock = keyboardLocker(() => kb);
+  const captured = (c, f) => lock.sync(c && f);
+  assert.equal(captured(false, false), "free");
+  assert.equal(captured(true, false), "free");
+  assert.equal(captured(false, true), "free");
+  assert.equal(kb.locks, 0);
+  assert.equal(captured(true, true), "locking");
+  assert.deepEqual(kb.keys, [["Escape"]]);
+  await tick();
+  assert.equal(captured(true, true), "held");
+  assert.equal(kb.locks, 1, "a repeated sync asks nothing again");
+  assert.equal(captured(true, false), "released", "leaving full screen releases it");
+  assert.equal(kb.unlocks, 1);
+  assert.equal(captured(true, true), "locking");
+  assert.equal(captured(false, true), "released", "losing the pointer releases it");
+  assert.equal(kb.locks, 2);
+  assert.equal(kb.unlocks, 2);
+});
+
+test("a lock that settles after the wish moved on is released again", async () => {
+  const { keyboardLocker } = await import("./media.js");
+  const kb = fakeKeyboard({ pending: true });
+  const lock = keyboardLocker(() => kb);
+  lock.sync(true);
+  lock.sync(false);
+  assert.equal(kb.unlocks, 1);
+  kb.settle.resolve();
+  await tick();
+  assert.equal(kb.unlocks, 2, "the late lock is undone");
+  // An unlock that aborts the pending lock is ours, not a refusal.
+  const warned = [];
+  const kb2 = fakeKeyboard({ pending: true });
+  const lock2 = keyboardLocker(() => kb2, (...args) => warned.push(args.join(" ")));
+  lock2.sync(true);
+  lock2.sync(false);
+  kb2.settle.reject(new Error("AbortError"));
+  await tick();
+  assert.deepEqual(warned, []);
+  // Wanted again before the old one settles: the new lock stands.
+  const kb3 = fakeKeyboard({ pending: true });
+  const lock3 = keyboardLocker(() => kb3);
+  lock3.sync(true);
+  const first = kb3.settle;
+  lock3.sync(false);
+  lock3.sync(true);
+  first.resolve();
+  await tick();
+  assert.equal(kb3.unlocks, 1, "only the explicit release");
+});
+
+test("a refused keyboard lock is warned about once; no API is no error", async () => {
+  const { keyboardLocker } = await import("./media.js");
+  const warned = [];
+  const kb = fakeKeyboard({ refuse: true });
+  const lock = keyboardLocker(() => kb, (...args) => warned.push(args.join(" ")));
+  lock.sync(true);
+  await tick();
+  lock.sync(false);
+  lock.sync(true);
+  await tick();
+  assert.equal(kb.locks, 2, "a later full screen asks again");
+  assert.equal(warned.length, 1);
+  assert.match(warned[0], /keyboard lock/);
+  const throwing = { lock: () => { throw new Error("boom"); }, unlock: () => {} };
+  assert.equal(keyboardLocker(() => throwing, () => {}).sync(true), "unsupported");
+  for (const missing of [undefined, null, {}, { lock() {} }]) {
+    assert.equal(keyboardLocker(() => missing).sync(true), "unsupported");
+  }
+});
+
+test("a replaced lock request rejected after its successor started is not a refusal", async () => {
+  const { keyboardLocker } = await import("./media.js");
+  const warned = [];
+  const settles = [];
+  const kb = { unlocks: 0, unlock() { this.unlocks += 1; },
+    lock() { return new Promise((resolve, reject) => settles.push({ resolve, reject })); } };
+  const lock = keyboardLocker(() => kb, (...args) => warned.push(args.join(" ")));
+  lock.sync(true);   // request A
+  lock.sync(false);  // capture released
+  lock.sync(true);   // request B
+  settles[0].reject(new Error("AbortError"));
+  await tick();
+  settles[1].resolve();
+  await tick();
+  assert.deepEqual(warned, [], "A's rejection is no refusal");
+  assert.equal(kb.unlocks, 1, "only the explicit release; B's lock stands");
+  assert.equal(lock.sync(true), "held");
+});
+
+test("the installed page handlers hold the lock in full screen with capture, either order, and release on either", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const winListeners = {};
+  const docListeners = {};
+  const calls = [];
+  const kb = { lock: (keys) => { calls.push(["lock", keys]); return Promise.resolve(); },
+    unlock: () => { calls.push(["unlock"]); } };
+  const saved = {
+    addEventListener: globalThis.addEventListener,
+    navigator: Object.getOwnPropertyDescriptor(globalThis, "navigator"),
+    docAdd: globalThis.document.addEventListener,
+    querySelector: globalThis.document.querySelector,
+  };
+  globalThis.addEventListener = (type, fn) => { winListeners[type] = fn; };
+  Object.defineProperty(globalThis, "navigator", { value: { keyboard: kb }, configurable: true, writable: true });
+  globalThis.document.addEventListener = (type, fn) => { docListeners[type] = fn; };
+  globalThis.document.querySelector = () => null;
+  t.after(() => {
+    globalThis.addEventListener = saved.addEventListener;
+    if (saved.navigator) Object.defineProperty(globalThis, "navigator", saved.navigator);
+    globalThis.document.addEventListener = saved.docAdd;
+    globalThis.document.querySelector = saved.querySelector;
+    delete globalThis.document.fullscreenElement;
+    delete globalThis.document.pointerLockElement;
+    media.unlockPointer();
+  });
+  engine.start({ photon_input: () => true, photon_media_pump() {} });
+  const enterFullscreen = () => { globalThis.document.fullscreenElement = {}; docListeners.fullscreenchange(); };
+  const leaveFullscreen = () => { globalThis.document.fullscreenElement = null; docListeners.fullscreenchange(); };
+  const locks = () => calls.filter((c) => c[0] === "lock").length;
+  const unlocks = () => calls.filter((c) => c[0] === "unlock").length;
+
+  // Capture first, then full screen.
+  media.lockPointer();
+  assert.equal(locks(), 0, "no lock outside full screen");
+  enterFullscreen();
+  assert.deepEqual(calls.at(-1), ["lock", ["Escape"]]);
+  await tick();
+  leaveFullscreen();
+  assert.equal(unlocks(), 1, "leaving full screen releases it");
+
+  // Full screen first, then capture; then the pointer lock is lost (Escape or the browser).
+  media.unlockPointer();
+  assert.equal(unlocks(), 1, "nothing held, nothing released");
+  enterFullscreen();
+  assert.equal(locks(), 1, "full screen alone does not lock");
+  media.lockPointer();
+  assert.equal(locks(), 2);
+  await tick();
+  globalThis.document.pointerLockElement = null;
+  docListeners.pointerlockchange();
+  assert.equal(unlocks(), 2, "losing capture releases it");
+
+  // Capture asked off by core while in full screen.
+  media.lockPointer();
+  assert.equal(locks(), 3);
+  await tick();
+  media.unlockPointer();
+  assert.equal(unlocks(), 3);
+});
+
+test("an offer queued behind slow work before a rebuild never reaches the rebuilt peer", async (t) => {
+  const { g, ws } = session(t);
+  const Orig = globalThis.RTCPeerConnection;
+  const releases = [];
+  globalThis.RTCPeerConnection = class extends Orig {
+    async setRemoteDescription(offer) {
+      this.remote = offer.sdp;
+      if (offer.sdp.includes("slow")) await new Promise((resolve) => releases.push(resolve));
+    }
+    async addIceCandidate(candidate) { (this.candidates ??= []).push(candidate); }
+  };
+  t.after(() => { globalThis.RTCPeerConnection = Orig; });
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 slow" });
+  await tick();
+  assert.equal(releases.length, 1, "the slow setRemoteDescription is in flight");
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 stale" });
+  ws.receive({ type: "ice", pc: "video", candidate: { candidate: "stale" } });
+  await tick();
+  media.reattach(JSON.stringify({ gen: g, url: "wss://host/s-rebuilt", offers: { video: true, audio: true }, rebuild: true }));
+  const next = sockets.at(-1);
+  next.open();
+  next.receive({ type: "offer", pc: "video", sdp: "v=0 fresh" });
+  for (const release of releases) release();
+  await settle();
+  const all = [...ws.sent, ...next.sent].filter((m) => m.type === "answer");
+  assert.deepEqual(all.map((m) => m.sdp), ["answer to v=0 fresh"]);
+  const rebuilt = peers.at(-1);
+  assert.equal(rebuilt.remote, "v=0 fresh", "the rebuilt peer saw only the fresh offer");
+  assert.deepEqual(rebuilt.candidates ?? [], [], "no candidate from the replaced set reached it");
+});
+
+test("a candidate between two offers for the same peer applies to the first offer's description", async (t) => {
+  const { ws } = session(t);
+  const Orig = globalThis.RTCPeerConnection;
+  globalThis.RTCPeerConnection = class extends Orig {
+    async addIceCandidate(candidate) {
+      if (!this.remote) throw new Error("InvalidStateError: no remote description");
+      (this.candidates ??= []).push(candidate);
+    }
+  };
+  t.after(() => { globalThis.RTCPeerConnection = Orig; });
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 first" });
+  ws.receive({ type: "ice", pc: "video", candidate: { candidate: "between" } });
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 second" });
+  await settle();
+  const peer = peers.at(-1);
+  assert.deepEqual((peer.candidates ?? []).map((c) => c.candidate), ["between"]);
+  assert.deepEqual(ws.sent.filter((m) => m.type === "answer").map((m) => m.sdp), ["answer to v=0 second"]);
+});
+
+test("a stats sample still awaiting the retired peer's getStats never reaches the rebuilt one", async (t) => {
+  const { g, ws } = session(t);
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 initial" });
+  await settle();
+  const old = peers.at(-1);
+  let release;
+  old.getStats = () => new Promise((resolve) => {
+    release = () => resolve(new Map([["0", {
+      type: "inbound-rtp", kind: "video", packetsReceived: 90000, framesDecoded: 9000,
+      bytesReceived: 900000000, timestamp: 1,
+    }]]));
+  });
+  t.mock.timers.tick(500);
+  await tick();
+  assert.ok(release, "the old peer's getStats is in flight");
+  media.reattach(JSON.stringify({ gen: g, url: "wss://host/s-rebuilt", offers: { video: true, audio: true }, rebuild: true }));
+  const next = sockets.at(-1);
+  next.open();
+  next.receive({ type: "offer", pc: "video", sdp: "v=0 fresh" });
+  await settle();
+  const rebuilt = peers.at(-1);
+  assert.notEqual(rebuilt, old);
+  clearEvents();
+  release();
+  await settle();
+  assert.deepEqual(eventsFor(g).filter((e) => e[0] === "media"), [], "the retired peer's count was reported");
+  rebuilt.stats = [{ type: "inbound-rtp", kind: "video", packetsReceived: 10, framesDecoded: 5, bytesReceived: 1000, timestamp: 2 }];
+  t.mock.timers.tick(500);
+  await settle();
+  rebuilt.stats = [{ type: "inbound-rtp", kind: "video", packetsReceived: 20, framesDecoded: 10, bytesReceived: 2000, timestamp: 1002 }];
+  t.mock.timers.tick(500);
+  await settle();
+  const stats = eventsFor(g).filter((e) => e[0] === "stats").map((e) => e[1]);
+  assert.equal(stats.length, 1, "the replacement's first sample is its baseline");
+  assert.equal(stats[0].kbps, 8);
+});
+
+test("an answer still being made when signaling reconnects in place asks the new socket for that peer's offer", async (t) => {
+  const { g, ws } = session(t);
+  const Orig = globalThis.RTCPeerConnection;
+  let release;
+  globalThis.RTCPeerConnection = class extends Orig {
+    async createAnswer() {
+      await new Promise((resolve) => { release = resolve; });
+      return { type: "answer", sdp: `answer to ${this.remote}` };
+    }
+  };
+  t.after(() => { globalThis.RTCPeerConnection = Orig; });
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 old socket's" });
+  await settle();
+  assert.ok(release, "createAnswer is pending");
+  // In place, keeping video: same peer set, no new offer, so no epoch bump.
+  media.reattach(JSON.stringify({ gen: g, url: "wss://host/s2" }));
+  const next = sockets.at(-1);
+  assert.notEqual(next, ws);
+  next.open();
+  release();
+  await settle();
+  assert.deepEqual(next.sent.filter((m) => m.type === "answer"), [], "the new socket never sent that offer");
+  assert.deepEqual(ws.sent.filter((m) => m.type === "answer"), []);
+  // The host behind the new socket still waits on an answer it will never get: the peer asks
+  // for a fresh offer there instead of being stranded (#125 review).
+  assert.deepEqual(next.sent.filter((m) => m.type === "restart_ice"), [{ type: "restart_ice", pc: "video" }]);
+  next.receive({ type: "offer", pc: "video", sdp: "v=0 new socket's" });
+  await settle();
+  release();
+  await settle();
+  assert.deepEqual(
+    next.sent.filter((m) => m.type === "answer"),
+    [{ type: "answer", pc: "video", sdp: "answer to v=0 new socket's" }],
+  );
+});
+
+test("an answer dropped while the new socket is still connecting asks for the offer once it opens", async (t) => {
+  const { g, ws } = session(t);
+  const Orig = globalThis.RTCPeerConnection;
+  let release;
+  globalThis.RTCPeerConnection = class extends Orig {
+    async createAnswer() {
+      await new Promise((resolve) => { release = resolve; });
+      return { type: "answer", sdp: `answer to ${this.remote}` };
+    }
+  };
+  t.after(() => { globalThis.RTCPeerConnection = Orig; });
+  ws.receive({ type: "offer", pc: "audio", sdp: "v=0 old socket's" });
+  await settle();
+  media.reattach(JSON.stringify({ gen: g, url: "wss://host/s2" }));
+  const next = sockets.at(-1);
+  release();
+  await settle();
+  assert.deepEqual(next.sent, [], "nothing goes out before the socket opens");
+  next.open();
+  assert.deepEqual(next.sent.filter((m) => m.type === "restart_ice"), [{ type: "restart_ice", pc: "audio" }]);
+});
+
+/** An answer finished after the socket closed but before core replaced it: the socket identity
+ *  still matches, so only the failed send can tell that the host never got it. */
+async function answerAfterClose(t, alsoAsked) {
+  const { g, ws } = session(t);
+  const Orig = globalThis.RTCPeerConnection;
+  let release;
+  globalThis.RTCPeerConnection = class extends Orig {
+    async createAnswer() {
+      await new Promise((resolve) => { release = resolve; });
+      return { type: "answer", sdp: `answer to ${this.remote}` };
+    }
+  };
+  t.after(() => { globalThis.RTCPeerConnection = Orig; });
+  ws.receive({ type: "offer", pc: "audio", sdp: "v=0 old socket's" });
+  await settle();
+  ws.close();
+  release();
+  await settle();
+  assert.deepEqual(ws.sent.filter((m) => m.type === "answer"), [], "a closed socket carries nothing");
+  // A signaling-only re-attach that asks for neither peer: the dropped answer still needs an offer.
+  media.reattach(JSON.stringify({ gen: g, url: "wss://host/s2" }));
+  const next = sockets.at(-1);
+  if (alsoAsked) media.restartIce(g, "audio");
+  next.open();
+  assert.deepEqual(
+    next.sent.filter((m) => m.type === "restart_ice"),
+    [{ type: "restart_ice", pc: "audio" }],
+    "one request for the stranded peer",
+  );
+}
+
+test("an answer made after the socket closed, before its replacement exists, asks the replacement for the offer", (t) =>
+  answerAfterClose(t, false));
+
+// A coalescing check, not the regression proof (it passes without the fix; the case above is).
+test("that request is coalesced with one already pending for the next socket", (t) =>
+  answerAfterClose(t, true));

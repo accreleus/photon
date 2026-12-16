@@ -18,9 +18,9 @@
 //! - **Text size**: `org.gnome.desktop.interface` `text-scaling-factor` (Plasma writes it from its
 //!   forced font DPI, DPI / 96).
 
+use quasar_client_core::timing::Duration;
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::Duration;
 
 use futures_lite::future::block_on;
 

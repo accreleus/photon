@@ -129,8 +129,8 @@ pub(super) fn attach_h265(parser_src: &gst::Pad) {
     let Some((dir, budget)) = settings() else {
         return;
     };
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    let stamp = crate::timing::SystemTime::now()
+        .duration_since(crate::timing::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis());
     let path = dir.join(format!("h265-{stamp}.h265"));
     let file = match std::fs::create_dir_all(&dir).and_then(|()| File::create(&path)) {

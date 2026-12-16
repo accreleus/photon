@@ -23,10 +23,10 @@
 //! [`set_readable`]) gets `glass-fallback` instead. Everything is premultiplied, as GPUI's
 //! drawable is.
 
+use quasar_client_core::timing::{Duration, Instant};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
 
 use gpui::{Bounds, CustomDraw, CustomDrawId, Pixels};
 use gpui_macos::{MetalCustomDraw, MetalCustomDrawAdapter};

@@ -234,6 +234,10 @@ impl Kind {
             Kind::ActLatency => &[
                 ("budget_refreshes", Positive(100.0)),
                 ("min_acts", Whole(100_000)),
+                (
+                    "high_load_per_cpu",
+                    Range(crate::timings::MIN_HIGH_LOAD_PER_CPU, 100.0),
+                ),
             ],
             Kind::Stop => &[
                 ("timeout_s", Positive(MAX_WAIT_S)),
@@ -288,6 +292,8 @@ enum Type {
     Text,
     /// More than 0, at most this.
     Positive(f64),
+    /// At least `min`, at most `max`.
+    Range(f64, f64),
     /// A whole number, at most this.
     Whole(u64),
     Flag,
@@ -329,6 +335,7 @@ fn check(name: &str, value: &Value, kind: Type) -> Result<(), String> {
     let ok = match kind {
         Type::Text => value.as_str().is_some_and(|text| !text.is_empty()),
         Type::Positive(max) => value.as_f64().is_some_and(|n| n > 0.0 && n <= max),
+        Type::Range(min, max) => value.as_f64().is_some_and(|n| n >= min && n <= max),
         Type::Whole(max) => value.as_u64().is_some_and(|n| n <= max),
         Type::Flag => value.is_boolean(),
         Type::Via => matches!(value.as_str(), Some("dev" | "form")),
@@ -370,6 +377,9 @@ fn check(name: &str, value: &Value, kind: Type) -> Result<(), String> {
             Type::Text => "a non-empty string",
             Type::Positive(max) => {
                 return Err(format!("{name} must be a positive number, at most {max}"))
+            }
+            Type::Range(min, max) => {
+                return Err(format!("{name} must be a number between {min} and {max}"))
             }
             Type::Whole(max) => {
                 return Err(format!("{name} must be a whole number, at most {max}"))
@@ -872,6 +882,35 @@ mod tests {
         assert!(kinds[5].is_err());
         // The budget covers the holds.
         assert!(plan.budget_s() > 180.0 + 20.0 * 20.0 + 720.0);
+    }
+
+    #[test]
+    fn act_latency_accepts_optional_high_load_threshold() {
+        let plan = parse(
+            r#"{"name": "x", "scenarios": [
+                {"scenario": "act-latency", "params": {"budget_refreshes": 2.4, "min_acts": 30, "high_load_per_cpu": 0.75}},
+                {"scenario": "act-latency", "params": {"high_load_per_cpu": 0.5}},
+                {"scenario": "act-latency", "params": {"high_load_per_cpu": 0}},
+                {"scenario": "act-latency", "params": {"high_load_per_cpu": 0.0001}},
+                {"scenario": "act-latency", "params": {"high_load_per_cpu": 0.49}},
+                {"scenario": "act-latency", "params": {"high_load_per_cpu": 100.1}}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(plan.entries[0].kind, Ok(Kind::ActLatency));
+        assert_eq!(plan.entries[0].number("high_load_per_cpu", 1.0), 0.75);
+        assert_eq!(plan.entries[1].kind, Ok(Kind::ActLatency));
+        assert_eq!(plan.entries[1].number("high_load_per_cpu", 1.0), 0.5);
+        for entry in &plan.entries[2..] {
+            let err = entry
+                .kind
+                .clone()
+                .expect_err("threshold out of [0.5, 100] must be rejected");
+            assert!(
+                err.contains("high_load_per_cpu must be a number between 0.5 and 100"),
+                "{err}"
+            );
+        }
     }
 
     #[test]

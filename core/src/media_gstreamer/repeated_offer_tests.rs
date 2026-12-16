@@ -383,6 +383,14 @@ fn a_missing_capture_device_still_answers_the_microphone_sendonly_on_every_offer
             "{}: the failed attach is not retried on re-offers",
             transcript.name
         );
+        // #69: the session starts muted, so a missing device is the microphone unavailable,
+        // said once, and never an error nobody asked for.
+        let unavailable = replay
+            .events
+            .iter()
+            .filter(|event| matches!(event, CandidateEvent::MicrophoneDeviceRemoved))
+            .count();
+        assert_eq!(unavailable, 1, "{}: unavailable is said once", transcript.name);
         let errors = replay
             .events
             .iter()
@@ -393,6 +401,6 @@ fn a_missing_capture_device_still_answers_the_microphone_sendonly_on_every_offer
                 )
             })
             .count();
-        assert_eq!(errors, 1, "{}: the error is surfaced once", transcript.name);
+        assert_eq!(errors, 0, "{}: no error at launch", transcript.name);
     }
 }

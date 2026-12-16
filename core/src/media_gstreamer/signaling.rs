@@ -81,11 +81,10 @@ pub(super) async fn connect_signaling(
 }
 
 pub(super) fn handle_signal(
-    text: &str,
+    frame: SignalingFrame,
     video: &mut PeerPipeline,
     audio: &PeerPipeline,
 ) -> anyhow::Result<bool> {
-    let frame: SignalingFrame = serde_json::from_str(text)?;
     // By `pc`, `error` included: an amendment-42 refusal on `pc:"audio"` belongs to the audio
     // driver, and attributing every error to video blamed the wrong stream.
     let peer = frame.peer();
@@ -219,6 +218,8 @@ pub(super) struct OfferApplier {
     pub(super) offer_in_flight: Arc<AtomicBool>,
     pub(super) queued_offer: Arc<Mutex<Option<(String, u64)>>>,
     pub(super) answer_sent: Arc<AtomicBool>,
+    pub(super) local_candidates: Arc<Mutex<Vec<IceCandidate>>>,
+    pub(super) answers_sent: Arc<AtomicU64>,
 }
 
 /// Serialize answer validation, native local-description scheduling and completion bookkeeping
@@ -480,6 +481,8 @@ impl OfferApplier {
                     let answer_webrtc = webrtc.clone();
                     let answer_applier = remote_applier.clone();
                     let answer_sent = remote_applier.answer_sent.clone();
+                    let answer_candidates = remote_applier.local_candidates.clone();
+                    let answers_sent = remote_applier.answers_sent.clone();
                     let answer_promise = gst::Promise::with_change_func(move |reply| {
                         complete_answer_for_epoch(
                             &answer_driver,
@@ -514,13 +517,17 @@ impl OfferApplier {
                                 // The driver fence remains held through native SLD scheduling and
                                 // answer_sent. Socket replacement and another offer cannot retire
                                 // this epoch between its validation and these effects.
-                                apply_answer_actions(
+                                let sent = apply_answer_actions(
                                     peer,
                                     epoch,
                                     &answer_webrtc,
                                     &answer_tx,
                                     actions,
-                                )
+                                )?;
+                                if sent && answers_sent.fetch_add(1, Ordering::SeqCst) > 0 {
+                                    resend_local_candidates(peer, &answer_tx, &answer_candidates)?;
+                                }
+                                Ok(sent)
                             },
                             |error| {
                                 let _ = answer_fatal.send(answer_failure(peer, error));
@@ -639,6 +646,38 @@ pub(super) fn send_frame(
         .map_err(|_| anyhow::anyhow!("signaling writer stopped"))
 }
 
+/// After an answer that is not the peer's first (an ICE restart, a re-offer), send every local
+/// candidate again. webrtcbin keeps its ICE credentials across a restart and gathers nothing new,
+/// and the answer carries no candidates of its own (they are trickled), so without this the host
+/// has no address to check after a restart, and its ICE stays `Failed` until the peer is rebuilt
+/// (#61). A host that already has them ignores the repeats. Returns how many went out.
+///
+/// The frames go out on the answer's channel right behind it. They carry no answer epoch: the
+/// writer counts an epoch-tagged frame as an answer. If a socket swap drops the answer, the
+/// candidates are only stray trickles that the next exchange repeats.
+pub(super) fn resend_local_candidates(
+    peer: PeerConnectionId,
+    signal_tx: &mpsc::UnboundedSender<OutgoingSignal>,
+    cache: &Mutex<Vec<IceCandidate>>,
+) -> anyhow::Result<usize> {
+    let candidates = cache.lock().map(|cache| cache.clone()).unwrap_or_default();
+    for candidate in &candidates {
+        send_frame(
+            signal_tx,
+            SignalingFrame::Ice {
+                candidate: candidate.clone(),
+                pc: outbound_peer(peer),
+            },
+        )?;
+    }
+    crate::log_line!(
+        "photon-gstreamer: {} restart answer: {} local candidates sent again",
+        peer.as_str(),
+        candidates.len()
+    );
+    Ok(candidates.len())
+}
+
 pub(super) fn send_local_actions(
     peer: PeerConnectionId,
     signal_tx: &mpsc::UnboundedSender<OutgoingSignal>,
@@ -696,6 +735,11 @@ pub(super) fn apply_answer_actions(
                 local_description_set = true;
             }
             SignalingAction::SendAnswer { sdp, .. } if local_description_set => {
+                crate::log_line!(
+                    "photon-gstreamer: {} answer epoch={epoch} {}",
+                    peer.as_str(),
+                    sdp_brief(&sdp)
+                );
                 signal_tx
                     .send(OutgoingSignal {
                         message: Message::Text(serde_json::to_string(&SignalingFrame::Answer {
@@ -752,9 +796,146 @@ pub(crate) struct RecoveryState {
     /// out the host's `takeover_rate_limited` window, and every restart would spend it. See
     /// [`crate::media_candidate::CandidateCommand::HoldIceRestarts`].
     pub(super) held_until: Arc<Mutex<Option<Instant>>>,
+    /// When the last recovery completed, while its attempts are still owed (#36 follow-up). A
+    /// completed recovery returns its attempts only once the peer has stayed up for
+    /// [`Self::budget_restored_after`]; until then the next outage continues the same count. So a
+    /// link that flaps `Failed` → `Connected` → `Failed` runs out of attempts and reaches
+    /// `RecoveryExhausted` instead of re-arming for ever.
+    pub(super) restored_at: Arc<Mutex<Option<Instant>>>,
+    /// See [`Self::restored_at`]. [`RECOVERY_BUDGET_RESTORED_AFTER`] outside tests.
+    pub(super) budget_restored_after: Duration,
+    /// A `restart_ice` for this peer went out on the current socket and no `offer` for it has
+    /// arrived since (#49, accreleus/quasar#1774). Another request is not sent until one does or
+    /// the socket is replaced. Requests made while the path is down queue in the socket and reach
+    /// the host together when it comes back; the host made a fresh offer for each, so a burst left
+    /// it holding an offer no answer matched. On one socket a request can only be lost with the
+    /// socket, so sending it again cannot help either.
+    pub(super) restart_unanswered: Arc<AtomicBool>,
+    /// This peer connection reported `Failed` and no media has been heard on it since (#64).
+    /// libnice reports `Failed` for short drops too, and repairs those by itself, so this alone
+    /// does not decide anything; see [`Self::host_ice_lost`].
+    pub(super) ice_failed: Arc<AtomicBool>,
+    /// When media was last heard on this peer connection: the engine's tick sets it while the
+    /// video branch's RTP count or the input channel's pongs move ([`MediaHeard`], #64). `None`
+    /// until it first does, and never set for the audio peer, whose recovery keeps the
+    /// `restart_ice` ladder.
+    pub(super) media_heard_at: Arc<Mutex<Option<Instant>>>,
+    /// The engine decided this recovery ends in new peer connections (#64). Latched so the
+    /// service tick that escalates acts on that decision even if media is heard in between, and
+    /// so the decision is logged once. Cleared when a recovery completes or signaling resumes.
+    pub(super) rebuild_due: Arc<AtomicBool>,
+    /// See [`Self::host_ice_lost`]. [`HOST_ICE_LOST_AFTER`] outside tests.
+    pub(super) host_ice_lost_after: Duration,
+    /// TEST-ONLY (feature `test-hold-rebuild`): how long after this peer's media stopped the
+    /// engine holds its own move to new peer connections. See [`Self::rebuild_held`]. Shared by
+    /// every clone, so the callbacks a peer pipeline captured before the engine set the hold
+    /// (the `connection-state` handler among them) see it too.
+    #[cfg(feature = "test-hold-rebuild")]
+    pub(super) rebuild_hold: Arc<Mutex<Option<Duration>>>,
+    /// TEST-ONLY: a rebuild was deferred by [`Self::rebuild_hold`] and the hold has not ended
+    /// yet, so the tick logs the deferral once and the hold's end once.
+    #[cfg(feature = "test-hold-rebuild")]
+    pub(super) rebuild_deferred: Arc<AtomicBool>,
+    /// TEST-ONLY: when the hold on a spent ladder's `RecoveryExhausted` ends, fixed at its first
+    /// deferral ([`Self::defer_exhaustion`]). Media heard after that moves nothing: a spent
+    /// ladder's hold ends only when this passes or the recovery completes. Cleared with the
+    /// recovery (completion, a new socket, or the exhaustion reported).
+    #[cfg(feature = "test-hold-rebuild")]
+    pub(super) exhausted_hold_until: Arc<Mutex<Option<Instant>>>,
+}
+
+/// TEST-ONLY: the environment variable that sets [`RecoveryState::rebuild_hold`], in seconds.
+/// Read once at engine start, and only in a build with the `test-hold-rebuild` feature.
+#[cfg(feature = "test-hold-rebuild")]
+pub(super) const REBUILD_HOLD_ENV: &str = "PHOTON_TEST_HOLD_CLIENT_REBUILD_S";
+
+/// TEST-ONLY: the hold [`REBUILD_HOLD_ENV`] asks for: a whole number of seconds above zero.
+#[cfg(feature = "test-hold-rebuild")]
+pub(super) fn parse_rebuild_hold(value: Option<&str>) -> Option<Duration> {
+    value?
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|secs| *secs > 0)
+        .map(Duration::from_secs)
+}
+
+/// TEST-ONLY: the hold on the engine's own rebuild that this run was started with. A build
+/// without the `test-hold-rebuild` feature never reads the environment: always `None`.
+pub(super) fn rebuild_hold_from_env() -> Option<Duration> {
+    #[cfg(feature = "test-hold-rebuild")]
+    {
+        parse_rebuild_hold(std::env::var(REBUILD_HOLD_ENV).ok().as_deref())
+    }
+    #[cfg(not(feature = "test-hold-rebuild"))]
+    {
+        None
+    }
+}
+
+/// How long a peer must stay up after a recovery before that recovery's attempts are returned
+/// (#36 follow-up). Longer than one whole ladder of attempts, so a link that comes back for a few
+/// seconds between drops cannot reset its own budget.
+pub(super) const RECOVERY_BUDGET_RESTORED_AFTER: Duration = Duration::from_secs(30);
+
+/// How long a peer connection that reported `Failed` may go without media before its recovery
+/// skips `restart_ice` and goes straight to new peer connections (#64, accreleus/quasar#1775).
+///
+/// The host's ICE fails on consent expiry, about 29 s into an outage, and the host never restarts
+/// ICE (its `webrtcbin` ignores `ice-restart` and keeps its credentials), so after that only new
+/// peer connections recover. Before it, libnice repairs a short drop on its own: the 10 s lab
+/// drops report `Failed` on this side and still come back in place, which is why `Failed` alone
+/// does not decide. A little under the host's window, so a drop that outlasts it is not first
+/// spent on `restart_ice` attempts that cannot work; a drop that ends between the two pays for
+/// one rebuild it might not have needed, which still recovers.
+pub(super) const HOST_ICE_LOST_AFTER: Duration = Duration::from_secs(25);
+
+/// What the engine's tick has seen of the video peer's media (#64): the branch's RTP count and
+/// the input channel's pongs. Either moving is media heard on that peer connection: a static
+/// screen sends no RTP but its pongs keep coming, as [`super::telemetry::VideoWatch`] also
+/// assumes. Kept by the engine loop, socket or no socket, so an outage's length survives an
+/// in-place re-attach.
+#[derive(Debug, Default)]
+pub(super) struct MediaHeard {
+    packets: Option<u64>,
+    pongs: u64,
+}
+
+impl MediaHeard {
+    /// One tick's reading: tell `recovery` if anything arrived since the last one.
+    pub(super) fn observe(&mut self, packets: Option<u64>, pongs: u64, recovery: &RecoveryState) {
+        let packets_moved = packets.is_some_and(|now| now > 0 && self.packets != Some(now));
+        let pongs_moved = pongs != self.pongs;
+        if packets.is_some() {
+            self.packets = packets;
+        }
+        self.pongs = pongs;
+        if packets_moved || pongs_moved {
+            recovery.media_heard();
+        }
+    }
+
+    /// Whether this tick may end a recovery in new peer connections (#64): a recovery is in
+    /// flight, or the input channel has answered before, so its silence means something. A peer
+    /// that has had neither (no channel yet, a recovery completed on `Connected`) is left to
+    /// the ladder and the silence watch, which needs the same proof.
+    pub(super) fn may_end_recovery(&self, recovery: &RecoveryState) -> bool {
+        self.pongs > 0 || recovery.active.load(Ordering::SeqCst)
+    }
 }
 
 impl RecoveryState {
+    /// Return a completed recovery's attempts if the peer has stayed up long enough since.
+    pub(super) fn restore_budget_if_stable(&self) {
+        let Ok(mut restored_at) = self.restored_at.lock() else {
+            return;
+        };
+        if restored_at.is_some_and(|at| at.elapsed() >= self.budget_restored_after) {
+            *restored_at = None;
+            self.attempts.store(0, Ordering::SeqCst);
+        }
+    }
+
     /// Whether a hold is in force now.
     pub(super) fn held(&self) -> bool {
         self.held_until
@@ -774,8 +955,239 @@ impl RecoveryState {
             attempts: Arc::new(AtomicU64::new(0)),
             deferred: Arc::new(AtomicBool::new(false)),
             held_until: Arc::new(Mutex::new(None)),
+            restored_at: Arc::new(Mutex::new(None)),
+            budget_restored_after: RECOVERY_BUDGET_RESTORED_AFTER,
+            restart_unanswered: Arc::new(AtomicBool::new(false)),
+            ice_failed: Arc::new(AtomicBool::new(false)),
+            media_heard_at: Arc::new(Mutex::new(None)),
+            rebuild_due: Arc::new(AtomicBool::new(false)),
+            host_ice_lost_after: HOST_ICE_LOST_AFTER,
+            #[cfg(feature = "test-hold-rebuild")]
+            rebuild_hold: Arc::new(Mutex::new(None)),
+            #[cfg(feature = "test-hold-rebuild")]
+            rebuild_deferred: Arc::new(AtomicBool::new(false)),
+            #[cfg(feature = "test-hold-rebuild")]
+            exhausted_hold_until: Arc::new(Mutex::new(None)),
         }
     }
+
+    /// TEST-ONLY: hold this peer's own rebuild for `hold` after its media stops, in every clone
+    /// of this state. A no-op in a build without the `test-hold-rebuild` feature.
+    #[cfg_attr(
+        not(feature = "test-hold-rebuild"),
+        allow(unused_variables, clippy::unused_self)
+    )]
+    pub(super) fn hold_rebuilds_for(&self, hold: Duration) {
+        #[cfg(feature = "test-hold-rebuild")]
+        if let Ok(mut slot) = self.rebuild_hold.lock() {
+            *slot = Some(hold);
+        }
+    }
+
+    /// TEST-ONLY: when the hold on this peer's own rebuild ends: [`Self::rebuild_hold`] after
+    /// media was last heard. `None` with no hold, before any media, and always without the
+    /// `test-hold-rebuild` feature.
+    #[cfg_attr(not(feature = "test-hold-rebuild"), allow(clippy::unused_self))]
+    pub(super) fn rebuild_hold_until(&self) -> Option<Instant> {
+        #[cfg(feature = "test-hold-rebuild")]
+        {
+            let hold = (*self.rebuild_hold.lock().ok()?)?;
+            let heard = (*self.media_heard_at.lock().ok()?)?;
+            heard.checked_add(hold)
+        }
+        #[cfg(not(feature = "test-hold-rebuild"))]
+        {
+            None
+        }
+    }
+
+    /// TEST-ONLY: the engine's own move to new peer connections is held now. While it is, the
+    /// host-ICE-lost rule does not end a recovery (the `restart_ice` ladder runs as it would
+    /// inside the host's window). Measured from [`Self::media_heard_at`], what the host-ICE-lost
+    /// rule itself counts (the video branch's RTP count or the input channel's pongs moving), so
+    /// media heard moves the end on; a spent ladder's hold does not move
+    /// ([`Self::defer_exhaustion`]). Always `false` without the feature.
+    pub(super) fn rebuild_held(&self) -> bool {
+        self.rebuild_hold_until()
+            .is_some_and(|until| Instant::now() < until)
+    }
+
+    /// TEST-ONLY: if [`Self::rebuild_held`], log that a rebuild for `why` was deferred (once per
+    /// hold) and return `true`; otherwise log the end of a hold that deferred
+    /// one, and return `false`.
+    #[cfg_attr(
+        not(feature = "test-hold-rebuild"),
+        allow(unused_variables, clippy::unused_self)
+    )]
+    pub(super) fn defer_rebuild(&self, peer: PeerConnectionId, why: &str) -> bool {
+        #[cfg(feature = "test-hold-rebuild")]
+        {
+            if let Some(until) = self
+                .rebuild_hold_until()
+                .filter(|until| Instant::now() < *until)
+            {
+                if !self.rebuild_deferred.swap(true, Ordering::SeqCst) {
+                    crate::log_line!(
+                        "photon-gstreamer: TEST-ONLY: {} rebuild deferred ({why}); hold ends in {} s",
+                        peer.as_str(),
+                        until.saturating_duration_since(Instant::now()).as_secs(),
+                    );
+                }
+                return true;
+            }
+            self.note_rebuild_hold_expired(peer);
+        }
+        false
+    }
+
+    /// TEST-ONLY: a spent ladder is due to report `RecoveryExhausted`. If the engine's own
+    /// rebuild is held, return when the hold ends: fixed at the first deferral of this ladder
+    /// ([`Self::exhausted_hold_until`]), so media heard since (pongs, or RTP that never decodes)
+    /// cannot put the rebuild off beyond the hold's length while the recovery stays incomplete.
+    /// `None` once that has passed (logged once), with no hold, and always without the feature.
+    #[cfg_attr(
+        not(feature = "test-hold-rebuild"),
+        allow(unused_variables, clippy::unused_self)
+    )]
+    pub(super) fn defer_exhaustion(&self, peer: PeerConnectionId) -> Option<Instant> {
+        #[cfg(feature = "test-hold-rebuild")]
+        {
+            let now = Instant::now();
+            let until = {
+                let mut pinned = self.exhausted_hold_until.lock().ok()?;
+                match *pinned {
+                    Some(until) => until,
+                    None => {
+                        let until = self.rebuild_hold_until().filter(|until| now < *until)?;
+                        *pinned = Some(until);
+                        until
+                    }
+                }
+            };
+            if now < until {
+                self.rebuild_deferred.store(true, Ordering::SeqCst);
+                crate::log_line!(
+                    "photon-gstreamer: TEST-ONLY: {} rebuild deferred (recovery ladder exhausted); hold ends in {} s",
+                    peer.as_str(),
+                    until.saturating_duration_since(now).as_secs(),
+                );
+                return Some(until);
+            }
+            if self.rebuild_deferred.swap(false, Ordering::SeqCst) {
+                crate::log_line!(
+                    "photon-gstreamer: TEST-ONLY: {} rebuild hold expired; the normal rebuild path runs",
+                    peer.as_str(),
+                );
+            }
+        }
+        None
+    }
+
+    /// TEST-ONLY: a spent ladder's `RecoveryExhausted` was deferred by the hold in this recovery.
+    /// Always `false` without the feature.
+    #[cfg_attr(not(feature = "test-hold-rebuild"), allow(clippy::unused_self))]
+    pub(super) fn exhaustion_was_deferred(&self) -> bool {
+        #[cfg(feature = "test-hold-rebuild")]
+        {
+            self.exhausted_hold_until
+                .lock()
+                .is_ok_and(|pinned| pinned.is_some())
+        }
+        #[cfg(not(feature = "test-hold-rebuild"))]
+        {
+            false
+        }
+    }
+
+    /// TEST-ONLY: the recovery a spent ladder's hold belonged to is over. A no-op without the
+    /// feature.
+    #[cfg_attr(not(feature = "test-hold-rebuild"), allow(clippy::unused_self))]
+    pub(super) fn clear_exhausted_hold(&self) {
+        #[cfg(feature = "test-hold-rebuild")]
+        {
+            if let Ok(mut pinned) = self.exhausted_hold_until.lock() {
+                *pinned = None;
+            }
+            self.rebuild_deferred.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// TEST-ONLY: a hold that deferred a rebuild has run out with no media: say so once. The
+    /// normal path decides from here.
+    #[cfg_attr(
+        not(feature = "test-hold-rebuild"),
+        allow(unused_variables, clippy::unused_self)
+    )]
+    pub(super) fn note_rebuild_hold_expired(&self, peer: PeerConnectionId) {
+        #[cfg(feature = "test-hold-rebuild")]
+        if !self.rebuild_held() && self.rebuild_deferred.swap(false, Ordering::SeqCst) {
+            crate::log_line!(
+                "photon-gstreamer: TEST-ONLY: {} rebuild hold expired; the normal rebuild path runs",
+                peer.as_str(),
+            );
+        }
+    }
+
+    /// Media arrived on this peer connection: whatever `Failed` it reported is behind it (#64).
+    pub(super) fn media_heard(&self) {
+        if let Ok(mut heard) = self.media_heard_at.lock() {
+            *heard = Some(Instant::now());
+        }
+        self.ice_failed.store(false, Ordering::SeqCst);
+        // A spent ladder's hold is not ended by media (`defer_exhaustion`): only its expiry or the
+        // recovery completing ends it.
+        #[cfg(feature = "test-hold-rebuild")]
+        if !self.exhaustion_was_deferred() && self.rebuild_deferred.swap(false, Ordering::SeqCst) {
+            crate::log_line!(
+                "photon-gstreamer: TEST-ONLY: media heard again; the rebuild hold ends without a rebuild"
+            );
+        }
+    }
+
+    /// The peer connection reported `Failed` and has heard no media for
+    /// [`Self::host_ice_lost_after`]: the host's ICE has failed too, `restart_ice` on this peer
+    /// connection cannot bring it back, and only new peer connections can (#64). `false` before
+    /// any media was heard: the first-frame watchdogs own a peer that never played.
+    pub(super) fn host_ice_lost(&self) -> bool {
+        self.ice_failed.load(Ordering::SeqCst)
+            && self
+                .media_heard_at
+                .lock()
+                .ok()
+                .and_then(|heard| *heard)
+                .is_some_and(|heard| heard.elapsed() >= self.host_ice_lost_after)
+    }
+
+    /// An `offer` or an `error` for this peer arrived, its recovery completed, or the socket was
+    /// replaced: a later attempt may ask again.
+    pub(super) fn offer_received(&self) {
+        self.restart_unanswered.store(false, Ordering::SeqCst);
+    }
+}
+
+/// What tells one negotiation from another, for the log: the `o=` session id and version, the
+/// first ICE ufrag, the first fingerprint's last bytes and the first `a=ssrc`. Nothing secret
+/// (no `ice-pwd`), and short enough for every offer and answer.
+pub(super) fn sdp_brief(sdp: &str) -> String {
+    let first = |prefix: &str| {
+        sdp.lines()
+            .find_map(|line| line.trim().strip_prefix(prefix))
+            .unwrap_or("-")
+            .trim()
+            .to_owned()
+    };
+    let origin = first("o=");
+    let origin: Vec<&str> = origin.split_whitespace().collect();
+    let fingerprint = first("a=fingerprint:");
+    let tail = fingerprint.len().saturating_sub(8);
+    format!(
+        "o={}/{} ufrag={} fp=..{} ssrc={}",
+        origin.get(1).unwrap_or(&"-"),
+        origin.get(2).unwrap_or(&"-"),
+        first("a=ice-ufrag:"),
+        fingerprint.get(tail..).unwrap_or("-"),
+        first("a=ssrc:").split_whitespace().next().unwrap_or("-"),
+    )
 }
 
 /// Read the `a=mid:` of one m-line out of a webrtcbin SDP property.
@@ -828,11 +1240,11 @@ pub(super) fn arm_recovery_attempt(
     pending_remote_ice: &Arc<Mutex<Vec<IceCandidate>>>,
     observer: Option<&Arc<dyn SessionObserver>>,
     telemetry: Option<&CandidateTelemetry>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     if !recovery.signaling_available.load(Ordering::SeqCst) {
         // No socket to ask on. Remember the drop rather than lose it; see `deferred`.
         recovery.deferred.store(true, Ordering::SeqCst);
-        return Ok(());
+        return Ok(false);
     }
     if recovery.held() {
         // Policy is waiting out `takeover_rate_limited` on this peer and will ask for the restart
@@ -843,12 +1255,59 @@ pub(super) fn arm_recovery_attempt(
             "photon-gstreamer: {} restart_ice held while the host's takeover window passes",
             peer.as_str()
         );
-        return Ok(());
+        return Ok(false);
+    }
+    // TEST-ONLY (`test-hold-rebuild`): while the engine's own rebuild is held, this attempt is a
+    // `restart_ice` as it would be inside the host's window.
+    if recovery.host_ice_lost() && !recovery.defer_rebuild(peer, "host ICE lost") {
+        // #64: no `restart_ice` can repair this peer connection now. Send nothing and count
+        // nothing; the deadline, due now, makes the next service tick report
+        // `RecoveryExhausted`, and policy's next rung is new peer connections.
+        recovery.rebuild_due.store(true, Ordering::SeqCst);
+        if let Ok(mut deadline) = recovery.deadline.lock() {
+            *deadline = Some(Instant::now());
+        }
+        if let Some(observer) = observer {
+            observer.on_conn_event(ConnEvent::IceDrop(peer));
+        }
+        crate::log_line!(
+            "photon-gstreamer: {} ICE failed with no media for {} s; no restart_ice, new peer connections next",
+            peer.as_str(),
+            recovery.host_ice_lost_after.as_secs(),
+        );
+        return Ok(false);
+    }
+    recovery.restore_budget_if_stable();
+    // The peer is down again: whatever stretch it stayed up for ends here, so a later completion
+    // starts the 30 s over instead of counting time spent inside this outage.
+    if let Ok(mut restored_at) = recovery.restored_at.lock() {
+        *restored_at = None;
+    }
+    if recovery.attempts.load(Ordering::SeqCst) as u32 >= recovery.config.ice_restart_attempts {
+        // A link that keeps dropping inside the window a recovery's attempts are owed for has
+        // spent the budget (#36 follow-up). Send nothing; the deadline, due now, makes the next
+        // service tick report `RecoveryExhausted` once, as a ladder that ran out does.
+        if let Ok(mut deadline) = recovery.deadline.lock() {
+            *deadline = Some(Instant::now());
+        }
+        crate::log_line!(
+            "photon-gstreamer: {} dropped again within {} s of its last recovery; no attempts left",
+            peer.as_str(),
+            recovery.budget_restored_after.as_secs(),
+        );
+        return Ok(false);
     }
     let attempt = recovery.attempts.fetch_add(1, Ordering::SeqCst) + 1;
-    remote_description_set.store(false, Ordering::SeqCst);
-    if let Ok(mut pending) = pending_remote_ice.lock() {
-        pending.clear();
+    // One request per socket until the host answers it with an offer (#49, quasar#1774). The
+    // attempt is still counted and timed, so the ladder runs out as it would have; it only does
+    // not add a request to a socket that has not answered the last one. The driver from the
+    // attempt that asked is kept, still waiting for that offer.
+    let unanswered = recovery.restart_unanswered.swap(true, Ordering::SeqCst);
+    if !unanswered {
+        remote_description_set.store(false, Ordering::SeqCst);
+        if let Ok(mut pending) = pending_remote_ice.lock() {
+            pending.clear();
+        }
     }
     if let Some(observer) = observer {
         observer.on_conn_event(ConnEvent::IceDrop(peer));
@@ -865,6 +1324,7 @@ pub(super) fn arm_recovery_attempt(
     // stale answer would then be sent against a remote description it was never created for: the
     // exact failure the epoch exists to prevent, reintroduced by the recovery path.
     let restart_actions = match driver.lock() {
+        _ if unanswered => Vec::new(),
         Ok(mut driver) => {
             *driver = SignalingDriver::for_pc_continuing(peer, driver.offer_epoch());
             driver.request_restart_ice()
@@ -902,13 +1362,18 @@ pub(super) fn arm_recovery_attempt(
         });
     }
     crate::log_line!(
-        "photon-gstreamer: {} recovery attempt {attempt}/{} timeout_ms={} backoff_ms={}",
+        "photon-gstreamer: {} recovery attempt {attempt}/{} timeout_ms={} backoff_ms={}{}",
         peer.as_str(),
         recovery.config.ice_restart_attempts,
         recovery.config.ice_restart_timeout.as_millis(),
         backoff.as_millis(),
+        if unanswered {
+            "; the last restart_ice is unanswered, so none is sent again on this socket"
+        } else {
+            ""
+        },
     );
-    Ok(())
+    Ok(true)
 }
 
 /// Observe the transport's nominated ICE pair directly. GStreamer's aggregate connection and ICE
@@ -944,6 +1409,27 @@ pub(super) fn observe_selected_pair_changes(
     Ok(())
 }
 
+/// The peer connection reported `Connected` (a `connection-state` notification). Outside a
+/// recovery that is the peer's first connect. During one it is the peer coming back: GStreamer
+/// notifies only a change, so this is a transition out of `Failed` or `Disconnected`, and so
+/// proof that the peer reconnected. Completing the recovery here stops its timeout from counting
+/// a reconnected peer as still failing. On GStreamer 1.28 on macOS the selected-pair signal never
+/// fired at all, so three attempts ran out and a ten-second network drop ended the session (#34).
+/// A restart during which the aggregate state stays `Connected` raises no notification; the
+/// selected-pair change still covers it. Returns whether a recovery was completed.
+pub(super) fn peer_connected(
+    peer: PeerConnectionId,
+    observer: &Arc<dyn SessionObserver>,
+    telemetry: Option<&CandidateTelemetry>,
+    recovery: &RecoveryState,
+) -> bool {
+    if complete_recovery(peer, observer, telemetry, recovery) {
+        return true;
+    }
+    observer.on_conn_event(ConnEvent::Connected(peer));
+    false
+}
+
 pub(super) fn complete_recovery(
     peer: PeerConnectionId,
     observer: &Arc<dyn SessionObserver>,
@@ -955,10 +1441,20 @@ pub(super) fn complete_recovery(
     }
     // A drop the socket outage swallowed has come back on its own: nothing is owed.
     recovery.deferred.store(false, Ordering::SeqCst);
+    // A rebuild decided on is re-decided by the next tick if nothing arrives (#64).
+    recovery.rebuild_due.store(false, Ordering::SeqCst);
+    recovery.clear_exhausted_hold();
+    // The path is back. A request the host never answered (absorbed, or ignored) must not keep
+    // the next outage from asking at all (#49 review).
+    recovery.offer_received();
     if let Ok(mut deadline) = recovery.deadline.lock() {
         *deadline = None;
     }
-    let attempts = recovery.attempts.swap(0, Ordering::SeqCst);
+    // The attempts stay spent until the peer has stayed up (#36 follow-up); see `restored_at`.
+    let attempts = recovery.attempts.load(Ordering::SeqCst);
+    if let Ok(mut restored_at) = recovery.restored_at.lock() {
+        *restored_at = Some(Instant::now());
+    }
     let elapsed_ms = recovery
         .started
         .lock()
@@ -1090,13 +1586,13 @@ mod tests {
             "webrtcbin"
         );
         let baseline =
-            include_str!("../../../fixtures/quasar-wire/git-730d128/sdp/video-h264-abr-fec.sdp");
+            include_str!("../../../fixtures/quasar-wire/git-0914984/sdp/video-h264-abr-fec.sdp");
         for profile in ["42e02a", "4d402a", "64002a"] {
             let offer = negotiable_offer(&baseline.replace("42e02a", profile));
             assert!(answer_for(&offer).contains(&format!("profile-level-id={profile}")));
         }
         let offer = negotiable_offer(include_str!(
-            "../../../fixtures/quasar-wire/git-730d128/sdp/video-h265.sdp"
+            "../../../fixtures/quasar-wire/git-0914984/sdp/video-h265.sdp"
         ));
         assert!(answer_for(&offer).contains("H265/90000"));
     }
@@ -1111,8 +1607,8 @@ mod tests {
             "webrtcbin"
         );
         for offer in [
-            include_str!("../../../fixtures/quasar-wire/git-730d128/sdp/video-h264-basic.sdp"),
-            include_str!("../../../fixtures/quasar-wire/git-730d128/sdp/audio-no-mic.sdp"),
+            include_str!("../../../fixtures/quasar-wire/git-0914984/sdp/video-h264-basic.sdp"),
+            include_str!("../../../fixtures/quasar-wire/git-0914984/sdp/audio-no-mic.sdp"),
         ] {
             let answer = answer_for(&negotiable_offer(offer));
             crate::wire::require_answer_fingerprint(&answer)
@@ -1324,7 +1820,7 @@ mod tests {
         pipeline.set_state(gst::State::Ready).unwrap();
 
         let offer_sdp = negotiable_offer(include_str!(
-            "../../../fixtures/quasar-wire/git-730d128/sdp/video-h264-abr-fec.sdp"
+            "../../../fixtures/quasar-wire/git-0914984/sdp/video-h264-abr-fec.sdp"
         ));
         let (answers_tx, answers_rx) = mpsc::channel::<Result<String, String>>();
 
@@ -1396,7 +1892,7 @@ mod tests {
 
         for exchange_index in 0..2 {
             let answer = answers_rx
-                .recv_timeout(std::time::Duration::from_secs(10))
+                .recv_timeout(crate::timing::Duration::from_secs(10))
                 .unwrap_or_else(|_| {
                     panic!(
                         "exchange {exchange_index}: no answer within 10s — a promise was abandoned"
@@ -1462,7 +1958,7 @@ mod tests {
             "webrtcbin",
         );
         let offer = negotiable_offer(include_str!(
-            "../../../fixtures/quasar-wire/git-730d128/sdp/video-h264-abr-fec.sdp"
+            "../../../fixtures/quasar-wire/git-0914984/sdp/video-h264-abr-fec.sdp"
         ));
         let answer = answer_for(&offer);
         let lowered = answer.to_ascii_lowercase();
@@ -1502,7 +1998,8 @@ mod tests {
 
     /// Build one real audio `PeerPipeline` plus the channels and telemetry to observe it.
     #[allow(clippy::type_complexity)]
-    fn recovery_fixture(
+    fn recovery_fixture_for(
+        peer: PeerConnectionId,
         config: crate::media_candidate::CandidateConfig,
     ) -> (
         PeerPipeline,
@@ -1522,17 +2019,84 @@ mod tests {
             },
             observed: Arc::new(ObservedTotals::default()),
             discarded: Arc::new(AtomicU64::new(0)),
+            retired: Arc::new(AtomicBool::new(false)),
+            replaced: Arc::new(AtomicBool::new(false)),
+            displaced: Arc::new(AtomicBool::new(false)),
         };
-        let pipeline = PeerPipeline::audio(
-            signal_tx,
-            fatal_tx,
-            Arc::new(SilentObserver),
-            Some(telemetry),
-            config,
-            &[],
-        )
-        .unwrap();
+        let pipeline = match peer {
+            PeerConnectionId::Video => PeerPipeline::base(
+                PeerConnectionId::Video,
+                signal_tx,
+                fatal_tx,
+                Arc::new(SilentObserver),
+                Some(telemetry),
+                config,
+                &[],
+            )
+            .unwrap(),
+            PeerConnectionId::Audio => PeerPipeline::audio(
+                signal_tx,
+                fatal_tx,
+                Arc::new(SilentObserver),
+                Some(telemetry),
+                config,
+                &[],
+            )
+            .unwrap(),
+        };
         (pipeline, signal_rx, output)
+    }
+
+    fn recovery_fixture(
+        config: crate::media_candidate::CandidateConfig,
+    ) -> (
+        PeerPipeline,
+        mpsc::UnboundedReceiver<OutgoingSignal>,
+        Arc<Mutex<CandidateOutput>>,
+    ) {
+        recovery_fixture_for(PeerConnectionId::Video, config)
+    }
+
+    /// #61: a restart answer is followed by every candidate the peer gathered, as `ice` frames
+    /// on the peer's own `pc`.
+    #[test]
+    fn a_restart_answer_sends_the_gathered_candidates_again() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let cache = Mutex::new(
+            ["candidate:1 1 UDP 2122260223 192.0.2.10 50000 typ host", "candidate:2 1 UDP 1686052607 198.51.100.7 50000 typ srflx raddr 192.0.2.10 rport 50000"]
+                .iter()
+                .map(|line| IceCandidate {
+                    candidate: (*line).to_owned(),
+                    sdp_mid: Some("video0".to_owned()),
+                    sdp_mline_index: Some(0),
+                })
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(
+            resend_local_candidates(PeerConnectionId::Video, &tx, &cache).unwrap(),
+            2
+        );
+        let mut sent = Vec::new();
+        while let Ok(OutgoingSignal {
+            message: Message::Text(text),
+            ..
+        }) = rx.try_recv()
+        {
+            match serde_json::from_str::<SignalingFrame>(&text).unwrap() {
+                SignalingFrame::Ice { candidate, pc } => {
+                    assert_eq!(pc, outbound_peer(PeerConnectionId::Video));
+                    sent.push(candidate.candidate);
+                }
+                other => panic!("unexpected frame {other:?}"),
+            }
+        }
+        assert_eq!(sent.len(), 2);
+        assert!(sent[0].contains("typ host") && sent[1].contains("typ srflx"));
+        assert_eq!(
+            resend_local_candidates(PeerConnectionId::Video, &tx, &Mutex::new(Vec::new())).unwrap(),
+            0,
+            "nothing gathered, nothing sent"
+        );
     }
 
     fn restart_frames(rx: &mut mpsc::UnboundedReceiver<OutgoingSignal>) -> usize {
@@ -1676,10 +2240,22 @@ mod tests {
         std::thread::sleep(Duration::from_millis(5));
         let terminal = pipeline.service().unwrap_err();
 
-        assert_eq!(restart_frames(&mut signal_rx), 2, "exactly the budget");
+        // The second attempt is counted, but its request would only queue behind the first,
+        // which the host never answered (#49): one request on this socket.
+        assert_eq!(
+            restart_frames(&mut signal_rx),
+            1,
+            "one unanswered request per socket"
+        );
         assert!(
             terminal.to_string().contains("2 attempts"),
             "the terminal error must say how much was spent: {terminal}"
+        );
+        assert!(
+            terminal
+                .downcast_ref::<super::super::pipeline::RecoveryExhaustedStop>()
+                .is_some(),
+            "the engine's stop is told apart from a pipeline failure (#49): {terminal:?}"
         );
         let events = std::mem::take(&mut output.lock().unwrap().events);
         let attempts: Vec<u32> = events
@@ -1694,7 +2270,7 @@ mod tests {
             events.iter().any(|event| matches!(
                 event,
                 CandidateEvent::RecoveryExhausted {
-                    peer: PeerConnection::Audio,
+                    peer: PeerConnection::Video,
                     attempts: 2
                 }
             )),
@@ -1702,12 +2278,748 @@ mod tests {
         );
     }
 
-    /// A recovery that succeeds returns the whole budget, so a later, unrelated outage gets a
-    /// full allowance rather than inheriting the last one's.
     #[test]
-    fn completing_recovery_returns_the_budget() {
-        let config = crate::media_candidate::CandidateConfig::default();
+    fn audio_recovery_exhaustion_is_nonfatal_and_does_not_stop_engine() {
+        let config = crate::media_candidate::CandidateConfig {
+            ice_restart_attempts: 2,
+            ice_restart_timeout: Duration::from_millis(1),
+            ice_restart_backoff: Duration::ZERO,
+            ..Default::default()
+        };
+        let (pipeline, _signal_rx, output) = recovery_fixture_for(PeerConnectionId::Audio, config);
+
+        assert!(pipeline.request_restart_ice().unwrap());
+        std::thread::sleep(Duration::from_millis(5));
+        pipeline.service().unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        // Exhausting audio's recovery budget must NOT return RecoveryExhaustedStop (which would
+        // tear down healthy video).
+        pipeline
+            .service()
+            .expect("audio recovery exhaustion must be non-fatal");
+        // Subsequent service ticks must stay quiet and not re-emit exhaustion.
+        std::thread::sleep(Duration::from_millis(5));
+        pipeline.service().unwrap();
+
+        let events = std::mem::take(&mut output.lock().unwrap().events);
+        let exhausted: Vec<u32> = events
+            .iter()
+            .filter_map(|event| match event {
+                CandidateEvent::RecoveryExhausted {
+                    peer: PeerConnection::Audio,
+                    attempts,
+                } => Some(*attempts),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            exhausted,
+            vec![2],
+            "audio exhaustion emitted once: {events:?}"
+        );
+    }
+
+    #[test]
+    fn suppressed_restart_keeps_remote_description_and_pending_candidates() {
+        let config = crate::media_candidate::CandidateConfig {
+            ice_restart_attempts: 3,
+            ..Default::default()
+        };
         let (pipeline, mut signal_rx, _output) = recovery_fixture(config);
+
+        // Simulate an already-unanswered restart on this socket, with a remote description
+        // already applied and a pending candidate queued.
+        pipeline
+            .recovery
+            .restart_unanswered
+            .store(true, Ordering::SeqCst);
+        pipeline
+            .remote_description_set
+            .store(true, Ordering::SeqCst);
+        pipeline
+            .pending_remote_ice
+            .lock()
+            .unwrap()
+            .push(IceCandidate {
+                candidate: "candidate:1 1 UDP 2122252543 192.0.2.1 50000 typ host".into(),
+                sdp_mid: Some("0".into()),
+                sdp_mline_index: Some(0),
+            });
+
+        assert!(arm_recovery_attempt(
+            pipeline.peer,
+            &pipeline.recovery,
+            &pipeline.signal_tx,
+            &pipeline.driver,
+            &pipeline.remote_description_set,
+            &pipeline.pending_remote_ice,
+            None,
+            None,
+        )
+        .unwrap());
+        assert_eq!(restart_frames(&mut signal_rx), 0, "restart was suppressed");
+        assert!(
+            pipeline.remote_description_set.load(Ordering::SeqCst),
+            "suppressed restart must not clear remote_description_set"
+        );
+        assert_eq!(
+            pipeline.pending_remote_ice.lock().unwrap().len(),
+            1,
+            "suppressed restart must not discard pending remote ICE candidates"
+        );
+
+        // Once the previous restart is answered, sending a new restart DOES reset both.
+        pipeline.recovery.offer_received();
+        assert!(arm_recovery_attempt(
+            pipeline.peer,
+            &pipeline.recovery,
+            &pipeline.signal_tx,
+            &pipeline.driver,
+            &pipeline.remote_description_set,
+            &pipeline.pending_remote_ice,
+            None,
+            None,
+        )
+        .unwrap());
+        assert_eq!(restart_frames(&mut signal_rx), 1, "restart was sent");
+        assert!(
+            !pipeline.remote_description_set.load(Ordering::SeqCst),
+            "sent restart resets remote_description_set"
+        );
+        assert!(
+            pipeline.pending_remote_ice.lock().unwrap().is_empty(),
+            "sent restart clears stale pending candidates"
+        );
+    }
+
+    /// What the peer-connection-state handler does on `Failed` (#64), then on any drop.
+    fn report_failed(pipeline: &PeerPipeline) -> bool {
+        pipeline.recovery.ice_failed.store(true, Ordering::SeqCst);
+        if pipeline.recovery.active.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        arm_recovery_attempt(
+            pipeline.peer,
+            &pipeline.recovery,
+            &pipeline.signal_tx,
+            &pipeline.driver,
+            &pipeline.remote_description_set,
+            &pipeline.pending_remote_ice,
+            None,
+            None,
+        )
+        .unwrap()
+    }
+
+    fn exhaustions(output: &Arc<Mutex<CandidateOutput>>) -> Vec<u32> {
+        std::mem::take(&mut output.lock().unwrap().events)
+            .iter()
+            .filter_map(|event| match event {
+                CandidateEvent::RecoveryExhausted { attempts, .. } => Some(*attempts),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// #64 (accreleus/quasar#1775): a peer connection that reports `Failed` after its media has
+    /// been silent for longer than the host's ICE outlives an outage sends no `restart_ice` (the
+    /// host cannot restart ICE) and reports `RecoveryExhausted` at the next service, with its
+    /// whole budget unspent, so policy rebuilds the peer connections at once.
+    #[test]
+    fn failed_after_the_hosts_window_goes_straight_to_new_peer_connections() {
+        let config = crate::media_candidate::CandidateConfig {
+            ice_restart_attempts: 3,
+            ..Default::default()
+        };
+        let (mut pipeline, mut signal_rx, output) = recovery_fixture(config);
+        pipeline.recovery.host_ice_lost_after = Duration::ZERO;
+        pipeline.recovery.media_heard();
+
+        assert!(!report_failed(&pipeline), "no attempt is issued");
+        assert_eq!(restart_frames(&mut signal_rx), 0, "no restart_ice is sent");
+        assert_eq!(pipeline.recovery.attempts.load(Ordering::SeqCst), 0);
+
+        let terminal = pipeline.service().unwrap_err();
+        assert!(
+            terminal
+                .downcast_ref::<super::super::pipeline::RecoveryExhaustedStop>()
+                .is_some(),
+            "a stop policy answers with new peer connections, not a failure: {terminal:?}"
+        );
+        assert_eq!(exhaustions(&output), vec![0]);
+        assert_eq!(restart_frames(&mut signal_rx), 0);
+    }
+
+    /// #64, the other branch: libnice reports `Failed` for short drops too and repairs them, and
+    /// the host's ICE is still alive then. A `Failed` with media heard recently keeps the
+    /// `restart_ice` ladder, its budget and its one-unanswered-request rule.
+    #[test]
+    fn failed_inside_the_hosts_window_keeps_the_restart_ice_ladder() {
+        let config = crate::media_candidate::CandidateConfig {
+            ice_restart_attempts: 2,
+            ice_restart_timeout: Duration::from_millis(1),
+            ice_restart_backoff: Duration::ZERO,
+            ..Default::default()
+        };
+        let (pipeline, mut signal_rx, output) = recovery_fixture(config);
+        pipeline.recovery.media_heard();
+
+        assert!(report_failed(&pipeline), "the first rung is a restart_ice");
+        assert_eq!(restart_frames(&mut signal_rx), 1);
+        assert!(!pipeline.end_recovery_if_host_ice_lost());
+        std::thread::sleep(Duration::from_millis(5));
+        pipeline.service().unwrap();
+        assert_eq!(
+            restart_frames(&mut signal_rx),
+            0,
+            "the second attempt rides on the unanswered first"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        pipeline.service().unwrap_err();
+        assert_eq!(
+            exhaustions(&output),
+            vec![2],
+            "the budget is spent as before"
+        );
+    }
+
+    /// #64: a `Disconnected` (no `Failed`) after a long silence is transient loss: the ladder.
+    #[test]
+    fn a_long_silence_without_failed_keeps_the_restart_ice_ladder() {
+        let (mut pipeline, mut signal_rx, _output) =
+            recovery_fixture(crate::media_candidate::CandidateConfig::default());
+        pipeline.recovery.host_ice_lost_after = Duration::ZERO;
+        pipeline.recovery.media_heard();
+
+        assert!(pipeline.request_restart_ice().unwrap());
+        assert_eq!(restart_frames(&mut signal_rx), 1);
+        assert!(!pipeline.end_recovery_if_host_ice_lost());
+    }
+
+    /// #64: media heard after a `Failed` (libnice reported it late, after the path came back)
+    /// clears it, and a `Failed` on a peer that never played leaves it to the first-frame
+    /// watchdogs.
+    #[test]
+    fn media_after_failed_or_none_at_all_does_not_rebuild() {
+        let (mut pipeline, _signal_rx, _output) =
+            recovery_fixture(crate::media_candidate::CandidateConfig::default());
+        pipeline.recovery.host_ice_lost_after = Duration::ZERO;
+
+        pipeline.recovery.ice_failed.store(true, Ordering::SeqCst);
+        assert!(!pipeline.recovery.host_ice_lost(), "never played");
+
+        pipeline.recovery.media_heard();
+        assert!(!pipeline.recovery.host_ice_lost(), "media since the Failed");
+        pipeline.recovery.ice_failed.store(true, Ordering::SeqCst);
+        assert!(pipeline.recovery.host_ice_lost());
+    }
+
+    /// #64: the outage can outlast the host's window after the ladder has started, or after
+    /// libnice's `Connected` completed an attempt with nothing arriving. The engine's tick ends
+    /// the recovery then, whatever attempts remain; not while signaling is being replaced or a
+    /// `takeover_rate_limited` window is held.
+    #[test]
+    fn the_tick_ends_a_recovery_once_the_hosts_window_has_passed() {
+        let config = crate::media_candidate::CandidateConfig {
+            ice_restart_attempts: 5,
+            ..Default::default()
+        };
+        let (mut pipeline, mut signal_rx, output) = recovery_fixture(config);
+        pipeline.recovery.media_heard();
+        assert!(report_failed(&pipeline));
+        assert_eq!(restart_frames(&mut signal_rx), 1);
+        // libnice's `Connected` completes the attempt, but nothing arrives.
+        assert!(complete_recovery(
+            pipeline.peer,
+            &(Arc::new(SilentObserver) as Arc<dyn SessionObserver>),
+            None,
+            &pipeline.recovery,
+        ));
+        pipeline.service().unwrap();
+
+        pipeline.recovery.host_ice_lost_after = Duration::ZERO;
+        pipeline.hold_restarts(Duration::from_secs(60));
+        assert!(!pipeline.end_recovery_if_host_ice_lost(), "held");
+        pipeline.release_restart_hold();
+        pipeline.suspend_signaling();
+        assert!(!pipeline.end_recovery_if_host_ice_lost(), "no socket");
+        pipeline.resume_signaling();
+
+        assert!(pipeline.end_recovery_if_host_ice_lost());
+        assert!(
+            !pipeline.end_recovery_if_host_ice_lost(),
+            "decided once, logged once"
+        );
+        pipeline.service().unwrap_err();
+        // `resume_signaling` returned the attempt; none was spent after it.
+        assert_eq!(exhaustions(&output), vec![0]);
+        assert_eq!(restart_frames(&mut signal_rx), 0);
+    }
+
+    /// TEST-ONLY hold, default build: without the `test-hold-rebuild` feature the variable is
+    /// never read, and a peer started the way the engine starts one rebuilds as it always has.
+    #[cfg(not(feature = "test-hold-rebuild"))]
+    #[test]
+    fn without_the_feature_the_rebuild_hold_variable_changes_nothing() {
+        std::env::set_var("PHOTON_TEST_HOLD_CLIENT_REBUILD_S", "600");
+        assert_eq!(rebuild_hold_from_env(), None);
+        let config = crate::media_candidate::CandidateConfig {
+            ice_restart_attempts: 3,
+            ..Default::default()
+        };
+        let (mut pipeline, mut signal_rx, output) = recovery_fixture(config);
+        // As the engine does at start.
+        pipeline
+            .recovery
+            .hold_rebuilds_for(Duration::from_secs(600));
+        assert!(!pipeline.recovery.rebuild_held());
+        pipeline.recovery.host_ice_lost_after = Duration::ZERO;
+        pipeline.recovery.media_heard();
+        pipeline.recovery.ice_failed.store(true, Ordering::SeqCst);
+        assert!(pipeline.end_recovery_if_host_ice_lost());
+        pipeline.service().unwrap_err();
+        assert_eq!(exhaustions(&output), vec![0]);
+        assert_eq!(restart_frames(&mut signal_rx), 0);
+        std::env::remove_var("PHOTON_TEST_HOLD_CLIENT_REBUILD_S");
+    }
+
+    /// TEST-ONLY hold: the variable's value is whole seconds above zero.
+    #[cfg(feature = "test-hold-rebuild")]
+    #[test]
+    fn the_rebuild_hold_is_whole_seconds_above_zero() {
+        assert_eq!(
+            parse_rebuild_hold(Some(" 40 ")),
+            Some(Duration::from_secs(40))
+        );
+        assert_eq!(parse_rebuild_hold(Some("0")), None);
+        assert_eq!(parse_rebuild_hold(Some("forty")), None);
+        assert_eq!(parse_rebuild_hold(None), None);
+    }
+
+    /// TEST-ONLY hold: the host's ICE counts as lost inside the hold, and the engine sends
+    /// `restart_ice` as it would inside the host's window, reporting no `RecoveryExhausted`.
+    #[cfg(feature = "test-hold-rebuild")]
+    #[test]
+    fn host_ice_lost_inside_the_hold_keeps_restart_ice_and_no_rebuild() {
+        let config = crate::media_candidate::CandidateConfig {
+            ice_restart_attempts: 3,
+            ..Default::default()
+        };
+        let (mut pipeline, mut signal_rx, output) = recovery_fixture(config);
+        pipeline.recovery.hold_rebuilds_for(Duration::from_secs(60));
+        pipeline.recovery.host_ice_lost_after = Duration::ZERO;
+        pipeline.recovery.media_heard();
+        pipeline.recovery.ice_failed.store(true, Ordering::SeqCst);
+        assert!(pipeline.recovery.host_ice_lost());
+        assert!(pipeline.recovery.rebuild_held());
+
+        assert!(!pipeline.end_recovery_if_host_ice_lost(), "deferred");
+        assert!(report_failed(&pipeline), "a restart_ice attempt is issued");
+        assert_eq!(restart_frames(&mut signal_rx), 1);
+        assert!(!pipeline.end_recovery_if_host_ice_lost(), "still deferred");
+        pipeline.service().unwrap();
+        assert!(exhaustions(&output).is_empty());
+        assert!(!pipeline.recovery.rebuild_due.load(Ordering::SeqCst));
+    }
+
+    /// TEST-ONLY hold: past the hold, the normal host-ICE-lost rule rebuilds.
+    #[cfg(feature = "test-hold-rebuild")]
+    #[test]
+    fn after_the_hold_the_engine_rebuilds() {
+        let config = crate::media_candidate::CandidateConfig {
+            ice_restart_attempts: 3,
+            ..Default::default()
+        };
+        let (pipeline, mut signal_rx, output) = recovery_fixture(config);
+        pipeline.recovery.hold_rebuilds_for(Duration::from_secs(40));
+        pipeline.recovery.ice_failed.store(true, Ordering::SeqCst);
+        heard_ago(&pipeline, Duration::from_secs(30));
+        assert!(pipeline.recovery.host_ice_lost());
+        assert!(!pipeline.end_recovery_if_host_ice_lost(), "30 s in: held");
+
+        heard_ago(&pipeline, Duration::from_secs(41));
+        assert!(!pipeline.recovery.rebuild_held());
+        assert!(pipeline.end_recovery_if_host_ice_lost(), "41 s in: rebuilt");
+        let terminal = pipeline.service().unwrap_err();
+        assert!(terminal
+            .downcast_ref::<super::super::pipeline::RecoveryExhaustedStop>()
+            .is_some());
+        assert_eq!(exhaustions(&output), vec![0]);
+        assert_eq!(restart_frames(&mut signal_rx), 0);
+    }
+
+    /// TEST-ONLY hold: media heard inside the hold ends the recovery as it always would, with
+    /// no rebuild.
+    #[cfg(feature = "test-hold-rebuild")]
+    #[test]
+    fn media_inside_the_hold_recovers_without_a_rebuild() {
+        let config = crate::media_candidate::CandidateConfig {
+            ice_restart_attempts: 3,
+            ..Default::default()
+        };
+        let (pipeline, mut signal_rx, output) = recovery_fixture(config);
+        pipeline.recovery.hold_rebuilds_for(Duration::from_secs(60));
+        pipeline.recovery.ice_failed.store(true, Ordering::SeqCst);
+        heard_ago(&pipeline, Duration::from_secs(30));
+        assert!(report_failed(&pipeline));
+        assert_eq!(restart_frames(&mut signal_rx), 1);
+        assert!(!pipeline.end_recovery_if_host_ice_lost());
+
+        pipeline.recovery.media_heard();
+        assert!(complete_recovery(
+            pipeline.peer,
+            &(Arc::new(SilentObserver) as Arc<dyn SessionObserver>),
+            None,
+            &pipeline.recovery,
+        ));
+        assert!(!pipeline.recovery.host_ice_lost());
+        assert!(!pipeline.end_recovery_if_host_ice_lost());
+        pipeline.service().unwrap();
+        assert!(exhaustions(&output).is_empty());
+        assert!(!pipeline.recovery.rebuild_deferred.load(Ordering::SeqCst));
+    }
+
+    /// TEST-ONLY hold: a ladder that runs out inside the hold waits for the hold's end, then
+    /// reports `RecoveryExhausted` as it always would.
+    #[cfg(feature = "test-hold-rebuild")]
+    #[test]
+    fn a_ladder_spent_inside_the_hold_escalates_when_it_ends() {
+        let config = crate::media_candidate::CandidateConfig {
+            ice_restart_attempts: 1,
+            ice_restart_timeout: Duration::from_millis(1),
+            ice_restart_backoff: Duration::ZERO,
+            ..Default::default()
+        };
+        let (pipeline, mut signal_rx, output) = recovery_fixture(config);
+        pipeline.recovery.hold_rebuilds_for(Duration::from_secs(60));
+        pipeline.recovery.media_heard();
+        assert!(report_failed(&pipeline));
+        assert_eq!(restart_frames(&mut signal_rx), 1);
+        std::thread::sleep(Duration::from_millis(5));
+
+        pipeline.service().unwrap();
+        assert!(exhaustions(&output).is_empty(), "deferred");
+        assert!(
+            pipeline.recovery.active.load(Ordering::SeqCst),
+            "still in flight"
+        );
+        let due = pipeline
+            .recovery
+            .deadline
+            .lock()
+            .unwrap()
+            .expect("due at the hold's end");
+        assert!(due > Instant::now() + Duration::from_secs(50));
+        pipeline.service().unwrap();
+        assert!(exhaustions(&output).is_empty(), "not due yet");
+
+        // The hold ends: the escalation the ladder owed happens.
+        heard_ago(&pipeline, Duration::from_secs(61));
+        *pipeline.recovery.exhausted_hold_until.lock().unwrap() = Some(Instant::now());
+        *pipeline.recovery.deadline.lock().unwrap() = Some(Instant::now());
+        let terminal = pipeline.service().unwrap_err();
+        assert!(terminal
+            .downcast_ref::<super::super::pipeline::RecoveryExhaustedStop>()
+            .is_some());
+        assert_eq!(exhaustions(&output), vec![1]);
+        assert_eq!(restart_frames(&mut signal_rx), 0);
+    }
+
+    /// TEST-ONLY hold: the audio peer is never held (the engine sets the hold on video only),
+    /// and an audio ladder is spent as before.
+    #[cfg(feature = "test-hold-rebuild")]
+    #[test]
+    fn the_audio_peer_is_never_held() {
+        let (pipeline, _signal_rx, _output) = recovery_fixture_for(
+            PeerConnectionId::Audio,
+            crate::media_candidate::CandidateConfig::default(),
+        );
+        pipeline.recovery.media_heard();
+        assert_eq!(*pipeline.recovery.rebuild_hold.lock().unwrap(), None);
+        assert!(!pipeline.recovery.rebuild_held());
+    }
+
+    /// TEST-ONLY hold, review of #123: the engine sets the hold after the peer pipeline is built,
+    /// so the `connection-state` handler holds a clone of the recovery state taken before it.
+    /// A `Failed` reported through that clone 30 s into an outage must still see the hold: a
+    /// `restart_ice` goes out and no rebuild is latched.
+    #[cfg(feature = "test-hold-rebuild")]
+    #[test]
+    fn the_connection_state_handler_sees_a_hold_set_after_start() {
+        let config = crate::media_candidate::CandidateConfig {
+            ice_restart_attempts: 3,
+            ..Default::default()
+        };
+        let (pipeline, mut signal_rx, output) = recovery_fixture(config);
+        // What `PeerPipeline::base` captures for its `connection-state` handler.
+        let handler_recovery = pipeline.recovery.clone();
+        // As the engine does after building the peer pipelines.
+        pipeline.recovery.hold_rebuilds_for(Duration::from_secs(60));
+        heard_ago(&pipeline, Duration::from_secs(30));
+
+        // The handler's `Failed` branch.
+        handler_recovery.ice_failed.store(true, Ordering::SeqCst);
+        assert!(!handler_recovery.active.swap(true, Ordering::SeqCst));
+        let issued = arm_recovery_attempt(
+            pipeline.peer,
+            &handler_recovery,
+            &pipeline.signal_tx,
+            &pipeline.driver,
+            &pipeline.remote_description_set,
+            &pipeline.pending_remote_ice,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(issued, "a restart_ice attempt inside the hold");
+        assert_eq!(restart_frames(&mut signal_rx), 1);
+        assert!(!pipeline.recovery.rebuild_due.load(Ordering::SeqCst));
+        pipeline.service().unwrap();
+        assert!(exhaustions(&output).is_empty());
+    }
+
+    /// TEST-ONLY hold, review of #123: once a spent ladder's exhaustion is deferred, media heard
+    /// (pongs, or RTP that never decodes) neither ends nor extends the hold. The rebuild comes
+    /// no later than the hold's length after the first deferral.
+    #[cfg(feature = "test-hold-rebuild")]
+    #[test]
+    fn media_after_a_spent_ladder_does_not_extend_the_hold() {
+        let hold = Duration::from_millis(300);
+        let config = crate::media_candidate::CandidateConfig {
+            ice_restart_attempts: 1,
+            ice_restart_timeout: Duration::from_millis(1),
+            ice_restart_backoff: Duration::ZERO,
+            ..Default::default()
+        };
+        let (pipeline, mut signal_rx, output) = recovery_fixture(config);
+        pipeline.recovery.hold_rebuilds_for(hold);
+        pipeline.recovery.media_heard();
+        assert!(report_failed(&pipeline));
+        assert_eq!(restart_frames(&mut signal_rx), 1);
+        std::thread::sleep(Duration::from_millis(5));
+        let deferred_at = Instant::now();
+        pipeline.service().unwrap();
+        assert!(exhaustions(&output).is_empty(), "deferred");
+
+        let mut exhausted_at = None;
+        while deferred_at.elapsed() < hold * 3 {
+            // Pongs keep coming; the video never decodes, so the recovery stays incomplete.
+            pipeline.recovery.media_heard();
+            assert!(
+                pipeline.recovery.rebuild_deferred.load(Ordering::SeqCst),
+                "media does not end a spent ladder's hold"
+            );
+            if pipeline.service().is_err() {
+                exhausted_at = Some(deferred_at.elapsed());
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let exhausted_at = exhausted_at.expect("the rebuild was put off for good");
+        // Bounds are loose on purpose: the hold may be pinned from the media heard just before
+        // the 5 ms sleep, and a loaded scheduler can oversleep either sleep. What matters is that
+        // continued media did not stretch it towards `hold * 3`.
+        assert!(exhausted_at >= hold - Duration::from_millis(100));
+        assert!(exhausted_at < hold * 2);
+        assert_eq!(exhaustions(&output), vec![1]);
+        assert_eq!(restart_frames(&mut signal_rx), 0);
+    }
+
+    /// TEST-ONLY hold, review of #123: a deferred exhaustion that comes due inside a
+    /// `takeover_rate_limited` window takes no decision of its own, as the engine's other
+    /// rebuild paths do not while held; policy's retry after the window reports it.
+    #[cfg(feature = "test-hold-rebuild")]
+    #[test]
+    fn a_deferred_exhaustion_waits_out_a_takeover_window() {
+        let hold = Duration::from_millis(200);
+        let config = crate::media_candidate::CandidateConfig {
+            ice_restart_attempts: 1,
+            ice_restart_timeout: Duration::from_millis(1),
+            ice_restart_backoff: Duration::ZERO,
+            ..Default::default()
+        };
+        let (pipeline, mut signal_rx, output) = recovery_fixture(config);
+        pipeline.recovery.hold_rebuilds_for(hold);
+        pipeline.recovery.media_heard();
+        assert!(report_failed(&pipeline));
+        assert_eq!(restart_frames(&mut signal_rx), 1);
+        std::thread::sleep(Duration::from_millis(5));
+        pipeline.service().unwrap();
+        assert!(exhaustions(&output).is_empty(), "deferred");
+
+        // `takeover_rate_limited` arrives; the hold then runs out inside the window.
+        pipeline.hold_restarts(Duration::from_secs(60));
+        std::thread::sleep(hold + Duration::from_millis(20));
+        pipeline.service().unwrap();
+        assert!(
+            exhaustions(&output).is_empty(),
+            "no rebuild inside the window"
+        );
+        assert!(!pipeline.recovery.active.load(Ordering::SeqCst));
+        pipeline.service().unwrap();
+        assert!(exhaustions(&output).is_empty());
+
+        // Policy's retry after the window: the ladder is spent, so the exhaustion is reported.
+        pipeline.release_restart_hold();
+        assert!(!pipeline.request_restart_ice().unwrap());
+        let terminal = pipeline.service().unwrap_err();
+        assert!(terminal
+            .downcast_ref::<super::super::pipeline::RecoveryExhaustedStop>()
+            .is_some());
+        assert_eq!(exhaustions(&output), vec![1]);
+        assert_eq!(restart_frames(&mut signal_rx), 0);
+    }
+
+    fn heard_ago(pipeline: &PeerPipeline, ago: Duration) {
+        *pipeline.recovery.media_heard_at.lock().unwrap() =
+            Some(Instant::now().checked_sub(ago).expect("uptime"));
+    }
+
+    /// #64: the cut-off is the outage's length against [`HOST_ICE_LOST_AFTER`], 25 s.
+    #[test]
+    fn the_hosts_window_is_twenty_five_seconds_of_silence() {
+        let (pipeline, _signal_rx, _output) =
+            recovery_fixture(crate::media_candidate::CandidateConfig::default());
+        assert_eq!(pipeline.recovery.host_ice_lost_after, HOST_ICE_LOST_AFTER);
+        assert_eq!(HOST_ICE_LOST_AFTER, Duration::from_secs(25));
+        pipeline.recovery.ice_failed.store(true, Ordering::SeqCst);
+        heard_ago(&pipeline, Duration::from_secs(24));
+        assert!(!pipeline.recovery.host_ice_lost(), "inside the window");
+        heard_ago(&pipeline, Duration::from_secs(26));
+        assert!(pipeline.recovery.host_ice_lost(), "past it");
+    }
+
+    /// #64 review: a static screen sends no RTP, but its input pongs are media heard on the video
+    /// peer connection. After `Failed` then libnice's `Connected` on such a screen, the pongs
+    /// clear the `Failed` and nothing is rebuilt.
+    #[test]
+    fn pongs_on_a_static_screen_are_media_heard() {
+        let (mut pipeline, _signal_rx, _output) =
+            recovery_fixture(crate::media_candidate::CandidateConfig::default());
+        pipeline.recovery.host_ice_lost_after = Duration::from_secs(1);
+        let mut heard = MediaHeard::default();
+        heard.observe(Some(500), 10, &pipeline.recovery);
+        heard_ago(&pipeline, Duration::from_secs(30));
+        pipeline.recovery.ice_failed.store(true, Ordering::SeqCst);
+
+        // RTP still, a pong arrived: heard.
+        heard.observe(Some(500), 11, &pipeline.recovery);
+        assert!(!pipeline.recovery.ice_failed.load(Ordering::SeqCst));
+        assert!(!pipeline.end_recovery_if_host_ice_lost());
+
+        // Neither moves: not heard.
+        pipeline.recovery.ice_failed.store(true, Ordering::SeqCst);
+        heard_ago(&pipeline, Duration::from_secs(30));
+        heard.observe(Some(500), 11, &pipeline.recovery);
+        assert!(pipeline.recovery.host_ice_lost());
+        assert!(
+            heard.may_end_recovery(&pipeline.recovery),
+            "pongs were seen"
+        );
+    }
+
+    /// #64 review: with no pong ever seen and no recovery in flight, silence proves nothing (the
+    /// silence watch needs the same proof), so the tick does not end anything.
+    #[test]
+    fn no_pongs_and_no_recovery_in_flight_ends_nothing() {
+        let (pipeline, _signal_rx, _output) =
+            recovery_fixture(crate::media_candidate::CandidateConfig::default());
+        let mut heard = MediaHeard::default();
+        heard.observe(Some(500), 0, &pipeline.recovery);
+        assert!(!heard.may_end_recovery(&pipeline.recovery));
+        pipeline.recovery.active.store(true, Ordering::SeqCst);
+        assert!(heard.may_end_recovery(&pipeline.recovery));
+    }
+
+    /// #64 review: once the engine decided on new peer connections, media heard before the
+    /// escalating service (the same tick) does not turn it back into a `restart_ice`.
+    #[test]
+    fn a_decided_rebuild_is_not_undone_by_media_before_the_service() {
+        let (mut pipeline, mut signal_rx, output) =
+            recovery_fixture(crate::media_candidate::CandidateConfig::default());
+        pipeline.recovery.host_ice_lost_after = Duration::ZERO;
+        pipeline.recovery.media_heard();
+        pipeline.recovery.ice_failed.store(true, Ordering::SeqCst);
+        assert!(pipeline.end_recovery_if_host_ice_lost());
+        pipeline.recovery.media_heard();
+        pipeline.service().unwrap_err();
+        assert_eq!(exhaustions(&output), vec![0]);
+        assert_eq!(restart_frames(&mut signal_rx), 0);
+    }
+
+    /// #49 / quasar#1774: requests made while the path is down queue in the socket and reach the
+    /// host together, and the host made a fresh offer for each. So an attempt whose last request
+    /// has had no offer sends none; an offer for this peer, or a new socket, lets the next ask.
+    #[test]
+    fn an_unanswered_restart_is_not_asked_again_on_the_same_socket() {
+        let config = crate::media_candidate::CandidateConfig {
+            ice_restart_attempts: 5,
+            ice_restart_timeout: Duration::from_millis(1),
+            ice_restart_backoff: Duration::ZERO,
+            ..Default::default()
+        };
+        let (pipeline, mut signal_rx, output) = recovery_fixture(config);
+
+        assert!(pipeline.request_restart_ice().unwrap());
+        std::thread::sleep(Duration::from_millis(5));
+        pipeline.service().unwrap();
+        assert_eq!(
+            restart_frames(&mut signal_rx),
+            1,
+            "the second attempt waits for an offer"
+        );
+
+        // The host answers with an offer: the next attempt may ask again.
+        pipeline.recovery.offer_received();
+        std::thread::sleep(Duration::from_millis(5));
+        pipeline.service().unwrap();
+        assert_eq!(
+            restart_frames(&mut signal_rx),
+            1,
+            "asked again after the offer"
+        );
+
+        // The socket is replaced: a request on the old one died with it.
+        std::thread::sleep(Duration::from_millis(5));
+        pipeline.service().unwrap();
+        assert_eq!(restart_frames(&mut signal_rx), 0, "still unanswered");
+        pipeline.suspend_signaling();
+        pipeline.resume_signaling();
+        assert!(pipeline.request_restart_ice().unwrap());
+        assert_eq!(restart_frames(&mut signal_rx), 1, "a new socket asks again");
+
+        // A recovery that completes clears it too: a request the host absorbed must not keep the
+        // next outage from asking at all.
+        pipeline
+            .recovery
+            .restart_unanswered
+            .store(true, Ordering::SeqCst);
+        complete_recovery(
+            PeerConnectionId::Audio,
+            &pipeline.observer,
+            pipeline.telemetry.as_ref(),
+            &pipeline.recovery,
+        );
+        assert!(!pipeline.recovery.restart_unanswered.load(Ordering::SeqCst));
+
+        // Every attempt is still counted and reported, so the ladder runs out on time.
+        let attempts = output
+            .lock()
+            .unwrap()
+            .events
+            .iter()
+            .filter(|event| matches!(event, CandidateEvent::RecoveryAttempt { .. }))
+            .count();
+        assert_eq!(attempts, 5, "four on the first socket and one on the next");
+    }
+
+    /// A recovery that succeeds returns the whole budget once the peer has stayed up, so a later,
+    /// unrelated outage gets a full allowance rather than inheriting the last one's.
+    #[test]
+    fn completing_recovery_returns_the_budget_once_the_peer_stays_up() {
+        let config = crate::media_candidate::CandidateConfig::default();
+        let (mut pipeline, mut signal_rx, output) = recovery_fixture(config);
+        pipeline.recovery.budget_restored_after = Duration::ZERO;
 
         assert!(pipeline.request_restart_ice().unwrap());
         assert!(complete_recovery(
@@ -1716,10 +3028,123 @@ mod tests {
             pipeline.telemetry.as_ref(),
             &pipeline.recovery,
         ));
-        assert_eq!(pipeline.recovery.attempts.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            pipeline.recovery.attempts.load(Ordering::SeqCst),
+            1,
+            "owed until the peer has stayed up"
+        );
+        // The host answered the restart (#49: otherwise the next attempt would not ask again).
+        pipeline.recovery.offer_received();
 
         assert!(pipeline.request_restart_ice().unwrap());
         assert_eq!(restart_frames(&mut signal_rx), 2);
+        let attempts: Vec<u32> = std::mem::take(&mut output.lock().unwrap().events)
+            .iter()
+            .filter_map(|event| match event {
+                CandidateEvent::RecoveryAttempt { attempt, .. } => Some(*attempt),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(attempts, vec![1, 1], "a full allowance again");
+    }
+
+    /// A completion on the engine's ticker can land while an attempt is being armed on a
+    /// GStreamer thread, and the arm then sets a deadline after the completion cleared it. A
+    /// deadline with nothing in flight is stale: servicing drops it rather than escalate a
+    /// recovery that is already over.
+    #[test]
+    fn a_deadline_left_by_a_raced_completion_is_dropped_not_escalated() {
+        let config = crate::media_candidate::CandidateConfig::default();
+        let (pipeline, mut signal_rx, _output) = recovery_fixture(config);
+        *pipeline.recovery.deadline.lock().unwrap() = Some(Instant::now());
+        pipeline.service().unwrap();
+        assert!(pipeline.recovery.deadline.lock().unwrap().is_none());
+        assert_eq!(restart_frames(&mut signal_rx), 0, "nothing escalated");
+        assert_eq!(pipeline.recovery.attempts.load(Ordering::SeqCst), 0);
+    }
+
+    /// #36 follow-up: a link that flaps `Failed` → `Connected` → `Failed` inside the window a
+    /// recovery's attempts are owed for spends one budget, then reports `RecoveryExhausted`
+    /// instead of re-arming for ever.
+    #[test]
+    fn a_link_that_keeps_flapping_runs_out_of_attempts() {
+        let config = crate::media_candidate::CandidateConfig {
+            ice_restart_attempts: 2,
+            ..Default::default()
+        };
+        let (pipeline, mut signal_rx, output) = recovery_fixture(config);
+        let reconnect = || {
+            // Each restart was answered with an offer, so the next drop may ask again (#49).
+            pipeline.recovery.offer_received();
+            assert!(peer_connected(
+                PeerConnectionId::Video,
+                &pipeline.observer,
+                pipeline.telemetry.as_ref(),
+                &pipeline.recovery,
+            ));
+        };
+
+        assert!(pipeline.request_restart_ice().unwrap());
+        reconnect();
+        assert!(pipeline.request_restart_ice().unwrap());
+        reconnect();
+        assert!(
+            !pipeline.request_restart_ice().unwrap(),
+            "the third drop inside the window has nothing left to spend"
+        );
+        assert_eq!(restart_frames(&mut signal_rx), 2, "exactly the budget");
+        let terminal = pipeline.service().unwrap_err();
+        assert!(terminal.to_string().contains("2 attempts"), "{terminal}");
+        assert!(
+            output.lock().unwrap().events.iter().any(|event| matches!(
+                event,
+                CandidateEvent::RecoveryExhausted {
+                    peer: PeerConnection::Video,
+                    attempts: 2
+                }
+            )),
+            "policy hears it ran out"
+        );
+    }
+
+    /// #34: a `Connected` while a recovery attempt is out completes it (budget returned, the
+    /// peer reported restored); outside a recovery it is the plain first connect.
+    #[test]
+    fn a_peer_that_reconnects_during_an_attempt_completes_the_recovery() {
+        let config = crate::media_candidate::CandidateConfig::default();
+        let (pipeline, mut signal_rx, output) = recovery_fixture(config);
+
+        assert!(!peer_connected(
+            PeerConnectionId::Audio,
+            &pipeline.observer,
+            pipeline.telemetry.as_ref(),
+            &pipeline.recovery,
+        ));
+
+        assert!(pipeline.request_restart_ice().unwrap());
+        assert_eq!(pipeline.recovery.attempts.load(Ordering::SeqCst), 1);
+        assert!(peer_connected(
+            PeerConnectionId::Audio,
+            &pipeline.observer,
+            pipeline.telemetry.as_ref(),
+            &pipeline.recovery,
+        ));
+        assert!(!pipeline.recovery.active.load(Ordering::SeqCst));
+        // Spent until the peer has stayed up for a while (#36 follow-up).
+        assert_eq!(pipeline.recovery.attempts.load(Ordering::SeqCst), 1);
+        assert!(pipeline.recovery.restored_at.lock().unwrap().is_some());
+        assert!(pipeline.recovery.deadline.lock().unwrap().is_none());
+        let events = output.lock().unwrap().events.clone();
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                CandidateEvent::Recovered {
+                    peer: crate::media_candidate::PeerConnection::Audio
+                }
+            )),
+            "policy hears the peer recovered: {events:?}"
+        );
+        assert_eq!(restart_frames(&mut signal_rx), 1);
     }
 
     /// A TLS server on loopback with a fresh self-signed certificate, returning the port and the

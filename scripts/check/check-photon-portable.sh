@@ -29,7 +29,7 @@ export CARGO_INCREMENTAL
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SHELL_DIR="$REPO_ROOT/shells/photon"
-TOOLCHAIN="${PHOTON_RUST_TOOLCHAIN:-1.96.0}"
+TOOLCHAIN="${PHOTON_RUST_TOOLCHAIN:-1.100.0}"
 
 cargo_photon() { (cd "$SHELL_DIR" && cargo +"$TOOLCHAIN" "$@"); }
 

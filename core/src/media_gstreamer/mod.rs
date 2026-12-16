@@ -142,11 +142,11 @@ pub(crate) use apple as platform;
 #[cfg(all(target_os = "linux", feature = "gstreamer-linux"))]
 pub(crate) use linux as platform;
 
+use crate::timing::{Duration, Instant};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc as std_mpsc, Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use gst::glib;
@@ -256,6 +256,11 @@ enum Command {
     /// went out headless. See [`CandidateCommand::RebindSurface`].
     RebindSurface(NativeSurface),
     Stop,
+    /// Stop because a rebuild is replacing this run, not because the user stopped. The engine
+    /// first takes in what its socket has already received ([`drain_before_rebuild`]), so a
+    /// takeover the host has already sent reaches policy before the replacement may attach
+    /// (#127).
+    StopForRebuild,
 }
 
 /// The engine's own bounded log ring (NCR-15).
@@ -427,8 +432,7 @@ impl InteractiveSession {
         ));
         runtime.spawn(async move {
             let failure = match engine_task.await {
-                Ok(Ok(())) => None,
-                Ok(Err(error)) => Some(error.to_string()),
+                Ok(result) => engine_end_failure(result),
                 Err(join_error) if join_error.is_panic() => Some(format!(
                     "the media engine panicked: {}",
                     panic_message(join_error)
@@ -550,17 +554,30 @@ impl InteractiveSession {
     /// Callers on the Swift main actor use this and let [`Drop`] do the waiting on a detached
     /// thread (MED-08).
     pub fn signal_stop(&self) {
+        self.signal_stop_with(Command::Stop);
+    }
+
+    fn signal_stop_with(&self, command: Command) {
         if self.stopping.swap(true, Ordering::SeqCst) {
             return;
         }
-        let _ = self.command_tx.send(Command::Stop);
+        let _ = self.command_tx.send(command);
     }
 
     /// Cooperative, bounded teardown that waits for the engine to finish. Safe to call more than
     /// once. Only for callers that must observe teardown before continuing — the harness, and
     /// reattach, which must not leave two sockets on the same session.
     pub fn stop(&self) {
-        self.signal_stop();
+        self.stop_with(Command::Stop);
+    }
+
+    /// [`Self::stop`] for a rebuild ([`Command::StopForRebuild`]): the same bounded wait.
+    fn stop_for_rebuild(&self) {
+        self.stop_with(Command::StopForRebuild);
+    }
+
+    fn stop_with(&self, command: Command) {
+        self.signal_stop_with(command);
         let done = self
             .done_rx
             .lock()
@@ -605,6 +622,23 @@ impl Drop for InteractiveSession {
 
 /// The server URLs of an `ice_servers` list, without the credentials: what decides whether a
 /// webrtcbin's server list is stale, as opposed to its TURN credentials having been re-minted.
+/// What an engine run that returned says to policy: `None` for a clean end, and for a stop that
+/// followed a reported `RecoveryExhausted` (#49), whose next rung policy has already started.
+fn engine_end_failure(result: anyhow::Result<()>) -> Option<String> {
+    match result {
+        Ok(()) => None,
+        Err(error) => {
+            if let Some(stop) = error.downcast_ref::<pipeline::RecoveryExhaustedStop>() {
+                crate::log_line!(
+                    "photon-gstreamer: engine stopped: {stop}; new peer connections are policy's next rung"
+                );
+                return None;
+            }
+            Some(error.to_string())
+        }
+    }
+}
+
 fn ice_server_urls(servers: &[crate::player::IceServerConfig]) -> Vec<&str> {
     servers
         .iter()
@@ -723,6 +757,102 @@ struct RunEngineParams {
     probe: Option<Arc<EngineProbe>>,
 }
 
+/// The most frames a rebuild's stop takes in from the old socket ([`drain_before_rebuild`]).
+const MAX_REBUILD_DRAIN_FRAMES: usize = 64;
+/// How long a rebuild's stop gives the old socket ([`drain_before_rebuild`]). Not a wait for the
+/// host: bytes already in the socket buffer become readable only once the runtime's I/O driver
+/// has seen them, which takes a turn of the runtime, not a round trip.
+const REBUILD_DRAIN_WINDOW: Duration = Duration::from_millis(20);
+
+/// A rebuild is stopping this run: take in what its socket has already received, without
+/// waiting, before the replacement may attach (#127). The engine's select favours commands, so a
+/// takeover (`taken_over` and `4410`, amendment 54), a `bye` or a `4404` the host sent before the
+/// stop could otherwise sit unread as the run exits. Reported here, it reaches telemetry while
+/// the run is not yet displaced, so `clear_for_replacement` refuses the rebuild and policy ends
+/// the session. Only frames that end signaling are acted on: an offer or candidate for peer
+/// connections about to be torn down is skipped, and nothing is sent.
+///
+/// Bounded: at most [`MAX_REBUILD_DRAIN_FRAMES`] frames within [`REBUILD_DRAIN_WINDOW`], so a
+/// frame still on its way is not waited for. What arrives after this is indistinguishable from
+/// the replacement displacing this socket, since a `4410` names no winner.
+///
+/// `driver_close_queued`: the run already read a frame that ended signaling (a `bye`, an
+/// `error`) and the driver's close waits on `signal_rx`, unsent because the stop won the select.
+/// That close is reported first, with the code the outbound arm would have reported; the socket
+/// is not read, since the host need not close its side within the window (or at all).
+async fn drain_before_rebuild(
+    websocket: &mut Option<SignalingSocket>,
+    video: &mut PeerPipeline,
+    audio: &PeerPipeline,
+    signal_rx: &mut mpsc::UnboundedReceiver<OutgoingSignal>,
+    observer: &Arc<dyn SessionObserver>,
+    telemetry: &Option<CandidateTelemetry>,
+    driver_close_queued: bool,
+) {
+    if driver_close_queued {
+        if let Some(code) = queued_driver_close(signal_rx) {
+            crate::log_line!("photon-gstreamer: signaling closed before the rebuild: code={code}");
+            report_socket_loss(video, audio, observer, telemetry, code);
+            return;
+        }
+    }
+    let Some(socket) = websocket.as_mut() else {
+        return;
+    };
+    let deadline = tokio::time::Instant::now() + REBUILD_DRAIN_WINDOW;
+    for _ in 0..MAX_REBUILD_DRAIN_FRAMES {
+        let Ok(inbound) = tokio::time::timeout_at(deadline, socket.next()).await else {
+            return;
+        };
+        let code = match inbound {
+            Some(Ok(Message::Close(frame))) => frame
+                .as_ref()
+                .map(|frame| u16::from(frame.code))
+                .unwrap_or(1000),
+            Some(Ok(Message::Text(text))) => {
+                let Ok(crate::wire::InboundFrame::Known(frame)) =
+                    crate::wire::decode_inbound(&text)
+                else {
+                    continue;
+                };
+                if !matches!(frame, SignalingFrame::Error { .. } | SignalingFrame::Bye) {
+                    continue;
+                }
+                // The driver reports the error and, for a frame that ends signaling, queues its
+                // close with the code policy should hear (`taken_over`: `4410`).
+                match handle_signal(frame, video, audio) {
+                    Ok(true) => continue,
+                    Ok(false) => queued_driver_close(signal_rx).unwrap_or(1000),
+                    Err(_) => return,
+                }
+            }
+            Some(Ok(_)) => continue,
+            // A dropped socket says nothing about the session: no takeover to report.
+            Some(Err(_)) | None => return,
+        };
+        crate::log_line!("photon-gstreamer: signaling closed before the rebuild: code={code}");
+        report_socket_loss(video, audio, observer, telemetry, code);
+        return;
+    }
+}
+
+/// The code the outbound arm would report for the driver's queued close, taking everything
+/// queued; `None` when no close is queued.
+fn queued_driver_close(signal_rx: &mut mpsc::UnboundedReceiver<OutgoingSignal>) -> Option<u16> {
+    let mut reported = None;
+    while let Ok(outbound) = signal_rx.try_recv() {
+        if let Message::Close(frame) = &outbound.message {
+            reported = Some(outbound.close_reported_as.unwrap_or_else(|| {
+                frame
+                    .as_ref()
+                    .map(|frame| u16::from(frame.code))
+                    .unwrap_or(1000)
+            }));
+        }
+    }
+    reported
+}
+
 async fn run_engine<S>(
     params: RunEngineParams,
     sink: S,
@@ -768,9 +898,11 @@ where
         config.clone(),
         &ice_servers,
     )?;
+    let (audio_fatal_tx, mut audio_fatal_rx) = mpsc::unbounded_channel::<FatalReason>();
+    let mut audio_failed_reported = false;
     let audio = PeerPipeline::audio(
         signal_tx,
-        fatal_tx,
+        audio_fatal_tx,
         observer.clone(),
         telemetry.clone(),
         config.clone(),
@@ -782,6 +914,16 @@ where
         audio.with_probe(probe.clone()),
     );
     let mut video = video;
+    // TEST-ONLY: `PHOTON_TEST_HOLD_CLIENT_REBUILD_S` holds the engine's own rebuild of its peer
+    // connections (lab tests). Read only in a build with the `test-hold-rebuild` feature; the
+    // audio peer's recovery is never held.
+    if let Some(hold) = signaling::rebuild_hold_from_env() {
+        crate::log_line!(
+            "photon-gstreamer: TEST-ONLY: client rebuild held for {} s after video media stops",
+            hold.as_secs()
+        );
+        video.recovery.hold_rebuilds_for(hold);
+    }
 
     // One clock and one running-time origin across both peer connections, so the clocked audio
     // sink and the display-paced video path cannot drift without bound (review item 5).
@@ -822,11 +964,16 @@ where
     let mut first_frame_deferrals = 0_u32;
     let mut startup_video_restart_timer = Box::pin(tokio::time::sleep(STARTUP_VIDEO_RESTART_AFTER));
     let mut first_frame_settled = false;
+    let mut video_watch = telemetry::VideoWatch::default();
+    let mut keyframe_requests = 0_u64;
+    let mut recovery_seen_in_flight = false;
     let mut first_frame_timeout = Box::pin(tokio::time::sleep(config.first_frame_timeout));
     // #168: per-second audio-path tracing, off unless asked for. A line per second per session
     // is diagnosis, not telemetry, and it belongs in a log an operator turned on deliberately.
     let audio_trace = std::env::var_os("QUASAR_AUDIO_TRACE").is_some_and(|value| value != "0");
     let mut ticker = tokio::time::interval(STATS_POLL_INTERVAL);
+    // What the ticks have seen of the video peer's media (#64).
+    let mut video_heard = signaling::MediaHeard::default();
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut next_playout_eval = crate::playout::EVAL_INTERVAL;
     // NEEDS CORE #3: the last (elapsed, cumulative bytes) reading webrtcbin's `get-stats` reported
@@ -892,8 +1039,14 @@ where
                 }
                 Some(Command::RestartIce(peer)) => {
                     let pipeline = if peer == PeerConnectionId::Audio { &audio } else { &video };
-                    // Policy asking is what a hold waits for; see `HoldIceRestarts`.
+                    // Policy asking is what a hold waits for; see `HoldIceRestarts`. For an audio
+                    // peer that disarmed after exhausting its local ladder, re-arm its budget so
+                    // policy's delayed retry can issue a fresh restart (still bounded by one
+                    // unanswered restart per socket).
                     pipeline.release_restart_hold();
+                    if peer == PeerConnectionId::Audio {
+                        pipeline.rearm_if_disarmed();
+                    }
                     if websocket.is_none() { continue; }
                     pipeline.request_restart_ice()?;
                 }
@@ -917,6 +1070,24 @@ where
                 }
                 Some(Command::RebindSurface(surface)) => {
                     video.rebind_presentation_surface(surface);
+                }
+                Some(Command::StopForRebuild) => {
+                    if !close_observed {
+                        drain_before_rebuild(
+                            &mut websocket,
+                            &mut video,
+                            &audio,
+                            &mut signal_rx,
+                            &observer,
+                            &telemetry,
+                            driver_close_queued,
+                        )
+                        .await;
+                    }
+                    // Nothing this run reads after the drain can be told apart from the
+                    // replacement's own displacement: the socket goes with the run.
+                    websocket = None;
+                    requested_stop = true;
                 }
                 Some(Command::Stop) | None => requested_stop = true,
             },
@@ -943,11 +1114,14 @@ where
                         if reattach {
                             video.resume_signaling();
                             audio.resume_signaling();
+                            audio_failed_reported = false;
                             crate::log_line!("photon-gstreamer: signaling reattached; media pipelines preserved");
                         }
                         if reattach && !video_kept {
                             first_frame.store(false, Ordering::SeqCst);
                             first_frame_settled = false;
+                            video_watch.reset();
+                            recovery_seen_in_flight = false;
                         }
                         websocket = Some(socket);
                         close_observed = false;
@@ -1029,17 +1203,29 @@ where
             }
             inbound = async { websocket.as_mut().unwrap().next().await }, if websocket.is_some() => match inbound {
                 Some(Ok(Message::Text(text))) => {
-                    let frame = serde_json::from_str::<SignalingFrame>(&text)?;
+                    let frame = match crate::wire::decode_inbound(&text)? {
+                        crate::wire::InboundFrame::Known(frame) => frame,
+                        crate::wire::InboundFrame::Unknown(kind) => {
+                            crate::log_line!(
+                                "photon-gstreamer: ignored a signaling {kind:?} frame (a type this build does not know)"
+                            );
+                            continue;
+                        }
+                    };
                     // `error` is attributed by its `pc` too (amendment 42; absent means video).
                     let peer = frame.peer();
                     let index = usize::from(peer == PeerConnectionId::Audio);
                     match &frame {
-                        SignalingFrame::Offer { .. } => {
+                        SignalingFrame::Offer { sdp, .. } => {
                             offer_seen[index] = true;
+                            if peer == PeerConnectionId::Audio { &audio } else { &video }
+                                .recovery
+                                .offer_received();
                             crate::log_line!(
-                                "photon-gstreamer: inbound {} offer early_ice_buffered={}",
+                                "photon-gstreamer: inbound {} offer early_ice_buffered={} {}",
                                 peer.as_str(),
-                                early_ice_buffered[index]
+                                early_ice_buffered[index],
+                                signaling::sdp_brief(sdp),
                             );
                         }
                         SignalingFrame::Ice { .. } if !offer_seen[index] => {
@@ -1063,6 +1249,11 @@ where
                                 code.as_ref().map_or("none", |code| code.as_str()),
                                 message
                             );
+                            // The host answered this peer, if not with an offer: a later attempt
+                            // may ask again (#49 review).
+                            if peer == PeerConnectionId::Audio { &audio } else { &video }
+                                .recovery
+                                .offer_received();
                         }
                         SignalingFrame::Bye => {
                             crate::log_line!("photon-gstreamer: signaling bye");
@@ -1077,8 +1268,12 @@ where
                     // engine stops only for a terminal one. Stopping here instead dropped the
                     // queued close, sent a code-less one, and left policy with no close to act
                     // on. Nothing else queued goes out ahead of that close.
-                    if !handle_signal(&text, &mut video, &audio)? {
+                    if !handle_signal(frame, &mut video, &audio)? {
                         driver_close_queued = true;
+                        #[cfg(test)]
+                        if let Some(probe) = &probe {
+                            probe.driver_close_queued();
+                        }
                     }
                 }
                 Some(Ok(Message::Close(frame))) => {
@@ -1096,6 +1291,27 @@ where
                     if !close_observed {
                         requested_stop = report_socket_loss(&video, &audio, &observer, &telemetry, 1006);
                         close_observed = true;
+                    }
+                }
+            },
+            Some(reason) = audio_fatal_rx.recv() => {
+                // Only the video peer decides: an audio peer-connection or pipeline failure is
+                // recorded and surfaced as a non-fatal "continuing without sound" problem without
+                // tearing down healthy video.
+                crate::log_line!(
+                    "photon-gstreamer: audio pipeline failed (non-fatal, continuing without sound): {}",
+                    reason.message()
+                );
+                if let Some(telemetry) = &telemetry {
+                    telemetry.event(CandidateEvent::Diagnostic {
+                        message: format!("audio peer failed: {}", reason.message()),
+                    });
+                    if !audio_failed_reported {
+                        audio_failed_reported = true;
+                        telemetry.event(CandidateEvent::RecoveryExhausted {
+                            peer: PeerConnection::Audio,
+                            attempts: 0,
+                        });
                     }
                 }
             },
@@ -1130,29 +1346,18 @@ where
                     .into_iter()
                     .enumerate()
                 {
-                    // The same rule the startup nudge uses, stated once instead of twice: never
-                    // ask for a fresh offer while one is being answered. At open that is normally
-                    // "no offer has arrived", which is what a reattach depends on — the host
-                    // offered before this socket existed, so without the hint the client waits
-                    // forever. `offer_seen`/`answer_sent` are both per engine run and a reattach
-                    // starts a new one, so that path fires immediately, as it must.
-                    let answered = if peer == PeerConnectionId::Audio {
-                        audio.answer_sent()
+                    let pipeline = if peer == PeerConnectionId::Audio {
+                        &audio
                     } else {
-                        video.answer_sent()
+                        &video
                     };
-                    // A peer held after `takeover_rate_limited` (ACC-40) asks nothing on open
-                    // either: policy asks for it once the host's window has passed.
-                    let held = if peer == PeerConnectionId::Audio {
-                        audio.recovery.held()
-                    } else {
-                        video.recovery.held()
-                    };
-                    if request_offers[index] && !held && !offer_seen[index] && may_request_restart(offer_seen[index], answered, 0) {
-                        // Route through the same bounded writer and loss handling as answers.
-                        video.signal_tx.send(Message::Text(serde_json::to_string(
-                            &SignalingFrame::RestartIce { pc: Some(peer) },
-                        )?).into())?;
+                    if send_open_restart_hint(
+                        peer,
+                        pipeline,
+                        &video.signal_tx,
+                        request_offers[index],
+                        offer_seen[index],
+                    )? {
                         requested.push(peer.as_str());
                     }
                 }
@@ -1243,12 +1448,92 @@ where
                         send_input(&input_channel, &ping);
                     }
                 }
+                // #64: media on the video peer (RTP or input pongs), socket or no socket, so an
+                // outage's length survives an in-place re-attach. A peer that reported `Failed`
+                // and has heard nothing for longer than the host's ICE lasts goes to new peer
+                // connections now, in this tick's `service`, rather than through `restart_ice`
+                // attempts that cannot work.
+                video_heard.observe(
+                    video.video_flow().map(|flow| flow.rtp_packets),
+                    input_probe.answered(),
+                    &video.recovery,
+                );
+                if video_heard.may_end_recovery(&video.recovery)
+                    && video.end_recovery_if_host_ice_lost()
+                {
+                    crate::log_line!(
+                        "photon-gstreamer: video ICE failed and nothing heard for {} s; new peer connections",
+                        video.recovery.host_ice_lost_after.as_secs(),
+                    );
+                }
                 video.service()?;
-                audio.service()?;
+                if let Err(error) = audio.service() {
+                    crate::log_line!(
+                        "photon-gstreamer: audio service failed (non-fatal, continuing without sound): {error:#}"
+                    );
+                }
                 // MED-18: both peer connections are instrumented, so a bake-off is never
                 // measured on one side only.
                 video.poll_stats();
                 audio.poll_stats();
+                // #42: the two ways a playing video stops while its peer still reads connected.
+                // Only once it has played: before that the first-frame watchdogs own recovery.
+                if websocket.is_some() && first_frame.load(Ordering::SeqCst) {
+                    let flow = video.video_flow();
+                    let action = video_watch.observe(flow, input_probe.answered(), started.elapsed());
+                    // Frames decoded from packets that arrived since the last tick prove the path
+                    // recovered. A restart the watch asked for while ICE kept reading `Connected`
+                    // raises no `connection-state` change and, on macOS, no selected-pair change,
+                    // so without this its ladder timed out over healthy video and ended the
+                    // session (#42 retest).
+                    // Only once the attempt has been seen in flight for a whole tick, so the
+                    // frames counted are ones that arrived after it was armed, not the last of
+                    // the stream before the drop.
+                    let in_flight = video.recovery.active.load(Ordering::SeqCst);
+                    let armed_a_tick_ago = in_flight && recovery_seen_in_flight;
+                    recovery_seen_in_flight = in_flight;
+                    if action.flowing
+                        && armed_a_tick_ago
+                        && signaling::complete_recovery(
+                            PeerConnectionId::Video,
+                            &video.observer,
+                            video.telemetry.as_ref(),
+                            &video.recovery,
+                        )
+                    {
+                        crate::log_line!("photon-gstreamer: video recovery completed by decoded frames");
+                    }
+                    if action.keyframe {
+                        let handled = video.request_keyframe();
+                        keyframe_requests += 1;
+                        // The first of a stall, then one line in ten: it repeats each second.
+                        if keyframe_requests % 10 == 1 {
+                            crate::log_line!(
+                                "photon-gstreamer: video packets arrive but the decoder makes no frame; keyframe requested handled={handled} requests={keyframe_requests} pli_sent={:?} flow={flow:?}",
+                                video.stats().pli_count,
+                            );
+                        }
+                    }
+                    if action.keyframe_ignored {
+                        // The ladder's next rung (#49): keyframe, ICE restart, new peer
+                        // connections (policy's, on `RecoveryExhausted`), fail.
+                        let issued = video.request_restart_ice()?;
+                        crate::log_line!(
+                            "photon-gstreamer: keyframe requests unanswered for {} ms; restart_issued={issued}",
+                            telemetry::KEYFRAME_IGNORED_AFTER.as_millis(),
+                        );
+                    }
+                    if action.restart {
+                        let issued = video.request_restart_ice()?;
+                        crate::log_line!(
+                            "photon-gstreamer: no video packets or input pongs for {} ms while connected; restart_issued={issued}",
+                            telemetry::VIDEO_SILENT_RESTART_AFTER.as_millis(),
+                        );
+                    }
+                } else {
+                    // Skipped ticks see nothing of an attempt; the next one must start over.
+                    recovery_seen_in_flight = false;
+                }
                 // `drain` decides what the controller may see; see `PresentHealth::drain`.
                 playout.sample(present_health.drain());
                 let series = present_health.series();
@@ -1785,12 +2070,28 @@ impl GstreamerCandidate {
         None
     }
 
+    /// A rebuild is replacing the current run: fence what it reports ([`CandidateTelemetry::retire`])
+    /// and restart the swap watch's frame count, so frames the old run presented after the watch
+    /// opened never count toward the replacement's continuity. The count is read after `retire`,
+    /// which holds the output lock while it stops the old run counting.
+    fn retire_run(&mut self) {
+        if let Some(observer) = &self.observer {
+            observer.telemetry.retire();
+        }
+        if let Some(watch) = self.swap_watch.as_mut() {
+            watch.frames_at_swap = self.observed.presented_frames.load(Ordering::SeqCst);
+        }
+    }
+
     fn telemetry(&self, runtime: &CandidateRuntime) -> CandidateTelemetry {
         CandidateTelemetry {
             output: self.output.clone(),
             runtime: runtime.clone(),
             observed: self.observed.clone(),
             discarded: self.metrics_discarded.clone(),
+            retired: Arc::new(AtomicBool::new(false)),
+            replaced: Arc::new(AtomicBool::new(false)),
+            displaced: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -2120,10 +2421,15 @@ impl MediaCandidate for GstreamerCandidate {
                 // and deployments are told to issue ephemeral TURN credentials, so comparing the
                 // credentials too rebuilt the peer connections on every re-attach. On an in-place
                 // re-attach that ends the session the re-attach was meant to save (`signaling.md`).
-                let rebuild_for_servers = mode == ReattachMode::REQUEST_ALL
-                    && ice_server_urls(&attached.signaling.ice_servers)
-                        != ice_server_urls(&signaling.ice_servers);
+                let rebuild_for_servers =
+                    matches!(mode, ReattachMode::REQUEST_ALL | ReattachMode::Rebuild)
+                        && ice_server_urls(&attached.signaling.ice_servers)
+                            != ice_server_urls(&signaling.ice_servers);
+                // #49: the in-place ladder ran out, so these peer connections cannot be repaired;
+                // `signaling.md` "PeerConnection loss" replaces them.
+                let rebuild_lost = mode == ReattachMode::Rebuild;
                 let replaced = !rebuild_for_servers
+                    && !rebuild_lost
                     && self.session.as_ref().is_some_and(|session| {
                         session
                             .command_tx
@@ -2150,12 +2456,31 @@ impl MediaCandidate for GstreamerCandidate {
                     "photon-gstreamer: rebuilding media for {}",
                     if rebuild_for_servers {
                         "changed ICE server URLs"
+                    } else if rebuild_lost {
+                        "lost peer connections (new peer connections and restart_ice for each)"
                     } else {
                         "ended engine"
                     }
                 );
+                // The old run's worker can still report while it tears down, into the queue the
+                // rebuilt run shares: none of its progress may reach policy as the new run's, and
+                // none of its failures, losses or closes may end the new run (#118).
+                self.retire_run();
                 if let Some(session) = self.session.take() {
-                    session.stop();
+                    session.stop_for_rebuild();
+                }
+                // Another client took the session over, or it ended, before the old run stopped
+                // (#125 review). Policy ends the session on the signal it is about to drain; the
+                // replacement's token would only displace the client that won.
+                if self
+                    .observer
+                    .as_ref()
+                    .is_some_and(|observer| !observer.telemetry.clear_for_replacement())
+                {
+                    crate::log_line!(
+                        "photon-gstreamer: rebuild abandoned; the session was taken over or ended"
+                    );
+                    return Ok(());
                 }
                 // New peer connections are the `signaling.md` "PeerConnection loss" path: they
                 // need offers whatever `mode` said, so the rebuilt engine asks on open.
@@ -2389,6 +2714,43 @@ impl std::fmt::Display for FatalReason {
 // `hardware_decode_available` is the one platform call left in this module, and it is deliberate:
 // it exists on both adapters, and the tests that consult it are asking "can this machine decode in
 // hardware", which is a question with an answer on either platform.
+/// Send the open-restart hint for `peer` on the current socket at most once while a `restart_ice`
+/// is unanswered (#49). Atomically checks and sets `restart_unanswered` so the open-restart timer
+/// cannot race a `restart_ice` already sent on the same socket.
+fn send_open_restart_hint(
+    peer: PeerConnectionId,
+    pipeline: &PeerPipeline,
+    signal_tx: &mpsc::UnboundedSender<OutgoingSignal>,
+    request_offer: bool,
+    offer_seen: bool,
+) -> anyhow::Result<bool> {
+    if !request_offer
+        || pipeline.recovery.held()
+        || offer_seen
+        || !may_request_restart(offer_seen, pipeline.answer_sent(), 0)
+    {
+        return Ok(false);
+    }
+    // Check-and-set before sending: if another path already sent an unanswered `restart_ice` on
+    // this socket, do not queue a second one behind it.
+    if pipeline
+        .recovery
+        .restart_unanswered
+        .swap(true, Ordering::SeqCst)
+    {
+        return Ok(false);
+    }
+    let payload = serde_json::to_string(&SignalingFrame::RestartIce { pc: Some(peer) })?;
+    if let Err(error) = signal_tx.send(Message::Text(payload).into()) {
+        pipeline
+            .recovery
+            .restart_unanswered
+            .store(false, Ordering::SeqCst);
+        return Err(error.into());
+    }
+    Ok(true)
+}
+
 #[cfg(all(
     test,
     any(
@@ -2403,6 +2765,28 @@ pub(crate) mod tests {
     use crate::signaling::peer_connection_of;
 
     include!("signaling_lifecycle_tests.rs");
+
+    /// #49: an engine that stopped after reporting `RecoveryExhausted` is not a failed session.
+    /// Its `Failed` used to reach policy right behind the exhaustion and end the session that
+    /// policy was about to rebuild; every other error still ends it.
+    #[test]
+    fn an_engine_stopped_by_an_exhausted_ladder_reports_no_failure() {
+        let stop = pipeline::RecoveryExhaustedStop {
+            peer: PeerConnectionId::Video,
+            attempts: 3,
+            timeout_ms: 8_000,
+        };
+        assert_eq!(
+            stop.to_string(),
+            "video ICE recovery failed after 3 attempts of 8000 ms each"
+        );
+        assert_eq!(engine_end_failure(Err(anyhow::Error::new(stop))), None);
+        assert_eq!(engine_end_failure(Ok(())), None);
+        assert_eq!(
+            engine_end_failure(Err(anyhow::anyhow!("pipeline went away"))).as_deref(),
+            Some("pipeline went away")
+        );
+    }
 
     #[test]
     fn pacing_asked_for_before_a_session_is_kept_for_its_attach() {
@@ -2919,6 +3303,9 @@ pub(crate) mod tests {
             },
             observed: Arc::new(ObservedTotals::default()),
             discarded: Arc::new(AtomicU64::new(0)),
+            retired: Arc::new(AtomicBool::new(false)),
+            replaced: Arc::new(AtomicBool::new(false)),
+            displaced: Arc::new(AtomicBool::new(false)),
         };
         (Arc::new(CandidateObserver::new(telemetry)), output)
     }
@@ -2957,6 +3344,371 @@ pub(crate) mod tests {
             samples[0].source,
             crate::media_candidate::MeasurementSource::CandidateInternal,
             "a submit-side time is the candidate's own measurement, not a time to glass"
+        );
+    }
+
+    /// On an in-place re-attach that asked for a video offer, the video peer's ladder can run
+    /// out (attempts spent, or 25 s with no media once the host's ICE failed) and end the run
+    /// with `RecoveryExhausted` just before the presentation worker submits a frame: the
+    /// restart's ICE landing just past the deadline, or one it had buffered. That first frame
+    /// must not report `Reattached`: policy would mark the stopped engine attached and drop the
+    /// rebuild it scheduled. An exhausted audio peer does not stop the run, so its re-attach
+    /// still lands.
+    #[test]
+    fn a_run_that_reported_the_video_peer_lost_never_reports_reattached() {
+        let reattached = |output: &Arc<Mutex<CandidateOutput>>| {
+            output
+                .lock()
+                .unwrap()
+                .events
+                .iter()
+                .filter(|event| matches!(event, CandidateEvent::Reattached))
+                .count()
+        };
+        let (observer, output) = observer_fixture();
+        observer.reattaching.store(true, Ordering::SeqCst);
+        observer.telemetry.event(CandidateEvent::RecoveryExhausted {
+            peer: PeerConnection::Video,
+            attempts: 3,
+        });
+        observer.on_conn_event(ConnEvent::FirstFrame);
+        assert_eq!(
+            reattached(&output),
+            0,
+            "a late first frame reattached a stopped run"
+        );
+
+        let (observer, output) = observer_fixture();
+        observer.reattaching.store(true, Ordering::SeqCst);
+        observer.telemetry.event(CandidateEvent::RecoveryExhausted {
+            peer: PeerConnection::Audio,
+            attempts: 3,
+        });
+        observer.on_conn_event(ConnEvent::FirstFrame);
+        assert_eq!(reattached(&output), 1);
+    }
+
+    fn progress_events() -> Vec<CandidateEvent> {
+        vec![
+            CandidateEvent::SignalingOpened,
+            CandidateEvent::SdpObserved {
+                peer: PeerConnection::Video,
+                role: SdpRole::ClientAnswer,
+                signature: crate::wire::SdpSignature {
+                    bundle: Vec::new(),
+                    media: Vec::new(),
+                },
+            },
+            CandidateEvent::TrickleIce {
+                peer: PeerConnection::Video,
+            },
+            CandidateEvent::PeerConnected {
+                peer: PeerConnection::Video,
+            },
+            CandidateEvent::TrackReady {
+                track: TrackKind::Video,
+            },
+            CandidateEvent::InputChannelReady {
+                ordered: true,
+                reliable: true,
+            },
+            CandidateEvent::FirstFrame,
+            CandidateEvent::Recovered {
+                peer: PeerConnection::Video,
+            },
+            CandidateEvent::Reattached,
+            CandidateEvent::SwapContinuous,
+        ]
+    }
+
+    fn progress_in(output: &Arc<Mutex<CandidateOutput>>) -> Vec<CandidateEvent> {
+        output
+            .lock()
+            .unwrap()
+            .events
+            .iter()
+            .filter(|event| telemetry::is_run_progress(event))
+            .cloned()
+            .collect()
+    }
+
+    /// Once a run has reported its video peer lost it is stopping for a rebuild, and nothing it
+    /// reports after that is progress policy may act on: a late answer callback's `SdpObserved`
+    /// moved a `Reattaching` session to `Signaling`, where the scheduled rebuild never ran, and a
+    /// late `Recovered` cleared the retry. Losses and diagnostics still pass.
+    #[test]
+    fn a_run_that_reported_the_video_peer_lost_reports_no_further_progress() {
+        let (observer, output) = observer_fixture();
+        observer.telemetry.event(CandidateEvent::RecoveryExhausted {
+            peer: PeerConnection::Video,
+            attempts: 3,
+        });
+        for event in progress_events() {
+            observer.telemetry.event(event);
+        }
+        assert_eq!(progress_in(&output), Vec::new());
+        observer.telemetry.event(CandidateEvent::Disconnected);
+        assert!(output
+            .lock()
+            .unwrap()
+            .events
+            .contains(&CandidateEvent::Disconnected));
+
+        // An exhausted audio peer does not end the run.
+        let (observer, output) = observer_fixture();
+        observer.telemetry.event(CandidateEvent::RecoveryExhausted {
+            peer: PeerConnection::Audio,
+            attempts: 3,
+        });
+        for event in progress_events() {
+            observer.telemetry.event(event);
+        }
+        assert_eq!(progress_in(&output), progress_events());
+    }
+
+    /// A rebuild replaces the run while its worker can still report, into the queue the new run
+    /// shares. The old run's progress, queued since policy's last drain or reported during
+    /// teardown, must not reach policy once it has marked the replacement attached: a stale
+    /// `FirstFrame` would mark playback ready before the new run presented anything. The new
+    /// run's own progress still arrives.
+    #[test]
+    fn a_retired_run_s_progress_never_reaches_the_replacement() {
+        let (old, output) = observer_fixture();
+        old.telemetry.event(CandidateEvent::PeerConnected {
+            peer: PeerConnection::Video,
+        });
+        old.telemetry.retire();
+        old.telemetry.event(CandidateEvent::FirstFrame);
+        old.telemetry.event(CandidateEvent::Recovered {
+            peer: PeerConnection::Video,
+        });
+        assert_eq!(progress_in(&output), Vec::new());
+
+        let replacement = CandidateTelemetry {
+            retired: Arc::new(AtomicBool::new(false)),
+            replaced: Arc::new(AtomicBool::new(false)),
+            displaced: Arc::new(AtomicBool::new(false)),
+            ..old.telemetry.clone()
+        };
+        replacement.event(CandidateEvent::FirstFrame);
+        assert_eq!(progress_in(&output), vec![CandidateEvent::FirstFrame]);
+    }
+
+    /// The events that would end, drop or re-route the session policy is running. From a run a
+    /// rebuild replaced they are about a pipeline and a socket that are already gone.
+    fn lifecycle_in(output: &Arc<Mutex<CandidateOutput>>) -> Vec<CandidateEvent> {
+        output
+            .lock()
+            .unwrap()
+            .events
+            .iter()
+            .filter(|event| {
+                !matches!(
+                    event,
+                    CandidateEvent::Diagnostic { .. } | CandidateEvent::Log { .. }
+                )
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn pipeline_failure(message: &str) -> CandidateEvent {
+        CandidateEvent::Failed {
+            message: message.into(),
+            kind: crate::media_candidate::FailureKind::Pipeline,
+        }
+    }
+
+    /// #118: a rebuild for changed ICE server URLs retired the old run, but its `Failed`, queued
+    /// since policy's last drain or reported while it tore down, still reached policy, which
+    /// ended the replacement and released the session. Nothing from a replaced run may end,
+    /// drop or close the session; its failure stays as evidence, a diagnostic. The
+    /// replacement's own failure still reaches policy.
+    #[test]
+    fn a_replaced_run_s_failure_never_ends_the_replacement() {
+        let (old, output) = observer_fixture();
+        old.telemetry
+            .event(pipeline_failure("queued before the rebuild"));
+        old.telemetry.retire();
+        old.telemetry
+            .event(pipeline_failure("reported during teardown"));
+        old.telemetry.event(CandidateEvent::Disconnected);
+        old.telemetry
+            .event(CandidateEvent::CloseObserved { code: 1006 });
+        old.telemetry.event(CandidateEvent::RecoveryExhausted {
+            peer: PeerConnection::Video,
+            attempts: 3,
+        });
+        assert_eq!(lifecycle_in(&output), Vec::new());
+        let diagnostics = output
+            .lock()
+            .unwrap()
+            .events
+            .iter()
+            .filter(|event| {
+                matches!(event, CandidateEvent::Diagnostic { message }
+                    if message.contains("replaced") && !message.starts_with("app swap"))
+            })
+            .count();
+        assert_eq!(diagnostics, 5, "each dropped event is kept as evidence");
+
+        let replacement = CandidateTelemetry {
+            retired: Arc::new(AtomicBool::new(false)),
+            replaced: Arc::new(AtomicBool::new(false)),
+            displaced: Arc::new(AtomicBool::new(false)),
+            ..old.telemetry.clone()
+        };
+        replacement.event(pipeline_failure("the replacement's own"));
+        assert_eq!(
+            lifecycle_in(&output),
+            vec![pipeline_failure("the replacement's own")]
+        );
+    }
+
+    /// The signals that end this client's session whichever run carried them: a takeover by
+    /// another client (`taken_over`, `4410`), a session that is gone (`4404`), the host's `bye`
+    /// (`1000`).
+    fn session_enders() -> Vec<CandidateEvent> {
+        vec![
+            CandidateEvent::SignalingError {
+                peer: PeerConnection::Video,
+                code: Some(crate::wire::SignalingErrorCode::TakenOver),
+                message: "taken over".into(),
+            },
+            CandidateEvent::CloseObserved { code: 4410 },
+            CandidateEvent::CloseObserved { code: 4404 },
+            CandidateEvent::CloseObserved { code: 1000 },
+        ]
+    }
+
+    /// #125 review: another client took the session over while a rebuild replaced the run. The
+    /// old run's `taken_over` and `4410`, queued before the rebuild or reported while it tore
+    /// down, are about the session, not the run: they still reach policy, and the replacement
+    /// does not attach (its token would displace the client that won). Only once the replacement
+    /// is cleared to attach is a `4410` on the old socket its own doing, and fenced.
+    #[test]
+    fn a_takeover_during_a_rebuild_still_ends_the_session() {
+        let (old, output) = observer_fixture();
+        let enders = session_enders();
+        let (queued, teardown) = enders.split_at(2);
+        for event in queued {
+            old.telemetry.event(event.clone());
+        }
+        old.telemetry.retire();
+        for event in teardown {
+            old.telemetry.event(event.clone());
+        }
+        assert_eq!(lifecycle_in(&output), enders);
+        assert!(
+            !old.telemetry.clear_for_replacement(),
+            "the replacement must not displace the client that took over"
+        );
+
+        let (old, output) = observer_fixture();
+        old.telemetry.retire();
+        assert!(old.telemetry.clear_for_replacement());
+        old.telemetry
+            .event(CandidateEvent::CloseObserved { code: 4410 });
+        assert_eq!(
+            lifecycle_in(&output),
+            Vec::new(),
+            "the replacement's own attach displaced the old socket"
+        );
+    }
+
+    /// #125 review: policy records the codec a run decoded; a replaced run's must not stand for
+    /// the replacement's.
+    #[test]
+    fn a_replaced_run_s_decoded_codec_never_reaches_policy() {
+        let (old, output) = observer_fixture();
+        old.telemetry.event(CandidateEvent::DecodedCodec {
+            mime_type: "video/H264".into(),
+            h264_profile: None,
+        });
+        old.telemetry.retire();
+        old.telemetry.event(CandidateEvent::DecodedCodec {
+            mime_type: "video/H265".into(),
+            h264_profile: None,
+        });
+        assert_eq!(lifecycle_in(&output), Vec::new());
+    }
+
+    /// #125 review: frames the old run presented after the swap watch opened, before the rebuild
+    /// retired it, must not count toward the replacement's continuity either.
+    #[test]
+    fn frames_presented_before_retirement_never_satisfy_the_swap_watch() {
+        let mut candidate = GstreamerCandidate::new();
+        let runtime = observer_fixture().0.telemetry.runtime.clone();
+        let old = candidate.telemetry(&runtime);
+        candidate.observer = Some(Arc::new(CandidateObserver::new(old.clone())));
+        candidate.swap_watch = Some(SwapWatch {
+            frames_at_swap: 0,
+            negotiations_at_swap: 0,
+            observed_at: Instant::now(),
+        });
+        for _ in 1..SWAP_CONTINUITY_FRAMES {
+            old.metric(
+                MetricName::PresentIntervalMs,
+                crate::media_candidate::MeasurementSource::PresentationAdapter,
+                16.7,
+            );
+        }
+        candidate.retire_run();
+        let replacement = candidate.telemetry(&runtime);
+        replacement.metric(
+            MetricName::PresentIntervalMs,
+            crate::media_candidate::MeasurementSource::PresentationAdapter,
+            16.7,
+        );
+        assert!(
+            !candidate
+                .drain()
+                .events
+                .contains(&CandidateEvent::SwapContinuous),
+            "the old run's frames proved the swap"
+        );
+    }
+
+    /// #118: a run that is finished must not prove an app swap continuous for its replacement.
+    /// The swap verdict reads session-wide counters, and a retiring run's late presentation
+    /// intervals counted there.
+    #[test]
+    fn a_retired_run_s_frames_never_satisfy_the_swap_watch() {
+        let mut candidate = GstreamerCandidate::new();
+        let runtime = observer_fixture().0.telemetry.runtime.clone();
+        let old = candidate.telemetry(&runtime);
+        candidate.swap_watch = Some(SwapWatch {
+            frames_at_swap: 0,
+            negotiations_at_swap: 0,
+            observed_at: Instant::now(),
+        });
+        old.retire();
+        for _ in 0..SWAP_CONTINUITY_FRAMES {
+            old.metric(
+                MetricName::PresentIntervalMs,
+                crate::media_candidate::MeasurementSource::PresentationAdapter,
+                16.7,
+            );
+        }
+        assert!(
+            !candidate
+                .drain()
+                .events
+                .contains(&CandidateEvent::SwapContinuous),
+            "a retired run's frames proved the swap"
+        );
+
+        let replacement = candidate.telemetry(&runtime);
+        for _ in 0..SWAP_CONTINUITY_FRAMES {
+            replacement.metric(
+                MetricName::PresentIntervalMs,
+                crate::media_candidate::MeasurementSource::PresentationAdapter,
+                16.7,
+            );
+        }
+        assert_eq!(
+            candidate.drain().events,
+            vec![CandidateEvent::SwapContinuous]
         );
     }
 
@@ -3101,6 +3853,194 @@ pub(crate) mod tests {
         (port, frames)
     }
 
+    /// #127: a rebuild must not hide a takeover the old socket has already received. Another
+    /// device took the session over and its `4410` sits unread on this run's socket when the
+    /// rebuild stops the run. The engine's select is biased toward commands, so it handled the stop
+    /// and exited without reading the close; policy never heard of the takeover, the telemetry
+    /// queue held no session-ending signal, and `clear_for_replacement` let the rebuild attach and
+    /// displace the client that won.
+    #[test]
+    fn a_takeover_already_on_the_socket_when_a_rebuild_stops_the_run_still_ends_the_session() {
+        takeover_unread_at_rebuild_stop(vec![Message::Close(Some(
+            tokio_tungstenite::tungstenite::protocol::CloseFrame {
+                code: 4410.into(),
+                reason: "taken over".into(),
+            },
+        ))]);
+    }
+
+    /// The same, when the host's `error {code: "taken_over"}` frame (amendment 54) is what sits
+    /// unread: the driver turns it into `4410` for policy.
+    #[test]
+    fn a_taken_over_error_unread_when_a_rebuild_stops_the_run_still_ends_the_session() {
+        takeover_unread_at_rebuild_stop(vec![Message::Text(
+            r#"{"type":"error","code":"taken_over","message":"taken over"}"#.into(),
+        )]);
+    }
+
+    /// Run an engine, have the host send `frames`, and stop the run for a rebuild before it reads
+    /// them; the takeover must still reach policy and refuse the replacement.
+    fn takeover_unread_at_rebuild_stop(frames: Vec<Message>) {
+        initialize_gstreamer().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let connect_url = format!("ws://127.0.0.1:{port}/v1/signal?token=rebuild-drain-test");
+            let (command_tx, command_rx) = mpsc::unbounded_channel();
+            let output = Arc::new(Mutex::new(CandidateOutput::default()));
+            let telemetry = CandidateTelemetry {
+                output: output.clone(),
+                runtime: CandidateRuntime {
+                    surface: crate::media_candidate::NativeSurface::headless(1280, 720),
+                    clock: Arc::new(FixedClock),
+                    config: crate::media_candidate::CandidateConfig::default(),
+                },
+                observed: Arc::new(ObservedTotals::default()),
+                discarded: Arc::new(AtomicU64::new(0)),
+                retired: Arc::new(AtomicBool::new(false)),
+                replaced: Arc::new(AtomicBool::new(false)),
+                displaced: Arc::new(AtomicBool::new(false)),
+            };
+            let observer: Arc<dyn SessionObserver> = Arc::new(SilentObserver);
+            let config = crate::media_candidate::CandidateConfig {
+                trust: trust(None, true),
+                ..crate::media_candidate::CandidateConfig::default()
+            };
+            let engine = tokio::spawn(run_engine(
+                RunEngineParams {
+                    connect_url,
+                    observer,
+                    telemetry: Some(telemetry.clone()),
+                    config,
+                    reattach: false,
+                    ice_servers: Vec::new(),
+                    probe: None,
+                },
+                signaling_test_sink(),
+                command_rx,
+            ));
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut server = tokio_tungstenite::accept_async(stream).await.unwrap();
+            // The engine takes the socket in and goes idle on it.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+
+            // The rebuild retires the run and stops it as the takeover's close lands. One thread,
+            // and nothing here yields between the two, so the engine's next turn finds both the
+            // stop and the close ready.
+            telemetry.retire();
+            for frame in frames {
+                server.send(frame).await.unwrap();
+            }
+            command_tx.send(Command::StopForRebuild).unwrap();
+            let _ = tokio::time::timeout(Duration::from_secs(5), engine)
+                .await
+                .expect("the engine stops");
+
+            assert!(
+                output
+                    .lock()
+                    .unwrap()
+                    .events
+                    .contains(&CandidateEvent::CloseObserved { code: 4410 }),
+                "the takeover reaches policy"
+            );
+            assert!(
+                !telemetry.clear_for_replacement(),
+                "and the replacement does not attach over the client that won"
+            );
+        });
+    }
+
+    /// #129 review: the run already read the host's `bye` and the driver queued its close, but the
+    /// rebuild's stop won the biased select before the outbound arm sent it, and the host does not
+    /// close its own side. The drain read only the socket, found nothing, and the queued close
+    /// went with the run: policy never heard `1000`, and the replacement attached over a session
+    /// the host had ended.
+    #[test]
+    fn a_bye_already_read_when_a_rebuild_stops_the_run_still_ends_the_session() {
+        initialize_gstreamer().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let connect_url = format!("ws://127.0.0.1:{port}/v1/signal?token=rebuild-bye-test");
+            let (command_tx, command_rx) = mpsc::unbounded_channel();
+            let output = Arc::new(Mutex::new(CandidateOutput::default()));
+            let telemetry = CandidateTelemetry {
+                output: output.clone(),
+                runtime: CandidateRuntime {
+                    surface: crate::media_candidate::NativeSurface::headless(1280, 720),
+                    clock: Arc::new(FixedClock),
+                    config: crate::media_candidate::CandidateConfig::default(),
+                },
+                observed: Arc::new(ObservedTotals::default()),
+                discarded: Arc::new(AtomicU64::new(0)),
+                retired: Arc::new(AtomicBool::new(false)),
+                replaced: Arc::new(AtomicBool::new(false)),
+                displaced: Arc::new(AtomicBool::new(false)),
+            };
+            // The rebuild retires the run and stops it the moment the engine has read the `bye`:
+            // the stop is then ahead of the driver's queued close on the engine's next turn.
+            let probe = EngineProbe::new(false);
+            let stopper = telemetry.clone();
+            probe.on_driver_close(move || {
+                stopper.retire();
+                command_tx.send(Command::StopForRebuild).unwrap();
+            });
+            let observer: Arc<dyn SessionObserver> = Arc::new(SilentObserver);
+            let config = crate::media_candidate::CandidateConfig {
+                trust: trust(None, true),
+                ..crate::media_candidate::CandidateConfig::default()
+            };
+            let engine = tokio::spawn(run_engine(
+                RunEngineParams {
+                    connect_url,
+                    observer,
+                    telemetry: Some(telemetry.clone()),
+                    config,
+                    reattach: false,
+                    ice_servers: Vec::new(),
+                    probe: Some(probe),
+                },
+                signaling_test_sink(),
+                command_rx,
+            ));
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut server = tokio_tungstenite::accept_async(stream).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+
+            // The host says `bye` and keeps its side open.
+            server
+                .send(Message::Text(r#"{"type":"bye"}"#.into()))
+                .await
+                .unwrap();
+            let _ = tokio::time::timeout(Duration::from_secs(5), engine)
+                .await
+                .expect("the engine stops");
+
+            assert!(
+                output
+                    .lock()
+                    .unwrap()
+                    .events
+                    .contains(&CandidateEvent::CloseObserved { code: 1000 }),
+                "the host's bye reaches policy"
+            );
+            assert!(
+                !telemetry.clear_for_replacement(),
+                "and the replacement does not attach over a session the host ended"
+            );
+            drop(server);
+        });
+    }
+
     /// A fresh launch (`reattach: false`) is CONNECT-SPEC step 7: "DO NOT SEND ANYTHING ON
     /// OPEN". The regression this guards is real — the engine used to run an unconditional
     /// 500 ms-after-open timer that fired a `restart_ice` hint for any peer connection whose
@@ -3158,7 +4098,7 @@ pub(crate) mod tests {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         runtime.block_on(async {
             let offer_sdp = negotiable_offer(include_str!(
-                "../../../fixtures/quasar-wire/git-730d128/sdp/video-h264-abr-fec.sdp"
+                "../../../fixtures/quasar-wire/git-0914984/sdp/video-h264-abr-fec.sdp"
             ));
             let (port, frames) =
                 spawn_signal_server_with_delayed_offer(Duration::from_millis(300), offer_sdp).await;
@@ -3265,6 +4205,51 @@ pub(crate) mod tests {
                 "a reattach with no buffered offer must nudge for one on open: {seen:?}"
             );
         });
+    }
+
+    #[test]
+    fn open_restart_timer_does_not_send_second_unanswered_restart_ice() {
+        initialize_gstreamer().unwrap();
+        let (signal_tx, mut signal_rx) = mpsc::unbounded_channel();
+        let (fatal_tx, _fatal_rx) = mpsc::unbounded_channel();
+        let pipeline = PeerPipeline::base(
+            PeerConnectionId::Video,
+            signal_tx.clone(),
+            fatal_tx,
+            Arc::new(SilentObserver),
+            None,
+            crate::media_candidate::CandidateConfig::default(),
+            &[],
+        )
+        .unwrap();
+
+        // Simulate a `restart_ice` already sent on this socket and not yet answered.
+        pipeline
+            .recovery
+            .restart_unanswered
+            .store(true, Ordering::SeqCst);
+        assert!(
+            !send_open_restart_hint(PeerConnectionId::Video, &pipeline, &signal_tx, true, false)
+                .unwrap(),
+            "already-unanswered restart_ice must suppress the open-restart hint"
+        );
+        assert!(signal_rx.try_recv().is_err(), "no duplicate frame sent");
+
+        // Once the offer clears the unanswered flag, one hint may go out, and a second is blocked.
+        pipeline.recovery.offer_received();
+        assert!(
+            send_open_restart_hint(PeerConnectionId::Video, &pipeline, &signal_tx, true, false)
+                .unwrap(),
+            "first open-restart hint goes through"
+        );
+        assert!(pipeline.recovery.restart_unanswered.load(Ordering::SeqCst));
+        assert!(signal_rx.try_recv().is_ok());
+        assert!(
+            !send_open_restart_hint(PeerConnectionId::Video, &pipeline, &signal_tx, true, false)
+                .unwrap(),
+            "a second open-restart hint on the same socket is suppressed"
+        );
+        assert!(signal_rx.try_recv().is_err());
     }
 
     // Last, because it uses the helpers and `skip_without_element!` defined above.

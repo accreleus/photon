@@ -8,12 +8,12 @@
 //! frame. Nothing here decides anything: `photon::automation::scroll_trace` plans the events and
 //! judges the frames.
 
+use quasar_client_core::timing::{Duration, Instant};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use objc2_app_kit::NSView;
 use objc2_core_foundation::CGPoint;

@@ -23,12 +23,12 @@
 #   4. snapshots: every screen rendered offscreen into a temporary directory, dark (`<name>.png`)
 #      and light (`<name>-light.png`, `--all-light`; session surfaces dark in both, which the
 #      renderer asserts); the count must be the renderer's own list, each PNG 2240x1400 (a `-wNNN`
-#      fixture: NNN*2 wide, the strip at a narrower window), and every dark PNG must have its
+#      fixture: NNN*2 wide, the strip at a narrower window; `-hNNN` NNN*2 tall, a phone), and every dark PNG must have its
 #      light one. A few screens are drawn again and must be byte-identical (the encoding is
-#      deterministic). The committed set in docs/evidence/gpui-screens must be current, by byte
-#      comparison: every committed PNG byte-identical to the render, or within ±1 per channel for
-#      a screen that draws blurred glass (the renderer's glass.list: GPUs round the blur apart)
-#      (a mismatch names the file),
+#      deterministic). The committed set in docs/evidence/gpui-screens must be current: every
+#      committed PNG byte-identical to the render, or within ±1 per channel
+#      (GPUs round blurred glass and antialiasing apart, so a set drawn on another Mac still
+#      passes) (a mismatch names the file),
 #      none the renderer no longer draws, and every key screen (`photon-snapshots --list`: every
 #      screen dark, the key screens light) committed (regenerate the whole set with
 #      scripts/dev/photon-snapshots-regen.sh, never a few)
@@ -49,7 +49,7 @@
 #
 # Needs: Apple Silicon macOS, Homebrew GStreamer + libnice-gstreamer, Xcode with the Metal
 # toolchain (`xcodebuild -downloadComponent MetalToolchain`; GPUI compiles its shaders with it),
-# and the Rust toolchain CI pins (1.96.0, override with PHOTON_RUST_TOOLCHAIN).
+# and the Rust toolchain CI pins (1.100.0, override with PHOTON_RUST_TOOLCHAIN).
 set -euo pipefail
 
 # Throwaway worktrees do not need incremental caches (they roughly double a debug target dir);
@@ -59,7 +59,7 @@ export CARGO_INCREMENTAL
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SHELL_DIR="$REPO_ROOT/shells/photon"
-TOOLCHAIN="${PHOTON_RUST_TOOLCHAIN:-1.96.0}"
+TOOLCHAIN="${PHOTON_RUST_TOOLCHAIN:-1.100.0}"
 
 BUNDLE=1
 E2E=1
@@ -126,10 +126,11 @@ check_snapshots() {
         echo "ERROR: photon-snapshots wrote $count PNGs, its list has $listed" >&2
         return 1
     fi
-    local name width want
+    local name name_w width height want
     while IFS= read -r png; do
         dims="$(sips -g pixelWidth -g pixelHeight "$png" 2>/dev/null | awk '/pixel(Width|Height)/{print $2}' | paste -sd x -)"
         # A `<name>-wNNN` fixture is drawn in a window NNN points wide (snapshot.rs `window_width`),
+        # a `-hNNN` one (after any `-wNNN`, as `-phone-w852-h393`) NNN points tall (`window_height`),
         # its light file `<name>-wNNN-light` too.
         name="$(basename "$png" .png)"
         name="${name%-light}"
@@ -138,17 +139,24 @@ check_snapshots() {
             bad=1
         fi
         width=1120
-        if [[ "$name" =~ -w([0-9]+)$ ]]; then
+        height=700
+        if [[ "$name" =~ -h([0-9]+)$ ]]; then
+            height="${BASH_REMATCH[1]}"
+            name_w="${name%-h*}"
+        else
+            name_w="$name"
+        fi
+        if [[ "$name_w" =~ -w([0-9]+)$ ]]; then
             width="${BASH_REMATCH[1]}"
         fi
-        want="$((width * 2))x1400"
+        want="$((width * 2))x$((height * 2))"
         if [[ "$dims" != "$want" ]]; then
             echo "ERROR: $(basename "$png") is ${dims:-unreadable}, expected $want" >&2
             bad=1
         fi
     done < <(find "$out" -name '*.png' | sort)
     [[ "$bad" == 0 ]] || return 1
-    echo "    $count snapshots (every screen dark and light), each 1400 px tall at its window's width (2240 unless -wNNN)"
+    echo "    $count snapshots (every screen dark and light), each at its window's size x2 (2240x1400 unless -wNNN, -hNNN)"
     # The same screen drawn twice is the same file (a PNG that changes byte for byte with no
     # change to the screen would rewrite the committed set every time).
     local again="$out/again" shot
@@ -168,7 +176,8 @@ check_snapshots() {
 }
 
 # The committed set (docs/evidence/gpui-screens) is current when it is what the renderer draws now,
-# byte for byte: the renders are deterministic (the check above draws screens twice), so a view
+# byte for byte or within ±1 per channel (another GPU rounds apart): the renders are deterministic
+# (the check above draws screens twice), so a view
 # change that alters a screen shows as a mismatch, and one that alters nothing needs no commit.
 SNAPSHOT_DIR="docs/evidence/gpui-screens"
 # `$1`: the directory the full set (`--all-light`) was rendered into; `$2`: the file names the
@@ -184,10 +193,9 @@ check_committed_snapshots() {
             bad=1
         elif cmp -s "$png" "$rendered/$name"; then
             :
-        # A screen that draws blurred glass (the renderer's `glass.list`) may move by one level
-        # per channel on another GPU (README, "Screen snapshots"); every other screen is exact.
-        elif grep -qxF "$name" "$rendered/glass.list" 2>/dev/null \
-            && "$renderer" --near-pixels "$png" "$rendered/$name"; then
+        # Any screen may move by one level per channel on another GPU: blurred glass most, but
+        # plain screens' antialiasing too (README, "Screen snapshots").
+        elif "$renderer" --near-pixels "$png" "$rendered/$name"; then
             near=$((near + 1))
         else
             echo "ERROR: $SNAPSHOT_DIR/$name differs from what the renderer draws now" >&2
@@ -204,7 +212,7 @@ check_committed_snapshots() {
         echo "    regenerate snapshots: scripts/dev/photon-snapshots-regen.sh (the whole set), and commit it" >&2
         return 1
     fi
-    echo "    $SNAPSHOT_DIR: all $count committed PNGs match the render ($near glass screens within ±1 per channel, the rest byte-identical), every key screen committed"
+    echo "    $SNAPSHOT_DIR: all $count committed PNGs match the render ($near within ±1 per channel, the rest byte-identical), every key screen committed"
 }
 
 run "snapshots" check_snapshots

@@ -701,9 +701,9 @@ fn an_app_that_quits_early_fails_with_the_servers_words() {
     assert!(problem.message.contains("closed"), "{}", problem.message);
 }
 
-/// The contract: the reaper fails the session with `state_detail: host_lost`. Core ends the
-/// session with the server's words as a `Control` problem; it does not enter its own host-lost
-/// recovery for a session that has already ended.
+/// The contract: the reaper fails the session with `state_detail: host_lost` (no `failure_code`).
+/// Core reports it as a lost host with the server's words, so the shell shows its host-lost card;
+/// it does not enter its own host-lost recovery for a session that has already ended.
 #[test]
 fn a_lost_host_fails_the_session_with_the_servers_words() {
     let mut run = Run::launch(json!({"launch": "host_lost", "fail_after_ms": 500}));
@@ -717,7 +717,7 @@ fn a_lost_host_fails_the_session_with_the_servers_words() {
     );
     let state = run.player.state().clone();
     let problem = state.problem.clone().unwrap();
-    assert_eq!(problem.kind, ProblemKind::Control, "{problem:?}");
+    assert_eq!(problem.kind, ProblemKind::HostLost, "{problem:?}");
     assert_eq!(
         problem.message,
         "The host running this session stopped responding."
@@ -726,10 +726,16 @@ fn a_lost_host_fails_the_session_with_the_servers_words() {
         problem.launch_failure.is_none(),
         "it had played: {problem:?}"
     );
+    let server = problem
+        .server_failure
+        .as_ref()
+        .expect("the server's record");
+    assert_eq!(server.failure_code, None, "{problem:?}");
+    assert_eq!(server.state_detail.as_deref(), Some("host_lost"));
     assert!(
-        !run.problems.contains(&ProblemKind::HostLost),
-        "{:?}",
-        run.problems
+        !run.phases.contains(&PlaybackPhase::HostLost),
+        "no recovery for an ended session: {:?}",
+        run.phases
     );
     assert_eq!(
         Run::phase(&state),
@@ -980,6 +986,56 @@ fn the_hud_s_changes_are_logged_with_their_contract_fields() {
         logged("PATCH", "/v1/me/ui-preferences"),
         json!({"session_overlay": {"strip_position": "left"}})
     );
+}
+
+/// An in-place swap keeps the encode tail (`signaling.md`, P2-02): the session's `stream` is the
+/// launch's, whatever the new app's defaults. Big Picture streams at 60; Rally Forever's default
+/// is 120, and the swapped session still reports 60 (#107: the HUD's retry read 120 here).
+#[test]
+fn a_swap_keeps_the_launch_s_stream() {
+    const BIG_PICTURE: &str = "a0000000-0000-4000-8000-000000000014";
+    const RALLY_FOREVER: &str = "a0000000-0000-4000-8000-000000000001";
+    let fake = fake();
+    let client = raw();
+    let url = |path: &str| format!("{}{path}", fake.api());
+    let launched: serde_json::Value = client
+        .post(url("/v1/sessions"))
+        .bearer_auth(fake.token())
+        .json(&json!({ "app_id": BIG_PICTURE }))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    let stream = launched["session"]["stream"].clone();
+    assert_eq!(stream["fps"], json!(60), "{launched}");
+    let id = launched["session"]["id"].as_str().unwrap().to_owned();
+    let session = || -> serde_json::Value {
+        client
+            .get(url(&format!("/v1/sessions/{id}")))
+            .bearer_auth(fake.token())
+            .send()
+            .unwrap()
+            .json::<serde_json::Value>()
+            .unwrap()["session"]
+            .clone()
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while session()["state"] != json!("running") {
+        assert!(Instant::now() < deadline, "never running: {}", session());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let swap = client
+        .post(url(&format!("/v1/sessions/{id}/swap")))
+        .bearer_auth(fake.token())
+        .json(&json!({ "app_id": RALLY_FOREVER }))
+        .send()
+        .unwrap();
+    assert_eq!(swap.status(), 202);
+    std::thread::sleep(Duration::from_millis(1200));
+    let swapped = session();
+    assert_eq!(swapped["app_id"], json!(RALLY_FOREVER), "{swapped}");
+    // The whole stream, codec included, is the launch's.
+    assert_eq!(swapped["stream"], stream, "{swapped}");
 }
 
 // --- the Account page (U10) ---------------------------------------------------------------------

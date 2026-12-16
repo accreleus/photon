@@ -60,15 +60,19 @@ use crate::media_candidate::{
 };
 use crate::signaling::CloseCode;
 use crate::stream_health::{StreamHealth, StreamHealthAggregator};
+use crate::sync::Mutex;
+use crate::timing::{Duration, Instant};
 use crate::wire::SignalingErrorCode;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, MutexGuard, PoisonError};
 use uuid::Uuid;
 
 mod account;
+mod legacy_lifecycle;
+pub mod lifecycle;
+mod settings;
 mod shell_rules;
 pub use account::PasswordChangeError;
 pub use account::{
@@ -80,6 +84,14 @@ pub use account::{
     SessionOverlayPreferences, SessionVerdict, SteamDialogs, StorageItem, StripAutoHide,
     StripItems, StripPosition, StripPreset, UiPreferences, UiPreferencesEdit, UserProfile,
     VerdictFalsifier,
+};
+use legacy_lifecycle::LegacyReveal;
+use lifecycle::SwapSignal;
+pub use lifecycle::{SessionEndReason, SessionLifecycle, SwapRefusal};
+pub use settings::{
+    BoundValue, DescribedSettings, DescriptorError, FieldKind, RegionInputField, SettingBinding,
+    SettingValue, SettingsDescriptor, SettingsEditError, SettingsField, SettingsGroup,
+    SettingsOption,
 };
 pub use shell_rules::{
     can_start_sessions, AfterSignIn, HostHold, PacingArm, PacingKey, PlayerScreen, PresentPacing,
@@ -114,6 +126,12 @@ const SIGNALING_REATTACH_BUDGET_MS: u64 = 120_000;
 /// again. The host's bound is amendment 27's "6 in 60 s" per PeerConnection (`signaling.md`,
 /// amendment 42), so a full window guarantees the next answer is counted against a fresh one.
 const TAKEOVER_RATE_LIMIT_BACKOFF_MS: u64 = 60_000;
+/// Base delay before policy retries an exhausted audio peer connection with a fresh `restart_ice`.
+const AUDIO_RETRY_BACKOFF_MS: u64 = 15_000;
+/// Maximum number of delayed audio `restart_ice` retries policy schedules after audio exhaustion.
+const MAX_AUDIO_RETRIES: u8 = 3;
+/// Informational warning shown while the session continues on healthy video without audio.
+const AUDIO_LOST_MESSAGE: &str = "the audio connection failed; continuing without sound";
 /// How many times a failing teardown is retried before the engine instance is abandoned.
 const MAX_CLEANUP_ATTEMPTS: u8 = 3;
 /// How long [`Player::attach_if_possible`] waits for a shell to call [`Player::attach_surface`]
@@ -1053,6 +1071,11 @@ pub struct ActiveSession {
     pub microphone_available: bool,
     /// How far the launch has come, signal by signal, for a shell's loader (U7).
     pub progress: LaunchProgress,
+    /// The app a Switch game this player asked for is going to, from the request until the swap
+    /// is over (completed, refused, rolled back or abandoned). The phase alone cannot say so: it
+    /// reads `Playing` again at the next status poll while the old app plays on, and a switcher
+    /// reading only the phase took that for a switch that did not happen (#32).
+    pub swap_target: Option<Uuid>,
 }
 
 /// What a launch has reached on its way to the first frame, from real signals only: the engine's
@@ -1074,12 +1097,22 @@ pub struct LaunchProgress {
     pub host_assigned: bool,
     /// The server's state is `running`. Sticky once seen.
     pub server_running: bool,
-    /// The app is launched but has not presented (`app_launch_state: starting`, or a `running`
-    /// record whose `state_detail` is `app booting`). From the latest record.
+    /// The app is launched but may not be shown yet ([`RecordLaunch::app_booting`]: the typed
+    /// `launch_phase: booting`, or an older server's `app booting`). From the latest record.
     pub app_booting: bool,
     /// Steam's shader progress while the app boots (amendment 39), 0-100. Only while booting and
     /// only for the one step the contract defines (`shaders`).
     pub shader_percent: Option<u8>,
+    /// The server lets the client show the stream: what a loader waits for before it reveals the
+    /// stream, instead of the engine's first frame (which may be the compositor's own frame
+    /// before the app draws). It does not mean the game is running (the server also reveals when
+    /// the launch needs the user, at a reveal cap, and at its deadline). Set, once and for good,
+    /// by the first record with `ready_to_reveal: true`. On an older server (`legacy_lifecycle`)
+    /// by the first `running` record that is not booting: `app presented`, or (fail-open, as the
+    /// web client) a running session that never said `app booting` at all; after a `swapping`
+    /// record only the swap's end; and when the app has kept the stream waiting
+    /// [`APP_PRESENT_REVEAL_MAX`] since the session first ran.
+    pub app_presented: bool,
     /// A refused launch the player is retrying on its own clock (`capacity_exhausted` and the
     /// other paced refusals): what was refused and when the next attempt goes.
     pub retry: Option<LaunchWait>,
@@ -1090,6 +1123,10 @@ pub struct LaunchProgress {
     /// recovery `Reattach`), 0 before the first. A shell re-arms what the engine may have lost
     /// on a reattach (present pacing, `PacingKey`) even when the phase reads the same.
     pub attaches: u64,
+    /// The latest applied record's typed lifecycle (amendment 108): the launch phase, the reveal,
+    /// `needs_user`, the last swap and the server's budgets. Not a flag: it follows every applied
+    /// record. `None` while the server is older than the amendment (or before the first record).
+    pub lifecycle: Option<SessionLifecycle>,
 }
 
 /// A launch waiting out a refusal before it is sent again.
@@ -1346,12 +1383,27 @@ const HEALTH_FLUSH_BACKOFF_MAX_MS: u64 = 60_000;
 /// it just gets the time a real cold start takes first.
 const BOOT_GRACE: Duration = Duration::from_secs(90);
 
+/// How long after the session first runs a booting app may hold the reveal
+/// (`QUASAR_APP_PRESENT_REVEAL_MAX_MS` in the web client, #484 §3.3). Past it [`LaunchProgress::app_presented`] is set anyway: a stuck loader
+/// must be impossible. Independent of the server's own boot watchdog
+/// (`QUASAR_APP_BOOT_TIMEOUT_SECS`, 300 s by default), which fails the session instead.
+pub const APP_PRESENT_REVEAL_MAX: Duration = Duration::from_secs(180);
+
 /// One peer waiting out the host's `takeover_rate_limited` window (amendment 42, ACC-40).
 #[derive(Debug, Clone, Copy)]
 struct TakeoverRetry {
     /// Monotonic ms at which policy asks for the peer's offer again; `None` once it has asked.
     due_at_ms: Option<u64>,
     /// Refusals so far, bounded by [`MAX_REATTACH_ATTEMPTS`].
+    attempts: u8,
+}
+
+/// Delayed audio `restart_ice` retry after audio ICE exhaustion.
+#[derive(Debug, Clone, Copy)]
+struct AudioRetry {
+    /// Monotonic ms at which policy asks for a fresh audio offer; `None` once asked or stopped.
+    due_at_ms: Option<u64>,
+    /// Delayed retries scheduled so far, bounded by [`MAX_AUDIO_RETRIES`].
     attempts: u8,
 }
 
@@ -1780,27 +1832,16 @@ pub struct SessionRecord {
 /// The launch-progress and failure fields of a session record a shell's loader shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RecordLaunch {
-    /// `app_launch_state: starting`, or `running` with `state_detail: app booting`.
+    /// The app of the current generation runs and may not be shown yet: `launch_phase: booting`,
+    /// or on an older server `app_launch_state: starting` or `running` with `app booting`.
     pub app_booting: bool,
     /// `launch_progress` at step `shaders`, 0-100, only while the app boots.
     pub shader_percent: Option<u8>,
     pub failure_code: Option<String>,
     pub app_log_tail: Option<String>,
-}
-
-/// Why the control plane ended a session, as far as the protocol says.
-///
-/// Neither value is a failure, so neither raises a problem: the player returns to the library as
-/// it does after any stop. The protocol keeps the two on different fields, and so does this type's
-/// derivation in `project_session`: `stop_reason` is a closed set holding only
-/// `entitlement_revoked` (amendment 24); a title that exits is `app_launch_state: game_exited` on
-/// a session that ends `stopped` (the 2026-08-02 game-exit amendment), not a `stop_reason`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SessionEndReason {
-    /// `app_launch_state: game_exited` — the game the user was playing quit. A normal end.
-    GameExited,
-    /// `stop_reason: entitlement_revoked` — the user lost access to the app mid-session.
-    EntitlementRevoked,
+    /// The server's typed lifecycle (amendment 108); `None` from an older server, whose record
+    /// core reads through its legacy rules (`legacy_lifecycle`).
+    pub lifecycle: Option<SessionLifecycle>,
 }
 
 /// What a launch asks for. A struct rather than a parameter list so adding a launch knob does not
@@ -1845,12 +1886,46 @@ impl LaunchIntent {
         if self.pyrowave {
             request.pyrowave = Some(true);
         }
+        request.transport = launch_transport(
+            cfg!(target_family = "wasm"),
+            crate::capability::browser_webtransport(),
+        );
         request
+    }
+}
+
+/// The launch request's `transport` (`control-api.md` §The launch profile's `transport`).
+///
+/// The browser build (`browser`) asks for what it plays: WebTransport while its developer switch
+/// claims it (`claimed`, as the web client's `?transport=webtransport`), WebRTC otherwise, so a
+/// `webtransport` profile or instance default does not plan a WebTransport session for a page
+/// that cannot play one (the contract: wanted "when the profile is `webtransport` and the request
+/// is not `"webrtc"`"). Its probe is what stops PyroWave's own route there: no `webtransport` key,
+/// so `device_no_webtransport`. A native build sends none: it claims WebTransport only when it
+/// plays it, and the server judges that from its own report.
+fn launch_transport(browser: bool, claimed: bool) -> Option<crate::api::TransportPreference> {
+    match (browser, claimed) {
+        (true, true) => Some(crate::api::TransportPreference::Webtransport),
+        (true, false) => Some(crate::api::TransportPreference::Webrtc),
+        (false, _) => None,
     }
 }
 
 /// How long the server treats a posted device probe as current. A launch older than this re-posts.
 const CAPABILITY_REPORT_MAX_AGE_MS: u64 = 10 * 60 * 1000;
+
+/// The browser build shares its device row with the web app (the same token, the same
+/// `device_key`), which posts its own report whenever it loads; the server plans a launch from
+/// whichever was posted last. So the browser build posts its own again before every launch.
+const REPORT_BEFORE_EVERY_LAUNCH: bool = cfg!(target_family = "wasm");
+
+/// Whether a launch re-posts the capability report first: always when `every_launch`, else once
+/// the last post (`posted_at`, monotonic ms; `None`, never stored) is older than the server's
+/// window.
+fn capability_report_due(posted_at: Option<u64>, now_ms: u64, every_launch: bool) -> bool {
+    every_launch
+        || posted_at.is_none_or(|at| now_ms.saturating_sub(at) > CAPABILITY_REPORT_MAX_AGE_MS)
+}
 
 /// How soon a capability POST that did not store is tried again before the launch options load.
 /// The server allows a burst of five a user, one more every ten seconds.
@@ -2337,6 +2412,11 @@ pub trait ControlPlane: Send {
         _patch: &RegionInputPatch,
     ) -> Result<RegionInput, ControlFailure> {
         Err(unsupported_route("PATCH /v1/me/region-input"))
+    }
+    /// `GET /v1/settings/descriptor` (amendment 109), as raw JSON for the player to read
+    /// leniently. `Ok(None)` is the older server's `404`: it describes nothing.
+    fn load_settings_descriptor(&mut self) -> Result<Option<serde_json::Value>, ControlFailure> {
+        Err(unsupported_route("GET /v1/settings/descriptor"))
     }
     /// `GET /v1/me/profile-preferences`.
     fn load_profile_preferences(&mut self) -> Result<ProfilePreferences, ControlFailure> {
@@ -2844,6 +2924,12 @@ pub struct Player {
     media_attached: bool,
     /// The engine has reported a presentable stream.
     media_ready: bool,
+    /// The older server's reveal gate and its clock (`legacy_lifecycle`); idle for a server with
+    /// typed lifecycle fields.
+    legacy_reveal: LegacyReveal,
+    /// The session id and `revision` of the last typed record applied: a record with a lower
+    /// revision for the same session is stale and dropped (amendment 108).
+    held_revision: Option<(Uuid, u64)>,
     decoded_codec_mime_type: Option<String>,
     decoded_h264_profile: Option<String>,
     current_stream_profile_id: Option<String>,
@@ -2870,6 +2956,11 @@ pub struct Player {
     /// host for nothing ([`ReattachMode::InPlace`]). Cleared by anything that says the media path
     /// itself needs help, which makes the next replacement socket request offers instead.
     signaling_only_recovery: bool,
+    /// The engine's in-place ICE ladder ran out (`RecoveryExhausted`) and no re-attach has
+    /// played since: its peer connections cannot be repaired, so the next replacement socket
+    /// comes with new ones ([`ReattachMode::Rebuild`], `signaling.md` "PeerConnection loss",
+    /// #49). Cleared when a re-attach plays (`Reattached`, `Recovered`) and per session.
+    peer_connections_lost: bool,
     /// The engine has reported ICE trouble (`Interrupted`, `RecoveryAttempt`) and not yet that the
     /// media path recovered. Tracked apart from the phase because the session poll walks a
     /// `Reconnecting` session back to `Playing` while the engine is still restarting ICE. A
@@ -2980,8 +3071,22 @@ pub struct Player {
     swap_announced: bool,
     /// The app playing when the swap was asked for.
     swap_from: Option<Uuid>,
-    /// A record has shown the server acting on the swap (`state_detail: swapping`).
+    /// A record has shown the server acting on the swap (`last_swap.outcome: in_progress`, or an
+    /// older server's `state_detail: swapping`).
     swap_seen_swapping: bool,
+    /// The latest swap's id when this swap was asked for (`None` before any): the first
+    /// `last_swap` with another id is this swap.
+    swap_fence: Option<Uuid>,
+    /// The problem a transient control failure raised while a session runs, while it is still
+    /// the one shown: a failed status poll (#38) or a failed signaling mint during a re-attach
+    /// (#67), say a `503` while the control plane restarts. The first status poll that answers
+    /// while the stream plays clears it: the control plane is back and the session plays on, so
+    /// the problem is stale. While a re-attach is still pending it stays up.
+    transient_problem: Option<PlayerProblem>,
+    /// The recoverable `HostLost` problem [`Self::begin_host_lost`] raised while recovery tries
+    /// to re-attach (#136). Withdrawn when recovery brings the session back to `Playing`, and
+    /// forgotten if any other problem replaces it or a fresh session starts.
+    host_lost_problem: Option<PlayerProblem>,
     /// The mic setting the current session was launched with.
     launch_microphone: bool,
     /// Set by `reattach_to` to the intent a fresh launch of the same app would use, cleared the
@@ -3043,6 +3148,12 @@ pub struct Player {
     has_device_key: bool,
     /// Per peer (`[video, audio]`), a `takeover_rate_limited` window being waited out (ACC-40).
     takeover_retry: [Option<TakeoverRetry>; 2],
+    /// The audio peer connection exhausted its ICE recovery while healthy video kept playing.
+    /// Cleared when audio connects/recovers again; ensures the next reattach asks for an audio
+    /// offer too.
+    audio_lost: bool,
+    /// Bounded delayed audio `restart_ice` retry scheduled after audio exhaustion.
+    audio_retry: Option<AudioRetry>,
     /// The last video answer this client sent declined the video section (port 0 or
     /// `a=inactive`). Amendment 42: what tells a codec this device cannot decode apart from an
     /// answer the host could not apply.
@@ -3054,6 +3165,11 @@ pub struct Player {
     /// Peer connections the engine has reported connected this attach. Both must be up before
     /// the launch is waiting on a frame rather than on negotiation.
     peers_connected: BTreeSet<PeerConnection>,
+    /// The engine has reported a decode sample (`DecodeMs` or `FrameAgeMs`) since this attach
+    /// began. Cleared wherever `peers_connected` is, so a reattach never counts the previous
+    /// attach's frames. `stream_health` keeps a ten-second window across a reattach, so it
+    /// cannot answer this on its own (#126).
+    decoded_this_attach: bool,
     /// Video codecs this device told the server it can decode, retained from the capability
     /// report so an offer naming something else can be refused loudly (NCR-11).
     ///
@@ -3142,6 +3258,8 @@ impl Player {
             stream_audio_applied: None,
             media_attached: false,
             media_ready: false,
+            legacy_reveal: LegacyReveal::default(),
+            held_revision: None,
             decoded_codec_mime_type: None,
             decoded_h264_profile: None,
             current_stream_profile_id: None,
@@ -3153,6 +3271,7 @@ impl Player {
             report_failed_at_ms: None,
             report_stored: false,
             signaling_only_recovery: false,
+            peer_connections_lost: false,
             media_recovery_in_flight: [false; 2],
             signaling_episodes: 0,
             signaling_episode_open: false,
@@ -3193,6 +3312,9 @@ impl Player {
             swap_announced: false,
             swap_from: None,
             swap_seen_swapping: false,
+            swap_fence: None,
+            transient_problem: None,
+            host_lost_problem: None,
             launch_microphone: false,
             reattach_relaunch: None,
             rejoin_only: false,
@@ -3216,9 +3338,12 @@ impl Player {
             server_base_url: None,
             has_device_key: false,
             takeover_retry: [None; 2],
+            audio_lost: false,
+            audio_retry: None,
             video_answer_declined: false,
             problem_is_informational: false,
             peers_connected: BTreeSet::new(),
+            decoded_this_attach: false,
             decodable: None,
             decode_heights: [0; 3],
             event_observer: None,
@@ -3279,9 +3404,9 @@ impl Player {
 
     /// Opt into the surface-attach wait (see [`SURFACE_ATTACH_GRACE_MS`]).
     ///
-    /// For a real shell only: `FfiPlayer` calls this, because its `runtime.surface` at
-    /// construction is a placeholder the shell has not had a chance to replace yet (`PlayView`
-    /// mounts only after `dispatch(Launch)` publishes the session this same call is issuing).
+    /// For a real shell only: it calls this, because the `runtime.surface` at construction is a
+    /// placeholder the shell has not had a chance to replace yet (the picture mounts only after
+    /// `dispatch(Launch)` publishes the session this same call is issuing).
     /// `quasar-harness` and every other caller that builds a `Player` directly must not call
     /// this — they hand `Player::new` an already-decided, deliberately headless
     /// `NativeSurface::headless(width, height)` at construction (real dimensions, not the `(1,
@@ -3612,7 +3737,10 @@ impl Player {
                 self.publish_stream_health();
             }
             PlayerAction::FocusLost => self.release_held_input(),
-            PlayerAction::DismissProblem => self.state.problem = None,
+            PlayerAction::DismissProblem => {
+                self.state.problem = None;
+                self.host_lost_problem = None;
+            }
             PlayerAction::BuildDiagnostics => self.build_diagnostics(),
             PlayerAction::Cancel | PlayerAction::Stop => self.stop(),
             PlayerAction::Detach => self.detach(),
@@ -3910,7 +4038,7 @@ impl Player {
                         return self.record_control_failure(ControlFailure::Incompatible {
                             message: format!(
                                 "Quasar requires Photon {minimum} or newer; this build is {}",
-                                crate::CLIENT_VERSION
+                                crate::CLIENT_BUILD_VERSION
                             ),
                             min_client_version: Some(minimum.to_string()),
                             latest_client_version: result.latest_client_version.clone(),
@@ -3924,7 +4052,7 @@ impl Player {
                         (version_is_older(crate::CLIENT_VERSION, latest) == Some(true)).then(|| {
                             format!(
                                 "Photon {latest} is available; this build is {}",
-                                crate::CLIENT_VERSION
+                                crate::CLIENT_BUILD_VERSION
                             )
                         })
                     });
@@ -4397,6 +4525,8 @@ impl Player {
         // numbered like one, so a shell tells it apart from the session it replaces even when
         // both are the same server session (a takeover taken back).
         self.launches_started += 1;
+        self.legacy_reveal = LegacyReveal::default();
+        self.held_revision = None;
         self.state.session = Some(ActiveSession {
             id: None,
             app_id: record.app_id,
@@ -4419,6 +4549,7 @@ impl Player {
             },
             decoded_codec: None,
             transport_fallback: None,
+            swap_target: None,
         });
         self.set_session_id(record.id);
         match self.control.mint_signaling(session_id) {
@@ -4478,15 +4609,13 @@ impl Player {
         let Some((capabilities, posted_at)) = self.last_report.clone() else {
             return;
         };
-        let stale = posted_at.is_none_or(|at| {
-            self.now_monotonic_ms.saturating_sub(at) > CAPABILITY_REPORT_MAX_AGE_MS
-        });
-        if !stale {
+        if !capability_report_due(posted_at, self.now_monotonic_ms, REPORT_BEFORE_EVERY_LAUNCH) {
             return;
         }
         // The server stamps `measured_at` when it stores the probe, so network figures measured
         // at login would look fresh to Auto's window. Send none rather than stale ones.
-        if let Err(error) = self.post_capabilities(&capabilities.without_network_measurements()) {
+        let report = capabilities.without_network_measurements();
+        if let Err(error) = self.post_capabilities(&report) {
             if matches!(error, ControlFailure::NoDeviceKey) {
                 self.note_capability_report_unaddressable();
                 return;
@@ -4494,6 +4623,11 @@ impl Player {
             crate::log_line!(
                 "player: capability report refresh before launch failed, launching on the old one: {error:?}"
             );
+            // Not lost: posted again before the launch options are next loaded. The browser build
+            // still launches safely meanwhile: it asks for WebRTC (`launch_transport`).
+            if self.unstored_report.is_none() {
+                self.unstored_report = Some(report);
+            }
         }
     }
 
@@ -4647,6 +4781,8 @@ impl Player {
         self.last_launch_outcome = None;
         self.state.session_end_reason = None;
         self.takeover_retry = [None; 2];
+        self.audio_lost = false;
+        self.audio_retry = None;
         self.video_answer_declined = false;
         // Names the state the next user-reported failure will otherwise have to be guessed from:
         // which surface `reset_media_runtime` is about to discard, and whether there was a
@@ -4664,6 +4800,8 @@ impl Player {
         self.cancel.reset();
         self.launch_microphone = intent.microphone;
         self.launches_started += 1;
+        self.legacy_reveal = LegacyReveal::default();
+        self.held_revision = None;
         self.state.session = Some(ActiveSession {
             id: None,
             app_id: intent.app_id,
@@ -4686,6 +4824,7 @@ impl Player {
             },
             decoded_codec: None,
             transport_fallback: None,
+            swap_target: None,
         });
         self.submit_launch(&intent);
     }
@@ -4952,8 +5091,18 @@ impl Player {
             Ok(()) => {
                 self.swap_from = self.state.session.as_ref().map(|session| session.app_id);
                 self.swapping_to = Some(app_id);
+                if let Some(session) = self.state.session.as_mut() {
+                    session.swap_target = Some(app_id);
+                }
                 self.swap_announced = false;
                 self.swap_seen_swapping = false;
+                self.swap_fence = self
+                    .state
+                    .session
+                    .as_ref()
+                    .and_then(|session| session.progress.lifecycle.as_ref())
+                    .and_then(|lifecycle| lifecycle.last_swap)
+                    .map(|swap| swap.swap_id);
                 self.apply_playback_event(PlaybackEvent::SwapStarted);
             }
             Err(error) => self.record_control_failure(error),
@@ -5054,6 +5203,7 @@ impl Player {
         // Before the id check: a launch the server never acknowledged is exactly the case the
         // admission deadline exists for, and it has no session id to poll with.
         self.advance_launch_watchdog();
+        self.advance_app_present_cap();
         if self
             .state
             .session
@@ -5070,8 +5220,32 @@ impl Player {
         };
 
         match self.control.session(session_id) {
-            Ok(record) => self.apply_server_record(record),
-            Err(error) => self.record_control_failure(error),
+            Ok(record) => {
+                // Only once the stream plays again: while a re-attach is still pending, an
+                // answered poll does not mean the next mint will work (#67).
+                if self.is_playing()
+                    && self
+                        .transient_problem
+                        .take()
+                        .is_some_and(|raised| self.state.problem.as_ref() == Some(&raised))
+                {
+                    self.state.problem = None;
+                }
+                self.apply_server_record(record);
+            }
+            Err(error) => {
+                let transient = matches!(
+                    error,
+                    ControlFailure::Other {
+                        retryable: true,
+                        ..
+                    }
+                );
+                self.record_control_failure(error);
+                if transient {
+                    self.transient_problem = self.state.problem.clone();
+                }
+            }
         }
         if self.session_is_terminal() {
             self.shutdown_media();
@@ -5091,6 +5265,7 @@ impl Player {
         self.advance_launch_watchdog();
         self.advance_recovery();
         self.advance_takeover_retries();
+        self.advance_audio_retries();
         self.flush_health(false);
         self.flush_trace_events(TraceFlush::Due);
     }
@@ -5122,6 +5297,17 @@ impl Player {
         // the FFI boundary. Dropping these samples is what left the HUD unable to say anything
         // about how the stream was behaving (#101).
         self.stream_health.ingest(&output.metrics);
+        if self.session_is_live()
+            && output.metrics.iter().any(|sample| {
+                matches!(
+                    sample.name,
+                    crate::media_candidate::MetricName::DecodeMs
+                        | crate::media_candidate::MetricName::FrameAgeMs
+                ) && sample.value.is_finite()
+            })
+        {
+            self.decoded_this_attach = true;
+        }
         for sample in &output.metrics {
             if sample.name == crate::media_candidate::MetricName::PresentIntervalMs
                 && sample.value.is_finite()
@@ -5385,6 +5571,7 @@ impl Player {
                     return;
                 }
                 self.media_ready = true;
+                self.peer_connections_lost = false;
                 self.note_progress(|progress| progress.first_frame = true);
                 // The definitive "this session played" signal, recorded here rather than inferred
                 // from a heartbeat happening to land while the phase is Playing. Everything after
@@ -5411,14 +5598,22 @@ impl Player {
                     }) =>
             {
                 self.media_recovery_in_flight[peer_slot(peer)] = false;
+                if peer == PeerConnection::Audio {
+                    self.audio_restored();
+                }
             }
             CandidateEvent::Recovered { peer } => {
                 self.media_recovery_in_flight[peer_slot(peer)] = false;
                 self.takeover_retry_succeeded(peer);
-                self.media_attached = true;
-                self.clear_recovery_budget();
-                if self.media_ready {
-                    self.apply_playback_event(PlaybackEvent::Ready);
+                if peer == PeerConnection::Video {
+                    self.peer_connections_lost = false;
+                    self.media_attached = true;
+                    self.clear_recovery_budget();
+                    if self.media_ready {
+                        self.apply_playback_event(PlaybackEvent::Ready);
+                    }
+                } else {
+                    self.audio_restored();
                 }
             }
             CandidateEvent::Reattached => {
@@ -5428,6 +5623,8 @@ impl Player {
                 let video_kept = self.signaling_episode_open
                     && !self.media_recovery_in_flight[peer_slot(PeerConnection::Video)];
                 self.signaling_came_back();
+                // The re-attach plays, on rebuilt peer connections or kept ones.
+                self.peer_connections_lost = false;
                 // `Reattached` speaks for the video peer (its socket is up and its frames arrive).
                 // An audio peer that was asked for an offer is done when it reports `Recovered`
                 // or `PeerConnected`, not before.
@@ -5444,18 +5641,21 @@ impl Player {
                 }
             }
             // A transient ICE blip on an engine that does not run its own restart ladder: the
-            // PeerConnection is alive, so recover in place.
+            // PeerConnection is alive, so recover in place. Only the video peer drives the
+            // session's playback phase; audio restarts quietly without interrupting healthy video.
             CandidateEvent::Interrupted { peer } => {
-                self.signaling_only_recovery = false;
                 self.media_recovery_in_flight[peer_slot(peer)] = true;
-                self.apply_playback_event(PlaybackEvent::Interrupted);
+                if peer == PeerConnection::Video {
+                    self.signaling_only_recovery = false;
+                    self.apply_playback_event(PlaybackEvent::Interrupted);
+                }
                 self.request_ice_restart(peer);
             }
             // An engine that *does* own the mechanical ladder reports each attempt instead. The
             // cheap path is already running, so policy only reflects it in the phase — issuing a
-            // second `RestartIce` here would race the one in flight.
+            // second `RestartIce` here would race the one in flight. Only the video peer changes
+            // the playback phase; audio attempts are recorded without interrupting video.
             CandidateEvent::RecoveryAttempt { peer, attempt } => {
-                self.signaling_only_recovery = false;
                 self.media_recovery_in_flight[peer_slot(peer)] = true;
                 self.diagnostics.record_recovery(RecoveryRecord {
                     at_monotonic_ms: self.now_monotonic_ms,
@@ -5463,11 +5663,14 @@ impl Player {
                     attempt,
                     exhausted: false,
                 });
-                self.apply_playback_event(PlaybackEvent::Interrupted);
+                if peer == PeerConnection::Video {
+                    self.signaling_only_recovery = false;
+                    self.apply_playback_event(PlaybackEvent::Interrupted);
+                }
             }
-            // The engine spent its whole in-place budget. That is the handoff point: the expensive
-            // ladder (fresh token, `Reattach`) is policy's, and the engine has stopped rather than
-            // re-minting behind our back.
+            // The engine spent its whole in-place budget. Only the video peer triggers a full drop
+            // and peer-connection rebuild (#49); an exhausted audio peer is recorded and surfaced
+            // as a non-fatal problem so healthy video keeps playing.
             CandidateEvent::RecoveryExhausted { peer, attempts } => {
                 self.diagnostics.record_recovery(RecoveryRecord {
                     at_monotonic_ms: self.now_monotonic_ms,
@@ -5475,7 +5678,32 @@ impl Player {
                     attempt: attempts,
                     exhausted: true,
                 });
-                self.begin_full_drop()
+                if peer == PeerConnection::Video {
+                    self.peer_connections_lost = true;
+                    self.begin_full_drop();
+                } else {
+                    self.media_recovery_in_flight[peer_slot(peer)] = false;
+                    self.audio_lost = true;
+                    let attempts = self.audio_retry.map_or(0, |retry| retry.attempts);
+                    if self
+                        .audio_retry
+                        .is_none_or(|retry| retry.due_at_ms.is_none())
+                        && attempts < MAX_AUDIO_RETRIES
+                    {
+                        let delay = AUDIO_RETRY_BACKOFF_MS.saturating_mul(1u64 << attempts.min(2));
+                        self.audio_retry = Some(AudioRetry {
+                            due_at_ms: Some(self.now_monotonic_ms.saturating_add(delay)),
+                            attempts: attempts.saturating_add(1),
+                        });
+                    }
+                    if self.problem_slot_free() {
+                        self.set_informational_problem(PlayerProblem::new(
+                            ProblemKind::Media,
+                            AUDIO_LOST_MESSAGE,
+                            true,
+                        ));
+                    }
+                }
             }
             CandidateEvent::Disconnected => self.begin_full_drop(),
             // A close that trails the end of the session (the socket dropping after `taken_over`
@@ -5605,7 +5833,12 @@ impl Player {
                 self.takeover_retry_succeeded(peer);
                 self.peers_connected.insert(peer);
                 if peer == PeerConnection::Video {
+                    if self.media_attached {
+                        self.peer_connections_lost = false;
+                    }
                     self.note_progress(|progress| progress.peer_connected = true);
+                } else {
+                    self.audio_restored();
                 }
                 self.reconcile_first_frame_wait();
             }
@@ -5692,6 +5925,25 @@ impl Player {
             } else {
                 LaunchStage::Decode
             }),
+            // An ICE interruption before the first frame (#110) moves the launch here, and a
+            // `Recovered` with no frame leaves it here: nothing in policy moves it on. It is still
+            // the launch, waiting on the stage it was on, so that stage stays the one timed and
+            // its clock keeps running through the flip instead of restarting. After the first
+            // frame this is recovery, not a launch, and has no launch deadline.
+            //
+            // The stage still advances as `WaitingForFirstFrame` would (#126): once both peers
+            // of this attach are connected and this attach has decoded frames, the launch moves
+            // on to presentation with that stage's own budget, rather than failing at a decode
+            // stage it has got past. Both conditions are this attach's own: a peer still
+            // negotiating keeps the launch in signaling, and samples from an earlier attach do
+            // not count. It never moves back.
+            PlaybackPhase::Reconnecting if !self.watchdog.ever_played => Some(
+                if self.peers_connected.len() >= 2 && self.frames_are_decoding() {
+                    LaunchStage::Presentation
+                } else {
+                    self.watchdog.last_stage.unwrap_or(LaunchStage::Signaling)
+                },
+            ),
             _ => None,
         }
     }
@@ -5701,7 +5953,13 @@ impl Player {
     /// This is the whole basis for telling a decode failure from a presentation failure: a
     /// `DecodeMs` or `FrameAgeMs` sample means frames are arriving and being decoded, so a
     /// missing first frame is the render path's fault, not the decoder's.
+    ///
+    /// Only this attach's samples count (#126): `stream_health`'s window spans a reattach, and a
+    /// sample the previous attach decoded says nothing about whether this one is.
     fn frames_are_decoding(&self) -> bool {
+        if !self.decoded_this_attach {
+            return false;
+        }
         let health = self.stream_health.summarize(None);
         health.decode_ms.is_some() || health.frame_age_p95_ms.is_some()
     }
@@ -5819,15 +6077,27 @@ impl Player {
                 return;
             }
         }
+        // A 401 seen during the launch (#109) is why it never came up, and the only cure is to
+        // sign in again. It stays the reason shown, not retryable, rather than the stall it
+        // caused being reported as something another attempt could fix.
+        let sign_in = self
+            .state
+            .problem
+            .clone()
+            .filter(|problem| problem.kind == ProblemKind::Authentication);
         // A launch held up by a takeover refusal (amendment 42) ends here without releasing the
         // session, which "keeps running": the host refused this device's peer, not the session.
         if self.takeover_retry.iter().any(Option::is_some) {
             self.watchdog.fired = true;
-            let mut problem = PlayerProblem::new(
-                ProblemKind::TakeoverRateLimited,
-                format!("{detail} after the host refused to hand the stream over to this device"),
-                true,
-            );
+            let mut problem = sign_in.unwrap_or_else(|| {
+                PlayerProblem::new(
+                    ProblemKind::TakeoverRateLimited,
+                    format!(
+                        "{detail} after the host refused to hand the stream over to this device"
+                    ),
+                    true,
+                )
+            });
             problem.launch_failure = Some(LaunchFailure {
                 stage,
                 detail,
@@ -5835,9 +6105,27 @@ impl Player {
             });
             return self.end_stream_locally(problem);
         }
-        // A watchdog timeout: a different host, a settled queue or a transient stall could all
-        // make the next attempt work.
-        self.fail_launch(stage, detail, true);
+        let Some(mut sign_in) = sign_in else {
+            // A watchdog timeout: a different host, a settled queue or a transient stall could
+            // all make the next attempt work.
+            return self.fail_launch(stage, detail, true);
+        };
+        self.fail_launch(stage, detail, false);
+        // The teardown published its own launch failure over the 401. Put the 401 back, carrying
+        // the stage attribution, unless the release raised update-required: that one is the
+        // actionable cause (see `fail_launch_with_kind`).
+        if let Some(failed) = self
+            .state
+            .problem
+            .as_ref()
+            .filter(|problem| problem.kind != ProblemKind::Compatibility)
+        {
+            sign_in.launch_failure = failed.launch_failure.clone();
+            if self.release_retry_note {
+                sign_in.message.push_str(RELEASE_RETRY_NOTE);
+            }
+            self.set_problem(sign_in);
+        }
     }
 
     /// End the launch with a stage-attributed failure, releasing the server slot.
@@ -6223,6 +6511,42 @@ impl Player {
         }
     }
 
+    /// Retry a lost audio peer connection after its backoff window has elapsed, respecting one
+    /// unanswered restart per connection per socket.
+    fn advance_audio_retries(&mut self) {
+        if !self.media_attached || !self.session_phase_is_live() || !self.audio_lost {
+            return;
+        }
+        let due = self
+            .audio_retry
+            .and_then(|retry| retry.due_at_ms)
+            .is_some_and(|at| self.now_monotonic_ms >= at);
+        if !due || self.media_recovery_in_flight[peer_slot(PeerConnection::Audio)] {
+            return;
+        }
+        if let Some(retry) = self.audio_retry.as_mut() {
+            retry.due_at_ms = None;
+        }
+        self.media_recovery_in_flight[peer_slot(PeerConnection::Audio)] = true;
+        self.request_ice_restart(PeerConnection::Audio);
+    }
+
+    /// Audio came back (`Recovered` or `PeerConnected`): clear audio-loss state and withdraw the
+    /// informational "continuing without sound" warning if it is what the problem slot holds.
+    fn audio_restored(&mut self) {
+        self.audio_lost = false;
+        self.audio_retry = None;
+        if self.problem_is_informational
+            && self.state.problem.as_ref().is_some_and(|problem| {
+                problem.kind == ProblemKind::Media
+                    && problem.message.contains("continuing without sound")
+            })
+        {
+            self.state.problem = None;
+            self.problem_is_informational = false;
+        }
+    }
+
     /// `takeover_abandoned`: the host could not use this client's answer on a replacement
     /// transport, or on video the answer rejected the video m-line. "The session keeps running"
     /// (amendment 42), so nothing here releases it: the user can pick it up from a device that
@@ -6266,6 +6590,8 @@ impl Player {
         self.release_held_input();
         self.shutdown_media();
         self.takeover_retry = [None; 2];
+        self.audio_lost = false;
+        self.audio_retry = None;
         self.set_problem(problem);
         self.apply_playback_event(PlaybackEvent::Failed);
     }
@@ -6296,12 +6622,17 @@ impl Player {
     /// In an in-place episode, nothing, unless a peer's media recovery was in flight when the
     /// socket dropped: its requests went with the socket, so the contract's "SHOULD send one
     /// `restart_ice` on the new socket" applies to that peer, and only to it. Outside one, the
-    /// media path is gone and both peers need offers.
+    /// media path is gone and both peers need offers; after the engine's ICE ladder ran out, on
+    /// new peer connections ([`ReattachMode::Rebuild`], #49).
     fn reattach_mode(&self) -> ReattachMode {
         if !self.signaling_episode_open {
+            if self.peer_connections_lost {
+                return ReattachMode::Rebuild;
+            }
             return ReattachMode::REQUEST_ALL;
         }
         let [video, audio] = self.media_recovery_in_flight;
+        let audio = audio || self.audio_lost;
         if video || audio {
             ReattachMode::RequestOffers { video, audio }
         } else {
@@ -6392,9 +6723,22 @@ impl Player {
     fn request_ice_restart(&mut self, peer: PeerConnection) {
         let outcome = lock(&self.media).execute(CandidateCommand::RestartIce(peer));
         if let Err(error) = outcome {
-            // If the cheap path cannot even be asked for, fall through to the expensive one.
-            self.media_problem(error.to_string(), true);
-            self.begin_full_drop();
+            if peer == PeerConnection::Video {
+                // If the cheap path cannot even be asked for, fall through to the expensive one.
+                self.media_problem(error.to_string(), true);
+                self.begin_full_drop();
+            } else {
+                self.media_recovery_in_flight[peer_slot(peer)] = false;
+                if self.problem_slot_free() {
+                    self.set_informational_problem(PlayerProblem::new(
+                        ProblemKind::Media,
+                        format!(
+                            "the audio connection could not restart ({error}); continuing without sound"
+                        ),
+                        true,
+                    ));
+                }
+            }
         }
     }
 
@@ -6415,12 +6759,15 @@ impl Player {
         self.shutdown_media();
         // The host is gone; both peer connections went with it.
         self.peers_connected.clear();
+        self.decoded_this_attach = false;
         self.apply_playback_event(PlaybackEvent::HostLost);
-        self.set_problem(PlayerProblem::new(
+        let problem = PlayerProblem::new(
             ProblemKind::HostLost,
             "the host serving this session went away",
             true,
-        ));
+        );
+        self.set_problem(problem.clone());
+        self.host_lost_problem = Some(problem);
         self.schedule_next_attempt();
     }
 
@@ -6450,9 +6797,10 @@ impl Player {
     /// episode flags are set before the attempt is scheduled, because the schedule reads them to
     /// pick the budget.
     fn enter_reattach(&mut self, in_place: bool) {
-        // Only signaling is being recovered when no peer is also recovering ICE; that is what
+        // Only signaling is being recovered when video is not also recovering ICE; that is what
         // keeps input live behind a picture that is still moving (`background_media_active`).
-        self.signaling_only_recovery = in_place && !self.media_recovery_in_flight.contains(&true);
+        self.signaling_only_recovery =
+            in_place && !self.media_recovery_in_flight[peer_slot(PeerConnection::Video)];
         if !in_place {
             // An in-place episode that ends here is over; it is not a stable one. The offers this
             // recovery asks for cover any ICE restart that was in flight.
@@ -6482,6 +6830,7 @@ impl Player {
         // because the two stale entries already satisfied the "both connected" test — putting the
         // session in a first-frame wait with nothing negotiated.
         self.peers_connected.clear();
+        self.decoded_this_attach = false;
         self.schedule_next_attempt();
     }
 
@@ -6628,7 +6977,17 @@ impl Player {
                         ControlFailure::SessionGone | ControlFailure::SessionNotReconnectable
                     );
                 let detail = error.to_string();
+                let transient = matches!(
+                    error,
+                    ControlFailure::Other {
+                        retryable: true,
+                        ..
+                    }
+                );
                 self.record_control_failure(error);
+                if transient {
+                    self.transient_problem = self.state.problem.clone();
+                }
                 // A 426 ends the session (see `record_control_failure`), possibly leaving it in
                 // `Stopping` behind a failed DELETE; only a still-live session has a reattach to
                 // schedule, and scheduling one could exhaust the budget and overwrite the
@@ -6728,6 +7087,7 @@ impl Player {
         // Without it, a reattach inherited the previous attach's two entries and the next
         // `TrackReady` walked straight into `WaitingForFirstFrame` with nothing renegotiated.
         self.peers_connected.clear();
+        self.decoded_this_attach = false;
         // A first attach builds everything; a reattach re-points the *same* engine instance at
         // fresh coordinates, keeping the decoder and the presentation surface across a drop.
         //
@@ -6743,6 +7103,8 @@ impl Player {
         // signaling dropped with the media path intact, offers when the media path needs them.
         // Read now rather than when the token was minted: an ICE report or a recovery that
         // arrived in between changes which peers need an offer.
+        let reattach_audio_requested =
+            self.media_started && self.reattach_mode().requests(PeerConnection::Audio);
         let command = if self.media_started {
             CandidateCommand::Reattach {
                 signaling,
@@ -6764,6 +7126,12 @@ impl Player {
             Ok(()) => {
                 self.media_started = true;
                 self.media_attached = true;
+                if self.audio_lost && reattach_audio_requested {
+                    self.media_recovery_in_flight[peer_slot(PeerConnection::Audio)] = true;
+                    if let Some(retry) = self.audio_retry.as_mut() {
+                        retry.due_at_ms = None;
+                    }
+                }
                 if let Some(session) = self.state.session.as_mut() {
                     session.progress.attaches += 1;
                 }
@@ -6850,8 +7218,46 @@ impl Player {
 
     // --- server records -----------------------------------------------------------
 
+    /// The end reason a record carries, reading the top-level field first and falling back to the
+    /// typed lifecycle projection.
+    fn record_end_reason(record: &SessionRecord) -> Option<SessionEndReason> {
+        record
+            .end_reason
+            .or_else(|| record.launch.lifecycle.as_ref()?.end_reason)
+    }
+
+    /// A `failed` server record that is a session end, not a failure: the session had already
+    /// played, and the server failed it only because the app exited by itself (#35, excluding
+    /// `app_exited_early` where no video ever played) or because the host's idle/disconnect
+    /// deadline ended it after peer loss (#144). First writer wins, matching `adopt_end_reason`:
+    /// an end reason already adopted from an earlier `stopping` record wins over a later one.
+    fn ended_not_failed(&self, record: &SessionRecord) -> Option<SessionEndReason> {
+        if record.state != ServerSessionState::Failed || !self.watchdog.ever_played {
+            return None;
+        }
+        let reason = self
+            .state
+            .session_end_reason
+            .or_else(|| Self::record_end_reason(record))?;
+        match reason {
+            SessionEndReason::AppExited
+                if record.launch.failure_code.as_deref() != Some("app_exited_early") =>
+            {
+                Some(SessionEndReason::AppExited)
+            }
+            SessionEndReason::IdleTimeout | SessionEndReason::ClientDisconnected => Some(reason),
+            _ => None,
+        }
+    }
+
     /// Take the end reason from a record that says the server is ending the session.
     fn adopt_end_reason(&mut self, record: &SessionRecord) {
+        if let Some(reason) = self.ended_not_failed(record) {
+            // A failed record that is a clean session end says why too (the poll and the
+            // end-reason wait after a host `bye` both read it here).
+            self.state.session_end_reason.get_or_insert(reason);
+            return;
+        }
         if !matches!(
             record.state,
             ServerSessionState::Stopping | ServerSessionState::Stopped
@@ -6859,8 +7265,9 @@ impl Player {
             return;
         }
         // Only a server-driven end carries a reason; a live record never overwrites one.
+        // First writer wins, as on the server: a later record never replaces a held reason.
         let before = self.state.session_end_reason;
-        self.state.session_end_reason = record.end_reason.or(before);
+        self.state.session_end_reason = before.or_else(|| Self::record_end_reason(record));
         // Losing access is not an error, but the user must be told why the stream ended
         // (control-api.md: a client "reads the session to tell the user why"). Surfaced as a
         // non-retryable `SessionEnded` problem, which a shell shows as a notice (ACC-129).
@@ -6917,9 +7324,12 @@ impl Player {
                     "player: end-reason wait read {}: state={:?} end_reason={:?} state_detail={:?} ({remaining_ms} ms left)",
                     wait.reads, record.state, record.end_reason, record.state_detail
                 );
-                self.adopt_end_reason(&record);
-                self.state.session_end_reason.is_some()
-                    || !matches!(record.state, ServerSessionState::Running)
+                // A stale record (lower `revision`) says nothing new; the next read tries again.
+                !self.stale_record(&record) && {
+                    self.adopt_end_reason(&record);
+                    self.state.session_end_reason.is_some()
+                        || !matches!(record.state, ServerSessionState::Running)
+                }
             }
             // The session is gone, or this build is refused: no later read can say more.
             Err(error @ (ControlFailure::SessionGone | ControlFailure::Incompatible { .. })) => {
@@ -6955,37 +7365,46 @@ impl Player {
         EndReason::Settled
     }
 
-    /// Follow a pending swap on the server's record. Done (the target running, no longer
-    /// `swapping`, and the server has shown it acted): tell the engine, once, so it can prove the
-    /// stream carried on across it (`SwapContinuous`, MED-24); without this an engine never learns
-    /// the source changed. Rolled back, rejected, or the old app back after `swapping`: the swap is
-    /// over and the session plays on as it was. A record that is not `running` (the host lost, the
-    /// session ended) abandons it.
+    /// Follow a pending swap on the server's record. Done (the target running and the server
+    /// says the swap committed): tell the engine, once, so it can prove the stream carried on
+    /// across it (`SourceSwapped`, MED-24); without this an engine never learns the source
+    /// changed. Rolled back, rejected, or ended any other way: the swap is over and the session
+    /// plays on as it was. A record that is not `running` (the host lost, the session ended)
+    /// abandons it. Read from `last_swap`, or on an older server from `state_detail`
+    /// (`legacy_lifecycle::swap_signal`).
     fn follow_swap(&mut self, record: &SessionRecord) {
         let Some(target) = self.swapping_to else {
             return;
         };
-        let detail = record.state_detail.as_deref().unwrap_or_default();
         if record.state != ServerSessionState::Running {
             self.end_swap();
             return;
         }
-        if detail == "swapping" {
-            self.swap_seen_swapping = true;
-            return;
+        let signal = match &record.launch.lifecycle {
+            Some(lifecycle) => lifecycle.swap_signal(self.swap_fence, target),
+            None => legacy_lifecycle::swap_signal(
+                record,
+                self.swap_seen_swapping,
+                self.swap_from,
+                target,
+            ),
+        };
+        match signal {
+            SwapSignal::NotYet => return,
+            SwapSignal::InProgress => {
+                self.swap_seen_swapping = true;
+                return;
+            }
+            SwapSignal::Refused(refusal) => {
+                crate::log_line!(
+                    "player: swap to {target} did not happen ({refusal:?}); playing on"
+                );
+                self.end_swap();
+                return;
+            }
+            SwapSignal::Completed => {}
         }
-        let refused = detail.contains("rolled back") || detail == "swap rejected";
-        // The server has acted when it showed `swapping`, or the app moved, or it says so. A
-        // swap to the app already running must not read the first poll as done.
-        let acted = self.swap_seen_swapping
-            || Some(record.app_id) != self.swap_from
-            || detail == "swap complete";
-        if refused || (self.swap_seen_swapping && record.app_id != target) {
-            crate::log_line!("player: swap to {target} did not happen ({detail}); playing on");
-            self.end_swap();
-            return;
-        }
-        if record.app_id != target || !acted || self.swap_announced || !self.media_attached {
+        if record.app_id != target || self.swap_announced || !self.media_attached {
             return;
         }
         let outcome = lock(&self.media).execute(CandidateCommand::SourceSwapped {
@@ -7001,33 +7420,135 @@ impl Player {
     /// Leave a swap that will not complete: the session keeps its app and plays on.
     fn end_swap(&mut self) {
         self.swapping_to = None;
+        if let Some(session) = self.state.session.as_mut() {
+            session.swap_target = None;
+        }
         self.swap_from = None;
         self.swap_announced = false;
         self.swap_seen_swapping = false;
         self.apply_playback_event(PlaybackEvent::SwapCompleted);
     }
 
+    /// An older server's fail-open rule 2 (#484 §3.3, `legacy_lifecycle`): an app that has held
+    /// the reveal [`APP_PRESENT_REVEAL_MAX`] since the session first ran no longer holds it. A
+    /// server with typed lifecycle fields runs this clock itself (its reveal deadline).
+    fn advance_app_present_cap(&mut self) {
+        if !self.legacy_reveal.cap_reached(self.now_monotonic_ms) {
+            return;
+        }
+        if let Some(session) = self.state.session.as_mut() {
+            if !session.progress.app_presented {
+                crate::log_line!(
+                    "player: app-present reveal cap ({} s) reached; revealing the stream anyway",
+                    APP_PRESENT_REVEAL_MAX.as_secs()
+                );
+                session.progress.app_presented = true;
+            }
+        }
+    }
+
+    /// Whether `record` is older than the one already applied for its session (a lower
+    /// `revision`, amendment 108). Holds the revision of every record it lets through. A record
+    /// from an older server has no revision and is never stale.
+    fn stale_record(&mut self, record: &SessionRecord) -> bool {
+        let Some(revision) = record.launch.lifecycle.as_ref().map(|l| l.revision) else {
+            return false;
+        };
+        let held = self
+            .held_revision
+            .filter(|(id, _)| *id == record.id)
+            .map(|(_, revision)| revision);
+        if !lifecycle::accepts(held, revision) {
+            crate::log_line!(
+                "player: dropped session record revision {revision} (holding {held:?})"
+            );
+            return true;
+        }
+        self.held_revision = Some((record.id, revision));
+        false
+    }
+
     fn apply_server_record(&mut self, record: SessionRecord) {
+        if self.stale_record(&record) {
+            return;
+        }
         self.current_stream_profile_id = record.stream_profile_id.clone();
         // The host is booting. That is the slowest leg of a cold launch and it is progress, so the
-        // admission budget grows once rather than the watchdog firing on a working launch.
-        if record.state == ServerSessionState::Starting {
-            self.watchdog.boot_grace_ms = self
-                .watchdog
-                .boot_grace_ms
-                .max(BOOT_GRACE.as_millis() as u64);
+        // admission budget grows once rather than the watchdog firing on a working launch: by the
+        // server's own start watchdog when it says it (`budgets.start_timeout_s`; past it the
+        // server fails the session itself), else by [`BOOT_GRACE`].
+        // `assigned` counts too (#101): a host that declined to adopt a warm runtime keeps the
+        // session `assigned` while that runtime exits, before it reports `starting`, and the
+        // client has already attached and is waiting on the signaling rung.
+        if matches!(
+            record.state,
+            ServerSessionState::Assigned | ServerSessionState::Starting
+        ) {
+            let grace_ms = record
+                .launch
+                .lifecycle
+                .as_ref()
+                .map_or(BOOT_GRACE.as_millis() as u64, |lifecycle| {
+                    lifecycle.budgets.start_timeout_s.saturating_mul(1_000)
+                });
+            self.watchdog.boot_grace_ms = self.watchdog.boot_grace_ms.max(grace_ms);
         }
+        // A lost host: the typed `end_reason: host_lost` on the session the reaper failed, or an
+        // older server's `host_lost` detail, which it also writes on a session still `running`.
+        // A typed server writes `host_lost` only on the session it fails (amendment 108 erratum),
+        // so a typed live record never starts host-lost recovery from the record; the media
+        // path's own recovery covers a host that drops while the row still reads `running`.
+        let (failed_host_lost, live_host_lost) = match &record.launch.lifecycle {
+            Some(lifecycle) => (
+                lifecycle.end_reason == Some(SessionEndReason::HostLost),
+                false,
+            ),
+            None => {
+                let host_lost = legacy_lifecycle::host_lost(&record);
+                (host_lost, host_lost)
+            }
+        };
         let terminal = record.state.is_terminal();
         self.adopt_end_reason(&record);
         // A session the server failed (`app_exited_early`, a host fault, ...) is a launch or
-        // stream failure the user must see, carrying the server's own words.
-        if record.state == ServerSessionState::Failed && self.problem_slot_free() {
+        // stream failure the user must see, carrying the server's own words. The offline reaper's
+        // failure is a lost host (`end_reason: host_lost`; an older server says so only in
+        // `state_detail`).
+        // Some `failed` records on a session that already played are ends, not failures: a game
+        // that closed by itself (`end_reason: app_exited`, excluding `app_exited_early`, #35,
+        // ACC-129), and a session the host ended on its idle/disconnect deadline (`idle_timeout`
+        // or `client_disconnected`, #144). Those end `Stopped` with no problem; any server
+        // `error_message` goes to the log, never into a problem card or summary.
+        let ended_not_failed = self.ended_not_failed(&record);
+        if let Some(reason) = ended_not_failed {
+            if let Some(message) = record
+                .error_message
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+            {
+                let line = format!(
+                    "player: server ended played session as failed (end_reason={reason:?}): {message}"
+                );
+                crate::log_line!("{line}");
+                self.diagnostics.record_log(LogLevel::Info, &line);
+            }
+        }
+        if record.state == ServerSessionState::Failed
+            && self.problem_slot_free()
+            && ended_not_failed.is_none()
+        {
             let message = record
                 .error_message
                 .clone()
                 .filter(|m| !m.trim().is_empty())
                 .unwrap_or_else(|| "the server could not run this session".to_string());
-            let mut problem = PlayerProblem::new(ProblemKind::Control, message, true);
+            let kind = if failed_host_lost {
+                ProblemKind::HostLost
+            } else {
+                ProblemKind::Control
+            };
+            let mut problem = PlayerProblem::new(kind, message, true);
             problem.server_failure = Some(Box::new(ServerFailure {
                 failure_code: record.launch.failure_code.clone(),
                 app_log_tail: record.launch.app_log_tail.clone(),
@@ -7035,12 +7556,6 @@ impl Player {
             }));
             self.set_problem(problem);
         }
-        // `host_lost` is a state_detail convention, not a state: the session is still "running"
-        // server-side while its host is gone.
-        let host_lost = record
-            .state_detail
-            .as_deref()
-            .is_some_and(|detail| detail.contains("host_lost"));
         let event = match &record.state {
             // An unrecognized server state is treated as "still settling", exactly like `pending`:
             // an additive server release must not strand or fail the session.
@@ -7048,7 +7563,9 @@ impl Player {
             ServerSessionState::Assigned => PlaybackEvent::Assigned,
             ServerSessionState::Starting => PlaybackEvent::Starting,
             ServerSessionState::Running => {
-                if self.media_ready {
+                if self.media_ready
+                    && !self.media_recovery_in_flight[peer_slot(PeerConnection::Video)]
+                {
                     PlaybackEvent::Ready
                 } else if self.media_attached {
                     PlaybackEvent::Connecting
@@ -7058,6 +7575,7 @@ impl Player {
             }
             ServerSessionState::Stopping => PlaybackEvent::StopRequested,
             ServerSessionState::Stopped => PlaybackEvent::Stopped,
+            ServerSessionState::Failed if ended_not_failed.is_some() => PlaybackEvent::Stopped,
             ServerSessionState::Failed => PlaybackEvent::Failed,
         };
         // A launch learns its session id here. `set_session_id` takes the `held` lock only when
@@ -7077,6 +7595,17 @@ impl Player {
             progress.server_running |= record.state == ServerSessionState::Running;
             progress.app_booting = record.launch.app_booting;
             progress.shader_percent = record.launch.shader_percent;
+            // The reveal gate, sticky: the server's `ready_to_reveal`, or an older server's gate
+            // on the client's clock (`legacy_lifecycle::LegacyReveal`). A typed server's reveal
+            // deadline (180 s, every agent) is its backstop; the client keeps none of its own.
+            if !progress.app_presented {
+                let presented = match &record.launch.lifecycle {
+                    Some(lifecycle) => lifecycle.ready_to_reveal,
+                    None => self.legacy_reveal.observe(&record, self.now_monotonic_ms),
+                };
+                progress.app_presented |= presented;
+            }
+            progress.lifecycle = record.launch.lifecycle.clone();
             session.stream = Some(record.stream);
             session.state_detail = record.state_detail;
             session.server_state = Some(record.state);
@@ -7084,7 +7613,7 @@ impl Player {
         // A record that has ended (`stopped`/`failed`) is final whatever its `state_detail` still
         // says: reading `host_lost` on it as a live host loss would schedule reattach mints for a
         // session that no longer exists.
-        if host_lost && !terminal {
+        if live_host_lost && !terminal {
             self.begin_host_lost();
         } else {
             self.apply_playback_event(event);
@@ -7257,6 +7786,11 @@ impl Player {
         if before == PlaybackPhase::Playing && !now_playing {
             self.release_held_input();
         }
+        // Recovery brought the session back to live playback: withdraw the recoverable HostLost
+        // problem `begin_host_lost` raised for the outage, leaving any other problem intact (#136).
+        if now_playing {
+            self.clear_host_lost_problem();
+        }
         // The session's final burst, if any, has been attempted. A launch that ended before it
         // learned an id leaves nothing attachable, so what an earlier session left held goes.
         if after.is_terminal() && !before.is_terminal() {
@@ -7396,7 +7930,9 @@ impl Player {
                         record.end_reason,
                         record.state_detail
                     );
-                    self.adopt_end_reason(&record);
+                    if !self.stale_record(&record) {
+                        self.adopt_end_reason(&record);
+                    }
                 }
                 self.stop_sent = true;
                 self.server_cleanup_pending = false;
@@ -7440,8 +7976,19 @@ impl Player {
                             .as_ref()
                             .is_some_and(|problem| problem.kind == ProblemKind::Media);
                     self.release_retry_note = false;
-                    let raised_problem = self.problem_slot_free() || retry_note_only;
+                    // A standing sign-in problem (a 401 during the launch, #109) yields too:
+                    // signing in again would only meet the same version gate, so updating is the
+                    // one cure. It may also carry a retry note this refusal has made false (#126).
+                    let sign_in_only = self
+                        .state
+                        .problem
+                        .as_ref()
+                        .is_some_and(|problem| problem.kind == ProblemKind::Authentication);
+                    let raised_problem =
+                        self.problem_slot_free() || retry_note_only || sign_in_only;
                     if raised_problem {
+                        // No launch stage carried over: update-required has none to blame
+                        // (see `fail_launch_with_kind`).
                         self.set_problem(compatibility_problem(&error));
                     }
                     return ServerRelease::GaveUpGated { raised_problem };
@@ -7568,7 +8115,30 @@ impl Player {
                 }
                 Err(error) => {
                     self.cleanup_attempts = self.cleanup_attempts.saturating_add(1);
-                    self.media_problem(error.to_string(), true);
+                    // A launch that ended without ever playing on a sign-in or update-required
+                    // problem keeps it: that says what the user must do, and a retryable media
+                    // problem from its teardown's retried `Stop` would hide it (#126). The
+                    // failure is still logged. Anywhere else (a detach, a mid-session stop) the
+                    // failure is shown as before; either way the cleanup stays pending and a
+                    // later heartbeat retries the `Stop`.
+                    let ended_launch = !self.watchdog.ever_played
+                        && self
+                            .state
+                            .session
+                            .as_ref()
+                            .is_some_and(|session| session.phase.is_terminal());
+                    let actionable = self.state.problem.as_ref().is_some_and(|problem| {
+                        matches!(
+                            problem.kind,
+                            ProblemKind::Authentication | ProblemKind::Compatibility
+                        )
+                    });
+                    if ended_launch && actionable {
+                        self.diagnostics
+                            .record_log(LogLevel::Warning, &format!("engine stop failed: {error}"));
+                    } else {
+                        self.media_problem(error.to_string(), true);
+                    }
                     complete = false;
                 }
             }
@@ -7576,20 +8146,25 @@ impl Player {
         self.media_attached = false;
         self.media_ready = false;
         self.pending_signaling = None;
-        // Takeover state belongs to the engine's peer connections; with the engine gone, a due
-        // time or a refusal count must not carry into the next session or socket.
+        // Takeover and audio retry timers belong to the engine's peer connections; with the engine
+        // gone, a due time or a refusal count must not carry into the next session or socket.
         self.takeover_retry = [None; 2];
+        self.audio_retry = None;
         self.video_answer_declined = false;
         complete
     }
 
     fn reset_media_runtime(&mut self) {
         self.takeover_retry = [None; 2];
+        self.audio_lost = false;
+        self.audio_retry = None;
         self.video_answer_declined = false;
         self.decoded_codec_mime_type = None;
         self.decoded_h264_profile = None;
         self.current_stream_profile_id = None;
         self.signaling_only_recovery = false;
+        self.peer_connections_lost = false;
+        self.host_lost_problem = None;
         self.media_recovery_in_flight = [false; 2];
         // The episode bound is per session, like the reattach budget.
         self.signaling_episodes = 0;
@@ -7627,11 +8202,13 @@ impl Player {
         self.next_attempt_at_ms = None;
         if let Some(session) = self.state.session.as_mut() {
             session.next_attempt_at_ms = None;
+            session.swap_target = None;
         }
         self.swapping_to = None;
         self.swap_from = None;
         self.swap_announced = false;
         self.swap_seen_swapping = false;
+        self.swap_fence = None;
         // A stale-resume fallback is only ever valid for the reattach that armed it; any fresh
         // `launch`/`reattach_to` runs through here first and must not inherit the last one's.
         self.reattach_relaunch = None;
@@ -7694,6 +8271,7 @@ impl Player {
         // its latched failure, or its memory of having played.
         self.watchdog = LaunchWatchdog::default();
         self.peers_connected.clear();
+        self.decoded_this_attach = false;
         // A fresh session must not inherit the previous one's sampling clock or a backoff a
         // struggling stats endpoint earned against a session that no longer exists.
         self.last_health_sample_at_ms = None;
@@ -7740,10 +8318,7 @@ impl Player {
         // Still in progress: `retry_terminal_cleanup` picks it up on the next heartbeat. Say so,
         // rather than letting the message imply the session was released (POL-22).
         if outcome == Some(ServerRelease::Retrying) {
-            problem.message = format!(
-                "{} (the session has not been torn down yet; the release is still being retried)",
-                problem.message
-            );
+            problem.message = format!("{}{RELEASE_RETRY_NOTE}", problem.message);
             self.release_retry_note = true;
         }
         // The failure is the base problem — it is why the session ended — and is published
@@ -8134,6 +8709,18 @@ impl Player {
     fn set_problem(&mut self, problem: PlayerProblem) {
         self.state.problem = Some(problem);
         self.problem_is_informational = false;
+        // Any problem set from here on is not the failed poll's or a prior host-loss's: only
+        // those branches remember it again, after this (#38, #136).
+        self.transient_problem = None;
+        self.host_lost_problem = None;
+    }
+
+    fn clear_host_lost_problem(&mut self) {
+        if self.host_lost_problem.take().is_some_and(|raised| {
+            raised.kind == ProblemKind::HostLost && self.state.problem.as_ref() == Some(&raised)
+        }) {
+            self.state.problem = None;
+        }
     }
 
     /// Show `problem` without letting it hold back a later server reason for the session ending
@@ -8202,6 +8789,11 @@ impl Player {
         }
     }
 }
+
+/// Appended to a failure whose server release is still being retried, so the message does not
+/// imply the session was released (POL-22).
+const RELEASE_RETRY_NOTE: &str =
+    " (the session has not been torn down yet; the release is still being retried)";
 
 /// The problem a control failure is reported as: the one mapping [`Player::record_control_failure`]
 /// publishes, and that a resource which keeps its own failure (P06-097) carries without publishing.
@@ -8659,6 +9251,10 @@ impl<T: HttpTransport + Send + 'static> ControlPlane for ControlClient<T> {
         account::load_region_input(self)
     }
 
+    fn load_settings_descriptor(&mut self) -> Result<Option<serde_json::Value>, ControlFailure> {
+        account::load_settings_descriptor(self)
+    }
+
     fn update_region_input(
         &mut self,
         patch: &RegionInputPatch,
@@ -9017,8 +9613,8 @@ fn resolve_profile_eligibility(
 }
 
 /// Whether this device confirmed it decodes `rung`: its codec, at a nonzero height no taller than
-/// that codec's confirmed bound. The same bound `Player::launch_manual` and the shells' launch
-/// options (`launch_options::selectable`) enforce.
+/// that codec's confirmed bound. The same bound `Player::launch_manual` and the shell's launch
+/// options enforce.
 fn rung_fits_decoder(
     rung: &ProfileRung,
     decodable: Option<crate::capability::CodecMap>,
@@ -9126,21 +9722,6 @@ fn advertised_stream(item: &crate::api::AppListItem) -> StreamDescription {
 /// A revoked entitlement outranks a game exit: it says why the user lost the session, while
 /// `game_exited` is only the last thing the in-container app reported before it ended. Unknown
 /// values of either field read as absent, as the protocol requires.
-fn session_end_reason(session: &crate::control::Session) -> Option<SessionEndReason> {
-    use crate::api::generated::{SessionAppLaunchState, SessionStopReason};
-    if matches!(
-        session.stop_reason,
-        Some(SessionStopReason::EntitlementRevoked)
-    ) {
-        return Some(SessionEndReason::EntitlementRevoked);
-    }
-    matches!(
-        session.app_launch_state,
-        Some(SessionAppLaunchState::GameExited)
-    )
-    .then_some(SessionEndReason::GameExited)
-}
-
 fn unsupported_transport_problem(transport: &str) -> PlayerProblem {
     PlayerProblem::new(
         ProblemKind::UnsupportedTransport,
@@ -9155,8 +9736,12 @@ fn transport_is_webrtc(transport: Option<&str>) -> bool {
 }
 
 fn project_session(session: crate::control::Session) -> SessionRecord {
-    let end_reason = session_end_reason(&session);
-    let launch = record_launch(&session);
+    let lifecycle = SessionLifecycle::from_wire(&session);
+    let end_reason = match &lifecycle {
+        Some(lifecycle) => lifecycle.end_reason,
+        None => legacy_lifecycle::end_reason(&session),
+    };
+    let launch = record_launch(&session, lifecycle);
     let state = match session.state {
         ApiSessionState::Pending => ServerSessionState::Pending,
         ApiSessionState::Assigned => ServerSessionState::Assigned,
@@ -9230,16 +9815,18 @@ fn project_session(session: crate::control::Session) -> SessionRecord {
     }
 }
 
-/// The record's launch fields (U7). `app booting` is the agent's detail on a `running` record
-/// (`control-api.md` #484 §3.2) as well as `app_launch_state: starting`; the shader figure counts
-/// only while booting, as the web client reads it (`launchProgress.ts`).
-fn record_launch(session: &crate::control::Session) -> RecordLaunch {
-    use crate::api::generated::{LaunchProgressStep, SessionAppLaunchState};
-    let app_booting = matches!(
-        session.app_launch_state,
-        Some(SessionAppLaunchState::Starting)
-    ) || (session.state == ApiSessionState::Running
-        && session.state_detail.as_deref() == Some("app booting"));
+/// The record's launch fields (U7). The app boots while `launch_phase` is `booting`; an older
+/// server says so in `app_launch_state` and `state_detail` (`legacy_lifecycle::app_booting`). The
+/// shader figure counts only while booting, as the web client reads it (`launchProgress.ts`).
+fn record_launch(
+    session: &crate::control::Session,
+    lifecycle: Option<SessionLifecycle>,
+) -> RecordLaunch {
+    use crate::api::generated::LaunchProgressStep;
+    let app_booting = match &lifecycle {
+        Some(lifecycle) => lifecycle.app_booting(),
+        None => legacy_lifecycle::app_booting(session),
+    };
     let shader_percent = session
         .launch_progress
         .as_ref()
@@ -9256,6 +9843,7 @@ fn record_launch(session: &crate::control::Session) -> RecordLaunch {
             .app_log_tail
             .clone()
             .filter(|tail| !tail.trim().is_empty()),
+        lifecycle,
     }
 }
 
@@ -9573,7 +10161,7 @@ mod wire_projection_tests {
 
     // --- ControlClient-level transport projection (ACC-41) -------------------------------
 
-    struct ScriptedHttp(std::sync::Mutex<Vec<crate::control::HttpResponse>>);
+    struct ScriptedHttp(crate::sync::Mutex<Vec<crate::control::HttpResponse>>);
 
     impl HttpTransport for ScriptedHttp {
         fn execute(
@@ -9618,7 +10206,7 @@ mod wire_projection_tests {
         }
         let response = crate::control::HttpResponse::new(201, serde_json::to_vec(&body).unwrap());
         let mut client = ControlClient::new(
-            ScriptedHttp(std::sync::Mutex::new(vec![response])),
+            ScriptedHttp(crate::sync::Mutex::new(vec![response])),
             crate::control::ClientConfig::new(),
             crate::control::CredentialTransport::from_base_url("https://quasar.test"),
         );
@@ -9675,7 +10263,7 @@ mod wire_projection_tests {
         });
         let response = crate::control::HttpResponse::new(200, serde_json::to_vec(&body).unwrap());
         let mut client = ControlClient::new(
-            ScriptedHttp(std::sync::Mutex::new(vec![response])),
+            ScriptedHttp(crate::sync::Mutex::new(vec![response])),
             crate::control::ClientConfig::new(),
             crate::control::CredentialTransport::from_base_url("https://quasar.test"),
         );
@@ -9731,6 +10319,37 @@ mod wire_projection_tests {
         let absent = launch_through_control_client(None, false);
         assert_eq!(absent.session.transport, None);
         assert!(transport_is_webrtc(absent.session.transport.as_deref()));
+    }
+
+    /// The browser build asks for WebRTC unless its developer switch claims WebTransport, so a
+    /// `webtransport` profile or instance default plans WebRTC for it (the owner's install, where
+    /// /play was handed a WebTransport session it could not play). A native build sends none.
+    #[test]
+    fn the_browser_build_asks_for_the_transport_it_plays() {
+        use crate::api::TransportPreference;
+        assert_eq!(
+            launch_transport(true, false),
+            Some(TransportPreference::Webrtc)
+        );
+        assert_eq!(
+            launch_transport(true, true),
+            Some(TransportPreference::Webtransport)
+        );
+        assert_eq!(launch_transport(false, false), None);
+        assert_eq!(launch_transport(false, true), None);
+        let body = serde_json::to_value(TransportPreference::Webrtc).unwrap();
+        assert_eq!(body, serde_json::json!("webrtc"));
+    }
+
+    /// The browser build re-posts its report before every launch: the web app shares its device
+    /// row and posts its own whenever it loads. A native build re-posts only a stale one.
+    #[test]
+    fn the_capability_report_is_reposted_before_a_launch_when_due() {
+        let window = CAPABILITY_REPORT_MAX_AGE_MS;
+        assert!(capability_report_due(Some(1_000), 1_001, true));
+        assert!(!capability_report_due(Some(1_000), 1_000 + window, false));
+        assert!(capability_report_due(Some(1_000), 1_001 + window, false));
+        assert!(capability_report_due(None, 0, false));
     }
 
     #[test]
@@ -10264,6 +10883,181 @@ mod wire_projection_tests {
         assert!(!projected.eligible, "risky is not eligible");
         assert!(projected.risky);
         assert_eq!(projected.reasons, vec!["network is marginal".to_string()]);
+    }
+
+    #[test]
+    fn stopping_with_idle_timeout_then_failed_without_end_reason_stops_without_a_problem() {
+        use crate::media_candidate::{
+            CandidateConfig, CandidateRuntime, NativeSurface, NoMediaEngine, SystemMeasurementClock,
+        };
+
+        let make_player = |ever_played: bool| {
+            let control = ControlClient::new(
+                ScriptedHttp(crate::sync::Mutex::new(Vec::new())),
+                crate::control::ClientConfig::new(),
+                crate::control::CredentialTransport::from_base_url("https://server.test"),
+            );
+            let runtime = CandidateRuntime {
+                surface: NativeSurface::headless(1920, 1080),
+                clock: Arc::new(SystemMeasurementClock::new()),
+                config: CandidateConfig::default(),
+            };
+            let mut player = Player::new(Box::new(control), Box::new(NoMediaEngine), runtime);
+            let session_id = Uuid::from_u128(1);
+            let app_id = Uuid::from_u128(2);
+            player.state.session = Some(ActiveSession {
+                id: Some(session_id),
+                app_id,
+                phase: if ever_played {
+                    PlaybackPhase::Playing
+                } else {
+                    PlaybackPhase::Connecting
+                },
+                server_state: Some(ServerSessionState::Running),
+                stream: None,
+                state_detail: None,
+                reconnect_attempt: 0,
+                next_attempt_at_ms: None,
+                microphone: false,
+                stream_health: StreamHealth::default(),
+                background_media_active: false,
+                audio_output: None,
+                microphone_available: true,
+                progress: LaunchProgress::default(),
+                decoded_codec: None,
+                transport_fallback: None,
+                swap_target: None,
+            });
+            player.watchdog.ever_played = ever_played;
+            player
+        };
+        let make_record =
+            |state, end_reason, state_detail: Option<&str>, error_message: Option<&str>| {
+                SessionRecord {
+                    id: Uuid::from_u128(1),
+                    app_id: Uuid::from_u128(2),
+                    state,
+                    state_detail: state_detail.map(str::to_owned),
+                    stream: StreamDescription {
+                        width: 1920,
+                        height: 1080,
+                        fps: 60,
+                        bitrate_kbps: 15_000,
+                        codec: None,
+                        microphone_granted: false,
+                        rungs: Vec::new(),
+                        external_resize_supported: None,
+                        external_width: None,
+                        external_height: None,
+                        external_owner: None,
+                        render_width: None,
+                        render_height: None,
+                        ui_scale: None,
+                    },
+                    stream_profile_id: None,
+                    started_at_unix_ms: None,
+                    host_id: None,
+                    end_reason,
+                    error_message: error_message.map(str::to_owned),
+                    transport: None,
+                    launch: RecordLaunch::default(),
+                }
+            };
+
+        // Played session: `stopping` carries `idle_timeout` ("tearing down"), then `failed`
+        // arrives with only `error_message: "idle: transport lost"` (end_reason omitted).
+        let mut player = make_player(true);
+        player.apply_server_record(make_record(
+            ServerSessionState::Stopping,
+            Some(SessionEndReason::IdleTimeout),
+            Some("tearing down"),
+            None,
+        ));
+        assert_eq!(
+            player.state.session.as_ref().map(|s| s.phase),
+            Some(PlaybackPhase::Stopping)
+        );
+        assert_eq!(
+            player.state.session_end_reason,
+            Some(SessionEndReason::IdleTimeout)
+        );
+
+        player.apply_server_record(make_record(
+            ServerSessionState::Failed,
+            None,
+            None,
+            Some("idle: transport lost"),
+        ));
+        assert_eq!(
+            player.state.session.as_ref().map(|s| s.phase),
+            Some(PlaybackPhase::Stopped)
+        );
+        assert!(
+            player.state.problem.is_none(),
+            "unexpected problem: {:?}",
+            player.state.problem
+        );
+        assert_eq!(
+            player.state.session_end_reason,
+            Some(SessionEndReason::IdleTimeout)
+        );
+        player.build_diagnostics();
+        let bundle = player.diagnostics().expect("diagnostics bundle");
+        assert!(
+            bundle.json.contains("idle: transport lost"),
+            "server error_message should be logged in diagnostics"
+        );
+
+        // First writer wins: an earlier `stopping` with `host_draining` is not replaced by a
+        // later `failed` carrying `idle_timeout`, so the `failed` stays a failure.
+        let mut first_writer = make_player(true);
+        first_writer.apply_server_record(make_record(
+            ServerSessionState::Stopping,
+            Some(SessionEndReason::HostDraining),
+            Some("tearing down"),
+            None,
+        ));
+        first_writer.apply_server_record(make_record(
+            ServerSessionState::Failed,
+            Some(SessionEndReason::IdleTimeout),
+            None,
+            Some("host drain fault"),
+        ));
+        assert_eq!(
+            first_writer.state.session_end_reason,
+            Some(SessionEndReason::HostDraining)
+        );
+        assert_eq!(
+            first_writer.state.session.as_ref().map(|s| s.phase),
+            Some(PlaybackPhase::Failed)
+        );
+        assert_eq!(
+            first_writer.state.problem.as_ref().map(|p| &p.kind),
+            Some(&ProblemKind::Control)
+        );
+
+        // Never-played session: `stopping` with `idle_timeout` then `failed` ("idle: transport
+        // never established") stays a launch failure.
+        let mut never_played = make_player(false);
+        never_played.apply_server_record(make_record(
+            ServerSessionState::Stopping,
+            Some(SessionEndReason::IdleTimeout),
+            Some("tearing down"),
+            None,
+        ));
+        never_played.apply_server_record(make_record(
+            ServerSessionState::Failed,
+            Some(SessionEndReason::IdleTimeout),
+            None,
+            Some("idle: transport never established"),
+        ));
+        assert_eq!(
+            never_played.state.session.as_ref().map(|s| s.phase),
+            Some(PlaybackPhase::Failed)
+        );
+        let problem = never_played.state.problem.expect("failure card");
+        assert_eq!(problem.kind, ProblemKind::Control);
+        assert_eq!(problem.message, "idle: transport never established");
     }
 }
 

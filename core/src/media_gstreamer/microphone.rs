@@ -115,8 +115,12 @@ impl MicrophoneBranch {
             .name("microphone-valve")
             .property("drop", true)
             .build()?;
-        let convert = gst::ElementFactory::make("audioconvert").build()?;
-        let resample = gst::ElementFactory::make("audioresample").build()?;
+        let convert = gst::ElementFactory::make("audioconvert")
+            .name("microphone-convert")
+            .build()?;
+        let resample = gst::ElementFactory::make("audioresample")
+            .name("microphone-resample")
+            .build()?;
         let encoder = gst::ElementFactory::make("opusenc")
             .name("microphone-encoder")
             // Interactive speech: low delay over fidelity, 10 ms frames to match the host's own
@@ -131,6 +135,7 @@ impl MicrophoneBranch {
             .property("pt", mline.payload as u32)
             .build()?;
         let capsfilter = gst::ElementFactory::make("capsfilter")
+            .name("microphone-capsfilter")
             .property(
                 "caps",
                 gst::Caps::builder("application/x-rtp")
@@ -332,9 +337,12 @@ impl MicrophoneBranch {
 /// changes neither the transceivers nor the pipeline.
 ///
 /// Nothing here is fatal (review item 6). A microphone that will not build or will not open is a
-/// degraded session, not a dead one, and the failure is reported as
-/// `MicrophoneChanged { enabled: false, error }`. A branch that built but could not be enabled is
-/// torn back out rather than left in the pipeline unlinked.
+/// degraded session, not a dead one. When the user asked for it on, the failure is reported as
+/// `MicrophoneChanged { enabled: false, error }`, the answer to their request. Otherwise (the
+/// session starts muted) it is `MicrophoneDeviceRemoved`: no microphone to offer, which the shell
+/// shows as unavailable rather than as an error nobody asked for (#69; a Mac with no input device
+/// otherwise saw "the microphone could not be changed" at every launch). A branch that built but
+/// could not be enabled is torn back out rather than left in the pipeline unlinked.
 pub(super) fn attach_microphone_once(
     build_source: fn() -> anyhow::Result<gst::Element>,
     pipeline: &gst::Pipeline,
@@ -360,15 +368,25 @@ pub(super) fn attach_microphone_once(
         answer_microphone_sendonly(webrtc, mline);
         return;
     }
+    let requested = pending
+        .lock()
+        .ok()
+        .and_then(|mut pending| pending.take())
+        .unwrap_or((false, None));
+    let asked_on = requested.0;
     let report_failure = |error: String| {
         crate::log_line!("photon-gstreamer: microphone unavailable: {error}");
         // Answer the mic m-line sendonly anyway: amendment 27 allows it with no live track, and
         // the answer must not depend on whether a capture device exists.
         answer_microphone_sendonly(webrtc, mline);
         if let Some(telemetry) = telemetry {
-            telemetry.event(CandidateEvent::MicrophoneChanged {
-                enabled: false,
-                error: Some(error),
+            telemetry.event(if asked_on {
+                CandidateEvent::MicrophoneChanged {
+                    enabled: false,
+                    error: Some(error),
+                }
+            } else {
+                CandidateEvent::MicrophoneDeviceRemoved
             });
         }
     };
@@ -377,11 +395,6 @@ pub(super) fn attach_microphone_once(
         Ok(branch) => branch,
         Err(error) => return report_failure(format!("{error:#}")),
     };
-    let requested = pending
-        .lock()
-        .ok()
-        .and_then(|mut pending| pending.take())
-        .unwrap_or((false, None));
     if let Err(error) = branch.apply(requested.0, requested.1) {
         branch.detach(pipeline, webrtc);
         return report_failure(format!("{error:#}"));
@@ -539,7 +552,7 @@ mod tests {
     fn the_microphone_mline_is_the_one_the_host_receives_on() {
         initialize_gstreamer().unwrap();
         let with_mic = gst_sdp::SDPMessage::parse_buffer(
-            include_str!("../../../fixtures/quasar-wire/git-730d128/sdp/audio-mic.sdp")
+            include_str!("../../../fixtures/quasar-wire/git-0914984/sdp/audio-mic.sdp")
                 .replace('\n', "\r\n")
                 .as_bytes(),
         )
@@ -553,7 +566,7 @@ mod tests {
         );
 
         let without_mic = gst_sdp::SDPMessage::parse_buffer(
-            include_str!("../../../fixtures/quasar-wire/git-730d128/sdp/audio-no-mic.sdp")
+            include_str!("../../../fixtures/quasar-wire/git-0914984/sdp/audio-no-mic.sdp")
                 .replace('\n', "\r\n")
                 .as_bytes(),
         )
@@ -580,7 +593,7 @@ mod tests {
     #[test]
     fn a_reordered_microphone_mline_still_resolves_to_opus() {
         initialize_gstreamer().unwrap();
-        let offer = include_str!("../../../fixtures/quasar-wire/git-730d128/sdp/audio-mic.sdp")
+        let offer = include_str!("../../../fixtures/quasar-wire/git-0914984/sdp/audio-mic.sdp")
             .replace(
                 "m=audio 9 UDP/TLS/RTP/SAVPF 111\na=",
                 "m=audio 9 UDP/TLS/RTP/SAVPF 13 111\na=",
@@ -612,7 +625,7 @@ mod tests {
         );
         initialize_gstreamer().unwrap();
         let offer_sdp = negotiable_offer(include_str!(
-            "../../../fixtures/quasar-wire/git-730d128/sdp/audio-mic.sdp"
+            "../../../fixtures/quasar-wire/git-0914984/sdp/audio-mic.sdp"
         ));
         let pipeline = gst::Pipeline::new();
         let webrtc = gst::ElementFactory::make("webrtcbin")
@@ -661,7 +674,7 @@ mod tests {
         pipeline.set_state(gst::State::Null).unwrap();
 
         let expected = normalize_sdp(include_str!(
-            "../../../fixtures/quasar-wire/git-730d128/sdp/audio-mic-answer.sdp"
+            "../../../fixtures/quasar-wire/git-0914984/sdp/audio-mic-answer.sdp"
         ))
         .unwrap();
         let directions: Vec<_> = signature
@@ -697,7 +710,7 @@ mod tests {
         );
         initialize_gstreamer().unwrap();
         let offer_sdp = negotiable_offer(include_str!(
-            "../../../fixtures/quasar-wire/git-730d128/sdp/audio-mic.sdp"
+            "../../../fixtures/quasar-wire/git-0914984/sdp/audio-mic.sdp"
         ));
         let pipeline = gst::Pipeline::new();
         let webrtc = gst::ElementFactory::make("webrtcbin")
@@ -775,7 +788,7 @@ mod tests {
         );
         initialize_gstreamer().unwrap();
         let offer_sdp = negotiable_offer(include_str!(
-            "../../../fixtures/quasar-wire/git-730d128/sdp/audio-mic.sdp"
+            "../../../fixtures/quasar-wire/git-0914984/sdp/audio-mic.sdp"
         ));
         let pipeline = gst::Pipeline::new();
         let webrtc = gst::ElementFactory::make("webrtcbin")
@@ -847,7 +860,7 @@ mod tests {
         );
         initialize_gstreamer().unwrap();
         let offer_sdp = negotiable_offer(include_str!(
-            "../../../fixtures/quasar-wire/git-730d128/sdp/audio-mic.sdp"
+            "../../../fixtures/quasar-wire/git-0914984/sdp/audio-mic.sdp"
         ));
         let pipeline = gst::Pipeline::new();
         let webrtc = gst::ElementFactory::make("webrtcbin")
@@ -866,6 +879,17 @@ mod tests {
         assert_eq!(promise.wait(), gst::PromiseResult::Replied);
         let mut branch = MicrophoneBranch::attach(slow_live_source, &pipeline, &webrtc, mline)
             .expect("the stand-in branch attaches");
+        assert!(
+            !branch.elements.is_empty(),
+            "microphone branch must hold its elements"
+        );
+        for element in &branch.elements {
+            let path = element.path_string();
+            assert!(
+                super::super::pipeline::is_microphone_branch(&path),
+                "every microphone branch element ({path}) must match is_microphone_branch"
+            );
+        }
         let promise = gst::Promise::new();
         webrtc.emit_by_name::<()>("create-answer", &[&None::<gst::Structure>, &promise]);
         assert_eq!(promise.wait(), gst::PromiseResult::Replied);

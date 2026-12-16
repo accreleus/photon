@@ -13,7 +13,7 @@ repository root, `fixtures/fake-quasar/`, beside the other recorded fixtures.
 
 ```sh
 cd shells/photon
-cargo +1.96.0 run --locked -p fake-quasar
+cargo +1.100.0 run --locked -p fake-quasar
 # {"api":"https://127.0.0.1:53124","tls_sha256":"9f3c…","token":"fake-…"}
 ```
 
@@ -59,6 +59,7 @@ Authenticated routes take `Authorization: Bearer <token>` and answer `401 unauth
 | `POST /v1/me/devices` | `200 {}` (the capability report, not kept) |
 | `GET /v1/me/profiles` | `profiles.json`: six launch profiles for the launch options panel, across H.264, HEVC and AV1, 30/60/120 fps and 720p to 4K: Balanced 1080p60 (recommended), Crisp 1440p60 (its H.264 rung ineligible, `bandwidth_too_low`), Smooth 1080p120 (risky, `display_refresh_too_low`), Sharp 4K60 (ineligible, `bandwidth_too_low`), Lite 720p60 and Saver 720p30 (H.264 only) |
 | `GET`/`PATCH /v1/me/profile-preferences`, `/v1/me/ui-preferences`, `/v1/me/region-input` | the fixture, merged one level deep with each `PATCH`; each `PATCH` is `500 internal` under the `preferences_fail` account scenario |
+| `GET /v1/settings/descriptor` | `settings-descriptor.json` when the fixtures directory has one (the checked-in one does not; copy the fixtures and add it, then pass `--fixtures`); otherwise `404 not_found`, as an older server answers |
 | `GET /v1/me/play-history`, `GET /v1/me/highlights` | the fixtures |
 | `PUT /v1/me/steam-warm` | `204` |
 | `PUT`/`DELETE /v1/me/favourites/{app_id}` | `204`; `/v1/apps` reflects it |
@@ -93,7 +94,7 @@ Every image is smaller than the smallest `w`, so every `w` gets the original (th
 They are drawn, not downloaded: `src/artwork.rs` draws them from a seed, and
 
 ```sh
-cargo +1.96.0 run --locked -p fake-quasar --bin fake-quasar-artwork   # rewrites fixtures/fake-quasar/artwork
+cargo +1.100.0 run --locked -p fake-quasar --bin fake-quasar-artwork   # rewrites fixtures/fake-quasar/artwork
 ```
 
 writes the same bytes again and prints which app gets which file. `tests/fixtures.rs` fails if the
@@ -286,7 +287,7 @@ The default is `ok`. Error bodies are the contract's `{"error": {"code", "messag
 | `home_in_use_stopping_then_ok` | the first launch is `409 home_in_use` with no reason, naming a session that is `stopping` (for 3 s); then `ok` | waits ("previous session closing", 2 s poll), then plays |
 | `client_too_old` | `426 client_too_old`, `min_client_version: 99.0.0`, `latest_client_version: 99.1.0` | `Compatibility`, with the floor |
 | `app_quit_early` | as `ok`, then `fail_after_ms` (default 4000) after `running`: `failed`, `state_detail`/`failure_code: app_exited_early`, an `error_message`, and a ten-line `app_log_tail` | plays, then a `Control` problem with the server's words, its `server_failure` carrying the code and the tail |
-| `host_lost` | as `ok`, then `fail_after_ms` after `running`: `failed`, `state_detail`/`failure_code: host_lost`, an `error_message` (the offline reaper's contract, `protocol/schema.md`) | plays, then a `Control` problem with the server's words; phase `Failed`; core's own host-lost recovery is not entered |
+| `host_lost` | as `ok`, then `fail_after_ms` after `running`: `failed`, `state_detail: host_lost` (no `failure_code`), an `error_message` (the offline reaper's contract, `protocol/schema.md`) | plays, then a `HostLost` problem with the server's words; phase `Failed`; core's own host-lost recovery is not entered |
 | `tolerance.host_lost_while_running` | **not the contract**, a core-tolerance case: as `ok`, then `running` with `state_detail: host_lost` for 3 s, then `failed`, `host_lost` | plays, then `HostLost` (reattach attempts), then `Failed`, the `HostLost` problem kept |
 | `start_failed` | `pending`, `assigned`, `starting`, then `failed` at 1.2 s (`start_failed`, an `error_message`) | a `Control` problem with the server's words; phase `Failed`; never plays |
 | `stall_in_starting` | stays `starting` | never plays; no problem while core's signaling stage runs, then (after its 90 s boot grace and the stage budget) a launch failure at the `Signaling` stage |
@@ -326,7 +327,7 @@ URLs are on `127.0.0.1`, e-mail domains end in `.example`.
 
 ```sh
 cd shells/photon
-cargo +1.96.0 test --locked -p fake-quasar
+cargo +1.100.0 test --locked -p fake-quasar
 ```
 
 `tests/fixtures.rs`: the contract check above and the artwork. `tests/server.rs`: the fake started

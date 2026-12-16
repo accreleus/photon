@@ -10,10 +10,14 @@
 
 use quasar_client_core::player::{
     AccountState, AccountStatus, DeviceRecord, FieldUpdate, KeyboardLayout, LibraryState,
-    MatchCursor, PlayerProblem, ProfilesState, RegionInput, RegionInputPatch, ServerSessionState,
-    SessionRecord, SteamDialogs,
+    PlayerProblem, ProfilesState, RegionInput, RegionInputPatch, ServerSessionState, SessionRecord,
+    SettingBinding, SteamDialogs,
 };
+use quasar_client_core::ui::{ActionId, LabelContext};
 use uuid::Uuid;
+
+#[path = "account_described.rs"]
+pub mod described;
 
 use super::audio::SavedOutput;
 use super::hud::{AutoHide, Dock, HudPrefs, Items, Preset};
@@ -405,8 +409,17 @@ pub enum ButtonKind {
     Primary,
     /// A quiet button.
     Quiet,
-    /// A destructive action (danger text).
-    Danger,
+}
+
+impl ButtonKind {
+    /// The tone the kit draws it in.
+    pub fn tone(self) -> quasar_client_core::ui::Tone {
+        use quasar_client_core::ui::Tone;
+        match self {
+            ButtonKind::Primary => Tone::Primary,
+            ButtonKind::Quiet => Tone::Secondary,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -416,6 +429,15 @@ pub struct Btn {
     pub label: String,
     pub kind: ButtonKind,
     pub enabled: bool,
+    /// The registry action this button is, when it is one: its role, tone and words are the
+    /// registry's (`kit::action_button`), not `kind`'s.
+    pub action: Option<ActionId>,
+    /// Which of the action's labels it shows.
+    #[cfg_attr(feature = "automation", serde(skip))]
+    pub words: LabelContext,
+    /// The device it acts on, for an action on a device row.
+    #[cfg_attr(feature = "automation", serde(skip))]
+    pub row: Option<Uuid>,
 }
 
 impl Btn {
@@ -425,13 +447,36 @@ impl Btn {
             label: label.into(),
             kind,
             enabled: true,
+            action: None,
+            words: LabelContext::Default,
+            row: None,
         }
+    }
+
+    /// A button that is registry action `action`, in `words`: its label is the registry's.
+    fn action(id: impl Into<String>, action: ActionId, words: LabelContext, form: Form) -> Btn {
+        Btn {
+            action: Some(action),
+            words,
+            ..Btn::new(id, action_label(action, words, form), ButtonKind::Quiet)
+        }
+    }
+
+    /// Acting on the device row `device`.
+    fn on_device(mut self, device: Uuid) -> Btn {
+        self.row = Some(device);
+        self
     }
 
     fn enabled(mut self, enabled: bool) -> Btn {
         self.enabled = enabled;
         self
     }
+}
+
+/// An action's words in `words`, with `{this}` filled in for the form ("this Mac").
+fn action_label(action: ActionId, words: LabelContext, form: Form) -> String {
+    action.spec().label_in(words).replace("{this}", form.noun())
 }
 
 /// One choice of a segmented control or a picker's list.
@@ -694,20 +739,12 @@ pub const STREAMING_SAVE: &str = "account.streaming.save";
 pub const APPEARANCE_COUCH: &str = "account.appearance.couch";
 /// Stream quality's "Launch in full screen" (this Mac, U11).
 pub const STREAMING_FULLSCREEN: &str = "account.streaming.fullscreen";
-pub const REGION_TIMEZONE: &str = "account.region.timezone";
-pub const REGION_LANGUAGE: &str = "account.region.language";
-pub const REGION_FORMAT: &str = "account.region.format";
 pub const INPUT_LAYOUT: &str = "account.input.layout";
 /// Audio's sound output: opens its list (U12).
 pub const AUDIO_OUTPUT: &str = "account.audio.output";
 /// Audio's Open System Settings, while macOS has the microphone denied (U12).
 pub const AUDIO_MIC_SETTINGS: &str = "account.audio.mic-settings";
 pub const INPUT_VARIANT: &str = "account.input.variant";
-pub const INPUT_SENSITIVITY_DOWN: &str = "account.input.sensitivity.down";
-pub const INPUT_SENSITIVITY_UP: &str = "account.input.sensitivity.up";
-pub const INPUT_RAW_MOUSE: &str = "account.input.raw-mouse";
-pub const INPUT_FLIP_SCROLL: &str = "account.input.flip-scroll";
-pub const INPUT_NINTENDO: &str = "account.input.nintendo";
 pub const INPUT_SWAP_AB: &str = "account.input.swap-ab";
 
 /// A picker's n-th row.
@@ -819,8 +856,8 @@ pub fn device_label(device: &DeviceRecord) -> String {
 
 /// The web client's minimum (`PasswordCard`: "Use at least 12 characters.").
 /// This device's card's control, and its confirmation's title, in `form`'s words.
-pub fn sign_out_here(form: Form) -> &'static str {
-    crate::form_text!(form, "Sign out of {this}")
+pub fn sign_out_here(form: Form) -> String {
+    action_label(ActionId::AccountSignOut, LabelContext::Here, form)
 }
 
 pub const PASSWORD_MIN: usize = 12;
@@ -911,13 +948,12 @@ pub enum DialogState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickerKind {
     DefaultProfile,
-    Timezone,
-    Language,
-    RegionFormat,
     KeyboardLayout,
     KeyboardVariant,
     /// Account › Audio's sound output (U12): System default and this Mac's devices.
     AudioOutput,
+    /// A described field's list (#17): server options, else the client's own list.
+    Described(SettingBinding),
 }
 
 /// What a save in flight changes, shown at once until its answer (and the publish after it).
@@ -1289,7 +1325,7 @@ pub fn variants_of(layout: &str, variant: &str) -> Vec<(String, String)> {
 
 /// What a picker offers: (value, label) rows, `None` the "unset" row, and which is current.
 pub struct PickerRows {
-    pub title: &'static str,
+    pub title: String,
     pub rows: Vec<(Option<String>, String)>,
     pub current: Option<String>,
 }
@@ -1299,6 +1335,17 @@ pub fn picker_rows(kind: PickerKind, input: &AccountInput) -> PickerRows {
     let region = input.region();
     let defaults = region.as_ref();
     match kind {
+        PickerKind::Described(binding) => {
+            let descriptor = described::effective(input.account.described_settings());
+            match descriptor.field(binding) {
+                Some(field) => described::picker_rows(field, region.as_ref()),
+                None => PickerRows {
+                    title: String::new(),
+                    rows: Vec::new(),
+                    current: None,
+                },
+            }
+        }
         PickerKind::DefaultProfile => {
             let mut rows = vec![(None, "Use recommendation".to_owned())];
             if let ProfilesState::Ready(profiles) = input.profiles {
@@ -1309,67 +1356,9 @@ pub fn picker_rows(kind: PickerKind, input: &AccountInput) -> PickerRows {
                 );
             }
             PickerRows {
-                title: "Default profile",
+                title: "Default profile".into(),
                 rows,
                 current: input.shown_default(),
-            }
-        }
-        PickerKind::Timezone => {
-            let current = defaults.and_then(|r| r.region.timezone.clone());
-            let install = defaults
-                .and_then(|r| r.default_region.timezone.clone())
-                .unwrap_or_else(|| "UTC".to_owned());
-            let mut rows = vec![(None, format!("Install default ({})", zone_label(&install)))];
-            rows.extend(
-                TIMEZONES
-                    .iter()
-                    .map(|tz| (Some((*tz).to_owned()), zone_label(tz))),
-            );
-            with_saved(&mut rows, current.as_deref(), zone_label);
-            PickerRows {
-                title: "Timezone",
-                rows,
-                current,
-            }
-        }
-        PickerKind::Language => {
-            let current = defaults.and_then(|r| r.region.language.clone());
-            let install = defaults
-                .and_then(|r| r.default_region.language.clone())
-                .unwrap_or_else(|| "en-US".to_owned());
-            let mut rows = vec![(
-                None,
-                format!("Install default ({})", name_of(LANGUAGES, &install)),
-            )];
-            rows.extend(
-                LANGUAGES
-                    .iter()
-                    .map(|(v, n)| (Some((*v).to_owned()), (*n).to_owned())),
-            );
-            with_saved(&mut rows, current.as_deref(), |v| v.to_owned());
-            PickerRows {
-                title: "Language",
-                rows,
-                current,
-            }
-        }
-        PickerKind::RegionFormat => {
-            let current = defaults.and_then(|r| r.region.region_format.clone());
-            let unset = match defaults.and_then(|r| r.default_region.region_format.clone()) {
-                Some(install) => format!("Install default ({})", name_of(REGION_FORMATS, &install)),
-                None => "Same as language".to_owned(),
-            };
-            let mut rows = vec![(None, unset)];
-            rows.extend(
-                REGION_FORMATS
-                    .iter()
-                    .map(|(v, n)| (Some((*v).to_owned()), (*n).to_owned())),
-            );
-            with_saved(&mut rows, current.as_deref(), |v| v.to_owned());
-            PickerRows {
-                title: "Region format",
-                rows,
-                current,
             }
         }
         PickerKind::KeyboardLayout => {
@@ -1389,7 +1378,7 @@ pub fn picker_rows(kind: PickerKind, input: &AccountInput) -> PickerRows {
             );
             with_saved(&mut rows, current.as_deref(), |v| v.to_owned());
             PickerRows {
-                title: "Keyboard layout",
+                title: "Keyboard layout".into(),
                 rows,
                 current,
             }
@@ -1402,13 +1391,13 @@ pub fn picker_rows(kind: PickerKind, input: &AccountInput) -> PickerRows {
                 .map(|(v, n)| (Some(v), n))
                 .collect();
             PickerRows {
-                title: "Keyboard variant",
+                title: "Keyboard variant".into(),
                 rows,
                 current: Some(variant),
             }
         }
         PickerKind::AudioOutput => PickerRows {
-            title: "Sound output",
+            title: "Sound output".into(),
             rows: input
                 .audio
                 .rows
@@ -1549,12 +1538,26 @@ pub fn account_page(input: &AccountInput) -> Account {
         sections,
         card: Card {
             title: selected.label().to_owned(),
-            sub: selected.sub_line(input.form).to_owned(),
+            sub: card_sub(input, selected),
             blocks,
         },
         dialog: dialog(input),
         layout: AccountLayout::Split,
     }
+}
+
+/// The card's sub-line: the built-in one, or for Region and Input the description of the group
+/// the server describes the card with, which the card then draws once (#41).
+fn card_sub(input: &AccountInput, selected: Section) -> String {
+    let group = match selected {
+        Section::Region => Some("region"),
+        Section::Input => Some("input"),
+        _ => None,
+    };
+    let described = group
+        .and_then(|id| input.account.described_settings()?.group(id))
+        .and_then(described::card_sub);
+    described.map_or_else(|| selected.sub_line(input.form).to_owned(), str::to_owned)
 }
 
 fn note(text: impl Into<String>, tone: Tone) -> Block {
@@ -1852,52 +1855,10 @@ fn region(input: &AccountInput) -> Vec<Block> {
         return blocks;
     };
     let busy = input.ui.unanswered(Section::Region);
-    let install_tz = shown
-        .default_region
-        .timezone
-        .clone()
-        .unwrap_or_else(|| "UTC".into());
-    let install_lang = shown
-        .default_region
-        .language
-        .clone()
-        .unwrap_or_else(|| "en-US".into());
-    blocks.push(Block::Picker {
-        id: REGION_TIMEZONE.into(),
-        label: "Timezone".into(),
-        value: shown.region.timezone.as_deref().map_or_else(
-            || format!("Install default ({})", zone_label(&install_tz)),
-            zone_label,
-        ),
-        enabled: !busy,
-        hint: None,
-    });
-    blocks.push(Block::Picker {
-        id: REGION_LANGUAGE.into(),
-        label: "Language".into(),
-        value: shown.region.language.as_deref().map_or_else(
-            || format!("Install default ({})", name_of(LANGUAGES, &install_lang)),
-            |tag| name_of(LANGUAGES, tag),
-        ),
-        enabled: !busy,
-        hint: Some("Games and Steam start in this language where they have it.".into()),
-    });
-    blocks.push(Block::Picker {
-        id: REGION_FORMAT.into(),
-        label: "Region format".into(),
-        value: match (
-            &shown.region.region_format,
-            &shown.default_region.region_format,
-        ) {
-            (Some(tag), _) => name_of(REGION_FORMATS, tag),
-            (None, Some(install)) => {
-                format!("Install default ({})", name_of(REGION_FORMATS, install))
-            }
-            (None, None) => "Same as language".to_owned(),
-        },
-        enabled: !busy,
-        hint: Some("For dates, numbers and time.".into()),
-    });
+    let descriptor = described::effective(input.account.described_settings());
+    if let Some(group) = descriptor.group("region") {
+        blocks.extend(described::group_blocks(group, Some(&shown), busy, false));
+    }
     blocks.extend(status(input, Section::Region, Some("Saved as you pick.")));
     blocks
 }
@@ -1925,23 +1886,6 @@ pub fn show_sensitivity(value: f64) -> String {
     format!("{text}×")
 }
 
-fn match_hint(value: &MatchCursor) -> &'static str {
-    match value {
-        MatchCursor::On => {
-            "On for every launch, games included. Some games that lock the cursor feel slower \
-             with it on."
-        }
-        MatchCursor::Off => {
-            "Off for every launch. The stream gets your mouse movement as it is, so the cursor \
-             can run ahead of your pointer when the stream is bigger than your window."
-        }
-        _ => {
-            "Auto turns this on for desktops and off for games. On, the cursor stays under your \
-             pointer when the stream is bigger or smaller than your window."
-        }
-    }
-}
-
 fn switch_block(id: &str, label: &str, on: bool, enabled: bool, hint: Option<&str>) -> Block {
     Block::Switch {
         switch: Switch {
@@ -1966,6 +1910,13 @@ fn input_section(input: &AccountInput) -> Vec<Block> {
             account.region_input.failure.as_ref(),
             "your input settings",
         ));
+    }
+    let descriptor = described::effective(input.account.described_settings());
+    // The card's own group first, right under the card's title and sub-line, which say its title
+    // and description (#41, `card_sub`); non-described controls and unknown groups follow under
+    // their own headings.
+    if let Some(group) = descriptor.group("input") {
+        blocks.extend(described::group_blocks(group, shown.as_ref(), busy, false));
     }
     if let Some(shown) = &shown {
         if let Some(install) = &shown.default_input.keyboard {
@@ -2002,93 +1953,40 @@ fn input_section(input: &AccountInput) -> Vec<Block> {
             });
         }
     }
-    let value = |pick: fn(&RegionInput) -> Option<bool>| shown.as_ref().and_then(pick);
-    blocks.push(Block::Kicker {
-        text: "Mouse".into(),
-    });
-    let matching = shown
-        .as_ref()
-        .and_then(|s| {
-            s.input
-                .match_cursor
-                .clone()
-                .or_else(|| s.default_input.match_cursor.clone())
-        })
-        .unwrap_or(MatchCursor::Auto);
-    blocks.push(Block::Choice {
-        label: "Match cursor to my window".into(),
-        options: [
-            (MatchCursor::Auto, "auto", "Auto"),
-            (MatchCursor::On, "on", "Always on"),
-            (MatchCursor::Off, "off", "Off"),
-        ]
-        .into_iter()
-        .map(|(value, name, label)| Opt {
-            id: format!("account.input.match.{name}"),
-            label: label.into(),
-            selected: matching == value,
-            enabled: !busy,
-        })
-        .collect(),
-        hint: Some(match_hint(&matching).into()),
-    });
-    let sensitivity = shown
-        .as_ref()
-        .and_then(|s| {
-            s.input
-                .mouse_sensitivity
-                .or(s.default_input.mouse_sensitivity)
-        })
-        .unwrap_or(1.0);
-    blocks.push(Block::Stepper {
-        label: "Sensitivity".into(),
-        value: show_sensitivity(sensitivity),
-        down: Btn::new(INPUT_SENSITIVITY_DOWN, "Slower", ButtonKind::Quiet)
-            .enabled(!busy && sensitivity > 0.25),
-        up: Btn::new(INPUT_SENSITIVITY_UP, "Faster", ButtonKind::Quiet)
-            .enabled(!busy && sensitivity < 4.0),
-    });
-    blocks.push(switch_block(
-        INPUT_RAW_MOUSE,
-        "Raw mouse input (no acceleration)",
-        value(|s| s.input.raw_mouse.or(s.default_input.raw_mouse)).unwrap_or(false),
-        !busy,
-        Some("Moves the cursor exactly as your mouse does, with your system's acceleration off."),
-    ));
-    blocks.push(switch_block(
-        INPUT_FLIP_SCROLL,
-        "Flip scroll direction",
-        value(|s| s.input.flip_scroll.or(s.default_input.flip_scroll)).unwrap_or(false),
-        !busy,
-        None,
-    ));
-    blocks.push(Block::Kicker {
-        text: "Gamepad".into(),
-    });
-    blocks.push(switch_block(
-        INPUT_NINTENDO,
-        "Nintendo layout (swap A/B and X/Y)",
-        value(|s| s.input.nintendo_layout.or(s.default_input.nintendo_layout)).unwrap_or(false),
-        !busy,
-        Some("For Switch-style controllers: the button printed A acts as A in games."),
-    ));
     // Not on a TV: tvOS turns a controller's A and B into Select and Menu in every menu itself.
-    if input.form == crate::device::Form::Tv {
-        blocks.extend(status(input, Section::Input, Some("Saved as you pick.")));
-        return blocks;
+    if input.form != crate::device::Form::Tv {
+        blocks.push(Block::Kicker {
+            text: "Gamepad".into(),
+        });
+        blocks.push(switch_block(
+            INPUT_SWAP_AB,
+            crate::form_text!(input.form, "Swap A and B in menus ({this})"),
+            input.swap_ab,
+            true,
+            Some(crate::form_text!(
+                input.form,
+                "B presses and A goes back in Photon's own menus. Kept on {this}."
+            )),
+        ));
     }
-    blocks.push(switch_block(
-        INPUT_SWAP_AB,
-        crate::form_text!(input.form, "Swap A and B in menus ({this})"),
-        input.swap_ab,
-        true,
-        Some(crate::form_text!(
-            input.form,
-            "B presses and A goes back in Photon's own menus. Kept on {this}."
-        )),
-    ));
+    blocks.extend(unknown_groups(Some(&descriptor), shown.as_ref(), busy));
     blocks.extend(status(input, Section::Input, Some("Saved as you pick.")));
     blocks
+}
+
+/// The described groups this build has no place for, after the Input card's own controls, each
+/// under its title (the generic host, #17).
+fn unknown_groups(
+    described: Option<&quasar_client_core::player::SettingsDescriptor>,
+    shown: Option<&RegionInput>,
+    busy: bool,
+) -> Vec<Block> {
+    described
+        .into_iter()
+        .flat_map(|d| &d.groups)
+        .filter(|g| !described::KNOWN_GROUPS.contains(&g.id.as_str()))
+        .flat_map(|g| described::group_blocks(g, shown, busy, true))
+        .collect()
 }
 
 /// The overlay's item switches: id part, label, and whether it acts on the stream (Controls).
@@ -2455,17 +2353,24 @@ fn devices(input: &AccountInput) -> Vec<Block> {
         let busy = input.ui.revoking == Some(device.id);
         // Core never revokes the device in use: its card offers what it can do, the sign-out.
         let leave = if device.current {
-            Btn::new(
+            Btn::action(
                 device_id(device.id, "sign-out"),
-                sign_out_here(input.form),
-                ButtonKind::Danger,
+                ActionId::AccountSignOut,
+                LabelContext::Here,
+                input.form,
             )
         } else {
-            Btn::new(
+            Btn::action(
                 device_id(device.id, "revoke"),
-                if busy { "Revoking…" } else { "Revoke" },
-                ButtonKind::Danger,
+                ActionId::DeviceRevoke,
+                if busy {
+                    LabelContext::Pending
+                } else {
+                    LabelContext::Default
+                },
+                input.form,
             )
+            .on_device(device.id)
             .enabled(!busy)
         };
         blocks.push(Block::Item {
@@ -2648,10 +2553,15 @@ fn sessions(input: &AccountInput) -> Vec<Block> {
             );
         }
         buttons.push(
-            Btn::new(
+            Btn::action(
                 session_id(session.id, "end"),
-                if ending { "Ending…" } else { "End" },
-                ButtonKind::Danger,
+                ActionId::AccountSessionEnd,
+                if ending {
+                    LabelContext::Pending
+                } else {
+                    LabelContext::Default
+                },
+                input.form,
             )
             .enabled(!ending),
         );
@@ -2714,13 +2624,19 @@ fn dialog(input: &AccountInput) -> Option<Dialog> {
                 list: Vec::new(),
                 buttons: vec![
                     Btn::new(CONFIRM_CANCEL, "Cancel", ButtonKind::Quiet),
-                    Btn::new(CONFIRM_OK, "Revoke device", ButtonKind::Danger),
+                    Btn::action(
+                        CONFIRM_OK,
+                        ActionId::DeviceRevoke,
+                        LabelContext::Confirm,
+                        input.form,
+                    )
+                    .on_device(*id),
                 ],
                 focus: CONFIRM_CANCEL.into(),
             }
         }
         DialogState::SignOutHere => Dialog {
-            title: sign_out_here(input.form).into(),
+            title: sign_out_here(input.form),
             body: vec![
                 input.form.words(
                     "This signs {this} out and forgets its sign-in here. Signing in again needs \
@@ -2734,7 +2650,12 @@ fn dialog(input: &AccountInput) -> Option<Dialog> {
             list: Vec::new(),
             buttons: vec![
                 Btn::new(CONFIRM_CANCEL, "Cancel", ButtonKind::Quiet),
-                Btn::new(CONFIRM_OK, "Sign out", ButtonKind::Danger),
+                Btn::action(
+                    CONFIRM_OK,
+                    ActionId::AccountSignOut,
+                    LabelContext::Default,
+                    input.form,
+                ),
             ],
             focus: CONFIRM_CANCEL.into(),
         },
@@ -2754,7 +2675,12 @@ fn dialog(input: &AccountInput) -> Option<Dialog> {
                 list: Vec::new(),
                 buttons: vec![
                     Btn::new(CONFIRM_CANCEL, "Cancel", ButtonKind::Quiet),
-                    Btn::new(CONFIRM_OK, "End session", ButtonKind::Danger),
+                    Btn::action(
+                        CONFIRM_OK,
+                        ActionId::AccountSessionEnd,
+                        LabelContext::Confirm,
+                        input.form,
+                    ),
                 ],
                 focus: CONFIRM_CANCEL.into(),
             }
@@ -2797,7 +2723,7 @@ fn dialog(input: &AccountInput) -> Option<Dialog> {
                 .or(list.first())
                 .map_or_else(|| PICK_CANCEL.to_owned(), |opt| opt.id.clone());
             Dialog {
-                title: rows.title.into(),
+                title: rows.title,
                 body: Vec::new(),
                 field: None,
                 list,

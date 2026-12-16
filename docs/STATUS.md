@@ -1,5 +1,10 @@
 # Photon status — 2026-09-03
 
+> Historical snapshot. The SwiftUI and GTK4 shells and the UniFFI layer it describes were deleted on
+> 2026-12-06 (last commit with them: `c882d603`); the GPUI app in `shells/photon` is the only UI.
+> Script names below (`dev-app.sh`, `check-apple-shells.sh`, `build-ios-shell.sh`) are gone with them.
+> See `docs/legacy-shell-parity.md`.
+
 Operator-facing snapshot of the architecture-reset rebuild (spec: `docs/spec/native-client-architecture-reset.md`,
 [#52](https://github.com/accreleus/photon/issues/52)). Factual only — no marketing language. Every
 number cites the file it came from.

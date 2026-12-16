@@ -193,7 +193,7 @@ mod tests {
             let _ = tx.send(reader.read());
         });
         let read = rx
-            .recv_timeout(std::time::Duration::from_secs(2))
+            .recv_timeout(quasar_client_core::timing::Duration::from_secs(2))
             .expect("reading the list blocked on a FIFO");
         assert!(read.is_err());
         let aside = store.set_aside().unwrap();

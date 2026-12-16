@@ -161,7 +161,7 @@ impl AppModel {
             // Cleared at the deadline even when nothing else wakes the model.
             let sender = self.event_sender.clone();
             self.host.after(
-                std::time::Duration::from_millis(MIC_SWITCH_MS),
+                quasar_client_core::timing::Duration::from_millis(MIC_SWITCH_MS),
                 Box::new(move || {
                     let _ = sender.send(Tagged::Local(Event::MicSwitchDue));
                 }),

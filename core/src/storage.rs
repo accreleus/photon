@@ -91,8 +91,9 @@
 //!   saved password is not used to sign in while there is no device key.
 //! - **Passwords** are held in [`Zeroizing`] buffers and wiped after use.
 
+use crate::sync::Mutex;
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{MutexGuard, PoisonError};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};

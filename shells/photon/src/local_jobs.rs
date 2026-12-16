@@ -10,9 +10,10 @@
 //! A job is never run on the caller's thread (the UI thread): if the storage thread could not be
 //! started, or quitting has begun, the job is refused, logged, and the caller is told.
 
+use quasar_client_core::sync::Mutex;
+use quasar_client_core::timing::{Duration, Instant};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::PoisonError;
 
 type Job = Box<dyn FnOnce() + Send>;
 
@@ -37,7 +38,7 @@ impl LocalJobs {
     pub fn start() -> Self {
         let (jobs, inbox) = mpsc::channel::<Job>();
         let (finished_tx, finished) = mpsc::channel::<()>();
-        let spawned = std::thread::Builder::new()
+        let spawned = quasar_client_core::thread::Builder::new()
             .name("photon-storage".into())
             .spawn(move || {
                 for job in inbox {
@@ -98,7 +99,7 @@ impl LocalJobs {
     /// quitting has begun).
     pub fn flush(&self, budget: Duration) -> bool {
         self.mark()
-            .is_some_and(|done| done.recv_timeout(budget).is_ok())
+            .is_some_and(|done| quasar_client_core::thread::recv_timeout(&done, budget).is_ok())
     }
 
     /// Queue a marker behind every job queued so far: the receiver hears once they have all run,
@@ -118,12 +119,8 @@ impl LocalJobs {
     /// whether the queue drained in time. For quitting only.
     pub fn finish(&self, budget: Duration) -> bool {
         self.close();
-        match self
-            .finished
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .recv_timeout(budget)
-        {
+        let finished = self.finished.lock().unwrap_or_else(PoisonError::into_inner);
+        match quasar_client_core::thread::recv_timeout(&finished, budget) {
             Ok(()) | Err(RecvTimeoutError::Disconnected) => true,
             Err(RecvTimeoutError::Timeout) => false,
         }

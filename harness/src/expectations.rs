@@ -102,44 +102,44 @@ pub fn baseline_sdp(
             ))
         }
         (FixturePack::Current, WireSignature::H264Basic, true) => (
-            include_str!("../../fixtures/quasar-wire/git-730d128/sdp/video-h264-basic.sdp"),
+            include_str!("../../fixtures/quasar-wire/git-0914984/sdp/video-h264-basic.sdp"),
             Some(include_str!(
-                "../../fixtures/quasar-wire/git-730d128/sdp/video-h264-answer.sdp"
+                "../../fixtures/quasar-wire/git-0914984/sdp/video-h264-answer.sdp"
             )),
-            include_str!("../../fixtures/quasar-wire/git-730d128/sdp/audio-mic.sdp"),
+            include_str!("../../fixtures/quasar-wire/git-0914984/sdp/audio-mic.sdp"),
         ),
         (FixturePack::Current, WireSignature::H264Basic, false) => (
-            include_str!("../../fixtures/quasar-wire/git-730d128/sdp/video-h264-basic.sdp"),
+            include_str!("../../fixtures/quasar-wire/git-0914984/sdp/video-h264-basic.sdp"),
             Some(include_str!(
-                "../../fixtures/quasar-wire/git-730d128/sdp/video-h264-answer.sdp"
+                "../../fixtures/quasar-wire/git-0914984/sdp/video-h264-answer.sdp"
             )),
-            include_str!("../../fixtures/quasar-wire/git-730d128/sdp/audio-no-mic.sdp"),
+            include_str!("../../fixtures/quasar-wire/git-0914984/sdp/audio-no-mic.sdp"),
         ),
         (FixturePack::Current, WireSignature::H264AbrFec, microphone) => (
-            include_str!("../../fixtures/quasar-wire/git-730d128/sdp/video-h264-abr-fec.sdp"),
+            include_str!("../../fixtures/quasar-wire/git-0914984/sdp/video-h264-abr-fec.sdp"),
             None,
             if microphone {
-                include_str!("../../fixtures/quasar-wire/git-730d128/sdp/audio-mic.sdp")
+                include_str!("../../fixtures/quasar-wire/git-0914984/sdp/audio-mic.sdp")
             } else {
-                include_str!("../../fixtures/quasar-wire/git-730d128/sdp/audio-no-mic.sdp")
+                include_str!("../../fixtures/quasar-wire/git-0914984/sdp/audio-no-mic.sdp")
             },
         ),
         (FixturePack::Current, WireSignature::H265, microphone) => (
-            include_str!("../../fixtures/quasar-wire/git-730d128/sdp/video-h265.sdp"),
+            include_str!("../../fixtures/quasar-wire/git-0914984/sdp/video-h265.sdp"),
             None,
             if microphone {
-                include_str!("../../fixtures/quasar-wire/git-730d128/sdp/audio-mic.sdp")
+                include_str!("../../fixtures/quasar-wire/git-0914984/sdp/audio-mic.sdp")
             } else {
-                include_str!("../../fixtures/quasar-wire/git-730d128/sdp/audio-no-mic.sdp")
+                include_str!("../../fixtures/quasar-wire/git-0914984/sdp/audio-no-mic.sdp")
             },
         ),
         (FixturePack::Current, WireSignature::Av1, microphone) => (
-            include_str!("../../fixtures/quasar-wire/git-730d128/sdp/video-av1.sdp"),
+            include_str!("../../fixtures/quasar-wire/git-0914984/sdp/video-av1.sdp"),
             None,
             if microphone {
-                include_str!("../../fixtures/quasar-wire/git-730d128/sdp/audio-mic.sdp")
+                include_str!("../../fixtures/quasar-wire/git-0914984/sdp/audio-mic.sdp")
             } else {
-                include_str!("../../fixtures/quasar-wire/git-730d128/sdp/audio-no-mic.sdp")
+                include_str!("../../fixtures/quasar-wire/git-0914984/sdp/audio-no-mic.sdp")
             },
         ),
     };
@@ -168,7 +168,7 @@ pub fn baseline_sdp(
 pub fn canonical_ping(pack: FixturePack) -> Vec<u8> {
     let raw = match pack {
         FixturePack::Current => {
-            include_str!("../../fixtures/quasar-wire/git-730d128/input.json")
+            include_str!("../../fixtures/quasar-wire/git-0914984/input.json")
         }
         FixturePack::Previous => {
             include_str!("../../fixtures/quasar-wire/git-ab2f4ac/input.json")

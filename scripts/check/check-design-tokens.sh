@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Design-token gates (ACC-51 / P06-023): the generated tokens are current, the generator and its
-# tests pass, and no new literal colour or font size has entered the macOS views.
+# tests pass, and no literal colour, size or duration has entered the GPUI views.
 #
 #   1. scripts/design/test_gen_tokens.py   alias resolution, colour maths, drift detection, and (when
 #                                          Chrome and the Quasar source are present) browser parity
@@ -12,8 +12,7 @@
 #                                          checkout gets ignored. Every other non-zero code, including
 #                                          a missing script or a checkout lacking the pinned commit,
 #                                          fails
-#   3. scripts/check/check-design-literals.py   baseline ratchet for literals in macOS views
-#   4. scripts/check/check-photon-view-literals.py   no colour/size/duration literal in Photon's
+#   3. scripts/check/check-photon-view-literals.py   no colour/size/duration literal in Photon's
 #                                          GPUI views
 #
 # Needs only python3. Set QUASAR_SOURCE_ROOT to a Quasar checkout that has the pinned commit.
@@ -37,7 +36,5 @@ case "$status" in
     ;;
 esac
 
-python3 scripts/check/check-design-literals.py --self-test
-python3 scripts/check/check-design-literals.py
 python3 scripts/check/check-photon-view-literals.py --self-test
 python3 scripts/check/check-photon-view-literals.py

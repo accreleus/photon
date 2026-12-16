@@ -8,17 +8,19 @@
 //! another change in its section or the next visit; an accepted change gives way to core's value
 //! at the next publish.
 
+use quasar_client_core::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, PoisonError};
 
 use quasar_client_core::player::{
-    AccountAction, AccountStatus, FieldUpdate, MatchCursor, PasswordChange, PasswordChangeFailure,
+    AccountAction, AccountStatus, FieldKind, FieldUpdate, PasswordChange, PasswordChangeFailure,
     PasswordChangeState, PlayerAction, PlayerProblem, PlayerState, ProblemKind,
-    ProfilePreferencesPatch, RegionInputPatch, SteamDialogs,
+    ProfilePreferencesPatch, RegionInputPatch, SettingValue, SteamDialogs,
 };
 use quasar_client_core::storage::ListStore;
 use uuid::Uuid;
 
+use super::account::described::Press;
 use super::account::{
     self, account_page, keyboard_for, picker_rows, Account, AccountInput, DialogState, LocalPrefs,
     PasswordDraft, Pending, PickerKind, Section, Shown, ThemeChoice, Tone,
@@ -167,7 +169,9 @@ impl AppModel {
     /// Wait for the preferences queued so far to be written (tests read the file next).
     #[cfg(test)]
     pub(crate) fn flush_local_prefs(&self) {
-        assert!(self.local.flush(std::time::Duration::from_secs(5)));
+        assert!(self
+            .local
+            .flush(quasar_client_core::timing::Duration::from_secs(5)));
     }
 
     /// The number the next preferences save takes, and the newest written (tests).
@@ -248,6 +252,7 @@ impl AppModel {
                 AccountAction::LoadDevices,
                 AccountAction::LoadUiPreferences,
                 AccountAction::LoadRegionInput,
+                AccountAction::LoadSettingsDescriptor,
                 AccountAction::LoadProfilePreferences,
                 AccountAction::LoadStorage,
             ] {
@@ -264,7 +269,7 @@ impl AppModel {
         let sessions = state
             .resumable_sessions
             .iter()
-            .filter(|record| !self.life.ended.contains(&record.id))
+            .filter(|record| !self.life.is_ended(record.id))
             .cloned()
             .collect();
         let email = state
@@ -419,21 +424,8 @@ impl AppModel {
             self.save_local_prefs();
             return Ok(());
         }
-        if let Some(name) = id.strip_prefix("account.input.match.") {
-            let value = match name {
-                "auto" => MatchCursor::Auto,
-                "on" => MatchCursor::On,
-                "off" => MatchCursor::Off,
-                _ => return Err("unknown match cursor".into()),
-            };
-            return self.save_region(
-                Section::Input,
-                RegionInputPatch {
-                    match_cursor: Some(FieldUpdate::Set(value)),
-                    ..RegionInputPatch::default()
-                },
-                SAVED.into(),
-            );
+        if let Some(press) = account::described::parse_press(id) {
+            return self.described_press(id, press);
         }
         if let Some(name) = id.strip_prefix("account.streaming.steam.") {
             let value = match name {
@@ -463,18 +455,6 @@ impl AppModel {
                 self.open_mic_settings();
                 Ok(())
             }
-            account::REGION_TIMEZONE => {
-                self.open_dialog(id, DialogState::Picker(PickerKind::Timezone));
-                Ok(())
-            }
-            account::REGION_LANGUAGE => {
-                self.open_dialog(id, DialogState::Picker(PickerKind::Language));
-                Ok(())
-            }
-            account::REGION_FORMAT => {
-                self.open_dialog(id, DialogState::Picker(PickerKind::RegionFormat));
-                Ok(())
-            }
             account::INPUT_LAYOUT => {
                 self.open_dialog(id, DialogState::Picker(PickerKind::KeyboardLayout));
                 Ok(())
@@ -482,59 +462,6 @@ impl AppModel {
             account::INPUT_VARIANT => {
                 self.open_dialog(id, DialogState::Picker(PickerKind::KeyboardVariant));
                 Ok(())
-            }
-            account::INPUT_SENSITIVITY_DOWN | account::INPUT_SENSITIVITY_UP => {
-                let up = id == account::INPUT_SENSITIVITY_UP;
-                let current = self
-                    .shown_region()
-                    .and_then(|r| {
-                        r.input
-                            .mouse_sensitivity
-                            .or(r.default_input.mouse_sensitivity)
-                    })
-                    .unwrap_or(1.0);
-                let next = account::sensitivity_step(current, up);
-                self.save_region(
-                    Section::Input,
-                    RegionInputPatch {
-                        mouse_sensitivity: Some(FieldUpdate::Set(next)),
-                        ..RegionInputPatch::default()
-                    },
-                    format!(
-                        "Saved. Your next launch uses {} sensitivity.",
-                        account::show_sensitivity(next)
-                    ),
-                )
-            }
-            account::INPUT_RAW_MOUSE | account::INPUT_FLIP_SCROLL | account::INPUT_NINTENDO => {
-                let region = self.shown_region().ok_or("input settings not loaded")?;
-                let (now, mut patch) = match id {
-                    account::INPUT_RAW_MOUSE => (
-                        region.input.raw_mouse.or(region.default_input.raw_mouse),
-                        RegionInputPatch::default(),
-                    ),
-                    account::INPUT_FLIP_SCROLL => (
-                        region
-                            .input
-                            .flip_scroll
-                            .or(region.default_input.flip_scroll),
-                        RegionInputPatch::default(),
-                    ),
-                    _ => (
-                        region
-                            .input
-                            .nintendo_layout
-                            .or(region.default_input.nintendo_layout),
-                        RegionInputPatch::default(),
-                    ),
-                };
-                let next = Some(FieldUpdate::Set(!now.unwrap_or(false)));
-                match id {
-                    account::INPUT_RAW_MOUSE => patch.raw_mouse = next,
-                    account::INPUT_FLIP_SCROLL => patch.flip_scroll = next,
-                    _ => patch.nintendo_layout = next,
-                }
-                self.save_region(Section::Input, patch, SAVED.into())
             }
             account::APPEARANCE_COUCH => {
                 self.toggle_couch();
@@ -622,42 +549,6 @@ impl AppModel {
                 self.account.stream_pick = Some(value);
                 Ok(())
             }
-            PickerKind::Timezone => {
-                let ok = match &value {
-                    Some(_) => format!("Saved. Your next launch starts at {label} time."),
-                    None => "Saved. Your next launch follows the install's timezone.".to_owned(),
-                };
-                self.save_region(
-                    Section::Region,
-                    RegionInputPatch {
-                        timezone: Some(update(value)),
-                        ..RegionInputPatch::default()
-                    },
-                    ok,
-                )
-            }
-            PickerKind::Language => {
-                let ok = match &value {
-                    Some(_) => format!("Saved. Your next launch starts in {label}."),
-                    None => "Saved. Your next launch follows the install's language.".to_owned(),
-                };
-                self.save_region(
-                    Section::Region,
-                    RegionInputPatch {
-                        language: Some(update(value)),
-                        ..RegionInputPatch::default()
-                    },
-                    ok,
-                )
-            }
-            PickerKind::RegionFormat => self.save_region(
-                Section::Region,
-                RegionInputPatch {
-                    region_format: Some(update(value)),
-                    ..RegionInputPatch::default()
-                },
-                SAVED.into(),
-            ),
             PickerKind::KeyboardLayout => {
                 let ok = match &value {
                     Some(_) => format!("Saved. Your next launch uses {label}."),
@@ -673,6 +564,19 @@ impl AppModel {
                 )
             }
             PickerKind::AudioOutput => self.choose_output(value.as_deref()),
+            PickerKind::Described(binding) => {
+                let descriptor = account::described::effective(state.account.described_settings());
+                let field = descriptor
+                    .field(binding)
+                    .ok_or("that setting is not described")?;
+                let section = account::described::section_of(&descriptor, binding);
+                let update = match value {
+                    Some(value) => FieldUpdate::Set(SettingValue::Text(value)),
+                    None => FieldUpdate::Clear,
+                };
+                let patch = field.edit(update).map_err(|e| e.to_string())?;
+                self.save_region(section, patch, SAVED.into())
+            }
             PickerKind::KeyboardVariant => {
                 let layout = self
                     .shown_region()
@@ -732,6 +636,40 @@ impl AppModel {
             can_resume: false,
             email: String::new(),
             audio: self.audio_input(),
+        }
+    }
+
+    /// A press on a described control (#17): a switch or step saves through the typed Region and
+    /// Input update; a list opens its picker. Uses core's static default descriptor when the
+    /// server serves none.
+    fn described_press(&mut self, id: &str, press: Press) -> Result<(), String> {
+        let binding = match press {
+            Press::Main(b) | Press::Down(b) | Press::Up(b) | Press::Option(b, _) => b,
+        };
+        let runtime = self.runtime().ok_or("no runtime")?;
+        let state = runtime.snapshot().state;
+        let descriptor = account::described::effective(state.account.described_settings());
+        let field = descriptor
+            .field(binding)
+            .ok_or("that setting is not described")?
+            .clone();
+        let section = account::described::section_of(&descriptor, binding);
+        if field.read_only {
+            return Err(format!("{} is read-only", field.label));
+        }
+        let shown = self.shown_region().ok_or("settings not loaded")?;
+        match account::described::press_update(&field, press, &shown)? {
+            None if matches!(field.kind, FieldKind::Text { .. }) => {
+                Err(format!("{} cannot be typed here", field.label))
+            }
+            None => {
+                self.open_dialog(id, DialogState::Picker(PickerKind::Described(binding)));
+                Ok(())
+            }
+            Some(update) => {
+                let patch = field.edit(update).map_err(|e| e.to_string())?;
+                self.save_region(section, patch, SAVED.into())
+            }
         }
     }
 

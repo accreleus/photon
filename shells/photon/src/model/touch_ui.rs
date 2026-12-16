@@ -3,8 +3,8 @@
 //! pad as a controller, direct touch as pointer events). Touch is game input on the phone and
 //! tablet forms only; elsewhere every call here is a no-op.
 
+use quasar_client_core::timing::Instant;
 use std::rc::Rc;
-use std::time::Instant;
 
 use quasar_client_core::input::GamepadSnapshot;
 

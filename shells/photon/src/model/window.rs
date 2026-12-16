@@ -21,7 +21,8 @@ pub const LATE_LEAVE_MS: u64 = 10_000;
 /// The longest a full screen toggle waits for the frame after the one that asked it
 /// ([`DeferredToggle`]) before it goes to the window anyway: a hidden or covered window draws no
 /// frame, and the toggle must not wait on one.
-pub const DEFERRED_TOGGLE_MAX: std::time::Duration = std::time::Duration::from_millis(100);
+pub const DEFERRED_TOGGLE_MAX: quasar_client_core::timing::Duration =
+    quasar_client_core::timing::Duration::from_millis(100);
 
 /// A full screen toggle [`FullscreenFollow`] asked for, held until a frame has been drawn after
 /// the ask (council round 2: a Play's loader is drawn windowed in the frame after the press, and
@@ -30,14 +31,14 @@ pub const DEFERRED_TOGGLE_MAX: std::time::Duration = std::time::Duration::from_m
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct DeferredToggle {
     /// When the toggle was asked; `None`: none waiting.
-    asked: Option<std::time::Instant>,
+    asked: Option<quasar_client_core::timing::Instant>,
     /// A frame drawn since the ask has queued the toggle for the frame after it.
     armed: bool,
 }
 
 impl DeferredToggle {
     /// A toggle is owed to the window from `now`.
-    pub fn ask(&mut self, now: std::time::Instant) {
+    pub fn ask(&mut self, now: quasar_client_core::timing::Instant) {
         self.asked = Some(now);
         self.armed = false;
     }
@@ -59,7 +60,7 @@ impl DeferredToggle {
 
     /// No frame came (or not soon enough): toggle now, once [`DEFERRED_TOGGLE_MAX`] has passed
     /// since the ask.
-    pub fn overdue(&mut self, now: std::time::Instant) -> bool {
+    pub fn overdue(&mut self, now: quasar_client_core::timing::Instant) -> bool {
         let due = self
             .asked
             .is_some_and(|asked| now.saturating_duration_since(asked) >= DEFERRED_TOGGLE_MAX);
@@ -334,7 +335,7 @@ mod tests {
 
     #[test]
     fn a_deferred_toggle_goes_once_after_a_drawn_frame_or_at_its_deadline() {
-        let t0 = std::time::Instant::now();
+        let t0 = quasar_client_core::timing::Instant::now();
         // The frame that asked is drawn, then the next frame comes: one toggle, then none.
         let mut toggle = DeferredToggle::default();
         toggle.ask(t0);

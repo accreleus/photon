@@ -18,10 +18,10 @@
 //! chord does not also reach the session's bindings, and a captured Control-Q is the game's, not
 //! the app's Quit), and a mouse guard ahead of every other listener (`linux_app.rs`).
 
+use quasar_client_core::timing::{Duration, Instant};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
-use std::time::{Duration, Instant};
 
 use quasar_client_core::input::{RawInput, VideoGeometry};
 use quasar_client_core::input_capture::{CaptureState, Disposition, EngageMode};

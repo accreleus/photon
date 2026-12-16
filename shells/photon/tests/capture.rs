@@ -243,8 +243,19 @@ fn rig(kind: Kind, playing: bool) -> Rig {
             };
             actions.end_session = count(&c.end_session);
             actions.sign_in = count(&c.sign_in);
-            actions.confirm_remove = count(&c.confirm_remove);
             actions.cancel_remove = count(&c.cancel_remove);
+            // The dialogs' and forms' buttons are kit buttons: a press reaches the model as its
+            // element id, counted here as the callback it stands for.
+            let pressed = c.clone();
+            actions.activate = Rc::new(move |id: &str, _: &mut Window, _: &mut App| {
+                let cell = match id {
+                    photon::elements::SIGN_IN_SUBMIT => &pressed.sign_in,
+                    photon::elements::REMOVE_CONFIRM => &pressed.confirm_remove,
+                    photon::elements::REMOVE_CANCEL => &pressed.cancel_remove,
+                    _ => return,
+                };
+                cell.set(cell.get() + 1);
+            });
             let remember = Rc::clone(&c.remember);
             actions.remember_changed = Rc::new(move |_, _, _| remember.set(remember.get() + 1));
             let engage = Rc::clone(&i);

@@ -16,9 +16,9 @@
 //! so a reader can tell "sent" from "handed to core and dropped by its gate".
 
 #[cfg(debug_assertions)]
-use std::sync::OnceLock;
+use quasar_client_core::timing::Instant;
 #[cfg(debug_assertions)]
-use std::time::Instant;
+use std::sync::OnceLock;
 
 use quasar_client_core::input::InputEvent;
 use quasar_client_core::input_capture::{

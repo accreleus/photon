@@ -7,7 +7,7 @@
   },
   "quasar": {
     "revision": "7aa3eb94634ba00bd7058f49c29670a6168e3194",
-    "note": "Frozen at the Quasar revision it was written against. Never re-derived at a later Quasar revision and not checked against any later protocol document; the git-730d128 pack is the one that is."
+    "note": "Frozen at the Quasar revision it was written against. Never re-derived at a later Quasar revision and not checked against any later protocol document; the current pack (git-0914984, formerly git-730d128) is the one that is."
   },
   "derived_from": [
     "git-ab2f4ac:control-api.md",

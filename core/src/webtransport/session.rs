@@ -11,10 +11,10 @@
 //! and 60 s for the whole connect, a ping every second, feedback every 50 ms, a `session_not_ready` retry after 250 ms, and a frame
 //! held at most 1 s for a `hello_ack` it has not seen.
 
+use crate::timing::{Duration, Instant};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tokio::sync::mpsc;

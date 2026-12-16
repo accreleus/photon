@@ -114,6 +114,9 @@ pub struct Worker {
     pilot_costs: Vec<f64>,
     /// The resource scenarios' records, for `resource-budget`.
     soak: Map<String, Value>,
+    /// Host 1-minute load average samples taken at scenario boundaries as `(ts_unix_ms, load_1m)`
+    /// (supplementing the periodic sampler when present, and standing in for it when not).
+    host_load_samples: Vec<(i64, f64)>,
 }
 
 /// Progress lines on stderr: no address, token or path in them.
@@ -182,13 +185,15 @@ pub fn main(args: Args) -> i32 {
             return 3;
         }
     }
-    let offset_ms = match pilot.state() {
-        Ok(state) => now_ms() - state["t_ms"].as_i64().unwrap_or(0),
+    let initial_state = match pilot.state() {
+        Ok(state) => state,
         Err(error) => {
             say!("no state from the pilot: {error}");
             return 3;
         }
     };
+    let offset_ms = now_ms() - initial_state["t_ms"].as_i64().unwrap_or(0);
+    let initial_focus = WindowFocus::from_state(&initial_state);
     let mut worker = Worker {
         pilot,
         api,
@@ -198,14 +203,15 @@ pub fn main(args: Args) -> i32 {
         sessions: BTreeSet::new(),
         early: Vec::new(),
         gone: None,
-        window_visible: true,
-        window_key: true,
+        window_visible: initial_focus.visible != Some(false),
+        window_key: initial_focus.key != Some(false),
         continue_seen_ms: None,
         history: Vec::new(),
         sampler: None,
         boundaries: Vec::new(),
         pilot_costs: Vec::new(),
         soak: Map::new(),
+        host_load_samples: Vec::new(),
     };
     worker.sampler = worker
         .args
@@ -231,6 +237,9 @@ impl Worker {
         // Waits look only at what happens from here on.
         run.cursor = run.seen.len();
         run.start = run.cursor;
+        run.visible_at_start = self.window_visible;
+        run.key_at_start = self.window_key;
+        self.record_host_load();
         self.set_phase(&entry.id);
         self.boundary(&format!("{} start", entry.id));
         say!("{} ...", entry.id);
@@ -238,9 +247,11 @@ impl Worker {
             return;
         };
         self.after_entry(&mut run);
-        // Another app took the foreground during it (the window hidden or no longer key): what it
-        // measured is the window manager's, not the app's. Bring Photon back and run it once more;
-        // a second failure is a real one.
+        self.record_host_load();
+        // Another app may have taken the foreground during it (the window hidden or no longer
+        // key). Bring Photon back, wait until the app reports its window key, and run it once
+        // more; if it never becomes key, report an environment error only when evidence shows
+        // another app is frontmost, otherwise keep it as a product failure.
         let failed = outcome.is_err() || run.criteria.iter().any(|c| c["pass"] == json!(false));
         let reason = retry_reason(
             &run.seen[run.start.min(run.seen.len())..],
@@ -265,14 +276,87 @@ impl Worker {
                 "{}: {reason}; bringing Photon back and running it once more",
                 entry.id
             );
-            let key = self.bring_back(&mut run);
+            let wait = self.bring_back(&mut run);
+            if let Some(failure) = wait.classify(self.args.app_pid, &reason, KEY_WINDOW_TIMEOUT) {
+                match failure {
+                    KeyWindowFailure::EnvironmentError {
+                        reason: env_error,
+                        frontmost,
+                    } => {
+                        say!("{}: {env_error}", entry.id);
+                        run.notes.push(format!(
+                            "retry aborted ({env_error}); the first attempt {first}"
+                        ));
+                        run.observed.insert(
+                            "window_not_key".into(),
+                            json!({
+                                "trigger": reason,
+                                "first_attempt": first,
+                                "wait_timeout_ms": KEY_WINDOW_TIMEOUT.as_millis() as u64,
+                                "frontmost_app": frontmost.to_json(),
+                                "classification": "environment_error",
+                            }),
+                        );
+                        self.finish(entry, &mut run, Some(("error", env_error)));
+                    }
+                    KeyWindowFailure::ProductFail {
+                        reason: fail_reason,
+                        frontmost,
+                    } => {
+                        say!("{}: {fail_reason} (keeping product failure)", entry.id);
+                        run.notes.push(format!(
+                            "retry aborted ({fail_reason}); the first attempt {first}"
+                        ));
+                        let frontmost_json = frontmost
+                            .as_ref()
+                            .map_or_else(|| json!("unknown"), FrontmostApp::to_json);
+                        run.observed.insert(
+                            "window_not_key".into(),
+                            json!({
+                                "trigger": reason,
+                                "first_attempt": first,
+                                "wait_timeout_ms": KEY_WINDOW_TIMEOUT.as_millis() as u64,
+                                "frontmost_app": frontmost_json,
+                                "classification": "product_fail",
+                            }),
+                        );
+                        let forced = if run.criteria.iter().any(|c| c["pass"] == json!(false)) {
+                            None
+                        } else {
+                            Some(("fail", format!("{fail_reason}; first attempt {first}")))
+                        };
+                        self.finish(entry, &mut run, forced);
+                    }
+                    KeyWindowFailure::PilotError { reason: pilot_err } => {
+                        say!("{}: {pilot_err}", entry.id);
+                        run.notes.push(format!(
+                            "retry aborted ({pilot_err}); the first attempt {first}"
+                        ));
+                        run.observed.insert(
+                            "window_not_key".into(),
+                            json!({
+                                "trigger": reason,
+                                "first_attempt": first,
+                                "wait_timeout_ms": KEY_WINDOW_TIMEOUT.as_millis() as u64,
+                                "classification": "pilot_error",
+                            }),
+                        );
+                        self.finish(entry, &mut run, Some(("error", pilot_err)));
+                    }
+                }
+                return;
+            }
+            let polls = match wait {
+                KeyWindowWait::BecameKey { polls } => polls,
+                _ => 0,
+            };
             let Some(mut again) = self.open_run(entry, true) else {
                 let error = outcome.err().map(|reason| ("error", reason));
                 self.finish(entry, &mut run, error);
                 return;
             };
             again.notes.push(format!(
-                "retried once: {reason}; the first attempt {first}; activated, window key: {key}"
+                "retried once: {reason}; the first attempt {first}; activated, window key: true ({polls} polls)"
             ));
             again.retried = Some(reason);
             outcome = match self.run_entry(entry, &mut again) {
@@ -280,6 +364,7 @@ impl Worker {
                 None => return,
             };
             self.after_entry(&mut again);
+            self.record_host_load();
             run = again;
         }
         let error = outcome.err().map(|reason| ("error", reason));
@@ -407,7 +492,7 @@ impl Worker {
                     Ok(())
                 }
                 (Kind::Telemetry, _) => self.telemetry(entry, run),
-                (Kind::ActLatency, _) => self.act_latency(entry, run),
+                (Kind::ActLatency, _) => return self.act_latency(entry, run),
                 (Kind::Stop, _) => self.stop(entry, run),
                 (Kind::Idle, _) => self.idle(entry, run),
                 (Kind::LaunchCycles, _) => self.launch_cycles(entry, run),
@@ -424,24 +509,165 @@ impl Worker {
         }
     }
 
-    /// The pilot's `activate`, then wait (at most 10 s) for AppKit to say the window is key and
-    /// visible again. Answers whether it is.
-    fn bring_back(&mut self, run: &mut Run) -> bool {
-        let _ = self
-            .pilot
-            .request(json!({"cmd": "activate"}), Duration::from_secs(5));
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !(self.window_key && self.window_visible) && Instant::now() < deadline {
-            let _ = self.wait_event(run, Duration::from_millis(250), |event| {
-                (event["event"] == json!("window_key")).then_some(())
-            });
+    /// Reactivate Photon (`activate`) and poll `state` up to [`KEY_WINDOW_TIMEOUT`] until the app
+    /// reports its window key (and not hidden), then confirm it is still key after a brief paint
+    /// wait. Every pilot request inside the wait is capped to the remaining deadline. Returns
+    /// [`KeyWindowWait::BecameKey`] only when the window is verified key within the deadline.
+    fn bring_back(&mut self, run: &mut Run) -> KeyWindowWait {
+        struct WorkerPoller<'a> {
+            worker: &'a mut Worker,
+            run: &'a mut Run,
+            started: Instant,
+            last_frontmost: Option<FrontmostApp>,
         }
-        // A moment for the first frame after it came back.
+        impl KeyWindowPoller for WorkerPoller<'_> {
+            fn elapsed(&self) -> Duration {
+                self.started.elapsed()
+            }
+            fn poll_focus(&mut self, within: Duration) -> PollFocus {
+                let answer = self.worker.pilot.state_within(within);
+                self.worker.pump(self.run);
+                match answer {
+                    Ok(state) => {
+                        let focus = WindowFocus::from_state(&state);
+                        if let Some(key) = focus.key {
+                            self.worker.window_key = key;
+                        }
+                        if let Some(visible) = focus.visible {
+                            self.worker.window_visible = visible;
+                        }
+                        if let Some(frontmost) = FrontmostApp::from_state(&state) {
+                            self.last_frontmost = Some(frontmost);
+                        }
+                        PollFocus::State(focus)
+                    }
+                    Err(PilotError::NoAnswer(_)) => PollFocus::TimedOut,
+                    Err(error) => PollFocus::Error(short(&error)),
+                }
+            }
+            fn reactivate(&mut self, within: Duration) {
+                let _ = self
+                    .worker
+                    .pilot
+                    .request(json!({"cmd": "activate"}), within);
+            }
+            fn wait_step(&mut self, step: Duration) {
+                let _ = self.worker.wait_event(self.run, step, |event| {
+                    let became_key =
+                        event["event"] == json!("window_key") && event["key"] == json!(true);
+                    let became_visible = event["event"] == json!("window_visibility")
+                        && event["visible"] == json!(true);
+                    (became_key || became_visible).then_some(())
+                });
+            }
+        }
+        let started = Instant::now();
         let _ = self
             .pilot
-            .wait_for(json!({"frame_painted": true}), Duration::from_millis(500));
-        self.pump(run);
-        self.window_key && self.window_visible
+            .request(json!({"cmd": "activate"}), KEY_WINDOW_TIMEOUT);
+        let mut poller = WorkerPoller {
+            worker: self,
+            run,
+            started,
+            last_frontmost: None,
+        };
+        let wait = wait_for_key_window_with(KEY_WINDOW_TIMEOUT, KEY_WINDOW_POLL, &mut poller);
+        let poller_frontmost = poller.last_frontmost.take();
+        let KeyWindowWait::BecameKey { polls } = wait else {
+            return match wait {
+                KeyWindowWait::TimedOut {
+                    polls,
+                    last,
+                    frontmost,
+                } => KeyWindowWait::TimedOut {
+                    polls,
+                    last,
+                    frontmost: frontmost.or(poller_frontmost).or_else(query_frontmost_app),
+                },
+                other => other,
+            };
+        };
+        // A moment for the first frame after it came back, then re-verify the window is still key,
+        // keeping every pilot call inside the same KEY_WINDOW_TIMEOUT deadline.
+        let remaining = KEY_WINDOW_TIMEOUT.saturating_sub(started.elapsed());
+        let paint_wait = Duration::from_millis(500).min(remaining / 2);
+        if !paint_wait.is_zero() {
+            let _ = self.pilot.request(
+                json!({
+                    "cmd": "wait_for",
+                    "predicate": {"frame_painted": true},
+                    "timeout_ms": paint_wait.as_millis() as u64,
+                }),
+                remaining,
+            );
+            self.pump(run);
+        }
+        let remaining = KEY_WINDOW_TIMEOUT.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return KeyWindowWait::TimedOut {
+                polls,
+                last: None,
+                frontmost: poller_frontmost.or_else(query_frontmost_app),
+            };
+        }
+        match self.pilot.state_within(remaining) {
+            Ok(state) => {
+                self.pump(run);
+                let focus = WindowFocus::from_state(&state);
+                if let Some(key) = focus.key {
+                    self.window_key = key;
+                }
+                if let Some(visible) = focus.visible {
+                    self.window_visible = visible;
+                }
+                if started.elapsed() >= KEY_WINDOW_TIMEOUT || !focus.is_key_and_visible() {
+                    KeyWindowWait::TimedOut {
+                        polls: polls + 1,
+                        last: Some(focus),
+                        frontmost: FrontmostApp::from_state(&state)
+                            .or(poller_frontmost)
+                            .or_else(query_frontmost_app),
+                    }
+                } else {
+                    KeyWindowWait::BecameKey { polls }
+                }
+            }
+            Err(PilotError::NoAnswer(_)) => {
+                self.pump(run);
+                KeyWindowWait::TimedOut {
+                    polls: polls + 1,
+                    last: None,
+                    frontmost: poller_frontmost.or_else(query_frontmost_app),
+                }
+            }
+            Err(error) => {
+                self.pump(run);
+                KeyWindowWait::Error(short(&error))
+            }
+        }
+    }
+
+    fn record_host_load(&mut self) {
+        if let Some(avg) = crate::resources::host_load_avg() {
+            self.host_load_samples.push((now_ms(), avg[0]));
+        }
+    }
+
+    fn host_load_in_window(
+        &self,
+        window_unix_ms: Option<(i64, i64)>,
+    ) -> Option<crate::timings::HostLoad> {
+        let current = crate::resources::host_load_avg()?;
+        let mut samples = self.host_load_samples.clone();
+        if let Some(sampler) = &self.sampler {
+            samples.extend(sampler.host_load_1m_samples());
+        }
+        Some(crate::timings::HostLoad::from_window_samples(
+            crate::resources::host_cpus(),
+            current,
+            &samples,
+            window_unix_ms,
+        ))
     }
 
     // --- events --------------------------------------------------------------------------------
@@ -487,28 +713,75 @@ impl Worker {
     /// The run's cheap acts so far (`timings::is_cheap_act`: the palette, a HUD tab, the
     /// microphone, a page of the frame), act to first painted frame: at least `min_acts` judged,
     /// none unanswered, and the 95th percentile within `budget_refreshes` display refreshes (2.4:
-    /// 40 ms at 60 Hz). Every act's p95 (`timings.json`'s `act_latency`) is reported beside it,
-    /// not judged. Council round 1, CF-3.
-    fn act_latency(&mut self, entry: &Entry, run: &mut Run) -> Result<(), String> {
+    /// 40 ms at 60 Hz). Every act's p95 (`timings.json`'s `act_latency`) and the host load
+    /// observed during the measured acts window are recorded beside it; when host load during that
+    /// window meets or exceeds `high_load_per_cpu` (default `0.75`, min `0.5`) and p95 is still
+    /// within 1.5× the budget (60 ms at 60 Hz), a p95-only miss is reported as a warning/skip
+    /// rather than a failure (#107). Council round 1, CF-3.
+    fn act_latency(&mut self, entry: &Entry, run: &mut Run) -> Option<Result<(), String>> {
         let refreshes = entry.number("budget_refreshes", 2.4);
         let min_acts = usize::try_from(entry.whole("min_acts", 30)).unwrap_or(usize::MAX);
-        let state = self.state(run)?;
+        let high_load_per_cpu =
+            entry.number("high_load_per_cpu", crate::timings::HIGH_LOAD_PER_CPU);
+        let state = match self.state(run) {
+            Ok(state) => state,
+            Err(error) => return Some(Err(error)),
+        };
         let refresh_hz = state["window"]["refresh_hz"].as_f64().unwrap_or(60.0);
         let acts = crate::timings::cheap_acts(&self.history);
-        let (pass, observed) =
-            crate::timings::judge_cheap_acts(&acts, refresh_hz, refreshes, min_acts);
+        let window_unix_ms = acts
+            .window_t_ms
+            .map(|(start, end)| (self.offset_ms + start, self.offset_ms + end));
+        let host_load = self.host_load_in_window(window_unix_ms);
+        let (verdict, observed) = crate::timings::judge_cheap_acts_with_load(
+            &acts,
+            refresh_hz,
+            refreshes,
+            min_acts,
+            host_load.as_ref(),
+            high_load_per_cpu,
+        );
         let overall = crate::timings::derive(&self.history, None)["act_latency"].clone();
         run.observed.insert("cheap_acts".into(), observed.clone());
         run.observed.insert("act_latency".into(), overall);
-        run.criterion(
-            "cheap_act_latency_p95_in_budget",
-            Some(pass),
-            observed,
-            json!(format!(
-                "at least {min_acts} cheap acts, none unanswered, p95 <= {refreshes} refreshes"
-            )),
-        );
-        Ok(())
+        if let Some(load) = &host_load {
+            run.observed
+                .insert("host_load".into(), load.to_json(high_load_per_cpu));
+        }
+        let expected = json!(format!(
+            "at least {min_acts} cheap acts, none unanswered, p95 <= {refreshes} refreshes"
+        ));
+        match verdict {
+            crate::timings::ActLatencyVerdict::Pass => {
+                run.criterion(
+                    "cheap_act_latency_p95_in_budget",
+                    Some(true),
+                    observed,
+                    expected,
+                );
+                Some(Ok(()))
+            }
+            crate::timings::ActLatencyVerdict::Fail => {
+                run.criterion(
+                    "cheap_act_latency_p95_in_budget",
+                    Some(false),
+                    observed,
+                    expected,
+                );
+                Some(Ok(()))
+            }
+            crate::timings::ActLatencyVerdict::HighLoadSkip(warning) => {
+                run.criterion(
+                    "cheap_act_latency_p95_in_budget",
+                    None,
+                    Value::Null,
+                    expected,
+                );
+                self.after_entry(run);
+                self.finish(entry, run, Some(("skipped", warning)));
+                None
+            }
+        }
     }
 
     fn note_session(&mut self, run: &mut Run, id: &str) {
@@ -591,6 +864,15 @@ impl Worker {
     fn state(&mut self, run: &mut Run) -> Result<Value, String> {
         let state = self.pilot.state().map_err(|error| short(&error));
         self.pump(run);
+        if let Ok(state) = &state {
+            let focus = WindowFocus::from_state(state);
+            if let Some(key) = focus.key {
+                self.window_key = key;
+            }
+            if let Some(visible) = focus.visible {
+                self.window_visible = visible;
+            }
+        }
         state
     }
 
@@ -644,27 +926,46 @@ impl Worker {
     /// `playing`, and the loader handed off to the stream (`loader.revealed`, stamped at the
     /// paint after it): what a person sees as playing. Before the handoff the session screen's
     /// control is the loader's Cancel.
+    ///
+    /// Only a reveal after the launching act counts ([`launch_reveal`]): `phase` alone can be an
+    /// earlier session's, still `playing` while it stops, when the press waits behind it (#73).
     fn wait_playing(&mut self, run: &mut Run, within: Duration) -> Result<bool, String> {
+        let since = last_act(&run.seen);
+        self.wait_playing_since(run, within, since)
+    }
+
+    /// [`Self::wait_playing`] for a launch with no `act` of its own (a synthetic pad press):
+    /// only a reveal at or after `since`, an index into `run.seen` taken before the press, counts.
+    ///
+    /// The whole of `within` goes to the reveal, not only to `phase`: an earlier session still
+    /// `playing` while it stops passes the phase wait at once, and a fixed few seconds after it
+    /// could end the wait while the queued launch's loader is still up (#73 review).
+    fn wait_playing_since(
+        &mut self,
+        run: &mut Run,
+        within: Duration,
+        since: usize,
+    ) -> Result<bool, String> {
+        let started = Instant::now();
         if !self.wait_for(run, json!({"phase": "playing"}), within)? {
             return Ok(false);
         }
-        // Read already, by a wait that went past it in this scenario: since the last launch act.
-        let launched = run
-            .seen
-            .iter()
-            .rposition(|event| event["event"] == json!("act"))
-            .unwrap_or(0);
-        if run.seen[launched..]
-            .iter()
-            .any(|event| event["event"] == json!("loader.revealed"))
-        {
-            return Ok(true);
+        let deadline = (started + within).max(Instant::now() + Duration::from_secs(5));
+        loop {
+            self.pump(run);
+            if let Some(at) = launch_reveal(&run.seen, since) {
+                // Taken, as a wait takes what it was waiting for.
+                run.cursor = run.cursor.max(at + 1);
+                return Ok(true);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() || self.pilot.is_closed() {
+                return Ok(false);
+            }
+            if let Some(event) = self.pilot.next_event(left) {
+                self.record(run, event);
+            }
         }
-        Ok(self
-            .wait_event(run, Duration::from_secs(5), |event| {
-                (event["event"] == json!("loader.revealed")).then_some(())
-            })
-            .is_some())
     }
 
     /// A screenshot into `screenshots/<name>.png`. A failure is a note, not the scenario's end.
@@ -3467,7 +3768,8 @@ impl Worker {
         let state = self.state(run)?;
         if state["screen"]["kind"] == json!("session") {
             // End session, the loader's Cancel or the failure card's Back to game, whichever the
-            // screen offers (the last two land on the game's page).
+            // screen offers (a Cancel lands where Play was pressed, Back to game on the game's
+            // page).
             self.act(run, json!({"kind": "end_session"}))?;
         }
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -3611,6 +3913,415 @@ impl Worker {
     }
 }
 
+/// How long [`Worker::bring_back`] waits for the app to report its window key after reactivating.
+pub const KEY_WINDOW_TIMEOUT: Duration = Duration::from_secs(5);
+/// How often [`Worker::bring_back`] polls `state` while waiting for the window to become key.
+pub const KEY_WINDOW_POLL: Duration = Duration::from_millis(100);
+/// Re-issue `activate` every this many polls if AppKit has not yet made the window key.
+const REACTIVATE_EVERY_POLLS: usize = 10;
+
+/// What the app's `state["window"]` reports about key and visible status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowFocus {
+    pub key: Option<bool>,
+    pub visible: Option<bool>,
+}
+
+impl WindowFocus {
+    pub fn from_state(state: &Value) -> Self {
+        let window = &state["window"];
+        Self {
+            key: window["key"].as_bool(),
+            visible: window["visible"].as_bool(),
+        }
+    }
+
+    /// True when the app explicitly reports its window key and not hidden (`visible` may be
+    /// `None` before the first visibility callback on a newly opened window).
+    pub fn is_key_and_visible(self) -> bool {
+        self.key == Some(true) && self.visible != Some(false)
+    }
+}
+
+/// The frontmost GUI application observed when Photon failed to regain key focus.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrontmostApp {
+    pub bundle_id: Option<String>,
+    pub name: Option<String>,
+    pub pid: Option<i32>,
+}
+
+impl FrontmostApp {
+    /// Parse `state["window"]["frontmost_app"]` if the pilot reports it.
+    pub fn from_state(state: &Value) -> Option<Self> {
+        let app = state["window"].get("frontmost_app")?.as_object()?;
+        let bundle_id = app
+            .get("bundle_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let name = app
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let pid = app
+            .get("pid")
+            .and_then(Value::as_i64)
+            .and_then(|p| i32::try_from(p).ok());
+        if bundle_id.is_none() && name.is_none() && pid.is_none() {
+            return None;
+        }
+        Some(Self {
+            bundle_id,
+            name,
+            pid,
+        })
+    }
+
+    /// Parse `lsappinfo -all info -only bundleid -only name -only pid <asn>` output, e.g.
+    /// `{ "CFBundleIdentifier"="com.apple.finder", "LSASN"=..., "LSDisplayName"="Finder", "pid"=42 }`.
+    pub fn parse_lsappinfo(output: &str) -> Option<Self> {
+        let bundle_id = parse_lsappinfo_string(output, "CFBundleIdentifier");
+        let name = parse_lsappinfo_string(output, "LSDisplayName");
+        let pid = parse_lsappinfo_int(output, "pid");
+        if bundle_id.is_none() && name.is_none() && pid.is_none() {
+            return None;
+        }
+        Some(Self {
+            bundle_id,
+            name,
+            pid,
+        })
+    }
+
+    /// True when this identifies a concrete application that is definitely NOT Photon.
+    pub fn is_other_app(&self, app_pid: Option<i32>) -> bool {
+        if let (Some(pid), Some(app_pid)) = (self.pid, app_pid) {
+            if pid == app_pid {
+                return false;
+            }
+        }
+        if let Some(bundle_id) = &self.bundle_id {
+            if bundle_id == "com.quasar.photon.gpui" || bundle_id.starts_with("com.quasar.photon.")
+            {
+                return false;
+            }
+        }
+        if self.pid.is_none() && self.bundle_id.is_none() {
+            if let Some(name) = &self.name {
+                if name.eq_ignore_ascii_case("photon") {
+                    return false;
+                }
+            }
+        }
+        self.bundle_id.is_some() || self.name.is_some()
+    }
+
+    /// Human-readable label for logs and reasons.
+    pub fn label(&self) -> String {
+        match (&self.name, &self.bundle_id) {
+            (Some(name), Some(id)) => format!("{name} ({id})"),
+            (Some(name), None) => name.clone(),
+            (None, Some(id)) => id.clone(),
+            (None, None) => "unknown".into(),
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "bundle_id": self.bundle_id,
+            "name": self.name,
+            "pid": self.pid,
+        })
+    }
+}
+
+fn parse_lsappinfo_string(output: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"=\"");
+    let start = output.find(&needle)? + needle.len();
+    let rest = &output[start..];
+    let mut out = String::new();
+    let mut escaped = false;
+    for ch in rest.chars() {
+        if escaped {
+            out.push(ch);
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == '"' {
+            return (!out.is_empty()).then_some(out);
+        } else {
+            out.push(ch);
+        }
+    }
+    None
+}
+
+fn parse_lsappinfo_int(output: &str, key: &str) -> Option<i32> {
+    let needle = format!("\"{key}\"=");
+    let start = output.find(&needle)? + needle.len();
+    let rest = output[start..].trim_start();
+    let digits: String = rest
+        .chars()
+        .enumerate()
+        .take_while(|(i, c)| c.is_ascii_digit() || (*i == 0 && *c == '-'))
+        .map(|(_, c)| c)
+        .collect();
+    digits.parse().ok()
+}
+
+/// How long one `lsappinfo` call may take before the frontmost app counts as unknown. A wedged
+/// Launch Services must not stretch the key-window wait past its own deadline.
+#[cfg(target_os = "macos")]
+const LSAPPINFO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Run `lsappinfo` with `args`, killing it if it runs past `timeout`.
+#[cfg(target_os = "macos")]
+fn lsappinfo_within(args: &[&str], timeout: std::time::Duration) -> Option<std::process::Output> {
+    run_within(
+        std::process::Command::new("/usr/bin/lsappinfo").args(args),
+        timeout,
+    )
+}
+
+/// Run `command` to completion, or kill it and return `None` once `timeout` has passed.
+fn run_within(
+    command: &mut std::process::Command,
+    timeout: std::time::Duration,
+) -> Option<std::process::Output> {
+    let mut child = command
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return child.wait_with_output().ok(),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+/// Ask macOS Launch Services (`lsappinfo`) which application is currently frontmost.
+#[cfg(target_os = "macos")]
+fn query_frontmost_app() -> Option<FrontmostApp> {
+    let front = lsappinfo_within(&["front"], LSAPPINFO_TIMEOUT)?;
+    if !front.status.success() {
+        return None;
+    }
+    let asn = String::from_utf8_lossy(&front.stdout).trim().to_owned();
+    if asn.is_empty() || asn.contains("NULL") {
+        return None;
+    }
+    let info = lsappinfo_within(
+        &[
+            "-all", "info", "-only", "bundleid", "-only", "name", "-only", "pid", &asn,
+        ],
+        LSAPPINFO_TIMEOUT,
+    )?;
+    if !info.status.success() {
+        return None;
+    }
+    FrontmostApp::parse_lsappinfo(&String::from_utf8_lossy(&info.stdout))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn query_frontmost_app() -> Option<FrontmostApp> {
+    None
+}
+
+/// How to classify a failed [`KeyWindowWait`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyWindowFailure {
+    /// Evidence shows another application is frontmost: environment `error`.
+    EnvironmentError {
+        reason: String,
+        frontmost: FrontmostApp,
+    },
+    /// No evidence another application is frontmost (Photon is frontmost, or frontmost app is
+    /// unavailable / `"unknown"`): keep as a product `fail`.
+    ProductFail {
+        reason: String,
+        frontmost: Option<FrontmostApp>,
+    },
+    /// Polling `state` failed with a pilot transport/protocol error.
+    PilotError { reason: String },
+}
+
+/// Outcome of reactivating Photon and polling until the app reports its window key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyWindowWait {
+    /// The app reported its window key (and not hidden) within the wait bound.
+    BecameKey { polls: usize },
+    /// The wait timed out without the window becoming key.
+    TimedOut {
+        polls: usize,
+        last: Option<WindowFocus>,
+        frontmost: Option<FrontmostApp>,
+    },
+    /// Polling `state` failed (the pilot connection went away or refused).
+    Error(String),
+}
+
+impl KeyWindowWait {
+    pub fn is_key(&self) -> bool {
+        matches!(self, KeyWindowWait::BecameKey { .. })
+    }
+
+    /// Classify a failed key-window wait for `scenario.json`. Returns `None` when
+    /// [`Self::BecameKey`]. A timeout is labelled an environment `error` ONLY when evidence shows
+    /// another application is frontmost; otherwise it stays a product `fail` (recording `"unknown"`
+    /// if the frontmost app could not be determined).
+    pub fn classify(
+        &self,
+        app_pid: Option<i32>,
+        trigger: &str,
+        timeout: Duration,
+    ) -> Option<KeyWindowFailure> {
+        match self {
+            KeyWindowWait::BecameKey { .. } => None,
+            KeyWindowWait::TimedOut {
+                polls,
+                last,
+                frontmost,
+            } => {
+                let state = match last {
+                    Some(w) => format!("key={:?}, visible={:?}", w.key, w.visible),
+                    None => "no state".into(),
+                };
+                if let Some(app) = frontmost.as_ref().filter(|app| app.is_other_app(app_pid)) {
+                    let reason = format!(
+                        "window not key after reactivating: frontmost app is {} (waited {:.1}s, \
+                         {polls} polls, last {state}; triggered by: {trigger})",
+                        app.label(),
+                        timeout.as_secs_f64()
+                    );
+                    Some(KeyWindowFailure::EnvironmentError {
+                        reason,
+                        frontmost: app.clone(),
+                    })
+                } else {
+                    let who = frontmost
+                        .as_ref()
+                        .map_or_else(|| "unknown".into(), FrontmostApp::label);
+                    let reason = format!(
+                        "window not key after reactivating: frontmost app is {who} (waited {:.1}s, \
+                         {polls} polls, last {state}; triggered by: {trigger})",
+                        timeout.as_secs_f64()
+                    );
+                    Some(KeyWindowFailure::ProductFail {
+                        reason,
+                        frontmost: frontmost.clone(),
+                    })
+                }
+            }
+            KeyWindowWait::Error(err) => Some(KeyWindowFailure::PilotError {
+                reason: format!(
+                    "window not key: could not verify window state after reactivating ({err}; \
+                     triggered by: {trigger})"
+                ),
+            }),
+        }
+    }
+}
+
+/// Result of a single bounded `poll_focus` call inside [`wait_for_key_window_with`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PollFocus {
+    State(WindowFocus),
+    /// The pilot call timed out within its remaining deadline.
+    TimedOut,
+    /// The pilot connection failed or refused.
+    Error(String),
+}
+
+/// Operations used by [`wait_for_key_window_with`]: polling the app's reported window focus,
+/// re-issuing activation, and waiting between polls. Each pilot call receives the remaining
+/// deadline and must not wait past it.
+pub trait KeyWindowPoller {
+    fn elapsed(&self) -> Duration;
+    fn poll_focus(&mut self, within: Duration) -> PollFocus;
+    fn reactivate(&mut self, within: Duration);
+    fn wait_step(&mut self, step: Duration);
+}
+
+/// Poll `poller` until the app reports its window key (and not hidden) or `timeout` elapses.
+/// Caps every pilot call to the remaining deadline and checks elapsed time after each response so
+/// a late key response is not accepted past `timeout`.
+pub fn wait_for_key_window_with(
+    timeout: Duration,
+    poll_interval: Duration,
+    poller: &mut impl KeyWindowPoller,
+) -> KeyWindowWait {
+    let mut polls = 0usize;
+    let mut last = None;
+    loop {
+        let remaining = timeout.saturating_sub(poller.elapsed());
+        if remaining.is_zero() {
+            return KeyWindowWait::TimedOut {
+                polls,
+                last,
+                frontmost: None,
+            };
+        }
+        polls += 1;
+        let focus = match poller.poll_focus(remaining) {
+            PollFocus::State(focus) => {
+                last = Some(focus);
+                if poller.elapsed() >= timeout {
+                    return KeyWindowWait::TimedOut {
+                        polls,
+                        last,
+                        frontmost: None,
+                    };
+                }
+                if focus.is_key_and_visible() {
+                    return KeyWindowWait::BecameKey { polls };
+                }
+                focus
+            }
+            PollFocus::TimedOut => {
+                return KeyWindowWait::TimedOut {
+                    polls,
+                    last,
+                    frontmost: None,
+                };
+            }
+            PollFocus::Error(error) => return KeyWindowWait::Error(error),
+        };
+        if polls.is_multiple_of(REACTIVATE_EVERY_POLLS) {
+            let remaining = timeout.saturating_sub(poller.elapsed());
+            if remaining.is_zero() {
+                return KeyWindowWait::TimedOut {
+                    polls,
+                    last: Some(focus),
+                    frontmost: None,
+                };
+            }
+            poller.reactivate(remaining);
+        }
+        let remaining = timeout.saturating_sub(poller.elapsed());
+        if remaining.is_zero() {
+            return KeyWindowWait::TimedOut {
+                polls,
+                last: Some(focus),
+                frontmost: None,
+            };
+        }
+        let step = poll_interval.min(remaining);
+        poller.wait_step(step);
+    }
+}
+
 /// Why a scenario that `failed` should run once more: another app took the foreground while it
 /// ran (the window hidden, or no longer key, in `seen`, its own events), or it began that way.
 /// `None` when it did not fail, or the window stayed in front throughout: then a failure is real.
@@ -3663,6 +4374,95 @@ pub fn hidden_window_note(answer: &Value, predicate: &Value) -> Option<String> {
          is hidden, so the screen could not change on screen",
         window["key"]
     ))
+}
+
+/// Where in `seen` the stream of the launch from the scenario's last act was revealed
+/// (`loader.revealed`), if it has been. Only what came after that act counts: a reveal before it
+/// is an earlier session's. A press made while the session before it is still stopping waits
+/// behind it under its loader (the model's queued launch). The earlier session's reveal is still
+/// in `seen`, and the shared cursor need not have passed it; read as this launch's, it had the
+/// scenario end the press's loader, which is its Cancel and goes to the game page (#73).
+fn launch_reveal(seen: &[Value], since: usize) -> Option<usize> {
+    seen.iter()
+        .enumerate()
+        .skip(since)
+        .find(|(_, event)| event["event"] == json!("loader.revealed"))
+        .map(|(at, _)| at)
+}
+
+/// The index of the last `act` in `seen`: the launching press for [`launch_reveal`].
+fn last_act(seen: &[Value]) -> usize {
+    seen.iter()
+        .rposition(|event| event["event"] == json!("act"))
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod launch_reveal_tests {
+    use super::*;
+
+    fn act(kind: &str) -> Value {
+        json!({"event": "act", "kind": kind})
+    }
+
+    fn revealed(session: &str) -> Value {
+        json!({"event": "loader.revealed", "session_id": session})
+    }
+
+    fn phase(phase: &str, session: &str) -> Value {
+        json!({"event": "phase", "phase": phase, "session_id": session})
+    }
+
+    /// #73: ⌘Return pressed while the session before it is still stopping. The earlier
+    /// session's reveal is not this launch's; only the reveal after the press is.
+    #[test]
+    fn an_earlier_sessions_reveal_is_not_the_launchs() {
+        let mut seen = vec![
+            act("click"),
+            phase("playing", "one"),
+            revealed("one"),
+            act("end_session"),
+            act("focus"),
+            act("key"),
+        ];
+        assert_eq!(
+            launch_reveal(&seen, last_act(&seen)),
+            None,
+            "still under the press's loader"
+        );
+        seen.push(phase("stopped", "one"));
+        seen.push(phase("queued", "two"));
+        seen.push(phase("playing", "two"));
+        seen.push(revealed("two"));
+        assert_eq!(launch_reveal(&seen, last_act(&seen)), Some(seen.len() - 1));
+    }
+
+    /// A launch with no act of its own (a pad press) counts from where it was pressed, not from
+    /// an earlier act: the reveal of a session before the press is not its.
+    #[test]
+    fn a_pad_launch_counts_from_its_press() {
+        let mut seen = vec![
+            act("couch_toggle"),
+            phase("playing", "one"),
+            revealed("one"),
+        ];
+        let pressed = seen.len();
+        assert_eq!(
+            launch_reveal(&seen, last_act(&seen)),
+            Some(2),
+            "the act bound is too early"
+        );
+        assert_eq!(launch_reveal(&seen, pressed), None);
+        seen.push(revealed("two"));
+        assert_eq!(launch_reveal(&seen, pressed), Some(3));
+    }
+
+    /// The reveal read before the wait began (a wait that went past it) still counts.
+    #[test]
+    fn a_reveal_already_read_counts() {
+        let seen = vec![act("play"), phase("playing", "one"), revealed("one")];
+        assert_eq!(launch_reveal(&seen, last_act(&seen)), Some(2));
+    }
 }
 
 #[cfg(test)]
@@ -3758,6 +4558,361 @@ mod hidden_window_tests {
         let visible = json!({"state": {"window": {"key": false, "visible": true}}});
         assert_eq!(hidden_window_note(&visible, &predicate), None);
         assert_eq!(hidden_window_note(&json!({}), &predicate), None);
+    }
+
+    struct FakePoller {
+        responses: std::collections::VecDeque<(Duration, PollFocus)>,
+        default_call_cost: Duration,
+        reactivate_cost: Duration,
+        elapsed: Duration,
+        reactivations: usize,
+        poll_caps: Vec<Duration>,
+        reactivate_caps: Vec<Duration>,
+    }
+
+    impl FakePoller {
+        fn new(responses: impl IntoIterator<Item = (Duration, PollFocus)>) -> Self {
+            Self {
+                responses: responses.into_iter().collect(),
+                default_call_cost: Duration::ZERO,
+                reactivate_cost: Duration::ZERO,
+                elapsed: Duration::ZERO,
+                reactivations: 0,
+                poll_caps: Vec::new(),
+                reactivate_caps: Vec::new(),
+            }
+        }
+    }
+
+    impl KeyWindowPoller for FakePoller {
+        fn elapsed(&self) -> Duration {
+            self.elapsed
+        }
+        fn poll_focus(&mut self, within: Duration) -> PollFocus {
+            self.poll_caps.push(within);
+            let (cost, outcome) = self.responses.pop_front().unwrap_or((
+                self.default_call_cost,
+                PollFocus::State(WindowFocus {
+                    key: Some(false),
+                    visible: Some(true),
+                }),
+            ));
+            self.elapsed += cost;
+            outcome
+        }
+        fn reactivate(&mut self, within: Duration) {
+            self.reactivate_caps.push(within);
+            self.reactivations += 1;
+            self.elapsed += self.reactivate_cost;
+        }
+        fn wait_step(&mut self, step: Duration) {
+            self.elapsed += step;
+        }
+    }
+
+    #[test]
+    fn key_window_wait_succeeds_once_app_reports_key_and_visible() {
+        let not_key = PollFocus::State(WindowFocus {
+            key: Some(false),
+            visible: Some(true),
+        });
+        let hidden_key = PollFocus::State(WindowFocus {
+            key: Some(true),
+            visible: Some(false),
+        });
+        let ready = PollFocus::State(WindowFocus {
+            key: Some(true),
+            visible: None, // before first visibility callback
+        });
+        let mut poller = FakePoller::new([
+            (Duration::from_millis(10), not_key.clone()),
+            (Duration::from_millis(10), hidden_key),
+            (Duration::from_millis(10), not_key),
+            (Duration::from_millis(10), ready),
+        ]);
+        let wait = wait_for_key_window_with(KEY_WINDOW_TIMEOUT, KEY_WINDOW_POLL, &mut poller);
+        assert_eq!(wait, KeyWindowWait::BecameKey { polls: 4 });
+        assert!(wait.is_key());
+        assert_eq!(
+            wait.classify(
+                Some(100),
+                "the window was not key when it began",
+                KEY_WINDOW_TIMEOUT
+            ),
+            None
+        );
+        assert_eq!(poller.reactivations, 0);
+    }
+
+    #[test]
+    fn key_window_wait_times_out_and_reactivates_periodically() {
+        let mut poller = FakePoller::new([]);
+        let wait = wait_for_key_window_with(
+            Duration::from_millis(2500),
+            Duration::from_millis(100),
+            &mut poller,
+        );
+        assert_eq!(
+            wait,
+            KeyWindowWait::TimedOut {
+                polls: 25,
+                last: Some(WindowFocus {
+                    key: Some(false),
+                    visible: Some(true),
+                }),
+                frontmost: None,
+            }
+        );
+        assert!(!wait.is_key());
+        assert_eq!(poller.reactivations, 2);
+        assert_eq!(
+            poller.reactivate_caps,
+            vec![Duration::from_millis(1600), Duration::from_millis(600)]
+        );
+    }
+
+    #[test]
+    fn key_window_wait_caps_pilot_calls_and_rejects_late_key_response() {
+        // 1. Each pilot call is capped to the remaining deadline, accounting for call latency.
+        let mut poller = FakePoller::new([]);
+        poller.default_call_cost = Duration::from_millis(400);
+        let timeout = Duration::from_millis(1000);
+        let wait = wait_for_key_window_with(timeout, Duration::from_millis(100), &mut poller);
+        assert!(matches!(wait, KeyWindowWait::TimedOut { polls: 2, .. }));
+        assert_eq!(
+            poller.poll_caps,
+            vec![Duration::from_millis(1000), Duration::from_millis(500)]
+        );
+        assert_eq!(poller.elapsed, timeout);
+
+        // 2. A stalled `state` call that times out at the remaining deadline stops immediately.
+        let mut stalled = FakePoller::new([
+            (
+                Duration::from_millis(200),
+                PollFocus::State(WindowFocus {
+                    key: Some(false),
+                    visible: Some(true),
+                }),
+            ),
+            (Duration::from_millis(700), PollFocus::TimedOut),
+        ]);
+        let wait = wait_for_key_window_with(timeout, Duration::from_millis(100), &mut stalled);
+        assert!(matches!(wait, KeyWindowWait::TimedOut { polls: 2, .. }));
+        assert_eq!(
+            stalled.poll_caps,
+            vec![Duration::from_millis(1000), Duration::from_millis(700)]
+        );
+
+        // 3. A key=true response that arrives AFTER the deadline is rejected (not BecameKey).
+        let mut late = FakePoller::new([
+            (
+                Duration::from_millis(300),
+                PollFocus::State(WindowFocus {
+                    key: Some(false),
+                    visible: Some(true),
+                }),
+            ),
+            (
+                Duration::from_millis(700), // elapsed = 300 + 100 + 700 = 1100 ms > 1000 ms
+                PollFocus::State(WindowFocus {
+                    key: Some(true),
+                    visible: Some(true),
+                }),
+            ),
+        ]);
+        let wait = wait_for_key_window_with(timeout, Duration::from_millis(100), &mut late);
+        assert!(
+            matches!(wait, KeyWindowWait::TimedOut { polls: 2, .. }),
+            "late key=true response must time out, got {wait:?}"
+        );
+        assert_eq!(
+            late.poll_caps,
+            vec![Duration::from_millis(1000), Duration::from_millis(600)]
+        );
+    }
+
+    #[test]
+    fn focus_loss_is_environment_error_only_when_another_app_is_frontmost() {
+        let last = Some(WindowFocus {
+            key: Some(false),
+            visible: Some(true),
+        });
+        let trigger = "the window was not key when it began";
+
+        // Another app is frontmost -> EnvironmentError with bundle id and name recorded.
+        let finder = FrontmostApp {
+            bundle_id: Some("com.apple.finder".into()),
+            name: Some("Finder".into()),
+            pid: Some(42),
+        };
+        let wait = KeyWindowWait::TimedOut {
+            polls: 5,
+            last,
+            frontmost: Some(finder.clone()),
+        };
+        match wait.classify(Some(100), trigger, KEY_WINDOW_TIMEOUT) {
+            Some(KeyWindowFailure::EnvironmentError { reason, frontmost }) => {
+                assert_eq!(frontmost, finder);
+                assert!(reason.contains("Finder (com.apple.finder)"), "{reason}");
+            }
+            other => panic!("expected EnvironmentError, got {other:?}"),
+        }
+
+        // Photon itself is frontmost (same pid or Photon bundle id) -> ProductFail, not error.
+        let photon_by_pid = FrontmostApp {
+            bundle_id: Some("com.quasar.photon.gpui.dev".into()),
+            name: Some("Photon".into()),
+            pid: Some(100),
+        };
+        let wait_photon = KeyWindowWait::TimedOut {
+            polls: 5,
+            last,
+            frontmost: Some(photon_by_pid.clone()),
+        };
+        assert!(matches!(
+            wait_photon.classify(Some(100), trigger, KEY_WINDOW_TIMEOUT),
+            Some(KeyWindowFailure::ProductFail { .. })
+        ));
+        assert!(matches!(
+            wait_photon.classify(None, trigger, KEY_WINDOW_TIMEOUT),
+            Some(KeyWindowFailure::ProductFail { .. })
+        ));
+
+        // Frontmost app unavailable -> recorded as "unknown" and kept as ProductFail.
+        let wait_unknown = KeyWindowWait::TimedOut {
+            polls: 5,
+            last,
+            frontmost: None,
+        };
+        match wait_unknown.classify(Some(100), trigger, KEY_WINDOW_TIMEOUT) {
+            Some(KeyWindowFailure::ProductFail { reason, frontmost }) => {
+                assert_eq!(frontmost, None);
+                assert!(reason.contains("frontmost app is unknown"), "{reason}");
+            }
+            other => panic!("expected ProductFail with unknown frontmost, got {other:?}"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hung_frontmost_query_is_killed_at_its_deadline() {
+        let started = std::time::Instant::now();
+        let output = run_within(
+            std::process::Command::new("/bin/sleep").arg("5"),
+            std::time::Duration::from_millis(200),
+        );
+        assert!(output.is_none(), "a hung command reads as unknown");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        let ok = run_within(
+            std::process::Command::new("/bin/echo").arg("front"),
+            std::time::Duration::from_secs(2),
+        )
+        .expect("a quick command completes");
+        assert_eq!(String::from_utf8_lossy(&ok.stdout).trim(), "front");
+    }
+
+    #[test]
+    fn frontmost_app_parses_lsappinfo_and_pilot_state() {
+        let with_bundle = r#"{ "CFBundleIdentifier"="com.google.Chrome", "LSASN"=ASN:0x0-0x685084a:, "LSDisplayName"="Google Chrome", "pid"=80237 }"#;
+        assert_eq!(
+            FrontmostApp::parse_lsappinfo(with_bundle),
+            Some(FrontmostApp {
+                bundle_id: Some("com.google.Chrome".into()),
+                name: Some("Google Chrome".into()),
+                pid: Some(80237),
+            })
+        );
+
+        let no_bundle =
+            r#"{ "LSASN"=ASN:0x0-0x7007:, "LSDisplayName"="universalaccessd", "pid"=965 }"#;
+        assert_eq!(
+            FrontmostApp::parse_lsappinfo(no_bundle),
+            Some(FrontmostApp {
+                bundle_id: None,
+                name: Some("universalaccessd".into()),
+                pid: Some(965),
+            })
+        );
+
+        assert_eq!(FrontmostApp::parse_lsappinfo(""), None);
+
+        let state = json!({
+            "window": {
+                "key": false,
+                "visible": true,
+                "frontmost_app": {
+                    "bundle_id": "com.apple.Terminal",
+                    "name": "Terminal",
+                    "pid": 555
+                }
+            }
+        });
+        assert_eq!(
+            FrontmostApp::from_state(&state),
+            Some(FrontmostApp {
+                bundle_id: Some("com.apple.Terminal".into()),
+                name: Some("Terminal".into()),
+                pid: Some(555),
+            })
+        );
+    }
+
+    #[test]
+    fn key_window_wait_reports_pilot_error_immediately() {
+        let mut poller = FakePoller::new([
+            (
+                Duration::from_millis(5),
+                PollFocus::State(WindowFocus {
+                    key: Some(false),
+                    visible: Some(true),
+                }),
+            ),
+            (
+                Duration::from_millis(5),
+                PollFocus::Error("pilot connection is gone".into()),
+            ),
+        ]);
+        let wait = wait_for_key_window_with(KEY_WINDOW_TIMEOUT, KEY_WINDOW_POLL, &mut poller);
+        assert_eq!(
+            wait,
+            KeyWindowWait::Error("pilot connection is gone".into())
+        );
+        match wait.classify(
+            Some(100),
+            "the window was not key when it began",
+            KEY_WINDOW_TIMEOUT,
+        ) {
+            Some(KeyWindowFailure::PilotError { reason }) => {
+                assert!(reason.contains("window not key"), "{reason}");
+                assert!(reason.contains("pilot connection is gone"), "{reason}");
+            }
+            other => panic!("expected PilotError, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn window_focus_parses_state_json() {
+        assert!(
+            WindowFocus::from_state(&json!({"window": {"key": true, "visible": true}}))
+                .is_key_and_visible()
+        );
+        assert!(
+            WindowFocus::from_state(&json!({"window": {"key": true, "visible": null}}))
+                .is_key_and_visible()
+        );
+        assert!(
+            !WindowFocus::from_state(&json!({"window": {"key": true, "visible": false}}))
+                .is_key_and_visible()
+        );
+        assert!(
+            !WindowFocus::from_state(&json!({"window": {"key": false, "visible": true}}))
+                .is_key_and_visible()
+        );
+        assert!(
+            !WindowFocus::from_state(&json!({"window": {"key": null, "visible": true}}))
+                .is_key_and_visible()
+        );
+        assert!(!WindowFocus::from_state(&json!({})).is_key_and_visible());
     }
 }
 

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# The doctor's checks read `test && ok … || need …`. SC2015 warns that `need` also runs when `ok`
+# fails; `ok` is a bare printf that cannot, so the pattern is an if/else here.
+# shellcheck disable=SC2015
 # scripts/build/photon-build.sh — build Photon from source on macOS, Linux, tvOS or iOS.
 #
 #   scripts/build/photon-build.sh doctor [macos|linux|tvos|ios]   check what a build needs; installs nothing
@@ -22,7 +25,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-TOOLCHAIN=1.96.0
+TOOLCHAIN=1.100.0
 missing=0
 
 usage() { sed -n '4,8p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit "${1:-2}"; }

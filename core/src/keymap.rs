@@ -223,8 +223,6 @@ pub const WHEEL_PIXELS_PER_LINE: f64 = 40.0;
 /// The one button table. It used to exist twice and disagree: this function stopped at 4, and
 /// the macOS shell's `MouseButtonMapping.swift` mapped up to 7 (`0x112 + (n - 2)`, `:42-54`). The
 /// wider Swift table is kept: it is the reference client's, and buttons 5 to 7 have real codes.
-/// Exported over FFI ([`crate::ffi::button_from_macos`]), where it maps 5 to 7 as well,
-/// intentionally.
 pub fn button_from_macos(button_number: i64) -> Option<u32> {
     match button_number {
         0 => Some(crate::input::BTN_LEFT),

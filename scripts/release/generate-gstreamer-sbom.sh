@@ -21,7 +21,7 @@ MANIFEST="$(cd "$(dirname "$0")/../.." && pwd)/docs/licenses/gstreamer-macos-run
 mkdir -p "$NOTICE_DIR"
 
 # A release (package-macos.sh exports PHOTON_RELEASE_STAGING=1) must match the pinned manifest
-# exactly. A dev build (dev-app.sh) only needs a bundle that runs, and Homebrew moves these 21
+# exactly. A dev build (photon-macos-app.sh) only needs a bundle that runs, and Homebrew moves these 21
 # packages independently, so there a mismatch is a warning: the installed version is recorded, the
 # SBOM says it is a dev document, and a staged file with no package mapping is left out of it.
 RELEASE=0

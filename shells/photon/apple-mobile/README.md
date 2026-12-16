@@ -111,7 +111,7 @@ a default member: `cargo build` in `shells/photon` stays the macOS shell.
 ## Build and run (simulator, unsigned; for an iPhone see "Run on an iPhone")
 
 Needs the stable toolchain with the `aarch64-apple-ios-sim` / `aarch64-apple-tvos-sim` targets
-(Photon's pinned 1.96.0 has none installed on the build Mac), Xcode 27 and `xcodegen`.
+(Photon's pinned 1.100.0 has none installed on the build Mac), Xcode 27 and `xcodegen`.
 
 ```sh
 scripts/build/fetch-tvos-gstreamer.sh         # once: the pinned GStreamer XCFramework (iOS + tvOS)

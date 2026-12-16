@@ -123,7 +123,9 @@ pub fn encode(format: Format, width: u32, height: u32, alpha: bool, pixels: &[u8
         Format::Jpeg if alpha => {
             // JPEG has no alpha: flatten onto black.
             let rgb: Vec<u8> = pixels
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .flat_map(|p| {
                     let a = u16::from(p[3]);
                     [0, 1, 2].map(|i| ((u16::from(p[i]) * a) / 255) as u8)

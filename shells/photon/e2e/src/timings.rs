@@ -432,6 +432,8 @@ pub struct CheapActs {
     pub unanswered: usize,
     pub no_change: usize,
     pub hidden: usize,
+    /// App-clock `[start_ms, end_ms]` span covering all judged cheap acts (those in `latencies`).
+    pub window_t_ms: Option<(i64, i64)>,
 }
 
 /// [`CheapActs`] from a run's events, in the order they were sent.
@@ -439,6 +441,7 @@ pub fn cheap_acts(events: &[Value]) -> CheapActs {
     struct Pending {
         hidden: bool,
         ambiguous: bool,
+        start_ms: Option<i64>,
     }
     let mut pending: BTreeMap<String, VecDeque<Pending>> = BTreeMap::new();
     let mut out = CheapActs::default();
@@ -465,6 +468,7 @@ pub fn cheap_acts(events: &[Value]) -> CheapActs {
                 queue.push_back(Pending {
                     hidden: !visible,
                     ambiguous,
+                    start_ms: at(event).map(|t| t.round() as i64),
                 });
             }
             "screen_changed_after_act" | "act_no_change" => {
@@ -480,6 +484,22 @@ pub fn cheap_acts(events: &[Value]) -> CheapActs {
                     out.no_change += 1;
                 } else if let Some(ms) = event["latency_ms"].as_f64() {
                     out.latencies.push(round(ms));
+                    let end_ms = event["t_ms"]
+                        .as_f64()
+                        .map(|t| t.round() as i64)
+                        .or_else(|| act.start_ms.map(|s| s + ms.round() as i64));
+                    let span = match (act.start_ms, end_ms) {
+                        (Some(s), Some(e)) => Some((s.min(e), s.max(e))),
+                        (Some(s), None) => Some((s, s)),
+                        (None, Some(e)) => Some((e, e)),
+                        (None, None) => None,
+                    };
+                    if let Some((s, e)) = span {
+                        out.window_t_ms = Some(match out.window_t_ms {
+                            Some((ws, we)) => (ws.min(s), we.max(e)),
+                            None => (s, e),
+                        });
+                    }
                 }
             }
             _ => {}
@@ -492,6 +512,123 @@ pub fn cheap_acts(events: &[Value]) -> CheapActs {
         .count();
     out.latencies.sort_by(f64::total_cmp);
     out
+}
+
+/// Host 1-minute load average per logical CPU at or above which `19-act-latency` may report a
+/// modest p95 budget miss as a warning/skip rather than a product failure (#107). Normal
+/// desktop/CI runs sit well below this (roughly 0.15–0.45); concurrent builds or parallel test
+/// gates saturate cores and push it past 0.75. The 2.4-refresh (40 ms at 60 Hz) budget itself is
+/// unchanged.
+pub const HIGH_LOAD_PER_CPU: f64 = 0.75;
+
+/// Minimum allowed `high_load_per_cpu` threshold: lower values would excuse latency misses on an
+/// idle or lightly loaded machine (and tiny values would round to `0.00`).
+pub const MIN_HIGH_LOAD_PER_CPU: f64 = 0.5;
+
+/// Maximum multiple of the p95 budget that high host load may excuse as a warning/skip: 1.5×
+/// (60 ms at 60 Hz against a 40 ms budget). Beyond this cap a miss fails regardless of load so a
+/// real latency regression cannot pass the gate.
+pub const HIGH_LOAD_MAX_BUDGET_FACTOR: f64 = 1.5;
+
+/// Enforce [`MIN_HIGH_LOAD_PER_CPU`] (and fall back to [`HIGH_LOAD_PER_CPU`] on non-finite input).
+pub fn effective_high_load_threshold(threshold_per_cpu: f64) -> f64 {
+    if threshold_per_cpu.is_finite() {
+        threshold_per_cpu.max(MIN_HIGH_LOAD_PER_CPU)
+    } else {
+        HIGH_LOAD_PER_CPU
+    }
+}
+
+/// Host load observed during the measured acts window for load-aware timing checks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostLoad {
+    pub cpus: usize,
+    /// Current 1-, 5-, and 15-minute load averages (`getloadavg`) when judged (informational).
+    pub load_1m: f64,
+    pub load_5m: f64,
+    pub load_15m: f64,
+    /// Peak 1-minute load average seen during the measured acts window (`None` when no sample fell
+    /// inside that window).
+    pub peak_load_1m: Option<f64>,
+    /// Number of 1-minute load readings inside the measured acts window.
+    pub samples: usize,
+    /// Wall-clock `[start_unix_ms, end_unix_ms]` window of the measured cheap acts.
+    pub window_unix_ms: Option<(i64, i64)>,
+}
+
+impl HostLoad {
+    /// Filter timestamped `(ts_unix_ms, load_1m)` samples to those captured inside
+    /// `window_unix_ms` (the measured acts window). Samples outside the window — including
+    /// `current`, taken at judgement time after the acts finished — are not folded into
+    /// `peak_load_1m`.
+    pub fn from_window_samples(
+        cpus: usize,
+        current: [f64; 3],
+        run_load_1m: &[(i64, f64)],
+        window_unix_ms: Option<(i64, i64)>,
+    ) -> Self {
+        let cpus = cpus.max(1);
+        let mut peak_load_1m: Option<f64> = None;
+        let mut count = 0usize;
+        if let Some((start, end)) = window_unix_ms {
+            let (start, end) = (start.min(end), start.max(end));
+            for &(ts, v) in run_load_1m {
+                if ts >= start && ts <= end && v.is_finite() {
+                    peak_load_1m = Some(peak_load_1m.map_or(v, |peak| peak.max(v)));
+                    count += 1;
+                }
+            }
+        }
+        Self {
+            cpus,
+            load_1m: current[0],
+            load_5m: current[1],
+            load_15m: current[2],
+            peak_load_1m,
+            samples: count,
+            window_unix_ms,
+        }
+    }
+
+    pub fn peak_per_cpu(&self) -> Option<f64> {
+        self.peak_load_1m.map(|peak| peak / self.cpus.max(1) as f64)
+    }
+
+    pub fn is_high(&self, threshold_per_cpu: f64) -> bool {
+        let threshold = effective_high_load_threshold(threshold_per_cpu);
+        self.peak_per_cpu().is_some_and(|peak| peak >= threshold)
+    }
+
+    pub fn to_json(&self, threshold_per_cpu: f64) -> Value {
+        let round2 = |v: f64| (v * 100.0).round() / 100.0;
+        let threshold = effective_high_load_threshold(threshold_per_cpu);
+        json!({
+            "cpus": self.cpus,
+            "load_1m": round2(self.load_1m),
+            "load_5m": round2(self.load_5m),
+            "load_15m": round2(self.load_15m),
+            "peak_load_1m": self.peak_load_1m.map(round2),
+            "peak_load_per_cpu": self.peak_per_cpu().map(round2),
+            "threshold_per_cpu": round2(threshold),
+            "high_load": self.is_high(threshold),
+            "samples": self.samples,
+            "window_unix_ms": self.window_unix_ms.map(|(s, e)| [s, e]),
+        })
+    }
+}
+
+/// Load-aware verdict for `19-act-latency` (`cheap_act_latency_p95_in_budget`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActLatencyVerdict {
+    /// Enough cheap acts, none unanswered, and p95 within budget.
+    Pass,
+    /// Too few acts, an unanswered act, p95 above the high-load cap, or p95 over budget under
+    /// normal host load.
+    Fail,
+    /// Only the p95 budget missed, p95 is still within [`HIGH_LOAD_MAX_BUDGET_FACTOR`]× the
+    /// budget, and host load during the measured acts window met or exceeded the high-load
+    /// threshold: report as a warning/skip with the load recorded instead of failing.
+    HighLoadSkip(String),
 }
 
 /// The act-latency gate's verdict on `acts`: at least `min_acts` judged, none unanswered, and the
@@ -522,6 +659,60 @@ pub fn judge_cheap_acts(
             "window_hidden": acts.hidden,
         }),
     )
+}
+
+/// Load-aware wrapper around [`judge_cheap_acts`]: keeps the 40 ms (2.4-refresh at 60 Hz) budget,
+/// records `host_load` in the observed object, and turns a modest p95-only budget miss (at most
+/// [`HIGH_LOAD_MAX_BUDGET_FACTOR`]× the budget, 60 ms at 60 Hz) into
+/// [`ActLatencyVerdict::HighLoadSkip`] when host load during the measured acts window was at or
+/// above `high_load_per_cpu`. Too few acts, unanswered acts, and misses above the cap always fail
+/// regardless of host load.
+pub fn judge_cheap_acts_with_load(
+    acts: &CheapActs,
+    refresh_hz: f64,
+    refreshes: f64,
+    min_acts: usize,
+    host_load: Option<&HostLoad>,
+    high_load_per_cpu: f64,
+) -> (ActLatencyVerdict, Value) {
+    let threshold = effective_high_load_threshold(high_load_per_cpu);
+    let (pass, mut observed) = judge_cheap_acts(acts, refresh_hz, refreshes, min_acts);
+    let high_load_cap_ms = observed["budget_ms"]
+        .as_f64()
+        .map(|budget_ms| round(budget_ms * HIGH_LOAD_MAX_BUDGET_FACTOR));
+    if let Some(cap) = high_load_cap_ms {
+        observed["high_load_cap_ms"] = json!(cap);
+    }
+    if let Some(load) = host_load {
+        observed["host_load"] = load.to_json(threshold);
+    }
+    if pass {
+        return (ActLatencyVerdict::Pass, observed);
+    }
+    if acts.latencies.len() < min_acts || acts.unanswered > 0 {
+        return (ActLatencyVerdict::Fail, observed);
+    }
+    if let (Some(p95), Some(budget_ms), Some(cap_ms), Some(load)) = (
+        observed["p95_ms"].as_f64(),
+        observed["budget_ms"].as_f64(),
+        high_load_cap_ms,
+        host_load,
+    ) {
+        if let (Some(peak_load_1m), Some(peak_per_cpu)) = (load.peak_load_1m, load.peak_per_cpu()) {
+            if peak_per_cpu >= threshold && p95 <= cap_ms {
+                let reason = format!(
+                    "warning: cheap act p95 {p95:.1} ms exceeded {budget_ms:.1} ms budget \
+                     (within {cap_ms:.1} ms high-load cap) under high host load during measured \
+                     acts (peak load1 {peak_load_1m:.2} / {} CPUs = {peak_per_cpu:.2} >= \
+                     {threshold:.2}; current load {:.2} {:.2} {:.2})",
+                    load.cpus, load.load_1m, load.load_5m, load.load_15m,
+                );
+                observed["high_load_warning"] = json!(reason);
+                return (ActLatencyVerdict::HighLoadSkip(reason), observed);
+            }
+        }
+    }
+    (ActLatencyVerdict::Fail, observed)
 }
 
 #[cfg(test)]
@@ -565,6 +756,7 @@ mod gate_tests {
                 unanswered: 1,
                 no_change: 1,
                 hidden: 1,
+                window_t_ms: Some((1, 13)),
             }
         );
     }
@@ -610,6 +802,260 @@ mod gate_tests {
         let mut acts = of(vec![10.0; 40]);
         acts.unanswered = 1;
         assert!(!judge_cheap_acts(&acts, 60.0, 2.4, 30).0);
+    }
+
+    fn over_budget() -> CheapActs {
+        let mut latencies = vec![20.0; 28];
+        latencies.extend([45.0, 48.0]);
+        of(latencies)
+    }
+
+    fn with_p95(p95_ms: f64) -> CheapActs {
+        let mut latencies = vec![20.0; 28];
+        latencies.extend([p95_ms, p95_ms]);
+        of(latencies)
+    }
+
+    fn window_load(cpus: usize, current: [f64; 3], in_window: &[f64]) -> HostLoad {
+        let samples: Vec<(i64, f64)> = in_window
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| (10_000 + (i as i64) * 1000, v))
+            .collect();
+        HostLoad::from_window_samples(cpus, current, &samples, Some((10_000, 20_000)))
+    }
+
+    #[test]
+    fn budget_miss_fails_under_normal_load_and_records_host_load() {
+        let load = window_load(10, [3.2, 2.8, 2.5], &[3.0, 4.1, 3.5]);
+        let (verdict, observed) = judge_cheap_acts_with_load(
+            &over_budget(),
+            60.0,
+            2.4,
+            30,
+            Some(&load),
+            HIGH_LOAD_PER_CPU,
+        );
+        assert_eq!(verdict, ActLatencyVerdict::Fail);
+        assert_eq!(observed["budget_ms"], json!(40.0));
+        assert_eq!(observed["high_load_cap_ms"], json!(60.0));
+        assert_eq!(observed["host_load"]["high_load"], json!(false));
+        assert_eq!(observed["host_load"]["peak_load_1m"], json!(4.1));
+        assert_eq!(observed["host_load"]["peak_load_per_cpu"], json!(0.41));
+        assert!(observed.get("high_load_warning").is_none());
+    }
+
+    #[test]
+    fn budget_miss_under_high_load_is_a_warning_skip_with_load_recorded() {
+        // Peak happened during the measured acts window even though current load has since dropped.
+        let load = window_load(10, [4.0, 6.5, 5.0], &[6.0, 8.2, 7.1]);
+        let (verdict, observed) = judge_cheap_acts_with_load(
+            &over_budget(),
+            60.0,
+            2.4,
+            30,
+            Some(&load),
+            HIGH_LOAD_PER_CPU,
+        );
+        match verdict {
+            ActLatencyVerdict::HighLoadSkip(reason) => {
+                assert!(reason.contains("45.0 ms"), "{reason}");
+                assert!(reason.contains("40.0 ms"), "{reason}");
+                assert!(reason.contains("60.0 ms"), "{reason}");
+                assert!(reason.contains("8.20"), "{reason}");
+                assert_eq!(observed["high_load_warning"], json!(reason));
+            }
+            other => panic!("expected HighLoadSkip, got {other:?}"),
+        }
+        assert_eq!(observed["host_load"]["high_load"], json!(true));
+        assert_eq!(observed["host_load"]["peak_load_per_cpu"], json!(0.82));
+        assert_eq!(observed["host_load"]["samples"], json!(3));
+    }
+
+    #[test]
+    fn severe_budget_miss_fails_even_under_high_load() {
+        let load = window_load(8, [16.0, 14.0, 12.0], &[16.0, 16.0]);
+        // Exactly 1.5× the 40 ms budget at 60 Hz (60.0 ms) is still excused under high load.
+        let (at_cap, observed) = judge_cheap_acts_with_load(
+            &with_p95(60.0),
+            60.0,
+            2.4,
+            30,
+            Some(&load),
+            HIGH_LOAD_PER_CPU,
+        );
+        assert!(matches!(at_cap, ActLatencyVerdict::HighLoadSkip(_)));
+        assert_eq!(observed["high_load_cap_ms"], json!(60.0));
+
+        // Anything above 1.5× (60.1 ms, 400.0 ms) must fail regardless of host load.
+        for bad_p95 in [60.1, 400.0] {
+            let (verdict, obs) = judge_cheap_acts_with_load(
+                &with_p95(bad_p95),
+                60.0,
+                2.4,
+                30,
+                Some(&load),
+                HIGH_LOAD_PER_CPU,
+            );
+            assert_eq!(
+                verdict,
+                ActLatencyVerdict::Fail,
+                "p95 {bad_p95} ms must not be excused by high load"
+            );
+            assert!(obs.get("high_load_warning").is_none());
+        }
+
+        // The 1.5× cap scales with display refresh rate (120 Hz -> 20 ms budget -> 30 ms cap).
+        let (at_120_cap, _) = judge_cheap_acts_with_load(
+            &with_p95(30.0),
+            120.0,
+            2.4,
+            30,
+            Some(&load),
+            HIGH_LOAD_PER_CPU,
+        );
+        assert!(matches!(at_120_cap, ActLatencyVerdict::HighLoadSkip(_)));
+        let (over_120_cap, _) = judge_cheap_acts_with_load(
+            &with_p95(30.1),
+            120.0,
+            2.4,
+            30,
+            Some(&load),
+            HIGH_LOAD_PER_CPU,
+        );
+        assert_eq!(over_120_cap, ActLatencyVerdict::Fail);
+    }
+
+    #[test]
+    fn host_load_judges_only_samples_in_measured_acts_window() {
+        let mut events = vec![
+            // Non-cheap act before the window must not widen it.
+            json!({"event": "act", "target": "library.app.a.launch", "kind": "play", "t_ms": 1_000}),
+            json!({"event": "screen_changed_after_act", "target": "library.app.a.launch", "t_ms": 1_050, "latency_ms": 50.0}),
+        ];
+        // 30 judged cheap acts inside [10_000, 15_000], with p95 over budget (45 ms).
+        for i in 0..30 {
+            let t = 10_000 + i * 160;
+            let latency = if i >= 28 { 45.0 } else { 20.0 };
+            events
+                .push(json!({"event": "act", "target": "nav.home", "kind": "navigate", "t_ms": t}));
+            events.push(json!({"event": "screen_changed_after_act", "target": "nav.home", "t_ms": t + latency as i64, "latency_ms": latency}));
+        }
+        // Hidden cheap act after the window must not widen it.
+        events.push(json!({"event": "window_visibility", "visible": false, "t_ms": 20_000}));
+        events.push(
+            json!({"event": "act", "target": "nav.library", "kind": "navigate", "t_ms": 25_000}),
+        );
+        events.push(json!({"event": "screen_changed_after_act", "target": "nav.library", "t_ms": 25_400, "latency_ms": 400.0}));
+
+        let acts = cheap_acts(&events);
+        assert_eq!(acts.window_t_ms, Some((10_000, 14_685)));
+
+        // Huge load spikes BEFORE and AFTER the window (and in `current`), but normal load during it.
+        let offset = 1_700_000_000_000i64;
+        let window = acts.window_t_ms.map(|(s, e)| (offset + s, offset + e));
+        let samples = vec![
+            (offset + 2_000, 16.0),  // before measured acts
+            (offset + 11_000, 3.0),  // inside measured acts
+            (offset + 13_000, 3.5),  // inside measured acts
+            (offset + 20_000, 18.0), // after measured acts
+        ];
+        let load = HostLoad::from_window_samples(10, [18.0, 12.0, 9.0], &samples, window);
+        assert_eq!(load.samples, 2);
+        assert_eq!(load.peak_load_1m, Some(3.5));
+        assert!(!load.is_high(HIGH_LOAD_PER_CPU));
+
+        let (verdict, observed) =
+            judge_cheap_acts_with_load(&acts, 60.0, 2.4, 30, Some(&load), HIGH_LOAD_PER_CPU);
+        assert_eq!(verdict, ActLatencyVerdict::Fail);
+        assert_eq!(observed["host_load"]["peak_load_1m"], json!(3.5));
+        assert_eq!(observed["host_load"]["high_load"], json!(false));
+
+        // If no samples fell inside the window at all, do not excuse a miss even if `current` is high.
+        let empty = HostLoad::from_window_samples(
+            10,
+            [18.0, 12.0, 9.0],
+            &[(offset + 2_000, 16.0), (offset + 20_000, 18.0)],
+            window,
+        );
+        assert_eq!(empty.samples, 0);
+        assert_eq!(empty.peak_load_1m, None);
+        let (verdict_empty, _) =
+            judge_cheap_acts_with_load(&acts, 60.0, 2.4, 30, Some(&empty), HIGH_LOAD_PER_CPU);
+        assert_eq!(verdict_empty, ActLatencyVerdict::Fail);
+    }
+
+    #[test]
+    fn threshold_boundary_distinguishes_normal_and_high_load() {
+        let below = window_load(10, [2.0, 2.0, 2.0], &[7.49]);
+        let (v_below, _) = judge_cheap_acts_with_load(
+            &over_budget(),
+            60.0,
+            2.4,
+            30,
+            Some(&below),
+            HIGH_LOAD_PER_CPU,
+        );
+        assert_eq!(v_below, ActLatencyVerdict::Fail);
+
+        let at = window_load(10, [2.0, 2.0, 2.0], &[7.50]);
+        let (v_at, _) =
+            judge_cheap_acts_with_load(&over_budget(), 60.0, 2.4, 30, Some(&at), HIGH_LOAD_PER_CPU);
+        assert!(matches!(v_at, ActLatencyVerdict::HighLoadSkip(_)));
+    }
+
+    #[test]
+    fn threshold_below_minimum_is_clamped_and_cannot_excuse_idle_host() {
+        // 0.20 load/CPU on an idle host must still fail even if a caller passes 0.0001.
+        let idle = window_load(10, [2.0, 2.0, 2.0], &[2.0]);
+        let (verdict, observed) =
+            judge_cheap_acts_with_load(&over_budget(), 60.0, 2.4, 30, Some(&idle), 0.0001);
+        assert_eq!(verdict, ActLatencyVerdict::Fail);
+        assert_eq!(observed["host_load"]["threshold_per_cpu"], json!(0.5));
+        assert_eq!(observed["host_load"]["high_load"], json!(false));
+    }
+
+    #[test]
+    fn in_budget_passes_even_under_high_load() {
+        let load = window_load(8, [12.0, 10.0, 9.0], &[12.0]);
+        let (verdict, observed) = judge_cheap_acts_with_load(
+            &of(vec![25.0; 30]),
+            60.0,
+            2.4,
+            30,
+            Some(&load),
+            HIGH_LOAD_PER_CPU,
+        );
+        assert_eq!(verdict, ActLatencyVerdict::Pass);
+        assert_eq!(observed["host_load"]["high_load"], json!(true));
+    }
+
+    #[test]
+    fn high_load_never_excuses_too_few_or_unanswered_acts() {
+        let load = window_load(8, [16.0, 14.0, 12.0], &[16.0]);
+        let (few, _) = judge_cheap_acts_with_load(
+            &of(vec![45.0; 29]),
+            60.0,
+            2.4,
+            30,
+            Some(&load),
+            HIGH_LOAD_PER_CPU,
+        );
+        assert_eq!(few, ActLatencyVerdict::Fail);
+
+        let mut unanswered = over_budget();
+        unanswered.unanswered = 1;
+        let (unans, _) =
+            judge_cheap_acts_with_load(&unanswered, 60.0, 2.4, 30, Some(&load), HIGH_LOAD_PER_CPU);
+        assert_eq!(unans, ActLatencyVerdict::Fail);
+    }
+
+    #[test]
+    fn missing_host_load_falls_back_to_failing_on_budget_miss() {
+        let (verdict, observed) =
+            judge_cheap_acts_with_load(&over_budget(), 60.0, 2.4, 30, None, HIGH_LOAD_PER_CPU);
+        assert_eq!(verdict, ActLatencyVerdict::Fail);
+        assert!(observed.get("host_load").is_none());
     }
 }
 

@@ -1,13 +1,13 @@
 # Provenance of metrics.json (ACC-45 / P06-019). metrics.json is a byte-for-byte copy.
 repo:   accreleus/quasar
 path:   docs/session-trace/metrics.json
-ref:    integration/0.6.4
-sha:    9474865c635a7a8f7ec9897c76b9f56f7dcce52b
-blob:   cd362f2405c3819e3af0d42f35cbb76a9b4a7feb
-bytes:  90815
-fnv1a64: 7848fee6d3827043
+ref:    develop
+sha:    b130c5c95c568df86d7ff8a9d622564b21934e01
+blob:   3349e529580dc18d82dd071cc19a948e8e7ee761
+bytes:  91609
+fnv1a64: f96c1b0125d0a7b8
 manifest_version: 2026-08-24.1
-fetched: 2026-11-24, read-only, from a clone at that sha (protocol bump to git-730d128, which adds wt_fec_repaired, amendment 85)
+fetched: 2026-12-09, read-only, at that sha (protocol bump to git-0914984, which adds wt_decode_errors, amendment 100)
 # `blob` is the git blob id of the file at `sha` (check: `git hash-object metrics.json`); the test
 # asserts bytes and fnv1a64 so an edit to the copy is caught without a hashing dependency.
 # protocol.pin names the quasar-protocol submodule revision, a different repository. This SHA is

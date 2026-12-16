@@ -7,7 +7,7 @@ cd "$repo_root"
 fixture_tmp="$(mktemp -d)"
 trap 'rm -rf "$fixture_tmp"' EXIT
 
-for pack in git-730d128 git-ab2f4ac p9-02; do
+for pack in git-0914984 git-ab2f4ac p9-02; do
   sdp_root="fixtures/quasar-wire/$pack/sdp"
   cargo run --quiet -p quasar-client-core --example normalize-sdp -- "$sdp_root" \
     > "$fixture_tmp/$pack.json"

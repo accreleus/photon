@@ -8,7 +8,7 @@ use crate::model::nav::Route;
 use crate::model::FocusTarget;
 use quasar_client_core::player::{
     LaunchProgress, PlaybackPhase, PlayerProblem, ProblemKind, RecordLaunch, ServerFailure,
-    ServerSessionState, SessionRecord, StreamDescription,
+    ServerSessionState, SessionEndReason, SessionRecord, StreamDescription,
 };
 
 const NAMES: [&str; 3] = ["Rally Forever", "Orbital Garden", "Night Train"];
@@ -62,6 +62,7 @@ fn session_state(app: u128, phase: PlaybackPhase) -> PlayerState {
         host_assigned: true,
         server_running: true,
         launch: 1,
+        app_presented: true,
         ..LaunchProgress::default()
     };
     state.session = Some(session);
@@ -245,17 +246,18 @@ fn a_takeover_offers_take_back_and_leave() {
     assert_eq!(rig.model.life().state, State::ContinuePlaying);
 }
 
-/// The host went away (the reaper's `host_lost` code): the web client's card, Launch again
-/// focused (the primary), and Back to library goes to the library.
+/// The host went away (the reaper's `host_lost` detail, which core reports as a lost host): the
+/// web client's card, Launch again focused (the primary), and Back to library goes to the
+/// library.
 #[test]
 fn a_lost_host_shows_its_card_and_goes_back_to_the_library() {
     let store = Store::new();
     let (mut rig, runtime) = playing_home_rig(&store, session_state(1, PlaybackPhase::Playing));
     rig.model.tick();
     let mut lost = session_state(1, PlaybackPhase::Failed);
-    let mut failure = problem(ProblemKind::Control, "the host went away");
+    let mut failure = problem(ProblemKind::HostLost, "the host went away");
     failure.server_failure = Some(Box::new(ServerFailure {
-        failure_code: Some("host_lost".into()),
+        state_detail: Some("host_lost".into()),
         ..ServerFailure::default()
     }));
     lost.problem = Some(failure);
@@ -370,6 +372,356 @@ fn end_session_stops_at_once_and_leaves_its_summary_until_dismissed() {
     assert_eq!(rig.model.life().state, State::Idle, "not Continue playing");
 }
 
+/// #35: a game that closed by itself ends without a card; the summary says the game closed.
+#[test]
+fn a_game_that_closes_by_itself_leaves_a_summary_saying_so() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, session_state(1, PlaybackPhase::Playing));
+    rig.model.tick();
+    rig.clock.advance(Duration::from_secs(45));
+    rig.model.tick();
+    let mut ended = session_state(1, PlaybackPhase::Stopped);
+    ended.session_end_reason = Some(SessionEndReason::AppExited);
+    runtime.publish(ended);
+    rig.model.tick();
+    let life = rig.model.life();
+    assert_eq!(life.state, State::Ended);
+    let summary = life.summary.expect("the summary");
+    assert_eq!(summary.end_reason, "The game closed");
+    assert_eq!(summary.play_ms, 45_000);
+    assert_eq!(card_kind(&rig), None);
+}
+
+/// #140: the host ended the session for `client_disconnected` (while playing or while in
+/// recovery) without raising a problem card: the summary says connection was lost and focus lands
+/// on its Dismiss.
+#[test]
+fn client_disconnected_while_playing_leaves_a_connection_lost_summary() {
+    for in_recovery in [false, true] {
+        let store = Store::new();
+        let (mut rig, runtime) = playing_home_rig(&store, session_state(1, PlaybackPhase::Playing));
+        rig.model.tick();
+        rig.clock.advance(Duration::from_secs(30));
+        rig.model.tick();
+        if in_recovery {
+            runtime.publish(session_state(1, PlaybackPhase::Reattaching));
+            rig.model.tick();
+            rig.clock.advance(Duration::from_secs(15));
+            rig.model.tick();
+        }
+        let _ = rig.model.take_focus();
+        let mut ended = session_state(1, PlaybackPhase::Stopped);
+        ended.session_end_reason = Some(SessionEndReason::ClientDisconnected);
+        runtime.publish(ended);
+        rig.model.tick();
+        let life = rig.model.life();
+        assert_eq!(life.state, State::Ended, "in_recovery={in_recovery}");
+        assert_eq!(
+            life.focus.as_deref(),
+            Some(elements::SUMMARY_DISMISS),
+            "in_recovery={in_recovery}"
+        );
+        let summary = life.summary.expect("the summary");
+        assert_eq!(summary.end_reason, "Lost connection to the host");
+        assert_eq!(summary.play_ms, if in_recovery { 45_000 } else { 30_000 });
+        assert_eq!(card_kind(&rig), None);
+        assert_eq!(
+            rig.model.take_focus(),
+            Some(FocusTarget::Element(elements::SUMMARY_DISMISS.to_owned())),
+            "focus lands on the summary's Dismiss (in_recovery={in_recovery})"
+        );
+    }
+}
+
+/// #140: `idle_timeout` while playing (the host's idle reap after peer loss) uses the same
+/// connection-lost summary copy and focuses Dismiss.
+#[test]
+fn idle_timeout_while_playing_leaves_a_connection_lost_summary() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, session_state(1, PlaybackPhase::Playing));
+    rig.model.tick();
+    rig.clock.advance(Duration::from_secs(35));
+    rig.model.tick();
+    let _ = rig.model.take_focus();
+    let mut ended = session_state(1, PlaybackPhase::Stopped);
+    ended.session_end_reason = Some(SessionEndReason::IdleTimeout);
+    runtime.publish(ended);
+    rig.model.tick();
+    let life = rig.model.life();
+    assert_eq!(life.state, State::Ended);
+    assert_eq!(life.focus.as_deref(), Some(elements::SUMMARY_DISMISS));
+    let summary = life.summary.expect("the summary");
+    assert_eq!(summary.end_reason, "Lost connection to the host");
+    assert_eq!(summary.play_ms, 35_000);
+    assert_eq!(card_kind(&rig), None);
+    assert_eq!(
+        rig.model.take_focus(),
+        Some(FocusTarget::Element(elements::SUMMARY_DISMISS.to_owned()))
+    );
+}
+
+/// #144: a played session that passes through `stopping` (`idle_timeout`, "tearing down") and then
+/// lands on the server's terminal `failed` record (mapped by core to `PlaybackPhase::Stopped` with
+/// no problem and `server_state: Failed`) lands in `State::Ended` with the "Lost connection to the
+/// host" summary and no failure card.
+#[test]
+fn played_session_ending_via_stopping_idle_timeout_then_failed_shows_connection_lost_summary() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, session_state(1, PlaybackPhase::Playing));
+    rig.model.tick();
+    rig.clock.advance(Duration::from_secs(35));
+    rig.model.tick();
+    let _ = rig.model.take_focus();
+
+    let mut stopping = session_state(1, PlaybackPhase::Stopping);
+    if let Some(session) = stopping.session.as_mut() {
+        session.server_state = Some(ServerSessionState::Stopping);
+        session.state_detail = Some("tearing down".into());
+    }
+    stopping.session_end_reason = Some(SessionEndReason::IdleTimeout);
+    runtime.publish(stopping);
+    rig.model.tick();
+
+    let mut ended = session_state(1, PlaybackPhase::Stopped);
+    if let Some(session) = ended.session.as_mut() {
+        session.server_state = Some(ServerSessionState::Failed);
+    }
+    ended.session_end_reason = Some(SessionEndReason::IdleTimeout);
+    runtime.publish(ended);
+    rig.model.tick();
+
+    let life = rig.model.life();
+    assert_eq!(life.state, State::Ended);
+    assert_eq!(life.focus.as_deref(), Some(elements::SUMMARY_DISMISS));
+    let summary = life.summary.expect("the summary");
+    assert_eq!(summary.end_reason, "Lost connection to the host");
+    assert_eq!(summary.play_ms, 35_000);
+    assert_eq!(card_kind(&rig), None);
+    assert_eq!(
+        rig.model.take_focus(),
+        Some(FocusTarget::Element(elements::SUMMARY_DISMISS.to_owned()))
+    );
+}
+
+/// #144: the never-played variant (`idle_timeout` on a session that never reached `Playing`,
+/// "idle: transport never established") stays a launch failure card with no end summary.
+#[test]
+fn never_played_session_ending_via_idle_timeout_failed_shows_failure_card_without_summary() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+    rig.model.activate(elements::HOME_HERO_LAUNCH).unwrap();
+    rig.model.tick();
+    assert!(rig.model.loader_up());
+
+    let mut connecting = session_state(2, PlaybackPhase::Connecting);
+    if let Some(session) = connecting.session.as_mut() {
+        session.progress.first_frame = false;
+        session.progress.app_presented = false;
+    }
+    runtime.publish(connecting);
+    rig.model.tick();
+
+    let mut stopping = session_state(2, PlaybackPhase::Stopping);
+    if let Some(session) = stopping.session.as_mut() {
+        session.progress.first_frame = false;
+        session.progress.app_presented = false;
+        session.server_state = Some(ServerSessionState::Stopping);
+        session.state_detail = Some("tearing down".into());
+    }
+    stopping.session_end_reason = Some(SessionEndReason::IdleTimeout);
+    runtime.publish(stopping);
+    rig.model.tick();
+
+    let mut failed = session_state(2, PlaybackPhase::Failed);
+    if let Some(session) = failed.session.as_mut() {
+        session.progress.first_frame = false;
+        session.progress.app_presented = false;
+        session.server_state = Some(ServerSessionState::Failed);
+    }
+    failed.session_end_reason = Some(SessionEndReason::IdleTimeout);
+    failed.problem = Some(problem(
+        ProblemKind::Control,
+        "idle: transport never established",
+    ));
+    runtime.publish(failed);
+    rig.model.tick();
+
+    assert_eq!(card_kind(&rig), Some(CardKind::Failure));
+    assert_eq!(rig.model.life().state, State::Failed);
+    assert!(rig.model.summary().is_none());
+    assert!(rig.model.life().summary.is_none());
+}
+
+/// #140: `admin_stopped` leaves the summary saying an administrator ended it.
+#[test]
+fn admin_stopped_leaves_an_administrator_summary() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, session_state(1, PlaybackPhase::Playing));
+    rig.model.tick();
+    rig.clock.advance(Duration::from_secs(20));
+    rig.model.tick();
+    let _ = rig.model.take_focus();
+    let mut ended = session_state(1, PlaybackPhase::Stopped);
+    ended.session_end_reason = Some(SessionEndReason::AdminStopped);
+    runtime.publish(ended);
+    rig.model.tick();
+    let life = rig.model.life();
+    assert_eq!(life.state, State::Ended);
+    assert_eq!(life.focus.as_deref(), Some(elements::SUMMARY_DISMISS));
+    let summary = life.summary.expect("the summary");
+    assert_eq!(summary.end_reason, "Ended by an administrator");
+    assert_eq!(summary.play_ms, 20_000);
+    assert_eq!(card_kind(&rig), None);
+    assert_eq!(
+        rig.model.take_focus(),
+        Some(FocusTarget::Element(elements::SUMMARY_DISMISS.to_owned()))
+    );
+}
+
+/// #140: `host_draining` and any unknown/future wire end reason leave the server-ended summary.
+#[test]
+fn host_draining_and_unknown_wire_reason_leave_a_server_ended_summary() {
+    let wire_unknown: quasar_client_core::api::generated::SessionEndReason =
+        serde_json::from_str(r#""future_server_reason""#).expect("unknown wire reason decodes");
+    assert!(
+        matches!(
+            wire_unknown,
+            quasar_client_core::api::generated::SessionEndReason::Unknown(ref s)
+                if s == "future_server_reason"
+        ),
+        "unknown wire string should decode to Unknown(_): {wire_unknown:?}"
+    );
+    let mapped_unknown = SessionEndReason::from(&wire_unknown);
+
+    for (label, reason) in [
+        ("host_draining", SessionEndReason::HostDraining),
+        ("unknown", mapped_unknown),
+    ] {
+        let store = Store::new();
+        let (mut rig, runtime) = playing_home_rig(&store, session_state(1, PlaybackPhase::Playing));
+        rig.model.tick();
+        rig.clock.advance(Duration::from_secs(25));
+        rig.model.tick();
+        let _ = rig.model.take_focus();
+        let mut ended = session_state(1, PlaybackPhase::Stopped);
+        ended.session_end_reason = Some(reason);
+        runtime.publish(ended);
+        rig.model.tick();
+        let life = rig.model.life();
+        assert_eq!(life.state, State::Ended, "{label}");
+        assert_eq!(
+            life.focus.as_deref(),
+            Some(elements::SUMMARY_DISMISS),
+            "{label}"
+        );
+        let summary = life.summary.expect("the summary");
+        assert_eq!(
+            summary.end_reason, "The session was ended by the server",
+            "{label}"
+        );
+        assert_eq!(summary.play_ms, 25_000, "{label}");
+        assert_eq!(card_kind(&rig), None, "{label}");
+        assert_eq!(
+            rig.model.take_focus(),
+            Some(FocusTarget::Element(elements::SUMMARY_DISMISS.to_owned())),
+            "{label}"
+        );
+    }
+}
+
+/// #140: reasons that raise a problem card (`entitlement_revoked` on `Stopped`, `host_lost` on
+/// `Failed`, or any host-ended reason accompanied by a problem) keep their card and record no
+/// summary.
+#[test]
+fn a_reason_that_raises_a_card_leaves_no_summary() {
+    // Subcase A: entitlement_revoked (ends Stopped with ProblemKind::SessionEnded).
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, session_state(1, PlaybackPhase::Playing));
+    rig.model.tick();
+    rig.clock.advance(Duration::from_secs(25));
+    rig.model.tick();
+    let mut revoked = session_state(1, PlaybackPhase::Stopped);
+    revoked.session_end_reason = Some(SessionEndReason::EntitlementRevoked);
+    let mut access_problem = problem(
+        ProblemKind::SessionEnded,
+        "Your access to this app was removed, so the session was stopped.",
+    );
+    access_problem.retryable = false;
+    revoked.problem = Some(access_problem);
+    runtime.publish(revoked);
+    rig.model.tick();
+    assert_eq!(card_kind(&rig), Some(CardKind::Failure));
+    assert_eq!(rig.model.life().state, State::Failed);
+    assert!(rig.model.summary().is_none());
+    assert!(rig.model.life().summary.is_none());
+
+    // Subcase B: host_lost (ends Failed with ProblemKind::HostLost).
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, session_state(1, PlaybackPhase::Playing));
+    rig.model.tick();
+    rig.clock.advance(Duration::from_secs(25));
+    rig.model.tick();
+    let mut lost = session_state(1, PlaybackPhase::Failed);
+    lost.session_end_reason = Some(SessionEndReason::HostLost);
+    let mut host_problem = problem(ProblemKind::HostLost, "the host went away");
+    host_problem.server_failure = Some(Box::new(ServerFailure {
+        state_detail: Some("host_lost".into()),
+        ..ServerFailure::default()
+    }));
+    lost.problem = Some(host_problem);
+    runtime.publish(lost);
+    rig.model.tick();
+    assert_eq!(card_kind(&rig), Some(CardKind::HostLost));
+    assert_eq!(rig.model.life().state, State::HostLost);
+    assert!(rig.model.summary().is_none());
+    assert!(rig.model.life().summary.is_none());
+
+    // Subcase C: even a summary-eligible reason records no summary when a problem card is up.
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, session_state(1, PlaybackPhase::Playing));
+    rig.model.tick();
+    rig.clock.advance(Duration::from_secs(25));
+    rig.model.tick();
+    let mut drained_with_problem = session_state(1, PlaybackPhase::Stopped);
+    drained_with_problem.session_end_reason = Some(SessionEndReason::HostDraining);
+    drained_with_problem.problem = Some(problem(
+        ProblemKind::Control,
+        "the server did not confirm release",
+    ));
+    runtime.publish(drained_with_problem);
+    rig.model.tick();
+    assert_eq!(card_kind(&rig), Some(CardKind::Failure));
+    assert_eq!(rig.model.life().state, State::Failed);
+    assert!(rig.model.summary().is_none());
+    assert!(rig.model.life().summary.is_none());
+}
+
+/// #140: End session's "Ended by you" still wins when the confirmed stop arrives, even if the
+/// server carries another end reason.
+#[test]
+fn end_session_summary_still_wins_over_host_end_reason() {
+    for reason in [
+        SessionEndReason::UserStopped,
+        SessionEndReason::ClientDisconnected,
+    ] {
+        let store = Store::new();
+        let (mut rig, runtime) = playing_home_rig(&store, session_state(1, PlaybackPhase::Playing));
+        rig.model.tick();
+        rig.clock.advance(Duration::from_secs(42));
+        rig.model.tick();
+        assert!(rig.model.end_session());
+        let mut ended = session_state(1, PlaybackPhase::Stopped);
+        ended.session_end_reason = Some(reason);
+        runtime.publish(ended);
+        rig.model.tick();
+        let life = rig.model.life();
+        assert_eq!(life.state, State::Ended, "{reason:?}");
+        let summary = life.summary.expect("the summary");
+        assert_eq!(summary.end_reason, "Ended by you", "{reason:?}");
+        assert_eq!(summary.play_ms, 42_000, "{reason:?}");
+    }
+}
+
 /// Take back on a session that is gone by then: core refuses before it builds a session, so the
 /// published session is still the taken-over one; the new problem is the answer, and the loader
 /// gives way to the card that says the session could not be rejoined (no loader left hanging).
@@ -437,10 +789,12 @@ fn cancelling_a_resume_detaches_and_never_ends_the_session() {
     assert!(rig.model.cancel_launch());
     assert_eq!(count_dispatched(&runtime, "Detach"), 1);
     assert_eq!(count_dispatched(&runtime, "Stop"), 0, "no DELETE");
+    // #106: back where it was continued from (Home), on its Continue playing, where it can still
+    // be continued.
+    assert_eq!(rig.model.route(), Route::Home);
     assert_eq!(
-        rig.model.route(),
-        Route::Game(uuid::Uuid::from_u128(3)),
-        "back on its page, where it can still be continued"
+        rig.model.take_focus(),
+        Some(FocusTarget::Element(elements::HOME_HERO_LAUNCH.to_owned()))
     );
 }
 
@@ -700,7 +1054,7 @@ fn backgrounding_waits_for_the_detach_within_the_budget() {
     let (mut rig, runtime) = backgrounding_rig(&store);
     let backgrounding = rig.model.entered_background();
     runtime.run_jobs();
-    let started = std::time::Instant::now();
+    let started = quasar_client_core::timing::Instant::now();
     assert_eq!(backgrounding.wait().session, Release::LeftRunning);
     assert!(
         started.elapsed() < Duration::from_millis(100),
@@ -711,7 +1065,7 @@ fn backgrounding_waits_for_the_detach_within_the_budget() {
     let store = Store::new();
     let (mut rig, _runtime) = backgrounding_rig(&store);
     let backgrounding = rig.model.entered_background();
-    let started = std::time::Instant::now();
+    let started = quasar_client_core::timing::Instant::now();
     let outcome = std::thread::spawn(move || backgrounding.wait())
         .join()
         .unwrap();
@@ -848,4 +1202,32 @@ fn a_media_services_reset_rebuilds_a_live_streams_audio_output() {
     rig.model.tick();
     assert!(!rig.model.audio_services_reset());
     assert_eq!(count_dispatched(&runtime, "SetAudioOutput"), before + 1);
+}
+
+// --- a reload (the browser build) ---------------------------------------------------------------
+
+/// A reloaded page rejoins the session it played (core's `RejoinTo`) without a Continue playing,
+/// once the saved sign-in has landed: the server holds it only for its short peer-rejoin grace.
+#[test]
+fn a_reloaded_page_rejoins_its_session_once_signed_in() {
+    use crate::model::platform::Clock as _;
+    let store = Store::new();
+    let mut signing_in = home_state(&NAMES);
+    signing_in.authentication = quasar_client_core::player::AuthenticationState::SigningIn;
+    let (mut rig, runtime) = playing_home_rig(&store, signing_in);
+    let left = rig.clock.unix_ms() - 2_000;
+    rig.model.resume_after_reload(
+        uuid::Uuid::from_u128(SESSION),
+        uuid::Uuid::from_u128(3),
+        left,
+    );
+    // Opening the saved server starts the lifecycle afresh: the rejoin outlives it.
+    rig.model.reset_loading();
+    rig.model.tick();
+    assert_eq!(reattached(&runtime), 0, "not before the sign-in lands");
+    runtime.publish(home_state(&NAMES));
+    rig.model.tick();
+    assert_eq!(reattached(&runtime), 1);
+    rig.model.tick();
+    assert_eq!(reattached(&runtime), 1, "once");
 }

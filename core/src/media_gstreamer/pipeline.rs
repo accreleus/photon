@@ -36,6 +36,8 @@ pub(super) struct PeerPipeline {
     pub(super) stats: Arc<Mutex<PeerStats>>,
     /// Whether the raw stats structure has already been dumped for diagnosis.
     pub(super) stats_dumped: Arc<AtomicBool>,
+    /// Debug-only ICE candidate-pair logging state (`QUASAR_MEDIA_DEBUG`).
+    pub(super) ice_pair_log: Arc<Mutex<IcePairLogState>>,
     /// The microphone send branch, once a host offer has asked for one (MED-06).
     pub(super) microphone: Arc<Mutex<Option<MicrophoneBranch>>>,
     /// A `SetMicrophone` that arrived before the audio offer did.
@@ -53,6 +55,10 @@ pub(super) struct PeerPipeline {
     /// Set by the bus watch on `CLOCK_LOST`. Serviced from the engine tick for the same reason:
     /// the recovery is a state change, which must never be made from inside a sync bus handler.
     pub(super) clock_lost: Arc<AtomicBool>,
+    /// Set by the bus watch when the microphone branch posts an error (#69). Serviced from the
+    /// engine tick: the branch is stopped and policy told the microphone is gone, as for an
+    /// unplug, rather than the session ending.
+    pub(super) microphone_failed: Arc<AtomicBool>,
     pub(super) observer: Arc<dyn SessionObserver>,
     pub(super) telemetry: Option<CandidateTelemetry>,
     pub(super) present_pacer: Option<PresentPacer>,
@@ -63,6 +69,9 @@ pub(super) struct PeerPipeline {
     /// glass-to-glass number is produced at all, rather than one derived from whatever extension
     /// happens to occupy id 6.
     pub(super) abs_capture_time_ext_id: Arc<AtomicU32>,
+    /// The video branch's counts and keyframe pad once it has attached (#42). Always `None` on
+    /// the audio peer.
+    pub(super) video_flow: Arc<Mutex<Option<VideoFlow>>>,
     /// A `set-remote-description` -> `create-answer` exchange is running on this peer connection.
     /// See [`PeerPipeline::accept_offer`] for what starting a second one concurrently does.
     pub(super) offer_in_flight: Arc<AtomicBool>,
@@ -73,6 +82,11 @@ pub(super) struct PeerPipeline {
     /// the window in which asking the host to restart ICE makes it re-offer into an outstanding
     /// `create-answer`.
     pub(super) answer_sent: Arc<AtomicBool>,
+    /// Every local candidate this peer gathered, for a restart answer to send again (#61).
+    pub(super) local_candidates: Arc<Mutex<Vec<IceCandidate>>>,
+    /// Answers sent on this peer connection: the first one's candidates are trickled as they
+    /// are gathered, every later one's are sent again from `local_candidates` (#61).
+    pub(super) answers_sent: Arc<AtomicU64>,
 }
 
 /// Configure a `webrtcbin` element's STUN/TURN servers from the coordinates the control plane
@@ -191,12 +205,14 @@ impl PeerPipeline {
         // into the pipeline, so a latency renegotiation is deferred to the periodic tick.
         let latency_dirty = Arc::new(AtomicBool::new(false));
         let clock_lost = Arc::new(AtomicBool::new(false));
+        let microphone_failed = Arc::new(AtomicBool::new(false));
         attach_bus_watch(
             &pipeline,
             peer,
             fatal_tx.clone(),
             latency_dirty.clone(),
             clock_lost.clone(),
+            microphone_failed.clone(),
         )?;
         let jitter_buffers: Arc<Mutex<Vec<gst::Element>>> = Arc::new(Mutex::new(Vec::new()));
         let fec_decoders: Arc<Mutex<Vec<gst::Element>>> = Arc::new(Mutex::new(Vec::new()));
@@ -279,6 +295,8 @@ impl PeerPipeline {
         let remote_description_set = Arc::new(AtomicBool::new(false));
         let pending_remote_ice = Arc::new(Mutex::new(Vec::new()));
         let recovery = RecoveryState::new(config);
+        let local_candidates: Arc<Mutex<Vec<IceCandidate>>> = Arc::new(Mutex::new(Vec::new()));
+        let ice_cache = local_candidates.clone();
         let ice_tx = signal_tx.clone();
         let ice_driver = driver.clone();
         let ice_fatal = fatal_tx.clone();
@@ -295,6 +313,15 @@ impl PeerPipeline {
                         sdp_mid: mid_for_mline(_webrtc, "local-description", index),
                         sdp_mline_index: Some(index),
                     };
+                    if let Ok(mut cache) = ice_cache.lock() {
+                        // A restart that does gather can report a candidate again: keep one.
+                        if !cache.iter().any(|known| {
+                            known.candidate == candidate.candidate
+                                && known.sdp_mline_index == candidate.sdp_mline_index
+                        }) {
+                            cache.push(candidate.clone());
+                        }
+                    }
                     let actions = ice_driver
                         .lock()
                         .map_err(|_| anyhow::anyhow!("signaling driver lock poisoned"))?
@@ -334,9 +361,12 @@ impl PeerPipeline {
                 );
                 match state {
                     gst_webrtc::WebRTCPeerConnectionState::Connected => {
-                        if !state_recovery.active.load(Ordering::SeqCst) {
-                            state_observer.on_conn_event(ConnEvent::Connected(peer));
-                        }
+                        peer_connected(
+                            peer,
+                            &state_observer,
+                            state_telemetry.as_ref(),
+                            &state_recovery,
+                        );
                         if let Some(telemetry) = &state_telemetry {
                             telemetry.event(CandidateEvent::PeerConnected {
                                 peer: candidate_peer(peer),
@@ -345,6 +375,11 @@ impl PeerPipeline {
                     }
                     gst_webrtc::WebRTCPeerConnectionState::Disconnected
                     | gst_webrtc::WebRTCPeerConnectionState::Failed => {
+                        if state == gst_webrtc::WebRTCPeerConnectionState::Failed {
+                            // #64: whether a `restart_ice` can still help is the outage's length
+                            // (`RecoveryState::host_ice_lost`), decided where the ladder arms.
+                            state_recovery.ice_failed.store(true, Ordering::SeqCst);
+                        }
                         if !state_recovery.active.swap(true, Ordering::SeqCst) {
                             arm_recovery_attempt(
                                 peer,
@@ -370,6 +405,8 @@ impl PeerPipeline {
             }
         });
 
+        let ice_pair_log = Arc::new(Mutex::new(IcePairLogState::default()));
+        let notify_ice_pair_log = ice_pair_log.clone();
         webrtc.connect_notify(Some("ice-connection-state"), move |element, _| {
             let state =
                 element.property::<gst_webrtc::WebRTCICEConnectionState>("ice-connection-state");
@@ -377,6 +414,32 @@ impl PeerPipeline {
                 "photon-gstreamer: {} ICE connection state={state:?}",
                 peer.as_str()
             );
+            if std::env::var_os("QUASAR_MEDIA_DEBUG").is_some() {
+                let _ = run_gstreamer_callback(|| {
+                    if let Ok(mut tracker) = notify_ice_pair_log.lock() {
+                        tracker.note_ice_state(state);
+                    }
+                    // Drop the lock before emitting `get-stats`: if `webrtcbin` is already closed,
+                    // it replies to the promise synchronously on this thread.
+                    let promise_tracker = notify_ice_pair_log.clone();
+                    let promise = gst::Promise::with_change_func(move |reply| {
+                        let _ = run_gstreamer_callback(|| {
+                            if let Ok(Some(stats)) = reply {
+                                log_ice_candidate_pair(
+                                    peer,
+                                    stats,
+                                    IcePairLogTrigger::IceStateChange,
+                                    Some(state),
+                                    &promise_tracker,
+                                );
+                            }
+                            Ok(())
+                        });
+                    });
+                    element.emit_by_name::<()>("get-stats", &[&None::<gst::Pad>, &promise]);
+                    Ok(())
+                });
+            }
         });
 
         Ok(Self {
@@ -385,6 +448,8 @@ impl PeerPipeline {
             offer_in_flight: Arc::new(AtomicBool::new(false)),
             queued_offer: Arc::new(Mutex::new(None)),
             answer_sent: Arc::new(AtomicBool::new(false)),
+            local_candidates,
+            answers_sent: Arc::new(AtomicU64::new(0)),
             peer,
             pipeline,
             webrtc,
@@ -398,6 +463,7 @@ impl PeerPipeline {
             fec_decoders,
             stats: Arc::new(Mutex::new(PeerStats::default())),
             stats_dumped: Arc::new(AtomicBool::new(false)),
+            ice_pair_log,
             microphone: Arc::new(Mutex::new(None)),
             microphone_pending: Arc::new(Mutex::new(None)),
             microphone_negotiated: Arc::new(AtomicBool::new(false)),
@@ -405,11 +471,13 @@ impl PeerPipeline {
             audio_probe: AudioProbe::default(),
             latency_dirty,
             clock_lost,
+            microphone_failed,
             observer,
             telemetry,
             present_pacer: None,
             present_worker: None,
             abs_capture_time_ext_id: Arc::new(AtomicU32::new(ABS_CAPTURE_TIME_EXT_ABSENT)),
+            video_flow: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -466,13 +534,21 @@ impl PeerPipeline {
         let video_observer = this.observer.clone();
         let video_pacer = present_pacer.clone();
         let video_capture_ext_id = this.abs_capture_time_ext_id.clone();
+        let video_flow = this.video_flow.clone();
         this.webrtc.connect_pad_added(move |_webrtc, pad| {
             #[cfg(debug_assertions)]
             super::audio_trace::note(&pipeline, "video", pad);
             if let Err(error) = run_gstreamer_callback(|| {
-                if pad.direction() != gst::PadDirection::Src
-                    || attached.swap(true, Ordering::SeqCst)
-                {
+                if pad.direction() != gst::PadDirection::Src {
+                    return Ok(());
+                }
+                if attached.swap(true, Ordering::SeqCst) {
+                    // The branch stays on the first pad. Say so: media that moved to another pad
+                    // would stop reaching the decoder, and this line is the only trace of it.
+                    crate::log_line!(
+                        "photon-gstreamer: video src pad {} added after the branch attached; not linked",
+                        pad.name()
+                    );
                     return Ok(());
                 }
                 observe_selected_pair_changes(
@@ -491,7 +567,7 @@ impl PeerPipeline {
                 if let Ok(mut instrument) = latency.lock() {
                     instrument.reset_origin();
                 }
-                attach_video_branch(
+                let flow = attach_video_branch(
                     &pipeline,
                     pad,
                     codec,
@@ -505,6 +581,9 @@ impl PeerPipeline {
                     },
                     video_fatal.clone(),
                 )?;
+                if let Ok(mut slot) = video_flow.lock() {
+                    *slot = Some(flow);
+                }
                 if let Some(telemetry) = &video_telemetry {
                     telemetry.event(CandidateEvent::TrackReady {
                         track: TrackKind::Video,
@@ -831,6 +910,8 @@ impl PeerPipeline {
             offer_in_flight: self.offer_in_flight.clone(),
             queued_offer: self.queued_offer.clone(),
             answer_sent: self.answer_sent.clone(),
+            local_candidates: self.local_candidates.clone(),
+            answers_sent: self.answers_sent.clone(),
         }
     }
 
@@ -1188,37 +1269,64 @@ impl PeerPipeline {
         let slot = self.stats.clone();
         let peer = self.peer;
         let dumped = self.stats_dumped.clone();
+        let ice_pair_log = self.ice_pair_log.clone();
         let promise = gst::Promise::with_change_func(move |reply| {
-            let Ok(Some(stats)) = reply else {
-                return;
-            };
-            let parsed = PeerStats::from_structure(stats);
-            if std::env::var_os("QUASAR_MEDIA_DEBUG").is_some() {
-                crate::log_line!("photon-gstreamer: {} stats {parsed:?}", peer.as_str());
-                // If nothing parsed, say what was actually there — once. A silent all-`None`
-                // reading looks exactly like a healthy idle link, which is how the first live
-                // run reported no loss on a connection that was failing.
-                let has_inbound = stats.iter().any(|(_, value)| {
-                    value
-                        .get::<gst::Structure>()
-                        .is_ok_and(|entry| stats_section(&entry).contains("inbound"))
-                });
-                if has_inbound
-                    && parsed == PeerStats::default()
-                    && !dumped.swap(true, Ordering::SeqCst)
-                {
-                    crate::log_line!(
-                        "photon-gstreamer: {} raw get-stats structure (no field parsed): {stats}",
-                        peer.as_str()
+            let _ = run_gstreamer_callback(|| {
+                let Ok(Some(stats)) = reply else {
+                    return Ok(());
+                };
+                let parsed = PeerStats::from_structure(stats);
+                if std::env::var_os("QUASAR_MEDIA_DEBUG").is_some() {
+                    crate::log_line!("photon-gstreamer: {} stats {parsed:?}", peer.as_str());
+                    log_ice_candidate_pair(
+                        peer,
+                        stats,
+                        IcePairLogTrigger::StatsPoll,
+                        None,
+                        &ice_pair_log,
                     );
+                    // If nothing parsed, say what was actually there — once. A silent all-`None`
+                    // reading looks exactly like a healthy idle link, which is how the first live
+                    // run reported no loss on a connection that was failing.
+                    let has_inbound = stats.iter().any(|(_, value)| {
+                        value
+                            .get::<gst::Structure>()
+                            .is_ok_and(|entry| stats_section(&entry).contains("inbound"))
+                    });
+                    if has_inbound
+                        && parsed == PeerStats::default()
+                        && !dumped.swap(true, Ordering::SeqCst)
+                    {
+                        crate::log_line!(
+                            "photon-gstreamer: {} raw get-stats structure (no field parsed): {stats}",
+                            peer.as_str()
+                        );
+                    }
                 }
-            }
-            if let Ok(mut slot) = slot.lock() {
-                *slot = parsed;
-            }
+                if let Ok(mut slot) = slot.lock() {
+                    *slot = parsed;
+                }
+                Ok(())
+            });
         });
         self.webrtc
             .emit_by_name::<()>("get-stats", &[&None::<gst::Pad>, &promise]);
+    }
+
+    /// The video branch's counts, once it has attached (#42).
+    pub(super) fn video_flow(&self) -> Option<FlowReading> {
+        self.video_flow
+            .lock()
+            .ok()?
+            .as_ref()
+            .map(VideoFlow::reading)
+    }
+
+    /// Ask the sender for a keyframe through RTCP (PLI/FIR). `false` before the video branch has
+    /// attached, or if nothing upstream handled the request.
+    pub(super) fn request_keyframe(&self) -> bool {
+        let flow = self.video_flow.lock().ok().and_then(|slot| slot.clone());
+        flow.is_some_and(|flow| flow.request_keyframe())
     }
 
     pub(super) fn stats(&self) -> PeerStats {
@@ -1243,13 +1351,8 @@ impl PeerPipeline {
         if self.recovery.active.swap(true, Ordering::SeqCst) {
             return Ok(false);
         }
-        if self.recovery.attempts.load(Ordering::SeqCst) as u32
-            >= self.recovery.config.ice_restart_attempts
-        {
-            // Budget already spent; leave `active` set so the deadline path reports exhaustion
-            // exactly once rather than racing this caller to it.
-            return Ok(false);
-        }
+        // With the budget spent this sends nothing and leaves `active` set with a deadline due
+        // now, so the service tick reports exhaustion exactly once.
         arm_recovery_attempt(
             self.peer,
             &self.recovery,
@@ -1259,8 +1362,35 @@ impl PeerPipeline {
             &self.pending_remote_ice,
             Some(&self.observer),
             self.telemetry.as_ref(),
-        )?;
-        Ok(true)
+        )
+    }
+
+    /// #64: if this peer connection reported `Failed` and has heard no media for longer than the
+    /// host's ICE outlives an outage ([`RecoveryState::host_ice_lost`]), end its recovery now
+    /// instead of waiting out the `restart_ice` attempts still left: the deadline is made due, so
+    /// the next [`Self::service`] reports `RecoveryExhausted` and policy rebuilds the peer
+    /// connections. Covers an attempt already in flight, and a `Connected` from libnice that
+    /// completed one with nothing arriving. Not while signaling is being replaced (the
+    /// re-attach's open resumes it, and the next tick decides) or while a `takeover_rate_limited`
+    /// window is held. Returns whether it decided so now (once per decision).
+    pub(super) fn end_recovery_if_host_ice_lost(&self) -> bool {
+        if !self.recovery.signaling_available.load(Ordering::SeqCst)
+            || self.recovery.held()
+            || !self.recovery.host_ice_lost()
+        {
+            self.recovery.note_rebuild_hold_expired(self.peer);
+            return false;
+        }
+        // TEST-ONLY (`test-hold-rebuild`): the engine's own rebuild is held; the ladder runs on.
+        if self.recovery.defer_rebuild(self.peer, "host ICE lost") {
+            return false;
+        }
+        let newly = !self.recovery.rebuild_due.swap(true, Ordering::SeqCst);
+        self.recovery.active.store(true, Ordering::SeqCst);
+        if let Ok(mut deadline) = self.recovery.deadline.lock() {
+            *deadline = Some(Instant::now());
+        }
+        newly
     }
 
     /// Send no `restart_ice` of this peer's own accord for `duration` (ACC-40). See
@@ -1278,6 +1408,17 @@ impl PeerPipeline {
         }
     }
 
+    /// Re-arm an idle (previously exhausted) audio peer when policy schedules a delayed audio
+    /// retry. Never clears `restart_unanswered`, so one unanswered `restart_ice` per connection
+    /// per socket is still enforced.
+    pub(super) fn rearm_if_disarmed(&self) {
+        if !self.recovery.active.load(Ordering::SeqCst) {
+            self.recovery.attempts.store(0, Ordering::SeqCst);
+            self.recovery.rebuild_due.store(false, Ordering::SeqCst);
+            self.recovery.ice_failed.store(false, Ordering::SeqCst);
+        }
+    }
+
     /// One recovery attempt ran out of time (MED-10).
     ///
     /// The candidate's job ends at the edge of its budget: retry the mechanical restart while
@@ -1286,21 +1427,74 @@ impl PeerPipeline {
     /// event and from the terminal error this returns (review item 8).
     pub(super) fn escalate_recovery(&self) -> anyhow::Result<()> {
         let spent = self.recovery.attempts.load(Ordering::SeqCst) as u32;
-        if spent >= self.recovery.config.ice_restart_attempts {
+        // TEST-ONLY (`test-hold-rebuild`, never in a shipped build): while the engine's own
+        // rebuild is held, the host-ICE-lost rule does not end the ladder, and a spent ladder
+        // waits for the hold's end before it reports `RecoveryExhausted`.
+        let rebuild_held = self.recovery.rebuild_held();
+        if !rebuild_held {
+            self.recovery.note_rebuild_hold_expired(self.peer);
+        }
+        // #64: once the host's ICE has failed too, the attempts left cannot help either. The
+        // latch carries a decision the engine already took, whatever was heard since.
+        let host_ice_lost = !rebuild_held
+            && (self.recovery.rebuild_due.load(Ordering::SeqCst) || self.recovery.host_ice_lost());
+        if host_ice_lost || spent >= self.recovery.config.ice_restart_attempts {
+            if let Some(until) = self.recovery.defer_exhaustion(self.peer) {
+                // Still in flight, due again when the hold ends.
+                if let Ok(mut deadline) = self.recovery.deadline.lock() {
+                    *deadline = Some(until);
+                }
+                return Ok(());
+            }
+            if self.recovery.exhaustion_was_deferred() && self.recovery.held() {
+                // TEST-ONLY: the deferred exhaustion came due inside a `takeover_rate_limited`
+                // window. The engine takes no decision of its own there (as `arm_recovery_attempt`
+                // and `end_recovery_if_host_ice_lost` do not): nothing in flight, nothing reported.
+                // Policy's own `restart_ice` after the window finds the ladder spent and reports
+                // `RecoveryExhausted` then.
+                self.recovery.active.store(false, Ordering::SeqCst);
+                if let Ok(mut deadline) = self.recovery.deadline.lock() {
+                    *deadline = None;
+                }
+                crate::log_line!(
+                    "photon-gstreamer: TEST-ONLY: {} rebuild hold expired inside the host's takeover window; policy's retry decides",
+                    self.peer.as_str()
+                );
+                return Ok(());
+            }
+            self.recovery.clear_exhausted_hold();
             if let Some(telemetry) = &self.telemetry {
                 telemetry.event(CandidateEvent::RecoveryExhausted {
                     peer: candidate_peer(self.peer),
                     attempts: spent,
                 });
             }
-            self.diagnose(format!(
-                "ICE recovery exhausted after {spent} attempts; reattach is a policy decision"
-            ));
-            return Err(anyhow::anyhow!(
-                "{} ICE recovery failed after {spent} attempts of {} ms each",
-                self.peer.as_str(),
-                self.recovery.config.ice_restart_timeout.as_millis(),
-            ));
+            if self.peer == PeerConnectionId::Audio {
+                // Only the video peer decides session recovery: an exhausted audio peer never
+                // tears down healthy video. Disarm recovery so this reports once; policy surfaces
+                // the non-fatal "continuing without sound" problem.
+                self.recovery.active.store(false, Ordering::SeqCst);
+                if let Ok(mut deadline) = self.recovery.deadline.lock() {
+                    *deadline = None;
+                }
+                self.diagnose(format!(
+                    "audio ICE recovery exhausted after {spent} attempts; continuing without sound"
+                ));
+                return Ok(());
+            }
+            self.diagnose(if host_ice_lost {
+                format!(
+                    "ICE failed with no media for {} s after {spent} attempts; the host cannot restart ICE, so new peer connections are a policy decision",
+                    self.recovery.host_ice_lost_after.as_secs()
+                )
+            } else {
+                format!("ICE recovery exhausted after {spent} attempts; reattach is a policy decision")
+            });
+            return Err(anyhow::Error::new(RecoveryExhaustedStop {
+                peer: self.peer,
+                attempts: spent,
+                timeout_ms: self.recovery.config.ice_restart_timeout.as_millis(),
+            }));
         }
         arm_recovery_attempt(
             self.peer,
@@ -1312,6 +1506,7 @@ impl PeerPipeline {
             None,
             self.telemetry.as_ref(),
         )
+        .map(|_| ())
     }
 
     /// Retire signaling state without altering the native PeerConnection or presentation.
@@ -1319,6 +1514,8 @@ impl PeerPipeline {
         self.recovery
             .signaling_available
             .store(false, Ordering::SeqCst);
+        // A request on the old socket dies with it: the next socket may ask again.
+        self.recovery.offer_received();
         // An attempt in flight loses its request with the socket; it is owed again on the next.
         if self.recovery.active.swap(false, Ordering::SeqCst) {
             self.recovery.deferred.store(true, Ordering::SeqCst);
@@ -1350,7 +1547,13 @@ impl PeerPipeline {
             pending.clear();
         }
         self.recovery.active.store(false, Ordering::SeqCst);
+        self.recovery.offer_received();
+        self.recovery.rebuild_due.store(false, Ordering::SeqCst);
+        self.recovery.clear_exhausted_hold();
         self.recovery.attempts.store(0, Ordering::SeqCst);
+        if let Ok(mut restored_at) = self.recovery.restored_at.lock() {
+            *restored_at = None;
+        }
         if let Ok(mut deadline) = self.recovery.deadline.lock() {
             *deadline = None;
         }
@@ -1383,6 +1586,18 @@ impl PeerPipeline {
         if self.latency_dirty.swap(false, Ordering::SeqCst) {
             let _ = self.pipeline.recalculate_latency();
         }
+        if self.microphone_failed.swap(false, Ordering::SeqCst) {
+            // #69: a microphone that failed after it was attached is a microphone gone. One that
+            // never attached was already reported unavailable when it would not stage.
+            let attached = self
+                .microphone
+                .lock()
+                .map(|slot| slot.is_some())
+                .unwrap_or(false);
+            if attached {
+                self.microphone_device_removed();
+            }
+        }
         if self.clock_lost.swap(false, Ordering::SeqCst) {
             // The documented recovery: only a PAUSED -> PLAYING transition re-selects a clock.
             restore_clock(&self.pipeline, self.peer);
@@ -1402,7 +1617,14 @@ impl PeerPipeline {
                 .and_then(|deadline| *deadline)
                 .is_some_and(|deadline| Instant::now() >= deadline)
         {
-            self.escalate_recovery()?;
+            if self.recovery.active.load(Ordering::SeqCst) {
+                self.escalate_recovery()?;
+            } else if let Ok(mut deadline) = self.recovery.deadline.lock() {
+                // A completion (the ticker's decoded frames, or a `Connected`) landed while an
+                // attempt was being armed on another thread, and the arm set its deadline after
+                // the completion cleared it. Nothing is in flight: the deadline is stale.
+                *deadline = None;
+            }
         }
         Ok(())
     }
@@ -1432,6 +1654,18 @@ impl Drop for PeerPipeline {
     }
 }
 
+/// Whether a bus message's source path is in the microphone branch, whose elements all carry the
+/// `microphone-` prefix (`microphone-source*`, `microphone-valve`, `microphone-convert`,
+/// `microphone-resample`, `microphone-encoder`, `microphone-payloader`, `microphone-capsfilter`,
+/// and any child elements beneath them) (#69).
+pub(super) fn is_microphone_branch(path: &str) -> bool {
+    path.split('/').any(|segment| {
+        segment
+            .split_once(':')
+            .is_some_and(|(_, name)| name.starts_with("microphone-"))
+    })
+}
+
 /// Forward pipeline errors and EOS the moment GStreamer posts them (MED-07).
 ///
 /// A sync handler runs on the posting streaming thread, so it must not block or re-enter the
@@ -1448,6 +1682,7 @@ pub(super) fn attach_bus_watch(
     fatal_tx: mpsc::UnboundedSender<FatalReason>,
     latency_dirty: Arc<AtomicBool>,
     clock_lost: Arc<AtomicBool>,
+    microphone_failed: Arc<AtomicBool>,
 ) -> anyhow::Result<()> {
     let bus = pipeline
         .bus()
@@ -1455,6 +1690,25 @@ pub(super) fn attach_bus_watch(
     bus.set_sync_handler(move |_bus, message| {
         use gst::MessageView;
         match message.view() {
+            MessageView::Error(error)
+                if is_microphone_branch(
+                    &error.src().map(|src| src.path_string()).unwrap_or_default(),
+                ) =>
+            {
+                // #69: the microphone is optional. A capture device that will not open (a Mac
+                // with no input device, one unplugged) posts its error here, but the branch has
+                // already reported the microphone unavailable and the stream must outlive it.
+                let line = format!(
+                    "{} microphone error from {} (not fatal): {} ({:?})",
+                    peer.as_str(),
+                    error.src().map(|src| src.path_string()).unwrap_or_default(),
+                    error.error(),
+                    error.debug(),
+                );
+                crate::log_line!("photon-gstreamer: {line}");
+                engine_log(LogLevel::Warning, line);
+                microphone_failed.store(true, Ordering::SeqCst);
+            }
             MessageView::Error(error) => {
                 engine_log(
                     LogLevel::Error,
@@ -1717,6 +1971,31 @@ pub(super) fn run_gstreamer_callback(
     })?
 }
 
+/// Parse and log the selected ICE candidate pair from a `get-stats` reply under
+/// `QUASAR_MEDIA_DEBUG`.
+///
+/// Ignores `application/x-gst-promise` error replies (emitted synchronously when `webrtcbin` is
+/// closed) and releases the tracker lock before logging.
+fn log_ice_candidate_pair(
+    peer: PeerConnectionId,
+    stats: &gst::StructureRef,
+    trigger: IcePairLogTrigger,
+    override_ice_state: Option<gst_webrtc::WebRTCICEConnectionState>,
+    tracker: &Mutex<IcePairLogState>,
+) {
+    if stats.name() == "application/x-gst-promise" && stats.has_field("error") {
+        return;
+    }
+    let lookup = parse_selected_ice_pair(stats);
+    let line = tracker
+        .lock()
+        .ok()
+        .and_then(|mut state| state.decide(peer, trigger, override_ice_state, lookup));
+    if let Some(line) = line {
+        crate::log_line!("{line}");
+    }
+}
+
 /// Re-select a pipeline clock after `CLOCK_LOST`.
 ///
 /// GStreamer only re-runs clock selection on a PAUSED to PLAYING transition, so a pipeline that
@@ -1744,6 +2023,35 @@ pub(super) fn restore_clock(pipeline: &gst::Pipeline, peer: PeerConnectionId) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_microphone_branch_error_is_told_apart_from_the_streams() {
+        for mic_path in [
+            "/GstPipeline:pipeline1/GstOsxAudioSrc:microphone-source",
+            "/GstPipeline:pipeline1/GstOsxAudioSrc:microphone-source/GstOsxAudioRingBuffer:ringbuffer0",
+            "/GstPipeline:pipeline1/GstValve:microphone-valve",
+            "/GstPipeline:pipeline1/GstAudioConvert:microphone-convert",
+            "/GstPipeline:pipeline1/GstAudioResample:microphone-resample",
+            "/GstPipeline:pipeline1/GstOpusEnc:microphone-encoder",
+            "/GstPipeline:pipeline1/GstRtpOpusPay:microphone-payloader",
+            "/GstPipeline:pipeline1/GstCapsFilter:microphone-capsfilter",
+        ] {
+            assert!(
+                is_microphone_branch(mic_path),
+                "expected microphone branch match for {mic_path}"
+            );
+        }
+        assert!(!is_microphone_branch(
+            "/GstPipeline:pipeline1/GstWebRTCBin:webrtcbin0"
+        ));
+        assert!(!is_microphone_branch(
+            "/GstPipeline:pipeline1/GstOsxAudioSink:audio-sink"
+        ));
+        assert!(!is_microphone_branch(
+            "/GstPipeline:pipeline1/GstAudioConvert:audioconvert0"
+        ));
+        assert!(!is_microphone_branch(""));
+    }
+
     use super::*;
     use crate::media_gstreamer::tests::skip_without_element;
 
@@ -2345,3 +2653,31 @@ mod tests {
         );
     }
 }
+
+/// The engine stopped because a peer's ICE ladder ran out, after it reported
+/// [`CandidateEvent::RecoveryExhausted`] (#49).
+///
+/// That is the in-place rungs' end, not the session's. The next rung, new peer connections on a
+/// fresh token (`signaling.md` §Mid-session reconnection, "PeerConnection loss"), is policy's,
+/// and policy has already started it from the event. So the engine's end is not reported as a
+/// failure: a `Failed` here used to end the session the policy was about to rebuild.
+#[derive(Debug)]
+pub(super) struct RecoveryExhaustedStop {
+    pub(super) peer: PeerConnectionId,
+    pub(super) attempts: u32,
+    pub(super) timeout_ms: u128,
+}
+
+impl std::fmt::Display for RecoveryExhaustedStop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} ICE recovery failed after {} attempts of {} ms each",
+            self.peer.as_str(),
+            self.attempts,
+            self.timeout_ms,
+        )
+    }
+}
+
+impl std::error::Error for RecoveryExhaustedStop {}

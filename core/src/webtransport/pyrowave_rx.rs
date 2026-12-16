@@ -8,8 +8,8 @@
 //! and a frame that is not after the last one handed on is dropped. Lost blocks reach the
 //! decoder as [`BLOCK_LOST`](crate::pyrowave::BLOCK_LOST), so it conceals them.
 
+use crate::timing::{Duration, Instant};
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant};
 
 use super::wire::{after16, PyroWaveHeader, VideoHeader};
 use crate::pyrowave::{FrameUpload, Layout, SequenceHeader, UploadBuilder};

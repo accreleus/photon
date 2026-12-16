@@ -87,7 +87,7 @@ fn a_session_that_fails_after_playing_holds_its_card_with_the_log_tail() {
 }
 
 #[test]
-fn cancel_mid_load_releases_the_session_and_returns_to_the_game() {
+fn cancel_mid_load_releases_the_session_and_returns_to_the_library() {
     let fake = fake();
     fake.set_scenario(&json!({"launch": "slow_steps", "step_ms": 2000}))
         .unwrap();
@@ -100,7 +100,8 @@ fn cancel_mid_load_releases_the_session_and_returns_to_the_game() {
     let state = rig.ok(json!({"cmd": "state"}));
     let session = state["session_id"].as_str().expect("a session").to_owned();
     rig.ok(json!({"cmd": "act", "kind": "click", "target": "loader.cancel"}));
-    rig.ok(json!({"cmd": "wait_for", "predicate": {"screen": "game"}, "timeout_ms": 1000}));
+    // Back where Play was pressed: the tile's, on the library (#106).
+    rig.ok(json!({"cmd": "wait_for", "predicate": {"screen": "library"}, "timeout_ms": 1000}));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
         let deleted = requests(&fake, "DELETE", &format!("/v1/sessions/{session}"));

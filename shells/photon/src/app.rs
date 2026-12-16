@@ -17,11 +17,11 @@
 //! - device facts: `NSProcessInfo` and `NSScreen` (`mac_device.rs`);
 //! - the debug-only `PHOTON_DEV_*` sign-in.
 
+use quasar_client_core::timing::{Duration, Instant};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use gpui::{prelude::*, Context, Window};
 use objc2::rc::Retained;
@@ -170,6 +170,8 @@ pub struct PhotonView {
     _visibility: gpui::Subscription,
     /// Follows the window's moves, resizes, full screen and display (U11).
     _bounds: gpui::Subscription,
+    /// Escape with nothing focused closes a visible palette; drops with the view (issue #121).
+    _palette_escape: gpui::Subscription,
     /// The window's state, kept in this Mac's preferences once it has settled.
     window_state: WindowState,
     /// The model's refresh ([`view::refresh`]), restarted when the window comes back in sight.
@@ -407,6 +409,8 @@ impl PhotonView {
         // The menu bar's window items (U11): app-wide handlers, so the items are live whatever
         // has focus; they act on this window.
         window_actions(cx);
+        // Escape with nothing focused closes a visible palette (`view::install_palette_escape`).
+        let palette_escape = view::install_palette_escape(window, cx);
         let bounds = cx.observe_window_bounds(window, |view, window, cx| {
             view.window_changed(window, cx);
         });
@@ -551,6 +555,7 @@ impl PhotonView {
             _appearance: appearance,
             _visibility: visibility,
             _bounds: bounds,
+            _palette_escape: palette_escape,
             window_state,
             refresh_task: refresh,
             _woken: woken,
@@ -891,7 +896,8 @@ struct WindowState {
 
 /// How long the window must stay hidden before core's telemetry hears of it: longer than the
 /// ~0.5 s AppKit hides it for a full screen Space move.
-const HIDDEN_REPORT_AFTER: std::time::Duration = std::time::Duration::from_millis(1_500);
+const HIDDEN_REPORT_AFTER: quasar_client_core::timing::Duration =
+    quasar_client_core::timing::Duration::from_millis(1_500);
 
 /// When a frame the automation driver waits on reaches the panel: the first display refresh after
 /// it was presented. A display link of its own (pinned to the screen's refresh rate) ticks at each
@@ -1909,8 +1915,8 @@ impl GlassBench {
             let (p50, p95, max) = percentiles(&intervals);
             let late = intervals.iter().filter(|ms| **ms > p50 * 1.5).count();
             let (g50, g95, gmax) = percentiles(&gpu);
-            let wall = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+            let wall = quasar_client_core::timing::SystemTime::now()
+                .duration_since(quasar_client_core::timing::UNIX_EPOCH)
                 .map_or(0.0, |since| since.as_secs_f64());
             photon::log_line!(
                 "photon: glass-bench t={wall:.1} blur={} frames={} interval_ms p50={p50:.2} \

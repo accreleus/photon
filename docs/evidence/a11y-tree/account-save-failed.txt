@@ -13,9 +13,9 @@ button     "Devices"  #account.section.devices
 button     "Password"  #account.section.password
 button     "Storage"  #account.section.storage
 button     "My sessions"  #account.section.sessions
-button     "Timezone: London (Europe/London)"  #account.region.timezone
-button     "Language: Français"  #account.region.language
-button     "Region format: Same as language"  #account.region.format
+button     "Timezone: London (Europe/London)"  #account.described.region_input.region.timezone
+button     "Language: Français"  #account.described.region_input.region.language
+button     "Region format: Same as language"  #account.described.region_input.region.region_format
 alert      "Could not save your region settings. Your choice is kept."  #account.status.region.1  live=assertive
 button     "Retry"  #account.save.region.retry
 button     "Details"  #account.save.region.details

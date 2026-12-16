@@ -23,7 +23,7 @@
     }
   },
   "patched_plugins": {
-    "_comment": "Optional, opt-in via PHOTON_PATCHED_APPLEMEDIA=1 when staging (dev-app.sh sets it by default; package-macos.sh does not). A bundle built this way carries a modified LGPL binary: see docs/licenses/gstreamer-macos.md for the notice and relink instructions. The recipe below is the pin -- source hash plus patch hashes -- not the resulting dylib, which is not reproducible byte for byte because the linker records paths and timestamps. Patches are applied in filename order; `upstream_candidate` marks the ones written to be submitted to gst-plugins-bad (see docs/upstream/).",
+    "_comment": "Optional, opt-in via PHOTON_PATCHED_APPLEMEDIA=1 when staging (photon-macos-app.sh sets it by default for dev bundles; package-macos.sh does not). A bundle built this way carries a modified LGPL binary: see docs/licenses/gstreamer-macos.md for the notice and relink instructions. The recipe below is the pin -- source hash plus patch hashes -- not the resulting dylib, which is not reproducible byte for byte because the linker records paths and timestamps. Patches are applied in filename order; `upstream_candidate` marks the ones written to be submitted to gst-plugins-bad (see docs/upstream/).",
     "applemedia": {
       "built_by": "scripts/build/build-gstreamer-patched-macos.sh",
       "source": {

@@ -2,7 +2,7 @@
 //! its display link runs at, what follows a sign-in, in which order, what happens to a session
 //! when the app leaves the foreground, and whether this client can start a session at all.
 
-use std::time::{Duration, Instant};
+use crate::timing::{Duration, Instant};
 
 use super::{
     ActiveSession, AuthenticationState, Player, PlayerAction, PlayerState, MAX_STOP_ATTEMPTS,
@@ -304,6 +304,15 @@ impl ActiveSession {
         self.stream
             .as_ref()
             .map_or(FALLBACK_PRESENT_FPS, |stream| stream.fps as f32)
+    }
+
+    /// How the latest swap ended, when it ended without happening: the server's `last_swap`, or
+    /// an older server's `state_detail` (`legacy_lifecycle`). A view asks this, never the text.
+    pub fn swap_refusal(&self) -> Option<super::SwapRefusal> {
+        match &self.progress.lifecycle {
+            Some(lifecycle) => lifecycle.swap_refusal(),
+            None => super::legacy_lifecycle::swap_refusal(self.state_detail.as_deref()),
+        }
     }
 }
 
@@ -610,6 +619,7 @@ mod tests {
             progress: Default::default(),
             decoded_codec: None,
             transport_fallback: None,
+            swap_target: None,
         }
     }
 

@@ -19,9 +19,9 @@
 //! - PyroWave decoder: none, so the launch options never offer Ultra-low latency and every
 //!   session streams over WebRTC.
 
+use quasar_client_core::timing::Duration;
 use std::any::Any;
 use std::sync::Arc;
-use std::time::Duration;
 
 use gpui::{Bounds, Pixels, Window};
 use quasar_client_core::input::GamepadSnapshot;

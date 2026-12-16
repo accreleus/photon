@@ -13,6 +13,7 @@
 //! the theme's UI font family, not a monospace one), the title bar clearing the traffic lights,
 //! and the library's scroll container (the kit's `ScrollArea` needs a fixed `max_height`).
 
+use crate::model::lifecycle::CardKindUi;
 use crate::theme::Elevation as _;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -23,10 +24,10 @@ use gpui::{
     FocusHandle, KeyBinding, MouseButton, Pixels, RenderImage, SharedString, Window,
 };
 use gpui_ui_kit::{
-    AccessibilityExt as _, AccessibilityNode, AlertVariant, AriaProps, AriaRole, Button,
-    ButtonVariant, Card, Checkbox, Dialog, DialogSize, FocusTrap, Input, InputKind,
-    KeyboardShortcutLabel,
+    AccessibilityExt as _, AccessibilityNode, AlertVariant, AriaProps, AriaRole, Button, Card,
+    Checkbox, Dialog, DialogSize, FocusTrap, Input, InputKind, KeyboardShortcutLabel,
 };
+use quasar_client_core::ui::{ActionId, Tone};
 use uuid::Uuid;
 
 use crate::device::Form;
@@ -47,6 +48,8 @@ mod home_view;
 mod hud_view;
 #[path = "keyboard_view.rs"]
 mod keyboard_view;
+#[path = "kit.rs"]
+pub mod kit;
 #[path = "library_view.rs"]
 mod library_view;
 #[path = "loader_view.rs"]
@@ -1547,9 +1550,18 @@ impl FailurePanel {
     /// The card's actions, the primary first (§3.2: "what to do"): Try again when the failure is
     /// safe to retry, with Back to game beside it; else Back to game alone.
     /// A takeover offers Take back and Leave, a lost host Launch again and Back to library, a
-    /// rejoin that ran out Launch again and Back to game (`model::lifecycle::CardKind`).
+    /// rejoin that ran out Launch again and Back to game (core's `session_view::CardKind`).
     pub fn actions(&self) -> Vec<(&'static str, &'static str)> {
-        self.failure.kind.actions(self.failure.retryable)
+        let kind = self.failure.kind;
+        kind.controls(self.failure.retryable)
+            .into_iter()
+            .map(|(id, action)| (id, kind.label(action)))
+            .collect()
+    }
+
+    /// The card's controls and the registry action each is, the primary first.
+    pub fn action_ids(&self) -> Vec<(&'static str, quasar_client_core::ui::ActionId)> {
+        self.failure.kind.controls(self.failure.retryable)
     }
 
     /// Copy details' words: "Copied" for a moment after a press.
@@ -1645,10 +1657,8 @@ pub use crate::model::library::PaletteCommand;
 pub struct Actions {
     pub address_changed: TextCb,
     pub submit_address: Cb,
-    pub trust_certificate: Cb,
     /// Back out of the certificate dialog or the LAN acknowledgement.
     pub back: Cb,
-    pub accept_lan: Cb,
     pub email_changed: TextCb,
     pub password_changed: TextCb,
     pub remember_changed: BoolCb,
@@ -1656,19 +1666,12 @@ pub struct Actions {
     /// To the saved servers (or to adding one, when none is saved).
     pub change_server: Cb,
     pub sign_out: Cb,
-    pub open_server: IdCb,
-    /// Ask to remove a server: opens the confirmation.
-    pub remove_server: IdCb,
-    pub confirm_remove: Cb,
     pub cancel_remove: Cb,
     /// Escape on the add-server and sign-in forms, as a controller's B: the form's Back (not
     /// while a sign-in is in flight; the view skips it while a field has focus).
     pub form_back: Cb,
-    pub add_server: Cb,
     pub launch: IdCb,
     pub end_session: Cb,
-    /// Close the "not remembered" alert.
-    pub dismiss_not_remembered: Cb,
     /// A primary click on the picture while released: capture input.
     pub engage: Cb,
     /// The session view's video region was laid out here. `None` draws a placeholder fill
@@ -1742,24 +1745,17 @@ impl Actions {
         Actions {
             address_changed: Rc::clone(&text),
             submit_address: Rc::clone(&cb),
-            trust_certificate: Rc::clone(&cb),
             back: Rc::clone(&cb),
             form_back: Rc::clone(&cb),
-            accept_lan: Rc::clone(&cb),
             email_changed: Rc::clone(&text),
             password_changed: text,
             remember_changed: Rc::new(|_, _, _| {}),
             sign_in: Rc::clone(&cb),
             change_server: Rc::clone(&cb),
             sign_out: Rc::clone(&cb),
-            open_server: Rc::clone(&id),
-            remove_server: Rc::clone(&id),
-            confirm_remove: Rc::clone(&cb),
             cancel_remove: Rc::clone(&cb),
-            add_server: Rc::clone(&cb),
             launch: id,
             end_session: Rc::clone(&cb),
-            dismiss_not_remembered: Rc::clone(&cb),
             engage: Rc::clone(&cb),
             place_video: None,
             hud_placed: None,
@@ -1821,6 +1817,11 @@ pub struct Focus {
     pub hud_anchored: Rc<std::cell::Cell<bool>>,
     /// The shelf section last drawn: a new one opens scrolled to its top.
     pub hud_section: Rc<std::cell::Cell<Option<crate::model::hud::ShelfKey>>>,
+    /// Switch game's row of covers (every form but the TV's): it scrolls across, the focused
+    /// cover kept in view.
+    pub hud_games: gpui::ScrollHandle,
+    /// The cover the ring was on when the row was last drawn (its index).
+    pub hud_games_shown: Rc<std::cell::Cell<Option<usize>>>,
 }
 
 /// Where `kind`'s scroll handle is in [`Focus::home_rails`].
@@ -1861,6 +1862,8 @@ impl Focus {
             hud_reveal: Rc::default(),
             hud_anchored: Rc::default(),
             hud_section: Rc::default(),
+            hud_games: gpui::ScrollHandle::new(),
+            hud_games_shown: Rc::default(),
         }
     }
 }
@@ -2136,7 +2139,7 @@ fn warning(
     id: &'static str,
     title: &'static str,
     message: impl Into<SharedString>,
-    on_close: Option<(&'static str, Cb)>,
+    on_close: Option<&'static str>,
     ui: &Ui,
     cx: &mut App,
 ) -> gpui::Stateful<gpui::Div> {
@@ -2190,8 +2193,14 @@ fn warning(
                 ),
         );
     // Its close is a real button: focusable and ringed, so Tab and a controller reach it.
-    if let Some((close_id, close)) = on_close {
-        alert = alert.child(button(ui, close_id, "Close", ButtonVariant::Ghost, &close));
+    if let Some(close_id) = on_close {
+        alert = alert.child(kit::button(
+            kit::Plain::new(close_id),
+            "Close",
+            Tone::Secondary,
+            ui,
+            cx,
+        ));
     }
     alert
 }
@@ -2443,29 +2452,6 @@ fn text_input(
         .child(input)
 }
 
-fn kit_button(
-    id: &'static str,
-    label: impl Into<SharedString>,
-    variant: ButtonVariant,
-    on_click: &Cb,
-) -> Button {
-    let on_click = Rc::clone(on_click);
-    Button::new(id, label)
-        .variant(variant)
-        .on_click(move |window, cx| on_click(window, cx))
-}
-
-/// A kit button inside the focus ring (`ring`), as every focusable control has one.
-fn button(
-    ui: &Ui,
-    id: &'static str,
-    label: impl Into<SharedString>,
-    variant: ButtonVariant,
-    on_click: &Cb,
-) -> gpui::Div {
-    ring(id, ui, kit_button(id, label, variant, on_click))
-}
-
 // --- rendering ---------------------------------------------------------------------------------
 
 /// The window: the title bar, then the screen. The area below the bar is opaque except where the
@@ -2658,7 +2644,6 @@ fn session_keys(root: gpui::Div, in_session: bool, ui: &Ui) -> gpui::Div {
 }
 
 fn add_server(screen: &AddServer, ui: &Ui, cx: &mut App) -> AnyElement {
-    let actions = &ui.actions;
     match &screen.step {
         AddStep::Entry {
             error,
@@ -2709,19 +2694,19 @@ fn add_server(screen: &AddServer, ui: &Ui, cx: &mut App) -> AnyElement {
                         .child(small(format!("Address: {input}")))
                         .child(
                             row()
-                                .child(button(
-                                    ui,
-                                    elements::LAN_ACCEPT,
+                                .child(kit::button(
+                                    kit::Plain::new(elements::LAN_ACCEPT),
                                     "Continue over HTTP",
-                                    ButtonVariant::Primary,
-                                    &actions.accept_lan,
-                                ))
-                                .child(button(
+                                    Tone::Primary,
                                     ui,
-                                    elements::LAN_BACK,
+                                    cx,
+                                ))
+                                .child(kit::button(
+                                    kit::Plain::new(elements::LAN_BACK),
                                     "Back",
-                                    ButtonVariant::Secondary,
-                                    &actions.back,
+                                    Tone::Secondary,
+                                    ui,
+                                    cx,
                                 )),
                         ),
                 ),
@@ -2774,17 +2759,13 @@ fn entry(
         .children(error.map(|message| problem("address-error", message.to_owned())))
         // The raw socket or TLS error, under a quiet Details row (§3.2: the sentence first).
         .children(detail.map(|(detail, open)| {
-            let activate = Rc::clone(&actions.activate);
-            let toggle: Cb =
-                Rc::new(move |window, cx| activate(elements::ADD_SERVER_DETAILS, window, cx));
             stack()
-                // The label on the content edge: the quiet button's padding pulled back.
-                .child(div().flex().ml(-len(metrics::QUIET_INSET)).child(button(
-                    ui,
-                    elements::ADD_SERVER_DETAILS,
+                .child(div().flex().child(kit::disclosure(
+                    kit::Plain::new(elements::ADD_SERVER_DETAILS),
                     if open { "Hide details" } else { "Details" },
-                    ButtonVariant::Ghost,
-                    &toggle,
+                    open,
+                    ui,
+                    cx,
                 )))
                 .when(open, |details| {
                     details.child(
@@ -2798,22 +2779,22 @@ fn entry(
         }))
         .child(
             row()
-                .child(button(
-                    ui,
-                    elements::ADD_SERVER_SUBMIT,
+                .child(kit::button(
+                    kit::Plain::new(elements::ADD_SERVER_SUBMIT),
                     "Continue",
-                    ButtonVariant::Primary,
-                    &actions.submit_address,
+                    Tone::Primary,
+                    ui,
+                    cx,
                 ))
-                .when(screen.has_saved_servers, |row| {
-                    row.child(button(
-                        ui,
-                        elements::ADD_SERVER_SAVED_SERVERS,
+                .children(screen.has_saved_servers.then(|| {
+                    kit::button(
+                        kit::Plain::new(elements::ADD_SERVER_SAVED_SERVERS),
                         "Saved servers",
-                        ButtonVariant::Secondary,
-                        &actions.change_server,
-                    ))
-                }),
+                        Tone::Secondary,
+                        ui,
+                        cx,
+                    )
+                })),
         );
     centered(
         ui,
@@ -2870,19 +2851,19 @@ fn certificate_dialog(offer: &Offer, ui: &Ui, cx: &mut App) -> AnyElement {
         .child(details);
 
     let footer = row()
-        .child(button(
-            ui,
-            elements::CERTIFICATE_TRUST,
+        .child(kit::button(
+            kit::Plain::new(elements::CERTIFICATE_TRUST),
             "Trust this certificate",
-            ButtonVariant::Primary,
-            &actions.trust_certificate,
-        ))
-        .child(button(
+            Tone::Primary,
             ui,
-            elements::CERTIFICATE_BACK,
+            cx,
+        ))
+        .child(kit::button(
+            kit::Plain::new(elements::CERTIFICATE_BACK),
             "Back",
-            ButtonVariant::Secondary,
-            &actions.back,
+            Tone::Secondary,
+            ui,
+            cx,
         ));
 
     let back = Rc::clone(&actions.back);
@@ -2976,7 +2957,6 @@ fn servers(screen: &Servers, ui: &Ui, cx: &mut App) -> AnyElement {
             .child(remove_dialog(row, ui, cx))
             .into_any_element();
     }
-    let actions = &ui.actions;
     let touch = theme::touch_target(ui.form).is_some();
     // The remote's Up/Down order: each row's Open and Remove, the set-aside rows' Remove, Add.
     let targets: Vec<FocusHandle> = screen
@@ -2987,87 +2967,86 @@ fn servers(screen: &Servers, ui: &Ui, cx: &mut App) -> AnyElement {
         .chain([SharedString::from(elements::SERVERS_ADD)])
         .map(|id| Button::focus_handle_for(id, cx))
         .collect();
-    let rows = screen.rows.iter().map(|server| {
-        let (open, remove) = (
-            Rc::clone(&actions.open_server),
-            Rc::clone(&actions.remove_server),
-        );
-        let id = server.id;
-        Card::new().content(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(len(tokens::S3))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .min_w_0()
-                        // On a touch form (a phone), one line each, cut short rather than
-                        // broken mid-address; the desktop wraps as it always has.
-                        .when(touch, |names| names.flex_1())
-                        .child(
-                            text(server.name.clone())
-                                .text_color(color(tokens::TEXT))
-                                .when(touch, |name| name.truncate()),
-                        )
-                        .child(small(server.url.clone()).when(touch, |url| url.truncate())),
-                )
-                .child(
-                    row()
-                        .flex_none()
-                        .child(ring(
-                            &open_id(id),
-                            ui,
-                            Button::new(open_id(id), "Open")
-                                .variant(ButtonVariant::Primary)
-                                .on_click(move |window, cx| open(id, window, cx)),
-                        ))
-                        .child(ring(
-                            &remove_id(id),
-                            ui,
-                            Button::new(remove_id(id), "Remove")
-                                .variant(ButtonVariant::Secondary)
-                                .on_click(move |window, cx| remove(id, window, cx)),
-                        )),
-                ),
-        )
-    });
-    let set_aside = screen.set_aside.iter().map(|server| {
-        let remove = Rc::clone(&actions.remove_server);
-        let id = server.id;
-        Card::new().content(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(len(tokens::S3))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .min_w_0()
-                        .when(touch, |names| names.flex_1())
-                        .child(text(server.name.clone()).when(touch, |name| name.truncate()))
-                        .child(
-                            small(format!("{} · not in use", server.url))
-                                .when(touch, |url| url.truncate()),
-                        ),
-                )
-                .child(
-                    row().flex_none().child(ring(
-                        &remove_id(id),
+    let rows: Vec<_> = screen
+        .rows
+        .iter()
+        .map(|server| {
+            let id = server.id;
+            Card::new().content(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(len(tokens::S3))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            // On a touch form (a phone), one line each, cut short rather than
+                            // broken mid-address; the desktop wraps as it always has.
+                            .when(touch, |names| names.flex_1())
+                            .child(
+                                text(server.name.clone())
+                                    .text_color(color(tokens::TEXT))
+                                    .when(touch, |name| name.truncate()),
+                            )
+                            .child(small(server.url.clone()).when(touch, |url| url.truncate())),
+                    )
+                    .child(
+                        row()
+                            .flex_none()
+                            .child(kit::button(
+                                kit::Plain::new(open_id(id)),
+                                "Open",
+                                Tone::Primary,
+                                ui,
+                                cx,
+                            ))
+                            .child(kit::action_button(
+                                ActionId::ServerRemove,
+                                kit::ServerRow::new(id, remove_id(id)),
+                                ui,
+                                cx,
+                            )),
+                    ),
+            )
+        })
+        .collect();
+    let set_aside: Vec<_> = screen
+        .set_aside
+        .iter()
+        .map(|server| {
+            let id = server.id;
+            Card::new().content(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(len(tokens::S3))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .when(touch, |names| names.flex_1())
+                            .child(text(server.name.clone()).when(touch, |name| name.truncate()))
+                            .child(
+                                small(format!("{} · not in use", server.url))
+                                    .when(touch, |url| url.truncate()),
+                            ),
+                    )
+                    .child(row().flex_none().child(kit::action_button(
+                        ActionId::ServerRemove,
+                        kit::ServerRow::new(id, remove_id(id)),
                         ui,
-                        Button::new(remove_id(id), "Remove")
-                            .variant(ButtonVariant::Secondary)
-                            .on_click(move |window, cx| remove(id, window, cx)),
-                    )),
-                ),
-        )
-    });
+                        cx,
+                    ))),
+            )
+        })
+        .collect();
     centered(
         ui,
         arrow_cycle(
@@ -3102,12 +3081,12 @@ fn servers(screen: &Servers, ui: &Ui, cx: &mut App) -> AnyElement {
                                 .children(set_aside),
                         )
                     })
-                    .child(row().child(button(
-                        ui,
-                        elements::SERVERS_ADD,
+                    .child(row().child(kit::button(
+                        kit::Plain::new(elements::SERVERS_ADD),
                         ADD_SERVER_TITLE,
-                        ButtonVariant::Secondary,
-                        &actions.add_server,
+                        Tone::Secondary,
+                        ui,
+                        cx,
                     ))),
             ),
             false,
@@ -3123,19 +3102,18 @@ fn remove_dialog(server: &ServerRow, ui: &Ui, cx: &mut App) -> AnyElement {
     let confirm_focus = Button::focus_handle_for(elements::REMOVE_CONFIRM, cx);
     let cancel_focus = Button::focus_handle_for(elements::REMOVE_CANCEL, cx);
     let footer = row()
-        .child(button(
+        .child(kit::action_button(
+            ActionId::ServerRemove,
+            kit::ServerRow::new(server.id, elements::REMOVE_CONFIRM),
             ui,
-            elements::REMOVE_CONFIRM,
-            "Remove",
-            ButtonVariant::Destructive,
-            &actions.confirm_remove,
+            cx,
         ))
-        .child(button(
-            ui,
-            elements::REMOVE_CANCEL,
+        .child(kit::button(
+            kit::Plain::new(elements::REMOVE_CANCEL),
             "Cancel",
-            ButtonVariant::Secondary,
-            &actions.cancel_remove,
+            Tone::Secondary,
+            ui,
+            cx,
         ));
     let close = Rc::clone(&actions.cancel_remove);
     let escape = Rc::clone(&actions.cancel_remove);
@@ -3169,27 +3147,26 @@ fn remove_dialog(server: &ServerRow, ui: &Ui, cx: &mut App) -> AnyElement {
 /// Couch mode's prompt, opened by Back at Home's root (`model::couch`): a kit `Dialog` with
 /// Leave Couch mode (focused) and Stay. Escape, B and Stay close it.
 fn couch_prompt(ui: &Ui, cx: &mut App) -> AnyElement {
-    let press = |id: &'static str| -> Cb {
-        let activate = Rc::clone(&ui.actions.activate);
-        Rc::new(move |window: &mut Window, cx: &mut App| activate(id, window, cx))
-    };
-    let (leave, stay) = (press(elements::COUCH_LEAVE), press(elements::COUCH_STAY));
+    let activate = Rc::clone(&ui.actions.activate);
+    let stay: Cb = Rc::new(move |window: &mut Window, cx: &mut App| {
+        activate(elements::COUCH_STAY, window, cx)
+    });
     let leave_focus = Button::focus_handle_for(elements::COUCH_LEAVE, cx);
     let stay_focus = Button::focus_handle_for(elements::COUCH_STAY, cx);
     let footer = row()
-        .child(button(
-            ui,
-            elements::COUCH_LEAVE,
+        .child(kit::button(
+            kit::Plain::new(elements::COUCH_LEAVE),
             crate::model::couch::LEAVE_BUTTON,
-            ButtonVariant::Primary,
-            &leave,
-        ))
-        .child(button(
+            Tone::Primary,
             ui,
-            elements::COUCH_STAY,
+            cx,
+        ))
+        .child(kit::button(
+            kit::Plain::new(elements::COUCH_STAY),
             crate::model::couch::STAY_BUTTON,
-            ButtonVariant::Secondary,
-            &stay,
+            Tone::Secondary,
+            ui,
+            cx,
         ));
     let (close, escape) = (Rc::clone(&stay), Rc::clone(&stay));
     let dialog = Dialog::new("couch-leave")
@@ -3239,10 +3216,7 @@ fn sign_in(screen: &SignIn, ui: &Ui, cx: &mut App) -> AnyElement {
                     elements::ALERT_NOT_REMEMBERED,
                     NOT_REMEMBERED_TITLE,
                     not_remembered_message(ui.form),
-                    Some((
-                        elements::ALERT_NOT_REMEMBERED_DISMISS,
-                        Rc::clone(&actions.dismiss_not_remembered),
-                    )),
+                    Some(elements::ALERT_NOT_REMEMBERED_DISMISS),
                     ui,
                     cx,
                 )
@@ -3282,27 +3256,24 @@ fn sign_in(screen: &SignIn, ui: &Ui, cx: &mut App) -> AnyElement {
             }))
             .child(
                 row()
-                    .child(ring(
-                        elements::SIGN_IN_SUBMIT,
+                    .child(kit::button(
+                        kit::Plain::new(elements::SIGN_IN_SUBMIT)
+                            .enabled(elements::sign_in_submit_enabled(screen)),
+                        if screen.signing_in {
+                            "Signing in…"
+                        } else {
+                            "Sign in"
+                        },
+                        Tone::Primary,
                         ui,
-                        kit_button(
-                            elements::SIGN_IN_SUBMIT,
-                            if screen.signing_in {
-                                "Signing in…"
-                            } else {
-                                "Sign in"
-                            },
-                            ButtonVariant::Primary,
-                            &actions.sign_in,
-                        )
-                        .disabled(!elements::sign_in_submit_enabled(screen)),
+                        cx,
                     ))
-                    .child(button(
-                        ui,
-                        elements::SIGN_IN_CHANGE_SERVER,
+                    .child(kit::button(
+                        kit::Plain::new(elements::SIGN_IN_CHANGE_SERVER),
                         "Change server",
-                        ButtonVariant::Secondary,
-                        &actions.change_server,
+                        Tone::Secondary,
+                        ui,
+                        cx,
                     )),
             );
     centered(
@@ -3325,94 +3296,6 @@ fn ring(id: &str, ui: &Ui, child: impl IntoElement) -> gpui::Div {
 /// key under its cursor (`keyboard_view`), which a controller moves without moving focus.
 fn ring_shown(id: &str, on: bool, ui: &Ui, child: impl IntoElement) -> gpui::Div {
     theme::beam_ring(id, on, tokens::R_CONTROL, ui.beam(), child).flex_none()
-}
-
-/// A kit button inside the focus ring.
-fn ringed_button(
-    id: impl Into<SharedString>,
-    label: impl Into<SharedString>,
-    variant: ButtonVariant,
-    on_click: Cb,
-    ui: &Ui,
-) -> gpui::Div {
-    let id = id.into();
-    let button = Button::new(id.clone(), label)
-        .variant(variant)
-        .on_click(move |window, cx| on_click(window, cx));
-    ring(&id, ui, button)
-}
-
-/// The subtle glass pill a secondary action sits on (council round 1): the control fill and the
-/// glass's hairline, so a quiet button still reads as a button over any stage or art. `height`:
-/// the pill's own height, its button centred in it (council round 2: beside a primary it is the
-/// primary's height, alone the control height); `None` takes the button's.
-fn secondary_pill(child: impl IntoElement, height: Option<f32>) -> gpui::Div {
-    div()
-        .flex_none()
-        .rounded(len(tokens::R_CONTROL))
-        .border_1()
-        .border_color(color(tokens::GLASS_BORDER))
-        .bg(color(tokens::GLASS_CONTROL))
-        .when_some(height, |pill, height| {
-            pill.h(len(height)).flex().items_center().overflow_hidden()
-        })
-        .child(child)
-}
-
-/// A secondary action (Keep waiting, Back to game, Leave, …): a quiet kit button on its pill,
-/// inside the focus ring.
-fn secondary_button(
-    id: impl Into<SharedString>,
-    label: impl Into<SharedString>,
-    on_click: Cb,
-    ui: &Ui,
-) -> gpui::Div {
-    secondary_button_at(id, label, on_click, None, ui)
-}
-
-/// [`secondary_button`] on a pill `height` tall ([`secondary_pill`]).
-fn secondary_button_at(
-    id: impl Into<SharedString>,
-    label: impl Into<SharedString>,
-    on_click: Cb,
-    height: Option<f32>,
-    ui: &Ui,
-) -> gpui::Div {
-    let id = id.into();
-    let button = Button::new(id.clone(), label)
-        .variant(ButtonVariant::Ghost)
-        .on_click(move |window, cx| on_click(window, cx));
-    ring(&id, ui, secondary_pill(button, height))
-}
-
-/// A Details disclosure (§3.2): a secondary action with its chevron, ▸ closed and ▾ open, and
-/// `aria-expanded` saying the same to VoiceOver.
-fn disclosure_button(
-    id: impl Into<SharedString>,
-    label: impl Into<SharedString>,
-    open: bool,
-    on_click: Cb,
-    ui: &Ui,
-) -> gpui::Div {
-    let id = id.into();
-    let chevron = theme::glyph(
-        if open {
-            crate::glyphs::Glyph::ChevronDown
-        } else {
-            crate::glyphs::Glyph::ChevronRight
-        },
-        tokens::HUD_ICON,
-        tokens::HUD_ICON_STROKE,
-        tokens::TEXT_2,
-    );
-    let button = Button::new(id.clone(), label)
-        .variant(ButtonVariant::Ghost)
-        .expanded(open)
-        .custom_icon_left(chevron)
-        .on_click(move |window, cx| on_click(window, cx));
-    // The control height (council round 2: Hide details stood taller than the card's other
-    // quiet controls).
-    ring(&id, ui, secondary_pill(button, Some(tokens::CONTROL_H)))
 }
 
 /// How a strip control looks.
@@ -3478,11 +3361,12 @@ fn strip_item(
     });
     let text = if selected {
         tokens::TEXT
-    } else if enabled {
-        tokens::TEXT_3
-    } else {
+    } else if !enabled {
         tokens::TEXT_4
+    } else {
+        tokens::TEXT_3
     };
+    crate::theme::record_ink(id, text);
     let mut item = div()
         .id(id)
         .flex()
@@ -3512,7 +3396,7 @@ fn strip_item(
             .track_focus_element(&handle)
             .cursor_pointer()
             .when(!selected, |item| {
-                item.hover_pointer(|style| {
+                item.hover_pointer(move |style| {
                     style
                         .bg(color(tokens::GLASS_CONTROL))
                         .text_color(color(tokens::TEXT))
@@ -3936,12 +3820,9 @@ fn account_menu(frame: &Frame, ui: &Ui, cx: &mut App) -> gpui::Div {
             ui,
             cx,
         ))
-        .child(bar_item(
-            elements::FRAME_SIGN_OUT,
-            "Sign out",
-            "Sign out",
-            false,
-            true,
+        .child(kit::action_menu_item(
+            ActionId::AccountSignOut,
+            kit::At::new(elements::FRAME_SIGN_OUT),
             Rc::clone(&actions.sign_out),
             ui,
             cx,
@@ -4257,10 +4138,7 @@ fn framed(frame: &Frame, ui: &Ui, cx: &mut App) -> AnyElement {
             elements::ALERT_NOT_REMEMBERED,
             NOT_REMEMBERED_TITLE,
             message,
-            Some((
-                elements::ALERT_NOT_REMEMBERED_DISMISS,
-                Rc::clone(&actions.dismiss_not_remembered),
-            )),
+            Some(elements::ALERT_NOT_REMEMBERED_DISMISS),
             ui,
             cx,
         )
@@ -4456,7 +4334,7 @@ fn framed(frame: &Frame, ui: &Ui, cx: &mut App) -> AnyElement {
             frame
                 .summary
                 .as_ref()
-                .map(|summary| loader_view::summary(summary, ui)),
+                .map(|summary| loader_view::summary(summary, ui, cx)),
         )
         .children(
             frame
@@ -4653,7 +4531,7 @@ fn session(screen: &Session, ui: &Ui, cx: &mut App) -> AnyElement {
         return div()
             .size_full()
             .relative()
-            .child(loader_view::loader(screen, view, ui))
+            .child(loader_view::loader(screen, view, ui, cx))
             .into_any_element();
     }
     // The loader covers the picture until the handoff: the layer is already attached under it,
@@ -4663,7 +4541,7 @@ fn session(screen: &Session, ui: &Ui, cx: &mut App) -> AnyElement {
             .size_full()
             .relative()
             .child(region)
-            .child(loader_view::loader(screen, view, ui))
+            .child(loader_view::loader(screen, view, ui, cx))
             .into_any_element();
     }
     // The HUD (U8): nothing over the picture while input is captured but the alerts; the release
@@ -5027,6 +4905,30 @@ mod tests {
                 "right",
             ]
         );
+    }
+
+    /// Issue #121: every Escape binding has a context. With nothing focused, Escape reaches the
+    /// window root with an empty context stack and no binding takes it: the palette's fallback is
+    /// a keystroke observer on the view (`view::install_palette_escape`), not a contextless
+    /// binding whose handler would need to know where the key came from.
+    #[test]
+    fn escape_is_bound_only_inside_a_context() {
+        for os in Os::ALL {
+            for binding in key_bindings(os) {
+                let keys: Vec<String> = binding
+                    .keystrokes()
+                    .iter()
+                    .map(|keystroke| keystroke.unparse())
+                    .collect();
+                if keys == ["escape"] {
+                    assert!(
+                        binding.predicate().is_some(),
+                        "{os:?}: {} is bound to Escape with no context",
+                        binding.action().name()
+                    );
+                }
+            }
+        }
     }
 
     /// On an Apple TV the remote's Menu (`escape`) and Play/Pause (`space`) summon the session

@@ -551,7 +551,746 @@ fn the_launch_options_keep_tab_and_the_arrows_inside_and_escape_closes_them() {
     );
 }
 
+/// Issue #100: with no GPUI element focused (for example after iOS's `tap_blurs` blurs the
+/// palette's search field), Escape is dispatched at the window root, outside `PhotonPalette` and
+/// `PhotonFrame`. The window-level fallback closes a visible palette and consumes the key, leaves
+/// Escape unconsumed when no palette is visible, and never blocks `GoBack` or `KeyboardClose`.
+fn escape_with_nothing_focused_closes_visible_palette_and_consumes_key() {
+    use photon::device::{Decoders, DeviceFacts, Form, PyroWaveDecoder};
+    use photon::model::fixture::{FixtureRuntimes, TableReviewer};
+    use photon::model::library::PaletteCommand;
+    use photon::model::platform::{
+        Device, Host, Job, NoGameInput, Rect, SystemClock, VideoSurface,
+    };
+    use photon::model::{AppModel, Lifecycle, Platform};
+    use photon::view::{self, ModelView};
+    use quasar_client_core::media_candidate::NativeSurface;
+    use quasar_client_core::storage::StoreError;
+    use quasar_client_core::timing::Duration;
+    use std::any::Any;
+
+    const SERVER: &str = "https://quasar.example:8443";
+
+    struct InlineHost;
+    impl Host for InlineHost {
+        fn background(&self, job: Job) {
+            job();
+        }
+        fn after(&self, _: Duration, _: Job) {}
+    }
+
+    struct NoVideo;
+    impl VideoSurface for NoVideo {
+        fn set_visible(&self, _: bool) {}
+        fn show_at(&self, _: Rect, _: f64) -> Option<NativeSurface> {
+            None
+        }
+        fn replace_layer(&self) -> Box<dyn Any> {
+            Box::new(())
+        }
+        fn display_link(&self, _: f32, _: Box<dyn Fn()>) -> Box<dyn Any> {
+            Box::new(())
+        }
+    }
+
+    struct Mac;
+    impl Device for Mac {
+        fn facts(&self) -> Option<DeviceFacts> {
+            None
+        }
+        fn decoders(&self) -> Decoders {
+            Decoders::VideoToolbox
+        }
+        fn pyrowave_decoder(&self) -> PyroWaveDecoder {
+            PyroWaveDecoder::NotYet
+        }
+        fn form(&self) -> Form {
+            Form::Mac
+        }
+    }
+
+    struct LiveView {
+        model: AppModel,
+        focus: Focus,
+        _palette_escape: gpui::Subscription,
+    }
+
+    impl ModelView for LiveView {
+        fn model(&mut self) -> &mut AppModel {
+            &mut self.model
+        }
+        fn focus(&self) -> Option<&Focus> {
+            Some(&self.focus)
+        }
+    }
+
+    impl Render for LiveView {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            photon::theme::forget_placed();
+            let screen = Rc::new(self.model.screen());
+            let ui = Ui {
+                actions: view::actions(&self.model, &screen, cx),
+                focus: self.focus.clone(),
+                chrome: screens::Chrome::macos(),
+                form: self.model.form(),
+                ring: screens::Ring::none(),
+                art: Default::default(),
+                keyboard: self.model.keyboard_view(),
+            };
+            screens::render(&screen, &ui, cx)
+        }
+    }
+
+    let mut model = AppModel::new(
+        Platform {
+            host: Rc::new(InlineHost),
+            clock: Arc::new(SystemClock),
+            runtimes: Rc::new(FixtureRuntimes),
+            reviewer: Arc::new(TableReviewer::default().offering(SERVER, 1)),
+            video: Rc::new(NoVideo),
+            input: Rc::new(NoGameInput),
+            device: Rc::new(Mac),
+            lifecycle: Lifecycle::MACOS,
+            dev_login: false,
+            artwork: None,
+            audio: Arc::new(photon::model::audio::FakeAudio::default()),
+            present: Default::default(),
+        },
+        Err(StoreError("no storage in this test".into())),
+    );
+    model.address_changed(SERVER);
+    model.submit_address();
+    model.drain();
+    model.activate(elements::CERTIFICATE_TRUST).unwrap();
+    model.drain();
+    model.email_changed("alex@example.com");
+    model.password_changed("correct horse");
+    model.sign_in();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !matches!(
+        model.screen(),
+        Screen::Frame(ref frame)
+            if matches!(&frame.page, screens::Page::Home(home) if home.has_foot())
+    ) {
+        assert!(std::time::Instant::now() < deadline, "timed out signing in");
+        model.drain();
+        model.tick();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    gpui_ui_kit::input::clear_all_input_states();
+    let platform = gpui_macos::MacPlatform::new(true);
+    let text_system = platform.text_system();
+    drop(platform);
+    let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || Ok(None));
+    cx.update(|app| {
+        photon::theme::install(app);
+        screens::bind_keys(app);
+    });
+    let entity: Rc<RefCell<Option<gpui::Entity<LiveView>>>> = Default::default();
+    let slot = Rc::clone(&entity);
+    let handle = cx
+        .open_window(size(px(1120.0), px(700.0)), move |window, app: &mut App| {
+            let focus = Focus::new(app);
+            let view = app.new(|cx| LiveView {
+                _palette_escape: view::install_palette_escape(window, cx),
+                model,
+                focus,
+            });
+            *slot.borrow_mut() = Some(view.clone());
+            view
+        })
+        .unwrap();
+    let window: AnyWindowHandle = handle.into();
+    let view = entity.borrow().clone().unwrap();
+
+    let draw = |cx: &mut HeadlessAppContext| {
+        cx.update_window(window, |_, window, app| {
+            let _ = window.draw(app);
+        })
+        .unwrap();
+    };
+    let press_escape = |cx: &mut HeadlessAppContext| -> bool {
+        let keystroke = Keystroke::parse("escape").unwrap();
+        let consumed = cx
+            .update_window(window, |_, window, app| {
+                window.dispatch_keystroke(keystroke, app)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        draw(cx);
+        consumed
+    };
+
+    draw(&mut cx);
+    // Navigate to Library so GoBack has somewhere to go if Escape mistakenly reaches it.
+    cx.update(|app| {
+        view.update(app, |view, cx| {
+            assert!(view.model.navigate(Route::Library));
+            view.model.palette_command(PaletteCommand::Open);
+            assert!(view.model.palette_open());
+            cx.notify();
+        });
+    });
+    draw(&mut cx);
+
+    // Clear GPUI focus (as iOS `tap_blurs` does on a tap outside the palette's field).
+    cx.update_window(window, |_, window, app| {
+        window.blur(app);
+        assert!(window.focused(app).is_none(), "nothing focused");
+    })
+    .unwrap();
+    draw(&mut cx);
+
+    // Escape closes the visible palette, consumes the key, and keeps the route.
+    assert!(
+        press_escape(&mut cx),
+        "Escape with nothing focused must consume the key when it closes the palette"
+    );
+    cx.update(|app| {
+        view.update(app, |view, _| {
+            assert!(
+                !view.model.palette_open(),
+                "Escape with nothing focused must close the visible palette"
+            );
+            assert_eq!(view.model.route(), Route::Library);
+        });
+    });
+
+    // With nothing focused and no palette visible, Escape is not consumed and does not go back.
+    cx.update_window(window, |_, window, app| {
+        window.blur(app);
+        assert!(window.focused(app).is_none());
+    })
+    .unwrap();
+    draw(&mut cx);
+    assert!(
+        !press_escape(&mut cx),
+        "Escape with nothing focused and no palette must not consume the key"
+    );
+    cx.update(|app| {
+        view.update(app, |view, _| {
+            assert_eq!(view.model.route(), Route::Library);
+        });
+    });
+
+    // Navigate Home -> Library -> Home so there are two routes in history and `HOME_OPEN_LIBRARY`
+    // (a real `kit::button` carrying `ToolkitButton`) is drawn inside `PhotonFrame`.
+    cx.update(|app| {
+        view.update(app, |view, cx| {
+            assert!(view.model.navigate(Route::Home));
+            assert!(view.model.can_go_back());
+            cx.notify();
+        });
+    });
+    draw(&mut cx);
+    cx.update_window(window, |_, window, app| {
+        let handle = Button::focus_handle_for(elements::HOME_OPEN_LIBRARY, app);
+        window.focus(&handle, app);
+    })
+    .unwrap();
+    draw(&mut cx);
+    cx.update_window(window, |_, window, _| {
+        let stack = window.context_stack();
+        assert!(
+            stack.iter().any(|ctx| ctx.contains("PhotonFrame")),
+            "expected PhotonFrame in context stack: {stack:?}"
+        );
+        assert!(
+            stack.iter().any(|ctx| ctx.contains("ToolkitButton")),
+            "expected real ToolkitButton in context stack: {stack:?}"
+        );
+    })
+    .unwrap();
+    assert!(press_escape(&mut cx), "GoBack consumes Escape");
+    cx.update(|app| {
+        view.update(app, |view, _| {
+            assert_eq!(
+                view.model.route(),
+                Route::Library,
+                "fallback must propagate to GoBack and move back exactly one route"
+            );
+            assert!(
+                view.model.can_go_back(),
+                "one Escape must not move back more than one route"
+            );
+        });
+    });
+
+    // With the on-screen keyboard open over the palette, Escape closes the keyboard, not the
+    // palette.
+    cx.update(|app| {
+        view.update(app, |view, cx| {
+            view.model.pad_activate(elements::FRAME_SEARCH).unwrap();
+            assert!(view.model.palette_open());
+            assert!(view.model.keyboard_open());
+            cx.notify();
+        });
+    });
+    draw(&mut cx);
+    cx.update_window(window, |_, window, app| {
+        let dialog = view.read(app).focus.dialog.clone();
+        window.focus(&dialog, app);
+    })
+    .unwrap();
+    draw(&mut cx);
+    assert!(press_escape(&mut cx), "KeyboardClose consumes Escape");
+    cx.update(|app| {
+        view.update(app, |view, _| {
+            assert!(!view.model.keyboard_open(), "Escape closed the keyboard");
+            assert!(
+                view.model.palette_open(),
+                "palette stays open when Escape closed the keyboard above it"
+            );
+        });
+    });
+}
+
+/// A signed-in model with the palette open, a window whose view is a `PhotonDialog` around a
+/// focusable `ToolkitButton` (the shape issue #100's review found), and the window-level Escape
+/// fallback kept on that view, as the apps keep it.
+mod palette_rig {
+    use super::*;
+    use gpui::{Entity, InteractiveElement as _, ParentElement as _, Subscription};
+    use photon::device::{Decoders, DeviceFacts, Form, PyroWaveDecoder};
+    use photon::model::fixture::{FixtureRuntimes, TableReviewer};
+    use photon::model::library::PaletteCommand;
+    use photon::model::platform::{
+        Device, Host, Job, NoGameInput, Rect, SystemClock, VideoSurface,
+    };
+    use photon::model::{AppModel, Lifecycle, Platform};
+    use photon::view::{self, ModelView};
+    use quasar_client_core::media_candidate::NativeSurface;
+    use quasar_client_core::storage::StoreError;
+    use quasar_client_core::timing::Duration;
+    use std::any::Any;
+
+    const SERVER: &str = "https://quasar.example:8443";
+
+    struct InlineHost;
+    impl Host for InlineHost {
+        fn background(&self, job: Job) {
+            job();
+        }
+        fn after(&self, _: Duration, _: Job) {}
+    }
+
+    struct NoVideo;
+    impl VideoSurface for NoVideo {
+        fn set_visible(&self, _: bool) {}
+        fn show_at(&self, _: Rect, _: f64) -> Option<NativeSurface> {
+            None
+        }
+        fn replace_layer(&self) -> Box<dyn Any> {
+            Box::new(())
+        }
+        fn display_link(&self, _: f32, _: Box<dyn Fn()>) -> Box<dyn Any> {
+            Box::new(())
+        }
+    }
+
+    struct Mac;
+    impl Device for Mac {
+        fn facts(&self) -> Option<DeviceFacts> {
+            None
+        }
+        fn decoders(&self) -> Decoders {
+            Decoders::VideoToolbox
+        }
+        fn pyrowave_decoder(&self) -> PyroWaveDecoder {
+            PyroWaveDecoder::NotYet
+        }
+        fn form(&self) -> Form {
+            Form::Mac
+        }
+    }
+
+    pub struct DialogWithPaletteView {
+        pub model: AppModel,
+        pub button_focus: gpui::FocusHandle,
+        canceled: Rc<Cell<usize>>,
+        /// The fallback's subscription, as the apps keep it on their views (issue #121).
+        pub palette_escape: Option<Subscription>,
+    }
+
+    impl ModelView for DialogWithPaletteView {
+        fn model(&mut self) -> &mut AppModel {
+            &mut self.model
+        }
+    }
+
+    impl Render for DialogWithPaletteView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let canceled = Rc::clone(&self.canceled);
+            gpui::div()
+                .key_context("PhotonDialog")
+                .on_action(move |_: &screens::Cancel, _, _| {
+                    canceled.set(canceled.get() + 1);
+                })
+                .child(
+                    gpui::div()
+                        .key_context("ToolkitButton")
+                        .track_focus(&self.button_focus),
+                )
+        }
+    }
+
+    struct EmptyWindowView;
+    impl Render for EmptyWindowView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            gpui::div()
+        }
+    }
+
+    /// A model signed in to the fake server, on the frame, with the palette open.
+    fn model_with_palette() -> AppModel {
+        let mut model = AppModel::new(
+            Platform {
+                host: Rc::new(InlineHost),
+                clock: Arc::new(SystemClock),
+                runtimes: Rc::new(FixtureRuntimes),
+                reviewer: Arc::new(TableReviewer::default().offering(SERVER, 1)),
+                video: Rc::new(NoVideo),
+                input: Rc::new(NoGameInput),
+                device: Rc::new(Mac),
+                lifecycle: Lifecycle::MACOS,
+                dev_login: false,
+                artwork: None,
+                audio: Arc::new(photon::model::audio::FakeAudio::default()),
+                present: Default::default(),
+            },
+            Err(StoreError("no storage in this test".into())),
+        );
+        model.address_changed(SERVER);
+        model.submit_address();
+        model.drain();
+        model.activate(elements::CERTIFICATE_TRUST).unwrap();
+        model.drain();
+        model.email_changed("alex@example.com");
+        model.password_changed("correct horse");
+        model.sign_in();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !matches!(model.screen(), Screen::Frame(_)) {
+            assert!(std::time::Instant::now() < deadline, "timed out signing in");
+            model.drain();
+            model.tick();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        model.palette_command(PaletteCommand::Open);
+        assert!(model.palette_visible());
+        model
+    }
+
+    /// A headless app with the theme and the app's key bindings.
+    pub fn app() -> HeadlessAppContext {
+        gpui_ui_kit::input::clear_all_input_states();
+        let platform = gpui_macos::MacPlatform::new(true);
+        let text_system = platform.text_system();
+        drop(platform);
+        let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || Ok(None));
+        cx.update(|app| {
+            photon::theme::install(app);
+            screens::bind_keys(app);
+        });
+        cx
+    }
+
+    /// A window over a signed-in model with its palette open; its view keeps the fallback. Only
+    /// the window holds the view: the caller gets a weak handle and the dialog's `Cancel` count.
+    pub fn open_dialog_window(
+        cx: &mut HeadlessAppContext,
+    ) -> (
+        AnyWindowHandle,
+        gpui::WeakEntity<DialogWithPaletteView>,
+        Rc<Cell<usize>>,
+    ) {
+        let model = model_with_palette();
+        let canceled = Rc::new(Cell::new(0usize));
+        let entity: Rc<RefCell<Option<gpui::WeakEntity<DialogWithPaletteView>>>> =
+            Default::default();
+        let slot = Rc::clone(&entity);
+        let canceled_for_view = Rc::clone(&canceled);
+        let win: AnyWindowHandle = cx
+            .open_window(size(px(800.0), px(600.0)), move |window, app: &mut App| {
+                let button_focus = app.focus_handle();
+                let view = app.new(|cx| DialogWithPaletteView {
+                    palette_escape: Some(view::install_palette_escape(window, cx)),
+                    model,
+                    button_focus,
+                    canceled: canceled_for_view,
+                });
+                *slot.borrow_mut() = Some(view.downgrade());
+                view
+            })
+            .unwrap()
+            .into();
+        let view = entity.borrow().clone().unwrap();
+        draw(cx, win);
+        (win, view, canceled)
+    }
+
+    pub fn open_empty_window(cx: &mut HeadlessAppContext) -> AnyWindowHandle {
+        let win: AnyWindowHandle = cx
+            .open_window(size(px(400.0), px(300.0)), |_, app: &mut App| {
+                app.new(|_| EmptyWindowView)
+            })
+            .unwrap()
+            .into();
+        draw(cx, win);
+        win
+    }
+
+    /// Draw `w`, and clear GPUI's element arena after it (the elements of a drawn frame hold its
+    /// views: left uncleared, a closed window's view would outlive it).
+    pub fn draw(cx: &mut HeadlessAppContext, w: AnyWindowHandle) {
+        cx.update_window(w, |_, window, app| window.draw(app).clear(app))
+            .unwrap();
+    }
+
+    /// `keys` pressed in `w`: whether GPUI reports the key consumed.
+    pub fn press(cx: &mut HeadlessAppContext, w: AnyWindowHandle, keys: &str) -> bool {
+        let keystroke = Keystroke::parse(keys).unwrap();
+        let consumed = cx
+            .update_window(w, |_, window, app| {
+                window.dispatch_keystroke(keystroke, app)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        draw(cx, w);
+        consumed
+    }
+
+    /// Nothing in `w` has focus.
+    pub fn blur(cx: &mut HeadlessAppContext, w: AnyWindowHandle) {
+        cx.update_window(w, |_, window, app| {
+            window.blur(app);
+            assert!(window.focused(app).is_none(), "nothing focused");
+        })
+        .unwrap();
+        draw(cx, w);
+    }
+
+    /// The view's `ToolkitButton` (inside `PhotonDialog`) has focus in `w`.
+    pub fn focus_button(
+        cx: &mut HeadlessAppContext,
+        w: AnyWindowHandle,
+        view: &gpui::WeakEntity<DialogWithPaletteView>,
+    ) {
+        let view: Entity<DialogWithPaletteView> = view.upgrade().unwrap();
+        cx.update_window(w, |_, window, app| {
+            let handle = view.read(app).button_focus.clone();
+            window.focus(&handle, app);
+        })
+        .unwrap();
+        draw(cx, w);
+        cx.update_window(w, |_, window, app| {
+            assert!(window.focused(app).is_some());
+            let stack = window.context_stack();
+            assert!(stack.iter().any(|ctx| ctx.contains("PhotonDialog")));
+            assert!(stack.iter().any(|ctx| ctx.contains("ToolkitButton")));
+        })
+        .unwrap();
+    }
+
+    pub fn palette_open(
+        cx: &mut HeadlessAppContext,
+        view: &gpui::WeakEntity<DialogWithPaletteView>,
+    ) -> bool {
+        let view = view.upgrade().unwrap();
+        cx.update(|app| view.read(app).model.palette_open())
+    }
+
+    pub fn open_palette(
+        cx: &mut HeadlessAppContext,
+        w: AnyWindowHandle,
+        view: &gpui::WeakEntity<DialogWithPaletteView>,
+    ) {
+        let view = view.upgrade().unwrap();
+        cx.update(|app| {
+            view.update(app, |view, cx| {
+                view.model.palette_command(PaletteCommand::Open);
+                assert!(view.model.palette_visible());
+                cx.notify();
+            })
+        });
+        draw(cx, w);
+    }
+}
+
+/// Issue #100 review: the Escape fallback must (1) close a visible palette only when
+/// `window.focused(cx)` is `None`, so it never preempts an enclosing context's Escape binding when
+/// a `ToolkitButton` has focus, and (2) be scoped to the window it came from so Escape in another
+/// window does not close this window's palette.
+fn palette_escape_fallback_respects_focus_and_window_scope() {
+    use palette_rig::*;
+    let mut cx = app();
+    let (win1, view, canceled) = open_dialog_window(&mut cx);
+    let win2 = open_empty_window(&mut cx);
+
+    // 1. Focus the `ToolkitButton` inside `PhotonDialog` while the palette is visible: the
+    //    dialog's own `Cancel` runs, and the fallback leaves the palette alone.
+    focus_button(&mut cx, win1, &view);
+    assert!(press(&mut cx, win1, "escape"), "Cancel consumes Escape");
+    assert_eq!(
+        canceled.get(),
+        1,
+        "enclosing PhotonDialog's Cancel must run instead of the unfocused palette fallback"
+    );
+    assert!(
+        palette_open(&mut cx, &view),
+        "palette fallback must not close the palette while an element has focus"
+    );
+
+    // 2. Blur both windows: Escape in `win2` must not close `win1`'s visible palette.
+    blur(&mut cx, win1);
+    blur(&mut cx, win2);
+    assert!(
+        !press(&mut cx, win2, "escape"),
+        "Escape in another window must not be consumed by win1's palette fallback"
+    );
+    assert!(
+        palette_open(&mut cx, &view),
+        "Escape in win2 must not close win1's palette"
+    );
+
+    // Escape in `win1` itself (unfocused) closes `win1`'s palette and consumes the key.
+    assert!(
+        press(&mut cx, win1, "escape"),
+        "unfocused Escape in win1 closes its own palette"
+    );
+    assert!(!palette_open(&mut cx, &view));
+}
+
+/// Issue #121 (1): the fallback keeps no state between keystrokes. An unfocused Escape that
+/// something else claims (here a keystroke interceptor that stops it, so GPUI skips action
+/// dispatch) neither closes the palette nor leaves the fallback armed for a later, programmatic
+/// `PaletteClose` dispatched while a control has focus. A modified Escape is not the fallback's.
+fn palette_escape_fallback_keeps_no_stale_state() {
+    use palette_rig::*;
+    let mut cx = app();
+    let (win, view, canceled) = open_dialog_window(&mut cx);
+
+    let swallow = Rc::new(Cell::new(true));
+    let swallowing = Rc::clone(&swallow);
+    cx.update(|app| {
+        app.intercept_keystrokes(move |event, _, cx| {
+            if swallowing.get() && event.keystroke.key == "escape" {
+                cx.stop_propagation();
+            }
+        })
+        .detach();
+    });
+
+    // An unfocused Escape that the interceptor claims: GPUI dispatches no action and runs no
+    // observer, so the palette stays open.
+    blur(&mut cx, win);
+    assert!(
+        press(&mut cx, win, "escape"),
+        "the interceptor consumes Escape"
+    );
+    assert!(
+        palette_open(&mut cx, &view),
+        "an Escape claimed before dispatch must not close the palette"
+    );
+    swallow.set(false);
+
+    // Later, with a control focused, a programmatic `PaletteClose` from outside the palette finds
+    // nothing armed: the palette stays open.
+    focus_button(&mut cx, win, &view);
+    cx.update_window(win, |_, window, app| {
+        window.dispatch_action(Box::new(screens::PaletteClose), app);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    draw(&mut cx, win);
+    assert!(
+        palette_open(&mut cx, &view),
+        "a programmatic PaletteClose must not read state left by an earlier, skipped Escape"
+    );
+    assert_eq!(canceled.get(), 0, "PaletteClose is not the dialog's Cancel");
+
+    // A modified Escape with nothing focused is not the fallback's.
+    blur(&mut cx, win);
+    assert!(
+        !press(&mut cx, win, "shift-escape"),
+        "Shift-Escape with nothing focused is not consumed"
+    );
+    assert!(
+        palette_open(&mut cx, &view),
+        "Shift-Escape leaves the palette"
+    );
+
+    // A plain unfocused Escape, claimed by nothing, still closes it.
+    assert!(
+        press(&mut cx, win, "escape"),
+        "unfocused Escape closes the palette"
+    );
+    assert!(!palette_open(&mut cx, &view));
+}
+
+/// Issue #121 (2): the fallback lives on its view's subscription, not app-wide. Closing a window
+/// releases its view (and the fallback with it); a window opened after it gets a working
+/// fallback of its own; and with the subscription dropped, nothing else closes the palette.
+fn palette_escape_fallback_drops_with_its_view() {
+    use palette_rig::*;
+    let mut cx = app();
+
+    // Open and close a window: its view goes with it.
+    let (old, old_view, _) = open_dialog_window(&mut cx);
+    cx.update_window(old, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        old_view.upgrade().is_none(),
+        "closing the window releases its view and the fallback it keeps"
+    );
+
+    // A window opened afterwards: its unfocused Escape closes its palette, once.
+    let (win, view, _) = open_dialog_window(&mut cx);
+    blur(&mut cx, win);
+    assert!(
+        press(&mut cx, win, "escape"),
+        "unfocused Escape closes the palette"
+    );
+    assert!(!palette_open(&mut cx, &view));
+    assert!(
+        !press(&mut cx, win, "escape"),
+        "with the palette closed, Escape is not consumed"
+    );
+
+    // Drop the view's subscription: no app-wide listener is left to close the palette.
+    open_palette(&mut cx, win, &view);
+    let strong = view.upgrade().unwrap();
+    cx.update(|app| strong.update(app, |view, _| view.palette_escape = None));
+    drop(strong);
+    blur(&mut cx, win);
+    assert!(
+        !press(&mut cx, win, "escape"),
+        "without the view's subscription, nothing consumes an unfocused Escape"
+    );
+    assert!(
+        palette_open(&mut cx, &view),
+        "without the view's subscription, nothing closes the palette"
+    );
+}
+
 const CASES: &[(&str, fn())] = &[
+    (
+        "escape_with_nothing_focused_closes_visible_palette_and_consumes_key",
+        escape_with_nothing_focused_closes_visible_palette_and_consumes_key,
+    ),
+    (
+        "palette_escape_fallback_respects_focus_and_window_scope",
+        palette_escape_fallback_respects_focus_and_window_scope,
+    ),
+    (
+        "palette_escape_fallback_keeps_no_stale_state",
+        palette_escape_fallback_keeps_no_stale_state,
+    ),
+    (
+        "palette_escape_fallback_drops_with_its_view",
+        palette_escape_fallback_drops_with_its_view,
+    ),
     (
         "the_launch_options_keep_tab_and_the_arrows_inside_and_escape_closes_them",
         the_launch_options_keep_tab_and_the_arrows_inside_and_escape_closes_them,

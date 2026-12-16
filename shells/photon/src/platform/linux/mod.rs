@@ -54,11 +54,11 @@
 //! - HDR and VRR in the device facts: not reported (unknown, never guessed);
 //! - the PyroWave decoder ([`pyrowave_decoder`]): none, so WebRTC only;
 
+use quasar_client_core::timing::Duration;
 use std::any::Any;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
 use gpui::{Bounds, Pixels, Window};
 use quasar_client_core::capability::{DisplayInfo, OsInfo};

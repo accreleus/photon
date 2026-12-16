@@ -7,11 +7,11 @@
 //! lives. When it ends with a fallback reason, [`WtMedia::outcome`] says so and the candidate
 //! attaches the session's WebRTC signaling instead (`control-api.md` §Transport fallback).
 
+use crate::timing::{Duration, Instant};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 
@@ -440,8 +440,8 @@ impl PyroCapture {
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(16)
             << 20;
-        let ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let ms = crate::timing::SystemTime::now()
+            .duration_since(crate::timing::UNIX_EPOCH)
             .map(|d| d.as_millis())
             .unwrap_or(0);
         let path = std::path::Path::new(&dir).join(format!("pyrowave-{ms}.pwv1"));
@@ -1182,7 +1182,7 @@ mod health_tests {
 /// falls back to WebRTC with the contract's reason.
 #[cfg(all(test, feature = "webtransport-agent"))]
 mod tests {
-    use std::time::Duration;
+    use crate::timing::Duration;
 
     use crate::media_candidate::{
         CandidateCommand, CandidateRuntime, MediaCandidate, NativeSurface,

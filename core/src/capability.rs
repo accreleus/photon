@@ -336,6 +336,25 @@ pub fn webtransport_ready() -> bool {
     WEBTRANSPORT_CLAIMS && WebTransportReadiness::probe().ready()
 }
 
+/// The browser build's claim (`claim_browser_webtransport`).
+static BROWSER_WEBTRANSPORT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// The browser build claims WebTransport: its page proved `WebTransport` with datagrams and a
+/// WebCodecs decoder for every codec this report claims, and its developer switch asked for it
+/// (`?transport=webtransport`, as the web client's). The browser owns the connection, so this
+/// is a runtime claim rather than a compiled-in one; a native build ignores it. With it on, the
+/// report carries the WebTransport probe keys and a launch asks for WebTransport (the request's
+/// `transport`, a developer switch per amendment 58), so an `opt_in` profile plans it there.
+pub fn claim_browser_webtransport(on: bool) {
+    BROWSER_WEBTRANSPORT.store(on, std::sync::atomic::Ordering::Release);
+}
+
+/// Whether the browser build has claimed WebTransport (`claim_browser_webtransport`).
+pub fn browser_webtransport() -> bool {
+    cfg!(target_family = "wasm") && BROWSER_WEBTRANSPORT.load(std::sync::atomic::Ordering::Acquire)
+}
+
 /// `webtransport` (`control-api.md` §The device probe).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct WebTransportProbe {
@@ -371,6 +390,9 @@ pub struct WebTransportReadiness {
     pub transport: bool,
     /// The PyroWave decoder's pipelines built on this device's GPU.
     pub pyrowave_decoder: bool,
+    /// The browser build claimed WebTransport ([`claim_browser_webtransport`]): its page
+    /// carries the connection and decodes with WebCodecs, without PyroWave.
+    pub browser: bool,
 }
 
 impl WebTransportReadiness {
@@ -383,12 +405,14 @@ impl WebTransportReadiness {
                 target_os = "macos"
             )),
             pyrowave_decoder: pyrowave_decoder_ready(),
+            browser: browser_webtransport(),
         }
     }
 
-    /// The whole path runs here: the transport compiled in **and** the PyroWave decoder built.
+    /// The whole path runs here: the transport compiled in **and** the PyroWave decoder built,
+    /// or the browser build's own path.
     pub fn ready(&self) -> bool {
-        self.transport && self.pyrowave_decoder
+        (self.transport && self.pyrowave_decoder) || self.browser
     }
 }
 
@@ -406,7 +430,7 @@ fn pyrowave_decoder_ready() -> bool {
 pub const REPORT_BODY_LIMIT_BYTES: usize = 8 * 1024;
 
 /// The `platform` an Apple build reports. The iOS shell reaches the same constructor as macOS and
-/// tvOS (`FfiPlayer::report_capabilities`), and used to be reported as `"macOS"`.
+/// tvOS, and used to be reported as `"macOS"`.
 fn apple_platform_name() -> &'static str {
     if cfg!(target_os = "tvos") {
         "tvOS"
@@ -436,7 +460,7 @@ fn apple_platform_name() -> &'static str {
     allow(dead_code)
 )]
 pub(crate) fn cache_unless_empty<T: Clone>(
-    cell: &std::sync::Mutex<Option<T>>,
+    cell: &crate::sync::Mutex<Option<T>>,
     is_empty: impl Fn(&T) -> bool,
     probe: impl FnOnce() -> T,
 ) -> T {
@@ -787,7 +811,86 @@ impl Capabilities {
     /// for a test or a rig that models a client that decodes HEVC without the stock hold.
     pub fn with_hevc(mut self, hevc: bool) -> Self {
         self.codecs.hevc = hevc;
+        // The WebTransport path decodes what the report decodes: never claim more there.
+        if let Some(webcodecs) = self.webcodecs.as_mut() {
+            webcodecs.hevc = webcodecs.hevc && hevc;
+        }
         self
+    }
+
+    /// This report with AV1 claimed or not (and so not on the WebTransport path either).
+    pub fn with_av1(mut self, av1: bool) -> Self {
+        self.codecs.av1 = av1;
+        if let Some(webcodecs) = self.webcodecs.as_mut() {
+            webcodecs.av1 = webcodecs.av1 && av1;
+        }
+        self
+    }
+
+    /// The browser build's report (`shells/photon-web`): the page's own WebRTC, its codecs as the
+    /// page measured them (`hevc`, `av1`; H.264 is the floor), and the tallest picture it decodes
+    /// smoothly (`max_height`). A web client's identity (`client_type: "web"`), with no native
+    /// decode matrix: the server keeps a web probe on its H.264 floor (constrained baseline),
+    /// which every browser decodes. WebTransport, WebCodecs and WebGPU are claimed only while the
+    /// page's developer switch claims WebTransport ([`claim_browser_webtransport`]), and then for
+    /// H.264 alone, the codec its WebTransport path is proved for.
+    pub fn browser_webrtc(
+        client_name: impl Into<String>,
+        os: OsInfo,
+        display: Option<DisplayInfo>,
+        measured: Measurements,
+        hevc: bool,
+        av1: bool,
+        max_height: u32,
+    ) -> Self {
+        let claimed = browser_webtransport();
+        let report = Capabilities {
+            profiles: BTreeMap::new(),
+            report_version: REPORT_VERSION,
+            client_type: "web",
+            client_name: client_name.into(),
+            client_version: crate::CLIENT_VERSION.to_string(),
+            platform: "Web".to_string(),
+            os,
+            display,
+            codecs: CodecMap {
+                h264: true,
+                hevc: hevc && !claimed,
+                av1: av1 && !claimed,
+                vp9: false,
+            },
+            max_decode_height: max_height,
+            decode: DecodeMatrix {
+                hevc: None,
+                h264: None,
+            },
+            audio: AudioInfo {
+                channels: 2,
+                sample_rate: 48000,
+                codecs: vec!["opus".to_string()],
+            },
+            input: InputInfo {
+                controllers: Vec::new(),
+            },
+            metrics: Metrics {
+                render_path: if claimed {
+                    "browser+webtransport+webcodecs-canvas"
+                } else {
+                    "browser+webrtc+video-element"
+                }
+                .to_string(),
+            },
+            bandwidth_kbps: measured.bandwidth_kbps,
+            rtt_ms: measured.rtt_ms,
+            webtransport: None,
+            webcodecs: None,
+            webgpu: None,
+        };
+        report.with_webtransport(WebTransportReadiness {
+            transport: false,
+            pyrowave_decoder: false,
+            browser: claimed,
+        })
     }
 
     /// This report with the WebTransport and PyroWave probe keys, when `ready` says the whole
@@ -894,8 +997,8 @@ impl Capabilities {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sync::Mutex;
     use std::cell::Cell;
-    use std::sync::Mutex;
 
     #[test]
     fn an_empty_probe_is_retried_rather_than_cached() {
@@ -1012,6 +1115,39 @@ mod tests {
         );
     }
 
+    /// The browser build's own path claims WebTransport with neither the native transport nor
+    /// a PyroWave decoder; the claim itself is the browser's, and a native build never makes it.
+    #[test]
+    fn the_browser_claim_alone_carries_the_probe_keys() {
+        let ready = WebTransportReadiness {
+            transport: false,
+            pyrowave_decoder: false,
+            browser: true,
+        };
+        assert!(ready.ready());
+        let v = Capabilities::macos_videotoolbox(
+            "photon-test",
+            OsInfo {
+                name: "Web".into(),
+                version: "1".into(),
+                arch: "wasm32".into(),
+            },
+            None,
+            Measurements::unmeasured(),
+            Vec::new(),
+        )
+        .with_webtransport(ready)
+        // The order the browser report runs: the keys first (the constructor), then the codecs.
+        .with_hevc(false)
+        .with_av1(false)
+        .to_value();
+        assert_eq!(v["webtransport"]["datagrams"], true);
+        assert_eq!(v["webcodecs"]["h264"], true);
+        assert_eq!(v["webcodecs"]["hevc"], false);
+        assert_eq!(v["codecs"]["av1"], false);
+        assert!(!browser_webtransport(), "a native build never claims it");
+    }
+
     /// OF2-P: the report claims WebTransport exactly when the launch path plays it.
     #[test]
     fn the_claim_and_the_launch_path_share_one_predicate() {
@@ -1052,14 +1188,17 @@ mod tests {
             WebTransportReadiness {
                 transport: false,
                 pyrowave_decoder: false,
+                browser: false,
             },
             WebTransportReadiness {
                 transport: true,
                 pyrowave_decoder: false,
+                browser: false,
             },
             WebTransportReadiness {
                 transport: false,
                 pyrowave_decoder: true,
+                browser: false,
             },
         ] {
             let v = base().with_webtransport(ready).to_value();
@@ -1069,6 +1208,7 @@ mod tests {
             .with_webtransport(WebTransportReadiness {
                 transport: true,
                 pyrowave_decoder: true,
+                browser: false,
             })
             .to_value();
         assert_eq!(

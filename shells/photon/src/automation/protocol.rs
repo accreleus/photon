@@ -3,8 +3,8 @@
 //! an event is `{"event": "<name>", "t_ms": <ms since main>, ...}`. Parsing and serialization only:
 //! nothing here touches the model.
 
+use quasar_client_core::timing::Duration;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use quasar_client_core::input::{GamepadButton, GamepadSnapshot, InputPlatform, RawInput};
 use serde_json::{json, Map, Value};

@@ -21,11 +21,11 @@
 //! no request was needed (in memory when the visit began, or read from the disk cache) and `miss`
 //! when it was fetched.
 
+use quasar_client_core::timing::{Duration, Instant};
 use std::any::Any;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use quasar_client_core::artwork::{
     ArtAccent, ArtAsset, ArtKey, ArtworkCache, ArtworkConfig, Decoded, Lookup,

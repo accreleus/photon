@@ -120,6 +120,10 @@ pub(crate) struct Fixtures {
     pub profile_preferences: Value,
     pub ui_preferences: Value,
     pub region_input: Value,
+    /// `settings-descriptor.json`, optional: without it the fake answers `GET
+    /// /v1/settings/descriptor` as an older server does (`404`), so the app draws its built-in
+    /// settings. Not among the checked-in fixtures.
+    pub settings_descriptor: Option<Value>,
     pub play_history: Value,
     pub highlights: Value,
     pub devices: Value,
@@ -205,6 +209,11 @@ impl Fixtures {
             profile_preferences: read("profile-preferences")?,
             ui_preferences: read("ui-preferences")?,
             region_input: read("region-input")?,
+            settings_descriptor: if dir.join("settings-descriptor.json").exists() {
+                Some(read("settings-descriptor")?)
+            } else {
+                None
+            },
             play_history: read("play-history")?,
             highlights: read("highlights")?,
             devices: read("devices")?,

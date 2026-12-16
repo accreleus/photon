@@ -2,14 +2,14 @@
 //! scenarios. Each case sets the fake's scenario, plays, and checks what the loader shows:
 //!
 //! - `stall`: the socket opens and no peer connects (`stall_after_signaling`): the transport
-//!   stall after 12 s, with Cancel and Keep waiting; Cancel goes back to the game's page and the
-//!   session is released (always-stop).
+//!   stall after 12 s, with Cancel and Keep waiting; Cancel goes back to the library, where Play
+//!   was pressed (#106), and the session is released (always-stop).
 //! - `capacity`: one `503 capacity_exhausted` with `Retry-After` (`capacity_exhausted_then_ok`):
 //!   the wait and its countdown, then the launch plays.
 //! - `failure`: a boot that never presents (`app_never_presented`): the failure card with the app
 //!   log tail, its actions, and Back to game.
-//! - `cancel`: a slow launch (`slow_steps`) cancelled after the first step: back to the game's page,
-//!   the session released.
+//! - `cancel`: a slow launch (`slow_steps`) cancelled after the first step: back to the library on
+//!   the tile, the session released.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -130,7 +130,7 @@ impl Worker {
                     json!(ids),
                     json!(["loader.cancel", "loader.keep-waiting"]),
                 );
-                self.cancel_and_check(run, api, &state)?;
+                self.cancel_and_check(run, api, &state, &app_id)?;
             }
             "cancel" => {
                 let opened = self.wait_event(run, timeout, |event| {
@@ -154,7 +154,7 @@ impl Worker {
                     state["loader"]["step"].clone(),
                     json!("a step before the handoff"),
                 );
-                self.cancel_and_check(run, api, &state)?;
+                self.cancel_and_check(run, api, &state, &app_id)?;
             }
             "capacity" => {
                 let waiting = self.wait_event(run, Duration::from_secs(10), |event| {
@@ -247,13 +247,19 @@ impl Worker {
         Ok(())
     }
 
-    /// Cancel from the loader: the game's page comes back (Play focused) and the session the
-    /// launch made is released on the fake.
-    fn cancel_and_check(&mut self, run: &mut Run, api: &Api, before: &Value) -> Result<(), String> {
+    /// Cancel from the loader: the library, where the tile's Play was pressed, comes back with that
+    /// tile focused (#106), and the session the launch made is released on the fake.
+    fn cancel_and_check(
+        &mut self,
+        run: &mut Run,
+        api: &Api,
+        before: &Value,
+        app_id: &str,
+    ) -> Result<(), String> {
         let session = before["session_id"].as_str().map(str::to_owned);
         let acted = self.act(run, json!({"kind": "click", "target": "loader.cancel"}))?;
         let cancel_t = acted["t_ms"].as_i64().unwrap_or(0);
-        let back = self.wait_for(run, json!({"screen": "game"}), Duration::from_secs(5))?;
+        let back = self.wait_for(run, json!({"screen": "library"}), Duration::from_secs(5))?;
         let painted = run
             .seen
             .iter()
@@ -264,20 +270,20 @@ impl Worker {
             })
             .and_then(|event| event["latency_ms"].as_f64());
         run.criterion(
-            "cancel_to_game",
+            "cancel_to_library",
             Some(back),
             json!({"screen_changed_ms": painted, "cancel_t_ms": cancel_t}),
-            json!("the game's page"),
+            json!("the library, where Play was pressed"),
         );
         self.settled_shot(run, "02-cancelled");
-        // Focus lands on Play on the frame after the route change.
-        let _ = self.wait_event(run, Duration::from_millis(300), |_| None::<()>);
-        let state = self.state(run)?;
+        // Focus lands on the tile whose Play was pressed.
+        let tile = format!("library.app.{app_id}.open");
+        let focused = self.focused_within(run, &tile, Duration::from_secs(1))?;
         run.criterion(
-            "play_focused",
-            Some(state["focused"] == json!("game.launch")),
-            state["focused"].clone(),
-            json!("game.launch"),
+            "tile_focused",
+            Some(focused.as_deref() == Some(tile.as_str())),
+            json!(focused),
+            json!(tile),
         );
         let Some(id) = session else {
             run.notes

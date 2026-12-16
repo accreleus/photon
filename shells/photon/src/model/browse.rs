@@ -57,6 +57,10 @@ pub(super) struct LibraryUi {
     pub(super) launching_since_ms: Option<i64>,
     /// The play history was asked for this runtime.
     pub(super) history_asked: bool,
+    /// The library's load for this sign-in (or Home's Retry) has ended (loaded or failed). The heartbeat
+    /// waits for it: core's player runs one request at a time, and a beat queued ahead of the
+    /// load (the server can take 100 ms over it) would hold the first titles back.
+    pub(super) settled: bool,
     /// The window is visible (AppKit's occlusion state; assumed at start).
     pub(super) window_visible: bool,
     /// The last favourite toggle's sequence number (`PendingFavourite::seq`).
@@ -75,6 +79,7 @@ impl Default for LibraryUi {
             scroll: None,
             launching_since_ms: None,
             history_asked: false,
+            settled: false,
             window_visible: true,
             favourite_seq: 0,
         }
@@ -439,7 +444,8 @@ impl AppModel {
     /// Open the palette (inside the frame only), fresh: an empty query, the first row selected,
     /// focus in its field.
     pub fn open_palette(&mut self) -> bool {
-        if !self.frame_showing() {
+        // Not under Couch mode's prompt, which is drawn over it and takes Back first (#90).
+        if !self.frame_showing() || self.couch_prompt {
             return false;
         }
         self.library.palette = Some(PaletteUi::default());
@@ -458,6 +464,25 @@ impl AppModel {
     /// The palette is open.
     pub fn palette_open(&self) -> bool {
         self.library.palette.is_some()
+    }
+
+    /// Whether the palette is the visible top layer on screen: inside the frame, open, and not
+    /// covered by Couch mode's prompt or on-screen keyboard.
+    pub fn palette_visible(&self) -> bool {
+        self.frame_showing()
+            && self.palette_open()
+            && !self.couch_prompt_open()
+            && !self.keyboard_open()
+    }
+
+    /// Window-level Escape fallback (issue #100): closes a visible palette and returns whether it
+    /// did so, so the view consumes the key only then and propagates it otherwise.
+    pub fn escape_palette(&mut self) -> bool {
+        if !self.palette_visible() {
+            return false;
+        }
+        self.close_palette();
+        true
     }
 
     /// The palette's field changed: the results follow, the first row selected.
@@ -525,9 +550,15 @@ impl AppModel {
             PaletteTarget::Game(app_id) if play => {
                 // The palette is gone; focus goes back to the lit nav item, so a refused launch
                 // (said in a toast) leaves the person where they were.
-                let id = elements::nav_item(self.route().destination());
-                self.want_focus = Some(FocusTarget::Element(id.to_owned()));
-                self.tile_play(app_id)?;
+                let nav = elements::nav_item(self.route().destination());
+                self.want_focus = Some(FocusTarget::Element(nav.to_owned()));
+                // Its Cancel comes back to the page under the palette: the tile that page
+                // remembers, else its lit nav item (U7, #106), never its Play.
+                // Should that tile go meanwhile, its lit nav item.
+                let back = self.remembered_tile().unwrap_or_else(|| nav.to_owned());
+                self.pressing_play_or(Some(back), Some(nav.to_owned()), |model| {
+                    model.tile_play(app_id)
+                })?;
             }
             PaletteTarget::Game(app_id) => {
                 self.navigate(Route::Game(app_id));
@@ -547,6 +578,21 @@ impl AppModel {
             }
         }
         Ok(())
+    }
+
+    /// The tile the route on screen remembers as focused last (a library or Search tile, a Home
+    /// rail's, a game page's More like this), if any.
+    fn remembered_tile(&self) -> Option<String> {
+        let route = self.route();
+        let id = match route {
+            Route::Home => self.home.focus.clone(),
+            _ => self.game.focus.get(&route).cloned(),
+        }?;
+        matches!(
+            elements::Target::parse(&id),
+            Some(elements::Target::Open(_) | elements::Target::HomeTile(..))
+        )
+        .then_some(id)
     }
 
     // --- the play history and the heartbeat ----------------------------------------------------
@@ -584,8 +630,15 @@ impl AppModel {
     /// web client's account and session pages are. It pauses while the page is hidden
     /// (`document.hidden`): here, while the window is not visible (covered, minimized, another
     /// Space); a window that is visible but not key still counts, as a visible background tab
-    /// does. A launch in flight holds it (`SteamWarmHeartbeat paused={launching}`).
-    pub(super) fn steam_warm_tick(&mut self) {
+    /// does. A launch in flight holds it (`SteamWarmHeartbeat paused={launching}`). The first
+    /// beat waits for the library's first load to end (`LibraryUi::settled`).
+    pub(super) fn steam_warm_tick(&mut self, state: &PlayerState) {
+        if matches!(
+            state.library,
+            LibraryState::Ready { .. } | LibraryState::Failed
+        ) {
+            self.library.settled = true;
+        }
         let now = self.clock.unix_ms();
         if let Some(since) = self.library.launching_since_ms {
             if now - since > LAUNCH_HOLD_MS {
@@ -593,6 +646,7 @@ impl AppModel {
             }
         }
         let open = self.library.window_visible
+            && self.library.settled
             && self.library.launching_since_ms.is_none()
             && matches!(
                 self.route(),

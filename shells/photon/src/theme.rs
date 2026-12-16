@@ -7,9 +7,9 @@
 //! both from the token values and sets them, so a kit button is the repo's accent colour and a
 //! kit card has the repo's panel radius, not a stock theme's.
 
+use quasar_client_core::timing::Duration;
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use gpui::{
     canvas, px, rgba, App, Bounds, BoxShadow, Corners, Hsla, IntoElement, Pixels, Point, Rgba,
@@ -222,6 +222,9 @@ pub mod hud {
     pub const GAME_TILE_W: f32 = tokens::HUD_GAME_TILE_W;
     pub const GAME_TILE_H: f32 = tokens::HUD_GAME_TILE_H;
     pub const GAME_NAME_W: f32 = tokens::HUD_GAME_NAME_W;
+    /// The ring round the playing cover in Switch game's row, and its gap to the cover.
+    pub const GAME_RING: f32 = 2.0;
+    pub const GAME_RING_GAP: f32 = 2.0;
 }
 
 /// A sparkline (`sparkPath`): `points` (0 to 1 across, 0 to 1 down, from
@@ -850,6 +853,63 @@ pub fn take_rings() -> std::collections::BTreeSet<String> {
     RINGS.with(|rings| std::mem::take(&mut *rings.borrow_mut()))
 }
 
+// The colour token each action control was drawn in since the last `take_inks`, by element id
+// (snapshot builds only): `tests/destructive.rs` asserts a destructive action is never drawn
+// neutral on any form.
+#[cfg(feature = "snapshots")]
+thread_local! {
+    static INKS: std::cell::RefCell<std::collections::BTreeMap<String, u32>> = Default::default();
+}
+
+/// Record that the control `id` was drawn in the colour token `ink` (snapshot builds only).
+pub fn record_ink(id: &str, ink: u32) {
+    #[cfg(feature = "snapshots")]
+    INKS.with(|inks| inks.borrow_mut().insert(id.to_owned(), ink));
+    #[cfg(not(feature = "snapshots"))]
+    let _ = (id, ink);
+}
+
+/// The colour tokens action controls were drawn in since the last call, by id, and forget them.
+#[cfg(feature = "snapshots")]
+pub fn take_inks() -> std::collections::BTreeMap<String, u32> {
+    INKS.with(|inks| std::mem::take(&mut *inks.borrow_mut()))
+}
+
+// The registry action each kit control drew since the last `take_actions`, by element id, with
+// its words (automation and snapshot builds): the automation element export and the kit's
+// guardrail tests read what was drawn (#13).
+#[cfg(any(feature = "automation", feature = "snapshots"))]
+thread_local! {
+    static ACTIONS: std::cell::RefCell<
+        std::collections::BTreeMap<String, (quasar_client_core::ui::ActionId, String)>,
+    > = Default::default();
+}
+
+/// Record that the control `id` drew `action` with `label` (automation and snapshot builds).
+pub fn record_action(id: &str, action: quasar_client_core::ui::ActionId, label: &str) {
+    #[cfg(any(feature = "automation", feature = "snapshots"))]
+    ACTIONS.with(|actions| {
+        actions
+            .borrow_mut()
+            .insert(id.to_owned(), (action, label.to_owned()))
+    });
+    #[cfg(not(any(feature = "automation", feature = "snapshots")))]
+    let _ = (id, action, label);
+}
+
+/// The actions kit controls drew since the last call, by element id, and forget them.
+#[cfg(any(feature = "automation", feature = "snapshots"))]
+pub fn take_actions(
+) -> std::collections::BTreeMap<String, (quasar_client_core::ui::ActionId, String)> {
+    ACTIONS.with(|actions| std::mem::take(&mut *actions.borrow_mut()))
+}
+
+/// The action the control `id` drew in the frame drawn last, if it is a kit control.
+#[cfg(any(feature = "automation", feature = "snapshots"))]
+pub fn drawn_action(id: &str) -> Option<(quasar_client_core::ui::ActionId, String)> {
+    ACTIONS.with(|actions| actions.borrow().get(id).cloned())
+}
+
 // Where each ringed control was laid out in the frame drawn last, by element id (automation
 // builds only): the pilot's `pointer` clicks the centre of one with real mouse events, so a click
 // goes through GPUI's hit test as a person's does (owner review 2026-11-26: the avatar menu's
@@ -864,6 +924,7 @@ thread_local! {
 #[cfg(any(feature = "automation", feature = "snapshots"))]
 pub fn forget_placed() {
     PLACED.with(|placed| placed.borrow_mut().clear());
+    ACTIONS.with(|actions| actions.borrow_mut().clear());
 }
 
 /// Where the control `id` was laid out in the frame drawn last, in window coordinates.
@@ -1259,6 +1320,11 @@ pub fn bundled_faces() -> [&'static str; 3] {
 /// Load every bundled face (`FONT_FILES`) into GPUI's text system. A face that cannot be read
 /// is logged and skipped: text set in it falls back to the platform face.
 pub fn load_fonts(cx: &mut App) {
+    // A browser has no file system: the browser host compiles the faces in
+    // (`shells/photon-web/src/fonts.rs`).
+    if cfg!(target_family = "wasm") {
+        return;
+    }
     let dir = font_dir();
     let mut faces: Vec<Cow<'static, [u8]>> = Vec::new();
     for file in tokens::FONT_FILES {
@@ -1541,3 +1607,8 @@ mod beam_readers_tests;
 #[cfg(test)]
 #[path = "motion_audit_tests.rs"]
 mod motion_audit_tests;
+
+// The kit's guardrails over the view sources (#13).
+#[cfg(test)]
+#[path = "guardrails_tests.rs"]
+mod guardrails_tests;

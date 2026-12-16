@@ -6,7 +6,7 @@
 //! A pure state machine on explicit `Instant`s: the session feeds it datagrams and ticks and
 //! carries out the events it returns.
 
-use std::time::{Duration, Instant};
+use crate::timing::{Duration, Instant};
 
 use super::wire::{after16, FecHeader, VideoHeader, FLAG_KEYFRAME, FLAG_RECOVERY};
 

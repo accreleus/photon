@@ -37,7 +37,8 @@ mod keyboard_ui;
 pub mod launch_options;
 pub mod library;
 pub mod lifecycle;
-pub mod loader;
+/// The launch loader's rules live in core's session presentation model (ADR-0006).
+pub use quasar_client_core::session_view::loader;
 mod loading;
 pub mod nav;
 mod pad_actions;
@@ -65,12 +66,12 @@ pub mod fixture;
 #[cfg(test)]
 mod tests;
 
+use quasar_client_core::timing::{Duration, Instant};
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use quasar_client_core::add_server::{self, AddressStep, ReopenStep, ReviewStep};
 use quasar_client_core::control_http::{CertificateReview, ReviewError};
@@ -180,6 +181,10 @@ struct Live {
     /// pad's state then, so a button held into (and out of) the game cannot act on the frame,
     /// even when the session starts and ends between two polls (`model::frame`).
     launched: Cell<bool>,
+    /// Bumped by every launch the guard lets go (sent, or waiting for a cancelled session to
+    /// end) and every Continue playing: which press the model's note of where it was pressed
+    /// belongs to (`model::loading`, #106).
+    presses: Cell<u64>,
     /// A launch was asked for since the model's refresh last looked: the Steam warm heartbeat
     /// holds until it shows a session or a problem (`model::browse`).
     launch_held: Cell<bool>,
@@ -653,7 +658,7 @@ pub struct AppModel {
     /// The in-stream HUD (`model::session_hud`).
     hud: session_hud::HudState,
     /// The session's lifecycle around the stream: rejoin, the end summary (`model::session_life`).
-    life: session_life::LifeUi,
+    life: lifecycle::Life,
     /// The Account page (`model::account_ui`).
     account: account::AccountUi,
     /// Where this Mac's preferences are kept (theme, the menus' A/B swap); `None`: memory only.
@@ -791,7 +796,7 @@ impl Backgrounding {
                     let left = self
                         .session_deadline
                         .saturating_duration_since(Instant::now());
-                    if detached.recv_timeout(left).is_err() {
+                    if quasar_client_core::thread::recv_timeout(&detached, left).is_err() {
                         crate::log_line!(
                             "photon: the detach had not run on the worker within the budget"
                         );
@@ -804,7 +809,7 @@ impl Backgrounding {
                 let left = self
                     .session_deadline
                     .saturating_duration_since(Instant::now());
-                match released.recv_timeout(left) {
+                match quasar_client_core::thread::recv_timeout(&released, left) {
                     Ok(SessionRelease {
                         had_session: false,
                         hold: HostHold::Free,
@@ -825,9 +830,9 @@ impl Backgrounding {
                 }
             }
         };
-        let storage_written = self
-            .storage
-            .is_some_and(|written| written.recv_timeout(self.budget.storage).is_ok());
+        let storage_written = self.storage.is_some_and(|written| {
+            quasar_client_core::thread::recv_timeout(&written, self.budget.storage).is_ok()
+        });
         let outcome = Backgrounded {
             session,
             storage_written,
@@ -961,6 +966,7 @@ impl AppModel {
             shelf_fit: RefCell::new(Vec::new()),
             retiring: RefCell::new(Vec::new()),
             launched: Cell::new(false),
+            presses: Cell::new(0),
             launch_held: Cell::new(false),
             audio_hold: Cell::new(None),
             runtime_id: Cell::new(0),
@@ -1045,7 +1051,7 @@ impl AppModel {
             capture_since: None,
             clipboard: None,
             hud: session_hud::HudState::default(),
-            life: session_life::LifeUi::default(),
+            life: lifecycle::Life::default(),
             account: account::AccountUi::default(),
             prefs_store: None,
             audio: audio_ui::AudioUi::default(),
@@ -1312,12 +1318,14 @@ impl AppModel {
                     if refused == SESSION_ON_SCREEN && launch_live.winding_down.get() {
                         *launch_live.queued.borrow_mut() = Some((id, choice));
                         launch_live.launched.set(true);
+                        launch_live.presses.set(launch_live.presses.get() + 1);
                         return true;
                     }
                     crate::log_line!("photon: app {id} not launched: {refused}");
                     return false;
                 }
                 launch_live.launched.set(true);
+                launch_live.presses.set(launch_live.presses.get() + 1);
                 launch_live.launch_held.set(true);
                 // Nothing the app plays under the loader is heard (the web client's holdAudio).
                 launch_live.hold_stream_audio(&launch_runtime, true);
@@ -1801,12 +1809,13 @@ impl AppModel {
         // Back from the background with a session left running: resume it, or say it ended.
         // First, so the resume's ask is taken in below and its loader (or the card) is on this
         // refresh's screen.
+        self.follow_reload(&published.state);
         let resumed = self.follow_suspended(&published.state);
         if self.live.launch_held.replace(false) {
             self.launch_asked();
         }
         self.absorb_asked();
-        self.steam_warm_tick();
+        self.steam_warm_tick(&published.state);
         self.discover_tick();
         let loading = self.follow_loading(&published.state, published.publishes);
         let hud = self.follow_hud(&published.state, published.publishes);
@@ -1856,6 +1865,8 @@ impl AppModel {
                 AfterSignIn::LoadLibrary => {
                     // A new sign-in: the game pages' throttles and settings start over.
                     self.game.signed_in_again();
+                    // The heartbeat waits for this load too (`LibraryUi::settled`).
+                    self.library.settled = false;
                     runtime.dispatch(PlayerAction::LoadLibrary {
                         now_unix_ms: self.clock.unix_ms(),
                     });
@@ -2679,7 +2690,7 @@ impl AppModel {
             self.touch_off();
         }
         if self.mask_identity {
-            present::mask_identity(screen)
+            present::mask_identity(screen, self.identities())
         } else {
             screen
         }
@@ -2695,6 +2706,35 @@ impl AppModel {
 
     pub fn masks_identity(&self) -> bool {
         self.mask_identity
+    }
+
+    /// `text` as the privacy mode draws it: with the live server's and every saved server's
+    /// address replaced while the mode is on, unchanged otherwise (#39).
+    pub fn masked(&self, text: &str) -> String {
+        if self.mask_identity {
+            self.identities().hide(text)
+        } else {
+            text.to_owned()
+        }
+    }
+
+    /// The server addresses the privacy mode hides wherever a text quotes one: the live
+    /// runtime's, and every saved or set-aside server's (#39).
+    fn identities(&self) -> present::Identities {
+        let mut identities = present::Identities::default();
+        if let Some(runtime) = self.runtime() {
+            identities.learn(runtime.base_url());
+        }
+        let set_aside = self
+            .storage
+            .as_ref()
+            .map(|storage| storage.set_aside())
+            .unwrap_or_default();
+        for server in self.saved_servers().iter().chain(&set_aside) {
+            identities.learn(&server.url);
+            identities.learn_name(&server.name);
+        }
+        identities
     }
 
     // --- artwork and the automation driver -------------------------------------------------------

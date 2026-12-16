@@ -18,7 +18,7 @@
 #                  `PHOTON_DEV_*` sign-in, `--forget-dev-keychain`) and may carry the shell's
 #                  dev/test cargo features (--features). Bundle id com.quasar.photon.gpui.dev. The
 #                  patched applemedia plugin is staged by default (PHOTON_PATCHED_APPLEMEDIA=0 to
-#                  use the stock one), as scripts/dev/dev-app.sh does: without it HEVC decodes
+#                  use the stock one), as the retired Swift app's dev script did: without it HEVC decodes
 #                  ~267 ms late (#116), and every latency reading would measure that bug.
 #   --release      cargo profile `release`: none of the above, and no cargo features. Stages
 #                  with PHOTON_RELEASE_STAGING=1: the runtime must be exactly the pinned one
@@ -124,7 +124,7 @@ fi
     || { echo "ERROR: Photon.app builds on Apple Silicon macOS only" >&2; exit 1; }
 
 # The toolchain CI pins (ci.yml RUST_TOOLCHAIN). Overridable for a machine that has another.
-TOOLCHAIN="${PHOTON_RUST_TOOLCHAIN:-1.96.0}"
+TOOLCHAIN="${PHOTON_RUST_TOOLCHAIN:-1.100.0}"
 
 echo "==> photon ($PROFILE${FEATURES:+, features $FEATURES})"
 cargo_args=(+"$TOOLCHAIN" build --locked --profile "$PROFILE" --bin photon)
@@ -174,9 +174,20 @@ cp "$REPO_ROOT/assets/branding/photon-icon/Photon.icns" "$APP_BUNDLE/Contents/Re
 plist() { /usr/libexec/PlistBuddy -c "$1" "$APP_BUNDLE/Contents/Info.plist"; }
 plist "Set :CFBundleIdentifier $BUNDLE_ID"
 # CFBundleShortVersionString takes at most three integers, so a pre-release (0.6.0-alpha.1)
-# drops its suffix there; CFBundleVersion carries the build number.
+# drops its suffix there; CFBundleVersion carries the build number (BUILD_NUM, the CI run number;
+# 1 for a local build, which is never uploaded).
 plist "Set :CFBundleShortVersionString ${VERSION%%[-+]*}"
-plist "Set :CFBundleVersion ${BUILD_NUM:-${VERSION%%[-+]*}}"
+plist "Set :CFBundleVersion ${BUILD_NUM:-1}"
+# The full version, pre-release included, under the app's own key (neither Apple key may hold it).
+plist "Delete :PhotonBuildVersion" 2>/dev/null || true
+plist "Add :PhotonBuildVersion string $VERSION"
+for key in CFBundleShortVersionString CFBundleVersion; do
+    value="$(plist "Print :$key")"
+    if ! [[ "$value" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+        echo "ERROR: $key '$value' is not a bundle version App Store Connect accepts" >&2
+        exit 1
+    fi
+done
 # The bundled GStreamer is Homebrew's macOS 26 (tahoe) bottles: on an older macOS the app would
 # open and fail to load them, so a release bundle says so up front.
 if [[ "$MODE" == release ]]; then

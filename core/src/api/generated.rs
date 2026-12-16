@@ -2159,7 +2159,7 @@ impl AdminLaunchProfilesResponse {
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct AdminSession {
     pub app_id: ::uuid::Uuid,
-    #[doc = "Steam game-exit lifecycle amendment (2026-08-02): coarse in-container application launch state last reported by the agent (agent-api.md session_metrics. app_launch_state, the normative definition). Read-only; there is no request field. OMITTED when the app image does not report launch state - absence means UNKNOWN, and a client must treat an absent field and an unrecognised value identically and fall back to transport-level readiness. A hint and a metric, never a session-state authority and never access control: `state` remains the only progress signal."]
+    #[doc = "Steam game-exit lifecycle amendment (2026-08-02): coarse in-container application launch state last reported by the agent (agent-api.md session_metrics. app_launch_state, the normative definition). Read-only; there is no request field. OMITTED when the app image does not report launch state - absence means UNKNOWN, and a client must treat an absent field and an unrecognised value identically and fall back to transport-level readiness. A hint and a metric, never a session-state authority and never access control: `state` remains the only progress signal. Amendment 108: now served, from the agent's valid lifecycle snapshot, else from the last session_metrics value the control plane holds."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub app_launch_state: ::std::option::Option<AdminSessionAppLaunchState>,
     #[doc = "First-run-experience §S5. The app container's own captured log tail (newline-joined, oldest first, ~100 lines bound) - the only surviving copy, since app containers run --rm. Always serialized; null unless a failure warranted capturing it. Rendered preformatted, distinct from error_message's prose rendering."]
@@ -2167,13 +2167,21 @@ pub struct AdminSession {
     #[doc = "apps.name for app_id. Omitted when the app row is gone."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub app_name: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub budgets: ::std::option::Option<SessionBudgets>,
     #[doc = "UI-P6: WHY this session got the codec it got - every rung walked and the clamp that rejected each. Always serialized; null when no rung chain was walked."]
     pub codec_decision: ::std::option::Option<CodecDecision>,
     pub created_at: ::chrono::DateTime<::chrono::offset::Utc>,
+    #[doc = "Amendment 108. Why the session ended; null while live. Set from stopping (or the terminal transition when there is none), first writer wins. Supersedes stop_reason, which is deprecated but still served. An unknown value reads as other."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub end_reason: ::std::option::Option<AdminSessionEndReason>,
     pub ended_at: ::std::option::Option<::chrono::DateTime<::chrono::offset::Utc>>,
     pub error_message: ::std::option::Option<::std::string::String>,
-    #[doc = "First-run-experience §S5. Machine-readable classification of a terminal failure - \"app_exited_early\" today. Sits beside error_message (free-text prose that may be rewritten freely); the UI branches on THIS. Always serialized; null unless a failure warranted it."]
+    #[doc = "First-run-experience §S5. Machine-readable classification of a terminal failure - \"app_exited_early\"; amendment 108 documents \"app_never_presented\" and \"answer_rejected\" and writes it in the same transaction as the terminal transition. Sits beside error_message (free-text prose that may be rewritten freely); the UI branches on THIS. Always serialized; null unless a failure warranted it."]
     pub failure_code: ::std::option::Option<::std::string::String>,
+    #[doc = "Amendment 108. 1 at launch; incremented when a swap commits. Control-plane owned."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub generation: ::std::option::Option<::std::num::NonZeroU64>,
     #[doc = "AS10-06: optional human explanation accompanying a degraded health state."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub health_reason: ::std::option::Option<::std::string::String>,
@@ -2189,10 +2197,19 @@ pub struct AdminSession {
     pub id: ::uuid::Uuid,
     #[doc = "Amendment 39 (#759). \"parked\" is a warm Steam that nobody watches (control-api.md §Warm Steam). A user-facing read never returns a parked session, so it only ever shows \"play\"; GET /v1/admin/sessions returns parked rows too. Always serialized."]
     pub kind: AdminSessionKind,
+    #[doc = "Amendment 108. The latest accepted swap; null before the first."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub last_swap: ::std::option::Option<SessionLastSwap>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub latest_metrics: ::std::option::Option<LatestMetrics>,
+    #[doc = "Amendment 108. queued (pending), assigned, preparing (starting), booting (running, not yet ready_to_reveal), ready (running and ready_to_reveal; the last phase: the server grants permission to show the stream, it does not observe presentation). Each generation starts at booting. Null once stopping or terminal, and on a parked session. An unknown value reads as other."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub launch_phase: ::std::option::Option<AdminSessionLaunchPhase>,
     #[doc = "Amendment 39 (#759). Steam's shader-processing progress while the app boots, null otherwise. A hint from inside the app container: display only, never a session-state authority. Always serialized."]
     pub launch_progress: ::std::option::Option<LaunchProgress>,
+    #[doc = "Amendment 108. The launch waits on the user inside the stream. From the agent's valid snapshot; null otherwise, and always null when launch_phase is null (stopping, terminal or parked)."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub needs_user: ::std::option::Option<SessionNeedsUser>,
     #[doc = "UI-P6: the wire codec the CLIENT reports it is actually decoding (normalised getStats mimeType), beside stream.codec, which is what the SERVER resolved. They should agree; when they do not, that is how a silent fallback or a mis-negotiated m-line presents, so both are kept and neither is reconciled away. NOT constrained to the Codec enum - a value the server never resolves (vp9) is preserved rather than dropped, because it is the loudest disagreement there is. Always serialized; null until the client reports one."]
     pub negotiated_codec: ::std::option::Option<::std::string::String>,
     #[doc = "The profile the session was launched from; null for a legacy/tier/override launch. UI-P4: this is now a LAUNCH PROFILE id, i.e. the USER'S PICK. The rung it resolved to is stream_profile_id."]
@@ -2200,12 +2217,23 @@ pub struct AdminSession {
     #[doc = "Amendments 55 and 58: the session's Ultra-low latency (PyroWave) record. Always serialized by a server implementing the amendment; null for every earlier session; absent from an older server."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub pyrowave: ::std::option::Option<SessionPyroWave>,
+    #[doc = "Amendment 108. The client may show the stream; exactly launch_phase == ready. Latched per generation."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub ready_to_reveal: ::std::option::Option<bool>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub reconnectable: ::std::option::Option<SessionReconnectable>,
+    #[doc = "Amendment 108. Why the current generation was revealed; null while ready_to_reveal is false. An unknown value reads as other."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub reveal_reason: ::std::option::Option<AdminSessionRevealReason>,
+    #[doc = "Amendment 108. Unique and increasing per distinct serialized envelope of this session, on GET and SSE alike. A client applies a payload only if its revision is >= the one it holds. Always serialized by a server implementing the amendment; absent from an older one."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub revision: ::std::option::Option<::std::num::NonZeroU64>,
     #[doc = "Amendment 53 (#1001): the Steam app whose library this session mounts, null otherwise. Always serialized. While that session is live, every launch of that app's family is 409 home_in_use. A client may mark that family in use."]
     pub shared_home_app_id: ::std::option::Option<::uuid::Uuid>,
     pub started_at: ::std::option::Option<::chrono::DateTime<::chrono::offset::Utc>>,
     pub state: SessionState,
     pub state_detail: ::std::option::Option<::std::string::String>,
-    #[doc = "Amendment 24 (#516). Why the control plane stopped the session, from a closed set: \"entitlement_revoked\" - the owner lost access to the app (amendment 23). Null for a live or failed session and for every other stop. Names no actor and no entitlement row. Always serialized; a client treats an unrecognised value as null."]
+    #[doc = "Amendment 24 (#516). Why the control plane stopped the session, from a closed set: \"entitlement_revoked\" - the owner lost access to the app (amendment 23). Null for a live or failed session and for every other stop. Names no actor and no entitlement row. Always serialized; a client treats an unrecognised value as null. Deprecated by amendment 108 in favour of end_reason; kept and still served."]
     pub stop_reason: ::std::option::Option<AdminSessionStopReason>,
     pub stream: Stream,
     #[doc = "UI-P4: the RUNG this launch resolved to (e.g. \"1080p60-h264\"). Always serialized; null for every pre-UI-P4 session and for any legacy/tier/override/console launch. profile_id answers \"what did the user pick\", this answers \"what did they get\" - and because a rung carries its own resolution, the two can legitimately disagree about width/height/fps/ bitrate. The `stream` block below is always the truth for the running session."]
@@ -2229,13 +2257,13 @@ impl AdminSession {
         Default::default()
     }
 }
-#[doc = "Steam game-exit lifecycle amendment (2026-08-02): coarse in-container application launch state last reported by the agent (agent-api.md session_metrics. app_launch_state, the normative definition). Read-only; there is no request field. OMITTED when the app image does not report launch state - absence means UNKNOWN, and a client must treat an absent field and an unrecognised value identically and fall back to transport-level readiness. A hint and a metric, never a session-state authority and never access control: `state` remains the only progress signal."]
+#[doc = "Steam game-exit lifecycle amendment (2026-08-02): coarse in-container application launch state last reported by the agent (agent-api.md session_metrics. app_launch_state, the normative definition). Read-only; there is no request field. OMITTED when the app image does not report launch state - absence means UNKNOWN, and a client must treat an absent field and an unrecognised value identically and fall back to transport-level readiness. A hint and a metric, never a session-state authority and never access control: `state` remains the only progress signal. Amendment 108: now served, from the agent's valid lifecycle snapshot, else from the last session_metrics value the control plane holds."]
 #[doc = r""]
 #[doc = r" <details><summary>JSON schema</summary>"]
 #[doc = r""]
 #[doc = r" ```json"]
 #[doc = "{"]
-#[doc = "  \"description\": \"Steam game-exit lifecycle amendment (2026-08-02): coarse in-container application launch state last reported by the agent (agent-api.md session_metrics. app_launch_state, the normative definition). Read-only; there is no request field. OMITTED when the app image does not report launch state - absence means UNKNOWN, and a client must treat an absent field and an unrecognised value identically and fall back to transport-level readiness. A hint and a metric, never a session-state authority and never access control: `state` remains the only progress signal.\","]
+#[doc = "  \"description\": \"Steam game-exit lifecycle amendment (2026-08-02): coarse in-container application launch state last reported by the agent (agent-api.md session_metrics. app_launch_state, the normative definition). Read-only; there is no request field. OMITTED when the app image does not report launch state - absence means UNKNOWN, and a client must treat an absent field and an unrecognised value identically and fall back to transport-level readiness. A hint and a metric, never a session-state authority and never access control: `state` remains the only progress signal. Amendment 108: now served, from the agent's valid lifecycle snapshot, else from the last session_metrics value the control plane holds.\","]
 #[doc = "  \"type\": \"string\","]
 #[doc = "  \"enum\": ["]
 #[doc = "    \"starting\","]
@@ -2309,6 +2337,153 @@ impl ::std::convert::TryFrom<&::std::string::String> for AdminSessionAppLaunchSt
     }
 }
 impl ::std::convert::TryFrom<::std::string::String> for AdminSessionAppLaunchState {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "Amendment 108. Why the session ended; null while live. Set from stopping (or the terminal transition when there is none), first writer wins. Supersedes stop_reason, which is deprecated but still served. An unknown value reads as other."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"Amendment 108. Why the session ended; null while live. Set from stopping (or the terminal transition when there is none), first writer wins. Supersedes stop_reason, which is deprecated but still served. An unknown value reads as other.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"enum\": ["]
+#[doc = "    \"user_stopped\","]
+#[doc = "    \"admin_stopped\","]
+#[doc = "    \"entitlement_revoked\","]
+#[doc = "    \"host_draining\","]
+#[doc = "    \"host_lost\","]
+#[doc = "    \"start_timed_out\","]
+#[doc = "    \"session_lost\","]
+#[doc = "    \"launch_failed\","]
+#[doc = "    \"signaling_failed\","]
+#[doc = "    \"stream_unsustainable\","]
+#[doc = "    \"game_exited\","]
+#[doc = "    \"app_exited\","]
+#[doc = "    \"idle_timeout\","]
+#[doc = "    \"client_disconnected\","]
+#[doc = "    \"agent_restarted\","]
+#[doc = "    \"other\""]
+#[doc = "  ]"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum AdminSessionEndReason {
+    #[serde(rename = "user_stopped")]
+    UserStopped,
+    #[serde(rename = "admin_stopped")]
+    AdminStopped,
+    #[serde(rename = "entitlement_revoked")]
+    EntitlementRevoked,
+    #[serde(rename = "host_draining")]
+    HostDraining,
+    #[serde(rename = "host_lost")]
+    HostLost,
+    #[serde(rename = "start_timed_out")]
+    StartTimedOut,
+    #[serde(rename = "session_lost")]
+    SessionLost,
+    #[serde(rename = "launch_failed")]
+    LaunchFailed,
+    #[serde(rename = "signaling_failed")]
+    SignalingFailed,
+    #[serde(rename = "stream_unsustainable")]
+    StreamUnsustainable,
+    #[serde(rename = "game_exited")]
+    GameExited,
+    #[serde(rename = "app_exited")]
+    AppExited,
+    #[serde(rename = "idle_timeout")]
+    IdleTimeout,
+    #[serde(rename = "client_disconnected")]
+    ClientDisconnected,
+    #[serde(rename = "agent_restarted")]
+    AgentRestarted,
+    #[serde(rename = "other")]
+    Other,
+    #[doc = r" A value this build does not know. Added by `scripts/codegen/postprocess-api.py` (POL-07)"]
+    #[doc = r" so an additive server release stays decodable; round-trips the original string."]
+    #[serde(untagged)]
+    Unknown(::std::string::String),
+}
+impl ::std::fmt::Display for AdminSessionEndReason {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self {
+            Self::UserStopped => f.write_str("user_stopped"),
+            Self::AdminStopped => f.write_str("admin_stopped"),
+            Self::EntitlementRevoked => f.write_str("entitlement_revoked"),
+            Self::HostDraining => f.write_str("host_draining"),
+            Self::HostLost => f.write_str("host_lost"),
+            Self::StartTimedOut => f.write_str("start_timed_out"),
+            Self::SessionLost => f.write_str("session_lost"),
+            Self::LaunchFailed => f.write_str("launch_failed"),
+            Self::SignalingFailed => f.write_str("signaling_failed"),
+            Self::StreamUnsustainable => f.write_str("stream_unsustainable"),
+            Self::GameExited => f.write_str("game_exited"),
+            Self::AppExited => f.write_str("app_exited"),
+            Self::IdleTimeout => f.write_str("idle_timeout"),
+            Self::ClientDisconnected => f.write_str("client_disconnected"),
+            Self::AgentRestarted => f.write_str("agent_restarted"),
+            Self::Other => f.write_str("other"),
+            Self::Unknown(value) => f.write_str(value),
+        }
+    }
+}
+impl ::std::str::FromStr for AdminSessionEndReason {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "user_stopped" => Ok(Self::UserStopped),
+            "admin_stopped" => Ok(Self::AdminStopped),
+            "entitlement_revoked" => Ok(Self::EntitlementRevoked),
+            "host_draining" => Ok(Self::HostDraining),
+            "host_lost" => Ok(Self::HostLost),
+            "start_timed_out" => Ok(Self::StartTimedOut),
+            "session_lost" => Ok(Self::SessionLost),
+            "launch_failed" => Ok(Self::LaunchFailed),
+            "signaling_failed" => Ok(Self::SignalingFailed),
+            "stream_unsustainable" => Ok(Self::StreamUnsustainable),
+            "game_exited" => Ok(Self::GameExited),
+            "app_exited" => Ok(Self::AppExited),
+            "idle_timeout" => Ok(Self::IdleTimeout),
+            "client_disconnected" => Ok(Self::ClientDisconnected),
+            "agent_restarted" => Ok(Self::AgentRestarted),
+            "other" => Ok(Self::Other),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for AdminSessionEndReason {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for AdminSessionEndReason {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for AdminSessionEndReason {
     type Error = self::error::ConversionError;
     fn try_from(
         value: ::std::string::String,
@@ -2495,13 +2670,218 @@ impl ::std::convert::TryFrom<::std::string::String> for AdminSessionKind {
         value.parse()
     }
 }
-#[doc = "Amendment 24 (#516). Why the control plane stopped the session, from a closed set: \"entitlement_revoked\" - the owner lost access to the app (amendment 23). Null for a live or failed session and for every other stop. Names no actor and no entitlement row. Always serialized; a client treats an unrecognised value as null."]
+#[doc = "Amendment 108. queued (pending), assigned, preparing (starting), booting (running, not yet ready_to_reveal), ready (running and ready_to_reveal; the last phase: the server grants permission to show the stream, it does not observe presentation). Each generation starts at booting. Null once stopping or terminal, and on a parked session. An unknown value reads as other."]
 #[doc = r""]
 #[doc = r" <details><summary>JSON schema</summary>"]
 #[doc = r""]
 #[doc = r" ```json"]
 #[doc = "{"]
-#[doc = "  \"description\": \"Amendment 24 (#516). Why the control plane stopped the session, from a closed set: \\\"entitlement_revoked\\\" - the owner lost access to the app (amendment 23). Null for a live or failed session and for every other stop. Names no actor and no entitlement row. Always serialized; a client treats an unrecognised value as null.\","]
+#[doc = "  \"description\": \"Amendment 108. queued (pending), assigned, preparing (starting), booting (running, not yet ready_to_reveal), ready (running and ready_to_reveal; the last phase: the server grants permission to show the stream, it does not observe presentation). Each generation starts at booting. Null once stopping or terminal, and on a parked session. An unknown value reads as other.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"enum\": ["]
+#[doc = "    \"queued\","]
+#[doc = "    \"assigned\","]
+#[doc = "    \"preparing\","]
+#[doc = "    \"booting\","]
+#[doc = "    \"ready\","]
+#[doc = "    \"other\""]
+#[doc = "  ]"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum AdminSessionLaunchPhase {
+    #[serde(rename = "queued")]
+    Queued,
+    #[serde(rename = "assigned")]
+    Assigned,
+    #[serde(rename = "preparing")]
+    Preparing,
+    #[serde(rename = "booting")]
+    Booting,
+    #[serde(rename = "ready")]
+    Ready,
+    #[serde(rename = "other")]
+    Other,
+    #[doc = r" A value this build does not know. Added by `scripts/codegen/postprocess-api.py` (POL-07)"]
+    #[doc = r" so an additive server release stays decodable; round-trips the original string."]
+    #[serde(untagged)]
+    Unknown(::std::string::String),
+}
+impl ::std::fmt::Display for AdminSessionLaunchPhase {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self {
+            Self::Queued => f.write_str("queued"),
+            Self::Assigned => f.write_str("assigned"),
+            Self::Preparing => f.write_str("preparing"),
+            Self::Booting => f.write_str("booting"),
+            Self::Ready => f.write_str("ready"),
+            Self::Other => f.write_str("other"),
+            Self::Unknown(value) => f.write_str(value),
+        }
+    }
+}
+impl ::std::str::FromStr for AdminSessionLaunchPhase {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "queued" => Ok(Self::Queued),
+            "assigned" => Ok(Self::Assigned),
+            "preparing" => Ok(Self::Preparing),
+            "booting" => Ok(Self::Booting),
+            "ready" => Ok(Self::Ready),
+            "other" => Ok(Self::Other),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for AdminSessionLaunchPhase {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for AdminSessionLaunchPhase {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for AdminSessionLaunchPhase {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "Amendment 108. Why the current generation was revealed; null while ready_to_reveal is false. An unknown value reads as other."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"Amendment 108. Why the current generation was revealed; null while ready_to_reveal is false. An unknown value reads as other.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"enum\": ["]
+#[doc = "    \"app_drawn\","]
+#[doc = "    \"needs_user\","]
+#[doc = "    \"reveal_cap\","]
+#[doc = "    \"swap_budget\","]
+#[doc = "    \"no_launch_helper\","]
+#[doc = "    \"deadline\","]
+#[doc = "    \"legacy\","]
+#[doc = "    \"other\""]
+#[doc = "  ]"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum AdminSessionRevealReason {
+    #[serde(rename = "app_drawn")]
+    AppDrawn,
+    #[serde(rename = "needs_user")]
+    NeedsUser,
+    #[serde(rename = "reveal_cap")]
+    RevealCap,
+    #[serde(rename = "swap_budget")]
+    SwapBudget,
+    #[serde(rename = "no_launch_helper")]
+    NoLaunchHelper,
+    #[serde(rename = "deadline")]
+    Deadline,
+    #[serde(rename = "legacy")]
+    Legacy,
+    #[serde(rename = "other")]
+    Other,
+    #[doc = r" A value this build does not know. Added by `scripts/codegen/postprocess-api.py` (POL-07)"]
+    #[doc = r" so an additive server release stays decodable; round-trips the original string."]
+    #[serde(untagged)]
+    Unknown(::std::string::String),
+}
+impl ::std::fmt::Display for AdminSessionRevealReason {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self {
+            Self::AppDrawn => f.write_str("app_drawn"),
+            Self::NeedsUser => f.write_str("needs_user"),
+            Self::RevealCap => f.write_str("reveal_cap"),
+            Self::SwapBudget => f.write_str("swap_budget"),
+            Self::NoLaunchHelper => f.write_str("no_launch_helper"),
+            Self::Deadline => f.write_str("deadline"),
+            Self::Legacy => f.write_str("legacy"),
+            Self::Other => f.write_str("other"),
+            Self::Unknown(value) => f.write_str(value),
+        }
+    }
+}
+impl ::std::str::FromStr for AdminSessionRevealReason {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "app_drawn" => Ok(Self::AppDrawn),
+            "needs_user" => Ok(Self::NeedsUser),
+            "reveal_cap" => Ok(Self::RevealCap),
+            "swap_budget" => Ok(Self::SwapBudget),
+            "no_launch_helper" => Ok(Self::NoLaunchHelper),
+            "deadline" => Ok(Self::Deadline),
+            "legacy" => Ok(Self::Legacy),
+            "other" => Ok(Self::Other),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for AdminSessionRevealReason {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for AdminSessionRevealReason {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for AdminSessionRevealReason {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "Amendment 24 (#516). Why the control plane stopped the session, from a closed set: \"entitlement_revoked\" - the owner lost access to the app (amendment 23). Null for a live or failed session and for every other stop. Names no actor and no entitlement row. Always serialized; a client treats an unrecognised value as null. Deprecated by amendment 108 in favour of end_reason; kept and still served."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"Amendment 24 (#516). Why the control plane stopped the session, from a closed set: \\\"entitlement_revoked\\\" - the owner lost access to the app (amendment 23). Null for a live or failed session and for every other stop. Names no actor and no entitlement row. Always serialized; a client treats an unrecognised value as null. Deprecated by amendment 108 in favour of end_reason; kept and still served.\","]
+#[doc = "  \"deprecated\": true,"]
 #[doc = "  \"type\": \"string\","]
 #[doc = "  \"enum\": ["]
 #[doc = "    \"entitlement_revoked\""]
@@ -6007,6 +6387,10 @@ impl ::std::convert::TryFrom<::std::string::String> for ApplyRunState {
 #[doc = "      \"description\": \"Amendment 63 (accreleus/quasar#1035), additive. A WebTransport session's counterpart of rvfc_capture_to_display_ms: the agent's capture_us (transport-webtransport.md Clocks) to the moment the client hands the frame to its presenter, in ms, median over a rolling ring of up to 600 frames, compared on the agent's clock through the control-stream ping/pong offset. Absent until that offset is stable. It ends at present submission, not display scan-out, and is not RVFC-qualified. A WebRTC session never posts it.\","]
 #[doc = "      \"type\": \"number\""]
 #[doc = "    },"]
+#[doc = "    \"wt_decode_errors\": {"]
+#[doc = "      \"description\": \"Amendment 100 (accreleus/quasar#1674), additive. CUMULATIVE for the page view: video decoder failures a WebTransport client recovered from (by replacing the decoder) or ended on, each decoder counted once however many errors it raised. Absent on a PyroWave-only session and never posted by a WebRTC session.\","]
+#[doc = "      \"type\": \"integer\""]
+#[doc = "    },"]
 #[doc = "    \"wt_fec_repaired\": {"]
 #[doc = "      \"description\": \"Amendment 85 (accreleus/quasar#1302), additive. CUMULATIVE for the page view, accumulated like packets_lost (each connection's count is added, so a reconnect never resets it): video fragments a WebTransport client rebuilt from FEC repair datagrams. A rebuilt fragment is never NACKed, so it is not in packets_lost; packets_lost + wt_fec_repaired is the video fragments the path lost. Posted only while FEC is negotiated; never posted by a WebRTC session.\","]
 #[doc = "      \"type\": \"integer\""]
@@ -6137,6 +6521,9 @@ pub struct BrowserMetrics {
     #[doc = "Amendment 63 (accreleus/quasar#1035), additive. A WebTransport session's counterpart of rvfc_capture_to_display_ms: the agent's capture_us (transport-webtransport.md Clocks) to the moment the client hands the frame to its presenter, in ms, median over a rolling ring of up to 600 frames, compared on the agent's clock through the control-stream ping/pong offset. Absent until that offset is stable. It ends at present submission, not display scan-out, and is not RVFC-qualified. A WebRTC session never posts it."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub wt_capture_to_present_ms: ::std::option::Option<f64>,
+    #[doc = "Amendment 100 (accreleus/quasar#1674), additive. CUMULATIVE for the page view: video decoder failures a WebTransport client recovered from (by replacing the decoder) or ended on, each decoder counted once however many errors it raised. Absent on a PyroWave-only session and never posted by a WebRTC session."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub wt_decode_errors: ::std::option::Option<i64>,
     #[doc = "Amendment 85 (accreleus/quasar#1302), additive. CUMULATIVE for the page view, accumulated like packets_lost (each connection's count is added, so a reconnect never resets it): video fragments a WebTransport client rebuilt from FEC repair datagrams. A rebuilt fragment is never NACKed, so it is not in packets_lost; packets_lost + wt_fec_repaired is the video fragments the path lost. Posted only while FEC is negotiated; never posted by a WebRTC session."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub wt_fec_repaired: ::std::option::Option<i64>,
@@ -6189,6 +6576,7 @@ impl ::std::default::Default for BrowserMetrics {
             wt_audio_target_ms: Default::default(),
             wt_audio_underruns: Default::default(),
             wt_capture_to_present_ms: Default::default(),
+            wt_decode_errors: Default::default(),
             wt_fec_repaired: Default::default(),
             wt_keyframe_requests: Default::default(),
         }
@@ -10876,6 +11264,1996 @@ impl Device {
         Default::default()
     }
 }
+#[doc = "A pairing as its starting screen sees it. The device and contest fields are as the phones state them, unverified, and a client labels them so."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"A pairing as its starting screen sees it. The device and contest fields are as the phones state them, unverified, and a client labels them so.\","]
+#[doc = "  \"type\": \"object\","]
+#[doc = "  \"required\": ["]
+#[doc = "    \"account_username\","]
+#[doc = "    \"contest\","]
+#[doc = "    \"denied_reason\","]
+#[doc = "    \"device\","]
+#[doc = "    \"expires_at\","]
+#[doc = "    \"id\","]
+#[doc = "    \"interval\","]
+#[doc = "    \"issued_device_id\","]
+#[doc = "    \"match_attempts_left\","]
+#[doc = "    \"state\""]
+#[doc = "  ],"]
+#[doc = "  \"properties\": {"]
+#[doc = "    \"account_username\": {"]
+#[doc = "      \"description\": \"The owner, whose account the phone would be signed into.\","]
+#[doc = "      \"type\": \"string\""]
+#[doc = "    },"]
+#[doc = "    \"contest\": {"]
+#[doc = "      \"description\": \"Null unless a second redeem of the same secret happened.\","]
+#[doc = "      \"type\": ["]
+#[doc = "        \"object\","]
+#[doc = "        \"null\""]
+#[doc = "      ],"]
+#[doc = "      \"required\": ["]
+#[doc = "        \"contested_at\","]
+#[doc = "        \"requested_ip\","]
+#[doc = "        \"stated_device_name\","]
+#[doc = "        \"stated_platform\""]
+#[doc = "      ],"]
+#[doc = "      \"properties\": {"]
+#[doc = "        \"contested_at\": {"]
+#[doc = "          \"type\": \"string\","]
+#[doc = "          \"format\": \"date-time\""]
+#[doc = "        },"]
+#[doc = "        \"requested_ip\": {"]
+#[doc = "          \"type\": \"string\""]
+#[doc = "        },"]
+#[doc = "        \"stated_device_name\": {"]
+#[doc = "          \"type\": \"string\""]
+#[doc = "        },"]
+#[doc = "        \"stated_platform\": {"]
+#[doc = "          \"type\": \"string\""]
+#[doc = "        }"]
+#[doc = "      }"]
+#[doc = "    },"]
+#[doc = "    \"denied_reason\": {"]
+#[doc = "      \"type\": ["]
+#[doc = "        \"string\","]
+#[doc = "        \"null\""]
+#[doc = "      ],"]
+#[doc = "      \"enum\": ["]
+#[doc = "        \"owner\","]
+#[doc = "        \"contested\","]
+#[doc = "        \"match_failed\","]
+#[doc = "        \"account_disabled\","]
+#[doc = "        null"]
+#[doc = "      ]"]
+#[doc = "    },"]
+#[doc = "    \"device\": {"]
+#[doc = "      \"description\": \"Null until a redeem. Never carries the match code.\","]
+#[doc = "      \"type\": ["]
+#[doc = "        \"object\","]
+#[doc = "        \"null\""]
+#[doc = "      ],"]
+#[doc = "      \"required\": ["]
+#[doc = "        \"redeemed_at\","]
+#[doc = "        \"requested_ip\","]
+#[doc = "        \"stated_client_version\","]
+#[doc = "        \"stated_device_name\","]
+#[doc = "        \"stated_platform\""]
+#[doc = "      ],"]
+#[doc = "      \"properties\": {"]
+#[doc = "        \"redeemed_at\": {"]
+#[doc = "          \"type\": \"string\","]
+#[doc = "          \"format\": \"date-time\""]
+#[doc = "        },"]
+#[doc = "        \"requested_ip\": {"]
+#[doc = "          \"description\": \"e.g. 198.51.100.23\","]
+#[doc = "          \"type\": \"string\""]
+#[doc = "        },"]
+#[doc = "        \"stated_client_version\": {"]
+#[doc = "          \"type\": ["]
+#[doc = "            \"string\","]
+#[doc = "            \"null\""]
+#[doc = "          ]"]
+#[doc = "        },"]
+#[doc = "        \"stated_device_name\": {"]
+#[doc = "          \"type\": \"string\""]
+#[doc = "        },"]
+#[doc = "        \"stated_platform\": {"]
+#[doc = "          \"type\": \"string\""]
+#[doc = "        }"]
+#[doc = "      }"]
+#[doc = "    },"]
+#[doc = "    \"expires_at\": {"]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"format\": \"date-time\""]
+#[doc = "    },"]
+#[doc = "    \"id\": {"]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"format\": \"uuid\""]
+#[doc = "    },"]
+#[doc = "    \"interval\": {"]
+#[doc = "      \"description\": \"Seconds between screen polls. 2.\","]
+#[doc = "      \"type\": \"integer\""]
+#[doc = "    },"]
+#[doc = "    \"issued_device_id\": {"]
+#[doc = "      \"description\": \"The user_devices row the token was bound to, once issued; for a Revoke via DELETE /v1/me/devices/{id}.\","]
+#[doc = "      \"type\": ["]
+#[doc = "        \"string\","]
+#[doc = "        \"null\""]
+#[doc = "      ],"]
+#[doc = "      \"format\": \"uuid\""]
+#[doc = "    },"]
+#[doc = "    \"match_attempts_left\": {"]
+#[doc = "      \"description\": \"Wrong match codes approve still accepts before it denies the pairing.\","]
+#[doc = "      \"type\": \"integer\","]
+#[doc = "      \"maximum\": 3.0,"]
+#[doc = "      \"minimum\": 0.0"]
+#[doc = "    },"]
+#[doc = "    \"state\": {"]
+#[doc = "      \"description\": \"Effective state; a live row past expires_at reads expired.\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"enum\": ["]
+#[doc = "        \"pending\","]
+#[doc = "        \"redeemed\","]
+#[doc = "        \"approved\","]
+#[doc = "        \"denied\","]
+#[doc = "        \"expired\","]
+#[doc = "        \"issued\""]
+#[doc = "      ]"]
+#[doc = "    }"]
+#[doc = "  }"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct DevicePairing {
+    #[doc = "The owner, whose account the phone would be signed into."]
+    pub account_username: ::std::string::String,
+    #[doc = "Null unless a second redeem of the same secret happened."]
+    pub contest: ::std::option::Option<DevicePairingContest>,
+    pub denied_reason: ::std::option::Option<DevicePairingDeniedReason>,
+    #[doc = "Null until a redeem. Never carries the match code."]
+    pub device: ::std::option::Option<DevicePairingDevice>,
+    pub expires_at: ::chrono::DateTime<::chrono::offset::Utc>,
+    pub id: ::uuid::Uuid,
+    #[doc = "Seconds between screen polls. 2."]
+    pub interval: i64,
+    #[doc = "The user_devices row the token was bound to, once issued; for a Revoke via DELETE /v1/me/devices/{id}."]
+    pub issued_device_id: ::std::option::Option<::uuid::Uuid>,
+    #[doc = "Wrong match codes approve still accepts before it denies the pairing."]
+    pub match_attempts_left: i64,
+    #[doc = "Effective state; a live row past expires_at reads expired."]
+    pub state: DevicePairingState,
+}
+impl DevicePairing {
+    pub fn builder() -> builder::DevicePairing {
+        Default::default()
+    }
+}
+#[doc = "`DevicePairingApproveRequest`"]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"type\": \"object\","]
+#[doc = "  \"required\": ["]
+#[doc = "    \"match_code\""]
+#[doc = "  ],"]
+#[doc = "  \"properties\": {"]
+#[doc = "    \"match_code\": {"]
+#[doc = "      \"description\": \"The 4 digits the redeemed phone shows, typed by the owner.\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"pattern\": \"^[0-9]{4}$\""]
+#[doc = "    }"]
+#[doc = "  }"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct DevicePairingApproveRequest {
+    #[doc = "The 4 digits the redeemed phone shows, typed by the owner."]
+    pub match_code: DevicePairingApproveRequestMatchCode,
+}
+impl DevicePairingApproveRequest {
+    pub fn builder() -> builder::DevicePairingApproveRequest {
+        Default::default()
+    }
+}
+#[doc = "The 4 digits the redeemed phone shows, typed by the owner."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"The 4 digits the redeemed phone shows, typed by the owner.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"pattern\": \"^[0-9]{4}$\""]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct DevicePairingApproveRequestMatchCode(::std::string::String);
+impl ::std::ops::Deref for DevicePairingApproveRequestMatchCode {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<DevicePairingApproveRequestMatchCode> for ::std::string::String {
+    fn from(value: DevicePairingApproveRequestMatchCode) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for DevicePairingApproveRequestMatchCode {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
+            ::std::sync::LazyLock::new(|| ::regress::Regex::new("^[0-9]{4}$").unwrap());
+        if PATTERN.find(value).is_none() {
+            return Err("doesn't match pattern \"^[0-9]{4}$\"".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for DevicePairingApproveRequestMatchCode {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for DevicePairingApproveRequestMatchCode {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for DevicePairingApproveRequestMatchCode {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for DevicePairingApproveRequestMatchCode {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "Null unless a second redeem of the same secret happened."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"Null unless a second redeem of the same secret happened.\","]
+#[doc = "  \"type\": \"object\","]
+#[doc = "  \"required\": ["]
+#[doc = "    \"contested_at\","]
+#[doc = "    \"requested_ip\","]
+#[doc = "    \"stated_device_name\","]
+#[doc = "    \"stated_platform\""]
+#[doc = "  ],"]
+#[doc = "  \"properties\": {"]
+#[doc = "    \"contested_at\": {"]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"format\": \"date-time\""]
+#[doc = "    },"]
+#[doc = "    \"requested_ip\": {"]
+#[doc = "      \"type\": \"string\""]
+#[doc = "    },"]
+#[doc = "    \"stated_device_name\": {"]
+#[doc = "      \"type\": \"string\""]
+#[doc = "    },"]
+#[doc = "    \"stated_platform\": {"]
+#[doc = "      \"type\": \"string\""]
+#[doc = "    }"]
+#[doc = "  }"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct DevicePairingContest {
+    pub contested_at: ::chrono::DateTime<::chrono::offset::Utc>,
+    pub requested_ip: ::std::string::String,
+    pub stated_device_name: ::std::string::String,
+    pub stated_platform: ::std::string::String,
+}
+impl DevicePairingContest {
+    pub fn builder() -> builder::DevicePairingContest {
+        Default::default()
+    }
+}
+#[doc = "`DevicePairingDeniedReason`"]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"enum\": ["]
+#[doc = "    \"owner\","]
+#[doc = "    \"contested\","]
+#[doc = "    \"match_failed\","]
+#[doc = "    \"account_disabled\""]
+#[doc = "  ]"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum DevicePairingDeniedReason {
+    #[serde(rename = "owner")]
+    Owner,
+    #[serde(rename = "contested")]
+    Contested,
+    #[serde(rename = "match_failed")]
+    MatchFailed,
+    #[serde(rename = "account_disabled")]
+    AccountDisabled,
+    #[doc = r" A value this build does not know. Added by `scripts/codegen/postprocess-api.py` (POL-07)"]
+    #[doc = r" so an additive server release stays decodable; round-trips the original string."]
+    #[serde(untagged)]
+    Unknown(::std::string::String),
+}
+impl ::std::fmt::Display for DevicePairingDeniedReason {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self {
+            Self::Owner => f.write_str("owner"),
+            Self::Contested => f.write_str("contested"),
+            Self::MatchFailed => f.write_str("match_failed"),
+            Self::AccountDisabled => f.write_str("account_disabled"),
+            Self::Unknown(value) => f.write_str(value),
+        }
+    }
+}
+impl ::std::str::FromStr for DevicePairingDeniedReason {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "owner" => Ok(Self::Owner),
+            "contested" => Ok(Self::Contested),
+            "match_failed" => Ok(Self::MatchFailed),
+            "account_disabled" => Ok(Self::AccountDisabled),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for DevicePairingDeniedReason {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for DevicePairingDeniedReason {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for DevicePairingDeniedReason {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "Null until a redeem. Never carries the match code."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"Null until a redeem. Never carries the match code.\","]
+#[doc = "  \"type\": \"object\","]
+#[doc = "  \"required\": ["]
+#[doc = "    \"redeemed_at\","]
+#[doc = "    \"requested_ip\","]
+#[doc = "    \"stated_client_version\","]
+#[doc = "    \"stated_device_name\","]
+#[doc = "    \"stated_platform\""]
+#[doc = "  ],"]
+#[doc = "  \"properties\": {"]
+#[doc = "    \"redeemed_at\": {"]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"format\": \"date-time\""]
+#[doc = "    },"]
+#[doc = "    \"requested_ip\": {"]
+#[doc = "      \"description\": \"e.g. 198.51.100.23\","]
+#[doc = "      \"type\": \"string\""]
+#[doc = "    },"]
+#[doc = "    \"stated_client_version\": {"]
+#[doc = "      \"type\": ["]
+#[doc = "        \"string\","]
+#[doc = "        \"null\""]
+#[doc = "      ]"]
+#[doc = "    },"]
+#[doc = "    \"stated_device_name\": {"]
+#[doc = "      \"type\": \"string\""]
+#[doc = "    },"]
+#[doc = "    \"stated_platform\": {"]
+#[doc = "      \"type\": \"string\""]
+#[doc = "    }"]
+#[doc = "  }"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct DevicePairingDevice {
+    pub redeemed_at: ::chrono::DateTime<::chrono::offset::Utc>,
+    #[doc = "e.g. 198.51.100.23"]
+    pub requested_ip: ::std::string::String,
+    pub stated_client_version: ::std::option::Option<::std::string::String>,
+    pub stated_device_name: ::std::string::String,
+    pub stated_platform: ::std::string::String,
+}
+impl DevicePairingDevice {
+    pub fn builder() -> builder::DevicePairingDevice {
+        Default::default()
+    }
+}
+#[doc = "The standard error envelope; on match_code_mismatch, attempts_left is a top-level sibling of error."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"The standard error envelope; on match_code_mismatch, attempts_left is a top-level sibling of error.\","]
+#[doc = "  \"type\": \"object\","]
+#[doc = "  \"required\": ["]
+#[doc = "    \"error\""]
+#[doc = "  ],"]
+#[doc = "  \"properties\": {"]
+#[doc = "    \"attempts_left\": {"]
+#[doc = "      \"description\": \"Present on match_code_mismatch only; 0 means the pairing is now denied (match_failed).\","]
+#[doc = "      \"type\": \"integer\","]
+#[doc = "      \"maximum\": 2.0,"]
+#[doc = "      \"minimum\": 0.0"]
+#[doc = "    },"]
+#[doc = "    \"error\": {"]
+#[doc = "      \"$ref\": \"#/$defs/Error\""]
+#[doc = "    }"]
+#[doc = "  }"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct DevicePairingMatchError {
+    #[doc = "Present on match_code_mismatch only; 0 means the pairing is now denied (match_failed)."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub attempts_left: ::std::option::Option<i64>,
+    pub error: Error,
+}
+impl DevicePairingMatchError {
+    pub fn builder() -> builder::DevicePairingMatchError {
+        Default::default()
+    }
+}
+#[doc = "`DevicePairingQr`"]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"type\": \"object\","]
+#[doc = "  \"required\": ["]
+#[doc = "    \"expires_at\","]
+#[doc = "    \"url\""]
+#[doc = "  ],"]
+#[doc = "  \"properties\": {"]
+#[doc = "    \"expires_at\": {"]
+#[doc = "      \"description\": \"When this secret stops redeeming: 60 s after issue, capped at the pairing's expires_at.\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"format\": \"date-time\""]
+#[doc = "    },"]
+#[doc = "    \"url\": {"]
+#[doc = "      \"description\": \"The QR payload. <base> is an https origin with no path (PUBLIC_BASE_URL's scheme, host and port, else https:// + forwarded host or Host); the 256-bit pairing secret rides in the fragment, which no request carries. Example: https://quasar.example.com/app/device-pair#pair=<43 chars>\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"format\": \"uri\","]
+#[doc = "      \"pattern\": \"^https://[^/?#]+/app/device-pair#pair=[A-Za-z0-9_-]{43}$\""]
+#[doc = "    }"]
+#[doc = "  }"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct DevicePairingQr {
+    #[doc = "When this secret stops redeeming: 60 s after issue, capped at the pairing's expires_at."]
+    pub expires_at: ::chrono::DateTime<::chrono::offset::Utc>,
+    #[doc = "The QR payload. <base> is an https origin with no path (PUBLIC_BASE_URL's scheme, host and port, else https:// + forwarded host or Host); the 256-bit pairing secret rides in the fragment, which no request carries. Example: https://quasar.example.com/app/device-pair#pair=<43 chars>"]
+    pub url: DevicePairingQrUrl,
+}
+impl DevicePairingQr {
+    pub fn builder() -> builder::DevicePairingQr {
+        Default::default()
+    }
+}
+#[doc = "The QR payload. <base> is an https origin with no path (PUBLIC_BASE_URL's scheme, host and port, else https:// + forwarded host or Host); the 256-bit pairing secret rides in the fragment, which no request carries. Example: https://quasar.example.com/app/device-pair#pair=<43 chars>"]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"The QR payload. <base> is an https origin with no path (PUBLIC_BASE_URL's scheme, host and port, else https:// + forwarded host or Host); the 256-bit pairing secret rides in the fragment, which no request carries. Example: https://quasar.example.com/app/device-pair#pair=<43 chars>\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"format\": \"uri\","]
+#[doc = "  \"pattern\": \"^https://[^/?#]+/app/device-pair#pair=[A-Za-z0-9_-]{43}$\""]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct DevicePairingQrUrl(::std::string::String);
+impl ::std::ops::Deref for DevicePairingQrUrl {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<DevicePairingQrUrl> for ::std::string::String {
+    fn from(value: DevicePairingQrUrl) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for DevicePairingQrUrl {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
+            ::std::sync::LazyLock::new(|| {
+                ::regress::Regex::new("^https://[^/?#]+/app/device-pair#pair=[A-Za-z0-9_-]{43}$")
+                    .unwrap()
+            });
+        if PATTERN.find(value).is_none() {
+            return Err ("doesn't match pattern \"^https://[^/?#]+/app/device-pair#pair=[A-Za-z0-9_-]{43}$\"" . into ()) ;
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for DevicePairingQrUrl {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for DevicePairingQrUrl {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for DevicePairingQrUrl {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for DevicePairingQrUrl {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "`DevicePairingRedeemRequest`"]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"type\": \"object\","]
+#[doc = "  \"required\": ["]
+#[doc = "    \"device_key\","]
+#[doc = "    \"device_name\","]
+#[doc = "    \"pairing_secret\","]
+#[doc = "    \"platform\""]
+#[doc = "  ],"]
+#[doc = "  \"properties\": {"]
+#[doc = "    \"client_version\": {"]
+#[doc = "      \"description\": \"Optional; strict MAJOR.MINOR.PATCH, else 400; gated against the floor as at login.\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"pattern\": \"^[0-9]{1,9}\\\\.[0-9]{1,9}\\\\.[0-9]{1,9}$\""]
+#[doc = "    },"]
+#[doc = "    \"contract_version\": {"]
+#[doc = "      \"description\": \"Optional, as at login (P9-01).\","]
+#[doc = "      \"type\": \"string\""]
+#[doc = "    },"]
+#[doc = "    \"device_key\": {"]
+#[doc = "      \"description\": \"As amendment 102's start.\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"maxLength\": 128,"]
+#[doc = "      \"minLength\": 1"]
+#[doc = "    },"]
+#[doc = "    \"device_name\": {"]
+#[doc = "      \"description\": \"As the phone states it; unverified. Trimmed; no character of Unicode category Cc, Cf, Zl, Zp, Co or Cn.\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"maxLength\": 64,"]
+#[doc = "      \"minLength\": 1"]
+#[doc = "    },"]
+#[doc = "    \"pairing_secret\": {"]
+#[doc = "      \"description\": \"From the QR URL's fragment (pair=).\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"pattern\": \"^[A-Za-z0-9_-]{43}$\""]
+#[doc = "    },"]
+#[doc = "    \"platform\": {"]
+#[doc = "      \"description\": \"As the phone states it; unverified, e.g. ios.\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"pattern\": \"^[a-z0-9._-]{1,32}$\""]
+#[doc = "    }"]
+#[doc = "  }"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct DevicePairingRedeemRequest {
+    #[doc = "Optional; strict MAJOR.MINOR.PATCH, else 400; gated against the floor as at login."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub client_version: ::std::option::Option<DevicePairingRedeemRequestClientVersion>,
+    #[doc = "Optional, as at login (P9-01)."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub contract_version: ::std::option::Option<::std::string::String>,
+    #[doc = "As amendment 102's start."]
+    pub device_key: DevicePairingRedeemRequestDeviceKey,
+    #[doc = "As the phone states it; unverified. Trimmed; no character of Unicode category Cc, Cf, Zl, Zp, Co or Cn."]
+    pub device_name: DevicePairingRedeemRequestDeviceName,
+    #[doc = "From the QR URL's fragment (pair=)."]
+    pub pairing_secret: DevicePairingRedeemRequestPairingSecret,
+    #[doc = "As the phone states it; unverified, e.g. ios."]
+    pub platform: DevicePairingRedeemRequestPlatform,
+}
+impl DevicePairingRedeemRequest {
+    pub fn builder() -> builder::DevicePairingRedeemRequest {
+        Default::default()
+    }
+}
+#[doc = "Optional; strict MAJOR.MINOR.PATCH, else 400; gated against the floor as at login."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"Optional; strict MAJOR.MINOR.PATCH, else 400; gated against the floor as at login.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"pattern\": \"^[0-9]{1,9}\\\\.[0-9]{1,9}\\\\.[0-9]{1,9}$\""]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct DevicePairingRedeemRequestClientVersion(::std::string::String);
+impl ::std::ops::Deref for DevicePairingRedeemRequestClientVersion {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<DevicePairingRedeemRequestClientVersion> for ::std::string::String {
+    fn from(value: DevicePairingRedeemRequestClientVersion) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for DevicePairingRedeemRequestClientVersion {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
+            ::std::sync::LazyLock::new(|| {
+                ::regress::Regex::new("^[0-9]{1,9}\\.[0-9]{1,9}\\.[0-9]{1,9}$").unwrap()
+            });
+        if PATTERN.find(value).is_none() {
+            return Err("doesn't match pattern \"^[0-9]{1,9}\\.[0-9]{1,9}\\.[0-9]{1,9}$\"".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for DevicePairingRedeemRequestClientVersion {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for DevicePairingRedeemRequestClientVersion {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for DevicePairingRedeemRequestClientVersion {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for DevicePairingRedeemRequestClientVersion {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "As amendment 102's start."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"As amendment 102's start.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"maxLength\": 128,"]
+#[doc = "  \"minLength\": 1"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct DevicePairingRedeemRequestDeviceKey(::std::string::String);
+impl ::std::ops::Deref for DevicePairingRedeemRequestDeviceKey {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<DevicePairingRedeemRequestDeviceKey> for ::std::string::String {
+    fn from(value: DevicePairingRedeemRequestDeviceKey) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for DevicePairingRedeemRequestDeviceKey {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 128usize {
+            return Err("longer than 128 characters".into());
+        }
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for DevicePairingRedeemRequestDeviceKey {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for DevicePairingRedeemRequestDeviceKey {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for DevicePairingRedeemRequestDeviceKey {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for DevicePairingRedeemRequestDeviceKey {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "As the phone states it; unverified. Trimmed; no character of Unicode category Cc, Cf, Zl, Zp, Co or Cn."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"As the phone states it; unverified. Trimmed; no character of Unicode category Cc, Cf, Zl, Zp, Co or Cn.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"maxLength\": 64,"]
+#[doc = "  \"minLength\": 1"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct DevicePairingRedeemRequestDeviceName(::std::string::String);
+impl ::std::ops::Deref for DevicePairingRedeemRequestDeviceName {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<DevicePairingRedeemRequestDeviceName> for ::std::string::String {
+    fn from(value: DevicePairingRedeemRequestDeviceName) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for DevicePairingRedeemRequestDeviceName {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for DevicePairingRedeemRequestDeviceName {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for DevicePairingRedeemRequestDeviceName {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for DevicePairingRedeemRequestDeviceName {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for DevicePairingRedeemRequestDeviceName {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "From the QR URL's fragment (pair=)."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"From the QR URL's fragment (pair=).\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"pattern\": \"^[A-Za-z0-9_-]{43}$\""]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct DevicePairingRedeemRequestPairingSecret(::std::string::String);
+impl ::std::ops::Deref for DevicePairingRedeemRequestPairingSecret {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<DevicePairingRedeemRequestPairingSecret> for ::std::string::String {
+    fn from(value: DevicePairingRedeemRequestPairingSecret) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for DevicePairingRedeemRequestPairingSecret {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
+            ::std::sync::LazyLock::new(|| ::regress::Regex::new("^[A-Za-z0-9_-]{43}$").unwrap());
+        if PATTERN.find(value).is_none() {
+            return Err("doesn't match pattern \"^[A-Za-z0-9_-]{43}$\"".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for DevicePairingRedeemRequestPairingSecret {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for DevicePairingRedeemRequestPairingSecret {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for DevicePairingRedeemRequestPairingSecret {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for DevicePairingRedeemRequestPairingSecret {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "As the phone states it; unverified, e.g. ios."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"As the phone states it; unverified, e.g. ios.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"pattern\": \"^[a-z0-9._-]{1,32}$\""]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct DevicePairingRedeemRequestPlatform(::std::string::String);
+impl ::std::ops::Deref for DevicePairingRedeemRequestPlatform {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<DevicePairingRedeemRequestPlatform> for ::std::string::String {
+    fn from(value: DevicePairingRedeemRequestPlatform) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for DevicePairingRedeemRequestPlatform {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
+            ::std::sync::LazyLock::new(|| ::regress::Regex::new("^[a-z0-9._-]{1,32}$").unwrap());
+        if PATTERN.find(value).is_none() {
+            return Err("doesn't match pattern \"^[a-z0-9._-]{1,32}$\"".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for DevicePairingRedeemRequestPlatform {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for DevicePairingRedeemRequestPlatform {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for DevicePairingRedeemRequestPlatform {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for DevicePairingRedeemRequestPlatform {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "`DevicePairingRedeemResponse`"]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"type\": \"object\","]
+#[doc = "  \"required\": ["]
+#[doc = "    \"device_code\","]
+#[doc = "    \"expires_in\","]
+#[doc = "    \"interval\","]
+#[doc = "    \"match_code\""]
+#[doc = "  ],"]
+#[doc = "  \"properties\": {"]
+#[doc = "    \"device_code\": {"]
+#[doc = "      \"description\": \"The phone's secret for POST /v1/auth/device/token; amendment 102's custody rules.\","]
+#[doc = "      \"type\": \"string\""]
+#[doc = "    },"]
+#[doc = "    \"expires_in\": {"]
+#[doc = "      \"description\": \"Seconds until the pairing's expires_at.\","]
+#[doc = "      \"type\": \"integer\""]
+#[doc = "    },"]
+#[doc = "    \"interval\": {"]
+#[doc = "      \"description\": \"Least seconds between polls. 5.\","]
+#[doc = "      \"type\": \"integer\""]
+#[doc = "    },"]
+#[doc = "    \"match_code\": {"]
+#[doc = "      \"description\": \"The phone shows it; the owner types it into approve on the screen that showed the QR code.\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"pattern\": \"^[0-9]{4}$\""]
+#[doc = "    }"]
+#[doc = "  }"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct DevicePairingRedeemResponse {
+    #[doc = "The phone's secret for POST /v1/auth/device/token; amendment 102's custody rules."]
+    pub device_code: ::std::string::String,
+    #[doc = "Seconds until the pairing's expires_at."]
+    pub expires_in: i64,
+    #[doc = "Least seconds between polls. 5."]
+    pub interval: i64,
+    #[doc = "The phone shows it; the owner types it into approve on the screen that showed the QR code."]
+    pub match_code: DevicePairingRedeemResponseMatchCode,
+}
+impl DevicePairingRedeemResponse {
+    pub fn builder() -> builder::DevicePairingRedeemResponse {
+        Default::default()
+    }
+}
+#[doc = "The phone shows it; the owner types it into approve on the screen that showed the QR code."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"The phone shows it; the owner types it into approve on the screen that showed the QR code.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"pattern\": \"^[0-9]{4}$\""]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct DevicePairingRedeemResponseMatchCode(::std::string::String);
+impl ::std::ops::Deref for DevicePairingRedeemResponseMatchCode {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<DevicePairingRedeemResponseMatchCode> for ::std::string::String {
+    fn from(value: DevicePairingRedeemResponseMatchCode) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for DevicePairingRedeemResponseMatchCode {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
+            ::std::sync::LazyLock::new(|| ::regress::Regex::new("^[0-9]{4}$").unwrap());
+        if PATTERN.find(value).is_none() {
+            return Err("doesn't match pattern \"^[0-9]{4}$\"".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for DevicePairingRedeemResponseMatchCode {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for DevicePairingRedeemResponseMatchCode {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for DevicePairingRedeemResponseMatchCode {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for DevicePairingRedeemResponseMatchCode {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "Effective state; a live row past expires_at reads expired."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"Effective state; a live row past expires_at reads expired.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"enum\": ["]
+#[doc = "    \"pending\","]
+#[doc = "    \"redeemed\","]
+#[doc = "    \"approved\","]
+#[doc = "    \"denied\","]
+#[doc = "    \"expired\","]
+#[doc = "    \"issued\""]
+#[doc = "  ]"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum DevicePairingState {
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "redeemed")]
+    Redeemed,
+    #[serde(rename = "approved")]
+    Approved,
+    #[serde(rename = "denied")]
+    Denied,
+    #[serde(rename = "expired")]
+    Expired,
+    #[serde(rename = "issued")]
+    Issued,
+    #[doc = r" A value this build does not know. Added by `scripts/codegen/postprocess-api.py` (POL-07)"]
+    #[doc = r" so an additive server release stays decodable; round-trips the original string."]
+    #[serde(untagged)]
+    Unknown(::std::string::String),
+}
+impl ::std::fmt::Display for DevicePairingState {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self {
+            Self::Pending => f.write_str("pending"),
+            Self::Redeemed => f.write_str("redeemed"),
+            Self::Approved => f.write_str("approved"),
+            Self::Denied => f.write_str("denied"),
+            Self::Expired => f.write_str("expired"),
+            Self::Issued => f.write_str("issued"),
+            Self::Unknown(value) => f.write_str(value),
+        }
+    }
+}
+impl ::std::str::FromStr for DevicePairingState {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "pending" => Ok(Self::Pending),
+            "redeemed" => Ok(Self::Redeemed),
+            "approved" => Ok(Self::Approved),
+            "denied" => Ok(Self::Denied),
+            "expired" => Ok(Self::Expired),
+            "issued" => Ok(Self::Issued),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for DevicePairingState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for DevicePairingState {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for DevicePairingState {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "A pending device sign-in, as look-up shows it. stated_* fields are as the device states them, unverified, and a client labels them so."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"A pending device sign-in, as look-up shows it. stated_* fields are as the device states them, unverified, and a client labels them so.\","]
+#[doc = "  \"type\": \"object\","]
+#[doc = "  \"required\": ["]
+#[doc = "    \"account_username\","]
+#[doc = "    \"expires_at\","]
+#[doc = "    \"requested_at\","]
+#[doc = "    \"requested_ip\","]
+#[doc = "    \"stated_client_version\","]
+#[doc = "    \"stated_device_name\","]
+#[doc = "    \"stated_platform\","]
+#[doc = "    \"user_code\""]
+#[doc = "  ],"]
+#[doc = "  \"properties\": {"]
+#[doc = "    \"account_username\": {"]
+#[doc = "      \"description\": \"The caller, whose account approving signs the device into; shown for shared phones.\","]
+#[doc = "      \"type\": \"string\""]
+#[doc = "    },"]
+#[doc = "    \"expires_at\": {"]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"format\": \"date-time\""]
+#[doc = "    },"]
+#[doc = "    \"requested_at\": {"]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"format\": \"date-time\""]
+#[doc = "    },"]
+#[doc = "    \"requested_ip\": {"]
+#[doc = "      \"description\": \"The start request's source address, IPv4 or IPv6, e.g. 203.0.113.7.\","]
+#[doc = "      \"type\": \"string\""]
+#[doc = "    },"]
+#[doc = "    \"stated_client_version\": {"]
+#[doc = "      \"type\": ["]
+#[doc = "        \"string\","]
+#[doc = "        \"null\""]
+#[doc = "      ]"]
+#[doc = "    },"]
+#[doc = "    \"stated_device_name\": {"]
+#[doc = "      \"type\": \"string\""]
+#[doc = "    },"]
+#[doc = "    \"stated_platform\": {"]
+#[doc = "      \"type\": \"string\""]
+#[doc = "    },"]
+#[doc = "    \"user_code\": {"]
+#[doc = "      \"description\": \"Hyphenated, BCDF-GHJK.\","]
+#[doc = "      \"type\": \"string\""]
+#[doc = "    }"]
+#[doc = "  }"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct DeviceSignIn {
+    #[doc = "The caller, whose account approving signs the device into; shown for shared phones."]
+    pub account_username: ::std::string::String,
+    pub expires_at: ::chrono::DateTime<::chrono::offset::Utc>,
+    pub requested_at: ::chrono::DateTime<::chrono::offset::Utc>,
+    #[doc = "The start request's source address, IPv4 or IPv6, e.g. 203.0.113.7."]
+    pub requested_ip: ::std::string::String,
+    pub stated_client_version: ::std::option::Option<::std::string::String>,
+    pub stated_device_name: ::std::string::String,
+    pub stated_platform: ::std::string::String,
+    #[doc = "Hyphenated, BCDF-GHJK."]
+    pub user_code: ::std::string::String,
+}
+impl DeviceSignIn {
+    pub fn builder() -> builder::DeviceSignIn {
+        Default::default()
+    }
+}
+#[doc = "The standard error envelope; on slow_down the new poll interval is a top-level sibling of error, as min_client_version is on a 426."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"The standard error envelope; on slow_down the new poll interval is a top-level sibling of error, as min_client_version is on a 426.\","]
+#[doc = "  \"type\": \"object\","]
+#[doc = "  \"required\": ["]
+#[doc = "    \"error\""]
+#[doc = "  ],"]
+#[doc = "  \"properties\": {"]
+#[doc = "    \"error\": {"]
+#[doc = "      \"$ref\": \"#/$defs/Error\""]
+#[doc = "    },"]
+#[doc = "    \"interval\": {"]
+#[doc = "      \"description\": \"Present on slow_down only: the interval now in force, in seconds, which the device uses from now on.\","]
+#[doc = "      \"type\": \"integer\","]
+#[doc = "      \"maximum\": 60.0,"]
+#[doc = "      \"minimum\": 5.0"]
+#[doc = "    }"]
+#[doc = "  }"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct DeviceSignInPollError {
+    pub error: Error,
+    #[doc = "Present on slow_down only: the interval now in force, in seconds, which the device uses from now on."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub interval: ::std::option::Option<i64>,
+}
+impl DeviceSignInPollError {
+    pub fn builder() -> builder::DeviceSignInPollError {
+        Default::default()
+    }
+}
+#[doc = "`DeviceSignInStartRequest`"]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"type\": \"object\","]
+#[doc = "  \"required\": ["]
+#[doc = "    \"device_key\","]
+#[doc = "    \"device_name\","]
+#[doc = "    \"platform\""]
+#[doc = "  ],"]
+#[doc = "  \"properties\": {"]
+#[doc = "    \"client_version\": {"]
+#[doc = "      \"description\": \"Optional; strict MAJOR.MINOR.PATCH, else 400 (login gates a malformed value instead); gated against the floor as at login (P9-01).\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"pattern\": \"^[0-9]{1,9}\\\\.[0-9]{1,9}\\\\.[0-9]{1,9}$\""]
+#[doc = "    },"]
+#[doc = "    \"contract_version\": {"]
+#[doc = "      \"description\": \"Optional, as at login (P9-01).\","]
+#[doc = "      \"type\": \"string\""]
+#[doc = "    },"]
+#[doc = "    \"device_key\": {"]
+#[doc = "      \"description\": \"The client-generated device id, as at login (LP-SEC-01). Required here, so the issued token is always device-revocable.\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"maxLength\": 128,"]
+#[doc = "      \"minLength\": 1"]
+#[doc = "    },"]
+#[doc = "    \"device_name\": {"]
+#[doc = "      \"description\": \"As the device states it; unverified. Trimmed; no character of Unicode category Cc, Cf, Zl, Zp, Co or Cn.\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"maxLength\": 64,"]
+#[doc = "      \"minLength\": 1"]
+#[doc = "    },"]
+#[doc = "    \"platform\": {"]
+#[doc = "      \"description\": \"As the device states it; unverified, e.g. tvos.\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"pattern\": \"^[a-z0-9._-]{1,32}$\""]
+#[doc = "    }"]
+#[doc = "  }"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct DeviceSignInStartRequest {
+    #[doc = "Optional; strict MAJOR.MINOR.PATCH, else 400 (login gates a malformed value instead); gated against the floor as at login (P9-01)."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub client_version: ::std::option::Option<DeviceSignInStartRequestClientVersion>,
+    #[doc = "Optional, as at login (P9-01)."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub contract_version: ::std::option::Option<::std::string::String>,
+    #[doc = "The client-generated device id, as at login (LP-SEC-01). Required here, so the issued token is always device-revocable."]
+    pub device_key: DeviceSignInStartRequestDeviceKey,
+    #[doc = "As the device states it; unverified. Trimmed; no character of Unicode category Cc, Cf, Zl, Zp, Co or Cn."]
+    pub device_name: DeviceSignInStartRequestDeviceName,
+    #[doc = "As the device states it; unverified, e.g. tvos."]
+    pub platform: DeviceSignInStartRequestPlatform,
+}
+impl DeviceSignInStartRequest {
+    pub fn builder() -> builder::DeviceSignInStartRequest {
+        Default::default()
+    }
+}
+#[doc = "Optional; strict MAJOR.MINOR.PATCH, else 400 (login gates a malformed value instead); gated against the floor as at login (P9-01)."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"Optional; strict MAJOR.MINOR.PATCH, else 400 (login gates a malformed value instead); gated against the floor as at login (P9-01).\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"pattern\": \"^[0-9]{1,9}\\\\.[0-9]{1,9}\\\\.[0-9]{1,9}$\""]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct DeviceSignInStartRequestClientVersion(::std::string::String);
+impl ::std::ops::Deref for DeviceSignInStartRequestClientVersion {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<DeviceSignInStartRequestClientVersion> for ::std::string::String {
+    fn from(value: DeviceSignInStartRequestClientVersion) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for DeviceSignInStartRequestClientVersion {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
+            ::std::sync::LazyLock::new(|| {
+                ::regress::Regex::new("^[0-9]{1,9}\\.[0-9]{1,9}\\.[0-9]{1,9}$").unwrap()
+            });
+        if PATTERN.find(value).is_none() {
+            return Err("doesn't match pattern \"^[0-9]{1,9}\\.[0-9]{1,9}\\.[0-9]{1,9}$\"".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for DeviceSignInStartRequestClientVersion {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for DeviceSignInStartRequestClientVersion {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for DeviceSignInStartRequestClientVersion {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for DeviceSignInStartRequestClientVersion {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "The client-generated device id, as at login (LP-SEC-01). Required here, so the issued token is always device-revocable."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"The client-generated device id, as at login (LP-SEC-01). Required here, so the issued token is always device-revocable.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"maxLength\": 128,"]
+#[doc = "  \"minLength\": 1"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct DeviceSignInStartRequestDeviceKey(::std::string::String);
+impl ::std::ops::Deref for DeviceSignInStartRequestDeviceKey {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<DeviceSignInStartRequestDeviceKey> for ::std::string::String {
+    fn from(value: DeviceSignInStartRequestDeviceKey) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for DeviceSignInStartRequestDeviceKey {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 128usize {
+            return Err("longer than 128 characters".into());
+        }
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for DeviceSignInStartRequestDeviceKey {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for DeviceSignInStartRequestDeviceKey {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for DeviceSignInStartRequestDeviceKey {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for DeviceSignInStartRequestDeviceKey {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "As the device states it; unverified. Trimmed; no character of Unicode category Cc, Cf, Zl, Zp, Co or Cn."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"As the device states it; unverified. Trimmed; no character of Unicode category Cc, Cf, Zl, Zp, Co or Cn.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"maxLength\": 64,"]
+#[doc = "  \"minLength\": 1"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct DeviceSignInStartRequestDeviceName(::std::string::String);
+impl ::std::ops::Deref for DeviceSignInStartRequestDeviceName {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<DeviceSignInStartRequestDeviceName> for ::std::string::String {
+    fn from(value: DeviceSignInStartRequestDeviceName) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for DeviceSignInStartRequestDeviceName {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for DeviceSignInStartRequestDeviceName {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for DeviceSignInStartRequestDeviceName {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for DeviceSignInStartRequestDeviceName {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for DeviceSignInStartRequestDeviceName {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "As the device states it; unverified, e.g. tvos."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"As the device states it; unverified, e.g. tvos.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"pattern\": \"^[a-z0-9._-]{1,32}$\""]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct DeviceSignInStartRequestPlatform(::std::string::String);
+impl ::std::ops::Deref for DeviceSignInStartRequestPlatform {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<DeviceSignInStartRequestPlatform> for ::std::string::String {
+    fn from(value: DeviceSignInStartRequestPlatform) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for DeviceSignInStartRequestPlatform {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
+            ::std::sync::LazyLock::new(|| ::regress::Regex::new("^[a-z0-9._-]{1,32}$").unwrap());
+        if PATTERN.find(value).is_none() {
+            return Err("doesn't match pattern \"^[a-z0-9._-]{1,32}$\"".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for DeviceSignInStartRequestPlatform {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for DeviceSignInStartRequestPlatform {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for DeviceSignInStartRequestPlatform {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for DeviceSignInStartRequestPlatform {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "`DeviceSignInStartResponse`"]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"type\": \"object\","]
+#[doc = "  \"required\": ["]
+#[doc = "    \"device_code\","]
+#[doc = "    \"expires_in\","]
+#[doc = "    \"interval\","]
+#[doc = "    \"user_code\","]
+#[doc = "    \"verification_uri\","]
+#[doc = "    \"verification_uri_complete\""]
+#[doc = "  ],"]
+#[doc = "  \"properties\": {"]
+#[doc = "    \"device_code\": {"]
+#[doc = "      \"description\": \"The device's secret: 32 random bytes, base64url without padding. Never shown to a user, never put in a URL, never logged.\","]
+#[doc = "      \"type\": \"string\""]
+#[doc = "    },"]
+#[doc = "    \"expires_in\": {"]
+#[doc = "      \"description\": \"Seconds until both codes expire. 600.\","]
+#[doc = "      \"type\": \"integer\""]
+#[doc = "    },"]
+#[doc = "    \"interval\": {"]
+#[doc = "      \"description\": \"Least seconds between polls. 5.\","]
+#[doc = "      \"type\": \"integer\""]
+#[doc = "    },"]
+#[doc = "    \"user_code\": {"]
+#[doc = "      \"description\": \"What the user checks against the screen. Input is case-insensitive; hyphens and whitespace are ignored.\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"pattern\": \"^[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}$\""]
+#[doc = "    },"]
+#[doc = "    \"verification_uri\": {"]
+#[doc = "      \"description\": \"https://<base>/app/device; <base> is PUBLIC_BASE_URL when set, else the first X-Forwarded-Host from a peer named in QUASAR_TRUSTED_PROXIES, else Host. Example: https://quasar.example.com/app/device\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"format\": \"uri\""]
+#[doc = "    },"]
+#[doc = "    \"verification_uri_complete\": {"]
+#[doc = "      \"description\": \"<verification_uri>#code=<user_code>; the code is in the fragment so no server or proxy log sees it. The device draws its QR code from this.\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"format\": \"uri\""]
+#[doc = "    }"]
+#[doc = "  }"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct DeviceSignInStartResponse {
+    #[doc = "The device's secret: 32 random bytes, base64url without padding. Never shown to a user, never put in a URL, never logged."]
+    pub device_code: ::std::string::String,
+    #[doc = "Seconds until both codes expire. 600."]
+    pub expires_in: i64,
+    #[doc = "Least seconds between polls. 5."]
+    pub interval: i64,
+    #[doc = "What the user checks against the screen. Input is case-insensitive; hyphens and whitespace are ignored."]
+    pub user_code: DeviceSignInStartResponseUserCode,
+    #[doc = "https://<base>/app/device; <base> is PUBLIC_BASE_URL when set, else the first X-Forwarded-Host from a peer named in QUASAR_TRUSTED_PROXIES, else Host. Example: https://quasar.example.com/app/device"]
+    pub verification_uri: ::std::string::String,
+    #[doc = "<verification_uri>#code=<user_code>; the code is in the fragment so no server or proxy log sees it. The device draws its QR code from this."]
+    pub verification_uri_complete: ::std::string::String,
+}
+impl DeviceSignInStartResponse {
+    pub fn builder() -> builder::DeviceSignInStartResponse {
+        Default::default()
+    }
+}
+#[doc = "What the user checks against the screen. Input is case-insensitive; hyphens and whitespace are ignored."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"What the user checks against the screen. Input is case-insensitive; hyphens and whitespace are ignored.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"pattern\": \"^[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}$\""]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct DeviceSignInStartResponseUserCode(::std::string::String);
+impl ::std::ops::Deref for DeviceSignInStartResponseUserCode {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<DeviceSignInStartResponseUserCode> for ::std::string::String {
+    fn from(value: DeviceSignInStartResponseUserCode) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for DeviceSignInStartResponseUserCode {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
+            ::std::sync::LazyLock::new(|| {
+                ::regress::Regex::new("^[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}$")
+                    .unwrap()
+            });
+        if PATTERN.find(value).is_none() {
+            return Err(
+                "doesn't match pattern \"^[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}$\""
+                    .into(),
+            );
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for DeviceSignInStartResponseUserCode {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for DeviceSignInStartResponseUserCode {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for DeviceSignInStartResponseUserCode {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for DeviceSignInStartResponseUserCode {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "`DeviceSignInTokenRequest`"]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"type\": \"object\","]
+#[doc = "  \"required\": ["]
+#[doc = "    \"device_code\""]
+#[doc = "  ],"]
+#[doc = "  \"properties\": {"]
+#[doc = "    \"device_code\": {"]
+#[doc = "      \"type\": \"string\""]
+#[doc = "    }"]
+#[doc = "  }"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct DeviceSignInTokenRequest {
+    pub device_code: ::std::string::String,
+}
+impl DeviceSignInTokenRequest {
+    pub fn builder() -> builder::DeviceSignInTokenRequest {
+        Default::default()
+    }
+}
+#[doc = "`DeviceSignInUserCodeRequest`"]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"type\": \"object\","]
+#[doc = "  \"required\": ["]
+#[doc = "    \"user_code\""]
+#[doc = "  ],"]
+#[doc = "  \"properties\": {"]
+#[doc = "    \"user_code\": {"]
+#[doc = "      \"description\": \"Normalised server-side: upper-cased, hyphens and whitespace dropped, then exactly 8 characters of BCDFGHJKLMNPQRSTVWXZ or 400 validation_failed.\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"maxLength\": 32"]
+#[doc = "    }"]
+#[doc = "  }"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct DeviceSignInUserCodeRequest {
+    #[doc = "Normalised server-side: upper-cased, hyphens and whitespace dropped, then exactly 8 characters of BCDFGHJKLMNPQRSTVWXZ or 400 validation_failed."]
+    pub user_code: DeviceSignInUserCodeRequestUserCode,
+}
+impl DeviceSignInUserCodeRequest {
+    pub fn builder() -> builder::DeviceSignInUserCodeRequest {
+        Default::default()
+    }
+}
+#[doc = "Normalised server-side: upper-cased, hyphens and whitespace dropped, then exactly 8 characters of BCDFGHJKLMNPQRSTVWXZ or 400 validation_failed."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"Normalised server-side: upper-cased, hyphens and whitespace dropped, then exactly 8 characters of BCDFGHJKLMNPQRSTVWXZ or 400 validation_failed.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"maxLength\": 32"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct DeviceSignInUserCodeRequestUserCode(::std::string::String);
+impl ::std::ops::Deref for DeviceSignInUserCodeRequestUserCode {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<DeviceSignInUserCodeRequestUserCode> for ::std::string::String {
+    fn from(value: DeviceSignInUserCodeRequestUserCode) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for DeviceSignInUserCodeRequestUserCode {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 32usize {
+            return Err("longer than 32 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for DeviceSignInUserCodeRequestUserCode {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for DeviceSignInUserCodeRequestUserCode {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for DeviceSignInUserCodeRequestUserCode {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for DeviceSignInUserCodeRequestUserCode {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
 #[doc = "`DeviceUpsert`"]
 #[doc = r""]
 #[doc = r" <details><summary>JSON schema</summary>"]
@@ -12300,7 +14678,7 @@ impl EntitlementList {
 #[doc = "  ],"]
 #[doc = "  \"properties\": {"]
 #[doc = "    \"code\": {"]
-#[doc = "      \"description\": \"e.g. validation_failed, unauthorized, forbidden, not_found, conflict, session_quota_exceeded, home_in_use, home_not_provisioned, parent_app_disabled, profile_ineligible, profile_not_launchable_for_app, no_host_available, capacity_exhausted, host_not_ready, restart_required, stale_revision, unsupported_source, approval_superseded, approval_expired, attempt_conflict, cancel_too_late, retry_exhausted, home_conflict, placement_ineligible, inherited_placement, recovery_uncertain, rate_limited, internal. Open string, not an enum: new codes are additive and an unknown one falls through to a client's generic per-status branch.\","]
+#[doc = "      \"description\": \"e.g. validation_failed, unauthorized, forbidden, not_found, conflict, session_quota_exceeded, home_in_use, home_not_provisioned, parent_app_disabled, profile_ineligible, profile_not_launchable_for_app, no_host_available, capacity_exhausted, host_not_ready, restart_required, stale_revision, unsupported_source, approval_superseded, approval_expired, attempt_conflict, cancel_too_late, retry_exhausted, home_conflict, placement_ineligible, inherited_placement, recovery_uncertain, rate_limited, authorization_pending, slow_down, access_denied, expired_token, reauthentication_required (amendment 102), match_code_mismatch (amendment 103), internal. Open string, not an enum: new codes are additive and an unknown one falls through to a client's generic per-status branch.\","]
 #[doc = "      \"type\": \"string\""]
 #[doc = "    },"]
 #[doc = "    \"derived_tiles\": {"]
@@ -12345,7 +14723,7 @@ impl EntitlementList {
 #[doc = r" </details>"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct Error {
-    #[doc = "e.g. validation_failed, unauthorized, forbidden, not_found, conflict, session_quota_exceeded, home_in_use, home_not_provisioned, parent_app_disabled, profile_ineligible, profile_not_launchable_for_app, no_host_available, capacity_exhausted, host_not_ready, restart_required, stale_revision, unsupported_source, approval_superseded, approval_expired, attempt_conflict, cancel_too_late, retry_exhausted, home_conflict, placement_ineligible, inherited_placement, recovery_uncertain, rate_limited, internal. Open string, not an enum: new codes are additive and an unknown one falls through to a client's generic per-status branch."]
+    #[doc = "e.g. validation_failed, unauthorized, forbidden, not_found, conflict, session_quota_exceeded, home_in_use, home_not_provisioned, parent_app_disabled, profile_ineligible, profile_not_launchable_for_app, no_host_available, capacity_exhausted, host_not_ready, restart_required, stale_revision, unsupported_source, approval_superseded, approval_expired, attempt_conflict, cancel_too_late, retry_exhausted, home_conflict, placement_ineligible, inherited_placement, recovery_uncertain, rate_limited, authorization_pending, slow_down, access_denied, expired_token, reauthentication_required (amendment 102), match_code_mismatch (amendment 103), internal. Open string, not an enum: new codes are additive and an unknown one falls through to a client's generic per-status branch."]
     pub code: ::std::string::String,
     #[doc = "Steam library discovery Phase 3, ADDITIVE: present on the 409 conflict from DELETE /v1/apps/{id} when the app has derived tiles and ?delete_derived=true was not sent. A LIST, not a count - the point of the confirmation is that the admin sees what they are about to destroy. Capped; an empty array means the tiles could not be listed, never that there are none."]
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
@@ -13830,6 +16208,667 @@ impl ::std::convert::TryFrom<::std::string::String> for HighlightReason {
         value: ::std::string::String,
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
+    }
+}
+#[doc = "`HomeLayout`"]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"type\": \"object\","]
+#[doc = "  \"required\": ["]
+#[doc = "    \"sections\","]
+#[doc = "    \"source\""]
+#[doc = "  ],"]
+#[doc = "  \"properties\": {"]
+#[doc = "    \"sections\": {"]
+#[doc = "      \"description\": \"Ordered, top of the page first.\","]
+#[doc = "      \"type\": \"array\","]
+#[doc = "      \"items\": {"]
+#[doc = "        \"$ref\": \"#/$defs/HomeSection\""]
+#[doc = "      },"]
+#[doc = "      \"maxItems\": 16"]
+#[doc = "    },"]
+#[doc = "    \"source\": {"]
+#[doc = "      \"description\": \"Which layer this layout came from: the caller's override, the admin default, or the built-in default.\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"enum\": ["]
+#[doc = "        \"user\","]
+#[doc = "        \"admin\","]
+#[doc = "        \"builtin\""]
+#[doc = "      ]"]
+#[doc = "    }"]
+#[doc = "  }"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct HomeLayout {
+    #[doc = "Ordered, top of the page first."]
+    pub sections: ::std::vec::Vec<HomeSection>,
+    #[doc = "Which layer this layout came from: the caller's override, the admin default, or the built-in default."]
+    pub source: HomeLayoutSource,
+}
+impl HomeLayout {
+    pub fn builder() -> builder::HomeLayout {
+        Default::default()
+    }
+}
+#[doc = "Which layer this layout came from: the caller's override, the admin default, or the built-in default."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"Which layer this layout came from: the caller's override, the admin default, or the built-in default.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"enum\": ["]
+#[doc = "    \"user\","]
+#[doc = "    \"admin\","]
+#[doc = "    \"builtin\""]
+#[doc = "  ]"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum HomeLayoutSource {
+    #[serde(rename = "user")]
+    User,
+    #[serde(rename = "admin")]
+    Admin,
+    #[serde(rename = "builtin")]
+    Builtin,
+    #[doc = r" A value this build does not know. Added by `scripts/codegen/postprocess-api.py` (POL-07)"]
+    #[doc = r" so an additive server release stays decodable; round-trips the original string."]
+    #[serde(untagged)]
+    Unknown(::std::string::String),
+}
+impl ::std::fmt::Display for HomeLayoutSource {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self {
+            Self::User => f.write_str("user"),
+            Self::Admin => f.write_str("admin"),
+            Self::Builtin => f.write_str("builtin"),
+            Self::Unknown(value) => f.write_str(value),
+        }
+    }
+}
+impl ::std::str::FromStr for HomeLayoutSource {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "user" => Ok(Self::User),
+            "admin" => Ok(Self::Admin),
+            "builtin" => Ok(Self::Builtin),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for HomeLayoutSource {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for HomeLayoutSource {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for HomeLayoutSource {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "Whole layout for PUT /v1/me/home and PUT /v1/admin/home. At most 64 KiB. ids unique within the body. Section keys match exactly: a case variant (\"ID\") or a repeated key is refused. Any break is 400 validation_failed and nothing is written. Top-level keys other than sections (source, say) are ignored."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"Whole layout for PUT /v1/me/home and PUT /v1/admin/home. At most 64 KiB. ids unique within the body. Section keys match exactly: a case variant (\\\"ID\\\") or a repeated key is refused. Any break is 400 validation_failed and nothing is written. Top-level keys other than sections (source, say) are ignored.\","]
+#[doc = "  \"type\": \"object\","]
+#[doc = "  \"required\": ["]
+#[doc = "    \"sections\""]
+#[doc = "  ],"]
+#[doc = "  \"properties\": {"]
+#[doc = "    \"sections\": {"]
+#[doc = "      \"type\": \"array\","]
+#[doc = "      \"items\": {"]
+#[doc = "        \"$ref\": \"#/$defs/HomeSectionWrite\""]
+#[doc = "      },"]
+#[doc = "      \"maxItems\": 16"]
+#[doc = "    }"]
+#[doc = "  }"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct HomeLayoutWrite {
+    pub sections: ::std::vec::Vec<HomeSectionWrite>,
+}
+impl HomeLayoutWrite {
+    pub fn builder() -> builder::HomeLayoutWrite {
+        Default::default()
+    }
+}
+#[doc = "`HomeSection`"]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"type\": \"object\","]
+#[doc = "  \"required\": ["]
+#[doc = "    \"enabled\","]
+#[doc = "    \"id\","]
+#[doc = "    \"kind\","]
+#[doc = "    \"params\","]
+#[doc = "    \"title\""]
+#[doc = "  ],"]
+#[doc = "  \"properties\": {"]
+#[doc = "    \"enabled\": {"]
+#[doc = "      \"description\": \"false keeps the section in the layout but off the page.\","]
+#[doc = "      \"type\": \"boolean\""]
+#[doc = "    },"]
+#[doc = "    \"id\": {"]
+#[doc = "      \"description\": \"Stable name of the section within its layout; unique within the layout. Means nothing beyond identity.\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"pattern\": \"^[a-z0-9][a-z0-9_-]{0,31}$\""]
+#[doc = "    },"]
+#[doc = "    \"kind\": {"]
+#[doc = "      \"description\": \"What the section shows. Known today: highlights, jump_back_in, favourites. OPEN on read: a client skips a kind it does not know. A server accepts only kinds it knows on write. May repeat within a layout.\","]
+#[doc = "      \"examples\": ["]
+#[doc = "        \"highlights\","]
+#[doc = "        \"jump_back_in\","]
+#[doc = "        \"favourites\""]
+#[doc = "      ],"]
+#[doc = "      \"type\": \"string\""]
+#[doc = "    },"]
+#[doc = "    \"params\": {"]
+#[doc = "      \"description\": \"Per-kind source parameters. No kind defines any yet, so {} today. A client ignores keys it does not know.\","]
+#[doc = "      \"type\": \"object\","]
+#[doc = "      \"additionalProperties\": true"]
+#[doc = "    },"]
+#[doc = "    \"title\": {"]
+#[doc = "      \"description\": \"The heading to show, 1-64 Unicode code points, not only whitespace, no control characters (Unicode Cc). Shown as given; the accessible name where a client's design has no visible heading for the kind.\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"maxLength\": 64,"]
+#[doc = "      \"minLength\": 1"]
+#[doc = "    }"]
+#[doc = "  }"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct HomeSection {
+    #[doc = "false keeps the section in the layout but off the page."]
+    pub enabled: bool,
+    #[doc = "Stable name of the section within its layout; unique within the layout. Means nothing beyond identity."]
+    pub id: HomeSectionId,
+    #[doc = "What the section shows. Known today: highlights, jump_back_in, favourites. OPEN on read: a client skips a kind it does not know. A server accepts only kinds it knows on write. May repeat within a layout."]
+    pub kind: ::std::string::String,
+    #[doc = "Per-kind source parameters. No kind defines any yet, so {} today. A client ignores keys it does not know."]
+    pub params: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    #[doc = "The heading to show, 1-64 Unicode code points, not only whitespace, no control characters (Unicode Cc). Shown as given; the accessible name where a client's design has no visible heading for the kind."]
+    pub title: HomeSectionTitle,
+}
+impl HomeSection {
+    pub fn builder() -> builder::HomeSection {
+        Default::default()
+    }
+}
+#[doc = "Stable name of the section within its layout; unique within the layout. Means nothing beyond identity."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"Stable name of the section within its layout; unique within the layout. Means nothing beyond identity.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"pattern\": \"^[a-z0-9][a-z0-9_-]{0,31}$\""]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct HomeSectionId(::std::string::String);
+impl ::std::ops::Deref for HomeSectionId {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<HomeSectionId> for ::std::string::String {
+    fn from(value: HomeSectionId) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for HomeSectionId {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
+            ::std::sync::LazyLock::new(|| {
+                ::regress::Regex::new("^[a-z0-9][a-z0-9_-]{0,31}$").unwrap()
+            });
+        if PATTERN.find(value).is_none() {
+            return Err("doesn't match pattern \"^[a-z0-9][a-z0-9_-]{0,31}$\"".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for HomeSectionId {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for HomeSectionId {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for HomeSectionId {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for HomeSectionId {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "The heading to show, 1-64 Unicode code points, not only whitespace, no control characters (Unicode Cc). Shown as given; the accessible name where a client's design has no visible heading for the kind."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"The heading to show, 1-64 Unicode code points, not only whitespace, no control characters (Unicode Cc). Shown as given; the accessible name where a client's design has no visible heading for the kind.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"maxLength\": 64,"]
+#[doc = "  \"minLength\": 1"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct HomeSectionTitle(::std::string::String);
+impl ::std::ops::Deref for HomeSectionTitle {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<HomeSectionTitle> for ::std::string::String {
+    fn from(value: HomeSectionTitle) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for HomeSectionTitle {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for HomeSectionTitle {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for HomeSectionTitle {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for HomeSectionTitle {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for HomeSectionTitle {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "`HomeSectionWrite`"]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"type\": \"object\","]
+#[doc = "  \"required\": ["]
+#[doc = "    \"enabled\","]
+#[doc = "    \"id\","]
+#[doc = "    \"kind\","]
+#[doc = "    \"title\""]
+#[doc = "  ],"]
+#[doc = "  \"properties\": {"]
+#[doc = "    \"enabled\": {"]
+#[doc = "      \"type\": \"boolean\""]
+#[doc = "    },"]
+#[doc = "    \"id\": {"]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"pattern\": \"^[a-z0-9][a-z0-9_-]{0,31}$\""]
+#[doc = "    },"]
+#[doc = "    \"kind\": {"]
+#[doc = "      \"description\": \"Closed on write: a server stores only kinds it knows.\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"enum\": ["]
+#[doc = "        \"highlights\","]
+#[doc = "        \"jump_back_in\","]
+#[doc = "        \"favourites\""]
+#[doc = "      ]"]
+#[doc = "    },"]
+#[doc = "    \"params\": {"]
+#[doc = "      \"description\": \"Optional; absent reads back as {}. Only keys defined for the kind are accepted, and none is defined today.\","]
+#[doc = "      \"type\": \"object\","]
+#[doc = "      \"maxProperties\": 0"]
+#[doc = "    },"]
+#[doc = "    \"title\": {"]
+#[doc = "      \"description\": \"Not only whitespace; no control characters (Unicode Cc).\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"maxLength\": 64,"]
+#[doc = "      \"minLength\": 1"]
+#[doc = "    }"]
+#[doc = "  },"]
+#[doc = "  \"additionalProperties\": false"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct HomeSectionWrite {
+    pub enabled: bool,
+    pub id: HomeSectionWriteId,
+    #[doc = "Closed on write: a server stores only kinds it knows."]
+    pub kind: HomeSectionWriteKind,
+    #[doc = "Optional; absent reads back as {}. Only keys defined for the kind are accepted, and none is defined today."]
+    #[serde(default, skip_serializing_if = "::serde_json::Map::is_empty")]
+    pub params: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    #[doc = "Not only whitespace; no control characters (Unicode Cc)."]
+    pub title: HomeSectionWriteTitle,
+}
+impl HomeSectionWrite {
+    pub fn builder() -> builder::HomeSectionWrite {
+        Default::default()
+    }
+}
+#[doc = "`HomeSectionWriteId`"]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"pattern\": \"^[a-z0-9][a-z0-9_-]{0,31}$\""]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct HomeSectionWriteId(::std::string::String);
+impl ::std::ops::Deref for HomeSectionWriteId {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<HomeSectionWriteId> for ::std::string::String {
+    fn from(value: HomeSectionWriteId) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for HomeSectionWriteId {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
+            ::std::sync::LazyLock::new(|| {
+                ::regress::Regex::new("^[a-z0-9][a-z0-9_-]{0,31}$").unwrap()
+            });
+        if PATTERN.find(value).is_none() {
+            return Err("doesn't match pattern \"^[a-z0-9][a-z0-9_-]{0,31}$\"".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for HomeSectionWriteId {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for HomeSectionWriteId {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for HomeSectionWriteId {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for HomeSectionWriteId {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "Closed on write: a server stores only kinds it knows."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"Closed on write: a server stores only kinds it knows.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"enum\": ["]
+#[doc = "    \"highlights\","]
+#[doc = "    \"jump_back_in\","]
+#[doc = "    \"favourites\""]
+#[doc = "  ]"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum HomeSectionWriteKind {
+    #[serde(rename = "highlights")]
+    Highlights,
+    #[serde(rename = "jump_back_in")]
+    JumpBackIn,
+    #[serde(rename = "favourites")]
+    Favourites,
+    #[doc = r" A value this build does not know. Added by `scripts/codegen/postprocess-api.py` (POL-07)"]
+    #[doc = r" so an additive server release stays decodable; round-trips the original string."]
+    #[serde(untagged)]
+    Unknown(::std::string::String),
+}
+impl ::std::fmt::Display for HomeSectionWriteKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self {
+            Self::Highlights => f.write_str("highlights"),
+            Self::JumpBackIn => f.write_str("jump_back_in"),
+            Self::Favourites => f.write_str("favourites"),
+            Self::Unknown(value) => f.write_str(value),
+        }
+    }
+}
+impl ::std::str::FromStr for HomeSectionWriteKind {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "highlights" => Ok(Self::Highlights),
+            "jump_back_in" => Ok(Self::JumpBackIn),
+            "favourites" => Ok(Self::Favourites),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for HomeSectionWriteKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for HomeSectionWriteKind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for HomeSectionWriteKind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "Not only whitespace; no control characters (Unicode Cc)."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"Not only whitespace; no control characters (Unicode Cc).\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"maxLength\": 64,"]
+#[doc = "  \"minLength\": 1"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct HomeSectionWriteTitle(::std::string::String);
+impl ::std::ops::Deref for HomeSectionWriteTitle {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<HomeSectionWriteTitle> for ::std::string::String {
+    fn from(value: HomeSectionWriteTitle) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for HomeSectionWriteTitle {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for HomeSectionWriteTitle {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for HomeSectionWriteTitle {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for HomeSectionWriteTitle {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for HomeSectionWriteTitle {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
     }
 }
 #[doc = "Valid pairs: reflink/seeded, copy/seeded, cold/{template_unavailable,source_disabled,host_templates_disabled,host_setting_invalid,policy_unavailable,storage_unavailable,clone_failed,policy_changed}, existing/existing_home. Only reflink proves reflink storage saving."]
@@ -32455,7 +35494,7 @@ impl SecretsEnvelope {
 #[doc = "      \"format\": \"uuid\""]
 #[doc = "    },"]
 #[doc = "    \"app_launch_state\": {"]
-#[doc = "      \"description\": \"Steam game-exit lifecycle amendment (2026-08-02): coarse in-container application launch state last reported by the agent (agent-api.md session_metrics. app_launch_state, the normative definition). Read-only; there is no request field. OMITTED when the app image does not report launch state - absence means UNKNOWN, and a client must treat an absent field and an unrecognised value identically and fall back to transport-level readiness. A hint and a metric, never a session-state authority and never access control: `state` remains the only progress signal.\","]
+#[doc = "      \"description\": \"Steam game-exit lifecycle amendment (2026-08-02): coarse in-container application launch state last reported by the agent (agent-api.md session_metrics. app_launch_state, the normative definition). Read-only; there is no request field. OMITTED when the app image does not report launch state - absence means UNKNOWN, and a client must treat an absent field and an unrecognised value identically and fall back to transport-level readiness. A hint and a metric, never a session-state authority and never access control: `state` remains the only progress signal. Amendment 108: now served, from the agent's valid lifecycle snapshot, else from the last session_metrics value the control plane holds.\","]
 #[doc = "      \"type\": \"string\","]
 #[doc = "      \"enum\": ["]
 #[doc = "        \"starting\","]
@@ -32470,6 +35509,9 @@ impl SecretsEnvelope {
 #[doc = "        \"string\","]
 #[doc = "        \"null\""]
 #[doc = "      ]"]
+#[doc = "    },"]
+#[doc = "    \"budgets\": {"]
+#[doc = "      \"$ref\": \"#/$defs/SessionBudgets\""]
 #[doc = "    },"]
 #[doc = "    \"codec_decision\": {"]
 #[doc = "      \"description\": \"UI-P6: WHY this session got the codec it got - every rung walked and the clamp that rejected each. Always serialized; null when no rung chain was walked.\","]
@@ -32486,6 +35528,32 @@ impl SecretsEnvelope {
 #[doc = "      \"type\": \"string\","]
 #[doc = "      \"format\": \"date-time\""]
 #[doc = "    },"]
+#[doc = "    \"end_reason\": {"]
+#[doc = "      \"description\": \"Amendment 108. Why the session ended; null while live. Set from stopping (or the terminal transition when there is none), first writer wins. Supersedes stop_reason, which is deprecated but still served. An unknown value reads as other.\","]
+#[doc = "      \"type\": ["]
+#[doc = "        \"string\","]
+#[doc = "        \"null\""]
+#[doc = "      ],"]
+#[doc = "      \"enum\": ["]
+#[doc = "        \"user_stopped\","]
+#[doc = "        \"admin_stopped\","]
+#[doc = "        \"entitlement_revoked\","]
+#[doc = "        \"host_draining\","]
+#[doc = "        \"host_lost\","]
+#[doc = "        \"start_timed_out\","]
+#[doc = "        \"session_lost\","]
+#[doc = "        \"launch_failed\","]
+#[doc = "        \"signaling_failed\","]
+#[doc = "        \"stream_unsustainable\","]
+#[doc = "        \"game_exited\","]
+#[doc = "        \"app_exited\","]
+#[doc = "        \"idle_timeout\","]
+#[doc = "        \"client_disconnected\","]
+#[doc = "        \"agent_restarted\","]
+#[doc = "        \"other\","]
+#[doc = "        null"]
+#[doc = "      ]"]
+#[doc = "    },"]
 #[doc = "    \"ended_at\": {"]
 #[doc = "      \"type\": ["]
 #[doc = "        \"string\","]
@@ -32500,11 +35568,16 @@ impl SecretsEnvelope {
 #[doc = "      ]"]
 #[doc = "    },"]
 #[doc = "    \"failure_code\": {"]
-#[doc = "      \"description\": \"First-run-experience §S5. Machine-readable classification of a terminal failure - \\\"app_exited_early\\\" today. Sits beside error_message (free-text prose that may be rewritten freely); the UI branches on THIS. Always serialized; null unless a failure warranted it.\","]
+#[doc = "      \"description\": \"First-run-experience §S5. Machine-readable classification of a terminal failure - \\\"app_exited_early\\\"; amendment 108 documents \\\"app_never_presented\\\" and \\\"answer_rejected\\\" and writes it in the same transaction as the terminal transition. Sits beside error_message (free-text prose that may be rewritten freely); the UI branches on THIS. Always serialized; null unless a failure warranted it.\","]
 #[doc = "      \"type\": ["]
 #[doc = "        \"string\","]
 #[doc = "        \"null\""]
 #[doc = "      ]"]
+#[doc = "    },"]
+#[doc = "    \"generation\": {"]
+#[doc = "      \"description\": \"Amendment 108. 1 at launch; incremented when a swap commits. Control-plane owned.\","]
+#[doc = "      \"type\": \"integer\","]
+#[doc = "      \"minimum\": 1.0"]
 #[doc = "    },"]
 #[doc = "    \"health_reason\": {"]
 #[doc = "      \"description\": \"AS10-06: optional human explanation accompanying a degraded health state.\","]
@@ -32553,6 +35626,33 @@ impl SecretsEnvelope {
 #[doc = "        \"parked\""]
 #[doc = "      ]"]
 #[doc = "    },"]
+#[doc = "    \"last_swap\": {"]
+#[doc = "      \"description\": \"Amendment 108. The latest accepted swap; null before the first.\","]
+#[doc = "      \"oneOf\": ["]
+#[doc = "        {"]
+#[doc = "          \"type\": \"null\""]
+#[doc = "        },"]
+#[doc = "        {"]
+#[doc = "          \"$ref\": \"#/$defs/SessionLastSwap\""]
+#[doc = "        }"]
+#[doc = "      ]"]
+#[doc = "    },"]
+#[doc = "    \"launch_phase\": {"]
+#[doc = "      \"description\": \"Amendment 108. queued (pending), assigned, preparing (starting), booting (running, not yet ready_to_reveal), ready (running and ready_to_reveal; the last phase: the server grants permission to show the stream, it does not observe presentation). Each generation starts at booting. Null once stopping or terminal, and on a parked session. An unknown value reads as other.\","]
+#[doc = "      \"type\": ["]
+#[doc = "        \"string\","]
+#[doc = "        \"null\""]
+#[doc = "      ],"]
+#[doc = "      \"enum\": ["]
+#[doc = "        \"queued\","]
+#[doc = "        \"assigned\","]
+#[doc = "        \"preparing\","]
+#[doc = "        \"booting\","]
+#[doc = "        \"ready\","]
+#[doc = "        \"other\","]
+#[doc = "        null"]
+#[doc = "      ]"]
+#[doc = "    },"]
 #[doc = "    \"launch_progress\": {"]
 #[doc = "      \"description\": \"Amendment 39 (#759). Steam's shader-processing progress while the app boots, null otherwise. A hint from inside the app container: display only, never a session-state authority. Always serialized.\","]
 #[doc = "      \"oneOf\": ["]
@@ -32561,6 +35661,17 @@ impl SecretsEnvelope {
 #[doc = "        },"]
 #[doc = "        {"]
 #[doc = "          \"$ref\": \"#/$defs/LaunchProgress\""]
+#[doc = "        }"]
+#[doc = "      ]"]
+#[doc = "    },"]
+#[doc = "    \"needs_user\": {"]
+#[doc = "      \"description\": \"Amendment 108. The launch waits on the user inside the stream. From the agent's valid snapshot; null otherwise, and always null when launch_phase is null (stopping, terminal or parked).\","]
+#[doc = "      \"oneOf\": ["]
+#[doc = "        {"]
+#[doc = "          \"type\": \"null\""]
+#[doc = "        },"]
+#[doc = "        {"]
+#[doc = "          \"$ref\": \"#/$defs/SessionNeedsUser\""]
 #[doc = "        }"]
 #[doc = "      ]"]
 #[doc = "    },"]
@@ -32589,6 +35700,37 @@ impl SecretsEnvelope {
 #[doc = "        }"]
 #[doc = "      ]"]
 #[doc = "    },"]
+#[doc = "    \"ready_to_reveal\": {"]
+#[doc = "      \"description\": \"Amendment 108. The client may show the stream; exactly launch_phase == ready. Latched per generation.\","]
+#[doc = "      \"type\": \"boolean\""]
+#[doc = "    },"]
+#[doc = "    \"reconnectable\": {"]
+#[doc = "      \"$ref\": \"#/$defs/SessionReconnectable\""]
+#[doc = "    },"]
+#[doc = "    \"reveal_reason\": {"]
+#[doc = "      \"description\": \"Amendment 108. Why the current generation was revealed; null while ready_to_reveal is false. An unknown value reads as other.\","]
+#[doc = "      \"type\": ["]
+#[doc = "        \"string\","]
+#[doc = "        \"null\""]
+#[doc = "      ],"]
+#[doc = "      \"enum\": ["]
+#[doc = "        \"app_drawn\","]
+#[doc = "        \"needs_user\","]
+#[doc = "        \"reveal_cap\","]
+#[doc = "        \"swap_budget\","]
+#[doc = "        \"no_launch_helper\","]
+#[doc = "        \"deadline\","]
+#[doc = "        \"legacy\","]
+#[doc = "        \"other\","]
+#[doc = "        null"]
+#[doc = "      ]"]
+#[doc = "    },"]
+#[doc = "    \"revision\": {"]
+#[doc = "      \"description\": \"Amendment 108. Unique and increasing per distinct serialized envelope of this session, on GET and SSE alike. A client applies a payload only if its revision is >= the one it holds. Always serialized by a server implementing the amendment; absent from an older one.\","]
+#[doc = "      \"type\": \"integer\","]
+#[doc = "      \"format\": \"int64\","]
+#[doc = "      \"minimum\": 1.0"]
+#[doc = "    },"]
 #[doc = "    \"shared_home_app_id\": {"]
 #[doc = "      \"description\": \"Amendment 53 (#1001): the Steam app whose library this session mounts, null otherwise. Always serialized. While that session is live, every launch of that app's family is 409 home_in_use. A client may mark that family in use.\","]
 #[doc = "      \"type\": ["]
@@ -32614,7 +35756,8 @@ impl SecretsEnvelope {
 #[doc = "      ]"]
 #[doc = "    },"]
 #[doc = "    \"stop_reason\": {"]
-#[doc = "      \"description\": \"Amendment 24 (#516). Why the control plane stopped the session, from a closed set: \\\"entitlement_revoked\\\" - the owner lost access to the app (amendment 23). Null for a live or failed session and for every other stop. Names no actor and no entitlement row. Always serialized; a client treats an unrecognised value as null.\","]
+#[doc = "      \"description\": \"Amendment 24 (#516). Why the control plane stopped the session, from a closed set: \\\"entitlement_revoked\\\" - the owner lost access to the app (amendment 23). Null for a live or failed session and for every other stop. Names no actor and no entitlement row. Always serialized; a client treats an unrecognised value as null. Deprecated by amendment 108 in favour of end_reason; kept and still served.\","]
+#[doc = "      \"deprecated\": true,"]
 #[doc = "      \"type\": ["]
 #[doc = "        \"string\","]
 #[doc = "        \"null\""]
@@ -32667,18 +35810,26 @@ impl SecretsEnvelope {
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct Session {
     pub app_id: ::uuid::Uuid,
-    #[doc = "Steam game-exit lifecycle amendment (2026-08-02): coarse in-container application launch state last reported by the agent (agent-api.md session_metrics. app_launch_state, the normative definition). Read-only; there is no request field. OMITTED when the app image does not report launch state - absence means UNKNOWN, and a client must treat an absent field and an unrecognised value identically and fall back to transport-level readiness. A hint and a metric, never a session-state authority and never access control: `state` remains the only progress signal."]
+    #[doc = "Steam game-exit lifecycle amendment (2026-08-02): coarse in-container application launch state last reported by the agent (agent-api.md session_metrics. app_launch_state, the normative definition). Read-only; there is no request field. OMITTED when the app image does not report launch state - absence means UNKNOWN, and a client must treat an absent field and an unrecognised value identically and fall back to transport-level readiness. A hint and a metric, never a session-state authority and never access control: `state` remains the only progress signal. Amendment 108: now served, from the agent's valid lifecycle snapshot, else from the last session_metrics value the control plane holds."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub app_launch_state: ::std::option::Option<SessionAppLaunchState>,
     #[doc = "First-run-experience §S5. The app container's own captured log tail (newline-joined, oldest first, ~100 lines bound) - the only surviving copy, since app containers run --rm. Always serialized; null unless a failure warranted capturing it. Rendered preformatted, distinct from error_message's prose rendering."]
     pub app_log_tail: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub budgets: ::std::option::Option<SessionBudgets>,
     #[doc = "UI-P6: WHY this session got the codec it got - every rung walked and the clamp that rejected each. Always serialized; null when no rung chain was walked."]
     pub codec_decision: ::std::option::Option<CodecDecision>,
     pub created_at: ::chrono::DateTime<::chrono::offset::Utc>,
+    #[doc = "Amendment 108. Why the session ended; null while live. Set from stopping (or the terminal transition when there is none), first writer wins. Supersedes stop_reason, which is deprecated but still served. An unknown value reads as other."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub end_reason: ::std::option::Option<SessionEndReason>,
     pub ended_at: ::std::option::Option<::chrono::DateTime<::chrono::offset::Utc>>,
     pub error_message: ::std::option::Option<::std::string::String>,
-    #[doc = "First-run-experience §S5. Machine-readable classification of a terminal failure - \"app_exited_early\" today. Sits beside error_message (free-text prose that may be rewritten freely); the UI branches on THIS. Always serialized; null unless a failure warranted it."]
+    #[doc = "First-run-experience §S5. Machine-readable classification of a terminal failure - \"app_exited_early\"; amendment 108 documents \"app_never_presented\" and \"answer_rejected\" and writes it in the same transaction as the terminal transition. Sits beside error_message (free-text prose that may be rewritten freely); the UI branches on THIS. Always serialized; null unless a failure warranted it."]
     pub failure_code: ::std::option::Option<::std::string::String>,
+    #[doc = "Amendment 108. 1 at launch; incremented when a swap commits. Control-plane owned."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub generation: ::std::option::Option<::std::num::NonZeroU64>,
     #[doc = "AS10-06: optional human explanation accompanying a degraded health state."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub health_reason: ::std::option::Option<::std::string::String>,
@@ -32692,8 +35843,17 @@ pub struct Session {
     #[doc = "Amendment 39 (#759). \"parked\" is a warm Steam that nobody watches (control-api.md §Warm Steam). A user-facing read never returns a parked session, so it only ever shows \"play\"; GET /v1/admin/sessions returns parked rows too. Always serialized."]
     #[serde(default)]
     pub kind: SessionKind,
+    #[doc = "Amendment 108. The latest accepted swap; null before the first."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub last_swap: ::std::option::Option<SessionLastSwap>,
+    #[doc = "Amendment 108. queued (pending), assigned, preparing (starting), booting (running, not yet ready_to_reveal), ready (running and ready_to_reveal; the last phase: the server grants permission to show the stream, it does not observe presentation). Each generation starts at booting. Null once stopping or terminal, and on a parked session. An unknown value reads as other."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub launch_phase: ::std::option::Option<SessionLaunchPhase>,
     #[doc = "Amendment 39 (#759). Steam's shader-processing progress while the app boots, null otherwise. A hint from inside the app container: display only, never a session-state authority. Always serialized."]
     pub launch_progress: ::std::option::Option<LaunchProgress>,
+    #[doc = "Amendment 108. The launch waits on the user inside the stream. From the agent's valid snapshot; null otherwise, and always null when launch_phase is null (stopping, terminal or parked)."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub needs_user: ::std::option::Option<SessionNeedsUser>,
     #[doc = "UI-P6: the wire codec the CLIENT reports it is actually decoding (normalised getStats mimeType), beside stream.codec, which is what the SERVER resolved. They should agree; when they do not, that is how a silent fallback or a mis-negotiated m-line presents, so both are kept and neither is reconciled away. NOT constrained to the Codec enum - a value the server never resolves (vp9) is preserved rather than dropped, because it is the loudest disagreement there is. Always serialized; null until the client reports one."]
     pub negotiated_codec: ::std::option::Option<::std::string::String>,
     #[doc = "The profile the session was launched from; null for a legacy/tier/override launch. UI-P4: this is now a LAUNCH PROFILE id, i.e. the USER'S PICK. The rung it resolved to is stream_profile_id."]
@@ -32701,12 +35861,23 @@ pub struct Session {
     #[doc = "Amendments 55 and 58: the session's Ultra-low latency (PyroWave) record. Always serialized by a server implementing the amendment; null for every earlier session; absent from an older server."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub pyrowave: ::std::option::Option<SessionPyroWave>,
+    #[doc = "Amendment 108. The client may show the stream; exactly launch_phase == ready. Latched per generation."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub ready_to_reveal: ::std::option::Option<bool>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub reconnectable: ::std::option::Option<SessionReconnectable>,
+    #[doc = "Amendment 108. Why the current generation was revealed; null while ready_to_reveal is false. An unknown value reads as other."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub reveal_reason: ::std::option::Option<SessionRevealReason>,
+    #[doc = "Amendment 108. Unique and increasing per distinct serialized envelope of this session, on GET and SSE alike. A client applies a payload only if its revision is >= the one it holds. Always serialized by a server implementing the amendment; absent from an older one."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub revision: ::std::option::Option<::std::num::NonZeroU64>,
     #[doc = "Amendment 53 (#1001): the Steam app whose library this session mounts, null otherwise. Always serialized. While that session is live, every launch of that app's family is 409 home_in_use. A client may mark that family in use."]
     pub shared_home_app_id: ::std::option::Option<::uuid::Uuid>,
     pub started_at: ::std::option::Option<::chrono::DateTime<::chrono::offset::Utc>>,
     pub state: SessionState,
     pub state_detail: ::std::option::Option<::std::string::String>,
-    #[doc = "Amendment 24 (#516). Why the control plane stopped the session, from a closed set: \"entitlement_revoked\" - the owner lost access to the app (amendment 23). Null for a live or failed session and for every other stop. Names no actor and no entitlement row. Always serialized; a client treats an unrecognised value as null."]
+    #[doc = "Amendment 24 (#516). Why the control plane stopped the session, from a closed set: \"entitlement_revoked\" - the owner lost access to the app (amendment 23). Null for a live or failed session and for every other stop. Names no actor and no entitlement row. Always serialized; a client treats an unrecognised value as null. Deprecated by amendment 108 in favour of end_reason; kept and still served."]
     pub stop_reason: ::std::option::Option<SessionStopReason>,
     pub stream: Stream,
     #[doc = "UI-P4: the RUNG this launch resolved to (e.g. \"1080p60-h264\"). Always serialized; null for every pre-UI-P4 session and for any legacy/tier/override/console launch. profile_id answers \"what did the user pick\", this answers \"what did they get\" - and because a rung carries its own resolution, the two can legitimately disagree about width/height/fps/ bitrate. The `stream` block below is always the truth for the running session."]
@@ -32727,13 +35898,13 @@ impl Session {
         Default::default()
     }
 }
-#[doc = "Steam game-exit lifecycle amendment (2026-08-02): coarse in-container application launch state last reported by the agent (agent-api.md session_metrics. app_launch_state, the normative definition). Read-only; there is no request field. OMITTED when the app image does not report launch state - absence means UNKNOWN, and a client must treat an absent field and an unrecognised value identically and fall back to transport-level readiness. A hint and a metric, never a session-state authority and never access control: `state` remains the only progress signal."]
+#[doc = "Steam game-exit lifecycle amendment (2026-08-02): coarse in-container application launch state last reported by the agent (agent-api.md session_metrics. app_launch_state, the normative definition). Read-only; there is no request field. OMITTED when the app image does not report launch state - absence means UNKNOWN, and a client must treat an absent field and an unrecognised value identically and fall back to transport-level readiness. A hint and a metric, never a session-state authority and never access control: `state` remains the only progress signal. Amendment 108: now served, from the agent's valid lifecycle snapshot, else from the last session_metrics value the control plane holds."]
 #[doc = r""]
 #[doc = r" <details><summary>JSON schema</summary>"]
 #[doc = r""]
 #[doc = r" ```json"]
 #[doc = "{"]
-#[doc = "  \"description\": \"Steam game-exit lifecycle amendment (2026-08-02): coarse in-container application launch state last reported by the agent (agent-api.md session_metrics. app_launch_state, the normative definition). Read-only; there is no request field. OMITTED when the app image does not report launch state - absence means UNKNOWN, and a client must treat an absent field and an unrecognised value identically and fall back to transport-level readiness. A hint and a metric, never a session-state authority and never access control: `state` remains the only progress signal.\","]
+#[doc = "  \"description\": \"Steam game-exit lifecycle amendment (2026-08-02): coarse in-container application launch state last reported by the agent (agent-api.md session_metrics. app_launch_state, the normative definition). Read-only; there is no request field. OMITTED when the app image does not report launch state - absence means UNKNOWN, and a client must treat an absent field and an unrecognised value identically and fall back to transport-level readiness. A hint and a metric, never a session-state authority and never access control: `state` remains the only progress signal. Amendment 108: now served, from the agent's valid lifecycle snapshot, else from the last session_metrics value the control plane holds.\","]
 #[doc = "  \"type\": \"string\","]
 #[doc = "  \"enum\": ["]
 #[doc = "    \"starting\","]
@@ -32814,6 +35985,68 @@ impl ::std::convert::TryFrom<::std::string::String> for SessionAppLaunchState {
         value.parse()
     }
 }
+#[doc = "Amendment 108. The server's clocks, in seconds, so a client times its copy against them."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"Amendment 108. The server's clocks, in seconds, so a client times its copy against them.\","]
+#[doc = "  \"type\": \"object\","]
+#[doc = "  \"required\": ["]
+#[doc = "    \"app_boot_timeout_s\","]
+#[doc = "    \"reveal_cap_s\","]
+#[doc = "    \"start_timeout_s\","]
+#[doc = "    \"swap_ready_timeout_s\""]
+#[doc = "  ],"]
+#[doc = "  \"properties\": {"]
+#[doc = "    \"app_boot_timeout_s\": {"]
+#[doc = "      \"description\": \"The agent's boot budget for the current generation; null when unknown or off.\","]
+#[doc = "      \"type\": ["]
+#[doc = "        \"integer\","]
+#[doc = "        \"null\""]
+#[doc = "      ],"]
+#[doc = "      \"minimum\": 1.0"]
+#[doc = "    },"]
+#[doc = "    \"reveal_cap_s\": {"]
+#[doc = "      \"description\": \"The agent's reveal cap for the current generation; null when unknown or off.\","]
+#[doc = "      \"type\": ["]
+#[doc = "        \"integer\","]
+#[doc = "        \"null\""]
+#[doc = "      ],"]
+#[doc = "      \"minimum\": 1.0"]
+#[doc = "    },"]
+#[doc = "    \"start_timeout_s\": {"]
+#[doc = "      \"description\": \"The control plane's start watchdog (starting to running).\","]
+#[doc = "      \"type\": \"integer\","]
+#[doc = "      \"minimum\": 1.0"]
+#[doc = "    },"]
+#[doc = "    \"swap_ready_timeout_s\": {"]
+#[doc = "      \"description\": \"How long an accepted swap may stay unresolved before the control plane ends the session.\","]
+#[doc = "      \"type\": \"integer\","]
+#[doc = "      \"minimum\": 1.0"]
+#[doc = "    }"]
+#[doc = "  },"]
+#[doc = "  \"additionalProperties\": false"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct SessionBudgets {
+    #[doc = "The agent's boot budget for the current generation; null when unknown or off."]
+    pub app_boot_timeout_s: ::std::option::Option<::std::num::NonZeroU64>,
+    #[doc = "The agent's reveal cap for the current generation; null when unknown or off."]
+    pub reveal_cap_s: ::std::option::Option<::std::num::NonZeroU64>,
+    #[doc = "The control plane's start watchdog (starting to running)."]
+    pub start_timeout_s: ::std::num::NonZeroU64,
+    #[doc = "How long an accepted swap may stay unresolved before the control plane ends the session."]
+    pub swap_ready_timeout_s: ::std::num::NonZeroU64,
+}
+impl SessionBudgets {
+    pub fn builder() -> builder::SessionBudgets {
+        Default::default()
+    }
+}
 #[doc = "PATCH /v1/sessions/{id}/display body (session-display-update, additive, pre-approved 2026-08-15; stream_width/stream_height added by session-display-stream (approved 2026-08-16), 2026-08-16, approved 2026-08-16 (PR #15)). At least one property (or both-or-neither pair) must be present. render_width/render_height are BOTH-OR-NEITHER, and independently so are stream_width/stream_height (the server rejects either pair supplied alone with 400 validation_failed). Omitted properties are left unchanged - this is a partial update, not a snapshot. render_width/render_height must be even and within [16, the session's pinned LAUNCH width/height]; ui_scale must be within [1.0, 3.0]; stream_width/stream_height must be even and must resolve to one of the session's stream.rungs pairs (always <= the launch size). (2026-08-16 amendment: render and external/stream size are INDEPENDENT axes - render is bounded only by the pinned launch size, never by the current or any past external size; a stream size below the current render size is downsampled by the encoder from the unchanged render framebuffer, and render is never forced down to match.) Ephemeral - not persisted to the sessions table; stream_width/ stream_height is mirrored into an in-memory cache surfaced as Session.stream.external_width/external_height for GET convenience only."]
 #[doc = r""]
 #[doc = r" <details><summary>JSON schema</summary>"]
@@ -32891,6 +36124,153 @@ impl ::std::default::Default for SessionDisplayUpdate {
 impl SessionDisplayUpdate {
     pub fn builder() -> builder::SessionDisplayUpdate {
         Default::default()
+    }
+}
+#[doc = "Amendment 108. Why the session ended; null while live. Set from stopping (or the terminal transition when there is none), first writer wins. Supersedes stop_reason, which is deprecated but still served. An unknown value reads as other."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"Amendment 108. Why the session ended; null while live. Set from stopping (or the terminal transition when there is none), first writer wins. Supersedes stop_reason, which is deprecated but still served. An unknown value reads as other.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"enum\": ["]
+#[doc = "    \"user_stopped\","]
+#[doc = "    \"admin_stopped\","]
+#[doc = "    \"entitlement_revoked\","]
+#[doc = "    \"host_draining\","]
+#[doc = "    \"host_lost\","]
+#[doc = "    \"start_timed_out\","]
+#[doc = "    \"session_lost\","]
+#[doc = "    \"launch_failed\","]
+#[doc = "    \"signaling_failed\","]
+#[doc = "    \"stream_unsustainable\","]
+#[doc = "    \"game_exited\","]
+#[doc = "    \"app_exited\","]
+#[doc = "    \"idle_timeout\","]
+#[doc = "    \"client_disconnected\","]
+#[doc = "    \"agent_restarted\","]
+#[doc = "    \"other\""]
+#[doc = "  ]"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum SessionEndReason {
+    #[serde(rename = "user_stopped")]
+    UserStopped,
+    #[serde(rename = "admin_stopped")]
+    AdminStopped,
+    #[serde(rename = "entitlement_revoked")]
+    EntitlementRevoked,
+    #[serde(rename = "host_draining")]
+    HostDraining,
+    #[serde(rename = "host_lost")]
+    HostLost,
+    #[serde(rename = "start_timed_out")]
+    StartTimedOut,
+    #[serde(rename = "session_lost")]
+    SessionLost,
+    #[serde(rename = "launch_failed")]
+    LaunchFailed,
+    #[serde(rename = "signaling_failed")]
+    SignalingFailed,
+    #[serde(rename = "stream_unsustainable")]
+    StreamUnsustainable,
+    #[serde(rename = "game_exited")]
+    GameExited,
+    #[serde(rename = "app_exited")]
+    AppExited,
+    #[serde(rename = "idle_timeout")]
+    IdleTimeout,
+    #[serde(rename = "client_disconnected")]
+    ClientDisconnected,
+    #[serde(rename = "agent_restarted")]
+    AgentRestarted,
+    #[serde(rename = "other")]
+    Other,
+    #[doc = r" A value this build does not know. Added by `scripts/codegen/postprocess-api.py` (POL-07)"]
+    #[doc = r" so an additive server release stays decodable; round-trips the original string."]
+    #[serde(untagged)]
+    Unknown(::std::string::String),
+}
+impl ::std::fmt::Display for SessionEndReason {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self {
+            Self::UserStopped => f.write_str("user_stopped"),
+            Self::AdminStopped => f.write_str("admin_stopped"),
+            Self::EntitlementRevoked => f.write_str("entitlement_revoked"),
+            Self::HostDraining => f.write_str("host_draining"),
+            Self::HostLost => f.write_str("host_lost"),
+            Self::StartTimedOut => f.write_str("start_timed_out"),
+            Self::SessionLost => f.write_str("session_lost"),
+            Self::LaunchFailed => f.write_str("launch_failed"),
+            Self::SignalingFailed => f.write_str("signaling_failed"),
+            Self::StreamUnsustainable => f.write_str("stream_unsustainable"),
+            Self::GameExited => f.write_str("game_exited"),
+            Self::AppExited => f.write_str("app_exited"),
+            Self::IdleTimeout => f.write_str("idle_timeout"),
+            Self::ClientDisconnected => f.write_str("client_disconnected"),
+            Self::AgentRestarted => f.write_str("agent_restarted"),
+            Self::Other => f.write_str("other"),
+            Self::Unknown(value) => f.write_str(value),
+        }
+    }
+}
+impl ::std::str::FromStr for SessionEndReason {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "user_stopped" => Ok(Self::UserStopped),
+            "admin_stopped" => Ok(Self::AdminStopped),
+            "entitlement_revoked" => Ok(Self::EntitlementRevoked),
+            "host_draining" => Ok(Self::HostDraining),
+            "host_lost" => Ok(Self::HostLost),
+            "start_timed_out" => Ok(Self::StartTimedOut),
+            "session_lost" => Ok(Self::SessionLost),
+            "launch_failed" => Ok(Self::LaunchFailed),
+            "signaling_failed" => Ok(Self::SignalingFailed),
+            "stream_unsustainable" => Ok(Self::StreamUnsustainable),
+            "game_exited" => Ok(Self::GameExited),
+            "app_exited" => Ok(Self::AppExited),
+            "idle_timeout" => Ok(Self::IdleTimeout),
+            "client_disconnected" => Ok(Self::ClientDisconnected),
+            "agent_restarted" => Ok(Self::AgentRestarted),
+            "other" => Ok(Self::Other),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for SessionEndReason {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for SessionEndReason {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SessionEndReason {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
     }
 }
 #[doc = "`SessionEnvelope`"]
@@ -33104,6 +36484,253 @@ impl ::std::convert::TryFrom<::std::string::String> for SessionKind {
         value.parse()
     }
 }
+#[doc = "Amendment 108. Minted when POST /v1/sessions/{id}/swap accepts the swap; the response body that accepts it carries outcome in_progress."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"Amendment 108. Minted when POST /v1/sessions/{id}/swap accepts the swap; the response body that accepts it carries outcome in_progress.\","]
+#[doc = "  \"type\": \"object\","]
+#[doc = "  \"required\": ["]
+#[doc = "    \"generation\","]
+#[doc = "    \"outcome\","]
+#[doc = "    \"swap_id\","]
+#[doc = "    \"target_app_id\""]
+#[doc = "  ],"]
+#[doc = "  \"properties\": {"]
+#[doc = "    \"generation\": {"]
+#[doc = "      \"description\": \"The generation the swap committed into (completed), else the session's generation when the swap was accepted.\","]
+#[doc = "      \"type\": \"integer\","]
+#[doc = "      \"minimum\": 1.0"]
+#[doc = "    },"]
+#[doc = "    \"outcome\": {"]
+#[doc = "      \"description\": \"An unknown value reads as other.\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"enum\": ["]
+#[doc = "        \"in_progress\","]
+#[doc = "        \"completed\","]
+#[doc = "        \"rolled_back\","]
+#[doc = "        \"rejected\","]
+#[doc = "        \"other\""]
+#[doc = "      ]"]
+#[doc = "    },"]
+#[doc = "    \"swap_id\": {"]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"format\": \"uuid\""]
+#[doc = "    },"]
+#[doc = "    \"target_app_id\": {"]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"format\": \"uuid\""]
+#[doc = "    }"]
+#[doc = "  },"]
+#[doc = "  \"additionalProperties\": false"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct SessionLastSwap {
+    #[doc = "The generation the swap committed into (completed), else the session's generation when the swap was accepted."]
+    pub generation: ::std::num::NonZeroU64,
+    #[doc = "An unknown value reads as other."]
+    pub outcome: SessionLastSwapOutcome,
+    pub swap_id: ::uuid::Uuid,
+    pub target_app_id: ::uuid::Uuid,
+}
+impl SessionLastSwap {
+    pub fn builder() -> builder::SessionLastSwap {
+        Default::default()
+    }
+}
+#[doc = "An unknown value reads as other."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"An unknown value reads as other.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"enum\": ["]
+#[doc = "    \"in_progress\","]
+#[doc = "    \"completed\","]
+#[doc = "    \"rolled_back\","]
+#[doc = "    \"rejected\","]
+#[doc = "    \"other\""]
+#[doc = "  ]"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum SessionLastSwapOutcome {
+    #[serde(rename = "in_progress")]
+    InProgress,
+    #[serde(rename = "completed")]
+    Completed,
+    #[serde(rename = "rolled_back")]
+    RolledBack,
+    #[serde(rename = "rejected")]
+    Rejected,
+    #[serde(rename = "other")]
+    Other,
+    #[doc = r" A value this build does not know. Added by `scripts/codegen/postprocess-api.py` (POL-07)"]
+    #[doc = r" so an additive server release stays decodable; round-trips the original string."]
+    #[serde(untagged)]
+    Unknown(::std::string::String),
+}
+impl ::std::fmt::Display for SessionLastSwapOutcome {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self {
+            Self::InProgress => f.write_str("in_progress"),
+            Self::Completed => f.write_str("completed"),
+            Self::RolledBack => f.write_str("rolled_back"),
+            Self::Rejected => f.write_str("rejected"),
+            Self::Other => f.write_str("other"),
+            Self::Unknown(value) => f.write_str(value),
+        }
+    }
+}
+impl ::std::str::FromStr for SessionLastSwapOutcome {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "in_progress" => Ok(Self::InProgress),
+            "completed" => Ok(Self::Completed),
+            "rolled_back" => Ok(Self::RolledBack),
+            "rejected" => Ok(Self::Rejected),
+            "other" => Ok(Self::Other),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for SessionLastSwapOutcome {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for SessionLastSwapOutcome {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SessionLastSwapOutcome {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "Amendment 108. queued (pending), assigned, preparing (starting), booting (running, not yet ready_to_reveal), ready (running and ready_to_reveal; the last phase: the server grants permission to show the stream, it does not observe presentation). Each generation starts at booting. Null once stopping or terminal, and on a parked session. An unknown value reads as other."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"Amendment 108. queued (pending), assigned, preparing (starting), booting (running, not yet ready_to_reveal), ready (running and ready_to_reveal; the last phase: the server grants permission to show the stream, it does not observe presentation). Each generation starts at booting. Null once stopping or terminal, and on a parked session. An unknown value reads as other.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"enum\": ["]
+#[doc = "    \"queued\","]
+#[doc = "    \"assigned\","]
+#[doc = "    \"preparing\","]
+#[doc = "    \"booting\","]
+#[doc = "    \"ready\","]
+#[doc = "    \"other\""]
+#[doc = "  ]"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum SessionLaunchPhase {
+    #[serde(rename = "queued")]
+    Queued,
+    #[serde(rename = "assigned")]
+    Assigned,
+    #[serde(rename = "preparing")]
+    Preparing,
+    #[serde(rename = "booting")]
+    Booting,
+    #[serde(rename = "ready")]
+    Ready,
+    #[serde(rename = "other")]
+    Other,
+    #[doc = r" A value this build does not know. Added by `scripts/codegen/postprocess-api.py` (POL-07)"]
+    #[doc = r" so an additive server release stays decodable; round-trips the original string."]
+    #[serde(untagged)]
+    Unknown(::std::string::String),
+}
+impl ::std::fmt::Display for SessionLaunchPhase {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self {
+            Self::Queued => f.write_str("queued"),
+            Self::Assigned => f.write_str("assigned"),
+            Self::Preparing => f.write_str("preparing"),
+            Self::Booting => f.write_str("booting"),
+            Self::Ready => f.write_str("ready"),
+            Self::Other => f.write_str("other"),
+            Self::Unknown(value) => f.write_str(value),
+        }
+    }
+}
+impl ::std::str::FromStr for SessionLaunchPhase {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "queued" => Ok(Self::Queued),
+            "assigned" => Ok(Self::Assigned),
+            "preparing" => Ok(Self::Preparing),
+            "booting" => Ok(Self::Booting),
+            "ready" => Ok(Self::Ready),
+            "other" => Ok(Self::Other),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for SessionLaunchPhase {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for SessionLaunchPhase {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SessionLaunchPhase {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 #[doc = "`SessionList`"]
 #[doc = r""]
 #[doc = r" <details><summary>JSON schema</summary>"]
@@ -33140,6 +36767,141 @@ pub struct SessionList {
 impl SessionList {
     pub fn builder() -> builder::SessionList {
         Default::default()
+    }
+}
+#[doc = "`SessionNeedsUser`"]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"type\": \"object\","]
+#[doc = "  \"required\": ["]
+#[doc = "    \"reason\""]
+#[doc = "  ],"]
+#[doc = "  \"properties\": {"]
+#[doc = "    \"reason\": {"]
+#[doc = "      \"description\": \"An unknown value reads as other.\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"enum\": ["]
+#[doc = "        \"sign_in\","]
+#[doc = "        \"steam_guard\","]
+#[doc = "        \"cloud_conflict\","]
+#[doc = "        \"eula\","]
+#[doc = "        \"install\","]
+#[doc = "        \"other\""]
+#[doc = "      ]"]
+#[doc = "    }"]
+#[doc = "  },"]
+#[doc = "  \"additionalProperties\": false"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct SessionNeedsUser {
+    #[doc = "An unknown value reads as other."]
+    pub reason: SessionNeedsUserReason,
+}
+impl SessionNeedsUser {
+    pub fn builder() -> builder::SessionNeedsUser {
+        Default::default()
+    }
+}
+#[doc = "An unknown value reads as other."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"An unknown value reads as other.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"enum\": ["]
+#[doc = "    \"sign_in\","]
+#[doc = "    \"steam_guard\","]
+#[doc = "    \"cloud_conflict\","]
+#[doc = "    \"eula\","]
+#[doc = "    \"install\","]
+#[doc = "    \"other\""]
+#[doc = "  ]"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum SessionNeedsUserReason {
+    #[serde(rename = "sign_in")]
+    SignIn,
+    #[serde(rename = "steam_guard")]
+    SteamGuard,
+    #[serde(rename = "cloud_conflict")]
+    CloudConflict,
+    #[serde(rename = "eula")]
+    Eula,
+    #[serde(rename = "install")]
+    Install,
+    #[serde(rename = "other")]
+    Other,
+    #[doc = r" A value this build does not know. Added by `scripts/codegen/postprocess-api.py` (POL-07)"]
+    #[doc = r" so an additive server release stays decodable; round-trips the original string."]
+    #[serde(untagged)]
+    Unknown(::std::string::String),
+}
+impl ::std::fmt::Display for SessionNeedsUserReason {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self {
+            Self::SignIn => f.write_str("sign_in"),
+            Self::SteamGuard => f.write_str("steam_guard"),
+            Self::CloudConflict => f.write_str("cloud_conflict"),
+            Self::Eula => f.write_str("eula"),
+            Self::Install => f.write_str("install"),
+            Self::Other => f.write_str("other"),
+            Self::Unknown(value) => f.write_str(value),
+        }
+    }
+}
+impl ::std::str::FromStr for SessionNeedsUserReason {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "sign_in" => Ok(Self::SignIn),
+            "steam_guard" => Ok(Self::SteamGuard),
+            "cloud_conflict" => Ok(Self::CloudConflict),
+            "eula" => Ok(Self::Eula),
+            "install" => Ok(Self::Install),
+            "other" => Ok(Self::Other),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for SessionNeedsUserReason {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for SessionNeedsUserReason {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SessionNeedsUserReason {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
     }
 }
 #[doc = "In-session overlay presentation. The server validates the vocabulary but never interprets the values — they only shape what the client draws.\n"]
@@ -33764,6 +37526,147 @@ impl ::std::convert::TryFrom<::std::string::String> for SessionPyroWaveChoice {
         value.parse()
     }
 }
+#[doc = "Amendment 108. Whether POST /v1/sessions/{id}/signaling-token (signaling) and POST /v1/sessions/{id}/transport-token (transport) would succeed now, each per its own route, as eligibility at read time. transport is false on every WebRTC session (409 transport_unavailable). Both false on a stopping or terminal session; signaling false on a live session means the host agent is reconnecting (retryable 503 agent_not_connected). A route may still refuse what true predicted (rate limits; the transport route's 5 s ack)."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"Amendment 108. Whether POST /v1/sessions/{id}/signaling-token (signaling) and POST /v1/sessions/{id}/transport-token (transport) would succeed now, each per its own route, as eligibility at read time. transport is false on every WebRTC session (409 transport_unavailable). Both false on a stopping or terminal session; signaling false on a live session means the host agent is reconnecting (retryable 503 agent_not_connected). A route may still refuse what true predicted (rate limits; the transport route's 5 s ack).\","]
+#[doc = "  \"type\": \"object\","]
+#[doc = "  \"required\": ["]
+#[doc = "    \"signaling\","]
+#[doc = "    \"transport\""]
+#[doc = "  ],"]
+#[doc = "  \"properties\": {"]
+#[doc = "    \"signaling\": {"]
+#[doc = "      \"type\": \"boolean\""]
+#[doc = "    },"]
+#[doc = "    \"transport\": {"]
+#[doc = "      \"type\": \"boolean\""]
+#[doc = "    }"]
+#[doc = "  },"]
+#[doc = "  \"additionalProperties\": false"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct SessionReconnectable {
+    pub signaling: bool,
+    pub transport: bool,
+}
+impl SessionReconnectable {
+    pub fn builder() -> builder::SessionReconnectable {
+        Default::default()
+    }
+}
+#[doc = "Amendment 108. Why the current generation was revealed; null while ready_to_reveal is false. An unknown value reads as other."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"Amendment 108. Why the current generation was revealed; null while ready_to_reveal is false. An unknown value reads as other.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"enum\": ["]
+#[doc = "    \"app_drawn\","]
+#[doc = "    \"needs_user\","]
+#[doc = "    \"reveal_cap\","]
+#[doc = "    \"swap_budget\","]
+#[doc = "    \"no_launch_helper\","]
+#[doc = "    \"deadline\","]
+#[doc = "    \"legacy\","]
+#[doc = "    \"other\""]
+#[doc = "  ]"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum SessionRevealReason {
+    #[serde(rename = "app_drawn")]
+    AppDrawn,
+    #[serde(rename = "needs_user")]
+    NeedsUser,
+    #[serde(rename = "reveal_cap")]
+    RevealCap,
+    #[serde(rename = "swap_budget")]
+    SwapBudget,
+    #[serde(rename = "no_launch_helper")]
+    NoLaunchHelper,
+    #[serde(rename = "deadline")]
+    Deadline,
+    #[serde(rename = "legacy")]
+    Legacy,
+    #[serde(rename = "other")]
+    Other,
+    #[doc = r" A value this build does not know. Added by `scripts/codegen/postprocess-api.py` (POL-07)"]
+    #[doc = r" so an additive server release stays decodable; round-trips the original string."]
+    #[serde(untagged)]
+    Unknown(::std::string::String),
+}
+impl ::std::fmt::Display for SessionRevealReason {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self {
+            Self::AppDrawn => f.write_str("app_drawn"),
+            Self::NeedsUser => f.write_str("needs_user"),
+            Self::RevealCap => f.write_str("reveal_cap"),
+            Self::SwapBudget => f.write_str("swap_budget"),
+            Self::NoLaunchHelper => f.write_str("no_launch_helper"),
+            Self::Deadline => f.write_str("deadline"),
+            Self::Legacy => f.write_str("legacy"),
+            Self::Other => f.write_str("other"),
+            Self::Unknown(value) => f.write_str(value),
+        }
+    }
+}
+impl ::std::str::FromStr for SessionRevealReason {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "app_drawn" => Ok(Self::AppDrawn),
+            "needs_user" => Ok(Self::NeedsUser),
+            "reveal_cap" => Ok(Self::RevealCap),
+            "swap_budget" => Ok(Self::SwapBudget),
+            "no_launch_helper" => Ok(Self::NoLaunchHelper),
+            "deadline" => Ok(Self::Deadline),
+            "legacy" => Ok(Self::Legacy),
+            "other" => Ok(Self::Other),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for SessionRevealReason {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for SessionRevealReason {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SessionRevealReason {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 #[doc = "`SessionState`"]
 #[doc = r""]
 #[doc = r" <details><summary>JSON schema</summary>"]
@@ -33865,13 +37768,14 @@ impl ::std::convert::TryFrom<::std::string::String> for SessionState {
         value.parse()
     }
 }
-#[doc = "Amendment 24 (#516). Why the control plane stopped the session, from a closed set: \"entitlement_revoked\" - the owner lost access to the app (amendment 23). Null for a live or failed session and for every other stop. Names no actor and no entitlement row. Always serialized; a client treats an unrecognised value as null."]
+#[doc = "Amendment 24 (#516). Why the control plane stopped the session, from a closed set: \"entitlement_revoked\" - the owner lost access to the app (amendment 23). Null for a live or failed session and for every other stop. Names no actor and no entitlement row. Always serialized; a client treats an unrecognised value as null. Deprecated by amendment 108 in favour of end_reason; kept and still served."]
 #[doc = r""]
 #[doc = r" <details><summary>JSON schema</summary>"]
 #[doc = r""]
 #[doc = r" ```json"]
 #[doc = "{"]
-#[doc = "  \"description\": \"Amendment 24 (#516). Why the control plane stopped the session, from a closed set: \\\"entitlement_revoked\\\" - the owner lost access to the app (amendment 23). Null for a live or failed session and for every other stop. Names no actor and no entitlement row. Always serialized; a client treats an unrecognised value as null.\","]
+#[doc = "  \"description\": \"Amendment 24 (#516). Why the control plane stopped the session, from a closed set: \\\"entitlement_revoked\\\" - the owner lost access to the app (amendment 23). Null for a live or failed session and for every other stop. Names no actor and no entitlement row. Always serialized; a client treats an unrecognised value as null. Deprecated by amendment 108 in favour of end_reason; kept and still served.\","]
+#[doc = "  \"deprecated\": true,"]
 #[doc = "  \"type\": \"string\","]
 #[doc = "  \"enum\": ["]
 #[doc = "    \"entitlement_revoked\""]
@@ -33935,6 +37839,181 @@ impl ::std::convert::TryFrom<::std::string::String> for SessionStopReason {
         value: ::std::string::String,
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
+    }
+}
+#[doc = "`SettingsConstraints`"]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"type\": \"object\","]
+#[doc = "  \"properties\": {"]
+#[doc = "    \"max\": {"]
+#[doc = "      \"description\": \"Inclusive (number).\","]
+#[doc = "      \"type\": \"number\""]
+#[doc = "    },"]
+#[doc = "    \"max_length\": {"]
+#[doc = "      \"description\": \"In Unicode code points (text).\","]
+#[doc = "      \"type\": \"integer\","]
+#[doc = "      \"minimum\": 1.0"]
+#[doc = "    },"]
+#[doc = "    \"min\": {"]
+#[doc = "      \"description\": \"Inclusive (number).\","]
+#[doc = "      \"type\": \"number\""]
+#[doc = "    },"]
+#[doc = "    \"pattern\": {"]
+#[doc = "      \"description\": \"Regular expression the whole value must match (text; choice without options), in the subset ECMAScript and RE2 read alike: no lookaround, backreferences or \\\\p{}, ASCII classes only.\","]
+#[doc = "      \"type\": \"string\""]
+#[doc = "    }"]
+#[doc = "  }"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct SettingsConstraints {
+    #[doc = "Inclusive (number)."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub max: ::std::option::Option<f64>,
+    #[doc = "In Unicode code points (text)."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub max_length: ::std::option::Option<::std::num::NonZeroU64>,
+    #[doc = "Inclusive (number)."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub min: ::std::option::Option<f64>,
+    #[doc = "Regular expression the whole value must match (text; choice without options), in the subset ECMAScript and RE2 read alike: no lookaround, backreferences or \\p{}, ASCII classes only."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub pattern: ::std::option::Option<::std::string::String>,
+}
+impl ::std::default::Default for SettingsConstraints {
+    fn default() -> Self {
+        Self {
+            max: Default::default(),
+            max_length: Default::default(),
+            min: Default::default(),
+            pattern: Default::default(),
+        }
+    }
+}
+impl SettingsConstraints {
+    pub fn builder() -> builder::SettingsConstraints {
+        Default::default()
+    }
+}
+#[doc = "Amendment 109. Unknown keys are ignored by clients, here and in every nested object. Display strings (title, description, label, help, option label) are plain text: not markup, not only whitespace, no Unicode Cc."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"Amendment 109. Unknown keys are ignored by clients, here and in every nested object. Display strings (title, description, label, help, option label) are plain text: not markup, not only whitespace, no Unicode Cc.\","]
+#[doc = "  \"type\": \"object\","]
+#[doc = "  \"required\": ["]
+#[doc = "    \"groups\","]
+#[doc = "    \"revision\""]
+#[doc = "  ],"]
+#[doc = "  \"properties\": {"]
+#[doc = "    \"groups\": {"]
+#[doc = "      \"description\": \"Suggested reading order. The client owns placement and navigation.\","]
+#[doc = "      \"type\": \"array\","]
+#[doc = "      \"items\": {"]
+#[doc = "        \"$ref\": \"#/$defs/SettingsGroup\""]
+#[doc = "      },"]
+#[doc = "      \"maxItems\": 32"]
+#[doc = "    },"]
+#[doc = "    \"revision\": {"]
+#[doc = "      \"description\": \"Opaque; changes when the descriptor served to this caller changes.\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"maxLength\": 64,"]
+#[doc = "      \"minLength\": 1"]
+#[doc = "    }"]
+#[doc = "  }"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct SettingsDescriptor {
+    #[doc = "Suggested reading order. The client owns placement and navigation."]
+    pub groups: ::std::vec::Vec<SettingsGroup>,
+    #[doc = "Opaque; changes when the descriptor served to this caller changes."]
+    pub revision: SettingsDescriptorRevision,
+}
+impl SettingsDescriptor {
+    pub fn builder() -> builder::SettingsDescriptor {
+        Default::default()
+    }
+}
+#[doc = "Opaque; changes when the descriptor served to this caller changes."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"Opaque; changes when the descriptor served to this caller changes.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"maxLength\": 64,"]
+#[doc = "  \"minLength\": 1"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct SettingsDescriptorRevision(::std::string::String);
+impl ::std::ops::Deref for SettingsDescriptorRevision {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<SettingsDescriptorRevision> for ::std::string::String {
+    fn from(value: SettingsDescriptorRevision) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for SettingsDescriptorRevision {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for SettingsDescriptorRevision {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for SettingsDescriptorRevision {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SettingsDescriptorRevision {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for SettingsDescriptorRevision {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
     }
 }
 #[doc = "`SettingsEnvelope`"]
@@ -35008,6 +39087,846 @@ impl ::std::convert::TryFrom<::std::string::String> for SettingsEnvelopeSettings
         value: ::std::string::String,
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
+    }
+}
+#[doc = "`SettingsField`"]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"type\": \"object\","]
+#[doc = "  \"required\": ["]
+#[doc = "    \"id\","]
+#[doc = "    \"kind\","]
+#[doc = "    \"label\","]
+#[doc = "    \"resource\""]
+#[doc = "  ],"]
+#[doc = "  \"properties\": {"]
+#[doc = "    \"constraints\": {"]
+#[doc = "      \"$ref\": \"#/$defs/SettingsConstraints\""]
+#[doc = "    },"]
+#[doc = "    \"help\": {"]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"maxLength\": 280"]
+#[doc = "    },"]
+#[doc = "    \"id\": {"]
+#[doc = "      \"description\": \"The value's name within its resource (control-api.md §Settings descriptor, Resources). Not a path.\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"pattern\": \"^[a-z0-9][a-z0-9_.-]{0,63}$\""]
+#[doc = "    },"]
+#[doc = "    \"kind\": {"]
+#[doc = "      \"description\": \"Closed set, extended only by amendment. A client skips a field whose kind it does not know.\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"enum\": ["]
+#[doc = "        \"toggle\","]
+#[doc = "        \"choice\","]
+#[doc = "        \"text\","]
+#[doc = "        \"number\","]
+#[doc = "        \"timezone\""]
+#[doc = "      ]"]
+#[doc = "    },"]
+#[doc = "    \"label\": {"]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"maxLength\": 64,"]
+#[doc = "      \"minLength\": 1"]
+#[doc = "    },"]
+#[doc = "    \"options\": {"]
+#[doc = "      \"description\": \"choice and timezone only, and only where the server has a real source of valid values. Display order; values unique. Suggestions, not the validation rule: a saved value outside them is shown and kept, and writes send only changed fields.\","]
+#[doc = "      \"type\": \"array\","]
+#[doc = "      \"items\": {"]
+#[doc = "        \"$ref\": \"#/$defs/SettingsOption\""]
+#[doc = "      },"]
+#[doc = "      \"maxItems\": 1000,"]
+#[doc = "      \"minItems\": 1"]
+#[doc = "    },"]
+#[doc = "    \"read_only\": {"]
+#[doc = "      \"description\": \"Advisory; the typed route stays the authority. Never set on region_input fields.\","]
+#[doc = "      \"default\": false,"]
+#[doc = "      \"type\": \"boolean\""]
+#[doc = "    },"]
+#[doc = "    \"resource\": {"]
+#[doc = "      \"description\": \"A resource id the client binds to a typed operation it already has. Today: region_input.\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"pattern\": \"^[a-z0-9][a-z0-9_]{0,63}$\""]
+#[doc = "    }"]
+#[doc = "  }"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct SettingsField {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub constraints: ::std::option::Option<SettingsConstraints>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub help: ::std::option::Option<SettingsFieldHelp>,
+    #[doc = "The value's name within its resource (control-api.md §Settings descriptor, Resources). Not a path."]
+    pub id: SettingsFieldId,
+    #[doc = "Closed set, extended only by amendment. A client skips a field whose kind it does not know."]
+    pub kind: SettingsFieldKind,
+    pub label: SettingsFieldLabel,
+    #[doc = "choice and timezone only, and only where the server has a real source of valid values. Display order; values unique. Suggestions, not the validation rule: a saved value outside them is shown and kept, and writes send only changed fields."]
+    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+    pub options: ::std::vec::Vec<SettingsOption>,
+    #[doc = "Advisory; the typed route stays the authority. Never set on region_input fields."]
+    #[serde(default)]
+    pub read_only: bool,
+    #[doc = "A resource id the client binds to a typed operation it already has. Today: region_input."]
+    pub resource: SettingsFieldResource,
+}
+impl SettingsField {
+    pub fn builder() -> builder::SettingsField {
+        Default::default()
+    }
+}
+#[doc = "`SettingsFieldHelp`"]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"maxLength\": 280"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct SettingsFieldHelp(::std::string::String);
+impl ::std::ops::Deref for SettingsFieldHelp {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<SettingsFieldHelp> for ::std::string::String {
+    fn from(value: SettingsFieldHelp) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for SettingsFieldHelp {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 280usize {
+            return Err("longer than 280 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for SettingsFieldHelp {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for SettingsFieldHelp {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SettingsFieldHelp {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for SettingsFieldHelp {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "The value's name within its resource (control-api.md §Settings descriptor, Resources). Not a path."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"The value's name within its resource (control-api.md §Settings descriptor, Resources). Not a path.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"pattern\": \"^[a-z0-9][a-z0-9_.-]{0,63}$\""]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct SettingsFieldId(::std::string::String);
+impl ::std::ops::Deref for SettingsFieldId {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<SettingsFieldId> for ::std::string::String {
+    fn from(value: SettingsFieldId) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for SettingsFieldId {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
+            ::std::sync::LazyLock::new(|| {
+                ::regress::Regex::new("^[a-z0-9][a-z0-9_.-]{0,63}$").unwrap()
+            });
+        if PATTERN.find(value).is_none() {
+            return Err("doesn't match pattern \"^[a-z0-9][a-z0-9_.-]{0,63}$\"".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for SettingsFieldId {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for SettingsFieldId {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SettingsFieldId {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for SettingsFieldId {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "Closed set, extended only by amendment. A client skips a field whose kind it does not know."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"Closed set, extended only by amendment. A client skips a field whose kind it does not know.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"enum\": ["]
+#[doc = "    \"toggle\","]
+#[doc = "    \"choice\","]
+#[doc = "    \"text\","]
+#[doc = "    \"number\","]
+#[doc = "    \"timezone\""]
+#[doc = "  ]"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum SettingsFieldKind {
+    #[serde(rename = "toggle")]
+    Toggle,
+    #[serde(rename = "choice")]
+    Choice,
+    #[serde(rename = "text")]
+    Text,
+    #[serde(rename = "number")]
+    Number,
+    #[serde(rename = "timezone")]
+    Timezone,
+    #[doc = r" A value this build does not know. Added by `scripts/codegen/postprocess-api.py` (POL-07)"]
+    #[doc = r" so an additive server release stays decodable; round-trips the original string."]
+    #[serde(untagged)]
+    Unknown(::std::string::String),
+}
+impl ::std::fmt::Display for SettingsFieldKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self {
+            Self::Toggle => f.write_str("toggle"),
+            Self::Choice => f.write_str("choice"),
+            Self::Text => f.write_str("text"),
+            Self::Number => f.write_str("number"),
+            Self::Timezone => f.write_str("timezone"),
+            Self::Unknown(value) => f.write_str(value),
+        }
+    }
+}
+impl ::std::str::FromStr for SettingsFieldKind {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "toggle" => Ok(Self::Toggle),
+            "choice" => Ok(Self::Choice),
+            "text" => Ok(Self::Text),
+            "number" => Ok(Self::Number),
+            "timezone" => Ok(Self::Timezone),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for SettingsFieldKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for SettingsFieldKind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SettingsFieldKind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "`SettingsFieldLabel`"]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"maxLength\": 64,"]
+#[doc = "  \"minLength\": 1"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct SettingsFieldLabel(::std::string::String);
+impl ::std::ops::Deref for SettingsFieldLabel {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<SettingsFieldLabel> for ::std::string::String {
+    fn from(value: SettingsFieldLabel) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for SettingsFieldLabel {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for SettingsFieldLabel {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for SettingsFieldLabel {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SettingsFieldLabel {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for SettingsFieldLabel {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "A resource id the client binds to a typed operation it already has. Today: region_input."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"A resource id the client binds to a typed operation it already has. Today: region_input.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"pattern\": \"^[a-z0-9][a-z0-9_]{0,63}$\""]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct SettingsFieldResource(::std::string::String);
+impl ::std::ops::Deref for SettingsFieldResource {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<SettingsFieldResource> for ::std::string::String {
+    fn from(value: SettingsFieldResource) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for SettingsFieldResource {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
+            ::std::sync::LazyLock::new(|| {
+                ::regress::Regex::new("^[a-z0-9][a-z0-9_]{0,63}$").unwrap()
+            });
+        if PATTERN.find(value).is_none() {
+            return Err("doesn't match pattern \"^[a-z0-9][a-z0-9_]{0,63}$\"".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for SettingsFieldResource {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for SettingsFieldResource {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SettingsFieldResource {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for SettingsFieldResource {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "`SettingsGroup`"]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"type\": \"object\","]
+#[doc = "  \"required\": ["]
+#[doc = "    \"fields\","]
+#[doc = "    \"id\","]
+#[doc = "    \"title\""]
+#[doc = "  ],"]
+#[doc = "  \"properties\": {"]
+#[doc = "    \"description\": {"]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"maxLength\": 280"]
+#[doc = "    },"]
+#[doc = "    \"fields\": {"]
+#[doc = "      \"type\": \"array\","]
+#[doc = "      \"items\": {"]
+#[doc = "        \"$ref\": \"#/$defs/SettingsField\""]
+#[doc = "      },"]
+#[doc = "      \"maxItems\": 64,"]
+#[doc = "      \"minItems\": 1"]
+#[doc = "    },"]
+#[doc = "    \"id\": {"]
+#[doc = "      \"description\": \"Unique in the descriptor. An unknown id goes to the client's generic settings host, or is skipped.\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"pattern\": \"^[a-z0-9][a-z0-9_.-]{0,63}$\""]
+#[doc = "    },"]
+#[doc = "    \"title\": {"]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"maxLength\": 64,"]
+#[doc = "      \"minLength\": 1"]
+#[doc = "    }"]
+#[doc = "  }"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct SettingsGroup {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub description: ::std::option::Option<SettingsGroupDescription>,
+    pub fields: ::std::vec::Vec<SettingsField>,
+    #[doc = "Unique in the descriptor. An unknown id goes to the client's generic settings host, or is skipped."]
+    pub id: SettingsGroupId,
+    pub title: SettingsGroupTitle,
+}
+impl SettingsGroup {
+    pub fn builder() -> builder::SettingsGroup {
+        Default::default()
+    }
+}
+#[doc = "`SettingsGroupDescription`"]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"maxLength\": 280"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct SettingsGroupDescription(::std::string::String);
+impl ::std::ops::Deref for SettingsGroupDescription {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<SettingsGroupDescription> for ::std::string::String {
+    fn from(value: SettingsGroupDescription) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for SettingsGroupDescription {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 280usize {
+            return Err("longer than 280 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for SettingsGroupDescription {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for SettingsGroupDescription {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SettingsGroupDescription {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for SettingsGroupDescription {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "Unique in the descriptor. An unknown id goes to the client's generic settings host, or is skipped."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"Unique in the descriptor. An unknown id goes to the client's generic settings host, or is skipped.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"pattern\": \"^[a-z0-9][a-z0-9_.-]{0,63}$\""]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct SettingsGroupId(::std::string::String);
+impl ::std::ops::Deref for SettingsGroupId {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<SettingsGroupId> for ::std::string::String {
+    fn from(value: SettingsGroupId) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for SettingsGroupId {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
+            ::std::sync::LazyLock::new(|| {
+                ::regress::Regex::new("^[a-z0-9][a-z0-9_.-]{0,63}$").unwrap()
+            });
+        if PATTERN.find(value).is_none() {
+            return Err("doesn't match pattern \"^[a-z0-9][a-z0-9_.-]{0,63}$\"".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for SettingsGroupId {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for SettingsGroupId {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SettingsGroupId {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for SettingsGroupId {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "`SettingsGroupTitle`"]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"maxLength\": 64,"]
+#[doc = "  \"minLength\": 1"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct SettingsGroupTitle(::std::string::String);
+impl ::std::ops::Deref for SettingsGroupTitle {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<SettingsGroupTitle> for ::std::string::String {
+    fn from(value: SettingsGroupTitle) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for SettingsGroupTitle {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for SettingsGroupTitle {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for SettingsGroupTitle {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SettingsGroupTitle {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for SettingsGroupTitle {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "`SettingsOption`"]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"type\": \"object\","]
+#[doc = "  \"required\": ["]
+#[doc = "    \"label\","]
+#[doc = "    \"value\""]
+#[doc = "  ],"]
+#[doc = "  \"properties\": {"]
+#[doc = "    \"label\": {"]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"maxLength\": 64,"]
+#[doc = "      \"minLength\": 1"]
+#[doc = "    },"]
+#[doc = "    \"value\": {"]
+#[doc = "      \"type\": \"string\""]
+#[doc = "    }"]
+#[doc = "  }"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct SettingsOption {
+    pub label: SettingsOptionLabel,
+    pub value: ::std::string::String,
+}
+impl SettingsOption {
+    pub fn builder() -> builder::SettingsOption {
+        Default::default()
+    }
+}
+#[doc = "`SettingsOptionLabel`"]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"maxLength\": 64,"]
+#[doc = "  \"minLength\": 1"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct SettingsOptionLabel(::std::string::String);
+impl ::std::ops::Deref for SettingsOptionLabel {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<SettingsOptionLabel> for ::std::string::String {
+    fn from(value: SettingsOptionLabel) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for SettingsOptionLabel {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for SettingsOptionLabel {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for SettingsOptionLabel {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SettingsOptionLabel {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for SettingsOptionLabel {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
     }
 }
 #[doc = "`SetupClaimRequest`"]
@@ -41935,12 +46854,20 @@ pub mod builder {
             ::std::option::Option<::std::string::String>,
             ::std::string::String,
         >,
+        budgets: ::std::result::Result<
+            ::std::option::Option<super::SessionBudgets>,
+            ::std::string::String,
+        >,
         codec_decision: ::std::result::Result<
             ::std::option::Option<super::CodecDecision>,
             ::std::string::String,
         >,
         created_at:
             ::std::result::Result<::chrono::DateTime<::chrono::offset::Utc>, ::std::string::String>,
+        end_reason: ::std::result::Result<
+            ::std::option::Option<super::AdminSessionEndReason>,
+            ::std::string::String,
+        >,
         ended_at: ::std::result::Result<
             ::std::option::Option<::chrono::DateTime<::chrono::offset::Utc>>,
             ::std::string::String,
@@ -41951,6 +46878,10 @@ pub mod builder {
         >,
         failure_code: ::std::result::Result<
             ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
+        generation: ::std::result::Result<
+            ::std::option::Option<::std::num::NonZeroU64>,
             ::std::string::String,
         >,
         health_reason: ::std::result::Result<
@@ -41972,12 +46903,24 @@ pub mod builder {
         >,
         id: ::std::result::Result<::uuid::Uuid, ::std::string::String>,
         kind: ::std::result::Result<super::AdminSessionKind, ::std::string::String>,
+        last_swap: ::std::result::Result<
+            ::std::option::Option<super::SessionLastSwap>,
+            ::std::string::String,
+        >,
         latest_metrics: ::std::result::Result<
             ::std::option::Option<super::LatestMetrics>,
             ::std::string::String,
         >,
+        launch_phase: ::std::result::Result<
+            ::std::option::Option<super::AdminSessionLaunchPhase>,
+            ::std::string::String,
+        >,
         launch_progress: ::std::result::Result<
             ::std::option::Option<super::LaunchProgress>,
+            ::std::string::String,
+        >,
+        needs_user: ::std::result::Result<
+            ::std::option::Option<super::SessionNeedsUser>,
             ::std::string::String,
         >,
         negotiated_codec: ::std::result::Result<
@@ -41990,6 +46933,19 @@ pub mod builder {
         >,
         pyrowave: ::std::result::Result<
             ::std::option::Option<super::SessionPyroWave>,
+            ::std::string::String,
+        >,
+        ready_to_reveal: ::std::result::Result<::std::option::Option<bool>, ::std::string::String>,
+        reconnectable: ::std::result::Result<
+            ::std::option::Option<super::SessionReconnectable>,
+            ::std::string::String,
+        >,
+        reveal_reason: ::std::result::Result<
+            ::std::option::Option<super::AdminSessionRevealReason>,
+            ::std::string::String,
+        >,
+        revision: ::std::result::Result<
+            ::std::option::Option<::std::num::NonZeroU64>,
             ::std::string::String,
         >,
         shared_home_app_id:
@@ -42035,11 +46991,14 @@ pub mod builder {
                 app_launch_state: Ok(Default::default()),
                 app_log_tail: Err("no value supplied for app_log_tail".to_string()),
                 app_name: Ok(Default::default()),
+                budgets: Ok(Default::default()),
                 codec_decision: Err("no value supplied for codec_decision".to_string()),
                 created_at: Err("no value supplied for created_at".to_string()),
+                end_reason: Ok(Default::default()),
                 ended_at: Err("no value supplied for ended_at".to_string()),
                 error_message: Err("no value supplied for error_message".to_string()),
                 failure_code: Err("no value supplied for failure_code".to_string()),
+                generation: Ok(Default::default()),
                 health_reason: Ok(Default::default()),
                 health_state: Ok(Default::default()),
                 home_seed: Err("no value supplied for home_seed".to_string()),
@@ -42047,11 +47006,18 @@ pub mod builder {
                 host_name: Ok(Default::default()),
                 id: Err("no value supplied for id".to_string()),
                 kind: Err("no value supplied for kind".to_string()),
+                last_swap: Ok(Default::default()),
                 latest_metrics: Ok(Default::default()),
+                launch_phase: Ok(Default::default()),
                 launch_progress: Err("no value supplied for launch_progress".to_string()),
+                needs_user: Ok(Default::default()),
                 negotiated_codec: Err("no value supplied for negotiated_codec".to_string()),
                 profile_id: Err("no value supplied for profile_id".to_string()),
                 pyrowave: Ok(Default::default()),
+                ready_to_reveal: Ok(Default::default()),
+                reconnectable: Ok(Default::default()),
+                reveal_reason: Ok(Default::default()),
+                revision: Ok(Default::default()),
                 shared_home_app_id: Err("no value supplied for shared_home_app_id".to_string()),
                 started_at: Err("no value supplied for started_at".to_string()),
                 state: Err("no value supplied for state".to_string()),
@@ -42108,6 +47074,16 @@ pub mod builder {
                 .map_err(|e| format!("error converting supplied value for app_name: {e}"));
             self
         }
+        pub fn budgets<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<super::SessionBudgets>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.budgets = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for budgets: {e}"));
+            self
+        }
         pub fn codec_decision<T>(mut self, value: T) -> Self
         where
             T: ::std::convert::TryInto<::std::option::Option<super::CodecDecision>>,
@@ -42126,6 +47102,16 @@ pub mod builder {
             self.created_at = value
                 .try_into()
                 .map_err(|e| format!("error converting supplied value for created_at: {e}"));
+            self
+        }
+        pub fn end_reason<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<super::AdminSessionEndReason>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.end_reason = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for end_reason: {e}"));
             self
         }
         pub fn ended_at<T>(mut self, value: T) -> Self
@@ -42158,6 +47144,16 @@ pub mod builder {
             self.failure_code = value
                 .try_into()
                 .map_err(|e| format!("error converting supplied value for failure_code: {e}"));
+            self
+        }
+        pub fn generation<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::num::NonZeroU64>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.generation = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for generation: {e}"));
             self
         }
         pub fn health_reason<T>(mut self, value: T) -> Self
@@ -42230,6 +47226,16 @@ pub mod builder {
                 .map_err(|e| format!("error converting supplied value for kind: {e}"));
             self
         }
+        pub fn last_swap<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<super::SessionLastSwap>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.last_swap = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for last_swap: {e}"));
+            self
+        }
         pub fn latest_metrics<T>(mut self, value: T) -> Self
         where
             T: ::std::convert::TryInto<::std::option::Option<super::LatestMetrics>>,
@@ -42240,6 +47246,16 @@ pub mod builder {
                 .map_err(|e| format!("error converting supplied value for latest_metrics: {e}"));
             self
         }
+        pub fn launch_phase<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<super::AdminSessionLaunchPhase>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.launch_phase = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for launch_phase: {e}"));
+            self
+        }
         pub fn launch_progress<T>(mut self, value: T) -> Self
         where
             T: ::std::convert::TryInto<::std::option::Option<super::LaunchProgress>>,
@@ -42248,6 +47264,16 @@ pub mod builder {
             self.launch_progress = value
                 .try_into()
                 .map_err(|e| format!("error converting supplied value for launch_progress: {e}"));
+            self
+        }
+        pub fn needs_user<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<super::SessionNeedsUser>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.needs_user = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for needs_user: {e}"));
             self
         }
         pub fn negotiated_codec<T>(mut self, value: T) -> Self
@@ -42278,6 +47304,46 @@ pub mod builder {
             self.pyrowave = value
                 .try_into()
                 .map_err(|e| format!("error converting supplied value for pyrowave: {e}"));
+            self
+        }
+        pub fn ready_to_reveal<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<bool>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.ready_to_reveal = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for ready_to_reveal: {e}"));
+            self
+        }
+        pub fn reconnectable<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<super::SessionReconnectable>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.reconnectable = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for reconnectable: {e}"));
+            self
+        }
+        pub fn reveal_reason<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<super::AdminSessionRevealReason>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.reveal_reason = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for reveal_reason: {e}"));
+            self
+        }
+        pub fn revision<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::num::NonZeroU64>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.revision = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for revision: {e}"));
             self
         }
         pub fn shared_home_app_id<T>(mut self, value: T) -> Self
@@ -42413,11 +47479,14 @@ pub mod builder {
                 app_launch_state: value.app_launch_state?,
                 app_log_tail: value.app_log_tail?,
                 app_name: value.app_name?,
+                budgets: value.budgets?,
                 codec_decision: value.codec_decision?,
                 created_at: value.created_at?,
+                end_reason: value.end_reason?,
                 ended_at: value.ended_at?,
                 error_message: value.error_message?,
                 failure_code: value.failure_code?,
+                generation: value.generation?,
                 health_reason: value.health_reason?,
                 health_state: value.health_state?,
                 home_seed: value.home_seed?,
@@ -42425,11 +47494,18 @@ pub mod builder {
                 host_name: value.host_name?,
                 id: value.id?,
                 kind: value.kind?,
+                last_swap: value.last_swap?,
                 latest_metrics: value.latest_metrics?,
+                launch_phase: value.launch_phase?,
                 launch_progress: value.launch_progress?,
+                needs_user: value.needs_user?,
                 negotiated_codec: value.negotiated_codec?,
                 profile_id: value.profile_id?,
                 pyrowave: value.pyrowave?,
+                ready_to_reveal: value.ready_to_reveal?,
+                reconnectable: value.reconnectable?,
+                reveal_reason: value.reveal_reason?,
+                revision: value.revision?,
                 shared_home_app_id: value.shared_home_app_id?,
                 started_at: value.started_at?,
                 state: value.state?,
@@ -42452,11 +47528,14 @@ pub mod builder {
                 app_launch_state: Ok(value.app_launch_state),
                 app_log_tail: Ok(value.app_log_tail),
                 app_name: Ok(value.app_name),
+                budgets: Ok(value.budgets),
                 codec_decision: Ok(value.codec_decision),
                 created_at: Ok(value.created_at),
+                end_reason: Ok(value.end_reason),
                 ended_at: Ok(value.ended_at),
                 error_message: Ok(value.error_message),
                 failure_code: Ok(value.failure_code),
+                generation: Ok(value.generation),
                 health_reason: Ok(value.health_reason),
                 health_state: Ok(value.health_state),
                 home_seed: Ok(value.home_seed),
@@ -42464,11 +47543,18 @@ pub mod builder {
                 host_name: Ok(value.host_name),
                 id: Ok(value.id),
                 kind: Ok(value.kind),
+                last_swap: Ok(value.last_swap),
                 latest_metrics: Ok(value.latest_metrics),
+                launch_phase: Ok(value.launch_phase),
                 launch_progress: Ok(value.launch_progress),
+                needs_user: Ok(value.needs_user),
                 negotiated_codec: Ok(value.negotiated_codec),
                 profile_id: Ok(value.profile_id),
                 pyrowave: Ok(value.pyrowave),
+                ready_to_reveal: Ok(value.ready_to_reveal),
+                reconnectable: Ok(value.reconnectable),
+                reveal_reason: Ok(value.reveal_reason),
+                revision: Ok(value.revision),
                 shared_home_app_id: Ok(value.shared_home_app_id),
                 started_at: Ok(value.started_at),
                 state: Ok(value.state),
@@ -45715,6 +50801,7 @@ pub mod builder {
             ::std::result::Result<::std::option::Option<i64>, ::std::string::String>,
         wt_capture_to_present_ms:
             ::std::result::Result<::std::option::Option<f64>, ::std::string::String>,
+        wt_decode_errors: ::std::result::Result<::std::option::Option<i64>, ::std::string::String>,
         wt_fec_repaired: ::std::result::Result<::std::option::Option<i64>, ::std::string::String>,
         wt_keyframe_requests:
             ::std::result::Result<::std::option::Option<i64>, ::std::string::String>,
@@ -45764,6 +50851,7 @@ pub mod builder {
                 wt_audio_target_ms: Ok(Default::default()),
                 wt_audio_underruns: Ok(Default::default()),
                 wt_capture_to_present_ms: Ok(Default::default()),
+                wt_decode_errors: Ok(Default::default()),
                 wt_fec_repaired: Ok(Default::default()),
                 wt_keyframe_requests: Ok(Default::default()),
             }
@@ -46190,6 +51278,16 @@ pub mod builder {
             });
             self
         }
+        pub fn wt_decode_errors<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<i64>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.wt_decode_errors = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for wt_decode_errors: {e}"));
+            self
+        }
         pub fn wt_fec_repaired<T>(mut self, value: T) -> Self
         where
             T: ::std::convert::TryInto<::std::option::Option<i64>>,
@@ -46259,6 +51357,7 @@ pub mod builder {
                 wt_audio_target_ms: value.wt_audio_target_ms?,
                 wt_audio_underruns: value.wt_audio_underruns?,
                 wt_capture_to_present_ms: value.wt_capture_to_present_ms?,
+                wt_decode_errors: value.wt_decode_errors?,
                 wt_fec_repaired: value.wt_fec_repaired?,
                 wt_keyframe_requests: value.wt_keyframe_requests?,
             })
@@ -46309,6 +51408,7 @@ pub mod builder {
                 wt_audio_target_ms: Ok(value.wt_audio_target_ms),
                 wt_audio_underruns: Ok(value.wt_audio_underruns),
                 wt_capture_to_present_ms: Ok(value.wt_capture_to_present_ms),
+                wt_decode_errors: Ok(value.wt_decode_errors),
                 wt_fec_repaired: Ok(value.wt_fec_repaired),
                 wt_keyframe_requests: Ok(value.wt_keyframe_requests),
             }
@@ -50883,6 +55983,1236 @@ pub mod builder {
         }
     }
     #[derive(Clone, Debug)]
+    pub struct DevicePairing {
+        account_username: ::std::result::Result<::std::string::String, ::std::string::String>,
+        contest: ::std::result::Result<
+            ::std::option::Option<super::DevicePairingContest>,
+            ::std::string::String,
+        >,
+        denied_reason: ::std::result::Result<
+            ::std::option::Option<super::DevicePairingDeniedReason>,
+            ::std::string::String,
+        >,
+        device: ::std::result::Result<
+            ::std::option::Option<super::DevicePairingDevice>,
+            ::std::string::String,
+        >,
+        expires_at:
+            ::std::result::Result<::chrono::DateTime<::chrono::offset::Utc>, ::std::string::String>,
+        id: ::std::result::Result<::uuid::Uuid, ::std::string::String>,
+        interval: ::std::result::Result<i64, ::std::string::String>,
+        issued_device_id:
+            ::std::result::Result<::std::option::Option<::uuid::Uuid>, ::std::string::String>,
+        match_attempts_left: ::std::result::Result<i64, ::std::string::String>,
+        state: ::std::result::Result<super::DevicePairingState, ::std::string::String>,
+    }
+    impl ::std::default::Default for DevicePairing {
+        fn default() -> Self {
+            Self {
+                account_username: Err("no value supplied for account_username".to_string()),
+                contest: Err("no value supplied for contest".to_string()),
+                denied_reason: Err("no value supplied for denied_reason".to_string()),
+                device: Err("no value supplied for device".to_string()),
+                expires_at: Err("no value supplied for expires_at".to_string()),
+                id: Err("no value supplied for id".to_string()),
+                interval: Err("no value supplied for interval".to_string()),
+                issued_device_id: Err("no value supplied for issued_device_id".to_string()),
+                match_attempts_left: Err("no value supplied for match_attempts_left".to_string()),
+                state: Err("no value supplied for state".to_string()),
+            }
+        }
+    }
+    impl DevicePairing {
+        pub fn account_username<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.account_username = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for account_username: {e}"));
+            self
+        }
+        pub fn contest<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<super::DevicePairingContest>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.contest = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for contest: {e}"));
+            self
+        }
+        pub fn denied_reason<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<super::DevicePairingDeniedReason>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.denied_reason = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for denied_reason: {e}"));
+            self
+        }
+        pub fn device<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<super::DevicePairingDevice>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.device = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for device: {e}"));
+            self
+        }
+        pub fn expires_at<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::chrono::DateTime<::chrono::offset::Utc>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.expires_at = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for expires_at: {e}"));
+            self
+        }
+        pub fn id<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::uuid::Uuid>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.id = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for id: {e}"));
+            self
+        }
+        pub fn interval<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<i64>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.interval = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for interval: {e}"));
+            self
+        }
+        pub fn issued_device_id<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::uuid::Uuid>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.issued_device_id = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for issued_device_id: {e}"));
+            self
+        }
+        pub fn match_attempts_left<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<i64>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.match_attempts_left = value.try_into().map_err(|e| {
+                format!("error converting supplied value for match_attempts_left: {e}")
+            });
+            self
+        }
+        pub fn state<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::DevicePairingState>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.state = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for state: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<DevicePairing> for super::DevicePairing {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: DevicePairing,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                account_username: value.account_username?,
+                contest: value.contest?,
+                denied_reason: value.denied_reason?,
+                device: value.device?,
+                expires_at: value.expires_at?,
+                id: value.id?,
+                interval: value.interval?,
+                issued_device_id: value.issued_device_id?,
+                match_attempts_left: value.match_attempts_left?,
+                state: value.state?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::DevicePairing> for DevicePairing {
+        fn from(value: super::DevicePairing) -> Self {
+            Self {
+                account_username: Ok(value.account_username),
+                contest: Ok(value.contest),
+                denied_reason: Ok(value.denied_reason),
+                device: Ok(value.device),
+                expires_at: Ok(value.expires_at),
+                id: Ok(value.id),
+                interval: Ok(value.interval),
+                issued_device_id: Ok(value.issued_device_id),
+                match_attempts_left: Ok(value.match_attempts_left),
+                state: Ok(value.state),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct DevicePairingApproveRequest {
+        match_code: ::std::result::Result<
+            super::DevicePairingApproveRequestMatchCode,
+            ::std::string::String,
+        >,
+    }
+    impl ::std::default::Default for DevicePairingApproveRequest {
+        fn default() -> Self {
+            Self {
+                match_code: Err("no value supplied for match_code".to_string()),
+            }
+        }
+    }
+    impl DevicePairingApproveRequest {
+        pub fn match_code<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::DevicePairingApproveRequestMatchCode>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.match_code = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for match_code: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<DevicePairingApproveRequest> for super::DevicePairingApproveRequest {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: DevicePairingApproveRequest,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                match_code: value.match_code?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::DevicePairingApproveRequest> for DevicePairingApproveRequest {
+        fn from(value: super::DevicePairingApproveRequest) -> Self {
+            Self {
+                match_code: Ok(value.match_code),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct DevicePairingContest {
+        contested_at:
+            ::std::result::Result<::chrono::DateTime<::chrono::offset::Utc>, ::std::string::String>,
+        requested_ip: ::std::result::Result<::std::string::String, ::std::string::String>,
+        stated_device_name: ::std::result::Result<::std::string::String, ::std::string::String>,
+        stated_platform: ::std::result::Result<::std::string::String, ::std::string::String>,
+    }
+    impl ::std::default::Default for DevicePairingContest {
+        fn default() -> Self {
+            Self {
+                contested_at: Err("no value supplied for contested_at".to_string()),
+                requested_ip: Err("no value supplied for requested_ip".to_string()),
+                stated_device_name: Err("no value supplied for stated_device_name".to_string()),
+                stated_platform: Err("no value supplied for stated_platform".to_string()),
+            }
+        }
+    }
+    impl DevicePairingContest {
+        pub fn contested_at<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::chrono::DateTime<::chrono::offset::Utc>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.contested_at = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for contested_at: {e}"));
+            self
+        }
+        pub fn requested_ip<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.requested_ip = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for requested_ip: {e}"));
+            self
+        }
+        pub fn stated_device_name<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.stated_device_name = value.try_into().map_err(|e| {
+                format!("error converting supplied value for stated_device_name: {e}")
+            });
+            self
+        }
+        pub fn stated_platform<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.stated_platform = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for stated_platform: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<DevicePairingContest> for super::DevicePairingContest {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: DevicePairingContest,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                contested_at: value.contested_at?,
+                requested_ip: value.requested_ip?,
+                stated_device_name: value.stated_device_name?,
+                stated_platform: value.stated_platform?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::DevicePairingContest> for DevicePairingContest {
+        fn from(value: super::DevicePairingContest) -> Self {
+            Self {
+                contested_at: Ok(value.contested_at),
+                requested_ip: Ok(value.requested_ip),
+                stated_device_name: Ok(value.stated_device_name),
+                stated_platform: Ok(value.stated_platform),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct DevicePairingDevice {
+        redeemed_at:
+            ::std::result::Result<::chrono::DateTime<::chrono::offset::Utc>, ::std::string::String>,
+        requested_ip: ::std::result::Result<::std::string::String, ::std::string::String>,
+        stated_client_version: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
+        stated_device_name: ::std::result::Result<::std::string::String, ::std::string::String>,
+        stated_platform: ::std::result::Result<::std::string::String, ::std::string::String>,
+    }
+    impl ::std::default::Default for DevicePairingDevice {
+        fn default() -> Self {
+            Self {
+                redeemed_at: Err("no value supplied for redeemed_at".to_string()),
+                requested_ip: Err("no value supplied for requested_ip".to_string()),
+                stated_client_version: Err(
+                    "no value supplied for stated_client_version".to_string()
+                ),
+                stated_device_name: Err("no value supplied for stated_device_name".to_string()),
+                stated_platform: Err("no value supplied for stated_platform".to_string()),
+            }
+        }
+    }
+    impl DevicePairingDevice {
+        pub fn redeemed_at<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::chrono::DateTime<::chrono::offset::Utc>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.redeemed_at = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for redeemed_at: {e}"));
+            self
+        }
+        pub fn requested_ip<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.requested_ip = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for requested_ip: {e}"));
+            self
+        }
+        pub fn stated_client_version<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.stated_client_version = value.try_into().map_err(|e| {
+                format!("error converting supplied value for stated_client_version: {e}")
+            });
+            self
+        }
+        pub fn stated_device_name<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.stated_device_name = value.try_into().map_err(|e| {
+                format!("error converting supplied value for stated_device_name: {e}")
+            });
+            self
+        }
+        pub fn stated_platform<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.stated_platform = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for stated_platform: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<DevicePairingDevice> for super::DevicePairingDevice {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: DevicePairingDevice,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                redeemed_at: value.redeemed_at?,
+                requested_ip: value.requested_ip?,
+                stated_client_version: value.stated_client_version?,
+                stated_device_name: value.stated_device_name?,
+                stated_platform: value.stated_platform?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::DevicePairingDevice> for DevicePairingDevice {
+        fn from(value: super::DevicePairingDevice) -> Self {
+            Self {
+                redeemed_at: Ok(value.redeemed_at),
+                requested_ip: Ok(value.requested_ip),
+                stated_client_version: Ok(value.stated_client_version),
+                stated_device_name: Ok(value.stated_device_name),
+                stated_platform: Ok(value.stated_platform),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct DevicePairingMatchError {
+        attempts_left: ::std::result::Result<::std::option::Option<i64>, ::std::string::String>,
+        error: ::std::result::Result<super::Error, ::std::string::String>,
+    }
+    impl ::std::default::Default for DevicePairingMatchError {
+        fn default() -> Self {
+            Self {
+                attempts_left: Ok(Default::default()),
+                error: Err("no value supplied for error".to_string()),
+            }
+        }
+    }
+    impl DevicePairingMatchError {
+        pub fn attempts_left<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<i64>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.attempts_left = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for attempts_left: {e}"));
+            self
+        }
+        pub fn error<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::Error>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.error = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for error: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<DevicePairingMatchError> for super::DevicePairingMatchError {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: DevicePairingMatchError,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                attempts_left: value.attempts_left?,
+                error: value.error?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::DevicePairingMatchError> for DevicePairingMatchError {
+        fn from(value: super::DevicePairingMatchError) -> Self {
+            Self {
+                attempts_left: Ok(value.attempts_left),
+                error: Ok(value.error),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct DevicePairingQr {
+        expires_at:
+            ::std::result::Result<::chrono::DateTime<::chrono::offset::Utc>, ::std::string::String>,
+        url: ::std::result::Result<super::DevicePairingQrUrl, ::std::string::String>,
+    }
+    impl ::std::default::Default for DevicePairingQr {
+        fn default() -> Self {
+            Self {
+                expires_at: Err("no value supplied for expires_at".to_string()),
+                url: Err("no value supplied for url".to_string()),
+            }
+        }
+    }
+    impl DevicePairingQr {
+        pub fn expires_at<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::chrono::DateTime<::chrono::offset::Utc>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.expires_at = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for expires_at: {e}"));
+            self
+        }
+        pub fn url<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::DevicePairingQrUrl>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.url = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for url: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<DevicePairingQr> for super::DevicePairingQr {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: DevicePairingQr,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                expires_at: value.expires_at?,
+                url: value.url?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::DevicePairingQr> for DevicePairingQr {
+        fn from(value: super::DevicePairingQr) -> Self {
+            Self {
+                expires_at: Ok(value.expires_at),
+                url: Ok(value.url),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct DevicePairingRedeemRequest {
+        client_version: ::std::result::Result<
+            ::std::option::Option<super::DevicePairingRedeemRequestClientVersion>,
+            ::std::string::String,
+        >,
+        contract_version: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
+        device_key: ::std::result::Result<
+            super::DevicePairingRedeemRequestDeviceKey,
+            ::std::string::String,
+        >,
+        device_name: ::std::result::Result<
+            super::DevicePairingRedeemRequestDeviceName,
+            ::std::string::String,
+        >,
+        pairing_secret: ::std::result::Result<
+            super::DevicePairingRedeemRequestPairingSecret,
+            ::std::string::String,
+        >,
+        platform:
+            ::std::result::Result<super::DevicePairingRedeemRequestPlatform, ::std::string::String>,
+    }
+    impl ::std::default::Default for DevicePairingRedeemRequest {
+        fn default() -> Self {
+            Self {
+                client_version: Ok(Default::default()),
+                contract_version: Ok(Default::default()),
+                device_key: Err("no value supplied for device_key".to_string()),
+                device_name: Err("no value supplied for device_name".to_string()),
+                pairing_secret: Err("no value supplied for pairing_secret".to_string()),
+                platform: Err("no value supplied for platform".to_string()),
+            }
+        }
+    }
+    impl DevicePairingRedeemRequest {
+        pub fn client_version<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<
+                ::std::option::Option<super::DevicePairingRedeemRequestClientVersion>,
+            >,
+            T::Error: ::std::fmt::Display,
+        {
+            self.client_version = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for client_version: {e}"));
+            self
+        }
+        pub fn contract_version<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.contract_version = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for contract_version: {e}"));
+            self
+        }
+        pub fn device_key<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::DevicePairingRedeemRequestDeviceKey>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.device_key = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for device_key: {e}"));
+            self
+        }
+        pub fn device_name<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::DevicePairingRedeemRequestDeviceName>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.device_name = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for device_name: {e}"));
+            self
+        }
+        pub fn pairing_secret<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::DevicePairingRedeemRequestPairingSecret>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.pairing_secret = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for pairing_secret: {e}"));
+            self
+        }
+        pub fn platform<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::DevicePairingRedeemRequestPlatform>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.platform = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for platform: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<DevicePairingRedeemRequest> for super::DevicePairingRedeemRequest {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: DevicePairingRedeemRequest,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                client_version: value.client_version?,
+                contract_version: value.contract_version?,
+                device_key: value.device_key?,
+                device_name: value.device_name?,
+                pairing_secret: value.pairing_secret?,
+                platform: value.platform?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::DevicePairingRedeemRequest> for DevicePairingRedeemRequest {
+        fn from(value: super::DevicePairingRedeemRequest) -> Self {
+            Self {
+                client_version: Ok(value.client_version),
+                contract_version: Ok(value.contract_version),
+                device_key: Ok(value.device_key),
+                device_name: Ok(value.device_name),
+                pairing_secret: Ok(value.pairing_secret),
+                platform: Ok(value.platform),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct DevicePairingRedeemResponse {
+        device_code: ::std::result::Result<::std::string::String, ::std::string::String>,
+        expires_in: ::std::result::Result<i64, ::std::string::String>,
+        interval: ::std::result::Result<i64, ::std::string::String>,
+        match_code: ::std::result::Result<
+            super::DevicePairingRedeemResponseMatchCode,
+            ::std::string::String,
+        >,
+    }
+    impl ::std::default::Default for DevicePairingRedeemResponse {
+        fn default() -> Self {
+            Self {
+                device_code: Err("no value supplied for device_code".to_string()),
+                expires_in: Err("no value supplied for expires_in".to_string()),
+                interval: Err("no value supplied for interval".to_string()),
+                match_code: Err("no value supplied for match_code".to_string()),
+            }
+        }
+    }
+    impl DevicePairingRedeemResponse {
+        pub fn device_code<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.device_code = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for device_code: {e}"));
+            self
+        }
+        pub fn expires_in<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<i64>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.expires_in = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for expires_in: {e}"));
+            self
+        }
+        pub fn interval<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<i64>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.interval = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for interval: {e}"));
+            self
+        }
+        pub fn match_code<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::DevicePairingRedeemResponseMatchCode>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.match_code = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for match_code: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<DevicePairingRedeemResponse> for super::DevicePairingRedeemResponse {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: DevicePairingRedeemResponse,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                device_code: value.device_code?,
+                expires_in: value.expires_in?,
+                interval: value.interval?,
+                match_code: value.match_code?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::DevicePairingRedeemResponse> for DevicePairingRedeemResponse {
+        fn from(value: super::DevicePairingRedeemResponse) -> Self {
+            Self {
+                device_code: Ok(value.device_code),
+                expires_in: Ok(value.expires_in),
+                interval: Ok(value.interval),
+                match_code: Ok(value.match_code),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct DeviceSignIn {
+        account_username: ::std::result::Result<::std::string::String, ::std::string::String>,
+        expires_at:
+            ::std::result::Result<::chrono::DateTime<::chrono::offset::Utc>, ::std::string::String>,
+        requested_at:
+            ::std::result::Result<::chrono::DateTime<::chrono::offset::Utc>, ::std::string::String>,
+        requested_ip: ::std::result::Result<::std::string::String, ::std::string::String>,
+        stated_client_version: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
+        stated_device_name: ::std::result::Result<::std::string::String, ::std::string::String>,
+        stated_platform: ::std::result::Result<::std::string::String, ::std::string::String>,
+        user_code: ::std::result::Result<::std::string::String, ::std::string::String>,
+    }
+    impl ::std::default::Default for DeviceSignIn {
+        fn default() -> Self {
+            Self {
+                account_username: Err("no value supplied for account_username".to_string()),
+                expires_at: Err("no value supplied for expires_at".to_string()),
+                requested_at: Err("no value supplied for requested_at".to_string()),
+                requested_ip: Err("no value supplied for requested_ip".to_string()),
+                stated_client_version: Err(
+                    "no value supplied for stated_client_version".to_string()
+                ),
+                stated_device_name: Err("no value supplied for stated_device_name".to_string()),
+                stated_platform: Err("no value supplied for stated_platform".to_string()),
+                user_code: Err("no value supplied for user_code".to_string()),
+            }
+        }
+    }
+    impl DeviceSignIn {
+        pub fn account_username<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.account_username = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for account_username: {e}"));
+            self
+        }
+        pub fn expires_at<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::chrono::DateTime<::chrono::offset::Utc>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.expires_at = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for expires_at: {e}"));
+            self
+        }
+        pub fn requested_at<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::chrono::DateTime<::chrono::offset::Utc>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.requested_at = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for requested_at: {e}"));
+            self
+        }
+        pub fn requested_ip<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.requested_ip = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for requested_ip: {e}"));
+            self
+        }
+        pub fn stated_client_version<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.stated_client_version = value.try_into().map_err(|e| {
+                format!("error converting supplied value for stated_client_version: {e}")
+            });
+            self
+        }
+        pub fn stated_device_name<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.stated_device_name = value.try_into().map_err(|e| {
+                format!("error converting supplied value for stated_device_name: {e}")
+            });
+            self
+        }
+        pub fn stated_platform<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.stated_platform = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for stated_platform: {e}"));
+            self
+        }
+        pub fn user_code<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.user_code = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for user_code: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<DeviceSignIn> for super::DeviceSignIn {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: DeviceSignIn,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                account_username: value.account_username?,
+                expires_at: value.expires_at?,
+                requested_at: value.requested_at?,
+                requested_ip: value.requested_ip?,
+                stated_client_version: value.stated_client_version?,
+                stated_device_name: value.stated_device_name?,
+                stated_platform: value.stated_platform?,
+                user_code: value.user_code?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::DeviceSignIn> for DeviceSignIn {
+        fn from(value: super::DeviceSignIn) -> Self {
+            Self {
+                account_username: Ok(value.account_username),
+                expires_at: Ok(value.expires_at),
+                requested_at: Ok(value.requested_at),
+                requested_ip: Ok(value.requested_ip),
+                stated_client_version: Ok(value.stated_client_version),
+                stated_device_name: Ok(value.stated_device_name),
+                stated_platform: Ok(value.stated_platform),
+                user_code: Ok(value.user_code),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct DeviceSignInPollError {
+        error: ::std::result::Result<super::Error, ::std::string::String>,
+        interval: ::std::result::Result<::std::option::Option<i64>, ::std::string::String>,
+    }
+    impl ::std::default::Default for DeviceSignInPollError {
+        fn default() -> Self {
+            Self {
+                error: Err("no value supplied for error".to_string()),
+                interval: Ok(Default::default()),
+            }
+        }
+    }
+    impl DeviceSignInPollError {
+        pub fn error<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::Error>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.error = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for error: {e}"));
+            self
+        }
+        pub fn interval<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<i64>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.interval = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for interval: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<DeviceSignInPollError> for super::DeviceSignInPollError {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: DeviceSignInPollError,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                error: value.error?,
+                interval: value.interval?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::DeviceSignInPollError> for DeviceSignInPollError {
+        fn from(value: super::DeviceSignInPollError) -> Self {
+            Self {
+                error: Ok(value.error),
+                interval: Ok(value.interval),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct DeviceSignInStartRequest {
+        client_version: ::std::result::Result<
+            ::std::option::Option<super::DeviceSignInStartRequestClientVersion>,
+            ::std::string::String,
+        >,
+        contract_version: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
+        device_key:
+            ::std::result::Result<super::DeviceSignInStartRequestDeviceKey, ::std::string::String>,
+        device_name:
+            ::std::result::Result<super::DeviceSignInStartRequestDeviceName, ::std::string::String>,
+        platform:
+            ::std::result::Result<super::DeviceSignInStartRequestPlatform, ::std::string::String>,
+    }
+    impl ::std::default::Default for DeviceSignInStartRequest {
+        fn default() -> Self {
+            Self {
+                client_version: Ok(Default::default()),
+                contract_version: Ok(Default::default()),
+                device_key: Err("no value supplied for device_key".to_string()),
+                device_name: Err("no value supplied for device_name".to_string()),
+                platform: Err("no value supplied for platform".to_string()),
+            }
+        }
+    }
+    impl DeviceSignInStartRequest {
+        pub fn client_version<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<
+                ::std::option::Option<super::DeviceSignInStartRequestClientVersion>,
+            >,
+            T::Error: ::std::fmt::Display,
+        {
+            self.client_version = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for client_version: {e}"));
+            self
+        }
+        pub fn contract_version<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.contract_version = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for contract_version: {e}"));
+            self
+        }
+        pub fn device_key<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::DeviceSignInStartRequestDeviceKey>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.device_key = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for device_key: {e}"));
+            self
+        }
+        pub fn device_name<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::DeviceSignInStartRequestDeviceName>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.device_name = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for device_name: {e}"));
+            self
+        }
+        pub fn platform<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::DeviceSignInStartRequestPlatform>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.platform = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for platform: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<DeviceSignInStartRequest> for super::DeviceSignInStartRequest {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: DeviceSignInStartRequest,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                client_version: value.client_version?,
+                contract_version: value.contract_version?,
+                device_key: value.device_key?,
+                device_name: value.device_name?,
+                platform: value.platform?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::DeviceSignInStartRequest> for DeviceSignInStartRequest {
+        fn from(value: super::DeviceSignInStartRequest) -> Self {
+            Self {
+                client_version: Ok(value.client_version),
+                contract_version: Ok(value.contract_version),
+                device_key: Ok(value.device_key),
+                device_name: Ok(value.device_name),
+                platform: Ok(value.platform),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct DeviceSignInStartResponse {
+        device_code: ::std::result::Result<::std::string::String, ::std::string::String>,
+        expires_in: ::std::result::Result<i64, ::std::string::String>,
+        interval: ::std::result::Result<i64, ::std::string::String>,
+        user_code:
+            ::std::result::Result<super::DeviceSignInStartResponseUserCode, ::std::string::String>,
+        verification_uri: ::std::result::Result<::std::string::String, ::std::string::String>,
+        verification_uri_complete:
+            ::std::result::Result<::std::string::String, ::std::string::String>,
+    }
+    impl ::std::default::Default for DeviceSignInStartResponse {
+        fn default() -> Self {
+            Self {
+                device_code: Err("no value supplied for device_code".to_string()),
+                expires_in: Err("no value supplied for expires_in".to_string()),
+                interval: Err("no value supplied for interval".to_string()),
+                user_code: Err("no value supplied for user_code".to_string()),
+                verification_uri: Err("no value supplied for verification_uri".to_string()),
+                verification_uri_complete: Err(
+                    "no value supplied for verification_uri_complete".to_string()
+                ),
+            }
+        }
+    }
+    impl DeviceSignInStartResponse {
+        pub fn device_code<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.device_code = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for device_code: {e}"));
+            self
+        }
+        pub fn expires_in<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<i64>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.expires_in = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for expires_in: {e}"));
+            self
+        }
+        pub fn interval<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<i64>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.interval = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for interval: {e}"));
+            self
+        }
+        pub fn user_code<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::DeviceSignInStartResponseUserCode>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.user_code = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for user_code: {e}"));
+            self
+        }
+        pub fn verification_uri<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.verification_uri = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for verification_uri: {e}"));
+            self
+        }
+        pub fn verification_uri_complete<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.verification_uri_complete = value.try_into().map_err(|e| {
+                format!("error converting supplied value for verification_uri_complete: {e}")
+            });
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<DeviceSignInStartResponse> for super::DeviceSignInStartResponse {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: DeviceSignInStartResponse,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                device_code: value.device_code?,
+                expires_in: value.expires_in?,
+                interval: value.interval?,
+                user_code: value.user_code?,
+                verification_uri: value.verification_uri?,
+                verification_uri_complete: value.verification_uri_complete?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::DeviceSignInStartResponse> for DeviceSignInStartResponse {
+        fn from(value: super::DeviceSignInStartResponse) -> Self {
+            Self {
+                device_code: Ok(value.device_code),
+                expires_in: Ok(value.expires_in),
+                interval: Ok(value.interval),
+                user_code: Ok(value.user_code),
+                verification_uri: Ok(value.verification_uri),
+                verification_uri_complete: Ok(value.verification_uri_complete),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct DeviceSignInTokenRequest {
+        device_code: ::std::result::Result<::std::string::String, ::std::string::String>,
+    }
+    impl ::std::default::Default for DeviceSignInTokenRequest {
+        fn default() -> Self {
+            Self {
+                device_code: Err("no value supplied for device_code".to_string()),
+            }
+        }
+    }
+    impl DeviceSignInTokenRequest {
+        pub fn device_code<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.device_code = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for device_code: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<DeviceSignInTokenRequest> for super::DeviceSignInTokenRequest {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: DeviceSignInTokenRequest,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                device_code: value.device_code?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::DeviceSignInTokenRequest> for DeviceSignInTokenRequest {
+        fn from(value: super::DeviceSignInTokenRequest) -> Self {
+            Self {
+                device_code: Ok(value.device_code),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct DeviceSignInUserCodeRequest {
+        user_code: ::std::result::Result<
+            super::DeviceSignInUserCodeRequestUserCode,
+            ::std::string::String,
+        >,
+    }
+    impl ::std::default::Default for DeviceSignInUserCodeRequest {
+        fn default() -> Self {
+            Self {
+                user_code: Err("no value supplied for user_code".to_string()),
+            }
+        }
+    }
+    impl DeviceSignInUserCodeRequest {
+        pub fn user_code<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::DeviceSignInUserCodeRequestUserCode>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.user_code = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for user_code: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<DeviceSignInUserCodeRequest> for super::DeviceSignInUserCodeRequest {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: DeviceSignInUserCodeRequest,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                user_code: value.user_code?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::DeviceSignInUserCodeRequest> for DeviceSignInUserCodeRequest {
+        fn from(value: super::DeviceSignInUserCodeRequest) -> Self {
+            Self {
+                user_code: Ok(value.user_code),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
     pub struct DeviceUpsert {
         capabilities: ::std::result::Result<
             ::serde_json::Map<::std::string::String, ::serde_json::Value>,
@@ -53277,6 +59607,303 @@ pub mod builder {
         fn from(value: super::HighlightList) -> Self {
             Self {
                 items: Ok(value.items),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct HomeLayout {
+        sections: ::std::result::Result<::std::vec::Vec<super::HomeSection>, ::std::string::String>,
+        source: ::std::result::Result<super::HomeLayoutSource, ::std::string::String>,
+    }
+    impl ::std::default::Default for HomeLayout {
+        fn default() -> Self {
+            Self {
+                sections: Err("no value supplied for sections".to_string()),
+                source: Err("no value supplied for source".to_string()),
+            }
+        }
+    }
+    impl HomeLayout {
+        pub fn sections<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::vec::Vec<super::HomeSection>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.sections = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for sections: {e}"));
+            self
+        }
+        pub fn source<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::HomeLayoutSource>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.source = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for source: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<HomeLayout> for super::HomeLayout {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: HomeLayout,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                sections: value.sections?,
+                source: value.source?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::HomeLayout> for HomeLayout {
+        fn from(value: super::HomeLayout) -> Self {
+            Self {
+                sections: Ok(value.sections),
+                source: Ok(value.source),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct HomeLayoutWrite {
+        sections:
+            ::std::result::Result<::std::vec::Vec<super::HomeSectionWrite>, ::std::string::String>,
+    }
+    impl ::std::default::Default for HomeLayoutWrite {
+        fn default() -> Self {
+            Self {
+                sections: Err("no value supplied for sections".to_string()),
+            }
+        }
+    }
+    impl HomeLayoutWrite {
+        pub fn sections<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::vec::Vec<super::HomeSectionWrite>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.sections = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for sections: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<HomeLayoutWrite> for super::HomeLayoutWrite {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: HomeLayoutWrite,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                sections: value.sections?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::HomeLayoutWrite> for HomeLayoutWrite {
+        fn from(value: super::HomeLayoutWrite) -> Self {
+            Self {
+                sections: Ok(value.sections),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct HomeSection {
+        enabled: ::std::result::Result<bool, ::std::string::String>,
+        id: ::std::result::Result<super::HomeSectionId, ::std::string::String>,
+        kind: ::std::result::Result<::std::string::String, ::std::string::String>,
+        params: ::std::result::Result<
+            ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+            ::std::string::String,
+        >,
+        title: ::std::result::Result<super::HomeSectionTitle, ::std::string::String>,
+    }
+    impl ::std::default::Default for HomeSection {
+        fn default() -> Self {
+            Self {
+                enabled: Err("no value supplied for enabled".to_string()),
+                id: Err("no value supplied for id".to_string()),
+                kind: Err("no value supplied for kind".to_string()),
+                params: Err("no value supplied for params".to_string()),
+                title: Err("no value supplied for title".to_string()),
+            }
+        }
+    }
+    impl HomeSection {
+        pub fn enabled<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<bool>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.enabled = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for enabled: {e}"));
+            self
+        }
+        pub fn id<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::HomeSectionId>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.id = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for id: {e}"));
+            self
+        }
+        pub fn kind<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.kind = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for kind: {e}"));
+            self
+        }
+        pub fn params<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<
+                ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+            >,
+            T::Error: ::std::fmt::Display,
+        {
+            self.params = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for params: {e}"));
+            self
+        }
+        pub fn title<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::HomeSectionTitle>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.title = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for title: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<HomeSection> for super::HomeSection {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: HomeSection,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                enabled: value.enabled?,
+                id: value.id?,
+                kind: value.kind?,
+                params: value.params?,
+                title: value.title?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::HomeSection> for HomeSection {
+        fn from(value: super::HomeSection) -> Self {
+            Self {
+                enabled: Ok(value.enabled),
+                id: Ok(value.id),
+                kind: Ok(value.kind),
+                params: Ok(value.params),
+                title: Ok(value.title),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct HomeSectionWrite {
+        enabled: ::std::result::Result<bool, ::std::string::String>,
+        id: ::std::result::Result<super::HomeSectionWriteId, ::std::string::String>,
+        kind: ::std::result::Result<super::HomeSectionWriteKind, ::std::string::String>,
+        params: ::std::result::Result<
+            ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+            ::std::string::String,
+        >,
+        title: ::std::result::Result<super::HomeSectionWriteTitle, ::std::string::String>,
+    }
+    impl ::std::default::Default for HomeSectionWrite {
+        fn default() -> Self {
+            Self {
+                enabled: Err("no value supplied for enabled".to_string()),
+                id: Err("no value supplied for id".to_string()),
+                kind: Err("no value supplied for kind".to_string()),
+                params: Ok(Default::default()),
+                title: Err("no value supplied for title".to_string()),
+            }
+        }
+    }
+    impl HomeSectionWrite {
+        pub fn enabled<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<bool>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.enabled = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for enabled: {e}"));
+            self
+        }
+        pub fn id<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::HomeSectionWriteId>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.id = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for id: {e}"));
+            self
+        }
+        pub fn kind<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::HomeSectionWriteKind>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.kind = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for kind: {e}"));
+            self
+        }
+        pub fn params<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<
+                ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+            >,
+            T::Error: ::std::fmt::Display,
+        {
+            self.params = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for params: {e}"));
+            self
+        }
+        pub fn title<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::HomeSectionWriteTitle>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.title = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for title: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<HomeSectionWrite> for super::HomeSectionWrite {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: HomeSectionWrite,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                enabled: value.enabled?,
+                id: value.id?,
+                kind: value.kind?,
+                params: value.params?,
+                title: value.title?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::HomeSectionWrite> for HomeSectionWrite {
+        fn from(value: super::HomeSectionWrite) -> Self {
+            Self {
+                enabled: Ok(value.enabled),
+                id: Ok(value.id),
+                kind: Ok(value.kind),
+                params: Ok(value.params),
+                title: Ok(value.title),
             }
         }
     }
@@ -69354,12 +75981,20 @@ pub mod builder {
             ::std::option::Option<::std::string::String>,
             ::std::string::String,
         >,
+        budgets: ::std::result::Result<
+            ::std::option::Option<super::SessionBudgets>,
+            ::std::string::String,
+        >,
         codec_decision: ::std::result::Result<
             ::std::option::Option<super::CodecDecision>,
             ::std::string::String,
         >,
         created_at:
             ::std::result::Result<::chrono::DateTime<::chrono::offset::Utc>, ::std::string::String>,
+        end_reason: ::std::result::Result<
+            ::std::option::Option<super::SessionEndReason>,
+            ::std::string::String,
+        >,
         ended_at: ::std::result::Result<
             ::std::option::Option<::chrono::DateTime<::chrono::offset::Utc>>,
             ::std::string::String,
@@ -69370,6 +76005,10 @@ pub mod builder {
         >,
         failure_code: ::std::result::Result<
             ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
+        generation: ::std::result::Result<
+            ::std::option::Option<::std::num::NonZeroU64>,
             ::std::string::String,
         >,
         health_reason: ::std::result::Result<
@@ -69387,8 +76026,20 @@ pub mod builder {
         host_id: ::std::result::Result<::std::option::Option<::uuid::Uuid>, ::std::string::String>,
         id: ::std::result::Result<::uuid::Uuid, ::std::string::String>,
         kind: ::std::result::Result<super::SessionKind, ::std::string::String>,
+        last_swap: ::std::result::Result<
+            ::std::option::Option<super::SessionLastSwap>,
+            ::std::string::String,
+        >,
+        launch_phase: ::std::result::Result<
+            ::std::option::Option<super::SessionLaunchPhase>,
+            ::std::string::String,
+        >,
         launch_progress: ::std::result::Result<
             ::std::option::Option<super::LaunchProgress>,
+            ::std::string::String,
+        >,
+        needs_user: ::std::result::Result<
+            ::std::option::Option<super::SessionNeedsUser>,
             ::std::string::String,
         >,
         negotiated_codec: ::std::result::Result<
@@ -69401,6 +76052,19 @@ pub mod builder {
         >,
         pyrowave: ::std::result::Result<
             ::std::option::Option<super::SessionPyroWave>,
+            ::std::string::String,
+        >,
+        ready_to_reveal: ::std::result::Result<::std::option::Option<bool>, ::std::string::String>,
+        reconnectable: ::std::result::Result<
+            ::std::option::Option<super::SessionReconnectable>,
+            ::std::string::String,
+        >,
+        reveal_reason: ::std::result::Result<
+            ::std::option::Option<super::SessionRevealReason>,
+            ::std::string::String,
+        >,
+        revision: ::std::result::Result<
+            ::std::option::Option<::std::num::NonZeroU64>,
             ::std::string::String,
         >,
         shared_home_app_id:
@@ -69441,21 +76105,31 @@ pub mod builder {
                 app_id: Err("no value supplied for app_id".to_string()),
                 app_launch_state: Ok(Default::default()),
                 app_log_tail: Err("no value supplied for app_log_tail".to_string()),
+                budgets: Ok(Default::default()),
                 codec_decision: Err("no value supplied for codec_decision".to_string()),
                 created_at: Err("no value supplied for created_at".to_string()),
+                end_reason: Ok(Default::default()),
                 ended_at: Err("no value supplied for ended_at".to_string()),
                 error_message: Err("no value supplied for error_message".to_string()),
                 failure_code: Err("no value supplied for failure_code".to_string()),
+                generation: Ok(Default::default()),
                 health_reason: Ok(Default::default()),
                 health_state: Ok(Default::default()),
                 home_seed: Err("no value supplied for home_seed".to_string()),
                 host_id: Err("no value supplied for host_id".to_string()),
                 id: Err("no value supplied for id".to_string()),
                 kind: Err("no value supplied for kind".to_string()),
+                last_swap: Ok(Default::default()),
+                launch_phase: Ok(Default::default()),
                 launch_progress: Err("no value supplied for launch_progress".to_string()),
+                needs_user: Ok(Default::default()),
                 negotiated_codec: Err("no value supplied for negotiated_codec".to_string()),
                 profile_id: Err("no value supplied for profile_id".to_string()),
                 pyrowave: Ok(Default::default()),
+                ready_to_reveal: Ok(Default::default()),
+                reconnectable: Ok(Default::default()),
+                reveal_reason: Ok(Default::default()),
+                revision: Ok(Default::default()),
                 shared_home_app_id: Err("no value supplied for shared_home_app_id".to_string()),
                 started_at: Err("no value supplied for started_at".to_string()),
                 state: Err("no value supplied for state".to_string()),
@@ -69501,6 +76175,16 @@ pub mod builder {
                 .map_err(|e| format!("error converting supplied value for app_log_tail: {e}"));
             self
         }
+        pub fn budgets<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<super::SessionBudgets>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.budgets = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for budgets: {e}"));
+            self
+        }
         pub fn codec_decision<T>(mut self, value: T) -> Self
         where
             T: ::std::convert::TryInto<::std::option::Option<super::CodecDecision>>,
@@ -69519,6 +76203,16 @@ pub mod builder {
             self.created_at = value
                 .try_into()
                 .map_err(|e| format!("error converting supplied value for created_at: {e}"));
+            self
+        }
+        pub fn end_reason<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<super::SessionEndReason>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.end_reason = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for end_reason: {e}"));
             self
         }
         pub fn ended_at<T>(mut self, value: T) -> Self
@@ -69551,6 +76245,16 @@ pub mod builder {
             self.failure_code = value
                 .try_into()
                 .map_err(|e| format!("error converting supplied value for failure_code: {e}"));
+            self
+        }
+        pub fn generation<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::num::NonZeroU64>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.generation = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for generation: {e}"));
             self
         }
         pub fn health_reason<T>(mut self, value: T) -> Self
@@ -69613,6 +76317,26 @@ pub mod builder {
                 .map_err(|e| format!("error converting supplied value for kind: {e}"));
             self
         }
+        pub fn last_swap<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<super::SessionLastSwap>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.last_swap = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for last_swap: {e}"));
+            self
+        }
+        pub fn launch_phase<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<super::SessionLaunchPhase>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.launch_phase = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for launch_phase: {e}"));
+            self
+        }
         pub fn launch_progress<T>(mut self, value: T) -> Self
         where
             T: ::std::convert::TryInto<::std::option::Option<super::LaunchProgress>>,
@@ -69621,6 +76345,16 @@ pub mod builder {
             self.launch_progress = value
                 .try_into()
                 .map_err(|e| format!("error converting supplied value for launch_progress: {e}"));
+            self
+        }
+        pub fn needs_user<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<super::SessionNeedsUser>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.needs_user = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for needs_user: {e}"));
             self
         }
         pub fn negotiated_codec<T>(mut self, value: T) -> Self
@@ -69651,6 +76385,46 @@ pub mod builder {
             self.pyrowave = value
                 .try_into()
                 .map_err(|e| format!("error converting supplied value for pyrowave: {e}"));
+            self
+        }
+        pub fn ready_to_reveal<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<bool>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.ready_to_reveal = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for ready_to_reveal: {e}"));
+            self
+        }
+        pub fn reconnectable<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<super::SessionReconnectable>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.reconnectable = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for reconnectable: {e}"));
+            self
+        }
+        pub fn reveal_reason<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<super::SessionRevealReason>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.reveal_reason = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for reveal_reason: {e}"));
+            self
+        }
+        pub fn revision<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::num::NonZeroU64>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.revision = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for revision: {e}"));
             self
         }
         pub fn shared_home_app_id<T>(mut self, value: T) -> Self
@@ -69773,21 +76547,31 @@ pub mod builder {
                 app_id: value.app_id?,
                 app_launch_state: value.app_launch_state?,
                 app_log_tail: value.app_log_tail?,
+                budgets: value.budgets?,
                 codec_decision: value.codec_decision?,
                 created_at: value.created_at?,
+                end_reason: value.end_reason?,
                 ended_at: value.ended_at?,
                 error_message: value.error_message?,
                 failure_code: value.failure_code?,
+                generation: value.generation?,
                 health_reason: value.health_reason?,
                 health_state: value.health_state?,
                 home_seed: value.home_seed?,
                 host_id: value.host_id?,
                 id: value.id?,
                 kind: value.kind?,
+                last_swap: value.last_swap?,
+                launch_phase: value.launch_phase?,
                 launch_progress: value.launch_progress?,
+                needs_user: value.needs_user?,
                 negotiated_codec: value.negotiated_codec?,
                 profile_id: value.profile_id?,
                 pyrowave: value.pyrowave?,
+                ready_to_reveal: value.ready_to_reveal?,
+                reconnectable: value.reconnectable?,
+                reveal_reason: value.reveal_reason?,
+                revision: value.revision?,
                 shared_home_app_id: value.shared_home_app_id?,
                 started_at: value.started_at?,
                 state: value.state?,
@@ -69808,21 +76592,31 @@ pub mod builder {
                 app_id: Ok(value.app_id),
                 app_launch_state: Ok(value.app_launch_state),
                 app_log_tail: Ok(value.app_log_tail),
+                budgets: Ok(value.budgets),
                 codec_decision: Ok(value.codec_decision),
                 created_at: Ok(value.created_at),
+                end_reason: Ok(value.end_reason),
                 ended_at: Ok(value.ended_at),
                 error_message: Ok(value.error_message),
                 failure_code: Ok(value.failure_code),
+                generation: Ok(value.generation),
                 health_reason: Ok(value.health_reason),
                 health_state: Ok(value.health_state),
                 home_seed: Ok(value.home_seed),
                 host_id: Ok(value.host_id),
                 id: Ok(value.id),
                 kind: Ok(value.kind),
+                last_swap: Ok(value.last_swap),
+                launch_phase: Ok(value.launch_phase),
                 launch_progress: Ok(value.launch_progress),
+                needs_user: Ok(value.needs_user),
                 negotiated_codec: Ok(value.negotiated_codec),
                 profile_id: Ok(value.profile_id),
                 pyrowave: Ok(value.pyrowave),
+                ready_to_reveal: Ok(value.ready_to_reveal),
+                reconnectable: Ok(value.reconnectable),
+                reveal_reason: Ok(value.reveal_reason),
+                revision: Ok(value.revision),
                 shared_home_app_id: Ok(value.shared_home_app_id),
                 started_at: Ok(value.started_at),
                 state: Ok(value.state),
@@ -69834,6 +76628,94 @@ pub mod builder {
                 transport_fallback_reason: Ok(value.transport_fallback_reason),
                 transport_reason: Ok(value.transport_reason),
                 user_id: Ok(value.user_id),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct SessionBudgets {
+        app_boot_timeout_s: ::std::result::Result<
+            ::std::option::Option<::std::num::NonZeroU64>,
+            ::std::string::String,
+        >,
+        reveal_cap_s: ::std::result::Result<
+            ::std::option::Option<::std::num::NonZeroU64>,
+            ::std::string::String,
+        >,
+        start_timeout_s: ::std::result::Result<::std::num::NonZeroU64, ::std::string::String>,
+        swap_ready_timeout_s: ::std::result::Result<::std::num::NonZeroU64, ::std::string::String>,
+    }
+    impl ::std::default::Default for SessionBudgets {
+        fn default() -> Self {
+            Self {
+                app_boot_timeout_s: Err("no value supplied for app_boot_timeout_s".to_string()),
+                reveal_cap_s: Err("no value supplied for reveal_cap_s".to_string()),
+                start_timeout_s: Err("no value supplied for start_timeout_s".to_string()),
+                swap_ready_timeout_s: Err("no value supplied for swap_ready_timeout_s".to_string()),
+            }
+        }
+    }
+    impl SessionBudgets {
+        pub fn app_boot_timeout_s<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::num::NonZeroU64>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.app_boot_timeout_s = value.try_into().map_err(|e| {
+                format!("error converting supplied value for app_boot_timeout_s: {e}")
+            });
+            self
+        }
+        pub fn reveal_cap_s<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::num::NonZeroU64>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.reveal_cap_s = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for reveal_cap_s: {e}"));
+            self
+        }
+        pub fn start_timeout_s<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::num::NonZeroU64>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.start_timeout_s = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for start_timeout_s: {e}"));
+            self
+        }
+        pub fn swap_ready_timeout_s<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::num::NonZeroU64>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.swap_ready_timeout_s = value.try_into().map_err(|e| {
+                format!("error converting supplied value for swap_ready_timeout_s: {e}")
+            });
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<SessionBudgets> for super::SessionBudgets {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: SessionBudgets,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                app_boot_timeout_s: value.app_boot_timeout_s?,
+                reveal_cap_s: value.reveal_cap_s?,
+                start_timeout_s: value.start_timeout_s?,
+                swap_ready_timeout_s: value.swap_ready_timeout_s?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::SessionBudgets> for SessionBudgets {
+        fn from(value: super::SessionBudgets) -> Self {
+            Self {
+                app_boot_timeout_s: Ok(value.app_boot_timeout_s),
+                reveal_cap_s: Ok(value.reveal_cap_s),
+                start_timeout_s: Ok(value.start_timeout_s),
+                swap_ready_timeout_s: Ok(value.swap_ready_timeout_s),
             }
         }
     }
@@ -69974,6 +76856,88 @@ pub mod builder {
         }
     }
     #[derive(Clone, Debug)]
+    pub struct SessionLastSwap {
+        generation: ::std::result::Result<::std::num::NonZeroU64, ::std::string::String>,
+        outcome: ::std::result::Result<super::SessionLastSwapOutcome, ::std::string::String>,
+        swap_id: ::std::result::Result<::uuid::Uuid, ::std::string::String>,
+        target_app_id: ::std::result::Result<::uuid::Uuid, ::std::string::String>,
+    }
+    impl ::std::default::Default for SessionLastSwap {
+        fn default() -> Self {
+            Self {
+                generation: Err("no value supplied for generation".to_string()),
+                outcome: Err("no value supplied for outcome".to_string()),
+                swap_id: Err("no value supplied for swap_id".to_string()),
+                target_app_id: Err("no value supplied for target_app_id".to_string()),
+            }
+        }
+    }
+    impl SessionLastSwap {
+        pub fn generation<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::num::NonZeroU64>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.generation = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for generation: {e}"));
+            self
+        }
+        pub fn outcome<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::SessionLastSwapOutcome>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.outcome = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for outcome: {e}"));
+            self
+        }
+        pub fn swap_id<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::uuid::Uuid>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.swap_id = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for swap_id: {e}"));
+            self
+        }
+        pub fn target_app_id<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::uuid::Uuid>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.target_app_id = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for target_app_id: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<SessionLastSwap> for super::SessionLastSwap {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: SessionLastSwap,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                generation: value.generation?,
+                outcome: value.outcome?,
+                swap_id: value.swap_id?,
+                target_app_id: value.target_app_id?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::SessionLastSwap> for SessionLastSwap {
+        fn from(value: super::SessionLastSwap) -> Self {
+            Self {
+                generation: Ok(value.generation),
+                outcome: Ok(value.outcome),
+                swap_id: Ok(value.swap_id),
+                target_app_id: Ok(value.target_app_id),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
     pub struct SessionList {
         items: ::std::result::Result<::std::vec::Vec<super::Session>, ::std::string::String>,
         next_cursor: ::std::result::Result<
@@ -70027,6 +76991,46 @@ pub mod builder {
             Self {
                 items: Ok(value.items),
                 next_cursor: Ok(value.next_cursor),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct SessionNeedsUser {
+        reason: ::std::result::Result<super::SessionNeedsUserReason, ::std::string::String>,
+    }
+    impl ::std::default::Default for SessionNeedsUser {
+        fn default() -> Self {
+            Self {
+                reason: Err("no value supplied for reason".to_string()),
+            }
+        }
+    }
+    impl SessionNeedsUser {
+        pub fn reason<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::SessionNeedsUserReason>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.reason = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for reason: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<SessionNeedsUser> for super::SessionNeedsUser {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: SessionNeedsUser,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                reason: value.reason?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::SessionNeedsUser> for SessionNeedsUser {
+        fn from(value: super::SessionNeedsUser) -> Self {
+            Self {
+                reason: Ok(value.reason),
             }
         }
     }
@@ -70449,6 +77453,202 @@ pub mod builder {
                 target_kbps: Ok(value.target_kbps),
                 used: Ok(value.used),
                 wanted: Ok(value.wanted),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct SessionReconnectable {
+        signaling: ::std::result::Result<bool, ::std::string::String>,
+        transport: ::std::result::Result<bool, ::std::string::String>,
+    }
+    impl ::std::default::Default for SessionReconnectable {
+        fn default() -> Self {
+            Self {
+                signaling: Err("no value supplied for signaling".to_string()),
+                transport: Err("no value supplied for transport".to_string()),
+            }
+        }
+    }
+    impl SessionReconnectable {
+        pub fn signaling<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<bool>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.signaling = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for signaling: {e}"));
+            self
+        }
+        pub fn transport<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<bool>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.transport = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for transport: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<SessionReconnectable> for super::SessionReconnectable {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: SessionReconnectable,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                signaling: value.signaling?,
+                transport: value.transport?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::SessionReconnectable> for SessionReconnectable {
+        fn from(value: super::SessionReconnectable) -> Self {
+            Self {
+                signaling: Ok(value.signaling),
+                transport: Ok(value.transport),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct SettingsConstraints {
+        max: ::std::result::Result<::std::option::Option<f64>, ::std::string::String>,
+        max_length: ::std::result::Result<
+            ::std::option::Option<::std::num::NonZeroU64>,
+            ::std::string::String,
+        >,
+        min: ::std::result::Result<::std::option::Option<f64>, ::std::string::String>,
+        pattern: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
+    }
+    impl ::std::default::Default for SettingsConstraints {
+        fn default() -> Self {
+            Self {
+                max: Ok(Default::default()),
+                max_length: Ok(Default::default()),
+                min: Ok(Default::default()),
+                pattern: Ok(Default::default()),
+            }
+        }
+    }
+    impl SettingsConstraints {
+        pub fn max<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<f64>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.max = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for max: {e}"));
+            self
+        }
+        pub fn max_length<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::num::NonZeroU64>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.max_length = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for max_length: {e}"));
+            self
+        }
+        pub fn min<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<f64>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.min = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for min: {e}"));
+            self
+        }
+        pub fn pattern<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.pattern = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for pattern: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<SettingsConstraints> for super::SettingsConstraints {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: SettingsConstraints,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                max: value.max?,
+                max_length: value.max_length?,
+                min: value.min?,
+                pattern: value.pattern?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::SettingsConstraints> for SettingsConstraints {
+        fn from(value: super::SettingsConstraints) -> Self {
+            Self {
+                max: Ok(value.max),
+                max_length: Ok(value.max_length),
+                min: Ok(value.min),
+                pattern: Ok(value.pattern),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct SettingsDescriptor {
+        groups: ::std::result::Result<::std::vec::Vec<super::SettingsGroup>, ::std::string::String>,
+        revision: ::std::result::Result<super::SettingsDescriptorRevision, ::std::string::String>,
+    }
+    impl ::std::default::Default for SettingsDescriptor {
+        fn default() -> Self {
+            Self {
+                groups: Err("no value supplied for groups".to_string()),
+                revision: Err("no value supplied for revision".to_string()),
+            }
+        }
+    }
+    impl SettingsDescriptor {
+        pub fn groups<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::vec::Vec<super::SettingsGroup>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.groups = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for groups: {e}"));
+            self
+        }
+        pub fn revision<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::SettingsDescriptorRevision>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.revision = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for revision: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<SettingsDescriptor> for super::SettingsDescriptor {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: SettingsDescriptor,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                groups: value.groups?,
+                revision: value.revision?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::SettingsDescriptor> for SettingsDescriptor {
+        fn from(value: super::SettingsDescriptor) -> Self {
+            Self {
+                groups: Ok(value.groups),
+                revision: Ok(value.revision),
             }
         }
     }
@@ -71078,6 +78278,290 @@ pub mod builder {
                 storage_provider: Ok(value.storage_provider),
                 updated_at: Ok(value.updated_at),
                 updated_by: Ok(value.updated_by),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct SettingsField {
+        constraints: ::std::result::Result<
+            ::std::option::Option<super::SettingsConstraints>,
+            ::std::string::String,
+        >,
+        help: ::std::result::Result<
+            ::std::option::Option<super::SettingsFieldHelp>,
+            ::std::string::String,
+        >,
+        id: ::std::result::Result<super::SettingsFieldId, ::std::string::String>,
+        kind: ::std::result::Result<super::SettingsFieldKind, ::std::string::String>,
+        label: ::std::result::Result<super::SettingsFieldLabel, ::std::string::String>,
+        options:
+            ::std::result::Result<::std::vec::Vec<super::SettingsOption>, ::std::string::String>,
+        read_only: ::std::result::Result<bool, ::std::string::String>,
+        resource: ::std::result::Result<super::SettingsFieldResource, ::std::string::String>,
+    }
+    impl ::std::default::Default for SettingsField {
+        fn default() -> Self {
+            Self {
+                constraints: Ok(Default::default()),
+                help: Ok(Default::default()),
+                id: Err("no value supplied for id".to_string()),
+                kind: Err("no value supplied for kind".to_string()),
+                label: Err("no value supplied for label".to_string()),
+                options: Ok(Default::default()),
+                read_only: Ok(Default::default()),
+                resource: Err("no value supplied for resource".to_string()),
+            }
+        }
+    }
+    impl SettingsField {
+        pub fn constraints<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<super::SettingsConstraints>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.constraints = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for constraints: {e}"));
+            self
+        }
+        pub fn help<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<super::SettingsFieldHelp>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.help = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for help: {e}"));
+            self
+        }
+        pub fn id<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::SettingsFieldId>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.id = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for id: {e}"));
+            self
+        }
+        pub fn kind<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::SettingsFieldKind>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.kind = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for kind: {e}"));
+            self
+        }
+        pub fn label<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::SettingsFieldLabel>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.label = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for label: {e}"));
+            self
+        }
+        pub fn options<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::vec::Vec<super::SettingsOption>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.options = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for options: {e}"));
+            self
+        }
+        pub fn read_only<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<bool>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.read_only = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for read_only: {e}"));
+            self
+        }
+        pub fn resource<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::SettingsFieldResource>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.resource = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for resource: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<SettingsField> for super::SettingsField {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: SettingsField,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                constraints: value.constraints?,
+                help: value.help?,
+                id: value.id?,
+                kind: value.kind?,
+                label: value.label?,
+                options: value.options?,
+                read_only: value.read_only?,
+                resource: value.resource?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::SettingsField> for SettingsField {
+        fn from(value: super::SettingsField) -> Self {
+            Self {
+                constraints: Ok(value.constraints),
+                help: Ok(value.help),
+                id: Ok(value.id),
+                kind: Ok(value.kind),
+                label: Ok(value.label),
+                options: Ok(value.options),
+                read_only: Ok(value.read_only),
+                resource: Ok(value.resource),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct SettingsGroup {
+        description: ::std::result::Result<
+            ::std::option::Option<super::SettingsGroupDescription>,
+            ::std::string::String,
+        >,
+        fields: ::std::result::Result<::std::vec::Vec<super::SettingsField>, ::std::string::String>,
+        id: ::std::result::Result<super::SettingsGroupId, ::std::string::String>,
+        title: ::std::result::Result<super::SettingsGroupTitle, ::std::string::String>,
+    }
+    impl ::std::default::Default for SettingsGroup {
+        fn default() -> Self {
+            Self {
+                description: Ok(Default::default()),
+                fields: Err("no value supplied for fields".to_string()),
+                id: Err("no value supplied for id".to_string()),
+                title: Err("no value supplied for title".to_string()),
+            }
+        }
+    }
+    impl SettingsGroup {
+        pub fn description<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<super::SettingsGroupDescription>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.description = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for description: {e}"));
+            self
+        }
+        pub fn fields<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::vec::Vec<super::SettingsField>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.fields = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for fields: {e}"));
+            self
+        }
+        pub fn id<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::SettingsGroupId>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.id = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for id: {e}"));
+            self
+        }
+        pub fn title<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::SettingsGroupTitle>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.title = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for title: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<SettingsGroup> for super::SettingsGroup {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: SettingsGroup,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                description: value.description?,
+                fields: value.fields?,
+                id: value.id?,
+                title: value.title?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::SettingsGroup> for SettingsGroup {
+        fn from(value: super::SettingsGroup) -> Self {
+            Self {
+                description: Ok(value.description),
+                fields: Ok(value.fields),
+                id: Ok(value.id),
+                title: Ok(value.title),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct SettingsOption {
+        label: ::std::result::Result<super::SettingsOptionLabel, ::std::string::String>,
+        value: ::std::result::Result<::std::string::String, ::std::string::String>,
+    }
+    impl ::std::default::Default for SettingsOption {
+        fn default() -> Self {
+            Self {
+                label: Err("no value supplied for label".to_string()),
+                value: Err("no value supplied for value".to_string()),
+            }
+        }
+    }
+    impl SettingsOption {
+        pub fn label<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::SettingsOptionLabel>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.label = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for label: {e}"));
+            self
+        }
+        pub fn value<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.value = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for value: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<SettingsOption> for super::SettingsOption {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: SettingsOption,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                label: value.label?,
+                value: value.value?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::SettingsOption> for SettingsOption {
+        fn from(value: super::SettingsOption) -> Self {
+            Self {
+                label: Ok(value.label),
+                value: Ok(value.value),
             }
         }
     }

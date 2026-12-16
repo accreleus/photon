@@ -27,11 +27,11 @@
 //! runs (U11; a Wayland client cannot place its window, only size it), the scroll containers'
 //! smoothing (`app.rs`'s `ScrollSmoothing`), and the driver's screenshot, frame and scroll traces.
 
+use quasar_client_core::timing::Instant;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
 
 use gpui::{prelude::*, Context, Window};
 use photon::model::platform::{CoreReviewer, PlayerRuntimes, SystemClock};
@@ -52,6 +52,8 @@ pub struct PhotonView {
     /// game's input from the UI while captured (the keystroke interceptor, the mouse guard).
     input: Rc<Input>,
     _keystrokes: gpui::Subscription,
+    /// Escape with nothing focused closes a visible palette; drops with the view (issue #121).
+    _palette_escape: gpui::Subscription,
     /// Draws again when the system's appearance changes (browse surfaces follow it).
     _appearance: gpui::Subscription,
     /// The model's refresh ([`view::refresh`]).
@@ -138,6 +140,8 @@ impl PhotonView {
         let appearance = cx.observe_window_appearance(window, |_, _, cx| cx.notify());
         photon::platform::linux::follow_display(window, cx);
         window_actions(cx);
+        // Escape with nothing focused closes a visible palette (`view::install_palette_escape`).
+        let palette_escape = view::install_palette_escape(window, cx);
         photon::log_line!(
             "photon: {} game controller(s) connected",
             photon::platform::connected_gamepads()
@@ -284,6 +288,7 @@ impl PhotonView {
             _activation: activation,
             input,
             _keystrokes: keystrokes,
+            _palette_escape: palette_escape,
             _appearance: appearance,
             _refresh: refresh,
             _woken: woken,
@@ -682,7 +687,7 @@ fn audio_platform() -> Arc<dyn photon::model::audio::Audio> {
 /// AppKit ones (the window capture, the Dock, the traces).
 #[cfg(feature = "automation")]
 mod pilot {
-    use std::time::Duration;
+    use quasar_client_core::timing::Duration;
 
     use gpui::{Context, Window};
     use photon::screens::Focus;
