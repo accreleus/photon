@@ -4356,9 +4356,11 @@ fn home_asks_for_its_data_on_sign_in_and_when_entered() {
     runtime.publish(state.clone());
     rig.model.tick();
     assert_eq!(count_dispatched(&runtime, "LoadHighlights"), 1);
+    assert_eq!(count_dispatched(&runtime, "LoadHomeLayout"), 1);
     runtime.publish(state.clone());
     rig.model.tick();
     assert_eq!(count_dispatched(&runtime, "LoadHighlights"), 1, "once");
+    assert_eq!(count_dispatched(&runtime, "LoadHomeLayout"), 1, "once");
     let history = count_dispatched(&runtime, "LoadPlayHistory");
 
     // Away and straight back: too soon to ask again.
@@ -4377,6 +4379,7 @@ fn home_asks_for_its_data_on_sign_in_and_when_entered() {
     assert!(rig.model.navigate(Route::Account));
     assert!(rig.model.go_back());
     assert_eq!(count_dispatched(&runtime, "LoadHighlights"), 2);
+    assert_eq!(count_dispatched(&runtime, "LoadHomeLayout"), 2);
     assert_eq!(count_dispatched(&runtime, "LoadPlayHistory"), history + 1);
 
     // The library goes (a sign-out) and loads again: asked again.
@@ -4387,6 +4390,7 @@ fn home_asks_for_its_data_on_sign_in_and_when_entered() {
     runtime.publish(state);
     rig.model.tick();
     assert_eq!(count_dispatched(&runtime, "LoadHighlights"), 3);
+    assert_eq!(count_dispatched(&runtime, "LoadHomeLayout"), 3);
 }
 
 /// Home's focus lands on the stage's Play (design language §3.3) as soon as Play is drawn, once

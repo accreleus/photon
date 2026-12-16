@@ -788,16 +788,32 @@ fn ready<T>(value: T) -> AccountResource<T> {
 }
 
 /// Home for `library`, the highlights and the play history, through the model's own rules
-/// (`model::home::home_page`), as the app would draw it.
+/// (`model::home::home_page`), as the app would draw it (default built-in layout: `Unavailable`).
 pub fn home_of(
     library: LibraryState,
     highlights: crate::model::home::Highlights<'_>,
     history: AccountResource<Vec<PlayHistoryEntry>>,
 ) -> Home {
+    home_of_with_layout(
+        library,
+        highlights,
+        history,
+        &quasar_client_core::player::HomeLayoutState::Unavailable,
+    )
+}
+
+/// Home for `library`, the highlights, the play history, and a server-owned layout (`amendment 101`).
+pub fn home_of_with_layout(
+    library: LibraryState,
+    highlights: crate::model::home::Highlights<'_>,
+    history: AccountResource<Vec<PlayHistoryEntry>>,
+    layout: &quasar_client_core::player::HomeLayoutState,
+) -> Home {
     crate::model::home::home_page(&crate::model::home::HomeInput {
         library: &library,
         highlights,
         history: &history,
+        layout,
         pending: &HashMap::new(),
         can_play: true,
         form: crate::device::Form::Mac,
@@ -805,6 +821,48 @@ pub fn home_of(
         now_ms: NOW_MS,
         live: None,
     })
+}
+
+/// Home over the fake server with a server-owned layout (amendment 101): custom order
+/// (`favourites`, then `highlights`), custom titles, one disabled section and one unknown kind.
+fn fake_home_server_layout() -> Home {
+    use quasar_client_core::player::{HomeLayoutState, HomeSection, HomeSectionKind};
+    let highlights = fake_highlights();
+    let layout = HomeLayoutState::Ready(vec![
+        HomeSection {
+            id: "pinned_favs".into(),
+            kind: HomeSectionKind::Favourites,
+            title: "Pinned favourites".into(),
+            enabled: true,
+        },
+        HomeSection {
+            id: "disabled_recent".into(),
+            kind: HomeSectionKind::JumpBackIn,
+            title: "Hidden recent".into(),
+            enabled: false,
+        },
+        HomeSection {
+            id: "future_curated".into(),
+            kind: HomeSectionKind::Unknown("curated_collection".into()),
+            title: "Curated".into(),
+            enabled: true,
+        },
+        HomeSection {
+            id: "featured_picks".into(),
+            kind: HomeSectionKind::Highlights,
+            title: "Staff picks".into(),
+            enabled: true,
+        },
+    ]);
+    home_of_with_layout(
+        LibraryState::Ready {
+            items: fake_items(),
+            loaded_at_unix_ms: NOW_MS,
+        },
+        crate::model::home::Highlights::Ready(&highlights),
+        ready(fake_history()),
+        &layout,
+    )
 }
 
 /// Home over the fake server: its library, highlights and play history.
@@ -1388,6 +1446,14 @@ fn base_fixtures() -> Vec<Fixture> {
                     }
                     other => other,
                 },
+                Focused::Nothing,
+            )
+        },
+        Fixture {
+            art: FixtureArt::Loaded,
+            ..fixture(
+                "home-server-layout",
+                frame(Route::Home, Page::Home(fake_home_server_layout())),
                 Focused::Nothing,
             )
         },
@@ -2418,6 +2484,7 @@ fn lifecycle_fixtures() -> Vec<Fixture> {
             },
             highlights: crate::model::home::Highlights::Ready(&highlights),
             history: &ready(fake_history()),
+            layout: &quasar_client_core::player::HomeLayoutState::Unavailable,
             pending: &HashMap::new(),
             can_play: true,
             form: crate::device::Form::Mac,

@@ -79,6 +79,7 @@ fn router(state: Arc<State>) -> Router {
         .route("/v1/settings/descriptor", get(settings_descriptor))
         .route("/v1/me/play-history", get(play_history))
         .route("/v1/me/highlights", get(highlights))
+        .route("/v1/me/home", get(home_layout))
         .route("/v1/me/steam-warm", put(no_content))
         .route(
             "/v1/me/favourites/{app_id}",
@@ -839,6 +840,16 @@ async fn highlights(Extract(state): Shared, headers: HeaderMap) -> Response {
     }
 }
 
+/// `GET /v1/me/home` (amendment 101): `404` by default (older server), or the layout enabled via
+/// `POST /__fake/scenario {"home_layout": "custom" | {…}}`.
+async fn home_layout(Extract(state): Shared, headers: HeaderMap) -> Response {
+    authed!(state, headers);
+    match state.world().home_layout.body() {
+        Some(body) => json_response(200, body),
+        None => error(&state, 404, "not_found"),
+    }
+}
+
 async fn favourite(
     Extract(state): Shared,
     headers: HeaderMap,
@@ -1296,13 +1307,13 @@ async fn add_live(Extract(state): Shared, headers: HeaderMap, body: Bytes) -> Re
 
 async fn get_scenario(Extract(state): Shared, headers: HeaderMap) -> Response {
     control!(state, headers);
-    let (scenario, account) = {
+    let (scenario, account, home_layout) = {
         let world = state.world();
-        (world.scenario, world.account)
+        (world.scenario, world.account, world.home_layout.clone())
     };
     json_response(
         200,
-        json!({"scenario": state.scenario_json(scenario, account)}),
+        json!({"scenario": state.scenario_json(scenario, account, &home_layout)}),
     )
 }
 

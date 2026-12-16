@@ -16,6 +16,7 @@
 //! - `PATCH  /v1/me/region-input` → [`Client::update_region_input`] → [`RegionInputSettings`]
 //! - `GET    /v1/me/profile-preferences` → [`Client::profile_preferences`]
 //! - `PATCH  /v1/me/profile-preferences` → [`Client::update_profile_preferences`]
+//! - `GET    /v1/me/home` → [`Client::home_layout`]
 //! - `GET    /v1/me/play-history` → [`Client::play_history`] → [`PlayHistoryList`]
 //! - `GET    /v1/me/storage` → [`Client::my_storage`] → [`MyStorageResponse`]
 //! - `PUT    /v1/me/steam-warm` → [`Client::keep_steam_warm`]
@@ -147,6 +148,15 @@ impl<T: HttpTransport> Client<T> {
             true,
             Some(patch.clone()),
         )?;
+        self.decode(resp, &[200])
+    }
+
+    /// `GET /v1/me/home` (amendment 101) — the caller's effective Home layout, as raw JSON so the
+    /// player can decode each section through [`crate::api::HomeSection`] leniently and skip a
+    /// malformed section instead of losing the whole layout. An older server answers `404`
+    /// ([`ApiError::NotFound`]).
+    pub fn home_layout(&self) -> Result<Value, ApiError> {
+        let resp = self.send(HttpMethod::Get, "/v1/me/home", true, None)?;
         self.decode(resp, &[200])
     }
 
@@ -461,6 +471,27 @@ mod tests {
     }
 
     #[test]
+    fn home_layout_decodes_200_and_maps_404_to_not_found() {
+        let body = serde_json::json!({
+            "source": "builtin",
+            "sections": [
+                { "id": "highlights", "kind": "highlights", "title": "Highlights", "enabled": true, "params": {} }
+            ]
+        });
+        let client = client(vec![
+            json(200, body.clone()),
+            json(
+                404,
+                serde_json::json!({ "error": { "code": "not_found", "message": "no route" } }),
+            ),
+        ]);
+        assert_eq!(client.home_layout().unwrap(), body);
+        assert_eq!(last(&client).method, HttpMethod::Get);
+        assert_eq!(last(&client).path, "/v1/me/home");
+        assert_eq!(client.home_layout().unwrap_err(), ApiError::NotFound);
+    }
+
+    #[test]
     fn play_history_decodes_and_an_empty_list_is_not_an_error() {
         let client = client(vec![
             json(
@@ -564,7 +595,7 @@ mod tests {
                 }),
             )
         };
-        let client = client((0..16).map(|_| gate()).collect());
+        let client = client((0..17).map(|_| gate()).collect());
         let patch = serde_json::json!({});
         let results: Vec<(&str, Result<(), ApiError>)> = vec![
             ("list_devices", client.list_devices().map(drop)),
@@ -603,6 +634,7 @@ mod tests {
                 "update_profile_preferences",
                 client.update_profile_preferences(&patch).map(drop),
             ),
+            ("home_layout", client.home_layout().map(drop)),
             ("play_history", client.play_history().map(drop)),
             ("my_storage", client.my_storage().map(drop)),
             ("keep_steam_warm", client.keep_steam_warm()),
@@ -666,6 +698,7 @@ mod tests {
             "update_region_input",
             "profile_preferences",
             "update_profile_preferences",
+            "home_layout",
             "play_history",
             "my_storage",
             "keep_steam_warm",
