@@ -1,0 +1,14 @@
+# Crates audited to ship no licence/copyright file readable by cargo-about 0.9.3 (#171).
+#
+# Format: <crate><TAB><locked-version><TAB><spdx-id><TAB><reason>
+#
+# For these exact locked versions only, scripts/release/third-party-notices.sh strips
+# cargo-about's generic SPDX copyright placeholder line (`Copyright (c) <year> <copyright holders>`
+# / `Copyright <year> <owner>`) so the output carries the SPDX licence text as-is without inventing
+# a copyright holder or shipping template placeholders. Any other crate — or a bumped version of
+# one listed here — that falls back to a placeholder fails scripts/release/check-third-party-notices.py.
+asn1-rs-impl	0.2.0	MIT	no LICENSE in tarball; cargo-about 0.9.3 404s on repository URL ending in .git
+block	0.1.6	MIT	no LICENSE in sotf-3rdparties or upstream SSheldon/rust-block
+math-delaunay	0.5.4	ISC	no LICENSE in tarball or upstream pierreaubert/math-audio
+seahash	4.1.0	MIT	no LICENSE in tarball; gitlab.redox-os.org unsupported by cargo-about 0.9.3
+zune-inflate	0.2.54	MIT	no LICENSE in tarball; Cargo.toml omits repository field

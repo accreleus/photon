@@ -107,13 +107,15 @@ case "$PROFILE" in
     release) CARGO_FLAGS+=(--release) ;;
     web-check) CARGO_FLAGS+=(--profile web-check) ;;
 esac
+# Strip host/CI home-directory prefixes from embedded panic-location strings (#171).
+REMAP_FLAG="--remap-path-prefix=${HOME}=."
 if [ "$THREADS" = 1 ]; then
     rustup component list --installed --toolchain "$TOOLCHAIN" | grep -q '^rust-src' ||
         die "no rust-src for $TOOLCHAIN (std is rebuilt with atomics): rustup component add rust-src --toolchain $TOOLCHAIN"
     TARGET_DIR="$CRATE/target/threads"
     # Shared memory the page and its workers import; 1 GiB at most (the browser reserves it
     # lazily). The TLS and heap exports are what wasm-bindgen's thread support needs.
-    export RUSTFLAGS="-C target-feature=+atomics,+bulk-memory,+mutable-globals \
+    export RUSTFLAGS="$REMAP_FLAG -C target-feature=+atomics,+bulk-memory,+mutable-globals \
 -C link-arg=--shared-memory -C link-arg=--max-memory=1073741824 -C link-arg=--import-memory \
 -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size \
 -C link-arg=--export=__tls_align -C link-arg=--export=__tls_base -C link-arg=--export=__heap_base"
@@ -123,6 +125,7 @@ if [ "$THREADS" = 1 ]; then
 else
     TARGET_DIR="$CRATE/target/single"
     [ "$OUT" = "$REPO_ROOT/target/play-web" ] && OUT="$REPO_ROOT/target/play-web-single"
+    export RUSTFLAGS="$REMAP_FLAG"
     CARGO_FLAGS+=(--no-default-features --target-dir "$TARGET_DIR")
 fi
 echo "==> cargo build ($PROFILE, $([ "$THREADS" = 1 ] && echo threaded || echo single-threaded)${FEATURES[*]:+, ${FEATURES[*]}})"
