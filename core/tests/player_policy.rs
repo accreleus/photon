@@ -16226,3 +16226,118 @@ fn frameless_recovery_detach_and_rejoin_clears_frame_debt() {
         assert!(rig.player.check_invariants().is_empty());
     }
 }
+
+/// #159 1b gate follow-ups (#170): the set point for "video stopped during an open in-place
+/// episode" fires only in the backoff before the in-place attempt, and a healthy blip in that
+/// backoff with frames flowing stays in place.
+mod reattach_backoff_frame_debt {
+    use super::*;
+
+    fn frames(rig: &mut Rig, at: u64) {
+        rig.media.emit_metrics([metric(
+            MetricName::FramesDecoded,
+            MeasurementSource::CandidateInternal,
+            at,
+            1.0,
+        )]);
+    }
+
+    fn modes(rig: &Rig) -> Vec<ReattachMode> {
+        rig.media.log.lock().unwrap().reattach_modes()
+    }
+
+    /// Tick from `from` (exclusive) to `to` (inclusive) every 100 ms, with a frame metric each
+    /// tick when `with_frames`, checking invariants each time.
+    fn run(rig: &mut Rig, from: u64, to: u64, with_frames: bool) {
+        let mut t = from + 100;
+        while t <= to {
+            if with_frames {
+                frames(rig, t);
+            }
+            rig.tick(t);
+            let violations = rig.player.check_invariants();
+            assert!(violations.is_empty(), "t={t}: {violations:?}");
+            t += 100;
+        }
+    }
+
+    #[test]
+    fn an_ice_blip_in_the_backoff_with_frames_flowing_still_reattaches_in_place() {
+        let mut rig = Rig::signed_in(running_control());
+        rig.play();
+        run(&mut rig, 1_000, 3_000, true);
+        rig.media
+            .emit([CandidateEvent::CloseObserved { code: 1006 }]);
+        rig.tick(3_000);
+        rig.media.emit([CandidateEvent::Interrupted {
+            peer: PeerConnection::Video,
+        }]);
+        run(&mut rig, 3_000, 3_400, true);
+        rig.media.emit([CandidateEvent::Recovered {
+            peer: PeerConnection::Video,
+        }]);
+        run(&mut rig, 3_400, 20_000, true);
+        assert_eq!(modes(&rig), vec![ReattachMode::InPlace]);
+        rig.media.emit([CandidateEvent::Reattached]);
+        rig.tick(20_100);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    }
+
+    #[test]
+    fn an_ice_blip_after_the_in_place_attempt_is_sent_does_not_strand_the_session() {
+        let mut rig = Rig::signed_in(running_control());
+        rig.play();
+        run(&mut rig, 1_000, 3_000, true);
+        rig.media
+            .emit([CandidateEvent::CloseObserved { code: 1006 }]);
+        run(&mut rig, 3_000, 20_000, true);
+        assert_eq!(modes(&rig), vec![ReattachMode::InPlace]);
+        rig.media.emit([CandidateEvent::Interrupted {
+            peer: PeerConnection::Video,
+        }]);
+        frames(&mut rig, 20_050);
+        rig.tick(20_050);
+        rig.media.emit([CandidateEvent::Recovered {
+            peer: PeerConnection::Video,
+        }]);
+        frames(&mut rig, 20_100);
+        rig.tick(20_100);
+        rig.media.emit([CandidateEvent::Reattached]);
+        frames(&mut rig, 20_200);
+        rig.tick(20_200);
+        run(&mut rig, 20_200, 25_000, true);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    }
+
+    #[test]
+    fn a_frameless_interruption_in_the_backoff_asks_for_video_and_waits_for_a_frame() {
+        let mut rig = Rig::signed_in(running_control());
+        rig.play();
+        rig.media
+            .emit([CandidateEvent::CloseObserved { code: 1006 }]);
+        rig.tick(3_000);
+        rig.media.emit([CandidateEvent::Interrupted {
+            peer: PeerConnection::Video,
+        }]);
+        rig.tick(3_100);
+        rig.media.emit([CandidateEvent::Recovered {
+            peer: PeerConnection::Video,
+        }]);
+        rig.tick(3_200);
+        rig.tick(20_000);
+        assert_eq!(
+            modes(&rig),
+            vec![ReattachMode::RequestOffers {
+                video: true,
+                audio: false
+            }]
+        );
+        rig.media.emit([CandidateEvent::Reattached]);
+        rig.tick(20_100);
+        assert_ne!(rig.phase(), PlaybackPhase::Playing);
+        assert!(rig.player.check_invariants().is_empty());
+        rig.media.emit([CandidateEvent::FirstFrame]);
+        rig.tick(20_200);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    }
+}
