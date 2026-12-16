@@ -227,10 +227,10 @@ class CheckThirdPartyNoticesTest(unittest.TestCase):
                 sha256="2" * 64,
                 source="test",
             ),
-            ("stale-crate", "9.9.9", "MIT"): mod.VendoredNotice(
+            ("zune-inflate", "0.2.40", "MIT"): mod.VendoredNotice(
                 text="Copyright 2025 Nobody\n",
                 mode="replace",
-                rel_path="vendor/stale-crate-9.9.9/LICENSE",
+                rel_path="vendor/zune-inflate-0.2.40/LICENSE",
                 sha256="3" * 64,
                 source="test",
             ),
@@ -238,7 +238,8 @@ class CheckThirdPartyNoticesTest(unittest.TestCase):
         updated, warnings = mod.apply_post_process(doc, vendored=vendored)
         self.assertEqual(mod.find_placeholders(updated), [])
         self.assertEqual(len(warnings), 1)
-        self.assertIn("stale-crate 9.9.9", warnings[0])
+        self.assertIn("zune-inflate 0.2.40", warnings[0])
+        self.assertIn("this output has zune-inflate 0.2.54", warnings[0])
 
         secs = updated.split(mod.SECTION_SEP)
         s053 = [s for s in secs if "objc2 0.5.3" in s][0]
@@ -277,7 +278,7 @@ class CheckThirdPartyNoticesTest(unittest.TestCase):
             atsv = tmp_dir / "audited.tsv"
             atsv.write_text(
                 "block\t0.1.6\tMIT\tSteven Sheldon\tno notice\n"
-                "stale\t0.0.1\tMIT\tSomeone\tno notice\n",
+                "block\t0.1.5\tMIT\tSteven Sheldon\tno notice\n",
                 encoding="utf-8",
             )
 
@@ -288,9 +289,21 @@ class CheckThirdPartyNoticesTest(unittest.TestCase):
                 )
             self.assertEqual(rc, 0)
             stderr = buf.getvalue()
-            self.assertIn("WARNING: vendored notice row (unused 1.0.0, MIT) matched no locked crate", stderr)
-            self.assertIn("WARNING: no-upstream-copyright row (stale 0.0.1, MIT) matched no locked crate", stderr)
+            # A row for a crate absent from this output belongs to the other graph: no warning.
+            self.assertNotIn("unused 1.0.0", stderr)
+            # A row for a crate present at another version is a bump: warned.
+            self.assertIn("WARNING: no-upstream-copyright row (block 0.1.5, MIT) matched no locked crate", stderr)
             self.assertEqual(mod.check_file(notices)[0], 0)
+
+    def test_unparsed_used_by_line_raises(self) -> None:
+        doc = _doc(
+            "MIT License (MIT)\n\nUsed by:\n"
+            "  - block 0.1.6 <http://github.com/SSheldon/rust-block>\n"
+            "  - not-a-crate-line\n\n"
+            "MIT License\n\nCopyright (c) <year> <copyright holders>\n",
+        )
+        with self.assertRaises(ValueError):
+            mod.apply_post_process(doc, audited={("block", "0.1.6", "MIT"): "Steven Sheldon"})
 
     def test_vendored_sha256_mismatch_raises(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

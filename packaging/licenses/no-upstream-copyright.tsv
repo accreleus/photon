@@ -13,4 +13,4 @@
 # scripts/release/check-third-party-notices.py.
 block	0.1.6	MIT	Steven Sheldon	no LICENSE or copyright notice in tarball or upstream SSheldon/rust-block
 math-delaunay	0.5.4	ISC	Pierre F. Aubert pierre@spinorama.org	no LICENSE or copyright notice in tarball or upstream pierreaubert/math-audio
-seahash	4.1.0	MIT	ticki <ticki@users.noreply.github.com>, Tom Almeida <tom@tommoa.me>	no LICENSE or copyright notice in tarball or upstream gitlab.redox-os.org/redox-os/seahash
+seahash	4.1.0	MIT	ticki <ticki@users.noreply.github.com>, Tom Almeida <tom@tommoa.me>	no LICENSE or copyright notice in tarball or upstream gitlab.redox-os.org/redox-os/seahash; upstream master gained a LICENSE in 2023 (3088c5c9), also with no copyright line

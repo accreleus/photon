@@ -141,14 +141,18 @@ else
     CARGO_FLAGS+=(--no-default-features --target-dir "$TARGET_DIR")
 fi
 RUSTFLAGS_ARR=()
-if [ -n "${CARGO_ENCODED_RUSTFLAGS:-}" ]; then
-    IFS=$'\x1f' read -r -a RUSTFLAGS_ARR <<< "$CARGO_ENCODED_RUSTFLAGS"
+if [ -n "${CARGO_ENCODED_RUSTFLAGS+x}" ]; then
+    # Set (even empty) wins over RUSTFLAGS, as it does for cargo.
+    if [ -n "$CARGO_ENCODED_RUSTFLAGS" ]; then
+        IFS=$'\x1f' read -r -a RUSTFLAGS_ARR <<< "$CARGO_ENCODED_RUSTFLAGS"
+    fi
 elif [ -n "${RUSTFLAGS:-}" ]; then
     # Cargo splits RUSTFLAGS on ASCII whitespace.
     read -r -a RUSTFLAGS_ARR <<< "$RUSTFLAGS"
 fi
-RUSTFLAGS_ARR+=("${EXTRA_RUSTFLAGS[@]}")
-CARGO_ENCODED_RUSTFLAGS="$(IFS=$'\x1f'; printf '%s' "${RUSTFLAGS_ARR[*]}")"
+# The `+` forms keep bash 3.2 (macOS) quiet under `set -u` when an array is empty.
+RUSTFLAGS_ARR+=(${EXTRA_RUSTFLAGS[@]+"${EXTRA_RUSTFLAGS[@]}"})
+CARGO_ENCODED_RUSTFLAGS="$(IFS=$'\x1f'; printf '%s' ${RUSTFLAGS_ARR[@]+"${RUSTFLAGS_ARR[*]}"})"
 export CARGO_ENCODED_RUSTFLAGS
 echo "==> cargo build ($PROFILE, $([ "$THREADS" = 1 ] && echo threaded || echo single-threaded)${FEATURES[*]:+, ${FEATURES[*]}})"
 (cd "$CRATE" && cargo +"$TOOLCHAIN" build "${CARGO_FLAGS[@]}" ${FEATURES[@]+"${FEATURES[@]}"})
