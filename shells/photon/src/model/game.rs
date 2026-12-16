@@ -837,22 +837,25 @@ pub fn game_page(input: &GameInput<'_>) -> Game {
         }),
         about,
         // Under the launch options panel More like this is not drawn (the page is inert).
-        related: (!related.is_empty() && !options_open).then(|| Rail {
-            kind: RailKind::Related,
-            title: RailKind::Related.title().to_owned(),
-            count: None,
-            loading: false,
-            tiles: related
-                .into_iter()
-                .map(|other| HomeTile {
-                    app_id: other.id,
-                    name: other.name.clone(),
-                    art: tile_art(other.cover_url.as_deref(), other.hero_url.as_deref()),
-                    kicker: None,
-                    lines: Vec::new(),
-                    session_id: None,
-                })
-                .collect(),
+        related: (!related.is_empty() && !options_open).then(|| {
+            Box::new(Rail {
+                id: RailKind::Related.id_part().to_owned(),
+                kind: RailKind::Related,
+                title: RailKind::Related.title().to_owned(),
+                count: None,
+                loading: false,
+                tiles: related
+                    .into_iter()
+                    .map(|other| HomeTile {
+                        app_id: other.id,
+                        name: other.name.clone(),
+                        art: tile_art(other.cover_url.as_deref(), other.hero_url.as_deref()),
+                        kicker: None,
+                        lines: Vec::new(),
+                        session_id: None,
+                    })
+                    .collect(),
+            })
         }),
         options_open,
         options,
@@ -1436,7 +1439,7 @@ impl AppModel {
 pub(super) fn pressed_control(id: &str) -> String {
     match elements::Target::parse(id) {
         Some(elements::Target::Launch(app_id)) => elements::app_open(app_id),
-        Some(elements::Target::HomeTileLaunch(kind, app_id)) => elements::home_tile(kind, app_id),
+        Some(elements::Target::HomeTileLaunch(rail, app_id)) => rail.open_id(app_id),
         Some(elements::Target::Fixed(elements::GAME_OPTIONS_LAUNCH)) => {
             elements::GAME_LAUNCH.to_owned()
         }

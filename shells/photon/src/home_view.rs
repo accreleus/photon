@@ -19,8 +19,8 @@ use quasar_client_core::ui::Tone as ButtonTone;
 
 use super::library_view::{control, cover, ringed};
 use super::{
-    cover_gradient, kit, play_view, problem, rail_index, warning, Featured, HeroPanel, Home,
-    HomeTile, Rail, TileArt, Ui, CANNOT_PLAY_TITLE, COVER_GRADIENT_ANGLE,
+    cover_gradient, kit, play_view, problem, warning, Featured, HeroPanel, Home, HomeTile, Rail,
+    TileArt, Ui, CANNOT_PLAY_TITLE, COVER_GRADIENT_ANGLE,
 };
 use crate::elements;
 use crate::model::home::{
@@ -384,14 +384,8 @@ const RAIL_GROUP: &str = "home-tile";
 /// on hover or focus Play in the centre and the name (with one short line) on a bottom scrim. The
 /// tile is its rail's focus stop: Return (or a click anywhere but Play) opens the game's page,
 /// `P` or ⌘Return plays.
-fn rail_tile(
-    kind: RailKind,
-    tile: &HomeTile,
-    can_launch: bool,
-    ui: &Ui,
-    cx: &mut App,
-) -> gpui::Div {
-    let id = elements::home_tile(kind, tile.app_id);
+fn rail_tile(rail: &Rail, tile: &HomeTile, can_launch: bool, ui: &Ui, cx: &mut App) -> gpui::Div {
+    let id = elements::rail_tile(rail, tile.app_id);
     let lit = ui.ring.shows_on(&id);
     // On the TV layout the focused tile grows toward the viewer, as a library tile does.
     let growth = if lit {
@@ -405,12 +399,12 @@ fn rail_tile(
         RAIL_GROUP,
         (tile_w, art_h),
         &tile.name,
-        tile_meta(kind, tile),
+        tile_meta(rail.kind, tile),
         shown,
         lit,
         ui,
     );
-    let launch = can_launch.then(|| elements::home_tile_launch(kind, tile.app_id));
+    let launch = can_launch.then(|| elements::rail_tile_launch(rail, tile.app_id));
     let body = div()
         .group(RAIL_GROUP)
         .relative()
@@ -463,15 +457,18 @@ fn rail_tile(
 }
 
 /// A loading tile: the cover's shape alone, as a loaded tile has no name under it.
-fn skeleton_tile(kind: RailKind, n: usize) -> gpui::Div {
-    let key = format!("home.{}.skeleton.{n}", kind.id_part());
-    div().w(len(TILE_W)).h(len(kind.tile_h())).child(skeleton(
-        key,
-        div()
-            .w(len(TILE_W))
-            .h(len(TILE_ART_H))
-            .rounded(len(tokens::R_LG)),
-    ))
+fn skeleton_tile(rail: &Rail, n: usize) -> gpui::Div {
+    let key = format!("home.{}.skeleton.{n}", rail.id);
+    div()
+        .w(len(TILE_W))
+        .h(len(rail.kind.tile_h()))
+        .child(skeleton(
+            key,
+            div()
+                .w(len(TILE_W))
+                .h(len(TILE_ART_H))
+                .rounded(len(tokens::R_LG)),
+        ))
 }
 
 /// A rail's heading: its title, and its count as a pill when it has one.
@@ -504,18 +501,17 @@ fn rail_heading(rail: &Rail) -> gpui::Div {
 
 /// A rail: its heading over a track that scrolls across, windowed to the tiles near its viewport.
 pub(super) fn rail(rail: &Rail, can_launch: bool, ui: &Ui, cx: &mut App) -> gpui::Div {
-    let scroll = &ui.focus.home_rails[rail_index(rail.kind)];
+    let scroll = ui.focus.rail_scroll(rail);
     let mut track = div().flex().flex_none().px(px(RAIL_PAD)).py(px(RAIL_PAD));
     if rail.loading {
         for n in 0..SKELETON_TILES {
             track = track.child(
-                skeleton_tile(rail.kind, n)
-                    .when(n + 1 < SKELETON_TILES, |tile| tile.mr(len(TILE_GAP))),
+                skeleton_tile(rail, n).when(n + 1 < SKELETON_TILES, |tile| tile.mr(len(TILE_GAP))),
             );
         }
     } else {
         let count = rail.tiles.len();
-        let (left, width) = rail_viewport(scroll);
+        let (left, width) = rail_viewport(&scroll);
         let near = tiles_near(count, left, width);
         let before = tile_left(near.start);
         let after = if near.end > 0 {
@@ -527,7 +523,7 @@ pub(super) fn rail(rail: &Rail, can_launch: bool, ui: &Ui, cx: &mut App) -> gpui
         for index in near.clone() {
             let gap = if index + 1 < count { TILE_GAP } else { 0.0 };
             track = track.child(div().flex_none().mr(len(gap)).child(rail_tile(
-                rail.kind,
+                rail,
                 &rail.tiles[index],
                 can_launch,
                 ui,
@@ -548,8 +544,8 @@ pub(super) fn rail(rail: &Rail, can_launch: bool, ui: &Ui, cx: &mut App) -> gpui
             // (`theme::with_ring_room`): the track's own padding is only the ring's thickness.
             theme::with_ring_room(
                 div()
-                    .id(SharedString::from(format!("home.{}", rail.kind.id_part())))
-                    .track_scroll(scroll)
+                    .id(SharedString::from(format!("home.{}", rail.id)))
+                    .track_scroll(&scroll)
                     // Stretched across the rail rather than its full width, so the ring room's
                     // negative margins widen it by the room (a full width would not).
                     .when(theme::ring_room() == 0.0, |track| track.w_full())

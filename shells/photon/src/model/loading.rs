@@ -294,7 +294,7 @@ impl AppModel {
             rail.tiles
                 .iter()
                 .find(|tile| ours(tile.session_id))
-                .map(|tile| elements::home_tile(rail.kind, tile.app_id))
+                .map(|tile| elements::rail_tile(rail, tile.app_id))
         })
     }
 

@@ -27,7 +27,7 @@
 //! The page is refetched when Home is entered (the highlights and the play history), at most once
 //! every [`REFRESH_MIN_MS`]; the last highlights stay on screen while a refetch is out.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use quasar_client_core::artwork::{hero_art, logo_art, tile_art};
@@ -353,11 +353,12 @@ fn history_entries(
 
 /// A rail of skeleton tiles, while its data is on its way.
 fn loading_rail(kind: RailKind) -> Rail {
-    loading_rail_titled(kind, kind.title())
+    loading_rail_with(kind.id_part().to_owned(), kind, kind.title())
 }
 
-fn loading_rail_titled(kind: RailKind, title: &str) -> Rail {
+fn loading_rail_with(id: String, kind: RailKind, title: &str) -> Rail {
     Rail {
+        id,
         kind,
         title: title.to_owned(),
         count: None,
@@ -366,13 +367,30 @@ fn loading_rail_titled(kind: RailKind, title: &str) -> Rail {
     }
 }
 
+/// Allocate a valid, unique Home rail id from a server section `id` within one layout.
+fn unique_rail_id(raw: &str, used: &mut HashSet<String>) -> String {
+    let base = crate::elements::sanitize_home_rail_id(raw);
+    if used.insert(base.clone()) {
+        return base;
+    }
+    for suffix in 2usize.. {
+        let candidate = format!("{base}-{suffix}");
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
 fn highlights_rail(
+    id: String,
     cards: &[RailCard],
     by_id: &HashMap<Uuid, &LibraryItem>,
     items_len: usize,
     title: &str,
 ) -> Option<Rail> {
     show_rail(cards, items_len).then(|| Rail {
+        id,
         kind: RailKind::Highlights,
         title: title.to_owned(),
         count: None,
@@ -392,6 +410,7 @@ fn highlights_rail(
 }
 
 fn recent_rail(
+    id: String,
     items: &[LibraryItem],
     history: &AccountResource<Vec<PlayHistoryEntry>>,
     now: i64,
@@ -402,6 +421,7 @@ fn recent_rail(
         Ok(entries) => {
             let recent = jump_back(items, entries);
             (!recent.is_empty()).then(|| Rail {
+                id,
                 kind: RailKind::Recent,
                 title: title.to_owned(),
                 count: None,
@@ -420,19 +440,21 @@ fn recent_rail(
         }
         Err(true) => {
             *settled = false;
-            Some(loading_rail_titled(RailKind::Recent, title))
+            Some(loading_rail_with(id, RailKind::Recent, title))
         }
         Err(false) => None,
     }
 }
 
 fn favourites_rail(
+    id: String,
     items: &[LibraryItem],
     pending: &HashMap<Uuid, PendingFavourite>,
     title: &str,
 ) -> Option<Rail> {
     let favs = favourites(items, pending);
     (!favs.is_empty()).then(|| Rail {
+        id,
         kind: RailKind::Favourites,
         title: title.to_owned(),
         count: Some(favs.len()),
@@ -490,22 +512,16 @@ pub fn home_page(input: &HomeInput<'_>) -> Home {
     let mut settled = true;
 
     match input.layout {
-        HomeLayoutState::Loading => {
-            settled = false;
-            home.hero = HeroPanel::Loading;
-            home.rails = vec![
-                loading_rail(RailKind::Highlights),
-                loading_rail(RailKind::Recent),
-            ];
-        }
         HomeLayoutState::Ready(sections) => {
             // Follow the server-owned Home layout (amendment 101): skip `enabled: false` and
-            // unknown kinds (rules 1 & 2). Rails, scroll handles, and element ids
-            // (`home.<kind>.<app-id>.*`) are keyed by `RailKind`, so for a repeated kind we show
-            // the first enabled section and skip the rest. Never add sections the server did not
-            // list (so "More like this" is never shown on Home under a server layout).
-            let mut seen: Vec<RailKind> = Vec::new();
-            let mut shown: Vec<(RailKind, &str)> = Vec::new();
+            // unknown kinds (rules 1 & 2). A kind may appear more than once; only a repeated
+            // `highlights` is skipped (the featured rail is drawn at most once, at the first shown
+            // `highlights` section). Each rail is keyed by its sanitised, unique section `id` so
+            // repeated kinds get distinct element ids and scroll handles. Never add sections the
+            // server did not list.
+            let mut highlights_seen = false;
+            let mut used_ids: HashSet<String> = HashSet::new();
+            let mut shown: Vec<(String, RailKind, &str)> = Vec::new();
             for section in sections {
                 if !section.enabled {
                     continue;
@@ -516,11 +532,14 @@ pub fn home_page(input: &HomeInput<'_>) -> Home {
                     HomeSectionKind::Favourites => RailKind::Favourites,
                     HomeSectionKind::Unknown(_) => continue,
                 };
-                if seen.contains(&kind) {
-                    continue;
+                if kind == RailKind::Highlights {
+                    if highlights_seen {
+                        continue;
+                    }
+                    highlights_seen = true;
                 }
-                seen.push(kind);
-                shown.push((kind, section.title.as_str()));
+                let rail_id = unique_rail_id(&section.id, &mut used_ids);
+                shown.push((rail_id, kind, section.title.as_str()));
             }
 
             // Amendment 101: the hero is client chrome, not a layout section; a client whose
@@ -531,10 +550,10 @@ pub fn home_page(input: &HomeInput<'_>) -> Home {
             // highlight only when `highlights` is the first shown (enabled, known) section, and
             // otherwise renders `HeroPanel::Welcome` while placing the rail wherever the server
             // ordered it.
-            let highlights_leads = matches!(shown.first(), Some((RailKind::Highlights, _)));
+            let highlights_leads = matches!(shown.first(), Some((_, RailKind::Highlights, _)));
             home.hero = HeroPanel::Welcome;
 
-            for (kind, title) in shown {
+            for (rail_id, kind, title) in shown {
                 match kind {
                     RailKind::Highlights => match input.highlights {
                         Highlights::Loading => {
@@ -542,8 +561,11 @@ pub fn home_page(input: &HomeInput<'_>) -> Home {
                             if highlights_leads {
                                 home.hero = HeroPanel::Loading;
                             }
-                            home.rails
-                                .push(loading_rail_titled(RailKind::Highlights, title));
+                            home.rails.push(loading_rail_with(
+                                rail_id,
+                                RailKind::Highlights,
+                                title,
+                            ));
                         }
                         Highlights::Failed => {
                             if highlights_leads {
@@ -560,7 +582,8 @@ pub fn home_page(input: &HomeInput<'_>) -> Home {
                                     })
                                     .map_or(HeroPanel::Welcome, HeroPanel::Featured);
                             }
-                            if let Some(rail) = highlights_rail(&cards, &by_id, items.len(), title)
+                            if let Some(rail) =
+                                highlights_rail(rail_id, &cards, &by_id, items.len(), title)
                             {
                                 home.rails.push(rail);
                             }
@@ -568,13 +591,13 @@ pub fn home_page(input: &HomeInput<'_>) -> Home {
                     },
                     RailKind::Recent => {
                         if let Some(rail) =
-                            recent_rail(items, input.history, now, title, &mut settled)
+                            recent_rail(rail_id, items, input.history, now, title, &mut settled)
                         {
                             home.rails.push(rail);
                         }
                     }
                     RailKind::Favourites => {
-                        if let Some(rail) = favourites_rail(items, input.pending, title) {
+                        if let Some(rail) = favourites_rail(rail_id, items, input.pending, title) {
                             home.rails.push(rail);
                         }
                     }
@@ -582,9 +605,17 @@ pub fn home_page(input: &HomeInput<'_>) -> Home {
                 }
             }
         }
+        // `Loading` (with no kept layout): draw the built-in Home rather than a two-rail skeleton,
+        // while staying unsettled so `home_visible` waits for `GET /v1/me/home`.
         // `Unavailable` (404, older server), `Failed` (5xx/transport) and `Unloaded`: keep
         // today's built-in Home layout verbatim (amendment 101, client rule 4).
-        HomeLayoutState::Unloaded | HomeLayoutState::Unavailable | HomeLayoutState::Failed => {
+        HomeLayoutState::Loading
+        | HomeLayoutState::Unloaded
+        | HomeLayoutState::Unavailable
+        | HomeLayoutState::Failed => {
+            if matches!(input.layout, HomeLayoutState::Loading) {
+                settled = false;
+            }
             // The hero and the rail: the server's highlights.
             match input.highlights {
                 Highlights::Loading => {
@@ -599,9 +630,13 @@ pub fn home_page(input: &HomeInput<'_>) -> Home {
                         .first()
                         .and_then(|card| by_id.get(&card.app_id).map(|item| featured(card, item)))
                         .map_or(HeroPanel::Welcome, HeroPanel::Featured);
-                    if let Some(rail) =
-                        highlights_rail(&cards, &by_id, items.len(), RailKind::Highlights.title())
-                    {
+                    if let Some(rail) = highlights_rail(
+                        RailKind::Highlights.id_part().to_owned(),
+                        &cards,
+                        &by_id,
+                        items.len(),
+                        RailKind::Highlights.title(),
+                    ) {
                         home.rails.push(rail);
                     }
                 }
@@ -609,6 +644,7 @@ pub fn home_page(input: &HomeInput<'_>) -> Home {
 
             // Jump back in: the play history.
             if let Some(rail) = recent_rail(
+                RailKind::Recent.id_part().to_owned(),
                 items,
                 input.history,
                 now,
@@ -619,8 +655,12 @@ pub fn home_page(input: &HomeInput<'_>) -> Home {
             }
 
             // Favourites.
-            if let Some(rail) = favourites_rail(items, input.pending, RailKind::Favourites.title())
-            {
+            if let Some(rail) = favourites_rail(
+                RailKind::Favourites.id_part().to_owned(),
+                items,
+                input.pending,
+                RailKind::Favourites.title(),
+            ) {
                 home.rails.push(rail);
             }
         }
@@ -675,7 +715,7 @@ pub const FOOT_H: f32 = 52.0;
 pub const SKELETON_TILES: usize = 6;
 
 impl RailKind {
-    /// The part of the element ids this rail's tiles carry (`home.<part>.<app-id>.open`).
+    /// The part of the element ids this built-in rail's tiles carry (`home.<part>.<app-id>.open`).
     pub const fn id_part(self) -> &'static str {
         match self {
             RailKind::Highlights => "highlights",
@@ -683,17 +723,6 @@ impl RailKind {
             RailKind::Favourites => "favourites",
             RailKind::Related => "related",
         }
-    }
-
-    pub fn from_id_part(part: &str) -> Option<RailKind> {
-        [
-            RailKind::Highlights,
-            RailKind::Recent,
-            RailKind::Favourites,
-            RailKind::Related,
-        ]
-        .into_iter()
-        .find(|kind| kind.id_part() == part)
     }
 
     pub const fn title(self) -> &'static str {
@@ -841,15 +870,16 @@ impl HomeUi {
                 .map_or(Highlights::Loading, Highlights::Ready),
         }
     }
-    /// The server Home layout for the page now, keeping the last `Ready` layout across a refetch.
+    /// The server Home layout for the page now: keep the last `Ready` layout only while a refetch
+    /// is in flight (`Loading`); on `Unloaded` (after a sign-in/out reset), `Unavailable` (404),
+    /// and `Failed` (5xx/transport, amendment 101 rule 4), fall back to the built-in layout.
     pub(super) fn layout<'a>(&'a self, state: &'a HomeLayoutState) -> &'a HomeLayoutState {
         match state {
-            HomeLayoutState::Ready(_) | HomeLayoutState::Unavailable | HomeLayoutState::Failed => {
-                state
-            }
-            HomeLayoutState::Unloaded | HomeLayoutState::Loading => {
-                self.last_layout.as_ref().unwrap_or(state)
-            }
+            HomeLayoutState::Loading => self.last_layout.as_ref().unwrap_or(state),
+            HomeLayoutState::Ready(_)
+            | HomeLayoutState::Unavailable
+            | HomeLayoutState::Failed
+            | HomeLayoutState::Unloaded => state,
         }
     }
 }
@@ -903,18 +933,15 @@ impl AppModel {
                     self.home.last_layout = Some(state.home_layout.clone());
                 }
             }
-            HomeLayoutState::Unavailable | HomeLayoutState::Failed => {
+            HomeLayoutState::Unloaded | HomeLayoutState::Unavailable | HomeLayoutState::Failed => {
                 self.home.last_layout = None;
             }
-            HomeLayoutState::Unloaded | HomeLayoutState::Loading => {}
+            HomeLayoutState::Loading => {}
         }
         if !matches!(state.library, LibraryState::Ready { .. }) {
             self.home.asked = false;
             if matches!(state.highlights, HighlightsState::Unloaded) {
                 self.home.last = None;
-            }
-            if matches!(state.home_layout, HomeLayoutState::Unloaded) {
-                self.home.last_layout = None;
             }
             return;
         }

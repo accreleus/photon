@@ -1086,6 +1086,10 @@ pub enum RailKind {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "automation", derive(serde::Serialize))]
 pub struct Rail {
+    /// Stable identifier of this rail within its page: `kind.id_part()` for built-in rails
+    /// (`"highlights"`, `"recent"`, `"favourites"`, `"related"`), or the sanitised, unique
+    /// server section `id` for server-owned Home layouts (amendment 101).
+    pub id: String,
     pub kind: RailKind,
     pub title: String,
     /// Shown beside the title (Favourites).
@@ -1146,7 +1150,7 @@ pub struct Game {
     pub history: Option<crate::model::game::HistoryStats>,
     pub about: Option<crate::model::game::About>,
     /// More like this: a rail of the library's games sharing this one's genres.
-    pub related: Option<Rail>,
+    pub related: Option<Box<Rail>>,
     /// The launch options panel is open over the page.
     pub options_open: bool,
     /// The launch options panel (U6), while it is open.
@@ -1797,12 +1801,13 @@ pub struct Focus {
     /// The library's scroll container: where its rows were laid out, so only the rows on screen
     /// (and a margin) ask for their art.
     pub library_scroll: gpui::ScrollHandle,
-    /// Home's page (it scrolls down), and each of its rails (they scroll across), by
-    /// [`rail_index`].
+    /// Home's page (it scrolls down), and each of its rails (they scroll across), keyed by
+    /// `Rail::id` (contract amendment 101: a client may key scroll state on the section `id`).
     pub home_scroll: gpui::ScrollHandle,
-    pub home_rails: [gpui::ScrollHandle; 4],
-    /// A game page (it scrolls down; its More like this rail is `home_rails[3]`).
+    pub home_rails: std::cell::RefCell<std::collections::HashMap<String, gpui::ScrollHandle>>,
+    /// A game page (it scrolls down) and its "More like this" rail (it scrolls across).
     pub game_scroll: gpui::ScrollHandle,
+    pub game_related_scroll: gpui::ScrollHandle,
     /// Account's section list on the TV layout, where its eleven rows outgrow the screen: it
     /// scrolls, keeping the focused row in view.
     pub account_nav_scroll: gpui::ScrollHandle,
@@ -1829,17 +1834,34 @@ pub struct Focus {
     pub hud_games_shown: Rc<std::cell::Cell<Option<usize>>>,
 }
 
-/// Where `kind`'s scroll handle is in [`Focus::home_rails`].
-pub const fn rail_index(kind: RailKind) -> usize {
-    match kind {
-        RailKind::Highlights => 0,
-        RailKind::Recent => 1,
-        RailKind::Favourites => 2,
-        RailKind::Related => 3,
+fn rail_scroll_for(
+    rails: &std::cell::RefCell<std::collections::HashMap<String, gpui::ScrollHandle>>,
+    rail_id: &str,
+) -> gpui::ScrollHandle {
+    let mut map = rails.borrow_mut();
+    if let Some(handle) = map.get(rail_id) {
+        return handle.clone();
     }
+    let handle = gpui::ScrollHandle::new();
+    map.insert(rail_id.to_owned(), handle.clone());
+    handle
 }
 
 impl Focus {
+    /// The horizontal scroll handle for `rail`: `game_related_scroll` for a game page's
+    /// "More like this" rail, or the Home rail handle keyed by `rail.id`.
+    pub fn rail_scroll(&self, rail: &Rail) -> gpui::ScrollHandle {
+        if rail.kind == RailKind::Related {
+            return self.game_related_scroll.clone();
+        }
+        self.home_rail_scroll(&rail.id)
+    }
+
+    /// The horizontal scroll handle for Home rail `rail_id`, allocated on first use.
+    pub fn home_rail_scroll(&self, rail_id: &str) -> gpui::ScrollHandle {
+        rail_scroll_for(&self.home_rails, rail_id)
+    }
+
     pub fn new(cx: &mut App) -> Self {
         let stop = |cx: &mut App| cx.focus_handle().tab_stop(true);
         let hud_scroll = gpui::ScrollHandle::new();
@@ -1852,13 +1874,9 @@ impl Focus {
             dialog: cx.focus_handle(),
             library_scroll: gpui::ScrollHandle::new(),
             home_scroll: gpui::ScrollHandle::new(),
-            home_rails: [
-                gpui::ScrollHandle::new(),
-                gpui::ScrollHandle::new(),
-                gpui::ScrollHandle::new(),
-                gpui::ScrollHandle::new(),
-            ],
+            home_rails: std::cell::RefCell::new(std::collections::HashMap::new()),
             game_scroll: gpui::ScrollHandle::new(),
+            game_related_scroll: gpui::ScrollHandle::new(),
             account_nav_scroll: gpui::ScrollHandle::new(),
             palette_scroll: gpui::ScrollHandle::new(),
             palette_shown: std::cell::RefCell::new(None),
@@ -5495,5 +5513,22 @@ mod tests {
         let printed = format!("{:?}", Screen::SignIn(screen.clone()));
         assert!(!printed.contains("correct horse"), "{printed}");
         assert_eq!(screen.password.as_str(), "correct horse");
+    }
+
+    /// Two server-layout sections of the same kind have independent scroll handles keyed by
+    /// section `id`, while repeated lookups for the same id share the handle.
+    #[test]
+    fn rail_scroll_handles_are_independent_per_section_id() {
+        let rails = std::cell::RefCell::new(std::collections::HashMap::new());
+        let first = rail_scroll_for(&rails, "favs_1");
+        let second = rail_scroll_for(&rails, "favs_2");
+        first.set_offset(gpui::point(px(-120.0), px(0.0)));
+        assert_eq!(first.offset(), gpui::point(px(-120.0), px(0.0)));
+        assert_eq!(second.offset(), gpui::point(px(0.0), px(0.0)));
+        // A second lookup for the same section id returns the same underlying handle.
+        assert_eq!(
+            rail_scroll_for(&rails, "favs_1").offset(),
+            gpui::point(px(-120.0), px(0.0))
+        );
     }
 }

@@ -609,8 +609,8 @@ fn home_art(
     let slot = backing_px(TILE_W, scale);
     let mut tiles = std::collections::HashMap::new();
     for rail in &home.rails {
-        let scroll = &focus.home_rails[crate::screens::rail_index(rail.kind)];
-        let (left, width) = crate::screens::rail_viewport(scroll);
+        let scroll = focus.rail_scroll(rail);
+        let (left, width) = crate::screens::rail_viewport(&scroll);
         let count = rail.tiles.len();
         let visible = tiles_visible(count, left, width);
         for index in tiles_near(count, left, width) {
@@ -659,8 +659,8 @@ fn game_art(
     let mut tiles = std::collections::HashMap::new();
     if let Some(rail) = &game.related {
         let slot = backing_px(TILE_W, scale);
-        let scroll = &focus.home_rails[crate::screens::rail_index(rail.kind)];
-        let (left, width) = crate::screens::rail_viewport(scroll);
+        let scroll = focus.rail_scroll(rail);
+        let (left, width) = crate::screens::rail_viewport(&scroll);
         let count = rail.tiles.len();
         let visible = tiles_visible(count, left, width);
         for index in tiles_near(count, left, width) {
@@ -762,8 +762,8 @@ fn reveal_on_home(home: &crate::screens::Home, id: &str, focus: &Focus) {
     let found = home.rails.iter().enumerate().find_map(|(at, rail)| {
         rail.tiles
             .iter()
-            .position(|tile| crate::elements::home_tile(rail.kind, tile.app_id) == id)
-            .map(|index| (at, rail.kind, index))
+            .position(|tile| crate::elements::rail_tile(rail, tile.app_id) == id)
+            .map(|index| (at, rail, index))
     });
     let span = match found {
         Some((at, _, _)) => layout.rails.get(at).copied(),
@@ -792,8 +792,8 @@ fn reveal_on_home(home: &crate::screens::Home, id: &str, focus: &Focus) {
             ));
         }
     }
-    if let Some((_, kind, index)) = found {
-        let track = &focus.home_rails[crate::screens::rail_index(kind)];
+    if let Some((_, rail, index)) = found {
+        let track = focus.rail_scroll(rail);
         let left = (-crate::theme::unscaled(track.offset().x)).max(0.0);
         // Inside the TV layout's ring room, which pads the track's ends.
         let width =
@@ -814,11 +814,11 @@ fn reveal_on_home(home: &crate::screens::Home, id: &str, focus: &Focus) {
 fn reveal_on_game(game: &crate::screens::Game, id: &str, focus: &Focus) {
     use crate::model::home::{tile_left, RAIL_PAD, TILE_W};
     let page = &focus.game_scroll;
-    let Some((index, kind)) = game.related.as_ref().and_then(|rail| {
+    let Some((index, rail)) = game.related.as_ref().and_then(|rail| {
         rail.tiles
             .iter()
-            .position(|tile| crate::elements::home_tile(rail.kind, tile.app_id) == id)
-            .map(|index| (index, rail.kind))
+            .position(|tile| crate::elements::rail_tile(rail, tile.app_id) == id)
+            .map(|index| (index, rail))
     }) else {
         // A hero control: the hero is the page's top.
         page.set_offset(gpui::point(page.offset().x, px(0.0)));
@@ -826,7 +826,7 @@ fn reveal_on_game(game: &crate::screens::Game, id: &str, focus: &Focus) {
     };
     // The rail is the page's last section: scroll to the bottom (the scroll handle clamps).
     page.set_offset(gpui::point(page.offset().x, -page.max_offset().y));
-    let track = &focus.home_rails[crate::screens::rail_index(kind)];
+    let track = focus.rail_scroll(rail);
     let left = (-crate::theme::unscaled(track.offset().x)).max(0.0);
     let width = crate::theme::unscaled(track.bounds().size.width) - 2.0 * crate::theme::ring_room();
     let x = tile_left(index);
