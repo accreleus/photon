@@ -1,0 +1,109 @@
+name: play-web
+
+# Build and verify the /play browser bundle (shells/photon-web, #23), ready to serve beside
+# Quasar's React web client:
+#   1. scripts/check/check-core-wasm.sh
+#   2. scripts/check/check-photon-web.sh (fmt, clippy, bootstrap tests, serve-play tests,
+#      third_party provenance/licence gate)
+#   3. scripts/web/build-play.sh (threaded wasm32 release build, wasm-opt -Oz, precompressed
+#      .br/.gz assets, play/THIRD-PARTY-NOTICES.txt + font OFL texts, 2.5 MiB brotli budget)
+#   4. tarball (play.html + play/) and its SHA-256 checksum, uploaded as a workflow artifact.
+#
+# Manual-only while the repository is private (see ci.yml): start it from the Actions tab.
+# Needs no secrets, no release publishing, and no access to the private protocol submodule.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: 1.100.0
+  CARGO_ABOUT_VERSION: 0.9.3
+
+jobs:
+  play-web:
+    name: /play browser bundle (wasm32)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          # Full history so check-third-party-docs.py resolves the merge-base with origin/develop.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install build tools (binaryen, brotli, clang)
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends binaryen brotli clang
+
+      - name: Install pinned Rust toolchain and wasm32 components
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable branch, pinned 2026-07-15
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: wasm32-unknown-unknown
+          components: rustfmt,clippy,rust-src,llvm-tools
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          workspaces: |
+            . -> target
+            shells/photon -> target
+            shells/photon-web -> target
+          key: play-web
+
+      - name: Install wasm-bindgen-cli (locked version) and cargo-about
+        run: |
+          set -euo pipefail
+          locked_bindgen="$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/version = |"/, ""); print; exit }' shells/photon-web/Cargo.lock)"
+          cargo install wasm-bindgen-cli --version "$locked_bindgen" --locked
+          cargo install cargo-about --version "$CARGO_ABOUT_VERSION" --locked --features cli
+
+      - name: Check core and shell model for wasm32
+        env:
+          PHOTON_RUST_TOOLCHAIN: ${{ env.RUST_TOOLCHAIN }}
+        run: scripts/check/check-core-wasm.sh
+
+      - name: Check photon-web (fmt, clippy, tests, third_party docs)
+        env:
+          PHOTON_RUST_TOOLCHAIN: ${{ env.RUST_TOOLCHAIN }}
+        run: scripts/check/check-photon-web.sh
+
+      - name: Build /play bundle (notices, OFL texts, 2.5 MiB brotli budget)
+        env:
+          PHOTON_RUST_TOOLCHAIN: ${{ env.RUST_TOOLCHAIN }}
+        run: scripts/web/build-play.sh
+
+      - name: Package /play tarball and SHA-256
+        run: |
+          set -euo pipefail
+          OUT="target/play-web"
+          for required in \
+            play.html \
+            play/THIRD-PARTY-NOTICES.txt \
+            play/Sora-OFL.txt \
+            play/GeistMono-OFL.txt \
+            play/Michroma-OFL.txt \
+            play/IBMPlexSans-OFL.txt; do
+            [[ -s "$OUT/$required" ]] || { echo "::error::/play bundle is missing $required"; exit 1; }
+          done
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' core/Cargo.toml | head -1)"
+          DIST="$RUNNER_TEMP/play-web-dist"
+          mkdir -p "$DIST"
+          TAR_NAME="photon-play-${version}.tar.gz"
+          tar -C "$OUT" -czf "$DIST/$TAR_NAME" play.html play
+          (cd "$DIST" && shasum -a 256 "$TAR_NAME" > "${TAR_NAME}.sha256" && cat "${TAR_NAME}.sha256")
+          echo "PLAY_DIST=$DIST" >> "$GITHUB_ENV"
+
+      - name: Upload /play bundle artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: photon-play-web
+          path: |
+            ${{ env.PLAY_DIST }}/photon-play-*.tar.gz
+            ${{ env.PLAY_DIST }}/photon-play-*.tar.gz.sha256
+          if-no-files-found: error
