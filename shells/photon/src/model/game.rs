@@ -1085,7 +1085,7 @@ impl AppModel {
             }
         };
         match &result {
-            Ok(()) => self.loading.refused = None,
+            Ok(()) => self.loading.launches.clear_refused(),
             Err(refused) => self.say_play_refused(app_id, refused),
         }
         result

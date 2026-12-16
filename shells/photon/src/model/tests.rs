@@ -4739,7 +4739,13 @@ fn a_tiles_play_sends_the_default_and_says_a_refusal() {
     assert!(launch.contains("profile_id: None"), "{launch}");
     // Again while that launch is out (a key or a pad can still reach it): refused, and said.
     assert!(rig.model.tile_play(uuid::Uuid::from_u128(1)).is_err());
-    let toast = rig.model.loading.refused.clone().expect("a toast says why");
+    let toast = rig
+        .model
+        .loading
+        .launches
+        .refused()
+        .cloned()
+        .expect("a toast says why");
     assert_eq!(toast.title, "Rally Forever didn't start");
     assert_eq!(toast.body, "A launch is already out.");
 }

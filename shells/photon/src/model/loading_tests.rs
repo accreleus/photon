@@ -533,7 +533,10 @@ fn a_press_discarded_before_it_is_followed_leaves_no_origin() {
             failed.problem = Some(problem(ProblemKind::Media, "the stream gave out"));
             runtime.publish(failed);
             rig.model.hold_pending_card();
-            assert!(rig.model.loading.card.is_some(), "the card is held");
+            assert!(
+                rig.model.loading.launches.card().is_some(),
+                "the card is held"
+            );
         } else {
             let mut refused = loading_state(2, PlaybackPhase::Rejected, LaunchProgress::default());
             refused.problem = Some(PlayerProblem {

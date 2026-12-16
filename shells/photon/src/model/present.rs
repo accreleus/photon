@@ -40,8 +40,8 @@ pub(super) fn screen(model: &AppModel) -> Screen {
             let mut screen = session_screen(&published.state, session, model.captured());
             screen.loader = match model
                 .loading
-                .following
-                .as_ref()
+                .launches
+                .following()
                 .filter(|following| following.app_id() == session.app_id)
             {
                 Some(following) => following.view().cloned(),
@@ -582,8 +582,8 @@ fn frame_screen(
         palette: palette_screen(model),
         toast: model
             .loading
-            .toast
-            .as_ref()
+            .launches
+            .toast()
             .map(super::loading::toast_panel)
             .or_else(|| match model.ending_now(state) {
                 Some(super::loading::Ending::Toast(toast)) => {
@@ -595,8 +595,8 @@ fn frame_screen(
             .or_else(|| {
                 model
                     .loading
-                    .refused
-                    .as_ref()
+                    .launches
+                    .refused()
                     .map(|toast| screens::ToastPanel {
                         toast: toast.clone(),
                         details_open: false,

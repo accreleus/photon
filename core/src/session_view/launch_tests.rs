@@ -1099,3 +1099,457 @@ fn follow_observe_with_a_problem_and_no_session_ends_the_launch() {
     assert_eq!(cancelled.state(), FollowState::Ended { cancelled: true });
     assert_eq!(cancelled.view(), None);
 }
+
+// --- Launches<O> owner tests ---------------------------------------------------------------------
+
+fn make_press(app_id: Uuid, since: u64, now_ms: u64, seed: u64) -> FollowPress<&'static str> {
+    FollowPress {
+        app_id,
+        choice: LaunchChoice::Profile {
+            profile_id: "1080p60".into(),
+            codec: Some(PlayerCodec::H265),
+            risky: false,
+        },
+        resume: false,
+        origin: "home",
+        since,
+        stale: None,
+        problem_at_press: None,
+        started_ms: now_ms,
+        now_ms,
+        seed,
+        handoff_ms: 250,
+    }
+}
+
+#[test]
+fn launches_follow_holds_card_arms_and_maps_card_back_exits() {
+    let mut launches = Launches::<&'static str>::default();
+    let seed = launches.next_loader_seed(42);
+    launches.follow_press(make_press(app(1), 0, 1_000, seed), Some("Rally Forever"));
+    assert!(launches.loader_up());
+
+    // Bind to starting session, then fail with Media.
+    let mut starting = library_state(&[(1, "Rally Forever")]);
+    starting.session = Some(session_for(
+        app(1),
+        Some(Uuid::from_u128(0x11)),
+        PlaybackPhase::Starting,
+        1,
+        LaunchProgress::default(),
+    ));
+    let _ = launches.follow(&starting, 1, 1_100, 42, 250, || "home", |_, _| false);
+
+    let media = problem(ProblemKind::Media, "stream dropped");
+    let mut failed = starting.clone();
+    failed.session.as_mut().unwrap().phase = PlaybackPhase::Failed;
+    failed.problem = Some(media.clone());
+
+    let update = launches.follow(&failed, 2, 2_000, 42, 250, || "home", |_, _| false);
+    assert!(update.changed);
+    assert!(!update.wound_down);
+    assert!(!update.dismiss_problem);
+    assert!(matches!(update.held, Some(Ending::Card(_))));
+    assert!(launches.following().is_none());
+    assert!(launches.card().is_some());
+    assert!(launches.problem_represented(&media));
+
+    // Armed boundary: disarmed before 2_000 + CARD_ARM_MS, armed at exact boundary.
+    assert!(launches.card_armed(2_000).is_err());
+    assert!(launches.card_armed(2_000 + CARD_ARM_MS - 1).is_err());
+    assert!(launches.card_armed(2_000 + CARD_ARM_MS).is_ok());
+
+    // card_back with unchanged problem dispatches DismissProblem and returns to game.
+    assert_eq!(
+        launches.card_back(Some(&failed)),
+        Some(CardBack {
+            exit: Exit::ReturnToGame(app(1)),
+            dismiss_problem: true,
+        })
+    );
+    assert!(launches.card().is_none());
+    assert!(!launches.problem_represented(&media));
+    assert_eq!(launches.card_back(Some(&failed)), None);
+
+    // Check every CardKind exit mapping and the changed-problem DismissProblem guard.
+    for (kind, expected_exit) in [
+        (CardKind::Failure, Exit::ReturnToGame(app(2))),
+        (CardKind::RejoinExpired, Exit::ReturnToGame(app(2))),
+        (CardKind::TakenOver, Exit::Leave(CardKind::TakenOver)),
+        (CardKind::HostLost, Exit::Leave(CardKind::HostLost)),
+    ] {
+        let p_old = problem(ProblemKind::HostLost, "old");
+        let p_new = problem(ProblemKind::Control, "new");
+        let card = HeldCard {
+            app_id: app(2),
+            session_id: Some(Uuid::from_u128(0x22)),
+            failure: Failure {
+                title: "t".into(),
+                message: "m".into(),
+                detail: None,
+                log_tail: None,
+                retryable: kind != CardKind::TakenOver,
+                kind,
+            },
+            details_open: false,
+            choice: LaunchChoice::ServerDefault,
+            copied_until: None,
+            armed_at_ms: 0,
+        };
+        assert!(launches.hold_pending_card(card, Some(p_old), 5_000));
+        let changed_state = PlayerState {
+            problem: Some(p_new),
+            ..PlayerState::default()
+        };
+        assert_eq!(
+            launches.card_back(Some(&changed_state)),
+            Some(CardBack {
+                exit: expected_exit,
+                dismiss_problem: false,
+            })
+        );
+    }
+}
+
+#[test]
+fn launches_card_retry_take_back_copy_and_toggle_details() {
+    let mut launches = Launches::<&'static str>::default();
+    assert_eq!(launches.card_retry(), Err("no failure card"));
+    assert_eq!(launches.take_back(None), Err("no card"));
+    assert!(!launches.card_toggle_details());
+
+    // Non-retryable card refuses card_retry.
+    let sid = Uuid::from_u128(0x33);
+    let taken_problem = problem(ProblemKind::TakenOver, "taken over");
+    let taken_card = HeldCard {
+        app_id: app(1),
+        session_id: Some(sid),
+        failure: Failure {
+            title: "Taken over".into(),
+            message: "Elsewhere".into(),
+            detail: Some("4410".into()),
+            log_tail: None,
+            retryable: false,
+            kind: CardKind::TakenOver,
+        },
+        details_open: false,
+        choice: LaunchChoice::ServerDefault,
+        copied_until: None,
+        armed_at_ms: 0,
+    };
+    assert!(launches.hold_pending_card(taken_card.clone(), Some(taken_problem.clone()), 1_000));
+    // Second hold_pending_card is a no-op while a card is already held.
+    assert!(!launches.hold_pending_card(taken_card, Some(taken_problem.clone()), 1_500));
+    assert_eq!(launches.card_retry(), Err("this failure cannot be retried"));
+
+    // Details toggle and copy + Copied expiry boundary.
+    assert!(launches.card_toggle_details());
+    assert!(launches.card().unwrap().details_open);
+    let state = PlayerState {
+        problem: Some(taken_problem.clone()),
+        ..library_state(&[(1, "Rally Forever")])
+    };
+    let copied = launches
+        .copy_card_details(&state, 3_000)
+        .expect("details text");
+    assert!(copied.contains("Rally Forever"));
+    assert_eq!(
+        launches.card().unwrap().copied_until,
+        Some(3_000 + loader::COPIED_MS)
+    );
+    let before = launches.follow(
+        &state,
+        1,
+        3_000 + loader::COPIED_MS - 1,
+        0,
+        250,
+        || "home",
+        |_, _| false,
+    );
+    assert!(!before.changed);
+    assert!(launches.card().unwrap().copied_until.is_some());
+    let at = launches.follow(
+        &state,
+        1,
+        3_000 + loader::COPIED_MS,
+        0,
+        250,
+        || "home",
+        |_, _| false,
+    );
+    assert!(at.changed);
+    assert_eq!(launches.card().unwrap().copied_until, None);
+
+    // take_back succeeds and restore_card puts it back.
+    let plan = launches.take_back(Some(&state)).expect("take back");
+    assert_eq!(plan.session_id, sid);
+    assert_eq!(plan.app_id, app(1));
+    assert!(plan.dismiss_problem);
+    assert!(launches.card().is_none());
+    launches.restore_card(plan.card);
+    assert!(launches.card().is_some());
+
+    // Retryable card: card_retry takes card and clears represented; restore_card puts card back.
+    launches.reset();
+    let media_problem = problem(ProblemKind::Media, "lost");
+    let retryable_card = HeldCard {
+        app_id: app(2),
+        session_id: Some(sid),
+        failure: Failure {
+            title: "Failed".into(),
+            message: "lost".into(),
+            detail: None,
+            log_tail: None,
+            retryable: true,
+            kind: CardKind::Failure,
+        },
+        details_open: false,
+        choice: LaunchChoice::PyroWave {
+            profile_id: "ultra".into(),
+        },
+        copied_until: None,
+        armed_at_ms: 0,
+    };
+    assert!(launches.hold_pending_card(retryable_card, Some(media_problem.clone()), 1_000));
+    assert_eq!(
+        launches.take_back(None),
+        Err("only a taken-over session can be taken back")
+    );
+    let card = launches.card_retry().expect("retryable");
+    assert!(launches.card().is_none());
+    assert!(!launches.problem_represented(&media_problem));
+    assert_eq!(
+        card.choice,
+        LaunchChoice::PyroWave {
+            profile_id: "ultra".into(),
+        }
+    );
+    launches.restore_card(card);
+    assert!(launches.card().is_some());
+}
+
+#[test]
+fn launches_toast_timed_expiry_resolution_dismiss_and_actions() {
+    let mut launches = Launches::<&'static str>::default();
+    assert_eq!(
+        launches.toast_dismiss(None),
+        ToastDismiss {
+            dismissed: false,
+            dismiss_problem: false,
+        }
+    );
+    assert_eq!(launches.toast_action(None), Err("no toast"));
+
+    // Timed info toast (until_ms): stays 1 ms before TOAST_MS, expires at TOAST_MS and asks to
+    // dismiss core's matching problem.
+    let info_problem = problem(ProblemKind::Control, "notice");
+    let info_toast = ShownToast {
+        toast: Toast {
+            variant: ToastVariant::Info,
+            title: "Heads up".into(),
+            body: "Info".into(),
+            action: None,
+            detail: None,
+        },
+        until_ms: None,
+        details_open: false,
+        app_id: app(1),
+        choice: LaunchChoice::ServerDefault,
+        session_id: None,
+    };
+    assert!(launches.hold_pending_toast(info_toast, Some(info_problem.clone()), 1_000));
+    assert_eq!(
+        launches.toast().unwrap().until_ms,
+        Some(1_000 + loader::TOAST_MS)
+    );
+    assert!(!launches.toast_toggle_details(), "no detail to toggle");
+    assert_eq!(
+        launches.toast_action(None),
+        Err("this refusal has no action")
+    );
+
+    let same_state = PlayerState {
+        problem: Some(info_problem.clone()),
+        ..PlayerState::default()
+    };
+    let before = launches.follow(
+        &same_state,
+        1,
+        1_000 + loader::TOAST_MS - 1,
+        0,
+        250,
+        || "home",
+        |_, _| false,
+    );
+    assert!(!before.changed);
+    assert!(launches.toast().is_some());
+
+    let at = launches.follow(
+        &same_state,
+        1,
+        1_000 + loader::TOAST_MS,
+        0,
+        250,
+        || "home",
+        |_, _| false,
+    );
+    assert!(at.changed);
+    assert!(at.dismiss_problem);
+    assert!(launches.toast().is_none());
+
+    // Staying toast (Danger + TryAgain): survives past TOAST_MS, clears without DismissProblem
+    // when core's problem changes, and keeps represented across a refused TryAgain until
+    // toast_retry_succeeded().
+    let refusal = PlayerProblem {
+        launch_refusal: Some(LaunchOutcomeKind::NoHostAvailable),
+        ..problem(ProblemKind::NoHost, "all busy")
+    };
+    let try_again_toast = ShownToast {
+        toast: loader::launch_toast(&refusal, "Rally Forever"),
+        until_ms: None,
+        details_open: false,
+        app_id: app(1),
+        choice: LaunchChoice::ServerDefault,
+        session_id: None,
+    };
+    assert!(launches.hold_pending_toast(try_again_toast, Some(refusal.clone()), 2_000));
+    assert_eq!(launches.toast().unwrap().until_ms, None);
+    assert!(launches.toast_toggle_details());
+    assert!(launches.toast().unwrap().details_open);
+
+    let refusal_state = PlayerState {
+        problem: Some(refusal.clone()),
+        ..PlayerState::default()
+    };
+    let later = launches.follow(
+        &refusal_state,
+        2,
+        2_000 + loader::TOAST_MS * 10,
+        0,
+        250,
+        || "home",
+        |_, _| false,
+    );
+    assert!(!later.changed);
+    assert!(launches.toast().is_some());
+
+    // TryAgain keeps represented; restore_toast puts it back; toast_retry_succeeded clears it.
+    let ToastActionPlan::TryAgain {
+        app_id: retry_app,
+        toast,
+        ..
+    } = launches
+        .toast_action(Some(&refusal_state))
+        .expect("TryAgain")
+    else {
+        panic!("expected TryAgain");
+    };
+    assert_eq!(retry_app, app(1));
+    assert!(launches.toast().is_none());
+    assert!(launches.problem_represented(&refusal));
+    launches.restore_toast(toast);
+    assert!(launches.toast().is_some());
+    assert!(launches.problem_represented(&refusal));
+    let _ = launches
+        .toast_action(Some(&refusal_state))
+        .expect("TryAgain again");
+    launches.toast_retry_succeeded();
+    assert!(!launches.problem_represented(&refusal));
+
+    // OpenSession consumes represented and reports dismiss_problem.
+    let sid = Uuid::from_u128(0x77);
+    let in_use = PlayerProblem {
+        launch_refusal: Some(LaunchOutcomeKind::HomeInUse),
+        session_id: Some(sid),
+        ..problem(ProblemKind::SessionInUse, "running")
+    };
+    let open_toast = ShownToast {
+        toast: loader::launch_toast(&in_use, "Rally Forever"),
+        until_ms: None,
+        details_open: false,
+        app_id: app(1),
+        choice: LaunchChoice::ServerDefault,
+        session_id: Some(sid),
+    };
+    assert!(launches.hold_pending_toast(open_toast, Some(in_use.clone()), 3_000));
+    let in_use_state = PlayerState {
+        problem: Some(in_use),
+        ..PlayerState::default()
+    };
+    assert_eq!(
+        launches.toast_action(Some(&in_use_state)),
+        Ok(ToastActionPlan::OpenSession {
+            session_id: Some(sid),
+            dismiss_problem: true,
+        })
+    );
+    assert!(launches.toast().is_none());
+
+    // Shell-refused toast dismisses without DismissProblem.
+    launches.set_refused("Rally Forever", "a launch is already out");
+    assert!(launches.refused().is_some());
+    assert_eq!(
+        launches.toast_dismiss(Some(&in_use_state)),
+        ToastDismiss {
+            dismissed: true,
+            dismiss_problem: false,
+        }
+    );
+    assert!(launches.refused().is_none());
+}
+
+#[test]
+fn launches_unsolicited_session_end_session_rejoin_expired_and_reset() {
+    let mut launches = Launches::<&'static str>::default();
+
+    // hold_rejoin_expired arms after CARD_ARM_MS with ServerDefault.
+    let sid = Uuid::from_u128(0x88);
+    let failure = launches.hold_rejoin_expired(sid, app(2), 4_000);
+    assert_eq!(failure.kind, CardKind::RejoinExpired);
+    let card = launches.card().expect("rejoin expired card");
+    assert_eq!(card.choice, LaunchChoice::ServerDefault);
+    assert_eq!(card.armed_at_ms, 4_000 + CARD_ARM_MS);
+    assert!(launches.card_armed(4_000 + CARD_ARM_MS - 1).is_err());
+    assert!(launches.card_armed(4_000 + CARD_ARM_MS).is_ok());
+
+    // Unsolicited session adopts via Follow::from_session and clears the held card.
+    let mut playing = library_state(&[(1, "Rally Forever")]);
+    playing.session = Some(session_for(
+        app(1),
+        Some(Uuid::from_u128(0x99)),
+        PlaybackPhase::Playing,
+        1,
+        all_signals_progress(),
+    ));
+    let update = launches.follow(&playing, 1, 5_000, 10, 250, || "library", |_, _| false);
+    assert!(update.changed);
+    assert!(launches.card().is_none());
+    assert!(launches.following().is_some());
+
+    // end_session only cancels when shown_app matches the followed app.
+    assert!(!launches.end_session(Some(app(2))));
+    assert!(!launches.end_session(None));
+    assert!(launches.end_session(Some(app(1))));
+
+    // Cancelled launch ending sets wound_down: true.
+    let empty = library_state(&[(1, "Rally Forever")]);
+    let ended = launches.follow(&empty, 2, 5_100, 10, 250, || "library", |_, _| false);
+    assert!(ended.changed);
+    assert!(ended.wound_down);
+    assert!(launches.following().is_none());
+
+    // reset drops toast/refused/card/represented/following while keeping the seed counter.
+    let seed_before = launches.next_loader_seed(10);
+    launches.set_refused("Rally Forever", "busy");
+    let _ = launches.hold_rejoin_expired(sid, app(2), 6_000);
+    launches.reset();
+    assert!(launches.card().is_none());
+    assert!(launches.toast().is_none());
+    assert!(launches.refused().is_none());
+    assert!(launches.following().is_none());
+    assert_eq!(
+        launches.next_loader_seed(10),
+        seed_before,
+        "reset preserves the launch seed counter"
+    );
+}
