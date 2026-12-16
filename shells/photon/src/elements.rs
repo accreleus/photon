@@ -2123,4 +2123,149 @@ mod tests {
         assert_eq!(Target::parse("library.app.nope.launch"), None);
         assert_eq!(Target::parse("sign-in"), None);
     }
+
+    /// Pin the full focus-map structure of library and search screens (bar, chrome rows, head,
+    /// genres, multi-block grid placement, A–Z index side column & exits, modals and edge states).
+    #[test]
+    fn library_focus_map_pins_spots_grid_layout_index_and_frame_chrome() {
+        use crate::model::spatial::Region;
+
+        let fixtures = crate::fixtures::all();
+        let grouped = fixtures
+            .iter()
+            .find(|fixture| fixture.name == "library-grouped")
+            .expect("library-grouped");
+        let library = grouped.screen.library().expect("library");
+        let map = focus_map(&grouped.screen);
+
+        // Bar spots and entry.
+        assert_eq!(map.bar_entry.as_deref(), Some(NAV_LIBRARY));
+        let bar_ids: Vec<&str> = map
+            .spots
+            .iter()
+            .filter(|spot| spot.region == Region::Bar)
+            .map(|spot| spot.id.as_str())
+            .collect();
+        assert_eq!(
+            bar_ids,
+            vec![NAV_HOME, NAV_LIBRARY, FRAME_SEARCH, FRAME_ACCOUNT]
+        );
+
+        // Head row (row 0): kinds followed by sorts; genres row (row 1) when present.
+        let mut expected_row = 0u16;
+        let expected_head: Vec<&str> = library
+            .kinds
+            .iter()
+            .chain(&library.sorts)
+            .map(|c| c.id.as_str())
+            .collect();
+        if !expected_head.is_empty() {
+            let head_ids: Vec<&str> = map
+                .spots
+                .iter()
+                .filter(|spot| spot.region == Region::Content && spot.row == expected_row)
+                .map(|spot| spot.id.as_str())
+                .collect();
+            assert_eq!(head_ids, expected_head);
+            expected_row += 1;
+        }
+        if !library.genres.is_empty() {
+            let genre_ids: Vec<&str> = map
+                .spots
+                .iter()
+                .filter(|spot| spot.region == Region::Content && spot.row == expected_row)
+                .map(|spot| spot.id.as_str())
+                .collect();
+            let expected_genres: Vec<&str> = library.genres.iter().map(|c| c.id.as_str()).collect();
+            assert_eq!(genre_ids, expected_genres);
+            expected_row += 1;
+        }
+
+        // Every tile placed at (expected_row + tile_row, tile_col) matching Layout::place.
+        let places = Layout::place(&library.blocks, library.columns);
+        let tile_spots: Vec<(&str, u16, u16)> = map
+            .spots
+            .iter()
+            .filter(|spot| spot.id.starts_with("library.app."))
+            .map(|spot| (spot.id.as_str(), spot.row, spot.col))
+            .collect();
+        assert_eq!(tile_spots.len(), library.items.len());
+        for ((id, row, col), (item, (tr, tc))) in
+            tile_spots.iter().zip(library.items.iter().zip(places))
+        {
+            assert_eq!(*id, app_open(item.id));
+            assert_eq!((*row, *col), (expected_row + tr as u16, tc as u16));
+        }
+
+        // Side column holds every present index letter in order with matching exits.
+        let present_letters: Vec<String> = library
+            .letters
+            .iter()
+            .filter(|l| l.present)
+            .map(|l| index_letter(l.letter))
+            .collect();
+        let side_ids: Vec<String> = map
+            .spots
+            .iter()
+            .filter(|spot| spot.region == Region::Side)
+            .map(|spot| spot.id.clone())
+            .collect();
+        assert_eq!(side_ids, present_letters);
+        assert_eq!(
+            map.side_entry.as_deref(),
+            present_letters.first().map(String::as_str)
+        );
+        assert!(!map.side_exits.is_empty());
+        assert!(!map.side_leading);
+
+        // Search page puts LIBRARY_SEARCH first in the head row and enters the bar on FRAME_SEARCH.
+        let search = fixtures
+            .iter()
+            .find(|fixture| fixture.name == "library-search")
+            .expect("library-search");
+        let search_map = focus_map(&search.screen);
+        assert_eq!(search_map.bar_entry.as_deref(), Some(FRAME_SEARCH));
+        let first_content = search_map
+            .spots
+            .iter()
+            .find(|spot| spot.region == Region::Content && spot.row == 0 && spot.col == 0)
+            .expect("search field spot");
+        assert_eq!(first_content.id, LIBRARY_SEARCH);
+
+        // Frame chrome changes (not_remembered, account_menu, couch_leave) alter the map.
+        let mut with_chrome = grouped.screen.clone();
+        if let Screen::Frame(frame) = &mut with_chrome {
+            frame.not_remembered = Some("Not saved".into());
+            frame.account_menu = true;
+        }
+        let chrome_map = focus_map(&with_chrome);
+        assert!(chrome_map
+            .spots
+            .iter()
+            .any(|spot| spot.region == Region::Bar && spot.id == FRAME_SIGN_OUT));
+        assert!(chrome_map
+            .spots
+            .iter()
+            .any(|spot| spot.region == Region::Content
+                && spot.row == 0
+                && spot.id == ALERT_NOT_REMEMBERED_DISMISS));
+        let shifted_first_tile = chrome_map
+            .spots
+            .iter()
+            .find(|spot| spot.id.starts_with("library.app."))
+            .expect("shifted tile");
+        assert_eq!(shifted_first_tile.row, tile_spots[0].1 + 1);
+
+        let mut modal = grouped.screen.clone();
+        if let Screen::Frame(frame) = &mut modal {
+            frame.couch_leave = true;
+        }
+        let modal_map = focus_map(&modal);
+        let modal_ids: Vec<&str> = modal_map
+            .spots
+            .iter()
+            .map(|spot| spot.id.as_str())
+            .collect();
+        assert_eq!(modal_ids, vec![COUCH_LEAVE, COUCH_STAY]);
+    }
 }
