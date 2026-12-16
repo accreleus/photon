@@ -25,14 +25,368 @@ use gpui::{prelude::*, App, FontWeight, SharedString};
 use quasar_client_core::ui::{ActionId, LabelContext, Role, TargetKind, Tone};
 use uuid::Uuid;
 
-use super::game_view::panel_control;
-use super::library_view::{control_expanded, ringed};
+use super::library_view::ringed;
 use super::{Cb, Ui};
 use crate::elements;
 use crate::glyphs::Glyph;
 use crate::model::account;
+use crate::platform::keys::Os;
 use crate::theme::PointerHover as _;
 use crate::theme::{self, color, len, metrics, text_len, tokens};
+
+/// Where accessibility metadata is emitted for a [`pressable`] control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum A11yScope {
+    /// Register in the toolkit `AccessibilityTree`, apply native GPUI accessibility, and set
+    /// `accessibility_id(id)` (all controls listed by `elements::elements`).
+    #[default]
+    Full,
+    /// Apply native GPUI accessibility only (`.role()` and `.aria_label()`), without registering
+    /// in the toolkit `AccessibilityTree` or setting `accessibility_id` (session touch-overlay
+    /// controls that are not listed by `elements::elements`).
+    NativeOnly,
+}
+
+/// Accessibility metadata for a [`pressable`] control.
+#[derive(Debug, Clone)]
+pub struct PressA11y {
+    pub role: gpui_ui_kit::AriaRole,
+    pub label: SharedString,
+    pub selected: bool,
+    pub expanded: Option<bool>,
+    pub pressed: bool,
+    pub scope: A11yScope,
+}
+
+impl PressA11y {
+    /// A button carrying `label` in the full accessibility tree (`A11yScope::Full`).
+    pub fn button(label: impl Into<SharedString>) -> Self {
+        Self {
+            role: gpui_ui_kit::AriaRole::Button,
+            label: label.into(),
+            selected: false,
+            expanded: None,
+            pressed: false,
+            scope: A11yScope::Full,
+        }
+    }
+
+    pub fn role(mut self, role: gpui_ui_kit::AriaRole) -> Self {
+        self.role = role;
+        self
+    }
+
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    pub fn expanded(mut self, expanded: Option<bool>) -> Self {
+        self.expanded = expanded;
+        self
+    }
+
+    pub fn pressed(mut self, pressed: bool) -> Self {
+        self.pressed = pressed;
+        self
+    }
+
+    pub fn native_only(mut self) -> Self {
+        self.scope = A11yScope::NativeOnly;
+        self
+    }
+}
+
+/// How Tab / Shift-Tab and focus work on a [`pressable`] control.
+#[derive(Debug, Clone, Default)]
+pub enum TabPolicy {
+    /// Participates in window Tab order (`tab_stop(true)`): Tab moves focus forward
+    /// (`window.focus_next`), Shift-Tab moves it backward (`window.focus_prev`).
+    #[default]
+    Window,
+    /// Modal focus cycle (`tab_stop(true)`): Tab and Shift-Tab wrap through `cycle` (element ids
+    /// in order) via `Button::focus_handle_for`.
+    Cycle(Rc<Vec<String>>),
+    /// Out of Tab order: no focus handle, no `track_focus_element`, no key handler.
+    None,
+}
+
+/// Which Enter keystrokes activate a [`pressable`] control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EnterPolicy {
+    /// Any `"enter"` activates the control (and stops propagation).
+    #[default]
+    Any,
+    /// Only unmodified `"enter"` activates; `platform` (⌘) or `control` Return is left unhandled
+    /// so a caller's chained `.on_key_down` (such as a tile's ⌘Return Play) receives it.
+    PlainOnly,
+}
+
+/// Whether Space activates a [`pressable`] control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SpacePolicy {
+    /// `"space"` always activates the control.
+    #[default]
+    Activates,
+    /// `"space"` activates unless it is `os`'s remote Play/Pause session-menu key
+    /// (`platform::keys::session_menu_keys(os).contains(&"space")`, i.e. tvOS). When Space is the
+    /// remote's menu key, it returns without pressing or stopping propagation so the session-menu
+    /// binding closes the HUD.
+    UnlessRemoteMenu(Os),
+}
+
+impl SpacePolicy {
+    /// Session-HUD Space rule for the current OS (`Os::current()`).
+    pub fn hud() -> Self {
+        Self::UnlessRemoteMenu(Os::current())
+    }
+
+    /// Whether `"space"` activates the control under this policy.
+    pub fn activates(self) -> bool {
+        match self {
+            Self::Activates => true,
+            Self::UnlessRemoteMenu(os) => {
+                !crate::platform::keys::session_menu_keys(os).contains(&"space")
+            }
+        }
+    }
+}
+
+/// How pointer presses activate a [`pressable`] control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PointerPolicy {
+    /// GPUI `.on_click`, letting propagation proceed normally.
+    #[default]
+    Click,
+    /// GPUI `.on_click` with `cx.stop_propagation()` (nested overlay buttons such as a tile's
+    /// heart and Play disc so clicking them does not open the tile).
+    ClickStopPropagation,
+    /// GPUI `.on_mouse_down(MouseButton::Left, ...)` with `cx.stop_propagation()` (touch HUD
+    /// toggle pills over the direct-touch layer).
+    MouseDownStopPropagation,
+    /// No pointer press handler on the element itself (direct multi-touch controls handled by the
+    /// parent `session.touch` layer's `on_pointer_*`).
+    None,
+}
+
+/// Hover styling hook applied via `PointerHover::hover_pointer` while the control is enabled.
+pub type HoverHook = Box<dyn FnOnce(gpui::StyleRefinement) -> gpui::StyleRefinement>;
+
+/// Behavioural policy for [`pressable`]: every real difference between the shell's controls is an
+/// explicit option rather than unified away.
+pub struct PressPolicy {
+    pub enabled: bool,
+    pub tab: TabPolicy,
+    pub focus_handle: Option<gpui::FocusHandle>,
+    pub enter: EnterPolicy,
+    pub space: SpacePolicy,
+    pub pointer: PointerPolicy,
+    pub cursor_pointer: bool,
+    pub hover: Option<HoverHook>,
+}
+
+impl Default for PressPolicy {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            tab: TabPolicy::Window,
+            focus_handle: None,
+            enter: EnterPolicy::Any,
+            space: SpacePolicy::Activates,
+            pointer: PointerPolicy::Click,
+            cursor_pointer: true,
+            hover: None,
+        }
+    }
+}
+
+impl PressPolicy {
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    pub fn tab(mut self, tab: TabPolicy) -> Self {
+        self.tab = tab;
+        self
+    }
+
+    pub fn cycle(mut self, cycle: &Rc<Vec<String>>) -> Self {
+        self.tab = TabPolicy::Cycle(Rc::clone(cycle));
+        self
+    }
+
+    pub fn focus_handle(mut self, handle: gpui::FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
+        self
+    }
+
+    pub fn enter(mut self, enter: EnterPolicy) -> Self {
+        self.enter = enter;
+        self
+    }
+
+    pub fn space(mut self, space: SpacePolicy) -> Self {
+        self.space = space;
+        self
+    }
+
+    pub fn pointer(mut self, pointer: PointerPolicy) -> Self {
+        self.pointer = pointer;
+        self
+    }
+
+    pub fn cursor_pointer(mut self, cursor_pointer: bool) -> Self {
+        self.cursor_pointer = cursor_pointer;
+        self
+    }
+
+    pub fn hover(
+        mut self,
+        hook: impl FnOnce(gpui::StyleRefinement) -> gpui::StyleRefinement + 'static,
+    ) -> Self {
+        self.hover = Some(Box::new(hook));
+        self
+    }
+}
+
+/// A press callback that routes through the model's element-id activation (`Actions::activate`).
+/// This is the seam #85 will replace with typed `(ActionId, Target)` dispatch.
+pub(super) fn activate_cb(id: SharedString, ui: &Ui) -> Cb {
+    let activate = Rc::clone(&ui.actions.activate);
+    Rc::new(move |window, cx| activate(&id, window, cx))
+}
+
+/// The one press, focus, key and accessibility wiring path for every control in the shell: attaches
+/// `id`, registers accessibility metadata per `a11y`, wires pointer activation, focus handle,
+/// hover hook, and keyboard handling (Enter, Space / remote Play-Pause, Tab / modal focus cycle)
+/// per `policy`, and returns the `Stateful<Div>` ready for callers to ring, tooltip, or chain
+/// extra keys onto.
+pub fn pressable(
+    body: gpui::Div,
+    id: impl Into<SharedString>,
+    a11y: PressA11y,
+    press: Option<Cb>,
+    policy: PressPolicy,
+    cx: &mut App,
+) -> gpui::Stateful<gpui::Div> {
+    use gpui_ui_kit::accessibility::apply_native_accessibility;
+    use gpui_ui_kit::{AccessibilityExt as _, AccessibilityNode, AriaProps, AriaState, Button};
+
+    let id = id.into();
+    let props = AriaProps::with_role(a11y.role)
+        .maybe_state(!policy.enabled, AriaState::Disabled)
+        .maybe_state(a11y.selected, AriaState::Selected(true))
+        .maybe_state(
+            a11y.expanded.is_some(),
+            AriaState::Expanded(a11y.expanded.unwrap_or(false)),
+        )
+        .maybe_state(a11y.pressed, AriaState::Pressed(true));
+    if a11y.scope == A11yScope::Full {
+        cx.register_accessible(AccessibilityNode {
+            element_id: id.clone().into(),
+            label: a11y.label.clone(),
+            props: props.clone(),
+        });
+    }
+
+    let mut item = body.id(id.clone());
+    if policy.enabled {
+        if policy.cursor_pointer {
+            item = item.cursor_pointer();
+        }
+        if let Some(hover) = policy.hover {
+            item = item.hover_pointer(hover);
+        }
+        if let Some(click) = press.as_ref().map(Rc::clone) {
+            item = match policy.pointer {
+                PointerPolicy::Click => item.on_click(move |_, window, cx| click(window, cx)),
+                PointerPolicy::ClickStopPropagation => item.on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    click(window, cx);
+                }),
+                PointerPolicy::MouseDownStopPropagation => {
+                    item.on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                        click(window, cx);
+                        cx.stop_propagation();
+                    })
+                }
+                PointerPolicy::None => item,
+            };
+        }
+        if !matches!(policy.tab, TabPolicy::None) {
+            let handle = policy
+                .focus_handle
+                .unwrap_or_else(|| Button::focus_handle_for(id.clone(), cx))
+                .tab_stop(true);
+            let key_id = id.clone();
+            let key_press = press;
+            let tab = policy.tab;
+            let enter = policy.enter;
+            let space_activates = policy.space.activates();
+            item = item.track_focus_element(&handle).on_key_down(
+                move |event: &gpui::KeyDownEvent, window, cx| {
+                    let modifiers = &event.keystroke.modifiers;
+                    match event.keystroke.key.as_str() {
+                        "enter"
+                            if enter == EnterPolicy::PlainOnly
+                                && (modifiers.platform || modifiers.control) =>
+                        {
+                            return;
+                        }
+                        "enter" => {
+                            if let Some(press) = &key_press {
+                                press(window, cx);
+                            }
+                        }
+                        "space" if space_activates => {
+                            if let Some(press) = &key_press {
+                                press(window, cx);
+                            }
+                        }
+                        "tab" => match &tab {
+                            TabPolicy::Window => {
+                                if modifiers.shift {
+                                    window.focus_prev(cx);
+                                } else {
+                                    window.focus_next(cx);
+                                }
+                            }
+                            TabPolicy::Cycle(cycle) => {
+                                let at = cycle
+                                    .iter()
+                                    .position(|other| other.as_str() == key_id.as_ref())
+                                    .unwrap_or(0);
+                                let count = cycle.len().max(1);
+                                let next = if modifiers.shift {
+                                    (at + count - 1) % count
+                                } else {
+                                    (at + 1) % count
+                                };
+                                if let Some(next) = cycle.get(next) {
+                                    let handle = Button::focus_handle_for(
+                                        SharedString::from(next.clone()),
+                                        cx,
+                                    );
+                                    window.focus(&handle, cx);
+                                }
+                            }
+                            TabPolicy::None => return,
+                        },
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                },
+            );
+        }
+    }
+
+    let item = apply_native_accessibility(item, a11y.label, &props);
+    match a11y.scope {
+        A11yScope::Full => item.accessibility_id(id),
+        A11yScope::NativeOnly => item,
+    }
+}
 
 /// How a control is shaped and where it sits, beyond what its action says. Views set these on
 /// the target; none of them is a colour or a role.
@@ -468,11 +822,6 @@ pub fn action_glyph<T: Target>(
     ui: &Ui,
     cx: &mut App,
 ) -> ActionButton {
-    use gpui_ui_kit::accessibility::apply_native_accessibility;
-    use gpui_ui_kit::{
-        AccessibilityExt as _, AccessibilityNode, AriaProps, AriaRole, AriaState, Button,
-    };
-
     assert_eq!(
         id.spec().target(),
         T::KIND,
@@ -501,12 +850,6 @@ pub fn action_glyph<T: Target>(
             None => label.clone(),
         }
     };
-    let props = AriaProps::with_role(AriaRole::Button).maybe_state(!enabled, AriaState::Disabled);
-    cx.register_accessible(AccessibilityNode {
-        element_id: element.clone().into(),
-        label: name.clone().into(),
-        props: props.clone(),
-    });
 
     let pill = gpui::div()
         .size(len(theme::hud::ICON_BUTTON))
@@ -522,8 +865,7 @@ pub fn action_glyph<T: Target>(
             glyph_ink,
         ));
     let touch = theme::touch_target(ui.form).map(|size| size.max(theme::hud::ICON_BUTTON));
-    let mut body = gpui::div()
-        .id(element.clone())
+    let body = gpui::div()
         .flex()
         .flex_none()
         .items_center()
@@ -536,34 +878,22 @@ pub fn action_glyph<T: Target>(
             None => body.size(len(theme::hud::ICON_BUTTON)),
         })
         .when(!enabled, |body| body.opacity(metrics::DISABLED_OPACITY))
-        .child(pill)
-        .when(theme::has_pointer(ui.form), |body| {
-            body.tooltip(move |_, cx| cx.new(|_| GlyphTip(SharedString::from(tip))).into())
-        });
-    if enabled {
-        let handle = Button::focus_handle_for(element.clone(), cx).tab_stop(true);
-        let key_press = Rc::clone(&press);
-        let fill = hover_fill(id, tokens::GLASS_CONTROL);
-        let remote_space =
-            crate::platform::keys::session_menu_keys(crate::platform::keys::Os::current())
-                .contains(&"space");
-        body = body
-            .track_focus_element(&handle)
-            .cursor_pointer()
-            .hover_pointer(move |style| style.bg(color(fill)))
-            .on_click(move |_, window, cx| press(window, cx))
-            .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
-                match event.keystroke.key.as_str() {
-                    "enter" => key_press(window, cx),
-                    "space" if !remote_space => key_press(window, cx),
-                    "tab" if event.keystroke.modifiers.shift => window.focus_prev(cx),
-                    "tab" => window.focus_next(cx),
-                    _ => return,
-                }
-                cx.stop_propagation();
-            });
-    }
-    let body = apply_native_accessibility(body, name, &props).accessibility_id(element.clone());
+        .child(pill);
+    let fill = hover_fill(id, tokens::GLASS_CONTROL);
+    let body = pressable(
+        body,
+        element.clone(),
+        PressA11y::button(name),
+        Some(press),
+        PressPolicy::default()
+            .enabled(enabled)
+            .space(SpacePolicy::hud())
+            .hover(move |style| style.bg(color(fill))),
+        cx,
+    )
+    .when(theme::has_pointer(ui.form), |body| {
+        body.tooltip(move |_, cx| cx.new(|_| GlyphTip(SharedString::from(tip))).into())
+    });
     ActionButton(ringed(&element, tokens::R_PILL, ui, body))
 }
 
@@ -577,11 +907,6 @@ pub fn action_menu_item<T: Target>(
     ui: &Ui,
     cx: &mut App,
 ) -> ActionButton {
-    use gpui_ui_kit::accessibility::apply_native_accessibility;
-    use gpui_ui_kit::{
-        AccessibilityExt as _, AccessibilityNode, AriaProps, AriaRole, AriaState, Button,
-    };
-
     assert_eq!(
         id.spec().target(),
         T::KIND,
@@ -597,12 +922,6 @@ pub fn action_menu_item<T: Target>(
         target.words()
     };
     let label = label(id, words, ui);
-    let props = AriaProps::with_role(AriaRole::Button).maybe_state(!enabled, AriaState::Disabled);
-    cx.register_accessible(AccessibilityNode {
-        element_id: element.clone().into(),
-        label: label.clone().into(),
-        props: props.clone(),
-    });
     let text = if !enabled {
         tokens::TEXT_4
     } else {
@@ -610,8 +929,7 @@ pub fn action_menu_item<T: Target>(
     };
     record(&element, id, &label, text);
 
-    let mut item = gpui::div()
-        .id(element.clone())
+    let item = gpui::div()
         .flex()
         .items_center()
         .gap(len(tokens::S2))
@@ -623,27 +941,18 @@ pub fn action_menu_item<T: Target>(
         .text_color(color(text))
         .relative()
         .child(label.clone());
-    if enabled {
-        let handle = Button::focus_handle_for(element.clone(), cx).tab_stop(true);
-        let click = Rc::clone(&on_click);
-        let bg = hover_fill(id, tokens::GLASS_CONTROL);
-        let hover_ink = ink(id, tokens::TEXT);
-        item = item
-            .track_focus_element(&handle)
-            .cursor_pointer()
-            .hover_pointer(move |style| style.bg(color(bg)).text_color(color(hover_ink)))
-            .on_click(move |_, window, cx| click(window, cx))
-            .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
-                match event.keystroke.key.as_str() {
-                    "enter" | "space" => on_click(window, cx),
-                    "tab" if event.keystroke.modifiers.shift => window.focus_prev(cx),
-                    "tab" => window.focus_next(cx),
-                    _ => return,
-                }
-                cx.stop_propagation();
-            });
-    }
-    let item = apply_native_accessibility(item, label, &props).accessibility_id(element.clone());
+    let bg = hover_fill(id, tokens::GLASS_CONTROL);
+    let hover_ink = ink(id, tokens::TEXT);
+    let item = pressable(
+        item,
+        element.clone(),
+        PressA11y::button(label),
+        Some(on_click),
+        PressPolicy::default()
+            .enabled(enabled)
+            .hover(move |style| style.bg(color(bg)).text_color(color(hover_ink))),
+        cx,
+    );
     ActionButton(ringed(&element, tokens::R_CONTROL, ui, item))
 }
 
@@ -702,14 +1011,14 @@ pub fn dismiss_button(
             body.opacity(metrics::DISABLED_OPACITY)
         })
         .child(glyph);
-    let pressed = control_expanded(
-        &target.element,
-        &aria_label,
-        body,
-        false,
-        None,
-        target.enabled,
-        ui,
+    let pressed = pressable(
+        gpui::div().child(body),
+        target.element.clone(),
+        PressA11y::button(aria_label),
+        Some(activate_cb(target.element.clone(), ui)),
+        PressPolicy::default()
+            .enabled(target.enabled)
+            .enter(EnterPolicy::PlainOnly),
         cx,
     );
     ActionButton(ringed(&target.element, tokens::R_MD, ui, pressed).key_context("ToolkitButton"))
@@ -800,10 +1109,21 @@ fn draw(
             ))
         })
         .child(label.to_owned());
-    let pressed = match &shape.cycle {
-        Some(cycle) => panel_control(element, label, body, false, enabled, cycle, ui, cx),
-        None => control_expanded(element, label, body, false, open, enabled, ui, cx),
+    let id = SharedString::from(element.to_owned());
+    let policy = match &shape.cycle {
+        Some(cycle) => PressPolicy::default().enabled(enabled).cycle(cycle),
+        None => PressPolicy::default()
+            .enabled(enabled)
+            .enter(EnterPolicy::PlainOnly),
     };
+    let pressed = pressable(
+        gpui::div().child(body),
+        id.clone(),
+        PressA11y::button(label.to_owned()).expanded(open),
+        Some(activate_cb(id, ui)),
+        policy,
+        cx,
+    );
     // The toolkit's own buttons carried this context so a form's Return (`PhotonForm`) is left
     // to the focused button; the kit's do the same.
     ActionButton(ringed(element, tokens::R_MD, ui, pressed).key_context("ToolkitButton"))

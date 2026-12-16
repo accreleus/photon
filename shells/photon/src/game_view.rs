@@ -405,54 +405,17 @@ pub(super) fn panel_control(
     ui: &Ui,
     cx: &mut App,
 ) -> gpui::Stateful<gpui::Div> {
-    use gpui::SharedString;
-    use gpui_ui_kit::accessibility::apply_native_accessibility;
-    use gpui_ui_kit::{
-        AccessibilityExt as _, AccessibilityNode, AriaProps, AriaRole, AriaState, Button,
-    };
-    let shared = SharedString::from(id.to_owned());
-    let props = AriaProps::with_role(AriaRole::Button)
-        .maybe_state(!enabled, AriaState::Disabled)
-        .maybe_state(selected, AriaState::Selected(true));
-    cx.register_accessible(AccessibilityNode {
-        element_id: shared.clone().into(),
-        label: label.to_owned().into(),
-        props: props.clone(),
-    });
-    let mut item = div().id(shared.clone()).child(content);
-    if enabled {
-        let handle = Button::focus_handle_for(shared.clone(), cx).tab_stop(true);
-        let activate = Rc::clone(&ui.actions.activate);
-        let key_activate = Rc::clone(&ui.actions.activate);
-        let (click_id, key_id) = (id.to_owned(), id.to_owned());
-        let cycle = Rc::clone(cycle);
-        item = item
-            .track_focus_element(&handle)
-            .cursor_pointer()
-            .on_click(move |_, window, cx| activate(&click_id, window, cx))
-            .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
-                match event.keystroke.key.as_str() {
-                    "enter" | "space" => key_activate(&key_id, window, cx),
-                    "tab" => {
-                        let at = cycle.iter().position(|other| *other == key_id).unwrap_or(0);
-                        let count = cycle.len().max(1);
-                        let next = if event.keystroke.modifiers.shift {
-                            (at + count - 1) % count
-                        } else {
-                            (at + 1) % count
-                        };
-                        if let Some(next) = cycle.get(next) {
-                            let handle =
-                                Button::focus_handle_for(SharedString::from(next.clone()), cx);
-                            window.focus(&handle, cx);
-                        }
-                    }
-                    _ => return,
-                }
-                cx.stop_propagation();
-            });
-    }
-    apply_native_accessibility(item, label.to_owned(), &props).accessibility_id(shared)
+    let id = gpui::SharedString::from(id.to_owned());
+    super::kit::pressable(
+        div().child(content),
+        id.clone(),
+        super::kit::PressA11y::button(label.to_owned()).selected(selected),
+        Some(super::kit::activate_cb(id, ui)),
+        super::kit::PressPolicy::default()
+            .enabled(enabled)
+            .cycle(cycle),
+        cx,
+    )
 }
 
 /// A small upper-case caption (`.qp-eyebrow`, `.qp-section`, `.qp-spec .l`). In `text-2`: the

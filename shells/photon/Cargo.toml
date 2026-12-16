@@ -68,6 +68,12 @@ harness = false
 required-features = ["snapshots"]
 
 [[test]]
+name = "pressable"
+path = "tests/pressable.rs"
+harness = false
+required-features = ["snapshots"]
+
+[[test]]
 name = "library_launch"
 path = "tests/library_launch.rs"
 harness = false
