@@ -15,9 +15,13 @@ scripts/web/build-play.sh --fixtures   # plus /play?fixture=NAME, for checks and
 ```
 
 Also needs `wasm-bindgen-cli` at the lock's `wasm-bindgen` version, binaryen's `wasm-opt`, `brotli`
-and `node`. The script checks for each and says what is missing.
+(CLI or Python's `brotli` module), `node`, and `cargo-about` (`cargo install cargo-about --locked
+--features cli`). The script checks for each and says what is missing, writes
+`play/THIRD-PARTY-NOTICES.txt` and the four font OFL texts beside `play/assets/`, and enforces a
+2.5 MiB (2,621,440 bytes) brotli budget on the `.wasm` module.
 
-Deploy: copy `target/play-web/`'s contents into the server's web root, beside the React app's
+Deploy: copy `target/play-web/`'s contents (or extract `photon-play-<version>.tar.gz` from
+`.github/workflows/play-web.yml`) into the server's web root, beside the React app's
 `index.html`. Locally:
 
 ```sh
