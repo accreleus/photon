@@ -1096,8 +1096,10 @@ struct ScrollSmoothing {
     route: Option<photon::model::nav::Route>,
     /// Library, Home, game page (down).
     pages: [ScrollSmoother; 3],
-    /// Home's rails (across; the game page's More like this is the last).
-    rails: [ScrollSmoother; 4],
+    /// Home's rails (across), keyed by `Rail::id`.
+    home_rails: std::collections::HashMap<String, ScrollSmoother>,
+    /// The game page's More like this rail (across).
+    game_related: ScrollSmoother,
     /// The clock's origin.
     origin: Option<Instant>,
     /// The last wheel event's delta was lines (a mouse wheel's notch), not pixels (a trackpad,
@@ -1114,18 +1116,35 @@ struct ScrollSmoothing {
     snap: bool,
 }
 
+struct ScrollOffsets {
+    pages: [gpui::Point<gpui::Pixels>; 3],
+    game_related: gpui::Point<gpui::Pixels>,
+    home_rails: Vec<(String, gpui::Point<gpui::Pixels>)>,
+}
+
 impl ScrollSmoothing {
     /// Every container's offset: what a focus move ([`view::apply_scroll`]) is compared with.
-    fn offsets(focus: &Focus) -> [gpui::Point<gpui::Pixels>; 7] {
-        [
-            focus.library_scroll.offset(),
-            focus.home_scroll.offset(),
-            focus.game_scroll.offset(),
-            focus.home_rails[0].offset(),
-            focus.home_rails[1].offset(),
-            focus.home_rails[2].offset(),
-            focus.home_rails[3].offset(),
-        ]
+    fn offsets(screen: &Screen, focus: &Focus) -> ScrollOffsets {
+        let home_rails = match screen {
+            Screen::Frame(photon::screens::Frame {
+                page: photon::screens::Page::Home(home),
+                ..
+            }) => home
+                .rails
+                .iter()
+                .map(|rail| (rail.id.clone(), focus.rail_scroll(rail).offset()))
+                .collect(),
+            _ => Vec::new(),
+        };
+        ScrollOffsets {
+            pages: [
+                focus.library_scroll.offset(),
+                focus.home_scroll.offset(),
+                focus.game_scroll.offset(),
+            ],
+            game_related: focus.game_related_scroll.offset(),
+            home_rails,
+        }
     }
 
     /// This frame's offsets for the containers `screen` draws; `before`: their offsets before the
@@ -1134,7 +1153,7 @@ impl ScrollSmoothing {
         &mut self,
         screen: &Screen,
         focus: &Focus,
-        before: [gpui::Point<gpui::Pixels>; 7],
+        before: ScrollOffsets,
         reduce_motion: bool,
     ) -> bool {
         let Screen::Frame(frame) = screen else {
@@ -1144,7 +1163,10 @@ impl ScrollSmoothing {
         if self.route != Some(frame.route) {
             self.route = Some(frame.route);
             self.pages.iter_mut().for_each(ScrollSmoother::forget);
-            self.rails.iter_mut().for_each(ScrollSmoother::forget);
+            self.home_rails
+                .values_mut()
+                .for_each(ScrollSmoother::forget);
+            self.game_related.forget();
         }
         let now = self
             .origin
@@ -1166,29 +1188,48 @@ impl ScrollSmoothing {
                 self.wheel_lines.get(),
                 handle,
                 false,
-                before[index],
+                before.pages[index],
                 snap,
                 now,
                 reduce_motion,
             );
         }
-        let rails: &[usize] = match &frame.page {
-            photon::screens::Page::Home(_) => &[0, 1, 2, 3],
-            photon::screens::Page::Game(_) => &[3],
-            _ => &[],
-        };
-        for &rail in rails {
-            let handle = &focus.home_rails[rail];
-            moving |= Self::axis(
-                &mut self.rails[rail],
-                self.wheel_lines.get(),
-                handle,
-                true,
-                before[3 + rail],
-                snap,
-                now,
-                reduce_motion,
-            );
+        match &frame.page {
+            photon::screens::Page::Home(home) => {
+                for rail in &home.rails {
+                    let handle = focus.rail_scroll(rail);
+                    let before_offset = before
+                        .home_rails
+                        .iter()
+                        .find(|(id, _)| *id == rail.id)
+                        .map(|(_, offset)| *offset)
+                        .unwrap_or_else(|| handle.offset());
+                    let smoother = self.home_rails.entry(rail.id.clone()).or_default();
+                    moving |= Self::axis(
+                        smoother,
+                        self.wheel_lines.get(),
+                        &handle,
+                        true,
+                        before_offset,
+                        snap,
+                        now,
+                        reduce_motion,
+                    );
+                }
+            }
+            photon::screens::Page::Game(_) => {
+                moving |= Self::axis(
+                    &mut self.game_related,
+                    self.wheel_lines.get(),
+                    &focus.game_related_scroll,
+                    true,
+                    before.game_related,
+                    snap,
+                    now,
+                    reduce_motion,
+                );
+            }
+            _ => {}
         }
         moving
     }
@@ -1657,7 +1698,7 @@ impl Render for PhotonView {
         // A `frame_trace`'s step: before the scroll position is read for the frame.
         #[cfg(feature = "automation")]
         self.trace_frame(&screen, window, cx);
-        let before = ScrollSmoothing::offsets(&self.focus);
+        let before = ScrollSmoothing::offsets(&screen, &self.focus);
         view::apply_scroll(&mut self.model, &screen, &self.focus);
         view::reveal_hud(&self.focus, window);
         // The page and its rails drawn at the panel's rate (`model::scroll_smooth`).

@@ -480,7 +480,7 @@ impl AppModel {
         if id.starts_with("home.") {
             // A tile's Play keeps the tile as the place to come back to.
             self.home.focus = Some(match Target::parse(id) {
-                Some(Target::HomeTileLaunch(kind, app_id)) => elements::home_tile(kind, app_id),
+                Some(Target::HomeTileLaunch(rail, app_id)) => rail.open_id(app_id),
                 _ => id.to_owned(),
             });
         }

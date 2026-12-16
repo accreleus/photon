@@ -142,22 +142,105 @@ pub fn app_favourite(id: Uuid) -> String {
     format!("library.app.{id}.favourite")
 }
 
-/// A Home rail's tile: `home.<highlights|recent|favourites>.<app-id>.open` (opens the game's
-/// page). One id per rail, as one app can sit on several. A game page's More like this tile is
-/// `game.related.<app-id>.open`.
-pub fn home_tile(kind: RailKind, id: Uuid) -> String {
-    match kind {
+/// Reserved `home.<part>` prefixes owned by non-rail Home controls or the game page's rail.
+const RESERVED_HOME_RAIL_IDS: &[&str] = &["hero", "open-library", "retry", "related"];
+
+/// Whether `part` is a valid rail id segment for `home.<part>.<app-id>.<open|launch>`:
+/// non-empty ASCII `[a-z0-9][a-z0-9_-]*` (matching the contract's section `id` alphabet, never
+/// containing `.`), and not one of the reserved `home.*` names.
+pub fn is_valid_home_rail_id(part: &str) -> bool {
+    let bytes = part.as_bytes();
+    !bytes.is_empty()
+        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'-')
+        && !RESERVED_HOME_RAIL_IDS.contains(&part)
+}
+
+/// Sanitise a server section `id` into a valid Home rail id segment. Contract-valid non-reserved
+/// ids pass through unchanged; odd characters fold to `-`, reserved names get a `section-`
+/// prefix, and empty/punctuation-only ids fall back to `section`.
+pub fn sanitize_home_rail_id(raw: &str) -> String {
+    if is_valid_home_rail_id(raw) {
+        return raw.to_owned();
+    }
+    let mut out = String::with_capacity(raw.len().min(48));
+    let mut last_dash = false;
+    for ch in raw.chars() {
+        if out.len() >= 48 {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if ch == '_' {
+            if !out.is_empty() {
+                out.push('_');
+                last_dash = false;
+            }
+        } else if !out.is_empty() && !last_dash {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    while out.ends_with('-') || out.ends_with('_') {
+        out.pop();
+    }
+    if out.is_empty() {
+        return "section".to_owned();
+    }
+    if RESERVED_HOME_RAIL_IDS.contains(&out.as_str()) {
+        return format!("section-{out}");
+    }
+    debug_assert!(is_valid_home_rail_id(&out));
+    out
+}
+
+/// A Home rail's tile for a given rail id: `home.<rail-id>.<app-id>.open`.
+pub fn home_section_tile(rail_id: &str, id: Uuid) -> String {
+    format!("home.{rail_id}.{id}.open")
+}
+
+/// A Home rail tile's Play for a given rail id: `home.<rail-id>.<app-id>.launch`.
+pub fn home_section_tile_launch(rail_id: &str, id: Uuid) -> String {
+    format!("home.{rail_id}.{id}.launch")
+}
+
+/// A rail's tile: `home.<rail.id>.<app-id>.open` on Home, `game.related.<app-id>.open` on a game
+/// page's More like this rail.
+pub fn rail_tile(rail: &crate::screens::Rail, id: Uuid) -> String {
+    match rail.kind {
         RailKind::Related => format!("game.related.{id}.open"),
-        _ => format!("home.{}.{id}.open", kind.id_part()),
+        _ => home_section_tile(&rail.id, id),
     }
 }
 
-/// A rail tile's Play (shown on hover or focus): `home.<rail>.<app-id>.launch`,
+/// A rail tile's Play: `home.<rail.id>.<app-id>.launch` on Home, `game.related.<app-id>.launch` on
+/// a game page's More like this rail.
+pub fn rail_tile_launch(rail: &crate::screens::Rail, id: Uuid) -> String {
+    match rail.kind {
+        RailKind::Related => format!("game.related.{id}.launch"),
+        _ => home_section_tile_launch(&rail.id, id),
+    }
+}
+
+/// A built-in Home rail's tile: `home.<highlights|recent|favourites>.<app-id>.open` (opens the
+/// game's page). One id per rail, as one app can sit on several. A game page's More like this tile
+/// is `game.related.<app-id>.open`.
+pub fn home_tile(kind: RailKind, id: Uuid) -> String {
+    match kind {
+        RailKind::Related => format!("game.related.{id}.open"),
+        _ => home_section_tile(kind.id_part(), id),
+    }
+}
+
+/// A built-in rail tile's Play (shown on hover or focus): `home.<rail>.<app-id>.launch`,
 /// `game.related.<app-id>.launch` on a game page's More like this.
 pub fn home_tile_launch(kind: RailKind, id: Uuid) -> String {
     match kind {
         RailKind::Related => format!("game.related.{id}.launch"),
-        _ => format!("home.{}.{id}.launch", kind.id_part()),
+        _ => home_section_tile_launch(kind.id_part(), id),
     }
 }
 
@@ -1225,13 +1308,13 @@ fn home_elements(home: &Home, scope: Scope) -> Vec<Element> {
 fn rail_elements(rail: &crate::screens::Rail, can_launch: bool, out: &mut Vec<Element>) {
     for tile in &rail.tiles {
         out.push(element(
-            home_tile(rail.kind, tile.app_id),
+            rail_tile(rail, tile.app_id),
             ElementKind::Button,
             tile.name.clone(),
         ));
         if can_launch {
             out.push(element(
-                home_tile_launch(rail.kind, tile.app_id),
+                rail_tile_launch(rail, tile.app_id),
                 ElementKind::Button,
                 format!("Play {}", tile.name),
             ));
@@ -1610,7 +1693,7 @@ fn home_spots(home: &Home, mut row: u16, spots: &mut Vec<Spot>) {
         rows.push(
             rail.tiles
                 .iter()
-                .map(|tile| home_tile(rail.kind, tile.app_id))
+                .map(|tile| rail_tile(rail, tile.app_id))
                 .collect(),
         );
     }
@@ -1747,6 +1830,30 @@ fn library_spots(
     }
 }
 
+/// Which rail a tile target belongs to: a Home rail (by its rail id) or a game page's
+/// "More like this" rail (`game.related.*`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum RailTarget {
+    Home(String),
+    Related,
+}
+
+impl RailTarget {
+    pub fn open_id(&self, app_id: Uuid) -> String {
+        match self {
+            RailTarget::Home(rail_id) => home_section_tile(rail_id, app_id),
+            RailTarget::Related => home_tile(RailKind::Related, app_id),
+        }
+    }
+
+    pub fn launch_id(&self, app_id: Uuid) -> String {
+        match self {
+            RailTarget::Home(rail_id) => home_section_tile_launch(rail_id, app_id),
+            RailTarget::Related => home_tile_launch(RailKind::Related, app_id),
+        }
+    }
+}
+
 /// An element id, decoded: a fixed one, or one that carries a server's or an app's id, or a
 /// library control's value.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1767,10 +1874,10 @@ pub enum Target {
     Letter(char),
     /// The palette's n-th row.
     PaletteItem(usize),
-    /// A Home rail's tile: open the game's page.
-    HomeTile(RailKind, Uuid),
+    /// A Home rail's tile (or a game page's More like this tile): open the game's page.
+    HomeTile(RailTarget, Uuid),
     /// A rail tile's Play.
-    HomeTileLaunch(RailKind, Uuid),
+    HomeTileLaunch(RailTarget, Uuid),
     /// A row of the launch options panel (`game.options.codec.<c>`, `.fps.<n>`, `.res.<h>`).
     LaunchOption(crate::model::launch_options::RowValue),
     /// One of the HUD's per-row controls (`hud.tab.*`, `hud.games.<app-id>`, `hud.display.*`,
@@ -1837,15 +1944,14 @@ impl Target {
             return Some(Target::LaunchOption(value));
         }
         if let Some(rest) = id.strip_prefix("game.related.") {
-            return rail_tile_target(RailKind::Related, rest);
+            return rail_tile_target(RailTarget::Related, rest);
         }
         if let Some(rest) = id.strip_prefix("home.") {
             let (part, rest) = rest.split_once('.')?;
-            let kind = RailKind::from_id_part(part)?;
-            if kind == RailKind::Related {
+            if !is_valid_home_rail_id(part) {
                 return None;
             }
-            return rail_tile_target(kind, rest);
+            return rail_tile_target(RailTarget::Home(part.to_owned()), rest);
         }
         if let Some(index) = id.strip_prefix("palette.item.") {
             return index.parse().ok().map(Target::PaletteItem);
@@ -1855,12 +1961,12 @@ impl Target {
 }
 
 /// A rail tile's `<app-id>.open` or `<app-id>.launch`.
-fn rail_tile_target(kind: RailKind, rest: &str) -> Option<Target> {
+fn rail_tile_target(rail: RailTarget, rest: &str) -> Option<Target> {
     let (uuid, what) = rest.rsplit_once('.')?;
     let uuid = Uuid::parse_str(uuid).ok()?;
     match what {
-        "open" => Some(Target::HomeTile(kind, uuid)),
-        "launch" => Some(Target::HomeTileLaunch(kind, uuid)),
+        "open" => Some(Target::HomeTile(rail, uuid)),
+        "launch" => Some(Target::HomeTileLaunch(rail, uuid)),
         _ => None,
     }
 }
@@ -2008,8 +2114,8 @@ mod tests {
                     Target::Genre(slug) => format!("library.genre.{slug}"),
                     Target::Letter(letter) => index_letter(letter),
                     Target::PaletteItem(index) => palette_item(index),
-                    Target::HomeTile(kind, id) => home_tile(kind, id),
-                    Target::HomeTileLaunch(kind, id) => home_tile_launch(kind, id),
+                    Target::HomeTile(rail, id) => rail.open_id(id),
+                    Target::HomeTileLaunch(rail, id) => rail.launch_id(id),
                     Target::LaunchOption(value) => crate::model::launch_options::row_id(value),
                     Target::Hud(id) | Target::Account(id) => id,
                 };
@@ -2217,6 +2323,57 @@ mod tests {
         );
         assert_eq!(Target::parse("library.app.nope.launch"), None);
         assert_eq!(Target::parse("sign-in"), None);
+
+        // Home rail ids (built-in, custom section ids, and rejected invalid/reserved ids).
+        assert_eq!(
+            Target::parse(&home_tile(RailKind::Highlights, id)),
+            Some(Target::HomeTile(RailTarget::Home("highlights".into()), id))
+        );
+        assert_eq!(
+            Target::parse(&home_section_tile("pinned_favs", id)),
+            Some(Target::HomeTile(RailTarget::Home("pinned_favs".into()), id))
+        );
+        assert_eq!(
+            Target::parse(&home_section_tile_launch("favs-2", id)),
+            Some(Target::HomeTileLaunch(
+                RailTarget::Home("favs-2".into()),
+                id
+            ))
+        );
+        assert_eq!(
+            Target::parse(&home_tile(RailKind::Related, id)),
+            Some(Target::HomeTile(RailTarget::Related, id))
+        );
+        for bad in [
+            format!("home.hero.{id}.open"),
+            format!("home.open-library.{id}.open"),
+            format!("home.retry.{id}.open"),
+            format!("home.related.{id}.open"),
+            format!("home.Bad.{id}.open"),
+            format!("home.a.b.{id}.open"),
+            format!("home..{id}.open"),
+            format!("home.-bad.{id}.open"),
+        ] {
+            assert_eq!(Target::parse(&bad), None, "must reject {bad}");
+        }
+        for raw in [
+            "pinned_favs",
+            "My.Section! / 1",
+            "hero",
+            "open-library",
+            "retry",
+            "related",
+            "",
+            "---",
+            "café",
+            "_lead",
+        ] {
+            let clean = sanitize_home_rail_id(raw);
+            assert!(
+                is_valid_home_rail_id(&clean),
+                "sanitize({raw:?}) = {clean:?} must be valid"
+            );
+        }
     }
 
     /// Pin the full focus-map structure of library and search screens (bar, chrome rows, head,

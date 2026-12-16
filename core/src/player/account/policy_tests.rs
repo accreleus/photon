@@ -1266,6 +1266,15 @@ fn home_layout_5xx_and_unreadable_envelope_publish_failed_quietly() {
     assert!(state.problem.is_none(), "5xx stays off the problem slot");
 
     // 401 and 426 still escalate, matching every other control read.
+    fail_with(&server, ControlFailure::Authentication);
+    let state = player.dispatch(PlayerAction::LoadHomeLayout);
+    assert_eq!(state.home_layout, HomeLayoutState::Failed);
+    assert_eq!(
+        state.problem.as_ref().map(|p| &p.kind),
+        Some(&ProblemKind::Authentication)
+    );
+
+    player.dispatch(PlayerAction::DismissProblem);
     fail_with(&server, too_old());
     let state = player.dispatch(PlayerAction::LoadHomeLayout);
     assert_eq!(state.home_layout, HomeLayoutState::Failed);
@@ -1316,6 +1325,15 @@ fn the_home_layout_route_maps_404_200_and_500_over_http() {
 
     let broken = client(500, r#"{"error":{"code":"internal","message":"boom"}}"#);
     assert!(super::load_home_layout(&broken).is_err());
+
+    let unauth = client(
+        401,
+        r#"{"error":{"code":"unauthorized","message":"expired"}}"#,
+    );
+    assert_eq!(
+        super::load_home_layout(&unauth),
+        Err(ControlFailure::Authentication)
+    );
 }
 
 // --- storage -------------------------------------------------------------------------------

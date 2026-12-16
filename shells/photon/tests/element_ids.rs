@@ -237,7 +237,7 @@ fn main() {
         {
             for rail in &home.rails {
                 if let Some(first) = rail.tiles.first() {
-                    let open = elements::home_tile(rail.kind, first.app_id);
+                    let open = elements::rail_tile(rail, first.app_id);
                     assert!(
                         drawn_tiles.contains_key(&open),
                         "{name}: {open}, a rail's first tile, is not drawn"

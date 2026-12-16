@@ -4631,6 +4631,98 @@ fn home_plays_the_featured_app_and_tiles_open_their_page() {
     assert_eq!(rig.model.featured_app(), None);
 }
 
+/// Server Home layout fallback (amendment 101 rule 4, #177): keep the last Ready layout only
+/// while a refetch is `Loading`; on `Failed` and on `Unloaded` (sign-in/out reset), fall back
+/// immediately to the built-in Home and drop the cached layout so a later `Loading` never revives
+/// it.
+#[test]
+fn home_keeps_last_ready_layout_only_while_loading_and_falls_back_on_failed_and_unloaded() {
+    use quasar_client_core::player::{HomeLayoutState, HomeSection, HomeSectionKind};
+
+    let store = Store::new();
+    let names = ["Rally Forever", "Orbital Garden", "Night Train"];
+    let mut rig = framed_rig(&store);
+    let runtime = rig.runtime(0);
+    let custom = HomeLayoutState::Ready(vec![HomeSection {
+        id: "pinned_favs".into(),
+        kind: HomeSectionKind::Favourites,
+        title: "Pinned favourites".into(),
+        enabled: true,
+    }]);
+    let rails_of = |rig: &Rig| -> Vec<(String, String)> {
+        match rig.screen() {
+            Screen::Frame(crate::screens::Frame {
+                page: crate::screens::Page::Home(home),
+                ..
+            }) => home
+                .rails
+                .iter()
+                .map(|r| (r.id.clone(), r.title.clone()))
+                .collect(),
+            other => panic!("expected Home, got {other:?}"),
+        }
+    };
+
+    // Ready custom layout renders.
+    let mut state = home_state(&names);
+    state.home_layout = custom.clone();
+    runtime.publish(state.clone());
+    rig.model.tick();
+    assert_eq!(
+        rails_of(&rig),
+        vec![("pinned_favs".into(), "Pinned favourites".into())]
+    );
+
+    // Loading keeps the last Ready layout (no flicker on refetch).
+    state.home_layout = HomeLayoutState::Loading;
+    runtime.publish(state.clone());
+    rig.model.tick();
+    assert_eq!(
+        rails_of(&rig),
+        vec![("pinned_favs".into(), "Pinned favourites".into())]
+    );
+
+    // Failed falls back to built-in Home and drops the cached layout.
+    let built_in = vec![
+        ("highlights".into(), "Highlights".into()),
+        ("recent".into(), "Jump back in".into()),
+        ("favourites".into(), "Favourites".into()),
+    ];
+    state.home_layout = HomeLayoutState::Failed;
+    runtime.publish(state.clone());
+    rig.model.tick();
+    assert_eq!(rails_of(&rig), built_in);
+    state.home_layout = HomeLayoutState::Loading;
+    runtime.publish(state.clone());
+    rig.model.tick();
+    assert_eq!(
+        rails_of(&rig),
+        built_in,
+        "Loading after Failed must draw built-in Home, not the cleared layout"
+    );
+
+    // Ready again, then Unloaded (e.g. sign-in/out reset): falls back immediately and drops cache.
+    state.home_layout = custom;
+    runtime.publish(state.clone());
+    rig.model.tick();
+    assert_eq!(
+        rails_of(&rig),
+        vec![("pinned_favs".into(), "Pinned favourites".into())]
+    );
+    state.home_layout = HomeLayoutState::Unloaded;
+    runtime.publish(state.clone());
+    rig.model.tick();
+    assert_eq!(rails_of(&rig), built_in);
+    state.home_layout = HomeLayoutState::Loading;
+    runtime.publish(state);
+    rig.model.tick();
+    assert_eq!(
+        rails_of(&rig),
+        built_in,
+        "Loading after Unloaded must not revive the old session's layout"
+    );
+}
+
 /// Home's Retry, over a library that could not be loaded, loads it again.
 #[test]
 fn home_retries_a_library_that_failed() {

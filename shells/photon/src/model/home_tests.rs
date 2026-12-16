@@ -89,6 +89,25 @@ fn rail(home: &Home, kind: RailKind) -> Option<&Rail> {
     home.rails.iter().find(|rail| rail.kind == kind)
 }
 
+fn home_frame(home: Home) -> crate::screens::Screen {
+    use crate::screens::{Frame, Page, Screen};
+    Screen::Frame(Frame {
+        route: Route::Home,
+        can_go_back: false,
+        can_go_forward: false,
+        account: "player@example.test".to_owned(),
+        server: "quasar.example".to_owned(),
+        problem: None,
+        not_remembered: None,
+        page: Page::Home(home),
+        palette: None,
+        toast: None,
+        account_menu: false,
+        couch_leave: false,
+        summary: None,
+    })
+}
+
 fn names(rail: &Rail) -> Vec<&str> {
     rail.tiles.iter().map(|tile| tile.name.as_str()).collect()
 }
@@ -314,6 +333,8 @@ fn home_features_the_first_highlight_over_the_three_rails() {
         kinds,
         [RailKind::Highlights, RailKind::Recent, RailKind::Favourites]
     );
+    let ids: Vec<&str> = home.rails.iter().map(|rail| rail.id.as_str()).collect();
+    assert_eq!(ids, ["highlights", "recent", "favourites"]);
     let highlights = rail(&home, RailKind::Highlights).unwrap();
     assert_eq!(
         names(highlights),
@@ -632,12 +653,17 @@ fn server_layout_skips_disabled_sections_unknown_kinds_and_ignores_params() {
 }
 
 #[test]
-fn server_layout_deduplicates_repeated_kinds_keeping_the_first_enabled() {
+fn server_layout_renders_repeated_kinds_by_section_id_and_skips_repeated_highlights() {
+    use std::collections::HashSet;
+
+    use crate::elements::{self, Target};
+    use crate::model::spatial::{Direction, Region};
+
     let library = library();
     let highlights = fake_highlights();
     let history = ready(fake_history());
     let layout = HomeLayoutState::Ready(vec![
-        // Disabled occurrence does not block a later enabled occurrence of the same kind.
+        // Disabled occurrences never block a later enabled occurrence.
         section(
             "favs_off",
             HomeSectionKind::Favourites,
@@ -645,7 +671,20 @@ fn server_layout_deduplicates_repeated_kinds_keeping_the_first_enabled() {
             false,
         ),
         section("favs_1", HomeSectionKind::Favourites, "First favs", true),
+        section(
+            "recent_1",
+            HomeSectionKind::JumpBackIn,
+            "First recent",
+            true,
+        ),
         section("favs_2", HomeSectionKind::Favourites, "Second favs", true),
+        section(
+            "recent_2",
+            HomeSectionKind::JumpBackIn,
+            "Second recent",
+            true,
+        ),
+        section("h_off", HomeSectionKind::Highlights, "Hidden picks", false),
         section("h_1", HomeSectionKind::Highlights, "First picks", true),
         section("h_2", HomeSectionKind::Highlights, "Second picks", true),
     ]);
@@ -657,18 +696,316 @@ fn server_layout_deduplicates_repeated_kinds_keeping_the_first_enabled() {
         &HashMap::new(),
         None,
     );
-    let summary: Vec<(RailKind, &str)> = home
+    let summary: Vec<(&str, RailKind, &str)> = home
         .rails
         .iter()
-        .map(|rail| (rail.kind, rail.title.as_str()))
+        .map(|rail| (rail.id.as_str(), rail.kind, rail.title.as_str()))
         .collect();
     assert_eq!(
         summary,
         [
-            (RailKind::Favourites, "First favs"),
-            (RailKind::Highlights, "First picks"),
+            ("favs_1", RailKind::Favourites, "First favs"),
+            ("recent_1", RailKind::Recent, "First recent"),
+            ("favs_2", RailKind::Favourites, "Second favs"),
+            ("recent_2", RailKind::Recent, "Second recent"),
+            ("h_1", RailKind::Highlights, "First picks"),
         ]
     );
+
+    // Every emitted element id is unique, decodes, round-trips, and follows drawn order.
+    let screen = home_frame(home.clone());
+    let listed = elements::elements(&screen);
+    let mut seen = HashSet::new();
+    for element in &listed {
+        assert!(
+            seen.insert(element.id.clone()),
+            "duplicate element id: {}",
+            element.id
+        );
+        let target =
+            Target::parse(&element.id).unwrap_or_else(|| panic!("{} failed to decode", element.id));
+        match target {
+            Target::HomeTile(rail, id) => assert_eq!(rail.open_id(id), element.id),
+            Target::HomeTileLaunch(rail, id) => assert_eq!(rail.launch_id(id), element.id),
+            _ => {}
+        }
+    }
+    let ids: Vec<&str> = listed.iter().map(|e| e.id.as_str()).collect();
+    let expected_prefixes = [
+        "home.favs_1.",
+        "home.recent_1.",
+        "home.favs_2.",
+        "home.recent_2.",
+        "home.h_1.",
+    ];
+    let positions: Vec<usize> = expected_prefixes
+        .iter()
+        .map(|prefix| {
+            ids.iter()
+                .position(|id| id.starts_with(prefix))
+                .unwrap_or_else(|| panic!("missing elements for {prefix}: {ids:?}"))
+        })
+        .collect();
+    for pair in positions.windows(2) {
+        assert!(pair[0] < pair[1], "drawn order violated: {positions:?}");
+    }
+    assert!(
+        !ids.iter().any(|id| id.starts_with("home.h_2.")),
+        "repeated highlights must be skipped: {ids:?}"
+    );
+
+    // D-pad / focus-map rows (`home_spots`) follow the exact drawn order.
+    let map = elements::focus_map(&screen);
+    let content_rows: Vec<Vec<&str>> = (0..6u16)
+        .map(|row| {
+            map.spots
+                .iter()
+                .filter(|spot| spot.region == Region::Content && spot.row == row)
+                .map(|spot| spot.id.as_str())
+                .collect()
+        })
+        .collect();
+    for (row_idx, rail) in home.rails.iter().enumerate() {
+        let expected: Vec<String> = rail
+            .tiles
+            .iter()
+            .map(|tile| elements::rail_tile(rail, tile.app_id))
+            .collect();
+        let expected_refs: Vec<&str> = expected.iter().map(String::as_str).collect();
+        assert_eq!(content_rows[row_idx], expected_refs, "row {row_idx}");
+    }
+    assert_eq!(content_rows[5], vec![elements::HOME_OPEN_LIBRARY]);
+
+    // Stepping Down from the nav walks every repeated rail row in order to the foot.
+    let mut at = elements::NAV_HOME;
+    for rail in &home.rails {
+        let next = map
+            .step(Some(at), Direction::Down)
+            .expect("next rail row on Down");
+        let first_tile = elements::rail_tile(rail, rail.tiles[0].app_id);
+        assert_eq!(next, first_tile);
+        at = next;
+    }
+    assert_eq!(
+        map.step(Some(at), Direction::Down),
+        Some(elements::HOME_OPEN_LIBRARY)
+    );
+
+    // Leading repeated highlights: hero features first highlight and the rail is drawn once.
+    let leading_repeat = HomeLayoutState::Ready(vec![
+        section("picks_a", HomeSectionKind::Highlights, "Picks A", true),
+        section("picks_b", HomeSectionKind::Highlights, "Picks B", true),
+    ]);
+    let home = page_with_layout(
+        &library,
+        Highlights::Ready(&highlights),
+        &history,
+        &leading_repeat,
+        &HashMap::new(),
+        None,
+    );
+    assert!(matches!(home.hero, HeroPanel::Featured(_)));
+    assert_eq!(
+        home.rails
+            .iter()
+            .map(|r| (r.id.as_str(), r.title.as_str()))
+            .collect::<Vec<_>>(),
+        [("picks_a", "Picks A")]
+    );
+}
+
+#[test]
+fn server_layout_odd_and_reserved_section_ids_produce_valid_unique_element_ids() {
+    use std::collections::HashSet;
+
+    use crate::elements::{self, Target};
+    use crate::model::spatial::Region;
+
+    let library = library();
+    let highlights = fake_highlights();
+    let history = ready(fake_history());
+    let layout = HomeLayoutState::Ready(vec![
+        section("My.Favs! / 1", HomeSectionKind::Favourites, "Odd 1", true),
+        section("my-favs-1", HomeSectionKind::Favourites, "Collision", true),
+        section("hero", HomeSectionKind::JumpBackIn, "Reserved hero", true),
+        section(
+            "open-library",
+            HomeSectionKind::JumpBackIn,
+            "Reserved foot",
+            true,
+        ),
+        section("retry", HomeSectionKind::Favourites, "Reserved retry", true),
+        section(
+            "related",
+            HomeSectionKind::Favourites,
+            "Reserved related",
+            true,
+        ),
+        section("...", HomeSectionKind::JumpBackIn, "Dots only", true),
+        section("", HomeSectionKind::Favourites, "Empty", true),
+        section("café.π", HomeSectionKind::JumpBackIn, "Unicode", true),
+    ]);
+    let home = page_with_layout(
+        &library,
+        Highlights::Ready(&highlights),
+        &history,
+        &layout,
+        &HashMap::new(),
+        None,
+    );
+    assert_eq!(home.rails.len(), 9);
+    let mut rail_ids = HashSet::new();
+    for rail in &home.rails {
+        assert!(
+            elements::is_valid_home_rail_id(&rail.id),
+            "invalid rail id: {}",
+            rail.id
+        );
+        assert!(
+            rail_ids.insert(rail.id.clone()),
+            "duplicate rail id: {}",
+            rail.id
+        );
+    }
+
+    let screen = home_frame(home.clone());
+    let listed = elements::elements(&screen);
+    let mut seen = HashSet::new();
+    for element in &listed {
+        assert!(
+            seen.insert(element.id.clone()),
+            "duplicate element id: {}",
+            element.id
+        );
+        let target =
+            Target::parse(&element.id).unwrap_or_else(|| panic!("{} did not decode", element.id));
+        match target {
+            Target::HomeTile(rail, id) => assert_eq!(rail.open_id(id), element.id),
+            Target::HomeTileLaunch(rail, id) => assert_eq!(rail.launch_id(id), element.id),
+            _ => {}
+        }
+    }
+
+    let map = elements::focus_map(&screen);
+    for (row, rail) in home.rails.iter().enumerate() {
+        let row_ids: Vec<&str> = map
+            .spots
+            .iter()
+            .filter(|spot| spot.region == Region::Content && spot.row == row as u16)
+            .map(|spot| spot.id.as_str())
+            .collect();
+        let expected: Vec<String> = rail
+            .tiles
+            .iter()
+            .map(|tile| elements::rail_tile(rail, tile.app_id))
+            .collect();
+        let expected_refs: Vec<&str> = expected.iter().map(String::as_str).collect();
+        assert_eq!(row_ids, expected_refs, "row {row}");
+    }
+}
+
+#[test]
+fn loading_layout_without_kept_layout_draws_built_in_home_unsettled() {
+    let library = library();
+    let highlights = fake_highlights();
+    let history = ready(fake_history());
+    let pending = HashMap::new();
+
+    let loading = page_with_layout(
+        &library,
+        Highlights::Ready(&highlights),
+        &history,
+        &HomeLayoutState::Loading,
+        &pending,
+        None,
+    );
+    assert!(
+        !loading.settled,
+        "Home stays unsettled until GET /v1/me/home answers"
+    );
+    assert!(
+        matches!(loading.hero, HeroPanel::Featured(_)),
+        "draws built-in hero, not skeleton: {:?}",
+        loading.hero
+    );
+    assert_eq!(
+        loading
+            .rails
+            .iter()
+            .map(|r| (r.id.as_str(), r.kind, r.title.as_str(), r.loading))
+            .collect::<Vec<_>>(),
+        [
+            ("highlights", RailKind::Highlights, "Highlights", false),
+            ("recent", RailKind::Recent, "Jump back in", false),
+            ("favourites", RailKind::Favourites, "Favourites", false),
+        ]
+    );
+
+    // While Highlights are still loading too, Favourites already renders beside the Highlights
+    // skeleton (matching built-in Home rather than a fixed two-rail skeleton).
+    let partial = page_with_layout(
+        &library,
+        Highlights::Loading,
+        &history,
+        &HomeLayoutState::Loading,
+        &pending,
+        None,
+    );
+    assert!(!partial.settled);
+    assert_eq!(partial.hero, HeroPanel::Loading);
+    assert_eq!(
+        partial
+            .rails
+            .iter()
+            .map(|r| (r.id.as_str(), r.kind, r.loading))
+            .collect::<Vec<_>>(),
+        [
+            ("highlights", RailKind::Highlights, true),
+            ("recent", RailKind::Recent, false),
+            ("favourites", RailKind::Favourites, false),
+        ]
+    );
+}
+
+#[test]
+fn home_ui_keeps_last_ready_layout_only_while_loading() {
+    let saved = HomeLayoutState::Ready(vec![section(
+        "favs",
+        HomeSectionKind::Favourites,
+        "Pinned",
+        true,
+    )]);
+    let ui = HomeUi {
+        last_layout: Some(saved.clone()),
+        ..HomeUi::default()
+    };
+    assert_eq!(
+        ui.layout(&HomeLayoutState::Loading),
+        &saved,
+        "Loading keeps the last Ready layout"
+    );
+    assert_eq!(
+        ui.layout(&HomeLayoutState::Unloaded),
+        &HomeLayoutState::Unloaded,
+        "Unloaded (sign-in/out reset) falls back to built-in"
+    );
+    assert_eq!(
+        ui.layout(&HomeLayoutState::Failed),
+        &HomeLayoutState::Failed,
+        "Failed falls back to built-in (amendment 101 rule 4)"
+    );
+    assert_eq!(
+        ui.layout(&HomeLayoutState::Unavailable),
+        &HomeLayoutState::Unavailable,
+        "Unavailable (404) falls back to built-in"
+    );
+    let fresh = HomeLayoutState::Ready(vec![section(
+        "recent",
+        HomeSectionKind::JumpBackIn,
+        "Recent",
+        true,
+    )]);
+    assert_eq!(ui.layout(&fresh), &fresh);
 }
 
 #[test]
@@ -708,12 +1045,12 @@ fn unavailable_404_and_failed_5xx_fall_back_to_the_built_in_home() {
         unavailable
             .rails
             .iter()
-            .map(|r| (r.kind, r.title.as_str()))
+            .map(|r| (r.id.as_str(), r.kind, r.title.as_str()))
             .collect::<Vec<_>>(),
         [
-            (RailKind::Highlights, "Highlights"),
-            (RailKind::Recent, "Jump back in"),
-            (RailKind::Favourites, "Favourites"),
+            ("highlights", RailKind::Highlights, "Highlights"),
+            ("recent", RailKind::Recent, "Jump back in"),
+            ("favourites", RailKind::Favourites, "Favourites"),
         ]
     );
 }
@@ -864,7 +1201,9 @@ fn hero_features_first_highlight_only_when_highlights_is_first_shown_section() {
 }
 
 #[test]
-fn server_layout_fixture_emits_elements_in_server_order() {
+fn server_layout_fixture_emits_elements_and_spots_in_server_order() {
+    use crate::model::spatial::{Direction, Region};
+
     let fixture = crate::fixtures::all()
         .into_iter()
         .find(|fixture| fixture.name == "home-server-layout")
@@ -877,18 +1216,54 @@ fn server_layout_fixture_emits_elements_in_server_order() {
     );
     let first_fav = ids
         .iter()
-        .position(|id| id.starts_with("home.favourites."))
-        .expect("favourites tiles");
+        .position(|id| id.starts_with("home.pinned_favs."))
+        .expect("pinned_favs tiles");
     let first_highlight = ids
         .iter()
-        .position(|id| id.starts_with("home.highlights."))
-        .expect("highlights tiles");
+        .position(|id| id.starts_with("home.featured_picks."))
+        .expect("featured_picks tiles");
     assert!(
         first_fav < first_highlight,
         "favourites must precede highlights per server layout: {ids:?}"
     );
     assert!(
-        !ids.iter().any(|id| id.starts_with("home.recent.")),
+        !ids.iter()
+            .any(|id| id.starts_with("home.disabled_recent.") || id.starts_with("home.recent.")),
         "disabled jump_back_in must not emit elements: {ids:?}"
+    );
+
+    // D-pad rows (`home_spots`) follow the drawn order: pinned_favs on row 0, featured_picks on
+    // row 1, and Browse the library on row 2.
+    let map = crate::elements::focus_map(&fixture.screen);
+    let row = |n: u16| -> Vec<&str> {
+        map.spots
+            .iter()
+            .filter(|spot| spot.region == Region::Content && spot.row == n)
+            .map(|spot| spot.id.as_str())
+            .collect()
+    };
+    let row0 = row(0);
+    let row1 = row(1);
+    let row2 = row(2);
+    assert!(!row0.is_empty());
+    assert!(
+        row0.iter().all(|id| id.starts_with("home.pinned_favs.")),
+        "row 0 should be pinned_favs: {row0:?}"
+    );
+    assert!(!row1.is_empty());
+    assert!(
+        row1.iter().all(|id| id.starts_with("home.featured_picks.")),
+        "row 1 should be featured_picks: {row1:?}"
+    );
+    assert_eq!(row2, vec![crate::elements::HOME_OPEN_LIBRARY]);
+    assert!(row(3).is_empty(), "no extra rows under the foot");
+    assert_eq!(
+        map.step(Some(crate::elements::NAV_HOME), Direction::Down),
+        Some(row0[0])
+    );
+    assert_eq!(map.step(Some(row0[0]), Direction::Down), Some(row1[0]));
+    assert_eq!(
+        map.step(Some(row1[0]), Direction::Down),
+        Some(crate::elements::HOME_OPEN_LIBRARY)
     );
 }
