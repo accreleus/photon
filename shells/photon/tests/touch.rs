@@ -1,6 +1,7 @@
 //! Taps on the phone's add-server form, through the real screens on gpui's headless context, at an
 //! iPhone's size and safe area: what a tap does with the software keyboard up (its height is the
-//! bottom safe area, `apple-mobile`'s host) and down.
+//! bottom safe area, `apple-mobile`'s host) and down; and the session HUD's touch toggle, pressed
+//! by the finger going down (`PointerPolicy::MouseDownStopPropagation`).
 //!
 //! Needs `--features snapshots` (gpui's `test-support`). A plain `main`, one process per case, as
 //! `tests/keyboard.rs` does and for the same reasons.
@@ -365,7 +366,160 @@ fn without_tap_blurs_a_click_outside_keeps_focus() {
     assert!(rig.address_focused());
 }
 
+/// Site pin (`touch_view::toggles`, `PointerPolicy::MouseDownStopPropagation`): the summoned
+/// HUD's Controls toggle over the direct-touch layer is pressed by the finger going down (not by
+/// its release) and the press is its alone: the picture under it is not engaged. Probes sweep the
+/// top-right corner (where the toggles keep away from a bottom-docked HUD) down then up, until a
+/// probe presses the toggle.
+fn a_touch_toggle_fires_on_the_press_and_keeps_it() {
+    gpui_ui_kit::input::clear_all_input_states();
+    let platform = gpui_macos::MacPlatform::new(true);
+    let text_system = platform.text_system();
+    drop(platform);
+    let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || Ok(None));
+    cx.update(|app| {
+        photon::theme::install(app);
+        screens::bind_keys(app);
+    });
+    let mut screen = photon::fixtures::all()
+        .into_iter()
+        .find(|fixture| fixture.name == "hud-bar")
+        .expect("the hud-bar fixture")
+        .screen;
+    let Screen::Session(session) = &mut screen else {
+        panic!("hud-bar is a session");
+    };
+    session.touch = Some(photon::model::touch::TouchView {
+        area: photon::model::platform::Rect {
+            x: 0.0,
+            y: f64::from(TOP),
+            width: f64::from(WIDTH),
+            height: f64::from(HEIGHT - TOP - HOME),
+        },
+        summoned: true,
+        pad_on: false,
+        pad: None,
+        split: None,
+        prefs: Default::default(),
+        can_split: false,
+        dock: photon::model::hud::Dock::Bottom,
+        summon: None,
+    });
+    let (toggles, engaged, contacts) = (
+        Rc::new(Cell::new(0u32)),
+        Rc::new(Cell::new(0u32)),
+        Rc::new(Cell::new(0u32)),
+    );
+    let (t, e, c) = (
+        Rc::clone(&toggles),
+        Rc::clone(&engaged),
+        Rc::clone(&contacts),
+    );
+    let safe_area = Rc::new(Cell::new(safe(HOME)));
+    let area = Rc::clone(&safe_area);
+    let window: AnyWindowHandle = cx
+        .open_window(size(px(WIDTH), px(HEIGHT)), move |_, app: &mut App| {
+            let mut actions = Actions::inert();
+            actions.engage = Rc::new(move |_, _| e.set(e.get() + 1));
+            actions.touch = Some(screens::TouchActions {
+                contact: Rc::new(move |_, _, _, _, _| {
+                    c.set(c.get() + 1);
+                    Default::default()
+                }),
+                area: Rc::new(|_, _| {}),
+                toggle_pad: Rc::new(move |_, _| t.set(t.get() + 1)),
+                toggle_split: Rc::new(|_, _| {}),
+            });
+            let ui = Ui {
+                actions,
+                focus: Focus::new(app),
+                chrome: Chrome {
+                    title_inset: px(16.0),
+                    safe_area: Edges::default(),
+                    arrow_focus: false,
+                    tap_blurs: true,
+                    fold: Default::default(),
+                },
+                form: photon::device::Form::Phone,
+                ring: photon::screens::Ring::none(),
+                art: Default::default(),
+                keyboard: None,
+            };
+            app.new(|_| View {
+                screen,
+                ui,
+                safe_area: area,
+            })
+        })
+        .unwrap()
+        .into();
+    let mut dispatch = |input: PlatformInput| {
+        cx.update_window(window, |_, window, app| {
+            window.dispatch_event(input, app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, app| {
+            let _ = window.draw(app);
+        })
+        .unwrap();
+    };
+    dispatch(PlatformInput::MouseMove(MouseMoveEvent {
+        position: point(px(0.0), px(0.0)),
+        modifiers: Modifiers::default(),
+        pressed_button: None,
+    }));
+    let mut y = TOP;
+    while y < TOP + 80.0 {
+        let mut x = WIDTH - 4.0;
+        while x > WIDTH - 200.0 {
+            let position = point(px(x), px(y));
+            let before = (toggles.get(), engaged.get());
+            dispatch(PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                modifiers: Modifiers::default(),
+                pressed_button: None,
+            }));
+            dispatch(PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }));
+            let on_press = (toggles.get(), engaged.get());
+            dispatch(PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            }));
+            if toggles.get() > before.0 {
+                assert_eq!(
+                    on_press.0,
+                    before.0 + 1,
+                    "the toggle at ({x}, {y}) fired on the release, not the press"
+                );
+                assert_eq!(toggles.get(), before.0 + 1, "the toggle fired twice");
+                assert_eq!(
+                    engaged.get(),
+                    before.1,
+                    "the press on the toggle engaged the picture too"
+                );
+                return;
+            }
+            x -= 4.0;
+        }
+        y += 4.0;
+    }
+    panic!("no probe pressed the Controls toggle");
+}
+
 const CASES: &[(&str, fn())] = &[
+    (
+        "a_touch_toggle_fires_on_the_press_and_keeps_it",
+        a_touch_toggle_fires_on_the_press_and_keeps_it,
+    ),
     (
         "a_tap_outside_a_field_dismisses_the_keyboard",
         a_tap_outside_a_field_dismisses_the_keyboard,
