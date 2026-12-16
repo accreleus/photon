@@ -9,6 +9,15 @@
 # predated the licence file or is unavailable on the host) and verified against its SHA-256
 # on every notices build. Release notice generation requires zero network access.
 #
+# Rows whose file comes from a later upstream commit than the crate's own release (the text is
+# the crate's licence either way):
+#   malloc_buf 0.0.6: its release tag a7811e5 has no licence file; d9a3e539 (2020) adds it.
+#   pathfinder_geometry 0.5.1: its locked commit a5e98fac is not on the host; LICENSE-MIT is
+#     unchanged since 2017.
+#   objc2 0.6.x / objc2-* 0.3.x and the other objc2-family rows at ee9a7ada: the release commits
+#     carry only a root LICENSE.md pointer; ee9a7ada (2026-03-18) is the commit that includes
+#     the licence text. Its "Copyright 2026" line is upstream's, reproduced verbatim.
+#
 # Mode:
 #   replace — replace cargo-about's generic SPDX fallback body with the verbatim vendored file.
 #   prepend — prepend the verbatim vendored upstream notice header above the SPDX permission

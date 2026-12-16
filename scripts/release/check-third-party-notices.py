@@ -239,15 +239,26 @@ def apply_post_process(
     audited_map = audited or {}
     matched_vendored: set[tuple[str, str, str]] = set()
     matched_audited: set[tuple[str, str, str]] = set()
+    seen: dict[str, set[str]] = {}
 
     parts = text.split(SECTION_SEP)
     if len(parts) <= 1:
-        warnings = _collect_unmatched_warnings(vendored_map, matched_vendored, audited_map, matched_audited)
+        warnings = _collect_unmatched_warnings(
+            vendored_map, matched_vendored, audited_map, matched_audited, seen
+        )
         return text, warnings
 
     new_parts = [parts[0]]
     for section in parts[1:]:
-        header, spdx_id, _, crates, body = parse_section(section)
+        header, spdx_id, used_by_lines, crates, body = parse_section(section)
+        if len(crates) != len(used_by_lines):
+            unparsed = [line for line in used_by_lines if not USED_BY_RE.match(line)]
+            raise ValueError(
+                f"section {header!r}: {len(unparsed)} 'Used by' line(s) not understood, "
+                f"so their crates would drop out of the notices: {unparsed}"
+            )
+        for name, ver, _ in crates:
+            seen.setdefault(name, set()).add(ver)
         if not crates or header.startswith("Photon ("):
             new_parts.append(section)
             continue
@@ -299,7 +310,9 @@ def apply_post_process(
                 f"{header}\n\nUsed by:\n" + "\n".join(raw_lines) + "\n\n" + new_body
             )
 
-    warnings = _collect_unmatched_warnings(vendored_map, matched_vendored, audited_map, matched_audited)
+    warnings = _collect_unmatched_warnings(
+        vendored_map, matched_vendored, audited_map, matched_audited, seen
+    )
     return SECTION_SEP.join(new_parts), warnings
 
 
@@ -308,16 +321,26 @@ def _collect_unmatched_warnings(
     matched_vendored: set[tuple[str, str, str]],
     audited_map: dict[tuple[str, str, str], str],
     matched_audited: set[tuple[str, str, str]],
+    seen: dict[str, set[str]],
 ) -> list[str]:
+    """Warn about a row whose crate is in this output at another version: a bumped crate.
+
+    A row whose crate is not in this output at all belongs to the other graph (native-only or
+    browser-only) and is not reported, so the warning that matters is not buried.
+    """
     warnings: list[str] = []
     for crate, ver, spdx_id in sorted(vendored_map.keys() - matched_vendored):
-        warnings.append(
-            f"WARNING: vendored notice row ({crate} {ver}, {spdx_id}) matched no locked crate"
-        )
+        if crate in seen and ver not in seen[crate]:
+            warnings.append(
+                f"WARNING: vendored notice row ({crate} {ver}, {spdx_id}) matched no locked crate; "
+                f"this output has {crate} {', '.join(sorted(seen[crate]))}"
+            )
     for crate, ver, spdx_id in sorted(audited_map.keys() - matched_audited):
-        warnings.append(
-            f"WARNING: no-upstream-copyright row ({crate} {ver}, {spdx_id}) matched no locked crate"
-        )
+        if crate in seen and ver not in seen[crate]:
+            warnings.append(
+                f"WARNING: no-upstream-copyright row ({crate} {ver}, {spdx_id}) matched no locked "
+                f"crate; this output has {crate} {', '.join(sorted(seen[crate]))}"
+            )
     return warnings
 
 
