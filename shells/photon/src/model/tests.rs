@@ -6822,3 +6822,232 @@ fn real_library_change_rebuilds_library_page() {
     assert!(s5.library().unwrap().fold.folded());
     assert!(!s3.library().unwrap().fold.folded());
 }
+
+/// A signed-in rig of `form`, with no media engine (so the library says it cannot play yet), on
+/// the Library over the fixture items and play history.
+fn history_library_rig(store: &Store, form: Form) -> Rig {
+    let mut rig = Rig::assembled(
+        store,
+        TableReviewer::default().offering(A, 1),
+        form,
+        TEST_LIFECYCLE,
+        (false, Decoders::Nothing),
+    );
+    rig.add(A);
+    let runtime = rig.runtime(0);
+    let mut state = signed_in();
+    state.library = quasar_client_core::player::LibraryState::Ready {
+        items: crate::fixtures::fake_items(),
+        loaded_at_unix_ms: 1_000,
+    };
+    state.account.play_history = quasar_client_core::player::AccountResource {
+        status: quasar_client_core::player::AccountStatus::Ready,
+        value: Some(crate::fixtures::fake_history()),
+        failure: None,
+    };
+    runtime.publish(state);
+    rig.model.tick();
+    let _ = rig.model.navigate(super::nav::Route::Library);
+    rig
+}
+
+/// PR #173 review: `form` is in the library page's cache key on its own, not only through `fit`.
+/// Mac and iPad both lay the grid out as `Fit::Fill`, so a form change that leaves `fit` alone
+/// must still rebuild the page, and the "cannot play yet" notice must name the new device.
+#[test]
+fn form_change_with_the_same_fit_rebuilds_library_page() {
+    let store = Store::new();
+    let mut rig = history_library_rig(&store, Form::Mac);
+    let s1 = rig.screen();
+    assert_eq!(rig.model.library_builds(), 1);
+    assert_eq!(rig.model.grid_fit(), super::grid::Fit::Fill);
+    assert_eq!(
+        s1.library().unwrap().cannot_play.as_deref(),
+        Some(crate::notes::cannot_play_yet(Form::Mac).as_str())
+    );
+
+    // Only the form moves: same fit, same state, same choices, same clock.
+    rig.model.notes = crate::notes::Notes::for_device(Form::Pad);
+    assert_eq!(rig.model.form(), Form::Pad);
+    assert_eq!(rig.model.grid_fit(), super::grid::Fit::Fill);
+    let s2 = rig.screen();
+    assert_eq!(rig.model.library_builds(), 2, "a form change must rebuild");
+    assert!(!Arc::ptr_eq(
+        s1.library_arc().unwrap(),
+        s2.library_arc().unwrap()
+    ));
+    let said = s2.library().unwrap().cannot_play.as_deref();
+    assert_eq!(
+        said,
+        Some(crate::notes::cannot_play_yet(Form::Pad).as_str())
+    );
+    assert!(said.unwrap().contains("this iPad"));
+
+    // And it settles: the same form again is a hit.
+    let _ = rig.screen();
+    assert_eq!(rig.model.library_builds(), 2);
+}
+
+/// PR #173 review: every frame-level flag in the focus map's cache key. Over one Library `Arc`,
+/// toggling each chrome flag in turn gives the same map through the model's cache as an uncached
+/// `elements::focus_map`, and each toggle is a cache miss.
+#[test]
+fn focus_map_cache_follows_every_chrome_flag_over_one_library_arc() {
+    use crate::screens::Page;
+    use quasar_client_core::session_view::loader::{Toast, ToastAction, ToastVariant};
+    let store = Store::new();
+    let rig = history_library_rig(&store, Form::Mac);
+    let Screen::Frame(base) = rig.screen() else {
+        panic!("not a frame: {:?}", rig.screen());
+    };
+    assert!(matches!(base.page, Page::Library(_)));
+    assert!(base.summary.is_none());
+    assert!(base.toast.is_none());
+    assert!(base.not_remembered.is_none());
+    assert!(!base.account_menu);
+    assert!(!base.shows_back());
+    let base_screen = Screen::Frame(base.clone());
+    let library = Arc::clone(base_screen.library_arc().unwrap());
+    let base_map = crate::elements::focus_map(&base_screen);
+    assert_eq!(*rig.model.focus_map(&base_screen), base_map);
+
+    let toast = |action: Option<ToastAction>, detail: Option<&str>| {
+        Some(crate::screens::ToastPanel {
+            toast: Toast {
+                variant: ToastVariant::Danger,
+                title: "Could not launch".to_owned(),
+                body: "Try again.".to_owned(),
+                action,
+                detail: detail.map(str::to_owned),
+            },
+            details_open: false,
+        })
+    };
+    let summary = crate::model::lifecycle::EndSummary {
+        app_id: uuid::Uuid::from_u128(7),
+        app_name: "Rally Forever".to_owned(),
+        play_ms: 60_000,
+        fps_p50: Some(59.0),
+        fps_p95: Some(60.0),
+        latency_p50_ms: Some(11.0),
+        latency_p95_ms: Some(19.0),
+        end_reason: crate::model::lifecycle::ENDED_BY_YOU.to_owned(),
+        recommendation: crate::model::lifecycle::recommendation(Some(59.0), Some(60)),
+    };
+    type Flip = Box<dyn Fn(&mut crate::screens::Frame)>;
+    let flips: Vec<(&str, Flip)> = vec![
+        (
+            "summary",
+            Box::new(move |f| f.summary = Some(summary.clone())),
+        ),
+        (
+            "toast dismiss only",
+            Box::new(move |f| f.toast = toast(None, None)),
+        ),
+        (
+            "toast action",
+            Box::new(move |f| f.toast = toast(Some(ToastAction::TryAgain), None)),
+        ),
+        (
+            "toast detail",
+            Box::new(move |f| f.toast = toast(None, Some("no_host_available"))),
+        ),
+        (
+            "not remembered",
+            Box::new(|f| f.not_remembered = Some("not kept".to_owned())),
+        ),
+        ("account menu", Box::new(|f| f.account_menu = true)),
+        (
+            "shows back",
+            Box::new(|f| {
+                f.route = super::nav::Route::Game(uuid::Uuid::from_u128(7));
+                f.can_go_back = true;
+            }),
+        ),
+        (
+            "destination",
+            Box::new(|f| f.route = super::nav::Route::Search),
+        ),
+    ];
+    let mut builds = rig.model.focus_map_builds();
+    // Each flag on, then back to the base: every step's key differs from the cached one.
+    for (name, flip) in &flips {
+        for on in [true, false] {
+            let mut frame = base.clone();
+            if on {
+                flip(&mut frame);
+            }
+            let screen = Screen::Frame(frame);
+            assert!(
+                Arc::ptr_eq(screen.library_arc().unwrap(), &library),
+                "{name}: one Library Arc throughout"
+            );
+            let uncached = crate::elements::focus_map(&screen);
+            if on {
+                assert_ne!(uncached, base_map, "{name}: the flag changes the map");
+            }
+            let cached = rig.model.focus_map(&screen);
+            assert_eq!(*cached, uncached, "{name} on={on}: cached map is stale");
+            builds += 1;
+            assert_eq!(
+                rig.model.focus_map_builds(),
+                builds,
+                "{name} on={on}: builds"
+            );
+        }
+    }
+}
+
+/// PR #173 review: the minute is in the library page's key only when a caption reads the clock.
+/// Under A–Z (no time-dependent caption) a minute turn is a hit; under Recently played it is a
+/// rebuild.
+#[test]
+fn minute_turn_rebuilds_library_page_only_under_a_time_sort() {
+    let store = Store::new();
+    let mut rig = history_library_rig(&store, Form::Mac);
+    assert_eq!(rig.model.library.choices.sort, super::library::SortMode::Az);
+    let s1 = rig.screen();
+    assert_eq!(rig.model.library_builds(), 1);
+
+    // A–Z: past a minute, then past another, and still the same page.
+    rig.clock.advance(Duration::from_secs(61));
+    let s2 = rig.screen();
+    assert_eq!(
+        rig.model.library_builds(),
+        1,
+        "A–Z must not follow the minute"
+    );
+    assert!(Arc::ptr_eq(
+        s1.library_arc().unwrap(),
+        s2.library_arc().unwrap()
+    ));
+    rig.clock.advance(Duration::from_secs(60));
+    let _ = rig.screen();
+    assert_eq!(
+        rig.model.library_builds(),
+        1,
+        "A–Z must not follow the minute"
+    );
+
+    // Recently played: the sort change rebuilds, then each minute turn does.
+    rig.model
+        .activate(&crate::elements::sort_choice(
+            super::library::SortMode::Recent,
+        ))
+        .unwrap();
+    let s3 = rig.screen();
+    assert_eq!(rig.model.library_builds(), 2, "sort change must rebuild");
+    let _ = rig.screen();
+    assert_eq!(rig.model.library_builds(), 2, "same minute is a hit");
+    rig.clock.advance(Duration::from_secs(60));
+    let s4 = rig.screen();
+    assert_eq!(
+        rig.model.library_builds(),
+        3,
+        "a minute turn under Recently played must rebuild"
+    );
+    assert!(!Arc::ptr_eq(
+        s3.library_arc().unwrap(),
+        s4.library_arc().unwrap()
+    ));
+}

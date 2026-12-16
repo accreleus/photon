@@ -32,9 +32,9 @@ node --test "$CRATE/web/routes.test.mjs" "$CRATE/web/startup.test.mjs" "$CRATE/w
 
 echo "==> [photon-web 4] serve-play.py"
 python3 -c "import ast, sys; ast.parse(open(sys.argv[1]).read())" "$REPO_ROOT/scripts/web/serve-play.py"
-python3 -m unittest "$REPO_ROOT/scripts/web/test_serve_play.py"
+(cd "$REPO_ROOT" && python3 -m unittest "$REPO_ROOT/scripts/web/test_serve_play.py")
 
 echo "==> [photon-web 5] third_party provenance and licences"
-python3 -B -m unittest "$REPO_ROOT/scripts/check/test_check_third_party_docs.py"
+(cd "$REPO_ROOT" && python3 -B -m unittest "$REPO_ROOT/scripts/check/test_check_third_party_docs.py")
 python3 "$REPO_ROOT/scripts/check/check-third-party-docs.py"
 echo "photon-web: ok"
