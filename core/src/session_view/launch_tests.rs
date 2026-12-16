@@ -929,3 +929,173 @@ fn follow_mark_cancelled_winds_down_after_handoff_and_blocks_cancel() {
     assert!(!follow.mark_cancelled());
     assert_eq!(follow.cancel(), None);
 }
+
+// --- #84 PR 4 characterisation pins -------------------------------------------------------------
+
+/// C17: a pending launch cancelled, then observed with no session, holds no view and no loader.
+#[test]
+fn follow_cancelled_pending_observed_with_no_session_holds_no_view() {
+    let mut follow = press_follow(app(1), "game:1", false, 5, None, None);
+    assert!(follow.loader_up());
+    assert_eq!(
+        follow.cancel(),
+        Some(CancelPlan {
+            detach_only: false,
+            origin: "game:1",
+        })
+    );
+
+    let empty = PlayerState::default();
+    for (publishes, now_ms) in [
+        (5, 1_100),
+        (6, 1_200),
+        (7, 1_000 + loader::LaunchPhase::Host.stall_ms()),
+    ] {
+        assert_eq!(
+            follow.observe(&empty, publishes, "Rally Forever", now_ms),
+            FollowUpdate {
+                changed: false,
+                ended: false,
+            },
+            "publishes {publishes}"
+        );
+        assert_eq!(follow.state(), FollowState::Cancelled { bound: false });
+        assert_eq!(follow.view(), None);
+        assert!(!follow.loader_up());
+        assert!(!follow.covers_launch());
+    }
+}
+
+/// C32: `mark_cancelled` while Pending and while Bound drops the view and the loader.
+#[test]
+fn follow_mark_cancelled_while_pending_or_bound_drops_the_view() {
+    // Pending.
+    let mut pending = press_follow(app(1), "game:1", false, 0, None, None);
+    assert_eq!(pending.state(), FollowState::Pending);
+    assert!(pending.view().is_some());
+    assert!(pending.mark_cancelled());
+    assert_eq!(pending.state(), FollowState::Cancelled { bound: false });
+    assert_eq!(pending.view(), None);
+    assert!(!pending.loader_up());
+    assert!(!pending.mark_cancelled());
+    assert_eq!(pending.cancel(), None);
+
+    // Bound.
+    let sid = Uuid::from_u128(0xb0);
+    let mut bound = press_follow(app(1), "game:1", false, 0, None, None);
+    let starting = PlayerState {
+        session: Some(session_for(
+            app(1),
+            Some(sid),
+            PlaybackPhase::Starting,
+            1,
+            LaunchProgress::default(),
+        )),
+        ..PlayerState::default()
+    };
+    let _ = bound.observe(&starting, 1, "Rally Forever", 1_100);
+    assert_eq!(bound.state(), FollowState::Bound);
+    assert!(bound.view().is_some());
+    assert!(bound.mark_cancelled());
+    assert_eq!(bound.state(), FollowState::Cancelled { bound: true });
+    assert_eq!(bound.view(), None);
+    assert!(!bound.loader_up());
+    assert_eq!(bound.session_id(), Some(sid));
+    // A later observation of the same live session does not bring the view back.
+    assert_eq!(
+        bound.observe(&starting, 2, "Rally Forever", 1_200),
+        FollowUpdate {
+            changed: false,
+            ended: false,
+        }
+    );
+    assert_eq!(bound.view(), None);
+    assert!(!bound.loader_up());
+}
+
+/// C03: a bound launch owns only its own session id; a second session of the same app is not its.
+#[test]
+fn follow_bound_owns_only_its_own_session_id() {
+    let own = Uuid::from_u128(0xa1);
+    let other = Uuid::from_u128(0xa2);
+    let mut follow = press_follow(app(1), "game:1", false, 0, None, None);
+    let state_of = |id: Uuid, launch: u64| PlayerState {
+        session: Some(session_for(
+            app(1),
+            Some(id),
+            PlaybackPhase::Starting,
+            launch,
+            LaunchProgress::default(),
+        )),
+        ..PlayerState::default()
+    };
+    let _ = follow.observe(&state_of(own, 1), 1, "Rally Forever", 1_100);
+    assert_eq!(follow.state(), FollowState::Bound);
+    assert_eq!(follow.session_id(), Some(own));
+
+    assert_eq!(
+        follow.owns(&state_of(own, 1), 2).map(|session| session.id),
+        Some(Some(own))
+    );
+    assert_eq!(
+        follow.owns(&state_of(other, 1), 2).map(|s| s.id),
+        None,
+        "same app, same launch number, another session id"
+    );
+    assert_eq!(
+        follow.owns(&state_of(other, 2), 3).map(|s| s.id),
+        None,
+        "same app, a later launch, another session id"
+    );
+    // Asking does not rebind it.
+    assert_eq!(follow.session_id(), Some(own));
+    assert_eq!(follow.state(), FollowState::Bound);
+}
+
+/// C16: `observe` with a problem and no session ends the launch once published after the press.
+#[test]
+fn follow_observe_with_a_problem_and_no_session_ends_the_launch() {
+    let answer = PlayerState {
+        problem: Some(problem(ProblemKind::NoHost, "all hosts busy")),
+        ..PlayerState::default()
+    };
+
+    // At the press's own publish: not this launch's answer yet; the pending view stays.
+    let mut follow = press_follow(app(1), "game:1", false, 5, None, None);
+    assert_eq!(
+        follow.observe(&answer, 5, "Rally Forever", 1_000),
+        FollowUpdate {
+            changed: false,
+            ended: false,
+        }
+    );
+    assert_eq!(follow.state(), FollowState::Pending);
+    assert!(follow.loader_up());
+
+    // Published after the press: ended, not cancelled, view dropped.
+    assert_eq!(
+        follow.observe(&answer, 6, "Rally Forever", 1_100),
+        FollowUpdate {
+            changed: true,
+            ended: true,
+        }
+    );
+    assert_eq!(follow.state(), FollowState::Ended { cancelled: false });
+    assert_eq!(follow.view(), None);
+    assert!(!follow.loader_up());
+    assert!(!follow.is_cancelled());
+    assert_eq!(follow.session_id(), None);
+
+    // The same answer after a cancel ends it as cancelled.
+    let mut cancelled = press_follow(app(1), "game:1", false, 5, None, None);
+    assert!(cancelled.cancel().is_some());
+    assert_eq!(
+        cancelled.observe(&answer, 6, "Rally Forever", 1_100),
+        FollowUpdate {
+            changed: true,
+            ended: true,
+        }
+    );
+    assert_eq!(cancelled.state(), FollowState::Ended { cancelled: true });
+    assert_eq!(cancelled.view(), None);
+}
