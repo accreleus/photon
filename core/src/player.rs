@@ -2927,9 +2927,17 @@ pub struct Player {
     /// A video ICE interruption or recovery attempt happened on an already-ready attachment, so
     /// ICE reconnecting (`Recovered { peer: Video }`) alone is not proof that video is flowing
     /// again (#151). Cleared once a video frame arrives (a decoded/presented frame metric or
-    /// `FirstFrame`) or the attachment resets/re-attaches (an in-place re-attach promotes it into
-    /// `media_recovery_in_flight[Video]` so video is not treated as kept, #159).
+    /// `FirstFrame`) or the attachment resets/re-attaches (an in-place re-attach keeps
+    /// `video_owes_frame` set so video is not treated as kept, #159).
     awaiting_video_after_recovery: bool,
+    /// Video stopped on a playing session and has not yet shown a frame since (#159).
+    ///
+    /// Survives an in-place signaling re-attach and ICE recovery events (`Recovered`,
+    /// `PeerConnected`) so `reattach_mode` still requests a video offer and `Reattached` alone
+    /// cannot claim `video_kept` until a frame lands. Cleared only on `FirstFrame`, on fresh
+    /// per-frame video metrics once ICE recovery is no longer in flight, or on a full-drop /
+    /// rebuild / reset / teardown path.
+    video_owes_frame: bool,
     /// The older server's reveal gate and its clock (`legacy_lifecycle`); idle for a server with
     /// typed lifecycle fields.
     legacy_reveal: LegacyReveal,
@@ -3265,6 +3273,7 @@ impl Player {
             media_attached: false,
             media_ready: false,
             awaiting_video_after_recovery: false,
+            video_owes_frame: false,
             legacy_reveal: LegacyReveal::default(),
             held_revision: None,
             decoded_codec_mime_type: None,
@@ -5073,6 +5082,7 @@ impl Player {
         self.media_attached = false;
         self.media_ready = false;
         self.awaiting_video_after_recovery = false;
+        self.video_owes_frame = false;
         self.pending_signaling = None;
         self.server_cleanup_pending = false;
         self.cleanup_attempts = 0;
@@ -5347,17 +5357,21 @@ impl Player {
         }
         // After an in-place video ICE recovery (#151), return to `Playing` only once video media
         // actually flows again (a decoded or presented frame metric in this drain, or an explicit
-        // `FirstFrame` above) and ICE recovery is no longer in flight.
+        // `FirstFrame` above) and ICE recovery is no longer in flight. During an in-place
+        // re-attach backoff before the replacement socket is sent, fresh decoded/presented frames
+        // on the still-live peer connection also settle `video_owes_frame` (#159).
         if video_frame_observed
             && self.session_is_live()
             && self.media_started
-            && self.media_attached
-            && self.media_ready
-            && self.awaiting_video_after_recovery
             && !self.media_recovery_in_flight[peer_slot(PeerConnection::Video)]
         {
-            self.awaiting_video_after_recovery = false;
-            self.apply_playback_event(PlaybackEvent::Ready);
+            if self.media_attached && self.media_ready && self.awaiting_video_after_recovery {
+                self.awaiting_video_after_recovery = false;
+                self.video_owes_frame = false;
+                self.apply_playback_event(PlaybackEvent::Ready);
+            } else if !self.media_attached && self.signaling_episode_open {
+                self.video_owes_frame = false;
+            }
         }
         self.publish_stream_health();
     }
@@ -5595,6 +5609,7 @@ impl Player {
                 }
                 self.media_ready = true;
                 self.awaiting_video_after_recovery = false;
+                self.video_owes_frame = false;
                 self.peer_connections_lost = false;
                 self.note_progress(|progress| progress.first_frame = true);
                 // The definitive "this session played" signal, recorded here rather than inferred
@@ -5633,7 +5648,10 @@ impl Player {
                     self.peer_connections_lost = false;
                     self.media_attached = true;
                     self.clear_recovery_budget();
-                    if self.media_ready && !self.awaiting_video_after_recovery {
+                    if self.media_ready
+                        && !self.awaiting_video_after_recovery
+                        && !self.video_owes_frame
+                    {
                         self.apply_playback_event(PlaybackEvent::Ready);
                     }
                 } else {
@@ -5645,7 +5663,8 @@ impl Player {
                 // when the socket opens; no new first frame follows, because the frames never
                 // stopped. The picture is presentable as it was before the socket dropped.
                 let video_kept = self.signaling_episode_open
-                    && !self.media_recovery_in_flight[peer_slot(PeerConnection::Video)];
+                    && !self.media_recovery_in_flight[peer_slot(PeerConnection::Video)]
+                    && !self.video_owes_frame;
                 self.signaling_came_back();
                 // The re-attach plays, on rebuilt peer connections or kept ones.
                 self.peer_connections_lost = false;
@@ -5660,7 +5679,8 @@ impl Player {
                 if video_kept {
                     self.media_ready = true;
                 }
-                if self.media_ready && !self.awaiting_video_after_recovery {
+                if self.media_ready && !self.awaiting_video_after_recovery && !self.video_owes_frame
+                {
                     self.apply_playback_event(PlaybackEvent::Ready);
                 }
             }
@@ -5807,6 +5827,7 @@ impl Player {
                 self.media_attached = false;
                 self.media_ready = false;
                 self.awaiting_video_after_recovery = false;
+                self.video_owes_frame = false;
             }
             CandidateEvent::Failed { message, kind } => match kind {
                 // A codec this machine cannot decode is not a media blip: the host chose it, and
@@ -5926,6 +5947,9 @@ impl Player {
                 .is_some_and(|session| session.phase == PlaybackPhase::Reconnecting)
         {
             self.awaiting_video_after_recovery = true;
+            self.video_owes_frame = true;
+        } else if self.session_is_live() && self.media_started && self.signaling_episode_open {
+            self.video_owes_frame = true;
         }
     }
 
@@ -6674,6 +6698,7 @@ impl Player {
             return ReattachMode::REQUEST_ALL;
         }
         let [video, audio] = self.media_recovery_in_flight;
+        let video = video || self.video_owes_frame;
         let audio = audio || self.audio_lost;
         if video || audio {
             ReattachMode::RequestOffers { video, audio }
@@ -6839,16 +6864,22 @@ impl Player {
     /// episode flags are set before the attempt is scheduled, because the schedule reads them to
     /// pick the budget.
     fn enter_reattach(&mut self, in_place: bool) {
-        // A video ICE recovery that has not yet produced a frame is still unresolved: treat video
-        // as recovering on the replacement socket so it asks for a fresh video offer and waits for
-        // `FirstFrame` instead of claiming `video_kept` on `Reattached` (#159).
-        if in_place && self.awaiting_video_after_recovery {
-            self.media_recovery_in_flight[peer_slot(PeerConnection::Video)] = true;
+        // A video ICE recovery that is still in flight or has not yet produced a frame is
+        // unresolved: keep `video_owes_frame` across the in-place re-attach so `reattach_mode`
+        // asks for a video offer and `Reattached` alone cannot claim `video_kept`, even if ICE
+        // later reports `Recovered` or `PeerConnected` during backoff (#159).
+        if in_place
+            && (self.awaiting_video_after_recovery
+                || self.media_recovery_in_flight[peer_slot(PeerConnection::Video)])
+        {
+            self.video_owes_frame = true;
         }
-        // Only signaling is being recovered when video is not also recovering ICE; that is what
-        // keeps input live behind a picture that is still moving (`background_media_active`).
-        self.signaling_only_recovery =
-            in_place && !self.media_recovery_in_flight[peer_slot(PeerConnection::Video)];
+        // Only signaling is being recovered when video is neither recovering ICE nor owing a
+        // post-recovery frame; that is what keeps input live behind a picture that is still moving
+        // (`background_media_active`).
+        self.signaling_only_recovery = in_place
+            && !self.media_recovery_in_flight[peer_slot(PeerConnection::Video)]
+            && !self.video_owes_frame;
         if !in_place {
             // An in-place episode that ends here is over; it is not a stable one. The offers this
             // recovery asks for cover any ICE restart that was in flight.
@@ -6863,6 +6894,7 @@ impl Player {
             self.signaling_episode_open = false;
             self.signaling_episode_started_ms = None;
             self.media_recovery_in_flight = [false; 2];
+            self.video_owes_frame = false;
         } else {
             self.signaling_episode_open = true;
         }
@@ -7205,6 +7237,7 @@ impl Player {
                 // a frozen surface. Found by the #103 torture gate.
                 self.media_ready = false;
                 self.awaiting_video_after_recovery = false;
+                self.video_owes_frame = false;
                 if !error.is_recoverable() {
                     // The build has no engine. Recovery would re-run the identical failure five
                     // times and then report a budget exhaustion that says nothing about the real
@@ -7616,6 +7649,7 @@ impl Player {
             ServerSessionState::Running => {
                 if self.media_ready
                     && !self.awaiting_video_after_recovery
+                    && !self.video_owes_frame
                     && !self.media_recovery_in_flight[peer_slot(PeerConnection::Video)]
                 {
                     PlaybackEvent::Ready
@@ -7737,6 +7771,15 @@ impl Player {
         }
         if self.awaiting_video_after_recovery && !self.media_ready {
             violations.push("awaiting post-recovery video frame without a ready attachment".into());
+        }
+        if self.awaiting_video_after_recovery && !self.video_owes_frame {
+            violations.push("awaiting post-recovery video frame without video_owes_frame".into());
+        }
+        if self.video_owes_frame && !self.media_started {
+            violations.push("video owes a frame without a started engine".into());
+        }
+        if self.video_owes_frame && phase == Some(PlaybackPhase::Playing) {
+            violations.push("playing while video still owes a post-recovery frame".into());
         }
         if self.media_attached && !self.media_started {
             violations.push("the engine is attached without having been started".into());
@@ -8201,6 +8244,7 @@ impl Player {
         self.media_attached = false;
         self.media_ready = false;
         self.awaiting_video_after_recovery = false;
+        self.video_owes_frame = false;
         self.pending_signaling = None;
         // Takeover and audio retry timers belong to the engine's peer connections; with the engine
         // gone, a due time or a refusal count must not carry into the next session or socket.
@@ -8248,6 +8292,7 @@ impl Player {
         self.media_attached = false;
         self.media_ready = false;
         self.awaiting_video_after_recovery = false;
+        self.video_owes_frame = false;
         self.stop_sent = false;
         self.server_cleanup_pending = false;
         self.cleanup_attempts = 0;

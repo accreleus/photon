@@ -3185,20 +3185,13 @@ fn p06_013_reattach_transcripts() {
                 (Some("ice_disconnected"), _) => rig
                     .media
                     .emit([CandidateEvent::RecoveryAttempt { peer, attempt: 1 }]),
-                (Some("ice_recovered"), _) => {
-                    rig.media.emit([CandidateEvent::Recovered { peer }]);
-                    // These transcripts pre-date #151/#159 and use `ice_recovered` for a
-                    // completed recovery whose video frames resumed before any later socket drop;
-                    // frameless post-recovery windows are tested separately.
-                    if peer == PeerConnection::Video {
-                        rig.media.emit_metrics([metric(
-                            MetricName::FramesDecoded,
-                            MeasurementSource::CandidateInternal,
-                            now + 100,
-                            1.0,
-                        )]);
-                    }
-                }
+                (Some("ice_recovered"), _) => rig.media.emit([CandidateEvent::Recovered { peer }]),
+                (Some("frames"), _) => rig.media.emit_metrics([metric(
+                    MetricName::FramesDecoded,
+                    MeasurementSource::CandidateInternal,
+                    now + 100,
+                    1.0,
+                )]),
                 (Some("ice_failed"), _) => rig
                     .media
                     .emit([CandidateEvent::RecoveryExhausted { peer, attempts: 3 }]),
@@ -15766,4 +15759,470 @@ fn first_frame_after_recovery_clears_gate_for_subsequent_in_place_reattach() {
         "in-place Reattached after FirstFrame cleared the gate must return to Playing immediately"
     );
     assert!(rig.player.check_invariants().is_empty());
+}
+
+fn enter_frameless_video_recovery(rig: &mut Rig) {
+    rig.media.emit([CandidateEvent::Interrupted {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(2_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+    rig.media.emit([CandidateEvent::Recovered {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(2_500);
+    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+}
+
+fn recorded_reattach_modes(rig: &Rig) -> Vec<ReattachMode> {
+    rig.media.log.lock().unwrap().reattach_modes()
+}
+
+const VIDEO_OFFER_ONLY: ReattachMode = ReattachMode::RequestOffers {
+    video: true,
+    audio: false,
+};
+
+/// Issue #159 item 1b: a second `Recovered { Video }` arriving during the re-attach backoff
+/// clears `media_recovery_in_flight[Video]`, but video still owes a frame since it stopped;
+/// the replacement socket must still request a video offer and `Reattached` alone must not
+/// enter `Playing` until `FirstFrame` arrives.
+#[test]
+fn recovered_again_during_reattach_backoff_still_waits_for_frame() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+    enter_frameless_video_recovery(&mut rig);
+
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 1006 }]);
+    rig.tick(3_000);
+    rig.media.emit([CandidateEvent::Recovered {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(3_200);
+    rig.tick(11_000);
+    assert_eq!(
+        recorded_reattach_modes(&rig),
+        vec![VIDEO_OFFER_ONLY],
+        "Recovered during backoff without a frame must still request a video offer"
+    );
+
+    rig.media.emit([CandidateEvent::Reattached]);
+    rig.tick(11_100);
+    assert_ne!(
+        rig.phase(),
+        PlaybackPhase::Playing,
+        "frameless recovery + 1006 + Recovered during backoff must not reach Playing without a frame"
+    );
+    assert!(rig.player.check_invariants().is_empty());
+
+    rig.media.emit([CandidateEvent::FirstFrame]);
+    rig.tick(11_200);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    assert!(rig.player.check_invariants().is_empty());
+}
+
+/// Issue #159 item 1b sibling: `Interrupted { Video }` followed directly by a 1006 socket drop
+/// (no `Recovered` before the drop) and then `Recovered { Video }` during the backoff must
+/// still ask for a video offer and withhold `Playing` on `Reattached` until a frame arrives.
+#[test]
+fn interrupted_then_drop_then_recovered_in_backoff_waits_for_frame() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+
+    rig.media.emit([CandidateEvent::Interrupted {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(2_000);
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 1006 }]);
+    rig.tick(3_000);
+    rig.media.emit([CandidateEvent::Recovered {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(3_200);
+    rig.tick(11_000);
+    assert_eq!(
+        recorded_reattach_modes(&rig),
+        vec![VIDEO_OFFER_ONLY],
+        "Interrupted -> 1006 -> Recovered during backoff without a frame must request a video offer"
+    );
+
+    rig.media.emit([CandidateEvent::Reattached]);
+    rig.tick(11_100);
+    assert_ne!(
+        rig.phase(),
+        PlaybackPhase::Playing,
+        "Interrupted -> 1006 -> Recovered during backoff must not reach Playing without a frame"
+    );
+    assert!(rig.player.check_invariants().is_empty());
+
+    rig.media.emit([CandidateEvent::FirstFrame]);
+    rig.tick(11_200);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    assert!(rig.player.check_invariants().is_empty());
+}
+
+/// Issue #159 item 1b: `PeerConnected { Video }` arriving during the re-attach backoff clears
+/// `media_recovery_in_flight[Video]` just like `Recovered { Video }`, so it must not clear the
+/// video frame debt or allow `Reattached` without a frame to enter `Playing`.
+#[test]
+fn peer_connected_during_reattach_backoff_still_waits_for_frame() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+    enter_frameless_video_recovery(&mut rig);
+
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 1006 }]);
+    rig.tick(3_000);
+    rig.media.emit([CandidateEvent::PeerConnected {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(3_200);
+    rig.tick(11_000);
+    assert_eq!(
+        recorded_reattach_modes(&rig),
+        vec![VIDEO_OFFER_ONLY],
+        "PeerConnected during backoff without a frame must still request a video offer"
+    );
+
+    rig.media.emit([CandidateEvent::Reattached]);
+    rig.tick(11_100);
+    assert_ne!(
+        rig.phase(),
+        PlaybackPhase::Playing,
+        "frameless recovery + 1006 + PeerConnected during backoff must not reach Playing without a frame"
+    );
+    assert!(rig.player.check_invariants().is_empty());
+
+    rig.media.emit([CandidateEvent::FirstFrame]);
+    rig.tick(11_200);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    assert!(rig.player.check_invariants().is_empty());
+}
+
+/// Regression guard: GStreamer order (`Reattached` + `FirstFrame` together) returns to `Playing`
+/// and leaves no frame debt or recovery in flight for a subsequent `InPlace` re-attach.
+#[test]
+fn frameless_recovery_reattach_gst_order_plays_and_leaves_in_place_clean() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+    enter_frameless_video_recovery(&mut rig);
+
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 1006 }]);
+    rig.tick(3_000);
+    rig.tick(11_000);
+    assert_eq!(recorded_reattach_modes(&rig), vec![VIDEO_OFFER_ONLY]);
+
+    rig.media
+        .emit([CandidateEvent::Reattached, CandidateEvent::FirstFrame]);
+    rig.tick(11_100);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    assert!(rig.player.check_invariants().is_empty());
+
+    // Nothing left owed: a later drop is InPlace and Reattached alone plays.
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 1006 }]);
+    rig.tick(80_000);
+    rig.tick(100_000);
+    assert_eq!(
+        recorded_reattach_modes(&rig),
+        vec![VIDEO_OFFER_ONLY, ReattachMode::InPlace]
+    );
+    rig.media.emit([CandidateEvent::Reattached]);
+    rig.tick(100_100);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    assert!(rig.player.check_invariants().is_empty());
+}
+
+/// Regression guard: web order (`SignalingOpened` then `FirstFrame`, no `Reattached`) returns
+/// to `Playing` on `FirstFrame` and clears the frame debt for subsequent drops.
+#[test]
+fn frameless_recovery_reattach_web_order_plays_on_first_frame() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+    enter_frameless_video_recovery(&mut rig);
+
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 1006 }]);
+    rig.tick(3_000);
+    rig.tick(11_000);
+    assert_eq!(recorded_reattach_modes(&rig), vec![VIDEO_OFFER_ONLY]);
+
+    rig.media.emit([CandidateEvent::SignalingOpened]);
+    rig.tick(11_100);
+    assert_ne!(rig.phase(), PlaybackPhase::Playing);
+
+    rig.media.emit([CandidateEvent::FirstFrame]);
+    rig.tick(11_200);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    assert!(rig.player.check_invariants().is_empty());
+
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 1006 }]);
+    rig.tick(80_000);
+    rig.tick(100_000);
+    assert_eq!(
+        recorded_reattach_modes(&rig),
+        vec![VIDEO_OFFER_ONLY, ReattachMode::InPlace]
+    );
+}
+
+/// Regression guard: decoded frame metrics arriving across the re-attach window still allow
+/// the session to return to `Playing` cleanly without invariant violations.
+#[test]
+fn frameless_recovery_reattach_metrics_during_window_still_reaches_playing() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+    enter_frameless_video_recovery(&mut rig);
+
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 1006 }]);
+    rig.tick(3_000);
+    // During backoff:
+    rig.media.emit_metrics([metric(
+        MetricName::FramesDecoded,
+        MeasurementSource::CandidateInternal,
+        3_500,
+        1.0,
+    )]);
+    rig.tick(3_500);
+    rig.tick(11_000);
+    // After re-attach command, before Reattached:
+    rig.media.emit_metrics([metric(
+        MetricName::FramesDecoded,
+        MeasurementSource::CandidateInternal,
+        11_050,
+        1.0,
+    )]);
+    rig.tick(11_050);
+    rig.media.emit([CandidateEvent::Reattached]);
+    rig.media.emit_metrics([metric(
+        MetricName::FramesDecoded,
+        MeasurementSource::CandidateInternal,
+        11_100,
+        1.0,
+    )]);
+    rig.tick(11_100);
+    rig.media.emit([CandidateEvent::FirstFrame]);
+    rig.tick(11_200);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    assert!(rig.player.check_invariants().is_empty());
+}
+
+/// Regression guard: repeated 1006 drops while video owes a frame keep requesting a video offer
+/// on every replacement socket and still withhold `Playing` until `FirstFrame`.
+#[test]
+fn frameless_recovery_repeated_socket_drops_keep_requesting_video_offer() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+    enter_frameless_video_recovery(&mut rig);
+
+    let mut now = 3_000;
+    for _ in 0..4 {
+        rig.media
+            .emit([CandidateEvent::CloseObserved { code: 1006 }]);
+        rig.tick(now);
+        now += 9_000;
+        rig.tick(now);
+        assert_ne!(rig.phase(), PlaybackPhase::Playing);
+        assert!(rig.player.check_invariants().is_empty());
+    }
+    assert!(
+        recorded_reattach_modes(&rig)
+            .iter()
+            .all(|mode| *mode == VIDEO_OFFER_ONLY),
+        "{:?}",
+        recorded_reattach_modes(&rig)
+    );
+
+    rig.media.emit([CandidateEvent::Reattached]);
+    now += 100;
+    rig.tick(now);
+    assert_ne!(rig.phase(), PlaybackPhase::Playing);
+
+    rig.media.emit([CandidateEvent::FirstFrame]);
+    now += 100;
+    rig.tick(now);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    assert!(rig.player.check_invariants().is_empty());
+}
+
+/// Regression guard: an active audio interruption combined with a frameless video recovery
+/// requests offers for both peers on a 1006 drop and waits for `FirstFrame`.
+#[test]
+fn frameless_video_recovery_with_audio_interruption_requests_both_offers() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+    rig.media.emit([CandidateEvent::Interrupted {
+        peer: PeerConnection::Audio,
+    }]);
+    rig.tick(1_500);
+    enter_frameless_video_recovery(&mut rig);
+
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 1006 }]);
+    rig.tick(3_000);
+    rig.tick(11_000);
+    assert_eq!(
+        recorded_reattach_modes(&rig),
+        vec![ReattachMode::RequestOffers {
+            video: true,
+            audio: true,
+        }]
+    );
+
+    rig.media.emit([CandidateEvent::Reattached]);
+    rig.tick(11_100);
+    assert_ne!(rig.phase(), PlaybackPhase::Playing);
+
+    rig.media.emit([CandidateEvent::FirstFrame]);
+    rig.tick(11_200);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    assert!(rig.player.check_invariants().is_empty());
+}
+
+/// Regression guard: once audio recovers while video is still frameless, a 1006 drop asks only
+/// for a video offer.
+#[test]
+fn frameless_video_recovery_with_audio_recovered_requests_video_only() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+    rig.media.emit([CandidateEvent::Interrupted {
+        peer: PeerConnection::Audio,
+    }]);
+    rig.tick(1_500);
+    enter_frameless_video_recovery(&mut rig);
+    rig.media.emit([CandidateEvent::Recovered {
+        peer: PeerConnection::Audio,
+    }]);
+    rig.tick(2_600);
+
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 1006 }]);
+    rig.tick(3_000);
+    rig.tick(11_000);
+    assert_eq!(recorded_reattach_modes(&rig), vec![VIDEO_OFFER_ONLY]);
+    assert!(rig.player.check_invariants().is_empty());
+}
+
+/// Regression guard: a terminal 4410 (taken over) close while video owes a frame ends the
+/// session without minting or re-attaching.
+#[test]
+fn frameless_recovery_close_4410_is_terminal_and_never_reattaches() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+    enter_frameless_video_recovery(&mut rig);
+    let mints = rig.control.lock().unwrap().mints;
+
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 4410 }]);
+    rig.tick(3_000);
+    rig.tick(30_000);
+    assert_eq!(rig.phase(), PlaybackPhase::TakenOver);
+    assert_eq!(rig.control.lock().unwrap().mints, mints);
+    assert!(recorded_reattach_modes(&rig).is_empty());
+    assert!(rig.player.check_invariants().is_empty());
+}
+
+/// Regression guard: a 4500 close while video owes a frame re-attaches in place asking for a
+/// video offer and waits for `FirstFrame`.
+#[test]
+fn frameless_recovery_close_4500_reattaches_in_place_asking_for_video() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+    enter_frameless_video_recovery(&mut rig);
+
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 4500 }]);
+    rig.tick(3_000);
+    rig.tick(11_000);
+    assert_eq!(recorded_reattach_modes(&rig), vec![VIDEO_OFFER_ONLY]);
+
+    rig.media.emit([CandidateEvent::Reattached]);
+    rig.tick(11_100);
+    assert_ne!(rig.phase(), PlaybackPhase::Playing);
+
+    rig.media.emit([CandidateEvent::FirstFrame]);
+    rig.tick(11_200);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    assert!(rig.player.check_invariants().is_empty());
+}
+
+/// Regression guard: a 4401 close while video owes a frame escalates to a full drop asking for
+/// both peers (`REQUEST_ALL`).
+#[test]
+fn frameless_recovery_close_4401_falls_back_to_full_drop_request_all() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+    enter_frameless_video_recovery(&mut rig);
+
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 4401 }]);
+    rig.tick(3_000);
+    rig.tick(11_000);
+    assert_eq!(
+        recorded_reattach_modes(&rig),
+        vec![ReattachMode::REQUEST_ALL]
+    );
+
+    rig.media.emit([CandidateEvent::FirstFrame]);
+    rig.tick(11_200);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    assert!(rig.player.check_invariants().is_empty());
+}
+
+/// Regression guard: detaching while video owes a frame (either in `Reconnecting` or during
+/// `Reattaching`) clears the frame debt so a rejoined session does not inherit it.
+#[test]
+fn frameless_recovery_detach_and_rejoin_clears_frame_debt() {
+    for during_reattach in [false, true] {
+        let mut control = running_control();
+        control.listed = vec![record(ServerSessionState::Running)];
+        for _ in 0..8 {
+            control
+                .sessions
+                .push_back(Ok(record(ServerSessionState::Running)));
+        }
+        let mut rig = Rig::signed_in(control);
+        rig.play();
+        enter_frameless_video_recovery(&mut rig);
+        if during_reattach {
+            rig.media
+                .emit([CandidateEvent::CloseObserved { code: 1006 }]);
+            rig.tick(3_000);
+        }
+
+        let state = rig.player.dispatch(PlayerAction::Detach);
+        assert!(state.session.is_none());
+        rig.tick(20_000);
+        rig.player.dispatch(PlayerAction::DiscoverSessions);
+        rig.player.dispatch(PlayerAction::RejoinTo(session_id()));
+        rig.tick(20_100);
+        rig.media.emit_playing();
+        rig.tick(21_000);
+        assert_eq!(
+            rig.phase(),
+            PlaybackPhase::Playing,
+            "during_reattach={during_reattach}"
+        );
+        assert!(rig.player.check_invariants().is_empty());
+
+        // Frame debt must not leak into the rejoined attach.
+        rig.media
+            .emit([CandidateEvent::CloseObserved { code: 1006 }]);
+        rig.tick(22_000);
+        rig.tick(40_000);
+        let modes = recorded_reattach_modes(&rig);
+        assert_eq!(
+            modes.last(),
+            Some(&ReattachMode::InPlace),
+            "during_reattach={during_reattach} modes={modes:?}"
+        );
+        rig.media.emit([CandidateEvent::Reattached]);
+        rig.tick(40_100);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing);
+        assert!(rig.player.check_invariants().is_empty());
+    }
 }
