@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import io
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr
@@ -16,6 +17,8 @@ SCRIPT_PATH = REPO_ROOT / "scripts" / "release" / "check-third-party-notices.py"
 spec = importlib.util.spec_from_file_location("check_third_party_notices", SCRIPT_PATH)
 assert spec is not None and spec.loader is not None
 mod = importlib.util.module_from_spec(spec)
+# Registered before it runs: on Python 3.14 a @dataclass looks its module up in sys.modules.
+sys.modules[spec.name] = mod
 spec.loader.exec_module(mod)
 
 SEP = "=" * 80
