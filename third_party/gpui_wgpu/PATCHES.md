@@ -1,5 +1,10 @@
 # Local patches on top of zed v1.9.0
 
+> **Upstream fork history:** Copied from `pierreaubert/sotf-3rdparties` at
+> `233ef4e2dccd42e50ed1d5d63c729cbfe8506722` (`gpui/crates/gpui_wgpu/PATCHES.md`). This records the
+> upstream fork's patches on top of Zed, not Photon's. For Photon's local changes (G1–G3), see
+> [`PHOTON.md`](PHOTON.md).
+
 This vendored `gpui_wgpu` crate carries the following local delta. Keep this
 file current when refreshing the upstream renderer.
 
