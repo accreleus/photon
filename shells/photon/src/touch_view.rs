@@ -13,7 +13,7 @@
 //! synthesised for it. A contact the model does not claim (the HUD is summoned and the touch is
 //! on the picture) falls through to the mouse events gpui-ios makes of it.
 
-use gpui::{canvas, div, prelude::*, px, AnyElement, Edges, FontWeight, MouseButton, Pixels};
+use gpui::{canvas, div, prelude::*, px, AnyElement, App, Edges, FontWeight, Pixels};
 
 use super::TouchActions;
 use crate::model::platform::Rect;
@@ -35,7 +35,12 @@ pub(super) fn origin(touch: &TouchView, safe: Edges<Pixels>) -> (f64, f64) {
 
 /// The touch layer, laid over the whole session region (above the picture, below the HUD).
 /// `safe`: the safe area's insets.
-pub(super) fn layer(touch: &TouchView, actions: &TouchActions, safe: Edges<Pixels>) -> AnyElement {
+pub(super) fn layer(
+    touch: &TouchView,
+    actions: &TouchActions,
+    safe: Edges<Pixels>,
+    cx: &mut App,
+) -> AnyElement {
     let origin = origin(touch, safe);
     let report = actions.area.clone();
     let contact = |phase: Phase| {
@@ -89,14 +94,14 @@ pub(super) fn layer(touch: &TouchView, actions: &TouchActions, safe: Edges<Pixel
     }
     if let Some(pad) = &touch.pad {
         for placed in &pad.layout.controls {
-            root = root.child(control(placed, Some(pad), origin));
+            root = root.child(control(placed, Some(pad), origin, cx));
         }
     }
     if let Some(summon) = &touch.summon {
-        root = root.child(control(summon, None, origin));
+        root = root.child(control(summon, None, origin, cx));
     }
     if touch.summoned {
-        root = root.child(toggles(touch, actions, safe));
+        root = root.child(toggles(touch, actions, safe, cx));
     }
     root.into_any_element()
 }
@@ -120,6 +125,7 @@ fn control(
     placed: &Placed,
     pad: Option<&PadView>,
     origin: (f64, f64),
+    cx: &mut App,
 ) -> gpui::Stateful<gpui::Div> {
     let held = pad.is_some_and(|pad| pad.held.contains(&placed.control));
     let face = face_colours(placed.control);
@@ -220,18 +226,24 @@ fn control(
         }
     };
     // VoiceOver reads each control by name (the d-pad's arms, the sticks and the glyphs have no
-    // label), over its whole target.
-    at(placed.bounds(), origin)
+    // label), over its whole target. Contacts are claimed by the parent `session.touch` layer's
+    // direct multi-touch pointer handlers rather than GPUI focus or click handlers.
+    let body = at(placed.bounds(), origin)
         .flex()
         .items_center()
         .justify_center()
-        .child(drawn)
-        .id(gpui::SharedString::from(format!(
-            "session.touch.{}",
-            placed.control.key()
-        )))
-        .role(gpui::Role::Button)
-        .aria_label(placed.control.name())
+        .child(drawn);
+    super::kit::pressable(
+        body,
+        gpui::SharedString::from(format!("session.touch.{}", placed.control.key())),
+        super::kit::PressA11y::button(placed.control.name()).native_only(),
+        None,
+        super::kit::PressPolicy::default()
+            .tab(super::kit::TabPolicy::None)
+            .pointer(super::kit::PointerPolicy::None)
+            .cursor_pointer(false),
+        cx,
+    )
 }
 
 /// A face button's colours (ink, outline, held fill): A green, B red, X blue, Y yellow, as on the
@@ -316,12 +328,14 @@ fn dpad(placed: &Placed, pad: Option<&PadView>, body: gpui::Div) -> gpui::Div {
 /// one with it on the trailing edge. The on-screen controls (Auto, On, Off), and (a phone held
 /// upright, not half folded) the split layout. Each on a dark scrim (glass that Reduce
 /// Transparency makes opaque), so its ink reads over a bright picture.
-fn toggles(touch: &TouchView, actions: &TouchActions, safe: Edges<Pixels>) -> gpui::Div {
-    let pill = |id: &'static str, label: String, on: bool, press: super::Cb| {
-        div()
-            .id(id)
-            .role(gpui::Role::Button)
-            .aria_label(label.clone())
+fn toggles(
+    touch: &TouchView,
+    actions: &TouchActions,
+    safe: Edges<Pixels>,
+    cx: &mut App,
+) -> gpui::Div {
+    let pill = |id: &'static str, label: String, on: bool, press: super::Cb, cx: &mut App| {
+        let body = div()
             .min_h(len(tokens::TOUCH_TOGGLE_H))
             .px(len(tokens::TOUCH_TOGGLE_PAD))
             .flex()
@@ -341,11 +355,18 @@ fn toggles(touch: &TouchView, actions: &TouchActions, safe: Edges<Pixels>) -> gp
             .text_color(color(tokens::TOUCH_TOGGLE_INK))
             .text_size(text_len(tokens::T_SM))
             .font_weight(FontWeight::SEMIBOLD)
-            .child(label)
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                press(window, cx);
-                cx.stop_propagation();
-            })
+            .child(label.clone());
+        super::kit::pressable(
+            body,
+            id,
+            super::kit::PressA11y::button(label).native_only(),
+            Some(press),
+            super::kit::PressPolicy::default()
+                .tab(super::kit::TabPolicy::None)
+                .pointer(super::kit::PointerPolicy::MouseDownStopPropagation)
+                .cursor_pointer(false),
+            cx,
+        )
     };
     let choice = touch.prefs.pad;
     let inset = len(tokens::TOUCH_TOGGLE_INSET);
@@ -364,6 +385,7 @@ fn toggles(touch: &TouchView, actions: &TouchActions, safe: Edges<Pixels>) -> gp
             format!("Controls: {}", choice.label()),
             touch.pad_on,
             actions.toggle_pad.clone(),
+            cx,
         ));
     if touch.can_split {
         row = row.child(pill(
@@ -371,6 +393,7 @@ fn toggles(touch: &TouchView, actions: &TouchActions, safe: Edges<Pixels>) -> gp
             "Split: stream on top".to_owned(),
             touch.prefs.split || touch.split.is_some(),
             actions.toggle_split.clone(),
+            cx,
         ));
     }
     row

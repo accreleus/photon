@@ -16,8 +16,6 @@ use gpui::{
     div, img, linear_color_stop, linear_gradient, prelude::*, px, Animation, AnimationExt as _,
     AnyElement, App, FontWeight, ImageSource, ObjectFit, SharedString,
 };
-use gpui_ui_kit::accessibility::apply_native_accessibility;
-use gpui_ui_kit::{AccessibilityExt as _, AccessibilityNode, AriaProps, AriaRole, AriaState};
 use gpui_ui_kit::{Button, EmptyState, Input};
 
 use super::{
@@ -160,43 +158,18 @@ pub(super) fn control_expanded(
     cx: &mut App,
 ) -> gpui::Stateful<gpui::Div> {
     let id = SharedString::from(id.to_owned());
-    let props = AriaProps::with_role(AriaRole::Button)
-        .maybe_state(!enabled, AriaState::Disabled)
-        .maybe_state(selected, AriaState::Selected(true))
-        .maybe_state(
-            expanded.is_some(),
-            AriaState::Expanded(expanded.unwrap_or(false)),
-        );
-    cx.register_accessible(AccessibilityNode {
-        element_id: id.clone().into(),
-        label: label.to_owned().into(),
-        props: props.clone(),
-    });
-    let mut item = div().id(id.clone()).child(content);
-    if enabled {
-        let handle = Button::focus_handle_for(id.clone(), cx).tab_stop(true);
-        let activate = Rc::clone(&ui.actions.activate);
-        let click_id = id.clone();
-        let key_id = id.clone();
-        let key_activate = Rc::clone(&ui.actions.activate);
-        item = item
-            .track_focus_element(&handle)
-            .cursor_pointer()
-            .on_click(move |_, window, cx| activate(&click_id, window, cx))
-            .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
-                let modifiers = &event.keystroke.modifiers;
-                match event.keystroke.key.as_str() {
-                    // A modified Return (⌘Return: a tile's Play) is the caller's own key.
-                    "enter" if modifiers.platform || modifiers.control => return,
-                    "enter" | "space" => key_activate(&key_id, window, cx),
-                    "tab" if event.keystroke.modifiers.shift => window.focus_prev(cx),
-                    "tab" => window.focus_next(cx),
-                    _ => return,
-                }
-                cx.stop_propagation();
-            });
-    }
-    apply_native_accessibility(item, label.to_owned(), &props).accessibility_id(id)
+    super::kit::pressable(
+        div().child(content),
+        id.clone(),
+        super::kit::PressA11y::button(label.to_owned())
+            .selected(selected)
+            .expanded(expanded),
+        Some(super::kit::activate_cb(id, ui)),
+        super::kit::PressPolicy::default()
+            .enabled(enabled)
+            .enter(super::kit::EnterPolicy::PlainOnly),
+        cx,
+    )
 }
 
 /// The beam's ring round `child`, drawn while the ring is on `id` (as `screens::ring`, with the
@@ -526,15 +499,6 @@ fn heart(item: &AppRow, lit: bool, ui: &Ui, cx: &mut App) -> gpui::Stateful<gpui
     } else {
         format!("Add {} to favourites", item.name)
     };
-    let props = AriaProps::with_role(AriaRole::Button)
-        .maybe_state(item.favourite, AriaState::Pressed(true));
-    cx.register_accessible(AccessibilityNode {
-        element_id: id.clone().into(),
-        label: label.clone().into(),
-        props: props.clone(),
-    });
-    let activate = Rc::clone(&ui.actions.activate);
-    let click_id = id.clone();
     let glyph = div()
         .size(len(metrics::TILE_PLAY_GLYPH))
         .rounded_full()
@@ -553,11 +517,9 @@ fn heart(item: &AppRow, lit: bool, ui: &Ui, cx: &mut App) -> gpui::Stateful<gpui
         }))
         .child(if item.favourite { "♥" } else { "♡" });
     let button = div()
-        .id(id.clone())
         .absolute()
         .top(len(metrics::TILE_CHROME_INSET))
         .right(len(metrics::TILE_CHROME_INSET))
-        .cursor_pointer()
         .when(!item.favourite, |button| {
             button
                 .opacity(if lit { metrics::HEART_OFF_OPACITY } else { 0.0 })
@@ -565,13 +527,18 @@ fn heart(item: &AppRow, lit: bool, ui: &Ui, cx: &mut App) -> gpui::Stateful<gpui
                     style.opacity(metrics::HEART_OFF_OPACITY)
                 })
         })
-        .hover_pointer(|style| style.opacity(1.0))
-        .on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            activate(&click_id, window, cx);
-        })
         .child(glyph);
-    apply_native_accessibility(button, label, &props).accessibility_id(id)
+    super::kit::pressable(
+        button,
+        id.clone(),
+        super::kit::PressA11y::button(label).pressed(item.favourite),
+        Some(super::kit::activate_cb(id, ui)),
+        super::kit::PressPolicy::default()
+            .tab(super::kit::TabPolicy::None)
+            .pointer(super::kit::PointerPolicy::ClickStopPropagation)
+            .hover(|style| style.opacity(1.0)),
+        cx,
+    )
 }
 
 /// The Play disc centred on a cover (`.lib-tile-play`; owner review 2026-11-25: hovering the art
@@ -589,17 +556,8 @@ pub(super) fn cover_play(
 ) -> gpui::Stateful<gpui::Div> {
     let id = SharedString::from(id);
     let label = format!("Play {name}");
-    let props = AriaProps::with_role(AriaRole::Button);
-    cx.register_accessible(AccessibilityNode {
-        element_id: id.clone().into(),
-        label: label.clone().into(),
-        props: props.clone(),
-    });
-    let activate = Rc::clone(&ui.actions.activate);
-    let click_id = id.clone();
     let size = metrics::TILE_PLAY_SIZE;
     let button = div()
-        .id(id.clone())
         .absolute()
         .top(len(theme::centred_at(height, metrics::TILE_PLAY_AT, size)))
         .left(len(theme::centred(width, size)))
@@ -613,15 +571,19 @@ pub(super) fn cover_play(
         .text_color(color(tokens::PLAY_INK))
         .text_size(text_len(tokens::T_LG))
         .elevation_md()
-        .cursor_pointer()
         .opacity(if lit { 1.0 } else { 0.0 })
         .group_hover(group, |style| style.opacity(1.0))
-        .on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            activate(&click_id, window, cx);
-        })
         .child("▶");
-    apply_native_accessibility(button, label, &props).accessibility_id(id)
+    super::kit::pressable(
+        button,
+        id.clone(),
+        super::kit::PressA11y::button(label),
+        Some(super::kit::activate_cb(id, ui)),
+        super::kit::PressPolicy::default()
+            .tab(super::kit::TabPolicy::None)
+            .pointer(super::kit::PointerPolicy::ClickStopPropagation),
+        cx,
+    )
 }
 
 /// What sits on a cover besides Play (owner review 2026-11-25: the art carries its own title, so

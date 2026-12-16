@@ -162,36 +162,15 @@ fn alerts(alerts: &[Alert], at_bottom: bool, ui: &Ui, cx: &mut App) -> gpui::Sta
 /// click or tap, or a keyboard's Tab to it and Enter or Space, puts it away, as the HUD's own
 /// buttons are pressed (`icon_button`), in the beam's ring while focused.
 fn dismiss_target(card: gpui::Div, ui: &Ui, cx: &mut App) -> gpui::Div {
-    use gpui_ui_kit::accessibility::apply_native_accessibility;
-    use gpui_ui_kit::{AccessibilityExt as _, AccessibilityNode, AriaProps, AriaRole, Button};
     let id = elements::HUD_ALERT_DISMISS;
-    let shared = SharedString::from(id);
-    let name = "Dismiss the alert";
-    let props = AriaProps::with_role(AriaRole::Button);
-    cx.register_accessible(AccessibilityNode {
-        element_id: shared.clone().into(),
-        label: name.into(),
-        props: props.clone(),
-    });
-    let press = activate(ui, id);
-    let key_press = Rc::clone(&press);
-    let handle = Button::focus_handle_for(shared.clone(), cx).tab_stop(true);
-    let body = card
-        .id(shared.clone())
-        .track_focus_element(&handle)
-        .cursor_pointer()
-        .on_click(move |_, window, cx| press(window, cx))
-        .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
-            match event.keystroke.key.as_str() {
-                "enter" => key_press(window, cx),
-                "space" if !remote_space() => key_press(window, cx),
-                "tab" if event.keystroke.modifiers.shift => window.focus_prev(cx),
-                "tab" => window.focus_next(cx),
-                _ => return,
-            }
-            cx.stop_propagation();
-        });
-    let body = apply_native_accessibility(body, name.to_owned(), &props).accessibility_id(shared);
+    let body = super::kit::pressable(
+        card,
+        id,
+        super::kit::PressA11y::button("Dismiss the alert"),
+        Some(activate(ui, id)),
+        super::kit::PressPolicy::default().space(super::kit::SpacePolicy::hud()),
+        cx,
+    );
     ringed(id, tokens::R_PANEL, ui, body)
 }
 
@@ -783,10 +762,6 @@ fn icon_button(
     ui: &Ui,
     cx: &mut App,
 ) -> gpui::Div {
-    use gpui_ui_kit::accessibility::apply_native_accessibility;
-    use gpui_ui_kit::{
-        AccessibilityExt as _, AccessibilityNode, AriaProps, AriaRole, AriaState, Button,
-    };
     let enabled = !look.disabled;
     let ink = if look.selected {
         tokens::TEXT
@@ -794,17 +769,8 @@ fn icon_button(
         tokens::TEXT_2
     };
     crate::theme::record_ink(id, ink);
-    let shared = SharedString::from(id.to_owned());
     // The accessible name carries the shortcut the tooltip shows.
     let name = accessible_name(label, tip);
-    let props = AriaProps::with_role(AriaRole::Button)
-        .maybe_state(!enabled, AriaState::Disabled)
-        .maybe_state(look.selected, AriaState::Selected(true));
-    cx.register_accessible(AccessibilityNode {
-        element_id: shared.clone().into(),
-        label: name.clone().into(),
-        props: props.clone(),
-    });
     // The pill as drawn; on a touch form the button around it is a finger's target (44 pt,
     // `theme::touch_target`) and lends the bar's depth nothing: it reaches past the bar's line
     // equally above and below, so the HUD keeps the depth the model gives it (`room::hud_depth`).
@@ -818,8 +784,7 @@ fn icon_button(
         .when(look.selected, |pill| pill.bg(color(tokens::SURF_CONTROL)))
         .child(theme::glyph(glyph, m::ICON, m::ICON_STROKE, ink));
     let target = theme::touch_target(ui.form).map(|target| target.max(m::ICON_BUTTON));
-    let mut body = div()
-        .id(shared.clone())
+    let body = div()
         .flex()
         .flex_none()
         .items_center()
@@ -832,41 +797,24 @@ fn icon_button(
             None => body.size(len(m::ICON_BUTTON)),
         })
         .when(!enabled, |body| body.opacity(metrics::DISABLED_OPACITY))
-        .child(pill)
-        // A tooltip only where a pointer hovers: on touch a tap counts as a hover that never
-        // leaves, so the tip would stay open over the picture.
-        .when(theme::has_pointer(ui.form), |body| {
-            body.tooltip(move |_, cx| cx.new(|_| Tip(SharedString::from(tip))).into())
-        });
-    if enabled {
-        let handle = Button::focus_handle_for(shared.clone(), cx).tab_stop(true);
-        let key_press = Rc::clone(&press);
-        body = body
-            .track_focus_element(&handle)
-            .cursor_pointer()
-            .hover_pointer(move |style| style.bg(color(tokens::GLASS_CONTROL)))
-            .on_click(move |_, window, cx| press(window, cx))
-            .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
-                match event.keystroke.key.as_str() {
-                    "enter" => key_press(window, cx),
-                    // Space presses the control, unless it is a remote's Play/Pause, which
-                    // closes the HUD (`keys::session_menu_keys`).
-                    "space" if !remote_space() => key_press(window, cx),
-                    "tab" if event.keystroke.modifiers.shift => window.focus_prev(cx),
-                    "tab" => window.focus_next(cx),
-                    _ => return,
-                }
-                cx.stop_propagation();
-            });
-    }
-    let body = apply_native_accessibility(body, name, &props).accessibility_id(shared);
+        .child(pill);
+    let body = super::kit::pressable(
+        body,
+        SharedString::from(id.to_owned()),
+        super::kit::PressA11y::button(name).selected(look.selected),
+        Some(press),
+        super::kit::PressPolicy::default()
+            .enabled(enabled)
+            .space(super::kit::SpacePolicy::hud())
+            .hover(|style| style.bg(color(tokens::GLASS_CONTROL))),
+        cx,
+    )
+    // A tooltip only where a pointer hovers: on touch a tap counts as a hover that never
+    // leaves, so the tip would stay open over the picture.
+    .when(theme::has_pointer(ui.form), |body| {
+        body.tooltip(move |_, cx| cx.new(|_| Tip(SharedString::from(tip))).into())
+    });
     ringed(id, tokens::R_PILL, ui, body)
-}
-
-/// Whether Space is this platform's remote Play/Pause, bound to summoning and closing the HUD.
-fn remote_space() -> bool {
-    use crate::platform::keys::{session_menu_keys, Os};
-    session_menu_keys(Os::current()).contains(&"space")
 }
 
 /// The microphone control's words: the switch on its way, else core's state.

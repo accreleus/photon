@@ -35,7 +35,6 @@ use crate::elements;
 use crate::model::nav::{Destination, Route};
 use crate::model::spatial::Direction;
 use crate::platform::keys::{self, Chord, Os};
-use crate::theme::PointerHover as _;
 use crate::theme::{self, color, len, metrics, text_len, tokens};
 
 #[path = "account_view.rs"]
@@ -3374,17 +3373,7 @@ fn strip_item(
     cx: &mut App,
 ) -> gpui::Div {
     use gpui::FontWeight;
-    use gpui_ui_kit::accessibility::apply_native_accessibility;
-    use gpui_ui_kit::AriaState;
 
-    let props = AriaProps::with_role(AriaRole::Button)
-        .maybe_state(!enabled, AriaState::Disabled)
-        .maybe_state(selected, AriaState::Selected(true));
-    cx.register_accessible(AccessibilityNode {
-        element_id: id.into(),
-        label: label.into(),
-        props: props.clone(),
-    });
     let text = if selected {
         tokens::TEXT
     } else if !enabled {
@@ -3393,8 +3382,7 @@ fn strip_item(
         tokens::TEXT_3
     };
     crate::theme::record_ink(id, text);
-    let mut item = div()
-        .id(id)
+    let item = div()
         .flex()
         .items_center()
         .gap(len(tokens::S2))
@@ -3415,31 +3403,22 @@ fn strip_item(
         .when(selected, |item| {
             item.child(theme::beam_underline(ui.beam()))
         });
-    if enabled {
-        let handle = Button::focus_handle_for(id, cx).tab_stop(true);
-        let click = Rc::clone(&on_click);
-        item = item
-            .track_focus_element(&handle)
-            .cursor_pointer()
-            .when(!selected, |item| {
-                item.hover_pointer(move |style| {
-                    style
-                        .bg(color(tokens::GLASS_CONTROL))
-                        .text_color(color(tokens::TEXT))
-                })
-            })
-            .on_click(move |_, window, cx| click(window, cx))
-            .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
-                match event.keystroke.key.as_str() {
-                    "enter" | "space" => on_click(window, cx),
-                    "tab" if event.keystroke.modifiers.shift => window.focus_prev(cx),
-                    "tab" => window.focus_next(cx),
-                    _ => return,
-                }
-                cx.stop_propagation();
-            });
+    let mut policy = kit::PressPolicy::default().enabled(enabled);
+    if !selected {
+        policy = policy.hover(|style| {
+            style
+                .bg(color(tokens::GLASS_CONTROL))
+                .text_color(color(tokens::TEXT))
+        });
     }
-    let item = apply_native_accessibility(item, label, &props).accessibility_id(id);
+    let item = kit::pressable(
+        item,
+        id,
+        kit::PressA11y::button(label).selected(selected),
+        Some(on_click),
+        policy,
+        cx,
+    );
     ring(id, ui, item)
 }
 
@@ -4606,7 +4585,9 @@ fn session(screen: &Session, ui: &Ui, cx: &mut App) -> AnyElement {
         )
         // Touch (phones and tablets): the on-screen pad and direct touch, under the HUD.
         .children(screen.touch.as_ref().zip(actions.touch.as_ref()).map(
-            |(touch, touch_actions)| touch_view::layer(touch, touch_actions, ui.chrome.safe_area),
+            |(touch, touch_actions)| {
+                touch_view::layer(touch, touch_actions, ui.chrome.safe_area, cx)
+            },
         ))
         // What is drawn over the picture: the HUD and its alerts, and the release chord. In a
         // desktop window the picture's edges are the window's; elsewhere the picture fills the
