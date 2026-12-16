@@ -1,16 +1,19 @@
-//! The launch presentation's pure leaves and launch-following state machine (U7, U9): what a
-//! launch asks core for ([`LaunchChoice`]), the placeholder session shown from Play until core
-//! publishes one ([`pending_session`]), whether core has answered a launch with its end
-//! ([`launch_answered`]), the toast or failure card an ended launch shows ([`ending`], [`Ending`],
-//! [`HeldCard`], [`ShownToast`]), the toast for a Play the shell refused itself
-//! ([`play_refused_toast`]), the display name of an app in the library ([`app_name`]), and the
+//! The launch presentation's pure leaves, launch-following state machine, and held card/toast
+//! owner (U7, U9): what a launch asks core for ([`LaunchChoice`]), the placeholder session shown
+//! from Play until core publishes one ([`pending_session`]), whether core has answered a launch
+//! with its end ([`launch_answered`]), the toast or failure card an ended launch shows
+//! ([`ending`], [`Ending`], [`HeldCard`], [`ShownToast`]), the toast for a Play the shell refused
+//! itself ([`play_refused_toast`]), the display name of an app in the library ([`app_name`]), the
 //! launch-following state machine ([`Follow`], [`FollowState`], [`FollowPress`], [`FollowUpdate`],
-//! [`CancelPlan`]). Pure, GPUI-free and unit-tested (`launch_tests.rs`).
+//! [`CancelPlan`]), and the owner that coordinates the followed launch with any held card, shown
+//! toast, shell-refused toast, and represented problem ([`Launches`], [`LoadingUpdate`], [`Exit`],
+//! [`CardBack`], [`TakeBack`], [`ToastDismiss`], [`ToastActionPlan`]). Pure, GPUI-free and
+//! unit-tested (`launch_tests.rs`).
 
 use uuid::Uuid;
 
-use super::lifecycle::rejoin_expired;
-use super::loader::{self, Failure, Loader, LoaderView, Toast, ToastVariant};
+use super::lifecycle::{rejoin_expired, CARD_ARM_MS};
+use super::loader::{self, Failure, Loader, LoaderView, Toast, ToastAction, ToastVariant};
 use super::CardKind;
 use crate::player::{
     ActiveSession, LaunchProgress, LibraryState, PlaybackPhase, PlayerAction, PlayerCodec,
@@ -645,6 +648,602 @@ impl<O> Follow<O> {
         };
         self.view = None;
         true
+    }
+}
+
+// --- the held card, toast and launch owner -------------------------------------------------------
+
+/// What one refresh of [`Launches::follow`] reports back to the shell.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LoadingUpdate {
+    /// Whether what the loader, the card, or the toast shows changed.
+    pub changed: bool,
+    /// The toast or failure card newly held when the followed launch ended.
+    pub held: Option<Ending>,
+    /// Whether a cancelled launch just finished winding down (a queued Play may go now).
+    pub wound_down: bool,
+    /// Whether an expired toast's represented problem is still core's problem (dispatch
+    /// [`PlayerAction::DismissProblem`]).
+    pub dismiss_problem: bool,
+}
+
+/// Where leaving a held failure card goes ([`Launches::card_back`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exit {
+    /// Return to `app_id`'s game page with Play focused (`Failure`, `RejoinExpired`).
+    ReturnToGame(Uuid),
+    /// A lifecycle card's own way out: Leave (`TakenOver` -> Home) or Back to library
+    /// (`HostLost` -> Library).
+    Leave(CardKind),
+}
+
+/// The outcome of leaving a held failure card ([`Launches::card_back`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CardBack {
+    /// Where the shell should navigate.
+    pub exit: Exit,
+    /// Whether the shell should dispatch [`PlayerAction::DismissProblem`].
+    pub dismiss_problem: bool,
+}
+
+/// The outcome of beginning a take-back from a taken-over card ([`Launches::take_back`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TakeBack {
+    /// The session to resume via `ReattachTo`.
+    pub session_id: Uuid,
+    /// The app of that session.
+    pub app_id: Uuid,
+    /// The card removed, to pass to [`Launches::restore_card`] if the launch guard refuses.
+    pub card: HeldCard,
+    /// Whether the shell should dispatch [`PlayerAction::DismissProblem`].
+    pub dismiss_problem: bool,
+}
+
+/// What dismissing a toast ([`Launches::toast_dismiss`]) dismissed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToastDismiss {
+    /// Whether a held launch toast or a shell-refused Play toast was dismissed.
+    pub dismissed: bool,
+    /// Whether the shell should dispatch [`PlayerAction::DismissProblem`] (only when a held
+    /// launch toast was dismissed and core's problem still matches `represented`).
+    pub dismiss_problem: bool,
+}
+
+/// What acting on the held toast ([`Launches::toast_action`]) asks the shell to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToastActionPlan {
+    /// Try the refused launch again through the launch guard. The toast has been removed while
+    /// `represented` is kept: call [`Launches::toast_retry_succeeded`] if the guard accepts it,
+    /// or [`Launches::restore_toast`] with `toast` if the guard refuses it.
+    TryAgain {
+        app_id: Uuid,
+        choice: LaunchChoice,
+        toast: ShownToast,
+    },
+    /// Dismissed the toast and go to Home for the running session named by `session_id` (if any).
+    OpenSession {
+        session_id: Option<Uuid>,
+        /// Whether the shell should dispatch [`PlayerAction::DismissProblem`].
+        dismiss_problem: bool,
+    },
+}
+
+/// The launch presentation owner (U7, U9): owns the followed launch, any held failure card, any
+/// shown refusal toast, any shell-refused Play toast, the player's problem currently represented
+/// by a card or toast, and the per-launch phrase seed counter.
+///
+/// `O` is the opaque shell origin payload carried through [`Follow`].
+#[derive(Debug, Clone)]
+pub struct Launches<O> {
+    following: Option<Follow<O>>,
+    card: Option<HeldCard>,
+    toast: Option<ShownToast>,
+    /// A tile's Play the shell refused itself (a launch already out, no runtime): said over the
+    /// frame until dismissed.
+    refused: Option<Toast>,
+    /// The player's problem the toast or the card says (the frame's banner does not repeat it);
+    /// dismissed in core once the toast goes or the card is left while core still holds it.
+    represented: Option<PlayerProblem>,
+    /// A loader's phrases differ launch to launch; XORed with the shell's base seed.
+    launches: u64,
+}
+
+impl<O> Default for Launches<O> {
+    fn default() -> Self {
+        Self {
+            following: None,
+            card: None,
+            toast: None,
+            refused: None,
+            represented: None,
+            launches: 0,
+        }
+    }
+}
+
+impl<O> Launches<O> {
+    pub fn following(&self) -> Option<&Follow<O>> {
+        self.following.as_ref()
+    }
+
+    pub fn card(&self) -> Option<&HeldCard> {
+        self.card.as_ref()
+    }
+
+    pub fn toast(&self) -> Option<&ShownToast> {
+        self.toast.as_ref()
+    }
+
+    pub fn refused(&self) -> Option<&Toast> {
+        self.refused.as_ref()
+    }
+
+    /// The loader is on screen (a launch followed, not revealed, not cancelled).
+    pub fn loader_up(&self) -> bool {
+        self.following.as_ref().is_some_and(Follow::loader_up)
+    }
+
+    /// The session on screen is being cancelled: the frame shows instead.
+    pub fn cancelling(&self, session: &ActiveSession) -> bool {
+        self.following.as_ref().is_some_and(|following| {
+            following.is_cancelled() && following.app_id() == session.app_id
+        })
+    }
+
+    /// The handoff's fade is under way for `app_id`'s session.
+    pub fn handoff_shown(&self, app_id: Uuid) -> bool {
+        self.following
+            .as_ref()
+            .is_some_and(|following| following.app_id() == app_id && following.handoff_active())
+    }
+
+    /// Still covered by the launch loader (holds the host's stream audio).
+    pub fn covers_launch(&self) -> bool {
+        self.following.as_ref().is_some_and(Follow::covers_launch)
+    }
+
+    /// The followed launch's loader view when it is for `app_id`.
+    pub fn loader_view_for(&self, app_id: Uuid) -> Option<&LoaderView> {
+        self.following
+            .as_ref()
+            .filter(|following| following.app_id() == app_id)
+            .and_then(Follow::view)
+    }
+
+    /// The loader's step times for the followed launch (ms after Play).
+    pub fn loader_steps(&self) -> Option<(Uuid, [Option<u64>; loader::STEP_COUNT])> {
+        let following = self.following.as_ref()?;
+        Some((following.app_id(), following.step_times()))
+    }
+
+    /// Whether the frame's banner should leave out `problem` because a toast or card represents it.
+    pub fn problem_represented(&self, problem: &PlayerProblem) -> bool {
+        self.represented.as_ref() == Some(problem)
+    }
+
+    /// The seed the next launch's loader takes (its phrases differ launch to launch).
+    pub fn next_loader_seed(&self, base_seed: u64) -> u64 {
+        base_seed ^ (self.launches + 1)
+    }
+
+    /// The held card's details text, as Copy details puts them on the clipboard.
+    pub fn failure_details(&self, state: &PlayerState) -> Option<String> {
+        let card = self.card.as_ref()?;
+        let name = app_name(state, card.app_id);
+        let id = card.session_id.map(|id| id.to_string());
+        Some(card.failure.details_text(&name, id.as_deref()))
+    }
+
+    /// What the followed launch's end shows before the next [`Self::follow`] takes it in.
+    pub fn following_ending(
+        &self,
+        state: &PlayerState,
+        publishes: u64,
+        rejoin_failed: impl FnOnce(Option<Uuid>, bool) -> bool,
+    ) -> Option<Ending> {
+        let following = self.following.as_ref().filter(|following| {
+            !following.is_cancelled()
+                && (following.is_bound() || following.answered(state, publishes))
+        })?;
+        let ended = state
+            .session
+            .as_ref()
+            .is_none_or(|session| session.phase.is_terminal());
+        let rejoin = rejoin_failed(following.session_id(), following.is_resume());
+        ended
+            .then(|| {
+                ending(
+                    state,
+                    following.app_id(),
+                    following.session_id(),
+                    following.choice(),
+                    rejoin,
+                )
+            })
+            .flatten()
+    }
+
+    /// Forget every followed launch, card, toast, refusal toast, and represented problem (on
+    /// sign-out or server switch), preserving the launch seed counter.
+    pub fn reset(&mut self) {
+        let launches = self.launches;
+        *self = Self {
+            launches,
+            ..Self::default()
+        };
+    }
+
+    /// Start following a launch absorbed from a press: clears any held card or toast, advances the
+    /// launch counter, and stores the new [`Follow`].
+    pub fn follow_press(&mut self, press: FollowPress<O>, initial_app_name: Option<&str>) {
+        self.card = None;
+        self.toast = None;
+        self.launches += 1;
+        self.following = Some(Follow::from_press(press, initial_app_name));
+    }
+
+    /// Record a shell-refused tile Play toast (stays until dismissed or cleared by a successful
+    /// tile Play).
+    pub fn set_refused(&mut self, app_name: &str, why: &str) {
+        self.refused = Some(play_refused_toast(app_name, why));
+    }
+
+    /// Clear any shell-refused tile Play toast (after a tile Play succeeds).
+    pub fn clear_refused(&mut self) {
+        self.refused = None;
+    }
+
+    /// Consume `represented` and report whether core's `state.problem` still matches it (meaning
+    /// the shell should dispatch [`PlayerAction::DismissProblem`]).
+    pub fn take_dismiss_problem(&mut self, state: &PlayerState) -> bool {
+        let Some(problem) = self.represented.take() else {
+            return false;
+        };
+        state.problem.as_ref() == Some(&problem)
+    }
+
+    /// Hold `toast`: an info toast without an action expires after [`loader::TOAST_MS`]; any
+    /// error, warning, or actionable toast stays until dismissed or resolved.
+    fn hold_toast(&mut self, mut toast: ShownToast, now_ms: u64) -> ShownToast {
+        toast.until_ms = (!toast.toast.stays()).then(|| now_ms.saturating_add(loader::TOAST_MS));
+        self.toast = Some(toast.clone());
+        toast
+    }
+
+    /// Follow the published `state` on every refresh: expire timed or resolved toasts, expire
+    /// "Copied" on a held card, adopt an unsolicited live session via [`Follow::from_session`]
+    /// (clearing any held card), and observe the followed launch through its end.
+    #[allow(clippy::too_many_arguments)]
+    pub fn follow(
+        &mut self,
+        state: &PlayerState,
+        publishes: u64,
+        now_ms: u64,
+        base_seed: u64,
+        handoff_ms: u64,
+        unsolicited_origin: impl FnOnce() -> O,
+        rejoin_failed: impl FnOnce(Option<Uuid>, bool) -> bool,
+    ) -> LoadingUpdate {
+        let mut update = LoadingUpdate::default();
+        // An info toast's time is up; one that stays goes once what it says is resolved (core no
+        // longer holds the problem it stands for).
+        let resolved = self
+            .represented
+            .as_ref()
+            .is_some_and(|problem| state.problem.as_ref() != Some(problem));
+        if self.toast.as_ref().is_some_and(|toast| {
+            toast.until_ms.is_some_and(|until| until <= now_ms)
+                || (toast.until_ms.is_none() && resolved)
+        }) {
+            self.toast = None;
+            update.dismiss_problem = self.take_dismiss_problem(state);
+            update.changed = true;
+        }
+        // Copy details' "Copied" has had its moment.
+        if let Some(card) = self.card.as_mut() {
+            if card.copied_until.is_some_and(|until| until <= now_ms) {
+                card.copied_until = None;
+                update.changed = true;
+            }
+        }
+        // A session nobody pressed Play for (the debug launch, a session found running): followed
+        // from when it was first seen.
+        if self.following.is_none() {
+            if let Some(session) = state.session_on_screen() {
+                self.launches += 1;
+                self.following = Some(Follow::from_session(
+                    session,
+                    publishes,
+                    unsolicited_origin(),
+                    now_ms,
+                    base_seed ^ self.launches,
+                    handoff_ms,
+                ));
+                self.card = None;
+                update.changed = true;
+            }
+        }
+        let Some(following) = self.following.as_mut() else {
+            return update;
+        };
+        let name = app_name(state, following.app_id());
+        let obs = following.observe(state, publishes, &name, now_ms);
+        update.changed |= obs.changed;
+        if obs.ended {
+            let following = self.following.take().expect("followed above");
+            if following.is_cancelled() {
+                update.wound_down = true;
+            } else if let Some(problem) = state.problem.as_ref() {
+                self.represented = Some(problem.clone());
+                let rejoin = rejoin_failed(following.session_id(), following.is_resume());
+                match ending(
+                    state,
+                    following.app_id(),
+                    following.session_id(),
+                    following.choice(),
+                    rejoin,
+                ) {
+                    Some(Ending::Toast(toast)) => {
+                        let held = self.hold_toast(toast, now_ms);
+                        update.held = Some(Ending::Toast(held));
+                    }
+                    Some(Ending::Card(mut card)) => {
+                        card.armed_at_ms = now_ms.saturating_add(CARD_ARM_MS);
+                        update.held = Some(Ending::Card(card.clone()));
+                        self.card = Some(card);
+                    }
+                    None => {}
+                }
+            }
+        }
+        update
+    }
+
+    /// Hold a pending toast (already shown before a refresh took it in): clears `following`,
+    /// records `problem` as represented, stamps `until_ms` if timed, and stores the toast.
+    /// Returns `false` if a toast was already held.
+    pub fn hold_pending_toast(
+        &mut self,
+        toast: ShownToast,
+        problem: Option<PlayerProblem>,
+        now_ms: u64,
+    ) -> bool {
+        if self.toast.is_some() {
+            return false;
+        }
+        self.following = None;
+        self.represented = problem;
+        self.hold_toast(toast, now_ms);
+        true
+    }
+
+    /// Hold a pending failure card (already shown before a refresh took it in): clears
+    /// `following`, records `problem` as represented, arms the card at `now_ms + CARD_ARM_MS`,
+    /// and stores it. Returns `false` if a card was already held.
+    pub fn hold_pending_card(
+        &mut self,
+        mut card: HeldCard,
+        problem: Option<PlayerProblem>,
+        now_ms: u64,
+    ) -> bool {
+        if self.card.is_some() {
+            return false;
+        }
+        self.following = None;
+        self.represented = problem;
+        card.armed_at_ms = now_ms.saturating_add(CARD_ARM_MS);
+        self.card = Some(card);
+        true
+    }
+
+    /// Hold the could-not-rejoin card for `session_id` (of `app_id`), armed after [`CARD_ARM_MS`]
+    /// with [`LaunchChoice::ServerDefault`]. Returns its [`Failure`] so the shell can focus its
+    /// primary control.
+    pub fn hold_rejoin_expired(&mut self, session_id: Uuid, app_id: Uuid, now_ms: u64) -> Failure {
+        let failure = rejoin_expired(None);
+        self.card = Some(HeldCard {
+            app_id,
+            session_id: Some(session_id),
+            failure: failure.clone(),
+            details_open: false,
+            choice: LaunchChoice::ServerDefault,
+            copied_until: None,
+            armed_at_ms: now_ms.saturating_add(CARD_ARM_MS),
+        });
+        failure
+    }
+
+    // --- launch & loader actions -----------------------------------------------------------------
+
+    /// Cancel the followed launch while its loader is up.
+    pub fn cancel(&mut self) -> Option<(Uuid, CancelPlan<O>)> {
+        self.following.as_mut().and_then(|following| {
+            let app_id = following.app_id();
+            following.cancel().map(|plan| (app_id, plan))
+        })
+    }
+
+    /// Mark the followed launch as winding down when the person presses End session while
+    /// `shown_app` is on screen. Returns `true` when the followed launch matched `shown_app` and
+    /// transitioned into [`FollowState::Cancelled`].
+    pub fn end_session(&mut self, shown_app: Option<Uuid>) -> bool {
+        self.following.as_mut().is_some_and(|following| {
+            Some(following.app_id()) == shown_app && following.mark_cancelled()
+        })
+    }
+
+    /// Mark the followed launch as winding down when the app goes to the background with a
+    /// running session.
+    pub fn leave_running(&mut self) -> bool {
+        self.following.as_mut().is_some_and(Follow::mark_cancelled)
+    }
+
+    /// The stall's Keep waiting: one more full budget.
+    pub fn loader_keep_waiting(&mut self) -> bool {
+        self.following.as_mut().is_some_and(Follow::keep_waiting)
+    }
+
+    /// The stall's Details toggle.
+    pub fn loader_toggle_details(&mut self) -> bool {
+        self.following.as_mut().is_some_and(Follow::toggle_details)
+    }
+
+    // --- card actions ----------------------------------------------------------------------------
+
+    /// Whether the held card takes a press of its actions at `now_ms` (not during its first
+    /// [`CARD_ARM_MS`]).
+    pub fn card_armed(&self, now_ms: u64) -> Result<(), &'static str> {
+        match &self.card {
+            Some(card) if now_ms < card.armed_at_ms => {
+                Err("the card has just appeared and takes no press yet")
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Leave the held failure card: removes it, consumes `represented`, and returns where to
+    /// navigate and whether to dispatch [`PlayerAction::DismissProblem`].
+    pub fn card_back(&mut self, state: Option<&PlayerState>) -> Option<CardBack> {
+        let card = self.card.take()?;
+        let dismiss_problem = state.is_some_and(|state| self.take_dismiss_problem(state));
+        let exit = match card.failure.kind {
+            CardKind::TakenOver | CardKind::HostLost => Exit::Leave(card.failure.kind),
+            CardKind::Failure | CardKind::RejoinExpired => Exit::ReturnToGame(card.app_id),
+        };
+        Some(CardBack {
+            exit,
+            dismiss_problem,
+        })
+    }
+
+    /// Begin retrying the held failure card: checks that a retryable card is held, removes it and
+    /// clears `represented`, and returns the card so the shell can run the launch guard (calling
+    /// [`Self::restore_card`] if the guard refuses).
+    pub fn card_retry(&mut self) -> Result<HeldCard, &'static str> {
+        let card = self.card.as_ref().ok_or("no failure card")?;
+        if !card.failure.retryable {
+            return Err("this failure cannot be retried");
+        }
+        let card = self.card.take().expect("checked above");
+        self.represented = None;
+        Ok(card)
+    }
+
+    /// Begin taking back a taken-over session: validates the held card, takes it, consumes
+    /// `represented`, and returns the resume target plus the card for [`Self::restore_card`] if
+    /// the launch guard refuses.
+    pub fn take_back(&mut self, state: Option<&PlayerState>) -> Result<TakeBack, &'static str> {
+        let card = self.card.as_ref().ok_or("no card")?;
+        if card.failure.kind != CardKind::TakenOver {
+            return Err("only a taken-over session can be taken back");
+        }
+        let session_id = card.session_id.ok_or("the card names no session")?;
+        let card = self.card.take().expect("checked above");
+        let dismiss_problem = state.is_some_and(|state| self.take_dismiss_problem(state));
+        Ok(TakeBack {
+            session_id,
+            app_id: card.app_id,
+            card,
+            dismiss_problem,
+        })
+    }
+
+    /// Put a failure card back after the launch guard refused a retry or take-back.
+    pub fn restore_card(&mut self, card: HeldCard) {
+        self.card = Some(card);
+    }
+
+    /// Copy the held card's details text at `now_ms`, marking the card "Copied" until
+    /// `now_ms + COPIED_MS`. Returns `None` when no card is held.
+    pub fn copy_card_details(&mut self, state: &PlayerState, now_ms: u64) -> Option<String> {
+        let text = self.failure_details(state)?;
+        if let Some(card) = self.card.as_mut() {
+            card.copied_until = Some(now_ms.saturating_add(loader::COPIED_MS));
+        }
+        Some(text)
+    }
+
+    /// Open or close the held card's Details. Returns whether a card was held.
+    pub fn card_toggle_details(&mut self) -> bool {
+        let Some(card) = self.card.as_mut() else {
+            return false;
+        };
+        card.details_open = !card.details_open;
+        true
+    }
+
+    // --- toast actions ---------------------------------------------------------------------------
+
+    /// Dismiss the held launch toast (consuming `represented` and reporting whether core's
+    /// problem still matches), or else any shell-refused Play toast.
+    pub fn toast_dismiss(&mut self, state: Option<&PlayerState>) -> ToastDismiss {
+        if self.toast.take().is_some() {
+            let dismiss_problem = state.is_some_and(|state| self.take_dismiss_problem(state));
+            return ToastDismiss {
+                dismissed: true,
+                dismiss_problem,
+            };
+        }
+        if self.refused.take().is_some() {
+            return ToastDismiss {
+                dismissed: true,
+                dismiss_problem: false,
+            };
+        }
+        ToastDismiss {
+            dismissed: false,
+            dismiss_problem: false,
+        }
+    }
+
+    /// Open or close the held toast's Details. Returns whether a toast with details was held.
+    pub fn toast_toggle_details(&mut self) -> bool {
+        match self.toast.as_mut() {
+            Some(toast) if toast.toast.detail.is_some() => {
+                toast.details_open = !toast.details_open;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Act on the held toast's single action (`Try again` or `Go to your session`).
+    pub fn toast_action(
+        &mut self,
+        state: Option<&PlayerState>,
+    ) -> Result<ToastActionPlan, &'static str> {
+        let action = self
+            .toast
+            .as_ref()
+            .ok_or("no toast")?
+            .toast
+            .action
+            .ok_or("this refusal has no action")?;
+        let toast = self.toast.take().expect("checked above");
+        match action {
+            ToastAction::TryAgain => Ok(ToastActionPlan::TryAgain {
+                app_id: toast.app_id,
+                choice: toast.choice.clone(),
+                toast,
+            }),
+            ToastAction::OpenSession => {
+                let dismiss_problem = state.is_some_and(|state| self.take_dismiss_problem(state));
+                Ok(ToastActionPlan::OpenSession {
+                    session_id: toast.session_id,
+                    dismiss_problem,
+                })
+            }
+        }
+    }
+
+    /// Clear `represented` after a `TryAgain` toast action was accepted by the launch guard.
+    pub fn toast_retry_succeeded(&mut self) {
+        self.represented = None;
+    }
+
+    /// Put a toast back after the launch guard refused its `TryAgain` action.
+    pub fn restore_toast(&mut self, toast: ShownToast) {
+        self.toast = Some(toast);
     }
 }
 

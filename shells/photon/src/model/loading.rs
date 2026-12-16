@@ -21,8 +21,8 @@
 use crate::model::lifecycle::CardKindUi;
 use quasar_client_core::player::{ActiveSession, AuthenticationState, PlayerAction, PlayerState};
 pub(super) use quasar_client_core::session_view::launch::{
-    app_name, ending, launch_answered, pending_session, play_refused_toast, CancelPlan, Ending,
-    Follow, FollowPress, HeldCard, ShownToast,
+    app_name, ending, launch_answered, pending_session, CancelPlan, Ending, Exit, FollowPress,
+    HeldCard, Launches, ShownToast, ToastActionPlan,
 };
 use uuid::Uuid;
 
@@ -75,17 +75,7 @@ pub(super) fn toast_panel(toast: &ShownToast) -> crate::screens::ToastPanel {
 
 #[derive(Default)]
 pub(super) struct LoadingUi {
-    pub(super) following: Option<Follow<Origin>>,
-    pub(super) card: Option<HeldCard>,
-    pub(super) toast: Option<ShownToast>,
-    /// A tile's Play the shell refused itself (a launch already out, no runtime): said over the
-    /// frame until dismissed ([`AppModel::say_play_refused`]).
-    pub(super) refused: Option<super::loader::Toast>,
-    /// The player's problem the toast or the card says (the frame's banner does not repeat it);
-    /// dismissed in core once the toast goes or the card is left.
-    pub(super) represented: Option<quasar_client_core::player::PlayerProblem>,
-    /// A loader's phrases differ launch to launch; fixed in tests through [`AppModel`]'s seed.
-    launches: u64,
+    pub(super) launches: Launches<Origin>,
     /// Where the last Play the guard let go was pressed, with the press it belongs to (the
     /// runtime's `presses`): taken by that launch's following, sent or still waiting (#106).
     pub(super) pressed: Option<(u64, Origin)>,
@@ -94,14 +84,12 @@ pub(super) struct LoadingUi {
 impl LoadingUi {
     /// The loader is on screen (a launch followed, not revealed, not cancelled).
     pub(super) fn loader_up(&self) -> bool {
-        self.following.as_ref().is_some_and(Follow::loader_up)
+        self.launches.loader_up()
     }
 
     /// The session on screen is being cancelled: the frame shows instead.
     pub(super) fn cancelling(&self, session: &ActiveSession) -> bool {
-        self.following.as_ref().is_some_and(|following| {
-            following.is_cancelled() && following.app_id() == session.app_id
-        })
+        self.launches.cancelling(session)
     }
 }
 
@@ -118,11 +106,8 @@ impl AppModel {
     /// Forget every launch, toast and card: a sign-out, or another server.
     pub(super) fn reset_loading(&mut self) {
         self.account_menu = false;
-        let launches = self.loading.launches;
-        self.loading = LoadingUi {
-            launches,
-            ..LoadingUi::default()
-        };
+        self.loading.launches.reset();
+        self.loading.pressed = None;
         *self.live.asked.borrow_mut() = None;
         *self.live.queued.borrow_mut() = None;
         self.live.winding_down.set(false);
@@ -144,20 +129,17 @@ impl AppModel {
             shown_ms,
             resume,
         } = asked;
-        self.loading.card = None;
-        self.loading.toast = None;
         // Another launch: the last session's summary has had its moment, and nothing recorded
         // of the session before it (a takeover's samples, its rejoin) carries into this one.
         self.life.begin_launch();
         let now = self.now_ms();
         // The same seed and start the press's loader was drawn with (`press_loader`).
         let seed = self.next_loader_seed();
-        self.loading.launches += 1;
         let initial_name = self
             .runtime()
             .map(|runtime| Self::app_name(&runtime.snapshot().state, app_id));
         let origin = self.take_pressed();
-        self.loading.following = Some(Follow::from_press(
+        self.loading.launches.follow_press(
             FollowPress {
                 app_id,
                 choice,
@@ -172,7 +154,7 @@ impl AppModel {
                 handoff_ms: HANDOFF_MS,
             },
             initial_name.as_deref(),
-        ));
+        );
     }
 
     /// The loader for a press not taken in yet (`asked`) whose session core has already published:
@@ -188,7 +170,7 @@ impl AppModel {
 
     /// The seed the next launch's loader takes (its phrases differ launch to launch).
     fn next_loader_seed(&self) -> u64 {
-        self.loader_seed ^ (self.loading.launches + 1)
+        self.loading.launches.next_loader_seed(self.loader_seed)
     }
 
     /// What a press not taken in yet shows: its loader with the seed and the start (the first
@@ -227,8 +209,8 @@ impl AppModel {
         };
         if let Some(following) = self
             .loading
-            .following
-            .as_ref()
+            .launches
+            .following()
             .filter(|following| following.is_pending())
         {
             // Answered meanwhile: its toast or card shows instead.
@@ -266,7 +248,7 @@ impl AppModel {
             .runtime()
             .map(|runtime| Self::app_name(&runtime.snapshot().state, app_id))
             .unwrap_or_default();
-        self.loading.refused = Some(play_refused_toast(&name, refused));
+        self.loading.launches.set_refused(&name, refused);
     }
 
     pub(super) fn app_name(state: &PlayerState, app_id: Uuid) -> String {
@@ -277,101 +259,35 @@ impl AppModel {
     /// Returns whether what the loader, the card or the toast shows changed.
     pub(super) fn follow_loading(&mut self, state: &PlayerState, publishes: u64) -> bool {
         let now = self.now_ms();
-        let mut changed = false;
-        // An info toast's time is up; one that stays goes once what it says is resolved (core no
-        // longer holds the problem it stands for).
-        let resolved = self
-            .loading
-            .represented
-            .as_ref()
-            .is_some_and(|problem| state.problem.as_ref() != Some(problem));
-        if self.loading.toast.as_ref().is_some_and(|toast| {
-            toast.until_ms.is_some_and(|until| until <= now)
-                || (toast.until_ms.is_none() && resolved)
-        }) {
-            self.loading.toast = None;
-            self.dismiss_represented(state);
-            changed = true;
-        }
-        // Copy details' "Copied" has had its moment.
-        if let Some(card) = self.loading.card.as_mut() {
-            if card.copied_until.is_some_and(|until| until <= now) {
-                card.copied_until = None;
-                changed = true;
+        let route = self.route();
+        let update = self.loading.launches.follow(
+            state,
+            publishes,
+            now,
+            self.loader_seed,
+            HANDOFF_MS,
+            || Origin::at(route),
+            |session_id, resume| self.life.rejoin_failed(session_id, resume),
+        );
+        if update.dismiss_problem {
+            if let Some(runtime) = self.runtime() {
+                runtime.dispatch(PlayerAction::DismissProblem);
             }
         }
-        // A session nobody pressed Play for (the debug launch, a session found running): followed
-        // from when it was first seen.
-        if self.loading.following.is_none() {
-            if let Some(session) = self.session_shown(state) {
-                self.loading.launches += 1;
-                self.loading.following = Some(Follow::from_session(
-                    session,
-                    publishes,
-                    Origin::at(self.route()),
-                    now,
-                    self.loader_seed ^ self.loading.launches,
-                    HANDOFF_MS,
-                ));
-                self.loading.card = None;
-                changed = true;
-            }
-        }
-        let Some(following) = self.loading.following.as_mut() else {
-            return changed;
-        };
-        let name = Self::app_name(state, following.app_id());
-        let update = following.observe(state, publishes, &name, now);
-        changed |= update.changed;
-        if update.ended {
-            let following = self.loading.following.take().expect("followed above");
-            self.launch_ended(state, following);
-        }
-        changed
-    }
-
-    /// The followed launch ended: nothing more for a cancel (the frame came back at the cancel),
-    /// a toast for a refusal, the card for a failure, nothing for a plain stop.
-    fn launch_ended(&mut self, state: &PlayerState, following: Follow<Origin>) {
-        if following.is_cancelled() {
+        if update.wound_down {
             // The cancelled session has gone: a Play pressed meanwhile can go now.
             self.live.winding_down.set(false);
-            return;
         }
-        let Some(problem) = state.problem.as_ref() else {
-            return;
-        };
-        self.loading.represented = Some(problem.clone());
-        let rejoin = self.rejoin_failed(following.session_id(), following.is_resume());
-        match ending(
-            state,
-            following.app_id(),
-            following.session_id(),
-            following.choice(),
-            rejoin,
-        ) {
-            Some(Ending::Toast(toast)) => self.hold_toast(toast),
-            Some(Ending::Card(mut card)) => {
-                self.want_focus =
-                    Some(FocusTarget::Element(card_primary(&card.failure).to_owned()));
-                card.armed_at_ms = self.now_ms() + super::lifecycle::CARD_ARM_MS;
-                self.loading.card = Some(card);
-            }
-            None => {}
+        if let Some(Ending::Card(card)) = &update.held {
+            self.want_focus = Some(FocusTarget::Element(card_primary(&card.failure).to_owned()));
         }
-    }
-
-    /// Hold `toast` over the frame: an info toast for [`loader::TOAST_MS`] from now, an error
-    /// until it is dismissed or resolved.
-    fn hold_toast(&mut self, mut toast: ShownToast) {
-        toast.until_ms = (!toast.toast.stays()).then(|| self.now_ms() + loader::TOAST_MS);
-        self.loading.toast = Some(toast);
+        update.changed
     }
 
     /// A toast the screen already shows but the refresh has not held yet: held now, so an action
     /// on it acts on the toast the person sees.
     fn hold_pending_toast(&mut self) {
-        if self.loading.toast.is_some() {
+        if self.loading.launches.toast().is_some() {
             return;
         }
         let Some(runtime) = self.runtime() else {
@@ -382,9 +298,10 @@ impl AppModel {
             if self.live.asked.borrow_mut().take().is_some() {
                 self.forget_pressed();
             }
-            self.loading.following = None;
-            self.loading.represented = state.problem.clone();
-            self.hold_toast(toast);
+            let now = self.now_ms();
+            self.loading
+                .launches
+                .hold_pending_toast(toast, state.problem.clone(), now);
         }
     }
 
@@ -392,23 +309,23 @@ impl AppModel {
     /// there was one.
     pub fn dismiss_toast(&mut self) -> bool {
         self.hold_pending_toast();
-        if self.loading.toast.take().is_none() {
-            if self.loading.refused.take().is_some() {
-                self.focus_after_toast();
-                return true;
+        let state = self.runtime().map(|runtime| runtime.snapshot().state);
+        let result = self.loading.launches.toast_dismiss(state.as_deref());
+        if result.dismissed {
+            if result.dismiss_problem {
+                if let Some(runtime) = self.runtime() {
+                    runtime.dispatch(PlayerAction::DismissProblem);
+                }
             }
-            // The sound output's toast (U12), when it is the one shown.
-            if self.dismiss_audio_toast() {
-                self.focus_after_toast();
-                return true;
-            }
-            return false;
+            self.focus_after_toast();
+            return true;
         }
-        if let Some(runtime) = self.runtime() {
-            self.dismiss_represented(&runtime.snapshot().state);
+        // The sound output's toast (U12), when it is the one shown.
+        if self.dismiss_audio_toast() {
+            self.focus_after_toast();
+            return true;
         }
-        self.focus_after_toast();
-        true
+        false
     }
 
     /// Focus after a toast goes, so it does not fall to nothing: back where it was on the page
@@ -436,13 +353,7 @@ impl AppModel {
     /// The toast's Details: open or close the server's words.
     pub fn toast_toggle_details(&mut self) -> bool {
         self.hold_pending_toast();
-        match self.loading.toast.as_mut() {
-            Some(toast) if toast.toast.detail.is_some() => {
-                toast.details_open = !toast.details_open;
-                true
-            }
-            _ => false,
-        }
+        self.loading.launches.toast_toggle_details()
     }
 
     /// Home's control for a live session: the hero's Resume when the hero is that session, else
@@ -473,48 +384,60 @@ impl AppModel {
     /// or Go to your session (Home, where the running session's live card is).
     pub fn toast_action(&mut self) -> Result<(), String> {
         self.hold_pending_toast();
-        let toast = self
+        let state = self.runtime().map(|runtime| runtime.snapshot().state);
+        match self
             .loading
-            .toast
-            .clone()
-            .ok_or_else(|| "no toast".to_owned())?;
-        match toast.toast.action {
-            Some(loader::ToastAction::TryAgain) => {}
-            Some(loader::ToastAction::OpenSession) => {
-                self.dismiss_toast();
+            .launches
+            .toast_action(state.as_deref())
+            .map_err(str::to_owned)?
+        {
+            ToastActionPlan::OpenSession {
+                session_id,
+                dismiss_problem,
+            } => {
+                if dismiss_problem {
+                    if let Some(runtime) = self.runtime() {
+                        runtime.dispatch(PlayerAction::DismissProblem);
+                    }
+                }
+                self.focus_after_toast();
                 if self.route() != Route::Home {
                     self.navigate(Route::Home);
                 }
                 // The running session's own Resume (its live card), never another game's Play;
                 // without one on Home, the lit Home destination.
                 let target = self
-                    .live_session_target(toast.session_id)
+                    .live_session_target(session_id)
                     .unwrap_or_else(|| elements::nav_item(Route::Home.destination()).to_owned());
                 self.want_focus = Some(FocusTarget::Element(target));
-                return Ok(());
+                Ok(())
             }
-            None => return Err("this refusal has no action".into()),
-        }
-        self.loading.toast = None;
-        let actions = self
-            .runtime_actions()
-            .ok_or_else(|| "no runtime".to_owned())?;
-        if (actions.launch_with)(toast.app_id, toast.choice.clone()) {
-            // Only now is the problem it stood for left behind (the new launch replaces it).
-            self.loading.represented = None;
-            Ok(())
-        } else {
-            self.loading.toast = Some(toast);
-            Err(self
-                .launch_refused()
-                .unwrap_or("the launch was refused")
-                .to_owned())
+            ToastActionPlan::TryAgain {
+                app_id,
+                choice,
+                toast,
+            } => {
+                let actions = self
+                    .runtime_actions()
+                    .ok_or_else(|| "no runtime".to_owned())?;
+                if (actions.launch_with)(app_id, choice) {
+                    // Only now is the problem it stood for left behind (the new launch replaces it).
+                    self.loading.launches.toast_retry_succeeded();
+                    Ok(())
+                } else {
+                    self.loading.launches.restore_toast(toast);
+                    Err(self
+                        .launch_refused()
+                        .unwrap_or("the launch was refused")
+                        .to_owned())
+                }
+            }
         }
     }
 
     /// A toast is on the frame (held, or about to be).
     pub(super) fn toast_shown(&self) -> bool {
-        self.loading.toast.is_some()
+        self.loading.launches.toast().is_some()
             || self.runtime().is_some_and(|runtime| {
                 matches!(
                     self.ending_now(&runtime.snapshot().state),
@@ -571,26 +494,11 @@ impl AppModel {
                 .then(|| ending(state, asked.app_id, asked.resume, &asked.choice, rejoin))
                 .flatten();
         }
-        let following = self.loading.following.as_ref().filter(|following| {
-            !following.is_cancelled()
-                && (following.is_bound() || following.answered(state, publishes))
-        })?;
-        let ended = state
-            .session
-            .as_ref()
-            .is_none_or(|session| session.phase.is_terminal());
-        let rejoin = self.rejoin_failed(following.session_id(), following.is_resume());
-        ended
-            .then(|| {
-                ending(
-                    state,
-                    following.app_id(),
-                    following.session_id(),
-                    following.choice(),
-                    rejoin,
-                )
+        self.loading
+            .launches
+            .following_ending(state, publishes, |session_id, resume| {
+                self.rejoin_failed(session_id, resume)
             })
-            .flatten()
     }
 
     /// The failure card to show: held, or about to be; never once signed out.
@@ -599,28 +507,13 @@ impl AppModel {
             return None;
         }
         self.loading
-            .card
-            .clone()
+            .launches
+            .card()
+            .cloned()
             .or_else(|| match self.ending_now(state) {
                 Some(Ending::Card(card)) => Some(card),
                 _ => None,
             })
-    }
-
-    /// Dismiss the player's problem the toast or the card stood for, once nothing shows it.
-    pub(super) fn dismiss_represented_now(&mut self, state: &PlayerState) {
-        self.dismiss_represented(state);
-    }
-
-    fn dismiss_represented(&mut self, state: &PlayerState) {
-        let Some(problem) = self.loading.represented.take() else {
-            return;
-        };
-        if state.problem.as_ref() == Some(&problem) {
-            if let Some(runtime) = self.runtime() {
-                runtime.dispatch(PlayerAction::DismissProblem);
-            }
-        }
     }
 
     /// The frame's banner leaves out the problem a toast or a card says.
@@ -628,7 +521,7 @@ impl AppModel {
         &self,
         problem: &quasar_client_core::player::PlayerProblem,
     ) -> bool {
-        self.loading.represented.as_ref() == Some(problem)
+        self.loading.launches.problem_represented(problem)
     }
 
     /// The frame, on `app_id`'s page, with Play focused.
@@ -773,10 +666,7 @@ impl AppModel {
         // A press not yet taken in by the refresh is the launch to cancel.
         self.absorb_asked();
         // Only while the loader is up: after the handoff, ending the session is End session's.
-        let Some((app_id, plan)) = self.loading.following.as_mut().and_then(|following| {
-            let app_id = following.app_id();
-            following.cancel().map(|plan| (app_id, plan))
-        }) else {
+        let Some((app_id, plan)) = self.loading.launches.cancel() else {
             return false;
         };
         let CancelPlan {
@@ -816,9 +706,7 @@ impl AppModel {
         self.record_summary(&state);
         runtime.dispatch(PlayerAction::Stop);
         let shown = self.session_shown(&state).map(|session| session.app_id);
-        if !self.loading.following.as_mut().is_some_and(|following| {
-            Some(following.app_id()) == shown && following.mark_cancelled()
-        }) {
+        if !self.loading.launches.end_session(shown) {
             return true;
         }
         self.live.launching.set(None);
@@ -830,10 +718,7 @@ impl AppModel {
 
     /// The stall's Keep waiting: one more full budget.
     pub fn loader_keep_waiting(&mut self) -> bool {
-        let Some(following) = self.loading.following.as_mut() else {
-            return false;
-        };
-        let stalled = following.keep_waiting();
+        let stalled = self.loading.launches.loader_keep_waiting();
         if stalled {
             self.want_focus = Some(FocusTarget::Element(elements::LOADER_CANCEL.to_owned()));
         }
@@ -843,30 +728,27 @@ impl AppModel {
     /// The stall's Details: open or close the explanation under its sentence. Returns whether
     /// there was a stall to explain.
     pub fn loader_toggle_details(&mut self) -> bool {
-        self.loading
-            .following
-            .as_mut()
-            .is_some_and(Follow::toggle_details)
+        self.loading.launches.loader_toggle_details()
     }
 
     /// A card the screen already shows but the refresh has not held yet: held now, so an action on
     /// it acts on the card the person sees.
     pub(super) fn hold_pending_card(&mut self) {
-        if self.loading.card.is_some() {
+        if self.loading.launches.card().is_some() {
             return;
         }
         let Some(runtime) = self.runtime() else {
             return;
         };
         let state = runtime.snapshot().state;
-        if let Some(Ending::Card(mut card)) = self.ending_now(&state) {
+        if let Some(Ending::Card(card)) = self.ending_now(&state) {
             if self.live.asked.borrow_mut().take().is_some() {
                 self.forget_pressed();
             }
-            self.loading.following = None;
-            self.loading.represented = state.problem.clone();
-            card.armed_at_ms = self.now_ms() + super::lifecycle::CARD_ARM_MS;
-            self.loading.card = Some(card);
+            let now = self.now_ms();
+            self.loading
+                .launches
+                .hold_pending_card(card, state.problem.clone(), now);
         }
     }
 
@@ -875,26 +757,32 @@ impl AppModel {
     /// appeared does not press its primary. Focus stays where it is.
     pub(super) fn card_armed(&mut self) -> Result<(), String> {
         self.hold_pending_card();
-        match &self.loading.card {
-            Some(card) if self.now_ms() < card.armed_at_ms => {
-                Err("the card has just appeared and takes no press yet".into())
-            }
-            _ => Ok(()),
-        }
+        self.loading
+            .launches
+            .card_armed(self.now_ms())
+            .map_err(str::to_owned)
     }
 
     /// The card's Back to game.
     pub fn failure_back(&mut self) -> bool {
         self.hold_pending_card();
-        let Some(card) = self.loading.card.take() else {
+        let state = self.runtime().map(|runtime| runtime.snapshot().state);
+        let Some(back) = self.loading.launches.card_back(state.as_deref()) else {
             return false;
         };
-        if let Some(runtime) = self.runtime() {
-            self.dismiss_represented(&runtime.snapshot().state);
+        if back.dismiss_problem {
+            if let Some(runtime) = self.runtime() {
+                runtime.dispatch(PlayerAction::DismissProblem);
+            }
         }
         // A takeover's Leave and a lost host's Back to library have their own way out (U9).
-        if self.leave_card(card.failure.kind).is_none() {
-            self.return_to_game(card.app_id);
+        match back.exit {
+            Exit::Leave(kind) => {
+                self.leave_card(kind);
+            }
+            Exit::ReturnToGame(app_id) => {
+                self.return_to_game(app_id);
+            }
         }
         true
     }
@@ -902,23 +790,14 @@ impl AppModel {
     /// The card's Try again: the same launch, through the launch guard.
     pub fn failure_retry(&mut self) -> Result<(), String> {
         self.hold_pending_card();
-        let card = self
-            .loading
-            .card
-            .clone()
-            .ok_or_else(|| "no failure card".to_owned())?;
-        if !card.failure.retryable {
-            return Err("this failure cannot be retried".into());
-        }
-        self.loading.card = None;
-        self.loading.represented = None;
+        let card = self.loading.launches.card_retry().map_err(str::to_owned)?;
         let actions = self
             .runtime_actions()
             .ok_or_else(|| "no runtime".to_owned())?;
         if (actions.launch_with)(card.app_id, card.choice.clone()) {
             Ok(())
         } else {
-            self.loading.card = Some(card);
+            self.loading.launches.restore_card(card);
             Err(self
                 .launch_refused()
                 .unwrap_or("the launch was refused")
@@ -929,12 +808,12 @@ impl AppModel {
     /// The card's Copy details: the text goes to the clipboard on the view's next frame.
     pub fn copy_failure_details(&mut self) -> bool {
         self.hold_pending_card();
-        self.clipboard = self.failure_details();
-        // The button says "Copied" for a moment, so the press is seen to have worked.
-        let until = self.now_ms() + loader::COPIED_MS;
-        if let (Some(card), true) = (self.loading.card.as_mut(), self.clipboard.is_some()) {
-            card.copied_until = Some(until);
-        }
+        let now = self.now_ms();
+        self.clipboard = self.runtime().and_then(|runtime| {
+            self.loading
+                .launches
+                .copy_card_details(&runtime.snapshot().state, now)
+        });
         self.clipboard.is_some()
     }
 
@@ -945,30 +824,20 @@ impl AppModel {
 
     /// The card's details, as Copy details puts them on the clipboard.
     pub fn failure_details(&self) -> Option<String> {
-        let card = self.loading.card.as_ref()?;
         let state = self.runtime()?.snapshot().state;
-        let name = Self::app_name(&state, card.app_id);
-        let id = card.session_id.map(|id| id.to_string());
-        Some(card.failure.details_text(&name, id.as_deref()))
+        self.loading.launches.failure_details(&state)
     }
 
     /// Open or close the card's Details (the error code, the server's detail, the log tail and
     /// Copy details).
     pub fn failure_toggle_details(&mut self) -> bool {
         self.hold_pending_card();
-        match self.loading.card.as_mut() {
-            Some(card) => {
-                card.details_open = !card.details_open;
-                true
-            }
-            _ => false,
-        }
+        self.loading.launches.card_toggle_details()
     }
 
     /// The loader's step times for the pilot (ms after Play, by step name).
     pub fn loader_steps(&self) -> Option<(Uuid, [Option<u64>; loader::STEP_COUNT])> {
-        let following = self.loading.following.as_ref()?;
-        Some((following.app_id(), following.step_times()))
+        self.loading.launches.loader_steps()
     }
 
     /// A failure card is on screen.
@@ -980,21 +849,14 @@ impl AppModel {
     /// The handoff's fade is under way for `app_id`'s session: the loader's stage still shows over
     /// the first frames, fading out.
     pub(super) fn handoff_shown(&self, app_id: Uuid) -> bool {
-        self.loading
-            .following
-            .as_ref()
-            .is_some_and(|following| following.app_id() == app_id && following.handoff_active())
+        self.loading.launches.handoff_shown(app_id)
     }
 
     /// A launch followed from its press until its handoff, cancelled or not shown yet included:
     /// what holds the host's sound (`follow_stream_audio`).
     pub(super) fn launch_covered(&self) -> bool {
         self.live.asked.borrow().is_some()
-            || self
-                .loading
-                .following
-                .as_ref()
-                .is_some_and(Follow::covers_launch)
+            || self.loading.launches.covers_launch()
             || self.loader_up()
     }
 

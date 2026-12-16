@@ -34,7 +34,7 @@ impl AppModel {
         let session = state.session_on_screen();
         let readout = session.map(|session| super::hud::Readout::of(state, session));
         let card_shown = self.card_shown(state).is_some();
-        let toast_shown = self.loading.toast.is_some();
+        let toast_shown = self.loading.launches.toast().is_some();
         let update = self.life.observe(
             state,
             readout.as_ref().and_then(|r| r.fps),
@@ -54,9 +54,7 @@ impl AppModel {
     /// launch being followed go as a cancel does, so the session's leaving this player shows no
     /// card and holds no Play.
     pub(super) fn leave_running(&mut self, session_id: Uuid, app_id: Uuid) {
-        if let Some(following) = self.loading.following.as_mut() {
-            following.mark_cancelled();
-        }
+        self.loading.launches.leave_running();
         self.live.launching.set(None);
         self.live.video.set_visible(false);
         self.life
@@ -138,19 +136,14 @@ impl AppModel {
 
     /// The could-not-rejoin card for `session_id` (of `app_id`), focus on its Launch again.
     fn show_rejoin_expired(&mut self, session_id: Uuid, app_id: Uuid) {
-        let failure = lifecycle::rejoin_expired(None);
+        let now = self.now_ms();
+        let failure = self
+            .loading
+            .launches
+            .hold_rejoin_expired(session_id, app_id, now);
         self.want_focus = Some(FocusTarget::Element(
             failure.kind.primary_control(failure.retryable).to_owned(),
         ));
-        self.loading.card = Some(super::loading::HeldCard {
-            app_id,
-            session_id: Some(session_id),
-            failure,
-            details_open: false,
-            choice: LaunchChoice::ServerDefault,
-            copied_until: None,
-            armed_at_ms: self.now_ms() + lifecycle::CARD_ARM_MS,
-        });
     }
 
     /// Ask the server which of this account's sessions are live (`GET /v1/sessions`): a sign-in,
@@ -268,25 +261,21 @@ impl AppModel {
     /// same way this one was).
     pub fn take_back(&mut self) -> Result<(), String> {
         self.hold_pending_card();
-        let card = self
+        let state = self.runtime().map(|runtime| runtime.snapshot().state);
+        let plan = self
             .loading
-            .card
-            .clone()
-            .ok_or_else(|| "no card".to_owned())?;
-        if card.failure.kind != CardKind::TakenOver {
-            return Err("only a taken-over session can be taken back".into());
+            .launches
+            .take_back(state.as_deref())
+            .map_err(str::to_owned)?;
+        if plan.dismiss_problem {
+            if let Some(runtime) = self.runtime() {
+                runtime.dispatch(PlayerAction::DismissProblem);
+            }
         }
-        let session_id = card
-            .session_id
-            .ok_or_else(|| "the card names no session".to_owned())?;
-        self.loading.card = None;
-        if let Some(runtime) = self.runtime() {
-            self.dismiss_represented_now(&runtime.snapshot().state);
-        }
-        match self.resume_session(session_id, card.app_id) {
+        match self.resume_session(plan.session_id, plan.app_id) {
             Ok(()) => Ok(()),
             Err(refused) => {
-                self.loading.card = Some(card);
+                self.loading.launches.restore_card(plan.card);
                 Err(refused)
             }
         }
