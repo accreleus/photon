@@ -26,6 +26,8 @@ on:
       - "scripts/check/check-third-party-docs.py"
       - "scripts/check/test_check_third_party_docs.py"
       - "scripts/release/third-party-notices.sh"
+      - "scripts/release/check-third-party-notices.py"
+      - "scripts/release/test_check_third_party_notices.py"
       - "packaging/licenses/**"
       - "third_party/**"
       - "THIRD_PARTY.md"
@@ -52,6 +54,8 @@ on:
       - "scripts/check/check-third-party-docs.py"
       - "scripts/check/test_check_third_party_docs.py"
       - "scripts/release/third-party-notices.sh"
+      - "scripts/release/check-third-party-notices.py"
+      - "scripts/release/test_check_third_party_notices.py"
       - "packaging/licenses/**"
       - "third_party/**"
       - "THIRD_PARTY.md"
@@ -159,7 +163,8 @@ jobs:
           DIST="$RUNNER_TEMP/play-web-dist"
           mkdir -p "$DIST"
           TAR_NAME="photon-play-${version}.tar.gz"
-          tar -C "$OUT" -czf "$DIST/$TAR_NAME" play.html play
+          tar -C "$OUT" --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner \
+            -cf - play.html play | gzip -n > "$DIST/$TAR_NAME"
           (cd "$DIST" && shasum -a 256 "$TAR_NAME" > "${TAR_NAME}.sha256" && cat "${TAR_NAME}.sha256")
           echo "PLAY_DIST=$DIST" >> "$GITHUB_ENV"
 

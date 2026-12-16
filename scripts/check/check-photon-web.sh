@@ -36,5 +36,6 @@ python3 -c "import ast, sys; ast.parse(open(sys.argv[1]).read())" "$REPO_ROOT/sc
 
 echo "==> [photon-web 5] third_party provenance and licences"
 (cd "$REPO_ROOT" && python3 -B -m unittest "$REPO_ROOT/scripts/check/test_check_third_party_docs.py")
+(cd "$REPO_ROOT" && python3 -B -m unittest "$REPO_ROOT/scripts/release/test_check_third_party_notices.py")
 python3 "$REPO_ROOT/scripts/check/check-third-party-docs.py"
 echo "photon-web: ok"

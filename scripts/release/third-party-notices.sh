@@ -43,7 +43,8 @@ fi
 
 mkdir -p "$(dirname "$OUT")"
 body="$(mktemp)"
-trap 'rm -f "$body"' EXIT
+assembled="$(mktemp)"
+trap 'rm -f "$body" "$assembled"' EXIT
 
 if [[ "$MODE" == web ]]; then
     (cd "$REPO_ROOT/shells/photon-web" \
@@ -81,5 +82,12 @@ version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$REPO_ROOT/core/Cargo.toml" | he
     echo "Photon (MIT)"
     echo
     cat "$REPO_ROOT/LICENSE"
-} >"$OUT"
+} >"$assembled"
+
+CHECKER="$REPO_ROOT/scripts/release/check-third-party-notices.py"
+python3 "$CHECKER" --strip-audited "$CONFIG_DIR/no-upstream-copyright.tsv" "$assembled"
+python3 "$CHECKER" "$assembled"
+
+chmod 644 "$assembled"
+mv "$assembled" "$OUT"
 echo "==> third-party notices: $OUT ($(grep -c '^  - ' "$OUT") crate entries)"
