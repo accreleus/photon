@@ -13,7 +13,7 @@ use gpui::{
     ForegroundExecutor, InputPreference, Pixels, RenderImage, SharedString, Subscription, Task,
     WeakEntity, Window,
 };
-use quasar_client_core::artwork::{backing_px, rows_wanted, Decoded};
+use quasar_client_core::artwork::{backing_px, Decoded};
 
 use crate::model::nav::Route;
 use crate::model::platform::{Host, Job};
@@ -286,13 +286,16 @@ pub fn actions<V: ModelView>(model: &AppModel, drawn: &Rc<Screen>, cx: &mut Cont
         model.go_forward();
     });
     actions.pointer_used = cb(cx, AppModel::pointer_used);
-    // The arrows' focus map is the drawn frame's, worked out at the first arrow pressed on it and
-    // kept for the repeats until the next frame; building the screen again on every frame
-    // doubled each frame's cost (owner review 2026-11-25, "scrolling feels rigid").
+    // The arrows' focus map is the drawn frame's: on a library/search page reuse the cached
+    // `Arc<FocusMap>` already built for this frame; elsewhere compute it lazily on the first arrow
+    // press and keep it until the next frame (owner review 2026-11-25, "scrolling feels rigid").
     let drawn = Rc::clone(drawn);
-    let map: Rc<std::cell::OnceCell<crate::model::spatial::FocusMap>> = Rc::default();
+    let map: Rc<std::cell::OnceCell<Arc<crate::model::spatial::FocusMap>>> = Rc::default();
+    if let Some(cached) = model.cached_focus_map(&drawn) {
+        let _ = map.set(cached);
+    }
     let moved = cx.listener(move |this: &mut V, direction: &Direction, window, cx| {
-        let map = map.get_or_init(|| crate::elements::focus_map(&drawn));
+        let map = map.get_or_init(|| Arc::new(crate::elements::focus_map(&drawn)));
         if let Some(to) = move_focus(map, *direction, window, cx) {
             this.model().reveal(&to);
             ask_hud_reveal(this.focus(), &to);
@@ -488,7 +491,7 @@ fn page_art(
     focused: Option<&str>,
 ) -> Art {
     let scroll = &focus.library_scroll;
-    let Some(library) = screen.library() else {
+    let Some(library_arc) = screen.library_arc() else {
         // Known before any tile is drawn, so a prefetch asks for the size the tiles will.
         let width = crate::model::grid::Layout::new(
             &[],
@@ -550,20 +553,20 @@ fn page_art(
             _ => Art::default(),
         };
     };
-    let frame = GridFrame::of(library, scroll);
+    let library = library_arc.as_ref();
+    let (width, fit) = GridFrame::params(library, scroll);
+    let layout = model.grid_layout(library_arc, width, fit);
+    let frame = GridFrame::with_layout(layout, scroll);
     let slot = backing_px(frame.layout.tile_width, scale);
     model.set_art_slot(slot);
     // Whether the grid is moving: first draws are spread over frames only then.
     model.note_library_offset(f64::from(scroll.offset().y));
     let count = library.items.len();
-    let spans = if frame.height > 0.0 {
-        frame.layout.item_spans(count)
-    } else {
-        Vec::new()
-    };
     let ahead = PREFETCH_ROWS * frame.layout.columns;
     let (visible, prefetch) =
-        rows_wanted(&spans, (frame.top, frame.top + frame.height), count, ahead);
+        frame
+            .layout
+            .items_wanted((frame.top, frame.top + frame.height), count, ahead);
     model.prefetch_rows(
         library.items[prefetch]
             .iter()
@@ -587,6 +590,7 @@ fn page_art(
     Rc::new(ArtSet {
         tiles,
         accent,
+        grid_frame: Some((Arc::clone(library_arc), Rc::new(frame))),
         ..ArtSet::default()
     })
 }
@@ -638,6 +642,7 @@ fn home_art(
         hero,
         logo,
         accent,
+        grid_frame: None,
     })
 }
 
@@ -676,6 +681,7 @@ fn game_art(
         hero,
         logo,
         accent: model.art_accent(game.art.as_ref(), stage),
+        grid_frame: None,
     })
 }
 
@@ -718,10 +724,13 @@ pub fn apply_scroll(model: &mut AppModel, screen: &Screen, focus: &Focus) {
         return;
     }
     let scroll = &focus.library_scroll;
-    let Some(library) = screen.library() else {
+    let Some(library_arc) = screen.library_arc() else {
         return;
     };
-    let frame = GridFrame::of(library, scroll);
+    let library = library_arc.as_ref();
+    let (width, fit) = GridFrame::params(library, scroll);
+    let layout = model.grid_layout(library_arc, width, fit);
+    let frame = GridFrame::with_layout(layout, scroll);
     let to = match request {
         ScrollRequest::Top => Some(0.0),
         ScrollRequest::Letter(letter) => frame.layout.letter_top(&library.blocks, letter),
@@ -1046,15 +1055,18 @@ fn apply_ui_commands_on<V: ModelView>(
     if commands.is_empty() {
         return;
     }
-    let mut map = crate::elements::focus_map(&view.model().screen());
-    let drawn = drawn.unwrap_or_else(|| map.clone());
+    let mut map = {
+        let screen = view.model().screen();
+        view.model().focus_map(&screen)
+    };
+    let drawn = drawn.map(Arc::new).unwrap_or_else(|| Arc::clone(&map));
     let focus = view.focus().cloned();
     let mut commands = commands.into_iter();
     while let Some(command) = commands.next() {
         // The screen changed since the frame was drawn (a press before this one navigated, or an
         // event drained before the batch did): its elements have no focus handles on screen yet,
         // so this command and the rest wait for the frame that draws it.
-        if !still_drawn(&drawn, &map) {
+        if !(Arc::ptr_eq(&drawn, &map) || still_drawn(&drawn, &map)) {
             view.model()
                 .requeue_ui_commands(std::iter::once(command).chain(commands).collect());
             cx.notify();
@@ -1100,7 +1112,8 @@ fn apply_ui_commands_on<V: ModelView>(
                 cx.notify();
             }
         }
-        map = crate::elements::focus_map(&view.model().screen());
+        let screen = view.model().screen();
+        map = view.model().focus_map(&screen);
     }
 }
 
@@ -1109,15 +1122,20 @@ fn apply_ui_commands_on<V: ModelView>(
 pub fn strip_faded(screen: &Screen, focused: Option<&str>) -> bool {
     crate::theme::layout().tv
         && match (screen, focused) {
-            (Screen::Frame(_), Some(id)) => crate::elements::focus_map(screen)
-                .spots
-                .iter()
-                .find(|spot| spot.id == id)
-                .is_some_and(|spot| {
-                    spot.region == crate::model::spatial::Region::Content && spot.row > 0
-                }),
+            (Screen::Frame(_), Some(id)) => strip_faded_in(&crate::elements::focus_map(screen), id),
             _ => false,
         }
+}
+
+fn strip_faded_in(map: &FocusMap, id: &str) -> bool {
+    crate::theme::layout().tv
+        && map
+            .spots
+            .iter()
+            .find(|spot| spot.id == id)
+            .is_some_and(|spot| {
+                spot.region == crate::model::spatial::Region::Content && spot.row > 0
+            })
 }
 
 /// The focus ring for this frame: on the focused element of `screen`'s focus map, after a key
@@ -1126,8 +1144,9 @@ pub fn ring(model: &AppModel, screen: &Screen, window: &Window, cx: &mut App) ->
     // In the frame, its focus map (every focusable element there, and only those: a tile's heart
     // and Play take no focus). Elsewhere every button the screen draws: the forms' and dialogs'
     // buttons wear the ring too. Fields and checkboxes keep the kit's own focus style.
-    let focused = if matches!(screen, Screen::Frame(_)) {
-        focused_in(&crate::elements::focus_map(screen), window, cx)
+    let map = matches!(screen, Screen::Frame(_)).then(|| model.focus_map(screen));
+    let focused = if let Some(map) = &map {
+        focused_in(map, window, cx)
     } else {
         let elements = crate::elements::elements(screen);
         let buttons = elements
@@ -1136,7 +1155,10 @@ pub fn ring(model: &AppModel, screen: &Screen, window: &Window, cx: &mut App) ->
             .map(|element| element.id.as_str());
         focused_among(buttons, window, cx)
     };
-    let strip_faded = strip_faded(screen, focused.as_deref());
+    let strip_faded = match (&map, focused.as_deref()) {
+        (Some(map), Some(id)) => strip_faded_in(map, id),
+        _ => false,
+    };
     Ring {
         focused: focused.map(SharedString::from),
         visible: window.last_input_was_keyboard() || model.pad_focus_visible(),

@@ -206,7 +206,10 @@ pub struct PhotonView {
     /// The scroll containers' drawn offsets ([`ScrollSmoothing`]).
     smoothing: ScrollSmoothing,
     /// The focus map of the screen the last frame drew (`ModelView::drawn_map`).
-    drawn_map: photon::model::spatial::FocusMap,
+    drawn_map: Arc<photon::model::spatial::FocusMap>,
+    /// Cached focus map for `MacPilotHost::focused` while `self.model` is borrowed by `pilot.step`.
+    #[cfg(feature = "automation")]
+    pilot_focus_cache: photon::elements::FocusMapCache,
     /// A full screen toggle waiting for the frame after a drawn one ([`Self::follow_window`]).
     fullscreen_toggle: photon::model::window::DeferredToggle,
     /// A `scroll_trace` running (`scroll_synth.rs`).
@@ -579,6 +582,8 @@ impl PhotonView {
             scroll_trace: None,
             smoothing: ScrollSmoothing::default(),
             drawn_map: Default::default(),
+            #[cfg(feature = "automation")]
+            pilot_focus_cache: Default::default(),
             fullscreen_toggle: Default::default(),
         })
     }
@@ -796,6 +801,7 @@ impl PhotonView {
             frame_trace: &mut self.frame_trace,
             scroll_trace: &mut self.scroll_trace,
             menus: self.menus_state,
+            focus_cache: &mut self.pilot_focus_cache,
         };
         if pilot.step(&mut self.model, &mut host, batch) {
             cx.notify();
@@ -1045,6 +1051,7 @@ struct MacPilotHost<'a> {
     scroll_trace: &'a mut Option<crate::scroll_synth::ScrollTrace>,
     /// The menu bar as last set (`menu`).
     menus: Option<photon::screens::MenuState>,
+    focus_cache: &'a mut photon::elements::FocusMapCache,
 }
 
 /// A `frame_trace` (automation builds only): each frame of the script is asked for at once
@@ -1410,7 +1417,7 @@ impl photon::automation::PilotHost for MacPilotHost<'_> {
     }
 
     fn focused(&mut self, screen: &photon::screens::Screen) -> Option<String> {
-        let map = photon::elements::focus_map(screen);
+        let map = self.focus_cache.get(screen);
         photon::view::focused_in(&map, self.window, self.cx)
     }
 
@@ -1691,7 +1698,7 @@ impl Render for PhotonView {
         }
         // What a controller asked of the UI: after this frame, where focus can move. A command
         // drained before the next frame runs at once only on this frame's screen.
-        self.drawn_map = photon::elements::focus_map(&screen);
+        self.drawn_map = self.model.focus_map(&screen);
         if self.model.has_ui_commands() {
             cx.defer_in(window, |view, window, cx| {
                 view::apply_ui_commands(view, window, cx)

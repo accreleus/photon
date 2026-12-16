@@ -47,12 +47,12 @@ fn frame() -> Screen {
         server: "https://quasar.example".to_owned(),
         problem: None,
         not_remembered: None,
-        page: Page::Library(photon::fixtures::library_of(
+        page: Page::Library(std::sync::Arc::new(photon::fixtures::library_of(
             photon::fixtures::fake_items()[..2].to_vec(),
             None,
             Default::default(),
             false,
-        )),
+        ))),
         palette: None,
         toast: None,
         account_menu: false,
@@ -317,12 +317,12 @@ fn search_page() -> Screen {
     };
     Screen::Frame(Frame {
         route: Route::Search,
-        page: Page::Search(photon::fixtures::library_of(
+        page: Page::Search(std::sync::Arc::new(photon::fixtures::library_of(
             photon::fixtures::fake_items()[..2].to_vec(),
             None,
             Default::default(),
             true,
-        )),
+        ))),
         ..frame
     })
 }

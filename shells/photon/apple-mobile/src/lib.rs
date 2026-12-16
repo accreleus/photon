@@ -354,7 +354,7 @@ struct MobileView {
     last_screen: Option<u8>,
     /// The focus map of the screen last drawn: a controller's command carried out between frames
     /// waits for the frame that draws a changed screen (`view::apply_ui_commands`).
-    drawn_map: FocusMap,
+    drawn_map: Arc<FocusMap>,
     /// The idle timer disabled while a stream plays (`photon::awake`, the backend's
     /// `WakeAssertion`); given back when the view goes.
     awake: KeepAwake<platform::WakeAssertion>,
@@ -544,7 +544,7 @@ impl MobileView {
             safe_area: start.safe_area,
             tvos: start.tvos,
             last_screen: None,
-            drawn_map: FocusMap::default(),
+            drawn_map: Arc::default(),
             awake: KeepAwake::new(platform::WakeAssertion),
             #[cfg(feature = "seed")]
             seed,
@@ -727,7 +727,7 @@ impl Render for MobileView {
         view::apply_scroll(&mut self.model, &screen, &self.focus);
         view::reveal_hud(&self.focus, window);
         // What a controller asked of the UI: after this frame, where focus can move.
-        self.drawn_map = photon::elements::focus_map(&screen);
+        self.drawn_map = self.model.focus_map(&screen);
         if self.model.has_ui_commands() {
             cx.defer_in(window, |view, window, cx| {
                 view::apply_ui_commands(view, window, cx)

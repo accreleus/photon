@@ -1,6 +1,8 @@
 //! The model's state as a [`Screen`]: which screen shows for the player's state and the model's
 //! own, and the strings on it.
 
+use std::sync::Arc;
+
 use quasar_client_core::player::{
     ActiveSession, AuthenticationState, LibraryItem, LibraryState, PlayerScreen, PlayerState,
 };
@@ -164,7 +166,7 @@ pub(super) fn screen(model: &AppModel) -> Screen {
                     model,
                     runtime.as_ref(),
                     &published.state,
-                    published.publishes,
+                    published.changes,
                 ))
             } else if model.restoring {
                 Screen::AddServer(AddServer {
@@ -367,8 +369,11 @@ pub(super) fn mask_identity(screen: Screen, mut identities: Identities) -> Scree
             }
             match &mut frame.page {
                 Page::Library(library) | Page::Search(library) => {
-                    library.status = hide_opt(&library.status);
-                    library.notice = hide_opt(&library.notice);
+                    if library.status.is_some() || library.notice.is_some() {
+                        let library = Arc::make_mut(library);
+                        library.status = hide_opt(&library.status);
+                        library.notice = hide_opt(&library.notice);
+                    }
                 }
                 Page::Home(home) => {
                     home.status = hide_opt(&home.status);
@@ -542,16 +547,13 @@ fn frame_screen(
     model: &AppModel,
     runtime: &dyn Runtime,
     state: &PlayerState,
-    publishes: u64,
+    changes: u64,
 ) -> Frame {
     let route = model.route();
     let page = match route {
         Route::Home => Page::Home(model.home_screen(state)),
-        Route::Library => Page::Library(folded(
-            library_screen(model, state, publishes, false),
-            model,
-        )),
-        Route::Search => Page::Search(folded(library_screen(model, state, publishes, true), model)),
+        Route::Library => Page::Library(library_screen(model, state, changes, false)),
+        Route::Search => Page::Search(library_screen(model, state, changes, true)),
         Route::Account => Page::Account(model.account_screen(state)),
         Route::Game(app_id) => Page::Game(model.game_screen(state, app_id)),
     };
@@ -667,36 +669,102 @@ fn palette_screen(model: &AppModel) -> Option<Palette> {
 /// The library (or, `search_page`, the search page) for the model's choices.
 /// What a built library page depends on: a frame asks for the screen several times (to draw it,
 /// for its focus map, for the ring), and the page is built once for all of them.
+///
+/// Keyed on `changes` (which advances only when the published `PlayerState` actually differs),
+/// never on `publishes` (which advances on every unchanged heartbeat).
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct LibraryKey {
     epoch: u64,
-    publishes: u64,
+    changes: u64,
     choices: super::library::Choices,
     pending: Vec<(uuid::Uuid, bool, u64, Option<u64>)>,
     can_play: bool,
+    form: crate::device::Form,
     notice: Option<String>,
     grid_width: Option<u32>,
     /// The window's width: the grid's width before its first layout (`design::window_width`).
     window_width: u32,
     fit: super::grid::Fit,
+    fold: super::library::LibraryFold,
     /// The captions' "today" and "3 days ago" move with the clock; a minute is fine enough.
-    minute: i64,
+    /// `None` in A–Z sort, where `meta_line` produces no time-dependent caption.
+    minute: Option<i64>,
     search_page: bool,
 }
 
-/// The library page laid out for the screen's fold (`library::library_fold`).
-fn folded(mut library: Library, model: &AppModel) -> Library {
-    library.fold = super::library::library_fold(model.posture());
-    library
+impl LibraryKey {
+    #[allow(clippy::too_many_arguments)]
+    fn matches(
+        &self,
+        epoch: u64,
+        changes: u64,
+        choices: &super::library::Choices,
+        pending: &std::collections::HashMap<uuid::Uuid, super::library::PendingFavourite>,
+        can_play: bool,
+        form: crate::device::Form,
+        notice: Option<&str>,
+        grid_width: Option<u32>,
+        window_width: u32,
+        fit: super::grid::Fit,
+        fold: super::library::LibraryFold,
+        minute: Option<i64>,
+        search_page: bool,
+    ) -> bool {
+        self.epoch == epoch
+            && self.changes == changes
+            && self.can_play == can_play
+            && self.form == form
+            && self.grid_width == grid_width
+            && self.window_width == window_width
+            && self.fit == fit
+            && self.fold == fold
+            && self.minute == minute
+            && self.search_page == search_page
+            && self.notice.as_deref() == notice
+            && self.choices == *choices
+            && self.pending.len() == pending.len()
+            && self.pending.iter().all(|(id, shown, seq, answered_at)| {
+                pending.get(id).is_some_and(|p| {
+                    p.shown == *shown && p.seq == *seq && p.answered_at == *answered_at
+                })
+            })
+    }
 }
 
 fn library_screen(
     model: &AppModel,
     state: &PlayerState,
-    publishes: u64,
+    changes: u64,
     search_page: bool,
-) -> Library {
+) -> Arc<Library> {
     let now_ms = model.clock.unix_ms();
+    let epoch = model.epoch.current();
+    let form = model.form();
+    let grid_width = model.library.grid_width.map(f32::to_bits);
+    let window_width = crate::design::window_width().to_bits();
+    let fit = model.grid_fit();
+    let fold = super::library::library_fold(model.posture());
+    let minute = (model.library.choices.sort != super::library::SortMode::Az)
+        .then(|| now_ms.div_euclid(60_000));
+    if let Some((cached, library)) = model.library_cache.borrow().as_ref() {
+        if cached.matches(
+            epoch,
+            changes,
+            &model.library.choices,
+            &model.library.pending,
+            model.can_play,
+            form,
+            model.library.notice.as_deref(),
+            grid_width,
+            window_width,
+            fit,
+            fold,
+            minute,
+            search_page,
+        ) {
+            return Arc::clone(library);
+        }
+    }
     let mut pending: Vec<(uuid::Uuid, bool, u64, Option<u64>)> = model
         .library
         .pending
@@ -705,41 +773,41 @@ fn library_screen(
         .collect();
     pending.sort();
     let key = LibraryKey {
-        epoch: model.epoch.current(),
-        publishes,
+        epoch,
+        changes,
         choices: model.library.choices.clone(),
         pending,
         can_play: model.can_play,
+        form,
         notice: model.library.notice.clone(),
-        grid_width: model.library.grid_width.map(f32::to_bits),
-        window_width: crate::design::window_width().to_bits(),
-        fit: model.grid_fit(),
-        minute: now_ms.div_euclid(60_000),
+        grid_width,
+        window_width,
+        fit,
+        fold,
+        minute,
         search_page,
     };
-    if let Some((cached, library)) = model.library_cache.borrow().as_ref() {
-        if *cached == key {
-            return library.clone();
-        }
-    }
     let history = &state.account.play_history;
     let history = (history.status == quasar_client_core::player::AccountStatus::Ready)
         .then_some(history.value.as_deref())
         .flatten();
-    let library = library_page(&LibraryInput {
+    let mut library = library_page(&LibraryInput {
         library: &state.library,
         history,
         choices: &model.library.choices,
         pending: &model.library.pending,
         can_play: model.can_play,
-        form: model.form(),
+        form,
         notice: model.library.notice.clone(),
         grid_width: model.library.grid_width,
-        fit: model.grid_fit(),
+        fit,
         now_ms,
         search_page,
     });
-    *model.library_cache.borrow_mut() = Some((key, library.clone()));
+    library.fold = fold;
+    let library = Arc::new(library);
+    model.library_builds.set(model.library_builds.get() + 1);
+    *model.library_cache.borrow_mut() = Some((key, Arc::clone(&library)));
     library
 }
 

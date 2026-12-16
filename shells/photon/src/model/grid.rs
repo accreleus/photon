@@ -222,6 +222,47 @@ impl Layout {
         spans
     }
 
+    /// The visible and prefetch item ranges for `viewport` (`(top, bottom)`), matching
+    /// `quasar_client_core::artwork::rows_wanted(&self.item_spans(count), viewport, count, ahead)`
+    /// directly over laid-out tile rows without allocating a count-sized spans `Vec` or `HashSet`.
+    pub fn items_wanted(
+        &self,
+        viewport: (f32, f32),
+        count: usize,
+        ahead: usize,
+    ) -> (Range<usize>, Range<usize>) {
+        let (top, bottom) = viewport;
+        let margin = (bottom - top).max(0.0);
+        if count == 0 || margin <= 0.0 {
+            let visible = 0..ahead.min(count);
+            return (
+                visible.clone(),
+                visible.end..(visible.end + ahead).min(count),
+            );
+        }
+        let from = top - margin;
+        let to = bottom + margin;
+        let mut first: Option<usize> = None;
+        let mut last: Option<usize> = None;
+        for (y, h, row) in &self.rows {
+            if y + h >= from && *y <= to {
+                if let Row::Tiles(items) = row {
+                    let s = items.start;
+                    let e = items.end.min(count);
+                    if s < e {
+                        first = Some(first.map_or(s, |f| f.min(s)));
+                        last = Some(last.map_or(e - 1, |l| l.max(e - 1)));
+                    }
+                }
+            }
+        }
+        let (Some(first), Some(last)) = (first, last) else {
+            return (0..0, 0..ahead.min(count));
+        };
+        let end = (last + 1).min(count);
+        (first.min(end)..end, end..(end + ahead).min(count))
+    }
+
     /// The top of the row holding `item`.
     pub fn item_top(&self, item: usize) -> Option<(f32, f32)> {
         self.rows.iter().find_map(|(y, h, row)| match row {
@@ -509,5 +550,22 @@ mod tests {
         );
         assert!(vis_mid.start > 0 && vis_mid.end <= count);
         assert_eq!(pre_mid, vis_mid.end..(vis_mid.end + ahead).min(count));
+
+        // `items_wanted` agrees byte-for-byte with `rows_wanted(&item_spans)` across viewports.
+        for vp in [
+            (0.0, 0.0),
+            (0.0, 300.0),
+            (0.0, 900.0),
+            (layout.height * 0.4, layout.height * 0.4 + 300.0),
+            (layout.height - 200.0, layout.height + 100.0),
+            (layout.height + 5000.0, layout.height + 5300.0),
+        ] {
+            let expected = if vp.1 - vp.0 > 0.0 {
+                quasar_client_core::artwork::rows_wanted(&spans, vp, count, ahead)
+            } else {
+                quasar_client_core::artwork::rows_wanted(&[], vp, count, ahead)
+            };
+            assert_eq!(layout.items_wanted(vp, count, ahead), expected, "{vp:?}");
+        }
     }
 }
