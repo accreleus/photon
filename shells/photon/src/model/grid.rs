@@ -459,4 +459,55 @@ mod tests {
         assert_eq!(wide.columns, columns_in(750.0, Fit::Fill).max(3));
         assert!(wide.columns > 3 && wide.tile_width >= TILE_W);
     }
+
+    #[test]
+    fn item_spans_and_rows_wanted_pin_multi_block_visibility() {
+        let blocks = vec![
+            Block::Source {
+                id: "src-provider-steam".into(),
+                title: "Steam".into(),
+                sub: "via Steam".into(),
+                count: 25,
+            },
+            Block::Letter {
+                letter: 'A',
+                count: 12,
+            },
+            tiles(0, 12),
+            Block::Letter {
+                letter: 'B',
+                count: 13,
+            },
+            tiles(12, 13),
+            Block::Source {
+                id: "src-manual".into(),
+                title: "Manual".into(),
+                sub: String::new(),
+                count: 15,
+            },
+            tiles(25, 15),
+        ];
+        let count = 40;
+        let layout = Layout::new(&blocks, 712.0); // 5 columns
+        let spans = layout.item_spans(count);
+        let ahead = 2 * layout.columns;
+        // Zero-height viewport falls back to first `ahead` visible + next `ahead` prefetched.
+        assert_eq!(
+            quasar_client_core::artwork::rows_wanted(&[], (0.0, 0.0), count, ahead),
+            (0..10, 10..20)
+        );
+        // Top of grid, middle, and bottom viewports.
+        let (vis_top, pre_top) =
+            quasar_client_core::artwork::rows_wanted(&spans, (0.0, 300.0), count, ahead);
+        assert_eq!(vis_top.start, 0);
+        assert_eq!(pre_top.start, vis_top.end);
+        let (vis_mid, pre_mid) = quasar_client_core::artwork::rows_wanted(
+            &spans,
+            (layout.height * 0.4, layout.height * 0.4 + 300.0),
+            count,
+            ahead,
+        );
+        assert!(vis_mid.start > 0 && vis_mid.end <= count);
+        assert_eq!(pre_mid, vis_mid.end..(vis_mid.end + ahead).min(count));
+    }
 }

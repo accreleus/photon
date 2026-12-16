@@ -1975,4 +1975,175 @@ mod tests {
         assert!(!beat.step(250_000, true));
         assert!(beat.step(260_100, true));
     }
+
+    // --- refactor-pin tests (search ranking, genre counting & order) ---
+
+    #[test]
+    fn search_ranking_pins_varied_catalogue_order_cutoffs_and_ties() {
+        let mut catalogue = vec![
+            title(1, "Portal"),
+            title(2, "Portal 2"),
+            title(3, "Portal Stories: Mel"),
+            title(4, "My Time at Portia"),
+            title(5, "Assassin's Creed"),
+            title(6, "Half-Life 2"),
+            title(7, "Évoland"),
+            title(8, "Café Racer"),
+            title(9, "Cafe\u{0301} Express"),
+            title(10, "Starlight Alpha"),
+            title(11, "Starlight Beta"),
+            title(12, "Starlight Gamma"),
+            title(13, "Chronicles of Emberfall"),
+            title(14, "Quiet Garden"),
+            title(15, "Hollow Peak"),
+        ];
+        catalogue[10].favourite = true; // Starlight Beta (favourite tie-breaker)
+        catalogue[13].description = "An atmospheric puzzle about ancient lanterns".into();
+        catalogue[14].description = "A cozy adventure about Café lanterns".into();
+
+        let refs: Vec<&Title> = catalogue.iter().collect();
+        let recency = |id: &Uuid| match id.as_u128() {
+            12 => 5_000, // Starlight Gamma: most recently played
+            _ => 0,
+        };
+        let run = |q: &str| names(&rank(&refs, q, recency));
+
+        // Empty / punctuation-only queries return nothing.
+        assert!(run("").is_empty());
+        assert!(run("   ---   ").is_empty());
+
+        // Exact full match beats full-prefix matches; first-word prefix beats non-first-word.
+        assert_eq!(
+            run("portal"),
+            vec!["Portal", "Portal 2", "Portal Stories: Mel",]
+        );
+        // Tie-breaker order at equal score: recency desc -> favourite desc -> name_cmp asc.
+        assert_eq!(
+            run("starlight"),
+            vec!["Starlight Gamma", "Starlight Beta", "Starlight Alpha"]
+        );
+
+        // Joined-name matching across apostrophes and hyphens.
+        assert_eq!(run("assassins"), vec!["Assassin's Creed"]);
+        assert_eq!(run("halflife"), vec!["Half-Life 2"]);
+
+        // Accent and combining-mark folding in both query and titles.
+        assert_eq!(run("evoland"), vec!["Évoland"]);
+        assert_eq!(run("cafe"), vec!["Cafe\u{0301} Express", "Café Racer"]);
+
+        // 1-edit OSA typo on 4–7 char word (first-word bonus puts Portal ahead of Portia).
+        assert_eq!(
+            run("portl"),
+            vec![
+                "Portal",
+                "Portal 2",
+                "Portal Stories: Mel",
+                "My Time at Portia",
+            ]
+        );
+
+        // 2-edit OSA typo allowed from 8 letters ("chronicles" -> "crhoniclez").
+        assert_eq!(run("crhoniclez"), vec!["Chronicles of Emberfall"]);
+
+        // Description-only fallback (including accent folding) runs only when no name matches.
+        assert_eq!(run("lanterns"), vec!["Hollow Peak", "Quiet Garden"]);
+        assert_eq!(run("cafe lanterns"), vec!["Hollow Peak"]);
+    }
+
+    #[test]
+    fn genre_counting_pins_threshold_tie_order_duplicates_and_alphabetical_sort() {
+        let mut titles = Vec::new();
+        let mut extras = ExtrasMap::new();
+        // 15 titles with Action and Role-Playing (tied at GENRE_MIN = 15, Action first-seen),
+        // 16 titles with Indie (highest count), 14 titles with Strategy (just below GENRE_MIN).
+        for i in 1..=16u128 {
+            let t = title(i, &format!("Game {i:02}"));
+            let mut g = vec!["Indie".to_owned()];
+            if i <= 15 {
+                g.push("Action".to_owned());
+                g.push("Role-Playing".to_owned());
+            }
+            if i <= 14 {
+                g.push("Strategy".to_owned());
+            }
+            extras.insert(
+                t.id,
+                Extras {
+                    genres: g,
+                    ..Extras::default()
+                },
+            );
+            titles.push(t);
+        }
+        // Title with duplicate genre tags: `genre_options` counts each title at most once per
+        // genre, while `top_genres` preserves first-seen tie order.
+        let dup = title(100, "Duplicate Tag Game");
+        extras.insert(
+            dup.id,
+            Extras {
+                genres: vec!["Action".to_owned(), "Action".to_owned(), "Épic".to_owned()],
+                ..Extras::default()
+            },
+        );
+        titles.push(dup);
+
+        // top_genres: Action (17 tag occurrences) > Indie (16) > Role-Playing (15); Strategy (14) omitted.
+        assert_eq!(
+            top_genres(&titles, Some(&extras)),
+            vec!["Action", "Indie", "Role-Playing"]
+        );
+        assert!(top_genres(&titles, None).is_empty());
+
+        // Equal counts preserve first-seen order in top_genres.
+        let mut tie_titles = Vec::new();
+        let mut tie_extras = ExtrasMap::new();
+        for i in 1..=15u128 {
+            let t = title(200 + i, &format!("Tie {i:02}"));
+            tie_extras.insert(
+                t.id,
+                Extras {
+                    genres: vec!["Zeta".to_owned(), "Alpha".to_owned()],
+                    ..Extras::default()
+                },
+            );
+            tie_titles.push(t);
+        }
+        assert_eq!(
+            top_genres(&tie_titles, Some(&tie_extras)),
+            vec!["Zeta", "Alpha"]
+        );
+
+        // genre_options: alphabetical by name_cmp (accents folded), counts unique titles, keeps chosen.
+        let refs: Vec<&Title> = titles.iter().collect();
+        let wanted: Vec<String> = ["Role-Playing", "Indie", "Action", "Épic", "Strategy"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let options = genre_options(&wanted, &refs, Some(&extras), None);
+        let pairs: Vec<(&str, usize)> = options
+            .iter()
+            .map(|o| (o.genre.as_str(), o.count))
+            .collect();
+        // Action has 16 distinct titles (15 + dup counted once), Épic sorts before Indie.
+        assert_eq!(
+            pairs,
+            vec![
+                ("Action", 16),
+                ("Épic", 1),
+                ("Indie", 16),
+                ("Role-Playing", 15),
+                ("Strategy", 14),
+            ]
+        );
+
+        // Without extras, only the chosen genre (if in `wanted`) is kept with count 0.
+        assert!(genre_options(&wanted, &refs, None, None).is_empty());
+        assert_eq!(
+            genre_options(&wanted, &refs, None, Some("Indie")),
+            vec![GenreOption {
+                genre: "Indie".to_owned(),
+                count: 0,
+            }]
+        );
+    }
 }
