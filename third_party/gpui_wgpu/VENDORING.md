@@ -1,5 +1,10 @@
 # Vendoring Notes: gpui_wgpu
 
+> **Upstream fork history:** Copied from `pierreaubert/sotf-3rdparties` at
+> `233ef4e2dccd42e50ed1d5d63c729cbfe8506722` (`gpui/crates/gpui_wgpu/VENDORING.md`). This records
+> the upstream fork's vendoring history against Zed (`v1.9.0`), not Photon's source. For Photon's
+> source revision and local changes (G1–G3), see [`PHOTON.md`](PHOTON.md).
+
 ## Upstream
 
 - Source: `https://github.com/zed-industries/zed`

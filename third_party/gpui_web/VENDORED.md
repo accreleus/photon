@@ -1,5 +1,10 @@
 # Vendored: gpui_web
 
+> **Upstream fork history:** Copied from `pierreaubert/sotf-3rdparties` at
+> `233ef4e2dccd42e50ed1d5d63c729cbfe8506722` (`gpui/crates/gpui_web/VENDORED.md`). This records
+> the upstream fork's vendoring history against Zed (`v1.25.2`), not Photon's source. For
+> Photon's source revision and local changes (W1–W5), see [`PHOTON.md`](PHOTON.md).
+
 - Upstream: https://github.com/zed-industries/zed/tree/v1.25.2/crates/gpui_web
 - Base ref: v1.25.2
 - Import: scripts/import_gpui_upstream.py (history-free snapshot)

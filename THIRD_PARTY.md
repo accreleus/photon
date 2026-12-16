@@ -94,7 +94,9 @@ The MIT crates' notices are the MIT text above with each crate's copyright line.
 ## GPUI web backend and wgpu renderer (browser build)
 
 - **What:** `third_party/gpui_web/` and `third_party/gpui_wgpu/`, vendored with the local changes
-  their `PHOTON.md` lists; used only by `shells/photon-web`.
+  their `PHOTON.md` lists (W1–W5 and G1–G3); used only by `shells/photon-web`. `VENDORED.md`,
+  `VENDORING.md` and `PATCHES.md` in those directories are the upstream fork's own history against
+  Zed, copied with the snapshot.
 - **Source:** `pierreaubert/sotf-3rdparties` at `233ef4e2dccd42e50ed1d5d63c729cbfe8506722`
   (`gpui/crates/gpui_web`, `gpui/crates/gpui_wgpu`), a fork of Zed's GPUI.
 - **Licence:** Apache-2.0 (`LICENSE-APACHE` in each directory).

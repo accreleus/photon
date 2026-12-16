@@ -1,8 +1,14 @@
 # gpui_web, vendored for the browser build
 
-Source: `pierreaubert/sotf-3rdparties` at `233ef4e` (the commit `shells/photon-web/Cargo.lock`
-pins for `gpui`), `gpui/crates/gpui_web`. Used only by `shells/photon-web` (its own workspace),
-through `[patch]`; the native shell never compiles it.
+Source: `pierreaubert/sotf-3rdparties` at `233ef4e2dccd42e50ed1d5d63c729cbfe8506722` (`233ef4e`,
+the commit `shells/photon-web/Cargo.lock` pins for `gpui`), `gpui/crates/gpui_web`. Used only by
+`shells/photon-web` (its own workspace), through `[patch]`; the native shell never compiles it.
+
+`VENDORED.md` in this directory is the upstream fork's (`sotf-3rdparties`) own vendoring history
+against Zed (`v1.25.2`), copied in with the snapshot (with a provenance header prepended); this
+file records Photon's delta against `sotf-3rdparties@233ef4e2dccd42e50ed1d5d63c729cbfe8506722`.
+Verified by diff against that commit: every source and config file outside W1–W5 below is
+byte-identical to upstream `gpui/crates/gpui_web`.
 
 Local changes (search for `PHOTON`):
 
