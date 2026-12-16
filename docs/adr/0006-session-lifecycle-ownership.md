@@ -65,6 +65,13 @@ ADR-0004 removed per-platform UI copies; this removes per-client lifecycle guess
    cap only stops waiting for an input channel once the picture is up and the reveal allowed),
    and a phase's stall budget is two thirds of the server's own clock for that phase. Shells draw
    what core decided; no shell decides lifecycle.
+   Since #84, the session's life and the launch's presentation are also core's:
+   `session_view::lifecycle::Life` (Continue playing, rejoining, the background grace, the end
+   summary) and `session_view::launch` (the followed launch `Follow<O>`, the held card and toast
+   `Launches<O>`, and the press and queued Play before core answers, `PendingLaunches`). Each
+   takes the time and the published `PlayerState` as arguments and returns plain data. The shell
+   keeps routes, focus, element ids, dispatch, video and the launch guard, and calls them in a
+   fixed order each tick.
 6. **What stays client-owned**: signaling and its re-attach, decode, presentation timing, and the
    media recovery ladder (keyframe request, `restart_ice`, new peer connections, fail). These are
    facts only the client observes. So is the launch watchdog's bound on each stage (admission,
@@ -97,3 +104,7 @@ ADR-0004 removed per-platform UI copies; this removes per-client lifecycle guess
   is one module and the branches that name it.
 - The client's media recovery stays its own; amendment 108 does not cover it, and the server
   cannot observe it.
+- A shell for a new form draws the session from `session_view` and writes no lifecycle rules of
+  its own; what it still owns is listed in decision 5. `Launches<O>` and `PendingLaunches` are
+  borrowed separately, so the press read before core answers can be taken while a held card is
+  set, and `Press::shown_ms` is the one interior-mutable value in `session_view`.
