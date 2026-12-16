@@ -5,12 +5,11 @@ use crate::model::lifecycle::{CardKindUi, StateUi};
 use quasar_client_core::player::{PlayerAction, PlayerState, SessionRecord};
 use uuid::Uuid;
 
-use super::game::LaunchChoice;
 use super::lifecycle::{
     self, CardKind, EndSummary, LifeInputs, OfferScope, Resume, State, Suspension, ENDED_BY_YOU,
 };
 use super::nav::Route;
-use super::{AppModel, Asked, FocusTarget};
+use super::{AppModel, FocusTarget};
 use crate::elements;
 
 /// What the lifecycle shows now, for the automation driver and the tests: the state's name, the
@@ -224,17 +223,16 @@ impl AppModel {
             snapshot.publishes,
             quasar_client_core::timing::Instant::now(),
         )));
-        *self.live.asked.borrow_mut() = Some(Asked {
+        let actions = self.live.pending.borrow_mut().press_resume(
+            session_id,
             app_id,
-            choice: LaunchChoice::ServerDefault,
-            publishes: snapshot.publishes,
-            stale: snapshot.state.session.clone(),
-            problem_at_press: snapshot.state.problem.clone(),
-            shown_ms: std::cell::Cell::new(None),
-            resume: Some(session_id),
-        });
-        runtime.dispatch(PlayerAction::DiscoverSessions);
-        runtime.dispatch(how.action(session_id));
+            how,
+            snapshot.publishes,
+            &snapshot.state,
+        );
+        for action in actions {
+            runtime.dispatch(action);
+        }
         Ok(())
     }
 

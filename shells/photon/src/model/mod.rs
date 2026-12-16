@@ -199,14 +199,10 @@ struct Live {
     /// meanwhile (a double press on Play). Read from the runtime's snapshot at the press, so an
     /// answer published between two refreshes counts at once.
     launching: Cell<Option<(u64, Instant)>>,
-    /// The launch the guard last let go, for the loader: the app, the choice, and how many states
-    /// the runtime had published at the press.
-    asked: RefCell<Option<Asked>>,
-    /// A launch pressed while a cancelled session was still winding down: sent once it has gone
-    /// (`model::loading`), so the press is never silently dropped.
-    queued: RefCell<Option<(Uuid, game::LaunchChoice)>>,
-    /// A cancelled session is still ending (core has not published it gone).
-    winding_down: Cell<bool>,
+    /// The launch/resume press not yet absorbed into [`loading::LoadingUi`], any launch queued
+    /// behind a winding-down session, and whether a cancelled or ended session is winding down
+    /// (`quasar_client_core::session_view::launch::PendingLaunches`).
+    pending: RefCell<quasar_client_core::session_view::launch::PendingLaunches>,
     /// The picture makes room for the HUD (`model::room`): the motion, Reduce Motion, and what
     /// the frame being drawn shows of it (set when its screen is built, read when its video region
     /// is laid out, so the HUD and the picture move in the same frame).
@@ -243,23 +239,6 @@ pub struct Placed {
     pub fitted: Rect,
     /// The picture inside it (aspect-fit).
     pub picture: Rect,
-}
-
-/// A launch the guard let go, as the press left it: the app, the choice, how many states the
-/// runtime had published, and the session that snapshot held (an earlier launch's, never this
-/// one's).
-pub(super) struct Asked {
-    pub(super) app_id: Uuid,
-    pub(super) choice: game::LaunchChoice,
-    pub(super) publishes: u64,
-    pub(super) stale: Option<quasar_client_core::player::ActiveSession>,
-    /// The player's problem at the press (`model::loading::launch_answered`).
-    pub(super) problem_at_press: Option<quasar_client_core::player::PlayerProblem>,
-    /// When the model first drew this press's loader (its clock's ms): the loader built when the
-    /// press is taken in starts from the same moment, so its timeline does not restart.
-    pub(super) shown_ms: Cell<Option<u64>>,
-    /// A Continue playing (core's `ReattachTo`) of this live session, not a launch.
-    pub(super) resume: Option<Uuid>,
 }
 
 /// A retired runtime and the layer its engine was given.
@@ -971,9 +950,7 @@ impl AppModel {
             audio_hold: Cell::new(None),
             runtime_id: Cell::new(0),
             launching: Cell::new(None),
-            asked: RefCell::new(None),
-            queued: RefCell::new(None),
-            winding_down: Cell::new(false),
+            pending: RefCell::new(Default::default()),
             room: RefCell::new(room::RoomMotion::default()),
             room_frame: Cell::new(room::RoomFrame::STILL),
             room_session: Cell::new(None),
@@ -1295,8 +1272,9 @@ impl AppModel {
     pub fn launch_refused(&self) -> Option<&'static str> {
         let runtime = self.runtime()?;
         // A cancelled session still ending does not refuse Play: the press waits for it.
-        launch_refusal(&self.live, runtime.as_ref())
-            .filter(|refused| !(*refused == SESSION_ON_SCREEN && self.live.winding_down.get()))
+        launch_refusal(&self.live, runtime.as_ref()).filter(|refused| {
+            !(*refused == SESSION_ON_SCREEN && self.live.pending.borrow().is_winding_down())
+        })
     }
 
     pub fn runtime_actions(&self) -> Option<RuntimeActions> {
@@ -1315,8 +1293,12 @@ impl AppModel {
                 if let Some(refused) = launch_refusal(&launch_live, launch_runtime.as_ref()) {
                     // A cancelled session still ending holds the screen for a moment: the press
                     // waits for it rather than doing nothing.
-                    if refused == SESSION_ON_SCREEN && launch_live.winding_down.get() {
-                        *launch_live.queued.borrow_mut() = Some((id, choice));
+                    if refused == SESSION_ON_SCREEN
+                        && launch_live
+                            .pending
+                            .borrow_mut()
+                            .queue_if_winding_down(id, choice)
+                    {
                         launch_live.launched.set(true);
                         launch_live.presses.set(launch_live.presses.get() + 1);
                         return true;
@@ -1333,16 +1315,14 @@ impl AppModel {
                 launch_live
                     .launching
                     .set(Some((snapshot.publishes, Instant::now())));
-                *launch_live.asked.borrow_mut() = Some(Asked {
-                    app_id: id,
-                    choice: choice.clone(),
-                    publishes: snapshot.publishes,
-                    stale: snapshot.state.session.clone(),
-                    problem_at_press: snapshot.state.problem.clone(),
-                    shown_ms: Cell::new(None),
-                    resume: None,
-                });
-                launch_runtime.dispatch(choice.action(id, microphone));
+                let action = launch_live.pending.borrow_mut().press_launch(
+                    id,
+                    choice,
+                    microphone,
+                    snapshot.publishes,
+                    &snapshot.state,
+                );
+                launch_runtime.dispatch(action);
                 true
             });
         let server_default = Rc::clone(&launch_with);

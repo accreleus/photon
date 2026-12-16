@@ -1553,3 +1553,324 @@ fn launches_unsolicited_session_end_session_rejoin_expired_and_reset() {
         "reset preserves the launch seed counter"
     );
 }
+
+// --- Press & PendingLaunches ---------------------------------------------------------------------
+
+fn signed_in_library(entries: &[(u128, &str)]) -> PlayerState {
+    let mut state = library_state(entries);
+    state.authentication = AuthenticationState::SignedIn {
+        account: crate::player::Account {
+            id: Uuid::from_u128(0xacc0),
+            email: "player@example.test".into(),
+            username: "player".into(),
+        },
+        expires_at_unix_ms: None,
+        expiry: crate::player::TokenExpiry::Fresh,
+    };
+    state
+}
+
+#[test]
+fn pending_launches_press_launch_and_resume_return_dispatches_and_capture_stale() {
+    let mut pending = PendingLaunches::default();
+    let mut state = signed_in_library(&[(1, "Rally Forever"), (2, "Orbital Garden")]);
+    let old_session = session_for(
+        app(1),
+        Some(Uuid::from_u128(0x50)),
+        PlaybackPhase::Failed,
+        3,
+        LaunchProgress::default(),
+    );
+    let old_problem = problem(ProblemKind::Media, "old crash");
+    state.session = Some(old_session.clone());
+    state.problem = Some(old_problem.clone());
+
+    let choice = LaunchChoice::Profile {
+        profile_id: "1080p60".into(),
+        codec: Some(PlayerCodec::H265),
+        risky: false,
+    };
+    let action = pending.press_launch(app(2), choice.clone(), true, 10, &state);
+    assert_eq!(
+        action,
+        PlayerAction::LaunchWithCodec {
+            app_id: app(2),
+            profile_id: "1080p60".into(),
+            microphone: true,
+            codec: PlayerCodec::H265,
+        }
+    );
+    assert!(pending.has_press());
+    let press = pending.press().expect("recorded launch press");
+    assert_eq!(press.app_id, app(2));
+    assert_eq!(press.choice, choice);
+    assert_eq!(press.publishes, 10);
+    assert_eq!(press.stale.as_ref(), Some(&old_session));
+    assert_eq!(press.problem_at_press.as_ref(), Some(&old_problem));
+    assert_eq!(press.shown_ms.get(), None);
+    assert_eq!(press.resume, None);
+
+    // Resume captures session id and returns [DiscoverSessions, ReattachTo/RejoinTo].
+    let sid = Uuid::from_u128(0x77);
+    let actions = pending.press_resume(sid, app(1), Resume::Continue, 11, &state);
+    assert_eq!(
+        actions,
+        [
+            PlayerAction::DiscoverSessions,
+            PlayerAction::ReattachTo(sid)
+        ]
+    );
+    let resume_press = pending.press().expect("recorded resume press");
+    assert_eq!(resume_press.app_id, app(1));
+    assert_eq!(resume_press.choice, LaunchChoice::ServerDefault);
+    assert_eq!(resume_press.resume, Some(sid));
+    assert_eq!(resume_press.stale.as_ref(), Some(&old_session));
+    assert_eq!(resume_press.problem_at_press.as_ref(), Some(&old_problem));
+
+    let rejoin_actions = pending.press_resume(sid, app(1), Resume::Rejoin, 12, &state);
+    assert_eq!(
+        rejoin_actions,
+        [PlayerAction::DiscoverSessions, PlayerAction::RejoinTo(sid)]
+    );
+}
+
+#[test]
+fn pending_launches_queue_wind_down_cancel_and_reset() {
+    let mut pending = PendingLaunches::default();
+    let choice = LaunchChoice::PyroWave {
+        profile_id: "ultra".into(),
+    };
+
+    // Cannot queue when not winding down.
+    assert!(!pending.is_winding_down());
+    assert!(!pending.queue_if_winding_down(app(2), choice.clone()));
+    assert!(pending.queued().is_none());
+
+    // Begin wind-down -> queue succeeds, take_ready_queued stays None while winding down.
+    pending.begin_wind_down();
+    assert!(pending.is_winding_down());
+    assert!(pending.queue_if_winding_down(app(2), choice.clone()));
+    assert_eq!(
+        pending.queued(),
+        Some(&QueuedPress {
+            app_id: app(2),
+            choice: choice.clone(),
+        })
+    );
+    assert_eq!(pending.take_ready_queued(), None);
+
+    // Cancelling the queued press drops it while keeping `winding_down` intact.
+    assert_eq!(pending.cancel_queued(), Some(app(2)));
+    assert!(pending.queued().is_none());
+    assert!(pending.is_winding_down());
+    assert_eq!(pending.cancel_queued(), None);
+
+    // A second queued press waits until `wound_down()`, then `take_ready_queued()` returns it once.
+    assert!(pending.queue_if_winding_down(app(3), choice.clone()));
+    assert_eq!(pending.take_ready_queued(), None);
+    pending.wound_down();
+    assert!(!pending.is_winding_down());
+    assert_eq!(
+        pending.take_ready_queued(),
+        Some(QueuedPress {
+            app_id: app(3),
+            choice: choice.clone(),
+        })
+    );
+    assert_eq!(pending.take_ready_queued(), None);
+
+    // Reset clears press, queued, and winding_down.
+    let state = signed_in_library(&[(1, "Rally Forever")]);
+    pending.begin_wind_down();
+    assert!(pending.queue_if_winding_down(app(1), LaunchChoice::ServerDefault));
+    let _ = pending.press_launch(app(1), LaunchChoice::ServerDefault, false, 1, &state);
+    pending.reset();
+    assert!(!pending.has_press());
+    assert!(pending.queued().is_none());
+    assert!(!pending.is_winding_down());
+}
+
+#[test]
+fn press_shown_ms_and_xor_seed_match_across_draw_and_absorb_for_two_launches() {
+    let base_seed: u64 = 1_700_000_000_007;
+    let state = signed_in_library(&[(2, "Orbital Garden")]);
+    let mut launches = Launches::<&'static str>::default();
+    let mut pending = PendingLaunches::default();
+
+    for (launch_no, t0, advance) in [(1_u64, 1_000_u64, 400_u64), (2_u64, 9_000_u64, 850_u64)] {
+        let _ = pending.press_launch(
+            app(2),
+            LaunchChoice::ServerDefault,
+            false,
+            launch_no,
+            &state,
+        );
+
+        // First draw through `pending_loader` stamps `shown_ms` via interior mutability.
+        let (shown_app, first) = launches
+            .pending_loader(&pending, &state, launch_no, t0, base_seed, |_, _| false)
+            .expect("pending loader on first draw");
+        assert_eq!(shown_app, app(2));
+        assert_eq!(first.elapsed_ms, 0);
+        assert_eq!(pending.press().unwrap().shown_ms.get(), Some(t0));
+
+        // Second draw at t0 + advance reflects elapsed from t0 (both pending_loader and press_loader_for).
+        let (_, before_absorb) = launches
+            .pending_loader(
+                &pending,
+                &state,
+                launch_no,
+                t0 + advance,
+                base_seed,
+                |_, _| false,
+            )
+            .expect("pending loader after advance");
+        assert_eq!(before_absorb.elapsed_ms, advance);
+        let via_asked = launches
+            .press_loader_for(&pending, &state, app(2), t0 + advance, base_seed)
+            .expect("press_loader_for matching app");
+        assert_eq!(via_asked, before_absorb);
+        assert_eq!(
+            launches.press_loader_for(&pending, &state, app(9), t0 + advance, base_seed),
+            None
+        );
+
+        // Absorb carries the exact `shown_ms` start time and `base_seed ^ launch_no` seed.
+        let press = pending.take_press().expect("unabsorbed press");
+        launches.absorb(press, Some(&state), "home", t0 + advance, base_seed, 250);
+        let after_absorb = launches
+            .following()
+            .and_then(Follow::view)
+            .cloned()
+            .expect("followed loader view");
+        assert_eq!(before_absorb, after_absorb);
+
+        // Observing a booting session uses `base_seed ^ launch_no`.
+        let mut booting = state.clone();
+        booting.session = Some(session_for(
+            app(2),
+            Some(Uuid::from_u128(launch_no as u128)),
+            PlaybackPhase::WaitingForFirstFrame,
+            launch_no,
+            LaunchProgress {
+                signaling_open: true,
+                peer_connected: true,
+                first_frame: true,
+                host_assigned: true,
+                server_running: true,
+                app_booting: true,
+                app_presented: false,
+                launch: launch_no,
+                ..LaunchProgress::default()
+            },
+        ));
+        let _ = launches.follow(
+            &booting,
+            launch_no + 1,
+            t0 + advance + 50,
+            base_seed,
+            250,
+            || "home",
+            |_, _| false,
+        );
+        let expected_line = Loader::new(t0, base_seed ^ launch_no)
+            .observe(
+                booting.session.as_ref().unwrap(),
+                "Orbital Garden",
+                t0 + advance + 50,
+            )
+            .line;
+        assert_eq!(
+            launches.following().and_then(Follow::view).unwrap().line,
+            expected_line,
+            "launch {launch_no}: XOR seed base_seed ^ {launch_no}"
+        );
+
+        // End launch cleanly before next iteration.
+        let _ = launches.cancel();
+        let mut stopped = state.clone();
+        stopped.session = Some(session_for(
+            app(2),
+            Some(Uuid::from_u128(launch_no as u128)),
+            PlaybackPhase::Stopped,
+            launch_no,
+            LaunchProgress::default(),
+        ));
+        let ended = launches.follow(
+            &stopped,
+            launch_no + 2,
+            t0 + advance + 100,
+            base_seed,
+            250,
+            || "home",
+            |_, _| false,
+        );
+        assert!(ended.wound_down);
+    }
+}
+
+#[test]
+fn pending_loader_ending_now_and_card_shown_respect_signed_in_queued_and_stale() {
+    let base_seed = 42_u64;
+    let launches = Launches::<&'static str>::default();
+    let mut pending = PendingLaunches::default();
+
+    // Signed out: ending_now, card_shown, and pending_loader all return None.
+    let mut signed_out = library_state(&[(2, "Orbital Garden")]);
+    signed_out.problem = Some(problem(ProblemKind::Media, "crash"));
+    let _ = pending.press_launch(app(2), LaunchChoice::ServerDefault, false, 1, &signed_out);
+    assert!(launches
+        .ending_now(&pending, &signed_out, 2, |_, _| false)
+        .is_none());
+    assert!(launches
+        .card_shown(&pending, &signed_out, 2, |_, _| false)
+        .is_none());
+    assert!(launches
+        .pending_loader(&pending, &signed_out, 2, 100, base_seed, |_, _| false)
+        .is_none());
+
+    // Signed in with stale session + problem_at_press: re-publishing them is NOT an answer.
+    let mut stale_state = signed_in_library(&[(2, "Orbital Garden")]);
+    stale_state.session = Some(session_for(
+        app(2),
+        Some(Uuid::from_u128(0x11)),
+        PlaybackPhase::Failed,
+        1,
+        LaunchProgress::default(),
+    ));
+    stale_state.problem = Some(problem(ProblemKind::Media, "earlier failure"));
+    let _ = pending.press_launch(app(2), LaunchChoice::ServerDefault, false, 5, &stale_state);
+    assert!(launches
+        .ending_now(&pending, &stale_state, 6, |_, _| false)
+        .is_none());
+    assert!(launches
+        .card_shown(&pending, &stale_state, 6, |_, _| false)
+        .is_none());
+    assert!(launches
+        .pending_loader(&pending, &stale_state, 6, 500, base_seed, |_, _| false)
+        .is_some());
+
+    // A distinct new failure answers the unabsorbed press -> card_shown returns it, pending_loader hides.
+    let mut new_fail = stale_state.clone();
+    new_fail.problem = Some(problem(ProblemKind::Media, "brand new failure"));
+    let card = launches
+        .card_shown(&pending, &new_fail, 7, |_, _| false)
+        .expect("new failure answers unabsorbed press");
+    assert_eq!(card.app_id, app(2));
+    assert_eq!(card.failure.kind, CardKind::Failure);
+    assert!(launches
+        .pending_loader(&pending, &new_fail, 7, 600, base_seed, |_, _| false)
+        .is_none());
+
+    // Queued press shows its loader with base_seed while no non-cancelled session is on screen.
+    let _ = pending.take_press();
+    pending.begin_wind_down();
+    assert!(pending.queue_if_winding_down(app(2), LaunchChoice::ServerDefault));
+    let clean = signed_in_library(&[(2, "Orbital Garden")]);
+    let (queued_app, queued_view) = launches
+        .pending_loader(&pending, &clean, 8, 700, base_seed, |_, _| false)
+        .expect("queued launch shows pending loader");
+    assert_eq!(queued_app, app(2));
+    assert_eq!(queued_view.title, "Starting Orbital Garden");
+    assert_eq!(queued_view.elapsed_ms, 0);
+}

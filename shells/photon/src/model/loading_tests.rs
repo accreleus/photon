@@ -575,7 +575,10 @@ fn a_queued_play_refused_when_sent_leaves_no_origin() {
         },
     ));
     rig.model.tick();
-    assert!(rig.model.live.queued.borrow().is_none(), "it was sent");
+    assert!(
+        rig.model.live.pending.borrow().queued().is_none(),
+        "it was sent"
+    );
     assert!(rig.model.loading.pressed.is_none());
 }
 
