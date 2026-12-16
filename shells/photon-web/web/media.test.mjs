@@ -710,6 +710,62 @@ test("the installed page handlers hold the lock in full screen with capture, eit
   assert.equal(unlocks(), 3);
 });
 
+test("losing a wanted pointer lock releases held keys then reports unlocked; when not locked it is a no-op", (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const winListeners = {};
+  const docListeners = {};
+  const inputs = [];
+  const saved = {
+    addEventListener: globalThis.addEventListener,
+    docAdd: globalThis.document.addEventListener,
+    querySelector: globalThis.document.querySelector,
+  };
+  globalThis.addEventListener = (type, fn) => { winListeners[type] = fn; };
+  globalThis.document.addEventListener = (type, fn) => { docListeners[type] = fn; };
+  globalThis.document.querySelector = () => null;
+  t.after(() => {
+    globalThis.addEventListener = saved.addEventListener;
+    globalThis.document.addEventListener = saved.docAdd;
+    globalThis.document.querySelector = saved.querySelector;
+    delete globalThis.document.pointerLockElement;
+    media.unlockPointer();
+  });
+  engine.start({
+    photon_input: (kind, a, b, c) => {
+      inputs.push([kind, a, b, c]);
+      return true;
+    },
+    photon_media_pump() {},
+  });
+
+  // Not locked: pointerlockchange sends nothing.
+  globalThis.document.pointerLockElement = null;
+  docListeners.pointerlockchange();
+  assert.deepEqual(inputs, []);
+
+  // Locked with a key held: losing the lock releases the held key then reports unlocked.
+  media.lockPointer();
+  winListeners.keydown({
+    type: "keydown",
+    code: "KeyW",
+    repeat: false,
+    preventDefault() {},
+    stopImmediatePropagation() {},
+  });
+  inputs.length = 0;
+  globalThis.document.pointerLockElement = null;
+  docListeners.pointerlockchange();
+  assert.deepEqual(inputs, [
+    ["key", 17, 0, 0],
+    ["unlocked", 0, 0, 0],
+  ]);
+
+  // A second pointerlockchange once already unlocked is a no-op.
+  inputs.length = 0;
+  docListeners.pointerlockchange();
+  assert.deepEqual(inputs, []);
+});
+
 test("an offer queued behind slow work before a rebuild never reaches the rebuilt peer", async (t) => {
   const { g, ws } = session(t);
   const Orig = globalThis.RTCPeerConnection;
