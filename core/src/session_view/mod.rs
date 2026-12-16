@@ -3,9 +3,10 @@
 //! argument, and nothing here knows about a UI toolkit or a platform.
 //!
 //! [`loader`] is the launch loader (steps, stalls, waits, failure cards and toasts). [`launch`]
-//! follows a launch from Play to its end: the press and queued Play before core answers, the
-//! followed launch, and the card or toast it leaves. [`lifecycle`] is the session's life around
-//! the stream (Continue playing, rejoining, the background grace and the end summary). [`CardKind`]
+//! follows a launch from Play to its end: the press before core answers, a Play queued behind a
+//! winding-down session, the followed launch, and the card or toast it leaves. [`lifecycle`] is
+//! the session's life around the stream (Continue playing, rejoining, the background grace and the
+//! end summary). [`switch`] is the game switcher. [`CardKind`]
 //! names the card a session that ended badly holds, and its actions (registry [`ActionId`]s), the
 //! primary first; a shell maps each action to its own control.
 
