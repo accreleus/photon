@@ -204,6 +204,8 @@ fn every_serializable_key() -> BTreeSet<String> {
         "input_trace",
         "is_hidden",
         "jitter_buffer_ms",
+        // Amendment 113: WebRTC only, accepted by the manifest; Photon does not post it yet.
+        "nack_count",
         "network_pacing_ms",
         "packets_lost",
         "playout_target_ms",
@@ -216,10 +218,16 @@ fn every_serializable_key() -> BTreeSet<String> {
         "present_interval_sd_ms",
         "present_long_frames",
         "present_n",
+        // Amendment 113: WebRTC only, accepted by the manifest; Photon does not post it yet.
+        "retransmitted_packets_received",
         "rtt_ms",
         "rvfc_capture_time_available",
         "rvfc_capture_to_display_ms",
+        // Amendment 113: WebRTC only, accepted by the manifest; Photon does not post it yet.
+        "total_freezes_duration_ms",
         "wt_arrival_jitter_ms",
+        // Amendment 113: WebTransport only, accepted by the manifest; Photon does not post it yet.
+        "wt_audio_arrival_p99_ms",
         "wt_audio_buffer_ms",
         "wt_audio_target_ms",
         "wt_audio_underruns",
@@ -229,6 +237,9 @@ fn every_serializable_key() -> BTreeSet<String> {
         // Amendment 85: WebTransport only; a WebRTC session never posts it.
         "wt_fec_repaired",
         "wt_keyframe_requests",
+        // Amendment 113: WebTransport only, accepted by the manifest; Photon does not post them yet.
+        "wt_reorder_late_p99_ms",
+        "wt_reorder_late_samples",
     ];
     let from_openapi = openapi_browser_metrics_keys();
     let listed: BTreeSet<String> = names.iter().map(|name| name.to_string()).collect();
