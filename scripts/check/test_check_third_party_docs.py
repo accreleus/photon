@@ -181,6 +181,31 @@ class CheckThirdPartyDocsTest(unittest.TestCase):
             code, _, errors = mod.run_check(repo)
             self.assertEqual(code, 0, errors)
 
+    def test_no_develop_ref_warns_locally_and_fails_in_ci(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _git(repo, "init", "-b", "main")
+            _git(repo, "config", "user.name", "Test User")
+            _git(repo, "config", "user.email", "test@example.invalid")
+            _git(repo, "config", "commit.gpgsign", "false")
+            _add_crate(repo, "alpha")
+            _commit_all(repo, "init")
+
+            saved = os.environ.pop("CI", None)
+            try:
+                code, messages, errors = mod.run_check(repo)
+                self.assertEqual(code, 0, errors)
+                self.assertTrue(any("warning" in m for m in messages), messages)
+
+                os.environ["CI"] = "true"
+                code, _, errors = mod.run_check(repo)
+                self.assertEqual(code, 1)
+                self.assertTrue(any("fetch-depth" in e for e in errors), errors)
+            finally:
+                os.environ.pop("CI", None)
+                if saved is not None:
+                    os.environ["CI"] = saved
+
     def test_real_repo_passes(self) -> None:
         code, _, errors = mod.run_check(REPO_ROOT)
         self.assertEqual(code, 0, errors)

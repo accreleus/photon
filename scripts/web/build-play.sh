@@ -86,7 +86,7 @@ else
     die "brotli is not installed (need the brotli CLI or python3's brotli module)"
 fi
 command -v node >/dev/null || die "node is not installed (the bootstrap's tests)"
-cargo about --version >/dev/null 2>&1 ||
+[ "$PROFILE" != release ] || cargo about --version >/dev/null 2>&1 ||
     die "cargo-about is required for play/THIRD-PARTY-NOTICES.txt (install: cargo install cargo-about --locked --features cli)"
 
 # ring's C is compiled for wasm32 by clang; Apple's ar cannot index wasm objects, so the archive
@@ -220,8 +220,14 @@ if [ "$FIXTURES_FLAG" = 0 ] && [ "$FAKE" = 0 ]; then
 fi
 
 # --- third-party notices and font licences -----------------------------------------------------
-echo "==> third-party notices"
-bash "$REPO_ROOT/scripts/release/third-party-notices.sh" --web "$OUT/play/THIRD-PARTY-NOTICES.txt"
+# Only the shippable (release) build carries the generated notices; a --debug or fixtures build
+# skips them, so cargo-about is not needed to iterate. The font licences are always copied.
+if [ "$PROFILE" = release ]; then
+    echo "==> third-party notices"
+    bash "$REPO_ROOT/scripts/release/third-party-notices.sh" --web "$OUT/play/THIRD-PARTY-NOTICES.txt"
+else
+    echo "==> third-party notices skipped ($PROFILE build is not shippable)"
+fi
 for licence in Sora-OFL.txt GeistMono-OFL.txt Michroma-OFL.txt; do
     [ -f "$REPO_ROOT/docs/licenses/$licence" ] || die "no font licence $REPO_ROOT/docs/licenses/$licence"
     cp "$REPO_ROOT/docs/licenses/$licence" "$OUT/play/$licence"

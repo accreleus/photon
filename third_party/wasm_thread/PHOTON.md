@@ -13,6 +13,7 @@ Content-Security-Policy, which has `'wasm-unsafe-eval'` but not `'unsafe-eval'`,
 | T1 | `src/wasm32/mod.rs`, `src/wasm32/utils.rs` | `js_sys::global()` instead of `js_sys::eval("self")` (three places) |
 | T2 | `src/wasm32/mod.rs` | The module-workers polyfill is not `eval`'d: every browser the player targets has module workers |
 | T3 | `src/wasm32/mod.rs` | `worker_script_url.unwrap_or_else(…)`: with `unwrap_or` the default script (an `eval` and a `blob:` URL) was built even when a URL was given |
+| T4 | `Cargo.toml` | The upstream `authors` line is not carried |
 
 The browser build gives every thread a real same-origin worker script
 (`/play/assets/worker-<hash>.js`, `Builder::worker_script_url` through `Builder::set_default`),

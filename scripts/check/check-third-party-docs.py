@@ -16,6 +16,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -165,6 +166,11 @@ def run_check(repo: Path, explicit_base: str | None = None) -> tuple[int, list[s
         return 1, messages, errors
 
     if base_sha is None:
+        if os.environ.get("CI"):
+            errors.append(
+                "check-third-party-docs: no develop ref to diff against in CI; fetch full history (fetch-depth: 0)"
+            )
+            return 1, messages, errors
         messages.append(
             "check-third-party-docs: warning: no develop ref found; checking working-tree diff against HEAD only"
         )

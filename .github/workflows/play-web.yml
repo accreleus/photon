@@ -9,8 +9,8 @@ name: play-web
 #      .br/.gz assets, play/THIRD-PARTY-NOTICES.txt + font OFL texts, 2.5 MiB brotli budget)
 #   4. tarball (play.html + play/) and its SHA-256 checksum, uploaded as a workflow artifact.
 #
-# Manual-only while the repository is private (see ci.yml): start it from the Actions tab.
-# Needs no secrets, no release publishing, and no access to the private protocol submodule.
+# Manual-only, like the other workflows (see ci.yml): start it from the Actions tab.
+# Needs no secrets and publishes no release.
 on:
   workflow_dispatch:
 
@@ -21,6 +21,10 @@ env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.0
   CARGO_ABOUT_VERSION: 0.9.3
+  # wasm-opt from binaryen's own release, the version the bundle is built and budgeted with
+  # (the distribution package is older).
+  BINARYEN_VERSION: "133"
+  BINARYEN_SHA256: 2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489
 
 jobs:
   play-web:
@@ -34,11 +38,17 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Install build tools (binaryen, brotli, clang)
+      - name: Install build tools (brotli, clang) and pinned binaryen
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends binaryen brotli clang
+          sudo apt-get install -y --no-install-recommends brotli clang
+          tarball="binaryen-version_${BINARYEN_VERSION}-x86_64-linux.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/WebAssembly/binaryen/releases/download/version_${BINARYEN_VERSION}/$tarball"
+          echo "$BINARYEN_SHA256  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/$tarball"
+          echo "$RUNNER_TEMP/binaryen-version_${BINARYEN_VERSION}/bin" >> "$GITHUB_PATH"
 
       - name: Install pinned Rust toolchain and wasm32 components
         uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable branch, pinned 2026-07-15
