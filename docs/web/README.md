@@ -59,8 +59,10 @@ installed.
 `third_party/<crate>/` lacks a non-empty `PHOTON.md` or licence file, or changes relative to the
 merge-base with `develop` without updating its `PHOTON.md` in the same diff.
 
-**CI workflow.** `.github/workflows/play-web.yml` is a manual (`workflow_dispatch`, read-only
-permissions, no secrets) job that runs `scripts/check/check-core-wasm.sh`,
+**CI workflow.** `.github/workflows/play-web.yml` runs on every pull request that touches what the
+bundle is built from (its `paths` filter: `shells/photon-web`, the web and check scripts,
+`third_party/`, the licence config, and core outside its native media code), and by hand
+(`workflow_dispatch`). It has read-only permissions and no secrets. It runs `scripts/check/check-core-wasm.sh`,
 `scripts/check/check-photon-web.sh` and `scripts/web/build-play.sh`, verifies `play.html`,
 `play/THIRD-PARTY-NOTICES.txt` and the four OFL texts are present, packages `play.html` and
 `play/` into `photon-play-<version>.tar.gz` with its `.sha256` checksum, and uploads both as the

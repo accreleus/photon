@@ -9,10 +9,33 @@ name: play-web
 #      .br/.gz assets, play/THIRD-PARTY-NOTICES.txt + font OFL texts, 2.5 MiB brotli budget)
 #   4. tarball (play.html + play/) and its SHA-256 checksum, uploaded as a workflow artifact.
 #
-# Manual-only, like the other workflows (see ci.yml): start it from the Actions tab.
-# Needs no secrets and publishes no release.
+# Runs on pull requests that touch what the bundle is built from (the paths below), and by
+# hand from the Actions tab. Needs no secrets and publishes no release; read-only, and never
+# `pull_request_target`.
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/play-web.yml"
+      - "shells/photon-web/**"
+      - "scripts/web/**"
+      - "scripts/check/check-photon-web.sh"
+      - "scripts/check/check-core-wasm.sh"
+      - "scripts/check/check-third-party-docs.py"
+      - "scripts/check/test_check_third_party_docs.py"
+      - "scripts/release/third-party-notices.sh"
+      - "packaging/licenses/**"
+      - "third_party/**"
+      - "THIRD_PARTY.md"
+      - "core/Cargo.toml"
+      - "core/src/**"
+      - "!core/src/media_gstreamer/**"
+      - "!core/src/media_shared/**"
+      - "!core/src/pyrowave/metal*"
+
+concurrency:
+  group: play-web-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
