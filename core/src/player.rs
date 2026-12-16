@@ -70,6 +70,7 @@ use std::sync::{Arc, MutexGuard, PoisonError};
 use uuid::Uuid;
 
 mod account;
+mod home_layout;
 mod legacy_lifecycle;
 pub mod lifecycle;
 mod settings;
@@ -84,6 +85,9 @@ pub use account::{
     SessionOverlayPreferences, SessionVerdict, SteamDialogs, StorageItem, StripAutoHide,
     StripItems, StripPosition, StripPreset, UiPreferences, UiPreferencesEdit, UserProfile,
     VerdictFalsifier,
+};
+pub use home_layout::{
+    parse_home_layout, HomeLayoutError, HomeLayoutState, HomeSection, HomeSectionKind,
 };
 use legacy_lifecycle::LegacyReveal;
 use lifecycle::SwapSignal;
@@ -1521,6 +1525,10 @@ pub struct PlayerState {
     /// [`PlayerAction::LoadHighlights`], following the same load/ready/failed shape as
     /// [`Self::library`].
     pub highlights: HighlightsState,
+    /// Server-owned Home layout (`GET /v1/me/home`, amendment 101). Populated by
+    /// [`PlayerAction::LoadHomeLayout`]; `Unavailable` (404) and `Failed` both render the
+    /// client's built-in Home layout.
+    pub home_layout: HomeLayoutState,
     /// Sessions this account already has running, offered as "continue playing". Populated by
     /// [`PlayerAction::DiscoverSessions`]; policy fetches them itself rather than making the shell
     /// order a protocol step (POL-11).
@@ -1552,6 +1560,7 @@ impl Default for PlayerState {
             profiles: ProfilesState::Unloaded,
             app_profiles: std::collections::BTreeMap::new(),
             highlights: HighlightsState::Unloaded,
+            home_layout: HomeLayoutState::Unloaded,
             resumable_sessions: Vec::new(),
             session: None,
             problem: None,
@@ -1616,6 +1625,10 @@ pub enum PlayerAction {
     LoadHighlights {
         now_unix_ms: i64,
     },
+    /// Fetch the server-owned Home layout (`GET /v1/me/home`, amendment 101). Best-effort: `404`
+    /// becomes [`HomeLayoutState::Unavailable`] and 5xx/transport errors become
+    /// [`HomeLayoutState::Failed`], both falling back to the client's built-in Home.
+    LoadHomeLayout,
     /// Toggle whether `app_id` is favourited (UI-P1). Applied optimistically to
     /// [`PlayerState::library`] before the request is sent, and rolled back if the server call
     /// fails — a shell must not wait a round trip to see the heart move.
@@ -2417,6 +2430,11 @@ pub trait ControlPlane: Send {
     /// leniently. `Ok(None)` is the older server's `404`: it describes nothing.
     fn load_settings_descriptor(&mut self) -> Result<Option<serde_json::Value>, ControlFailure> {
         Err(unsupported_route("GET /v1/settings/descriptor"))
+    }
+    /// `GET /v1/me/home` (amendment 101), as raw JSON for the player to read leniently.
+    /// `Ok(None)` is the older server's `404`: render the client's built-in Home.
+    fn load_home_layout(&mut self) -> Result<Option<serde_json::Value>, ControlFailure> {
+        Err(unsupported_route("GET /v1/me/home"))
     }
     /// `GET /v1/me/profile-preferences`.
     fn load_profile_preferences(&mut self) -> Result<ProfilePreferences, ControlFailure> {
@@ -3642,6 +3660,7 @@ impl Player {
             }
             PlayerAction::LoadLibrary { now_unix_ms } => self.load_library(now_unix_ms),
             PlayerAction::LoadHighlights { now_unix_ms } => self.load_highlights(now_unix_ms),
+            PlayerAction::LoadHomeLayout => self.load_home_layout(),
             PlayerAction::SetFavourite { app_id, favourite } => {
                 self.set_favourite(app_id, favourite)
             }
@@ -4081,6 +4100,7 @@ impl Player {
                 self.state.profiles = ProfilesState::Unloaded;
                 self.state.app_profiles.clear();
                 self.state.highlights = HighlightsState::Unloaded;
+                self.state.home_layout = HomeLayoutState::Unloaded;
                 self.state.resumable_sessions.clear();
                 self.state.account = AccountState::default();
             }
@@ -4144,6 +4164,7 @@ impl Player {
         self.state.profiles = ProfilesState::Unloaded;
         self.state.app_profiles.clear();
         self.state.highlights = HighlightsState::Unloaded;
+        self.state.home_layout = HomeLayoutState::Unloaded;
         self.state.resumable_sessions.clear();
         self.state.session = None;
         self.state.round_trip_ms = None;
@@ -4395,6 +4416,30 @@ impl Player {
                 ) {
                     self.record_control_failure(error);
                 }
+            }
+        }
+    }
+
+    fn load_home_layout(&mut self) {
+        if !self.state.authentication.is_signed_in() {
+            return self.invalid("sign in before loading the home layout");
+        }
+        self.state.home_layout = HomeLayoutState::Loading;
+        match self.control.load_home_layout() {
+            Ok(None) => self.state.home_layout = HomeLayoutState::Unavailable,
+            Ok(Some(document)) => match parse_home_layout(&document) {
+                Ok(sections) => self.state.home_layout = HomeLayoutState::Ready(sections),
+                Err(error) => {
+                    crate::log_line!("player: {error}; the built-in home layout stays");
+                    self.state.home_layout = HomeLayoutState::Failed;
+                }
+            },
+            Err(error) => {
+                self.state.home_layout = HomeLayoutState::Failed;
+                // Best-effort read, like highlights (amendment 101, client rule 4): a 5xx or
+                // transport error renders the built-in Home rather than putting an error in the
+                // problem slot; only sign-in or version-gate failures escalate.
+                let _ = self.report_background_failure(error);
             }
         }
     }
@@ -9362,6 +9407,10 @@ impl<T: HttpTransport + Send + 'static> ControlPlane for ControlClient<T> {
 
     fn load_settings_descriptor(&mut self) -> Result<Option<serde_json::Value>, ControlFailure> {
         account::load_settings_descriptor(self)
+    }
+
+    fn load_home_layout(&mut self) -> Result<Option<serde_json::Value>, ControlFailure> {
+        account::load_home_layout(self)
     }
 
     fn update_region_input(

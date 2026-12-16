@@ -52,14 +52,14 @@ pub mod generated;
 // glob) so it is obvious which generated types the native-client surface actually uses.
 pub use generated::{
     App, AppKind, AppListItem, BrowserMetrics, CatalogCodec, Codec, Device, DeviceUpsert,
-    H264Profile, Highlight, HighlightList, HighlightReason, LaunchProfileEvaluation,
-    LaunchProfileEvaluationEligibility, LaunchRequest, LaunchRequestClientType,
-    LaunchRequestStream, LaunchResponse, LoginRequest, LoginResponse, LoginResponseTokenType,
-    ProfileEvaluation, ProfileEvaluationEligibility, ProfileNominal, ProfileReason,
-    ProfilesResponse, ProfilesResponseConfidence, Role, Session, SessionEnvelope, SessionList,
-    SessionState, SignalingCoords, SignalingEnvelope, StatsRequest, StatsRequestClient,
-    StatsRequestSamplesItem, StatsRequestSamplesItemClientHealth, Stream, StreamExternalOwner,
-    Transport, TransportOptions, TransportPreference, User,
+    H264Profile, Highlight, HighlightList, HighlightReason, HomeLayout, HomeLayoutSource,
+    HomeSection, LaunchProfileEvaluation, LaunchProfileEvaluationEligibility, LaunchRequest,
+    LaunchRequestClientType, LaunchRequestStream, LaunchResponse, LoginRequest, LoginResponse,
+    LoginResponseTokenType, ProfileEvaluation, ProfileEvaluationEligibility, ProfileNominal,
+    ProfileReason, ProfilesResponse, ProfilesResponseConfidence, Role, Session, SessionEnvelope,
+    SessionList, SessionState, SignalingCoords, SignalingEnvelope, StatsRequest,
+    StatsRequestClient, StatsRequestSamplesItem, StatsRequestSamplesItemClientHealth, Stream,
+    StreamExternalOwner, Transport, TransportOptions, TransportPreference, User,
 };
 
 #[cfg(test)]

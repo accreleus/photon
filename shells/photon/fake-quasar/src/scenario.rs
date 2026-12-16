@@ -42,6 +42,99 @@ pub const LAUNCH_SCENARIOS: &[&str] = &[
 /// Every account failure, by the name the `account` key of `POST /__fake/scenario` takes.
 pub const ACCOUNT_SCENARIOS: &[&str] = &["preferences_fail", "devices_fail"];
 
+/// Every named Home layout scenario the `home_layout` key of `POST /__fake/scenario` takes.
+pub const HOME_LAYOUT_SCENARIOS: &[&str] = &["custom"];
+
+/// What `GET /v1/me/home` answers (amendment 101). Default is [`HomeLayoutScenario::NotFound`]
+/// (`404`, as an older server answers), so every existing e2e and snapshot path stays unchanged.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum HomeLayoutScenario {
+    #[default]
+    NotFound,
+    /// A custom server layout exercising custom order (`favourites` then `highlights`), custom
+    /// titles, one disabled section (`jump_back_in`) and one unknown kind (`curated_collection`).
+    Custom,
+    /// An explicit layout JSON body supplied directly via `POST /__fake/scenario`.
+    Body(Value),
+}
+
+impl HomeLayoutScenario {
+    /// The `home_layout` key of a scenario body: `None` when absent (leave unchanged);
+    /// `Some(NotFound)` for `null` or `"none"`; `Some(Custom)` for `"custom"`; `Some(Body)` for an
+    /// explicit JSON object.
+    pub fn from_body(body: &Value) -> Result<Option<HomeLayoutScenario>, String> {
+        let Some(value) = body.get("home_layout") else {
+            return Ok(None);
+        };
+        match value {
+            Value::Null => Ok(Some(HomeLayoutScenario::NotFound)),
+            Value::String(name) => match name.as_str() {
+                "none" => Ok(Some(HomeLayoutScenario::NotFound)),
+                "custom" => Ok(Some(HomeLayoutScenario::Custom)),
+                other => Err(format!(
+                    "unknown home_layout scenario `{other}`; one of: none, {}",
+                    HOME_LAYOUT_SCENARIOS.join(", ")
+                )),
+            },
+            Value::Object(_) => Ok(Some(HomeLayoutScenario::Body(value.clone()))),
+            _ => Err("home_layout must be a string, an object, or null".to_owned()),
+        }
+    }
+
+    /// The `200` JSON body to serve for `GET /v1/me/home`, or `None` for `404`.
+    pub fn body(&self) -> Option<Value> {
+        match self {
+            HomeLayoutScenario::NotFound => None,
+            HomeLayoutScenario::Custom => Some(Self::custom_body()),
+            HomeLayoutScenario::Body(body) => Some(body.clone()),
+        }
+    }
+
+    pub fn custom_body() -> Value {
+        serde_json::json!({
+            "source": "admin",
+            "sections": [
+                {
+                    "id": "pinned_favs",
+                    "kind": "favourites",
+                    "title": "Pinned favourites",
+                    "enabled": true,
+                    "params": {}
+                },
+                {
+                    "id": "disabled_recent",
+                    "kind": "jump_back_in",
+                    "title": "Hidden recent",
+                    "enabled": false,
+                    "params": {}
+                },
+                {
+                    "id": "future_curated",
+                    "kind": "curated_collection",
+                    "title": "Curated",
+                    "enabled": true,
+                    "params": { "limit": 5 }
+                },
+                {
+                    "id": "featured_picks",
+                    "kind": "highlights",
+                    "title": "Staff picks",
+                    "enabled": true,
+                    "params": {}
+                }
+            ]
+        })
+    }
+
+    pub fn reported(&self) -> Value {
+        match self {
+            HomeLayoutScenario::NotFound => Value::Null,
+            HomeLayoutScenario::Custom => Value::from("custom"),
+            HomeLayoutScenario::Body(body) => body.clone(),
+        }
+    }
+}
+
 /// What the account writes and the device list do, beside the launch scenario. Not part of
 /// [`Scenario`]: a launch scenario set without an `account` key leaves it as it was.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -612,6 +705,8 @@ pub struct World {
     pub devices: Value,
     /// The account failure in force.
     pub account: AccountFailure,
+    /// What `GET /v1/me/home` answers (`NotFound` by default).
+    pub home_layout: HomeLayoutScenario,
     /// The account's password: [`crate::PASSWORD`] until `POST /v1/me/password` changes it.
     pub password: String,
     /// Every token is revoked (a password change, or the current device revoked) until the next
@@ -637,6 +732,7 @@ impl World {
             profile_preferences: fixtures.profile_preferences.clone(),
             devices: fixtures.devices.clone(),
             account: AccountFailure::None,
+            home_layout: HomeLayoutScenario::NotFound,
             password: crate::PASSWORD.to_owned(),
             token_revoked: false,
             pyrowave_offered: false,

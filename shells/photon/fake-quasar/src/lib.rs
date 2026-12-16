@@ -402,13 +402,16 @@ impl State {
     /// Returns the scenario in force, as `GET /__fake/scenario` reports it.
     pub fn apply_scenario(&self, body: &Value) -> Result<Value, String> {
         let only_other = body.get("launch").is_none()
-            && (body.get("catalogue").is_some() || body.get("network").is_some());
+            && (body.get("catalogue").is_some()
+                || body.get("network").is_some()
+                || body.get("home_layout").is_some());
         let scenario = if only_other {
             None
         } else {
             Some(Scenario::from_json(body)?)
         };
         let account = AccountFailure::from_body(body)?;
+        let home_layout = scenario::HomeLayoutScenario::from_body(body)?;
         let catalogue = match body.get("catalogue") {
             None => None,
             Some(Value::Null) => Some(None),
@@ -436,15 +439,25 @@ impl State {
         if let Some(account) = account {
             world.account = account;
         }
-        let (scenario, account) = (world.scenario, world.account);
+        if let Some(home_layout) = home_layout {
+            world.home_layout = home_layout;
+        }
+        let (scenario, account, home_layout) =
+            (world.scenario, world.account, world.home_layout.clone());
         drop(world);
-        Ok(self.scenario_json(scenario, account))
+        Ok(self.scenario_json(scenario, account, &home_layout))
     }
 
     /// The scenario as the control API reports it.
-    pub fn scenario_json(&self, scenario: Scenario, account: AccountFailure) -> Value {
+    pub fn scenario_json(
+        &self,
+        scenario: Scenario,
+        account: AccountFailure,
+        home_layout: &scenario::HomeLayoutScenario,
+    ) -> Value {
         let mut out = scenario.to_json();
         out["account"] = account.name();
+        out["home_layout"] = home_layout.reported();
         out["catalogue"] = self
             .catalogue()
             .map_or(Value::Null, |cat| cat.spec.to_json());

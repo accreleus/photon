@@ -922,7 +922,7 @@ impl Player {
     /// A background failure: on the resource only, unless the whole player must act on it — a
     /// `426` (it ends a live session, P06-017) unless an ended session's reason is on show, a
     /// dead token only when no session owns the problem slot.
-    fn report_background_failure(&mut self, error: ControlFailure) -> PlayerProblem {
+    pub(super) fn report_background_failure(&mut self, error: ControlFailure) -> PlayerProblem {
         let escalate = match error {
             ControlFailure::Incompatible { .. } => !self.session_end_is_shown(),
             ControlFailure::Authentication => !self.session_owns_the_problem_slot(),
@@ -1793,6 +1793,18 @@ pub(super) fn load_settings_descriptor<T: HttpTransport>(
     client: &ControlClient<T>,
 ) -> Result<Option<Value>, ControlFailure> {
     match client.settings_descriptor() {
+        Ok(document) => Ok(Some(document)),
+        Err(ApiError::NotFound) => Ok(None),
+        Err(error) => Err(map_api_error(error)),
+    }
+}
+
+/// The caller's effective Home layout (`GET /v1/me/home`, amendment 101), or `None` when an older
+/// server answers `404`.
+pub(super) fn load_home_layout<T: HttpTransport>(
+    client: &ControlClient<T>,
+) -> Result<Option<Value>, ControlFailure> {
+    match client.home_layout() {
         Ok(document) => Ok(Some(document)),
         Err(ApiError::NotFound) => Ok(None),
         Err(error) => Err(map_api_error(error)),

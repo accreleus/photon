@@ -111,6 +111,8 @@ struct Server {
     region_patches: Vec<RegionInputPatch>,
     /// The settings descriptor served; `None` answers as an older server does (`404`).
     descriptor: Option<serde_json::Value>,
+    /// The Home layout served; `None` answers as an older server does (`404`).
+    home_layout: Option<serde_json::Value>,
     profile_preferences: ProfilePreferences,
     profile_patches: Vec<ProfilePreferencesPatch>,
     /// Pages of session history, served in order; the cursor of page `n` is `"page-n"`.
@@ -331,6 +333,10 @@ impl ControlPlane for Scripted {
     fn load_settings_descriptor(&mut self) -> Result<Option<serde_json::Value>, ControlFailure> {
         self.call("load_settings_descriptor")?;
         Ok(self.server().descriptor.clone())
+    }
+    fn load_home_layout(&mut self) -> Result<Option<serde_json::Value>, ControlFailure> {
+        self.call("load_home_layout")?;
+        Ok(self.server().home_layout.clone())
     }
     fn load_profile_preferences(&mut self) -> Result<ProfilePreferences, ControlFailure> {
         self.call("load_profile_preferences")?;
@@ -1175,6 +1181,141 @@ impl crate::control::HttpTransport for OneAnswer {
         assert_eq!(request.path, "/v1/settings/descriptor");
         Ok(self.0.borrow_mut().take().expect("one request"))
     }
+}
+
+// --- home layout (amendment 101) -----------------------------------------------------------
+
+struct OneHomeAnswer(std::cell::RefCell<Option<HttpResponse>>);
+
+impl crate::control::HttpTransport for OneHomeAnswer {
+    fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
+        assert_eq!(request.method, HttpMethod::Get);
+        assert_eq!(request.path, "/v1/me/home");
+        Ok(self.0.borrow_mut().take().expect("one request"))
+    }
+}
+
+#[test]
+fn home_layout_404_publishes_unavailable_with_no_problem() {
+    use crate::player::HomeLayoutState;
+    let server = Scripted::default();
+    let mut player = signed_in(&server);
+    let state = player.dispatch(PlayerAction::LoadHomeLayout);
+    assert_eq!(state.home_layout, HomeLayoutState::Unavailable);
+    assert!(state.problem.is_none());
+}
+
+#[test]
+fn home_layout_ready_parses_sections_leniently_and_resets_on_sign_out() {
+    use crate::player::{HomeLayoutState, HomeSection, HomeSectionKind};
+    let server = Scripted::default();
+    server.server().home_layout = Some(serde_json::json!({
+        "source": "admin",
+        "sections": [
+            { "id": "favs", "kind": "favourites", "title": "Pinned", "enabled": true, "params": {} },
+            { "id": "future", "kind": "curated", "title": "Curated", "enabled": true, "params": {} },
+            { "id": "broken" },
+            { "id": "recent", "kind": "jump_back_in", "title": "Continue", "enabled": false, "params": { "k": 1 } },
+            { "id": "picks", "kind": "highlights", "title": "Staff picks", "enabled": true, "params": {} }
+        ]
+    }));
+    let mut player = signed_in(&server);
+    let state = player.dispatch(PlayerAction::LoadHomeLayout);
+    assert_eq!(
+        state.home_layout,
+        HomeLayoutState::Ready(vec![
+            HomeSection {
+                id: "favs".into(),
+                kind: HomeSectionKind::Favourites,
+                title: "Pinned".into(),
+                enabled: true,
+            },
+            HomeSection {
+                id: "recent".into(),
+                kind: HomeSectionKind::JumpBackIn,
+                title: "Continue".into(),
+                enabled: false,
+            },
+            HomeSection {
+                id: "picks".into(),
+                kind: HomeSectionKind::Highlights,
+                title: "Staff picks".into(),
+                enabled: true,
+            },
+        ])
+    );
+    assert!(state.problem.is_none());
+
+    let signed_out = player.dispatch(PlayerAction::SignOut);
+    assert_eq!(signed_out.home_layout, HomeLayoutState::Unloaded);
+}
+
+#[test]
+fn home_layout_5xx_and_unreadable_envelope_publish_failed_quietly() {
+    use crate::player::HomeLayoutState;
+    let server = Scripted::default();
+    server.server().home_layout = Some(serde_json::json!({ "sections": [] }));
+    let mut player = signed_in(&server);
+    let state = player.dispatch(PlayerAction::LoadHomeLayout);
+    assert_eq!(state.home_layout, HomeLayoutState::Failed);
+    assert!(state.problem.is_none());
+
+    fail_with(&server, transient());
+    let state = player.dispatch(PlayerAction::LoadHomeLayout);
+    assert_eq!(state.home_layout, HomeLayoutState::Failed);
+    assert!(state.problem.is_none(), "5xx stays off the problem slot");
+
+    // 401 and 426 still escalate, matching every other control read.
+    fail_with(&server, too_old());
+    let state = player.dispatch(PlayerAction::LoadHomeLayout);
+    assert_eq!(state.home_layout, HomeLayoutState::Failed);
+    assert_eq!(
+        state.problem.as_ref().map(|p| &p.kind),
+        Some(&ProblemKind::Compatibility)
+    );
+}
+
+#[test]
+fn home_layout_requires_sign_in() {
+    let server = Scripted::default();
+    let mut player = Player::new(Box::new(server), Box::new(NoMediaEngine), runtime());
+    let state = player.dispatch(PlayerAction::LoadHomeLayout);
+    assert_eq!(
+        state.problem.as_ref().map(|p| &p.kind),
+        Some(&ProblemKind::InvalidAction)
+    );
+}
+
+#[test]
+fn the_home_layout_route_maps_404_200_and_500_over_http() {
+    let client = |status: u16, body: &str| {
+        let mut client = crate::control::Client::new(
+            OneHomeAnswer(std::cell::RefCell::new(Some(HttpResponse::new(
+                status,
+                body.as_bytes().to_vec(),
+            )))),
+            ClientConfig::new(),
+            CredentialTransport::from_base_url("https://quasar.example"),
+        );
+        client.adopt_access_token("tok", None);
+        client
+    };
+    let old = client(
+        404,
+        r#"{"error":{"code":"not_found","message":"no route"}}"#,
+    );
+    assert_eq!(super::load_home_layout(&old), Ok(None));
+
+    let new = client(200, r#"{"source":"builtin","sections":[]}"#);
+    assert_eq!(
+        super::load_home_layout(&new),
+        Ok(Some(
+            serde_json::json!({ "source": "builtin", "sections": [] })
+        ))
+    );
+
+    let broken = client(500, r#"{"error":{"code":"internal","message":"boom"}}"#);
+    assert!(super::load_home_layout(&broken).is_err());
 }
 
 // --- storage -------------------------------------------------------------------------------

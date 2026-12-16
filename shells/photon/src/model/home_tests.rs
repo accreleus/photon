@@ -29,17 +29,45 @@ fn page(
     history: &AccountResource<Vec<PlayHistoryEntry>>,
     pending: &HashMap<Uuid, PendingFavourite>,
 ) -> Home {
+    page_with_layout(
+        library,
+        highlights,
+        history,
+        &HomeLayoutState::Unavailable,
+        pending,
+        None,
+    )
+}
+
+fn page_with_layout(
+    library: &LibraryState,
+    highlights: Highlights<'_>,
+    history: &AccountResource<Vec<PlayHistoryEntry>>,
+    layout: &HomeLayoutState,
+    pending: &HashMap<Uuid, PendingFavourite>,
+    live: Option<LiveSession>,
+) -> Home {
     home_page(&HomeInput {
         library,
         highlights,
         history,
+        layout,
         pending,
         can_play: true,
         form: crate::device::Form::Mac,
         notice: None,
         now_ms: NOW_MS,
-        live: None,
+        live,
     })
+}
+
+fn section(id: &str, kind: HomeSectionKind, title: &str, enabled: bool) -> HomeSection {
+    HomeSection {
+        id: id.into(),
+        kind,
+        title: title.into(),
+        enabled,
+    }
 }
 
 fn highlight(n: u128, reason: HighlightReason) -> HighlightItem {
@@ -491,4 +519,376 @@ fn a_tile_kicker_is_the_short_form_of_the_stage_kicker() {
         assert!(short(reason, text).len() <= 12);
     }
     assert_eq!(tile_kicker(&card("resume", "x")).tone, Tone::Accent);
+}
+
+// --- server-owned Home layout (amendment 101) --------------------------------------------------
+
+use quasar_client_core::player::HomeSection;
+
+#[test]
+fn server_layout_follows_server_order_and_titles() {
+    let library = library();
+    let highlights = fake_highlights();
+    let history = ready(fake_history());
+    let layout = HomeLayoutState::Ready(vec![
+        section(
+            "favs",
+            HomeSectionKind::Favourites,
+            "Pinned favourites",
+            true,
+        ),
+        section("recent", HomeSectionKind::JumpBackIn, "Keep playing", true),
+        section("picks", HomeSectionKind::Highlights, "Staff picks", true),
+    ]);
+    let home = page_with_layout(
+        &library,
+        Highlights::Ready(&highlights),
+        &history,
+        &layout,
+        &HashMap::new(),
+        None,
+    );
+    let summary: Vec<(RailKind, &str)> = home
+        .rails
+        .iter()
+        .map(|rail| (rail.kind, rail.title.as_str()))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (RailKind::Favourites, "Pinned favourites"),
+            (RailKind::Recent, "Keep playing"),
+            (RailKind::Highlights, "Staff picks"),
+        ]
+    );
+    assert!(home.settled);
+}
+
+#[test]
+fn server_layout_skips_disabled_sections_unknown_kinds_and_ignores_params() {
+    let library = library();
+    let highlights = fake_highlights();
+    let history = ready(fake_history());
+    // Direct shell handling of disabled + unknown kind.
+    let layout = HomeLayoutState::Ready(vec![
+        section("disabled_favs", HomeSectionKind::Favourites, "Off", false),
+        section(
+            "future",
+            HomeSectionKind::Unknown("curated_collection".into()),
+            "Curated",
+            true,
+        ),
+        section(
+            "recent",
+            HomeSectionKind::JumpBackIn,
+            "Recently played",
+            true,
+        ),
+    ]);
+    let home = page_with_layout(
+        &library,
+        Highlights::Ready(&highlights),
+        &history,
+        &layout,
+        &HashMap::new(),
+        None,
+    );
+    let summary: Vec<(RailKind, &str)> = home
+        .rails
+        .iter()
+        .map(|rail| (rail.kind, rail.title.as_str()))
+        .collect();
+    assert_eq!(summary, [(RailKind::Recent, "Recently played")]);
+    assert!(
+        !home.rails.iter().any(|rail| rail.kind == RailKind::Related),
+        "server layout never adds unlisted sections"
+    );
+
+    // Round-trip through core's lenient parser with unknown `params` and a malformed section.
+    let raw = serde_json::json!({
+        "source": "admin",
+        "sections": [
+            { "id": "future", "kind": "curated", "title": "Curated", "enabled": true, "params": { "limit": 5 } },
+            { "id": "broken" },
+            { "id": "favs", "kind": "favourites", "title": "Saved", "enabled": true, "params": { "sort": "recent" } }
+        ]
+    });
+    let parsed = quasar_client_core::player::parse_home_layout(&raw).expect("lenient parse");
+    let home = page_with_layout(
+        &library,
+        Highlights::Ready(&highlights),
+        &history,
+        &HomeLayoutState::Ready(parsed),
+        &HashMap::new(),
+        None,
+    );
+    assert_eq!(
+        home.rails
+            .iter()
+            .map(|r| (r.kind, r.title.as_str()))
+            .collect::<Vec<_>>(),
+        [(RailKind::Favourites, "Saved")]
+    );
+}
+
+#[test]
+fn server_layout_deduplicates_repeated_kinds_keeping_the_first_enabled() {
+    let library = library();
+    let highlights = fake_highlights();
+    let history = ready(fake_history());
+    let layout = HomeLayoutState::Ready(vec![
+        // Disabled occurrence does not block a later enabled occurrence of the same kind.
+        section(
+            "favs_off",
+            HomeSectionKind::Favourites,
+            "Hidden favs",
+            false,
+        ),
+        section("favs_1", HomeSectionKind::Favourites, "First favs", true),
+        section("favs_2", HomeSectionKind::Favourites, "Second favs", true),
+        section("h_1", HomeSectionKind::Highlights, "First picks", true),
+        section("h_2", HomeSectionKind::Highlights, "Second picks", true),
+    ]);
+    let home = page_with_layout(
+        &library,
+        Highlights::Ready(&highlights),
+        &history,
+        &layout,
+        &HashMap::new(),
+        None,
+    );
+    let summary: Vec<(RailKind, &str)> = home
+        .rails
+        .iter()
+        .map(|rail| (rail.kind, rail.title.as_str()))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (RailKind::Favourites, "First favs"),
+            (RailKind::Highlights, "First picks"),
+        ]
+    );
+}
+
+#[test]
+fn unavailable_404_and_failed_5xx_fall_back_to_the_built_in_home() {
+    let library = library();
+    let highlights = fake_highlights();
+    let history = ready(fake_history());
+    let pending = HashMap::new();
+    let unloaded = page_with_layout(
+        &library,
+        Highlights::Ready(&highlights),
+        &history,
+        &HomeLayoutState::Unloaded,
+        &pending,
+        None,
+    );
+    let unavailable = page_with_layout(
+        &library,
+        Highlights::Ready(&highlights),
+        &history,
+        &HomeLayoutState::Unavailable,
+        &pending,
+        None,
+    );
+    let failed = page_with_layout(
+        &library,
+        Highlights::Ready(&highlights),
+        &history,
+        &HomeLayoutState::Failed,
+        &pending,
+        None,
+    );
+    assert_eq!(unavailable, unloaded);
+    assert_eq!(failed, unloaded);
+    assert!(matches!(unavailable.hero, HeroPanel::Featured(_)));
+    assert_eq!(
+        unavailable
+            .rails
+            .iter()
+            .map(|r| (r.kind, r.title.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (RailKind::Highlights, "Highlights"),
+            (RailKind::Recent, "Jump back in"),
+            (RailKind::Favourites, "Favourites"),
+        ]
+    );
+}
+
+#[test]
+fn empty_server_layout_shows_no_rails_with_welcome_hero_and_foot() {
+    let library = library();
+    let highlights = fake_highlights();
+    let history = ready(fake_history());
+    let pending = HashMap::new();
+
+    for layout in [
+        HomeLayoutState::Ready(Vec::new()),
+        HomeLayoutState::Ready(vec![
+            section("off", HomeSectionKind::Highlights, "Off", false),
+            section(
+                "unknown",
+                HomeSectionKind::Unknown("future".into()),
+                "Future",
+                true,
+            ),
+        ]),
+    ] {
+        let home = page_with_layout(
+            &library,
+            Highlights::Ready(&highlights),
+            &history,
+            &layout,
+            &pending,
+            None,
+        );
+        assert_eq!(home.hero, HeroPanel::Welcome);
+        assert!(home.rails.is_empty());
+        assert!(home.has_foot(), "Browse the library stays reachable");
+        assert!(home.settled);
+    }
+}
+
+#[test]
+fn hero_features_first_highlight_only_when_highlights_is_first_shown_section() {
+    let library = library();
+    let highlights = fake_highlights();
+    let history = ready(fake_history());
+    let pending = HashMap::new();
+
+    // Highlights is second (after Favourites): neutral Welcome hero, Highlights rail drawn second.
+    let layout = HomeLayoutState::Ready(vec![
+        section("favs", HomeSectionKind::Favourites, "Saved", true),
+        section("picks", HomeSectionKind::Highlights, "Staff picks", true),
+    ]);
+    let home = page_with_layout(
+        &library,
+        Highlights::Ready(&highlights),
+        &history,
+        &layout,
+        &pending,
+        None,
+    );
+    assert_eq!(home.hero, HeroPanel::Welcome);
+    assert_eq!(
+        home.rails.iter().map(|r| r.kind).collect::<Vec<_>>(),
+        [RailKind::Favourites, RailKind::Highlights]
+    );
+
+    // Even while Highlights is loading in second position, the hero stays Welcome (not Loading).
+    let loading = page_with_layout(
+        &library,
+        Highlights::Loading,
+        &history,
+        &layout,
+        &pending,
+        None,
+    );
+    assert_eq!(loading.hero, HeroPanel::Welcome);
+    assert!(!loading.settled);
+    assert!(rail(&loading, RailKind::Highlights).unwrap().loading);
+    assert_eq!(
+        rail(&loading, RailKind::Highlights).unwrap().title,
+        "Staff picks"
+    );
+
+    // Jump back in is first in the layout but has empty content: Highlights is still second
+    // ("shown" in amendment 101 means enabled and known, regardless of empty content), so hero is
+    // Welcome.
+    let empty_first = HomeLayoutState::Ready(vec![
+        section("recent", HomeSectionKind::JumpBackIn, "Recent", true),
+        section("picks", HomeSectionKind::Highlights, "Staff picks", true),
+    ]);
+    let home = page_with_layout(
+        &library,
+        Highlights::Ready(&highlights),
+        &ready(Vec::new()),
+        &empty_first,
+        &pending,
+        None,
+    );
+    assert_eq!(home.hero, HeroPanel::Welcome);
+    assert_eq!(
+        home.rails.iter().map(|r| r.kind).collect::<Vec<_>>(),
+        [RailKind::Highlights]
+    );
+
+    // Disabled and unknown sections before Highlights are skipped, so Highlights IS the first
+    // shown section and the hero features its first card.
+    let leading_after_skips = HomeLayoutState::Ready(vec![
+        section("off", HomeSectionKind::Favourites, "Off", false),
+        section(
+            "future",
+            HomeSectionKind::Unknown("curated".into()),
+            "Curated",
+            true,
+        ),
+        section("picks", HomeSectionKind::Highlights, "Staff picks", true),
+    ]);
+    let home = page_with_layout(
+        &library,
+        Highlights::Ready(&highlights),
+        &history,
+        &leading_after_skips,
+        &pending,
+        None,
+    );
+    assert!(matches!(home.hero, HeroPanel::Featured(_)));
+
+    // An active live session still leads on the hero even when highlights is absent.
+    let live = LiveSession {
+        session_id: Uuid::from_u128(0x5e55),
+        app_id: fake_id(1),
+        started_at_unix_ms: Some(NOW_MS - 12 * 60_000),
+    };
+    let home = page_with_layout(
+        &library,
+        Highlights::Ready(&highlights),
+        &history,
+        &HomeLayoutState::Ready(vec![section(
+            "favs",
+            HomeSectionKind::Favourites,
+            "Saved",
+            true,
+        )]),
+        &pending,
+        Some(live),
+    );
+    assert!(matches!(
+        home.hero,
+        HeroPanel::Featured(Featured { resume: true, .. })
+    ));
+}
+
+#[test]
+fn server_layout_fixture_emits_elements_in_server_order() {
+    let fixture = crate::fixtures::all()
+        .into_iter()
+        .find(|fixture| fixture.name == "home-server-layout")
+        .expect("home-server-layout fixture");
+    let elements = crate::elements::elements(&fixture.screen);
+    let ids: Vec<&str> = elements.iter().map(|e| e.id.as_str()).collect();
+    assert!(
+        !ids.contains(&crate::elements::HOME_HERO_LAUNCH),
+        "Welcome hero has no hero launch button: {ids:?}"
+    );
+    let first_fav = ids
+        .iter()
+        .position(|id| id.starts_with("home.favourites."))
+        .expect("favourites tiles");
+    let first_highlight = ids
+        .iter()
+        .position(|id| id.starts_with("home.highlights."))
+        .expect("highlights tiles");
+    assert!(
+        first_fav < first_highlight,
+        "favourites must precede highlights per server layout: {ids:?}"
+    );
+    assert!(
+        !ids.iter().any(|id| id.starts_with("home.recent.")),
+        "disabled jump_back_in must not emit elements: {ids:?}"
+    );
 }

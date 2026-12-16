@@ -33,7 +33,8 @@ use std::ops::Range;
 use quasar_client_core::artwork::{hero_art, logo_art, tile_art};
 use quasar_client_core::player::{
     AccountAction, AccountResource, AccountStatus, HighlightItem, HighlightReason, HighlightsState,
-    LibraryItem, LibraryItemKind, LibraryState, PlayHistoryEntry, PlayerAction, PlayerState,
+    HomeLayoutState, HomeSectionKind, LibraryItem, LibraryItemKind, LibraryState, PlayHistoryEntry,
+    PlayerAction, PlayerState,
 };
 use uuid::Uuid;
 
@@ -290,6 +291,9 @@ pub struct HomeInput<'a> {
     pub library: &'a LibraryState,
     pub highlights: Highlights<'a>,
     pub history: &'a AccountResource<Vec<PlayHistoryEntry>>,
+    /// Server-owned Home layout (`GET /v1/me/home`, amendment 101). `Unavailable` (404), `Failed`
+    /// and `Unloaded` render the built-in Home layout.
+    pub layout: &'a HomeLayoutState,
     pub pending: &'a HashMap<Uuid, PendingFavourite>,
     /// core's `can_start_sessions`: without it there is no Play, and one notice says why.
     pub can_play: bool,
@@ -349,13 +353,92 @@ fn history_entries(
 
 /// A rail of skeleton tiles, while its data is on its way.
 fn loading_rail(kind: RailKind) -> Rail {
+    loading_rail_titled(kind, kind.title())
+}
+
+fn loading_rail_titled(kind: RailKind, title: &str) -> Rail {
     Rail {
         kind,
-        title: kind.title().to_owned(),
+        title: title.to_owned(),
         count: None,
         loading: true,
         tiles: Vec::new(),
     }
+}
+
+fn highlights_rail(
+    cards: &[RailCard],
+    by_id: &HashMap<Uuid, &LibraryItem>,
+    items_len: usize,
+    title: &str,
+) -> Option<Rail> {
+    show_rail(cards, items_len).then(|| Rail {
+        kind: RailKind::Highlights,
+        title: title.to_owned(),
+        count: None,
+        loading: false,
+        tiles: cards
+            .iter()
+            .filter_map(|card| {
+                by_id.get(&card.app_id).map(|item| HomeTile {
+                    kicker: Some(tile_kicker(card)),
+                    lines: vec![card.action.clone()],
+                    session_id: card.session_id,
+                    ..tile(item)
+                })
+            })
+            .collect(),
+    })
+}
+
+fn recent_rail(
+    items: &[LibraryItem],
+    history: &AccountResource<Vec<PlayHistoryEntry>>,
+    now: i64,
+    title: &str,
+    settled: &mut bool,
+) -> Option<Rail> {
+    match history_entries(history) {
+        Ok(entries) => {
+            let recent = jump_back(items, entries);
+            (!recent.is_empty()).then(|| Rail {
+                kind: RailKind::Recent,
+                title: title.to_owned(),
+                count: None,
+                loading: false,
+                tiles: recent
+                    .into_iter()
+                    .map(|(item, play)| HomeTile {
+                        lines: vec![
+                            relative_day(play.last_played_at_unix_ms, now),
+                            hours_label(play.total_seconds),
+                        ],
+                        ..tile(item)
+                    })
+                    .collect(),
+            })
+        }
+        Err(true) => {
+            *settled = false;
+            Some(loading_rail_titled(RailKind::Recent, title))
+        }
+        Err(false) => None,
+    }
+}
+
+fn favourites_rail(
+    items: &[LibraryItem],
+    pending: &HashMap<Uuid, PendingFavourite>,
+    title: &str,
+) -> Option<Rail> {
+    let favs = favourites(items, pending);
+    (!favs.is_empty()).then(|| Rail {
+        kind: RailKind::Favourites,
+        title: title.to_owned(),
+        count: Some(favs.len()),
+        loading: false,
+        tiles: favs.into_iter().map(tile).collect(),
+    })
 }
 
 fn tile(item: &LibraryItem) -> HomeTile {
@@ -406,70 +489,141 @@ pub fn home_page(input: &HomeInput<'_>) -> Home {
     let now = input.now_ms;
     let mut settled = true;
 
-    // The hero and the rail: the server's highlights.
-    match input.highlights {
-        Highlights::Loading => {
+    match input.layout {
+        HomeLayoutState::Loading => {
             settled = false;
             home.hero = HeroPanel::Loading;
-            home.rails.push(loading_rail(RailKind::Highlights));
+            home.rails = vec![
+                loading_rail(RailKind::Highlights),
+                loading_rail(RailKind::Recent),
+            ];
         }
-        Highlights::Failed => home.hero = HeroPanel::Welcome,
-        Highlights::Ready(highlights) => {
-            let cards = rail_cards(highlights, &by_id, now);
-            home.hero = cards
-                .first()
-                .and_then(|card| by_id.get(&card.app_id).map(|item| featured(card, item)))
-                .map_or(HeroPanel::Welcome, HeroPanel::Featured);
-            if show_rail(&cards, items.len()) {
-                home.rails.push(Rail {
-                    kind: RailKind::Highlights,
-                    title: RailKind::Highlights.title().to_owned(),
-                    count: None,
-                    loading: false,
-                    tiles: cards
-                        .iter()
-                        .filter_map(|card| {
-                            by_id.get(&card.app_id).map(|item| HomeTile {
-                                kicker: Some(tile_kicker(card)),
-                                lines: vec![card.action.clone()],
-                                session_id: card.session_id,
-                                ..tile(item)
-                            })
-                        })
-                        .collect(),
-                });
+        HomeLayoutState::Ready(sections) => {
+            // Follow the server-owned Home layout (amendment 101): skip `enabled: false` and
+            // unknown kinds (rules 1 & 2). Rails, scroll handles, and element ids
+            // (`home.<kind>.<app-id>.*`) are keyed by `RailKind`, so for a repeated kind we show
+            // the first enabled section and skip the rest. Never add sections the server did not
+            // list (so "More like this" is never shown on Home under a server layout).
+            let mut seen: Vec<RailKind> = Vec::new();
+            let mut shown: Vec<(RailKind, &str)> = Vec::new();
+            for section in sections {
+                if !section.enabled {
+                    continue;
+                }
+                let kind = match &section.kind {
+                    HomeSectionKind::Highlights => RailKind::Highlights,
+                    HomeSectionKind::JumpBackIn => RailKind::Recent,
+                    HomeSectionKind::Favourites => RailKind::Favourites,
+                    HomeSectionKind::Unknown(_) => continue,
+                };
+                if seen.contains(&kind) {
+                    continue;
+                }
+                seen.push(kind);
+                shown.push((kind, section.title.as_str()));
             }
-        }
-    }
 
-    // Jump back in: the play history.
-    match history_entries(input.history) {
-        Ok(entries) => {
-            let recent = jump_back(items, entries);
-            if !recent.is_empty() {
-                home.rails.push(Rail {
-                    kind: RailKind::Recent,
-                    title: RailKind::Recent.title().to_owned(),
-                    count: None,
-                    loading: false,
-                    tiles: recent
-                        .into_iter()
-                        .map(|(item, play)| HomeTile {
-                            lines: vec![
-                                relative_day(play.last_played_at_unix_ms, now),
-                                hours_label(play.total_seconds),
-                            ],
-                            ..tile(item)
-                        })
-                        .collect(),
-                });
+            // Amendment 101: the hero is client chrome, not a layout section; a client whose
+            // design draws the featured rail inside its hero places the hero at the first shown
+            // `highlights` section, or at the top without the rail when none is shown. Photon's
+            // stage always sits at the top of Home (bleeding under the strip) and is separate from
+            // the horizontal `Highlights` rail: keeping today's rule, the stage features the first
+            // highlight only when `highlights` is the first shown (enabled, known) section, and
+            // otherwise renders `HeroPanel::Welcome` while placing the rail wherever the server
+            // ordered it.
+            let highlights_leads = matches!(shown.first(), Some((RailKind::Highlights, _)));
+            home.hero = HeroPanel::Welcome;
+
+            for (kind, title) in shown {
+                match kind {
+                    RailKind::Highlights => match input.highlights {
+                        Highlights::Loading => {
+                            settled = false;
+                            if highlights_leads {
+                                home.hero = HeroPanel::Loading;
+                            }
+                            home.rails
+                                .push(loading_rail_titled(RailKind::Highlights, title));
+                        }
+                        Highlights::Failed => {
+                            if highlights_leads {
+                                home.hero = HeroPanel::Welcome;
+                            }
+                        }
+                        Highlights::Ready(highlights) => {
+                            let cards = rail_cards(highlights, &by_id, now);
+                            if highlights_leads {
+                                home.hero = cards
+                                    .first()
+                                    .and_then(|card| {
+                                        by_id.get(&card.app_id).map(|item| featured(card, item))
+                                    })
+                                    .map_or(HeroPanel::Welcome, HeroPanel::Featured);
+                            }
+                            if let Some(rail) = highlights_rail(&cards, &by_id, items.len(), title)
+                            {
+                                home.rails.push(rail);
+                            }
+                        }
+                    },
+                    RailKind::Recent => {
+                        if let Some(rail) =
+                            recent_rail(items, input.history, now, title, &mut settled)
+                        {
+                            home.rails.push(rail);
+                        }
+                    }
+                    RailKind::Favourites => {
+                        if let Some(rail) = favourites_rail(items, input.pending, title) {
+                            home.rails.push(rail);
+                        }
+                    }
+                    RailKind::Related => {}
+                }
             }
         }
-        Err(true) => {
-            settled = false;
-            home.rails.push(loading_rail(RailKind::Recent));
+        // `Unavailable` (404, older server), `Failed` (5xx/transport) and `Unloaded`: keep
+        // today's built-in Home layout verbatim (amendment 101, client rule 4).
+        HomeLayoutState::Unloaded | HomeLayoutState::Unavailable | HomeLayoutState::Failed => {
+            // The hero and the rail: the server's highlights.
+            match input.highlights {
+                Highlights::Loading => {
+                    settled = false;
+                    home.hero = HeroPanel::Loading;
+                    home.rails.push(loading_rail(RailKind::Highlights));
+                }
+                Highlights::Failed => home.hero = HeroPanel::Welcome,
+                Highlights::Ready(highlights) => {
+                    let cards = rail_cards(highlights, &by_id, now);
+                    home.hero = cards
+                        .first()
+                        .and_then(|card| by_id.get(&card.app_id).map(|item| featured(card, item)))
+                        .map_or(HeroPanel::Welcome, HeroPanel::Featured);
+                    if let Some(rail) =
+                        highlights_rail(&cards, &by_id, items.len(), RailKind::Highlights.title())
+                    {
+                        home.rails.push(rail);
+                    }
+                }
+            }
+
+            // Jump back in: the play history.
+            if let Some(rail) = recent_rail(
+                items,
+                input.history,
+                now,
+                RailKind::Recent.title(),
+                &mut settled,
+            ) {
+                home.rails.push(rail);
+            }
+
+            // Favourites.
+            if let Some(rail) = favourites_rail(items, input.pending, RailKind::Favourites.title())
+            {
+                home.rails.push(rail);
+            }
         }
-        Err(false) => {}
     }
 
     // A live session leads (U9, §3.3 Resume): the stage is it, Continue playing one press away,
@@ -482,17 +636,6 @@ pub fn home_page(input: &HomeInput<'_>) -> Home {
         home.hero = HeroPanel::Featured(item);
     }
 
-    // Favourites.
-    let favourites = favourites(items, input.pending);
-    if !favourites.is_empty() {
-        home.rails.push(Rail {
-            kind: RailKind::Favourites,
-            title: RailKind::Favourites.title().to_owned(),
-            count: Some(favourites.len()),
-            loading: false,
-            tiles: favourites.into_iter().map(tile).collect(),
-        });
-    }
     home.settled = settled;
     home
 }
@@ -667,6 +810,8 @@ pub(super) struct HomeUi {
     refreshed_at_ms: Option<i64>,
     /// The last highlights the server gave, shown while a refetch is out.
     last: Option<Vec<HighlightItem>>,
+    /// The last server Home layout (`HomeLayoutState::Ready`), kept while a refetch is out.
+    last_layout: Option<HomeLayoutState>,
     /// The answer (by its `loaded_at_unix_ms`) a session's end made stale: until a fresh one,
     /// `last` stands for it, without its live cards (that session is over).
     stale_at: Option<i64>,
@@ -696,6 +841,17 @@ impl HomeUi {
                 .map_or(Highlights::Loading, Highlights::Ready),
         }
     }
+    /// The server Home layout for the page now, keeping the last `Ready` layout across a refetch.
+    pub(super) fn layout<'a>(&'a self, state: &'a HomeLayoutState) -> &'a HomeLayoutState {
+        match state {
+            HomeLayoutState::Ready(_) | HomeLayoutState::Unavailable | HomeLayoutState::Failed => {
+                state
+            }
+            HomeLayoutState::Unloaded | HomeLayoutState::Loading => {
+                self.last_layout.as_ref().unwrap_or(state)
+            }
+        }
+    }
 }
 
 impl AppModel {
@@ -705,6 +861,7 @@ impl AppModel {
             library: &state.library,
             highlights: self.home.highlights(&state.highlights),
             history: &state.account.play_history,
+            layout: self.home.layout(&state.home_layout),
             pending: &self.library.pending,
             can_play: self.can_play,
             form: self.form(),
@@ -740,10 +897,24 @@ impl AppModel {
             }
             HighlightsState::Unloaded | HighlightsState::Loading => {}
         }
+        match &state.home_layout {
+            HomeLayoutState::Ready(_) => {
+                if self.home.last_layout.as_ref() != Some(&state.home_layout) {
+                    self.home.last_layout = Some(state.home_layout.clone());
+                }
+            }
+            HomeLayoutState::Unavailable | HomeLayoutState::Failed => {
+                self.home.last_layout = None;
+            }
+            HomeLayoutState::Unloaded | HomeLayoutState::Loading => {}
+        }
         if !matches!(state.library, LibraryState::Ready { .. }) {
             self.home.asked = false;
             if matches!(state.highlights, HighlightsState::Unloaded) {
                 self.home.last = None;
+            }
+            if matches!(state.home_layout, HomeLayoutState::Unloaded) {
+                self.home.last_layout = None;
             }
             return;
         }
@@ -752,6 +923,9 @@ impl AppModel {
                 self.home.asked = true;
                 let now = self.clock.unix_ms();
                 self.home.refreshed_at_ms = Some(now);
+                // Dispatch `LoadHomeLayout` before `LoadHighlights` so the worker resolves the
+                // server layout before Home settles (`home_visible`).
+                runtime.dispatch(PlayerAction::LoadHomeLayout);
                 runtime.dispatch(PlayerAction::LoadHighlights { now_unix_ms: now });
             }
         }
@@ -794,6 +968,7 @@ impl AppModel {
             }
         }
         self.home.refreshed_at_ms = Some(now);
+        runtime.dispatch(PlayerAction::LoadHomeLayout);
         runtime.dispatch(PlayerAction::LoadHighlights { now_unix_ms: now });
         runtime.dispatch(PlayerAction::Account(AccountAction::LoadPlayHistory));
         // Which sessions are still live (U9): the stage's Continue playing.

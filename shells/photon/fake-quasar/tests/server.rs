@@ -1598,3 +1598,96 @@ fn a_played_session_posts_contract_shaped_telemetry_every_five_seconds() {
     assert_eq!(types.first(), Some(&"webrtc.state_changed"), "{types:?}");
     assert!(types.contains(&"client.visibility_changed"), "{types:?}");
 }
+
+#[test]
+fn home_layout_defaults_to_404_and_serves_custom_scenario() {
+    use quasar_client_core::api::HomeLayout as WireHomeLayout;
+    use quasar_client_core::control::ApiError;
+    use quasar_client_core::player::{HomeLayoutState, HomeSection, HomeSectionKind};
+
+    let fake = fake();
+    let mut client = Client::new(
+        transport(&fake),
+        ClientConfig::new(),
+        CredentialTransport::from_base_url(fake.api()),
+    );
+    client
+        .login(fake_quasar::EMAIL, fake_quasar::PASSWORD)
+        .expect("sign-in");
+
+    // Default: 404 (older server), so every existing e2e and snapshot path stays unchanged.
+    assert_eq!(client.home_layout().unwrap_err(), ApiError::NotFound);
+
+    // Player publishes Unavailable on default 404.
+    let mut player = build_player(
+        transport(&fake),
+        PlayerSetup {
+            server_url: fake.api().to_owned(),
+            device_key: Some("fake-quasar-home-layout-test".into()),
+            trust: trust(&fake),
+            expect_shell_surface: false,
+        },
+        Box::new(FakeEngine::with_config(FakeEngineConfig::shell(
+            Duration::from_millis(40),
+        ))),
+    );
+    player.dispatch(PlayerAction::RestoreSession {
+        access_token: fake.token().to_owned(),
+        expires_at_unix_ms: None,
+    });
+    let state = player.dispatch(PlayerAction::LoadHomeLayout);
+    assert_eq!(state.home_layout, HomeLayoutState::Unavailable);
+    assert!(state.problem.is_none());
+
+    // Invalid scenario name is refused with 400.
+    assert!(fake
+        .set_scenario(&json!({"home_layout": "not_a_layout"}))
+        .is_err());
+
+    // Custom scenario: custom order, custom titles, disabled section, unknown kind.
+    fake.set_scenario(&json!({"home_layout": "custom"}))
+        .expect("enable custom home_layout");
+    let raw = client.home_layout().expect("200 layout");
+    let wire: WireHomeLayout =
+        serde_json::from_value(raw.clone()).expect("conforms to generated HomeLayout");
+    assert_eq!(wire.source.to_string(), "admin");
+    assert_eq!(wire.sections.len(), 4);
+    assert_eq!(wire.sections[0].kind, "favourites");
+    assert_eq!(*wire.sections[0].title, "Pinned favourites");
+    assert_eq!(wire.sections[1].kind, "jump_back_in");
+    assert!(!wire.sections[1].enabled);
+    assert_eq!(wire.sections[2].kind, "curated_collection");
+    assert_eq!(wire.sections[3].kind, "highlights");
+    assert_eq!(*wire.sections[3].title, "Staff picks");
+
+    // Player parses leniently: unknown kind skipped, known sections kept in server order.
+    let state = player.dispatch(PlayerAction::LoadHomeLayout);
+    assert_eq!(
+        state.home_layout,
+        HomeLayoutState::Ready(vec![
+            HomeSection {
+                id: "pinned_favs".into(),
+                kind: HomeSectionKind::Favourites,
+                title: "Pinned favourites".into(),
+                enabled: true,
+            },
+            HomeSection {
+                id: "disabled_recent".into(),
+                kind: HomeSectionKind::JumpBackIn,
+                title: "Hidden recent".into(),
+                enabled: false,
+            },
+            HomeSection {
+                id: "featured_picks".into(),
+                kind: HomeSectionKind::Highlights,
+                title: "Staff picks".into(),
+                enabled: true,
+            },
+        ])
+    );
+
+    // Clearing back to null restores the 404 default.
+    fake.set_scenario(&json!({"home_layout": null}))
+        .expect("clear home_layout");
+    assert_eq!(client.home_layout().unwrap_err(), ApiError::NotFound);
+}

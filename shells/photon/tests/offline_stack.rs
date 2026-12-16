@@ -548,5 +548,55 @@ fn a_refusal_is_classified_in_state_events_and_waits() {
     rig.model.quit_handle().quit();
 }
 
+/// Home follows the server's `GET /v1/me/home` layout (amendment 101) end to end through
+/// fake-quasar's `custom` scenario: server order, custom titles, disabled and unknown sections
+/// skipped, and a neutral Welcome hero when `highlights` is not first.
+#[test]
+fn home_follows_the_servers_custom_layout_end_to_end() {
+    let fake = fake();
+    fake.set_scenario(&json!({"home_layout": "custom"}))
+        .expect("set custom home_layout");
+    let mut rig = Rig::new();
+    rig.ok(
+        json!({"cmd": "act", "target": "add-server.address", "kind": "type", "text": fake.api()}),
+    );
+    rig.ok(json!({"cmd": "act", "target": "add-server.submit", "kind": "click"}));
+    rig.ok(json!({"cmd": "wait_for", "predicate": {"element": "certificate.trust"}, "timeout_ms": 10000}));
+    rig.ok(json!({"cmd": "act", "target": "certificate.trust", "kind": "click"}));
+    rig.ok(json!({"cmd": "wait_for", "predicate": {"screen": "sign-in"}, "timeout_ms": 10000}));
+    rig.ok(json!({"cmd": "act", "target": "sign-in.email", "kind": "type", "text": fake_quasar::EMAIL}));
+    rig.ok(json!({"cmd": "act", "target": "sign-in.password", "kind": "type", "text": fake_quasar::PASSWORD}));
+    rig.ok(json!({"cmd": "act", "target": "sign-in.submit", "kind": "click"}));
+    rig.ok(json!({"cmd": "wait_for", "predicate": {"event": "home_visible"}, "timeout_ms": 20000}));
+
+    let state = rig.ok(json!({"cmd": "state"}));
+    assert_eq!(state["screen"]["kind"], json!("home"), "{state}");
+    assert_eq!(
+        state["screen"]["props"]["hero"]["kind"],
+        json!("welcome"),
+        "highlights is not first, so hero is Welcome: {state}"
+    );
+    let rails: Vec<(&str, &str)> = state["screen"]["props"]["rails"]
+        .as_array()
+        .expect("rails array")
+        .iter()
+        .map(|rail| {
+            (
+                rail["kind"].as_str().unwrap_or_default(),
+                rail["title"].as_str().unwrap_or_default(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rails,
+        [
+            ("favourites", "Pinned favourites"),
+            ("highlights", "Staff picks"),
+        ]
+    );
+    assert_eq!(requests(&fake, "GET", "/v1/me/home").len(), 1);
+    rig.model.quit_handle().quit();
+}
+
 #[path = "offline_stack/loader.rs"]
 mod loader;
