@@ -1,23 +1,27 @@
-//! The launch presentation's pure leaves, launch-following state machine, and held card/toast
-//! owner (U7, U9): what a launch asks core for ([`LaunchChoice`]), the placeholder session shown
-//! from Play until core publishes one ([`pending_session`]), whether core has answered a launch
-//! with its end ([`launch_answered`]), the toast or failure card an ended launch shows
-//! ([`ending`], [`Ending`], [`HeldCard`], [`ShownToast`]), the toast for a Play the shell refused
-//! itself ([`play_refused_toast`]), the display name of an app in the library ([`app_name`]), the
-//! launch-following state machine ([`Follow`], [`FollowState`], [`FollowPress`], [`FollowUpdate`],
-//! [`CancelPlan`]), and the owner that coordinates the followed launch with any held card, shown
-//! toast, shell-refused toast, and represented problem ([`Launches`], [`LoadingUpdate`], [`Exit`],
-//! [`CardBack`], [`TakeBack`], [`ToastDismiss`], [`ToastActionPlan`]). Pure, GPUI-free and
-//! unit-tested (`launch_tests.rs`).
+//! The launch presentation's pure leaves, launch-following state machine, held card/toast owner,
+//! and pre-absorption press/queued-launch state (U7, U9): what a launch asks core for
+//! ([`LaunchChoice`]), the placeholder session shown from Play until core publishes one
+//! ([`pending_session`]), whether core has answered a launch with its end ([`launch_answered`]),
+//! the toast or failure card an ended launch shows ([`ending`], [`Ending`], [`HeldCard`],
+//! [`ShownToast`]), the toast for a Play the shell refused itself ([`play_refused_toast`]), the
+//! display name of an app in the library ([`app_name`]), the launch-following state machine
+//! ([`Follow`], [`FollowState`], [`FollowPress`], [`FollowUpdate`], [`CancelPlan`]), the
+//! pre-absorption press and queued-launch bookkeeping ([`Press`], [`QueuedPress`],
+//! [`PendingLaunches`]), and the owner that coordinates the followed launch with any held card,
+//! shown toast, shell-refused toast, and represented problem ([`Launches`], [`LoadingUpdate`],
+//! [`Exit`], [`CardBack`], [`TakeBack`], [`ToastDismiss`], [`ToastActionPlan`]). Pure, GPUI-free
+//! and unit-tested (`launch_tests.rs`).
+
+use std::cell::Cell;
 
 use uuid::Uuid;
 
-use super::lifecycle::{rejoin_expired, CARD_ARM_MS};
+use super::lifecycle::{rejoin_expired, Resume, CARD_ARM_MS};
 use super::loader::{self, Failure, Loader, LoaderView, Toast, ToastAction, ToastVariant};
 use super::CardKind;
 use crate::player::{
-    ActiveSession, LaunchProgress, LibraryState, PlaybackPhase, PlayerAction, PlayerCodec,
-    PlayerProblem, PlayerState, ProblemKind,
+    ActiveSession, AuthenticationState, LaunchProgress, LibraryState, PlaybackPhase, PlayerAction,
+    PlayerCodec, PlayerProblem, PlayerState, ProblemKind,
 };
 
 /// What a launch asks core for.
@@ -651,6 +655,226 @@ impl<O> Follow<O> {
     }
 }
 
+// --- the pre-absorption press and queued-launch bookkeeping -------------------------------------
+
+/// A launch or resume the launch guard let go, as the press left it: the app, the choice, how many
+/// states the runtime had published, the session and problem that snapshot held, when the model
+/// first drew its loader, and whether it is a Continue playing / rejoin of a live session.
+#[derive(Debug, Clone)]
+pub struct Press {
+    pub app_id: Uuid,
+    pub choice: LaunchChoice,
+    pub publishes: u64,
+    pub stale: Option<ActiveSession>,
+    /// The player's problem at the press ([`launch_answered`]).
+    pub problem_at_press: Option<PlayerProblem>,
+    /// When the model first drew this press's loader (monotonic ms): the loader built when the
+    /// press is absorbed starts from the same moment, so its timeline does not restart.
+    pub shown_ms: Cell<Option<u64>>,
+    /// A Continue playing / rejoin (`ReattachTo` / `RejoinTo`) of this live session, not a launch.
+    pub resume: Option<Uuid>,
+}
+
+impl Press {
+    /// Record a Play press from the snapshot at press time.
+    pub fn launch(app_id: Uuid, choice: LaunchChoice, publishes: u64, state: &PlayerState) -> Self {
+        Self {
+            app_id,
+            choice,
+            publishes,
+            stale: state.session.clone(),
+            problem_at_press: state.problem.clone(),
+            shown_ms: Cell::new(None),
+            resume: None,
+        }
+    }
+
+    /// Record a Continue playing / rejoin press from the snapshot at press time.
+    pub fn resume(session_id: Uuid, app_id: Uuid, publishes: u64, state: &PlayerState) -> Self {
+        Self {
+            app_id,
+            choice: LaunchChoice::ServerDefault,
+            publishes,
+            stale: state.session.clone(),
+            problem_at_press: state.problem.clone(),
+            shown_ms: Cell::new(None),
+            resume: Some(session_id),
+        }
+    }
+
+    /// What a press not yet absorbed shows: its loader with `seed` and the start time stamped on
+    /// the first draw (`shown_ms`), observed at `now_ms`.
+    pub fn loader_view(&self, state: &PlayerState, now_ms: u64, seed: u64) -> LoaderView {
+        let started = match self.shown_ms.get() {
+            Some(at) => at,
+            None => {
+                self.shown_ms.set(Some(now_ms));
+                now_ms
+            }
+        };
+        Loader::new(started, seed).observe(
+            &pending_session(self.app_id),
+            &app_name(state, self.app_id),
+            now_ms,
+        )
+    }
+
+    /// Whether core has already answered this press with an ending (a refusal toast or failure
+    /// card) before a refresh has absorbed it.
+    pub fn ending(&self, state: &PlayerState, publishes: u64) -> Option<Ending> {
+        let answered = launch_answered(
+            self.app_id,
+            self.publishes,
+            self.stale.as_ref(),
+            self.problem_at_press.as_ref(),
+            state,
+            publishes,
+        );
+        let rejoin = self.resume.is_some();
+        answered
+            .then(|| ending(state, self.app_id, self.resume, &self.choice, rejoin))
+            .flatten()
+    }
+
+    /// Convert this press into [`FollowPress`] for [`Launches::follow_press`], carrying forward
+    /// its first-draw start time (`shown_ms`, or `now_ms` if never drawn before absorb).
+    pub fn into_follow_press<O>(
+        self,
+        origin: O,
+        now_ms: u64,
+        seed: u64,
+        handoff_ms: u64,
+    ) -> FollowPress<O> {
+        FollowPress {
+            app_id: self.app_id,
+            choice: self.choice,
+            resume: self.resume.is_some(),
+            origin,
+            since: self.publishes,
+            stale: self.stale,
+            problem_at_press: self.problem_at_press,
+            started_ms: self.shown_ms.get().unwrap_or(now_ms),
+            now_ms,
+            seed,
+            handoff_ms,
+        }
+    }
+}
+
+/// A Play pressed while a cancelled or ended session was still winding down, waiting to be sent
+/// once that session has gone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedPress {
+    pub app_id: Uuid,
+    pub choice: LaunchChoice,
+}
+
+/// Pre-absorption press and queued-launch bookkeeping that sits beside [`Launches`] behind the
+/// shell's interior-mutable live state: owns the unabsorbed [`Press`], any [`QueuedPress`] waiting
+/// for a cancelled/ended session to wind down, and the `winding_down` flag.
+#[derive(Debug, Clone, Default)]
+pub struct PendingLaunches {
+    press: Option<Press>,
+    queued: Option<QueuedPress>,
+    winding_down: bool,
+}
+
+impl PendingLaunches {
+    pub fn press(&self) -> Option<&Press> {
+        self.press.as_ref()
+    }
+
+    pub fn has_press(&self) -> bool {
+        self.press.is_some()
+    }
+
+    pub fn queued(&self) -> Option<&QueuedPress> {
+        self.queued.as_ref()
+    }
+
+    pub fn is_winding_down(&self) -> bool {
+        self.winding_down
+    }
+
+    /// Forget any unabsorbed press, queued launch, and wind-down state (on sign-out or server
+    /// switch).
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Record a Play press that passed the launch guard and return the [`PlayerAction`] for the
+    /// shell to dispatch.
+    pub fn press_launch(
+        &mut self,
+        app_id: Uuid,
+        choice: LaunchChoice,
+        microphone: bool,
+        publishes: u64,
+        state: &PlayerState,
+    ) -> PlayerAction {
+        let action = choice.action(app_id, microphone);
+        self.press = Some(Press::launch(app_id, choice, publishes, state));
+        action
+    }
+
+    /// Record a Continue playing / rejoin press that passed the launch guard and return the
+    /// [`PlayerAction`]s for the shell to dispatch (`DiscoverSessions`, then `how.action`).
+    pub fn press_resume(
+        &mut self,
+        session_id: Uuid,
+        app_id: Uuid,
+        how: Resume,
+        publishes: u64,
+        state: &PlayerState,
+    ) -> [PlayerAction; 2] {
+        self.press = Some(Press::resume(session_id, app_id, publishes, state));
+        [PlayerAction::DiscoverSessions, how.action(session_id)]
+    }
+
+    /// Queue a Play pressed while a cancelled/ended session is still winding down. Returns `true`
+    /// if queued (`winding_down` was set), `false` otherwise.
+    pub fn queue_if_winding_down(&mut self, app_id: Uuid, choice: LaunchChoice) -> bool {
+        if !self.winding_down {
+            return false;
+        }
+        self.queued = Some(QueuedPress { app_id, choice });
+        true
+    }
+
+    /// Take the unabsorbed [`Press`] (for absorption into [`Launches`] or when a pending toast or
+    /// card is held before the refresh).
+    pub fn take_press(&mut self) -> Option<Press> {
+        self.press.take()
+    }
+
+    /// Mark that a cancelled or ended session is winding down (so a Play pressed before core
+    /// publishes it gone queues instead of being refused).
+    pub fn begin_wind_down(&mut self) {
+        self.winding_down = true;
+    }
+
+    /// Clear the wind-down flag once [`LoadingUpdate::wound_down`] reports the cancelled session
+    /// has gone.
+    pub fn wound_down(&mut self) {
+        self.winding_down = false;
+    }
+
+    /// Drop a queued launch waiting for a winding-down session to end, returning its `app_id`.
+    /// Leaves `winding_down` intact so any subsequent Play still waits for the earlier session.
+    pub fn cancel_queued(&mut self) -> Option<Uuid> {
+        self.queued.take().map(|queued| queued.app_id)
+    }
+
+    /// Take the queued launch once the cancelled/ended session has finished winding down (`None`
+    /// while still winding down or when nothing is queued).
+    pub fn take_ready_queued(&mut self) -> Option<QueuedPress> {
+        if self.winding_down {
+            return None;
+        }
+        self.queued.take()
+    }
+}
+
 // --- the held card, toast and launch owner -------------------------------------------------------
 
 /// What one refresh of [`Launches::follow`] reports back to the shell.
@@ -790,6 +1014,13 @@ impl<O> Launches<O> {
         })
     }
 
+    /// The session the screen shows: core's session on screen, unless it is being cancelled.
+    pub fn session_shown<'a>(&self, state: &'a PlayerState) -> Option<&'a ActiveSession> {
+        state
+            .session_on_screen()
+            .filter(|session| !self.cancelling(session))
+    }
+
     /// The handoff's fade is under way for `app_id`'s session.
     pub fn handoff_shown(&self, app_id: Uuid) -> bool {
         self.following
@@ -861,6 +1092,133 @@ impl<O> Launches<O> {
                 )
             })
             .flatten()
+    }
+
+    /// What an unabsorbed press or followed launch's end shows before the next refresh takes it
+    /// in: the screen never draws the frame (and its banner) for the one refresh between a session
+    /// failing and its card or toast being held.
+    pub fn ending_now(
+        &self,
+        pending: &PendingLaunches,
+        state: &PlayerState,
+        publishes: u64,
+        rejoin_failed: impl FnOnce(Option<Uuid>, bool) -> bool,
+    ) -> Option<Ending> {
+        if !matches!(state.authentication, AuthenticationState::SignedIn { .. }) {
+            return None;
+        }
+        if let Some(press) = pending.press() {
+            return press.ending(state, publishes);
+        }
+        self.following_ending(state, publishes, rejoin_failed)
+    }
+
+    /// The failure card to show: held, or about to be; never once signed out.
+    pub fn card_shown(
+        &self,
+        pending: &PendingLaunches,
+        state: &PlayerState,
+        publishes: u64,
+        rejoin_failed: impl FnOnce(Option<Uuid>, bool) -> bool,
+    ) -> Option<HeldCard> {
+        if !matches!(state.authentication, AuthenticationState::SignedIn { .. }) {
+            return None;
+        }
+        self.card.clone().or_else(|| {
+            match self.ending_now(pending, state, publishes, rejoin_failed) {
+                Some(Ending::Card(card)) => Some(card),
+                _ => None,
+            }
+        })
+    }
+
+    /// The loader for an unabsorbed press whose session core has already published for `app_id`:
+    /// stamps `shown_ms` on first draw and uses [`Self::next_loader_seed`] so the view matches
+    /// after [`Self::absorb`].
+    pub fn press_loader_for(
+        &self,
+        pending: &PendingLaunches,
+        state: &PlayerState,
+        app_id: Uuid,
+        now_ms: u64,
+        base_seed: u64,
+    ) -> Option<LoaderView> {
+        let press = pending.press().filter(|press| press.app_id == app_id)?;
+        Some(press.loader_view(state, now_ms, self.next_loader_seed(base_seed)))
+    }
+
+    /// The launch shown before core has published a session for it (a followed pending launch, a
+    /// press queued behind a winding-down session, or an unabsorbed press): its app and loader
+    /// view.
+    pub fn pending_loader(
+        &self,
+        pending: &PendingLaunches,
+        state: &PlayerState,
+        publishes: u64,
+        now_ms: u64,
+        base_seed: u64,
+        rejoin_failed: impl FnOnce(Option<Uuid>, bool) -> bool,
+    ) -> Option<(Uuid, LoaderView)> {
+        if !matches!(state.authentication, AuthenticationState::SignedIn { .. })
+            || self.session_shown(state).is_some()
+        {
+            return None;
+        }
+        if let Some(following) = self
+            .following
+            .as_ref()
+            .filter(|following| following.is_pending())
+        {
+            // Answered meanwhile: its toast or card shows instead.
+            if self
+                .ending_now(pending, state, publishes, rejoin_failed)
+                .is_some()
+            {
+                return None;
+            }
+            return following
+                .view()
+                .cloned()
+                .map(|view| (following.app_id(), view));
+        }
+        if let Some(queued) = pending.queued() {
+            let view = Loader::new(now_ms, base_seed).observe(
+                &pending_session(queued.app_id),
+                &app_name(state, queued.app_id),
+                now_ms,
+            );
+            return Some((queued.app_id, view));
+        }
+        if self
+            .ending_now(pending, state, publishes, rejoin_failed)
+            .is_some()
+        {
+            return None;
+        }
+        pending.press().map(|press| {
+            let seed = self.next_loader_seed(base_seed);
+            (press.app_id, press.loader_view(state, now_ms, seed))
+        })
+    }
+
+    /// Absorb an unabsorbed [`Press`] into this owner: clears any held card or toast, advances the
+    /// launch counter, and starts following it with the same seed and start time the press's
+    /// loader drew with.
+    pub fn absorb(
+        &mut self,
+        press: Press,
+        state: Option<&PlayerState>,
+        origin: O,
+        now_ms: u64,
+        base_seed: u64,
+        handoff_ms: u64,
+    ) {
+        let seed = self.next_loader_seed(base_seed);
+        let initial_name = state.map(|state| app_name(state, press.app_id));
+        self.follow_press(
+            press.into_follow_press(origin, now_ms, seed, handoff_ms),
+            initial_name.as_deref(),
+        );
     }
 
     /// Forget every followed launch, card, toast, refusal toast, and represented problem (on

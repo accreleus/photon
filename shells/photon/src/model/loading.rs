@@ -19,16 +19,15 @@
 //! - A sign-out or another server drops all of it.
 
 use crate::model::lifecycle::CardKindUi;
-use quasar_client_core::player::{ActiveSession, AuthenticationState, PlayerAction, PlayerState};
+use quasar_client_core::player::{ActiveSession, PlayerAction, PlayerState};
 pub(super) use quasar_client_core::session_view::launch::{
-    app_name, ending, launch_answered, pending_session, CancelPlan, Ending, Exit, FollowPress,
-    HeldCard, Launches, ShownToast, ToastActionPlan,
+    app_name, CancelPlan, Ending, Exit, HeldCard, Launches, ShownToast, ToastActionPlan,
 };
 use uuid::Uuid;
 
-use super::loader::{self, Failure, Loader, LoaderView};
+use super::loader::{self, Failure, LoaderView};
 use super::nav::Route;
-use super::{AppModel, Asked, FocusTarget};
+use super::{AppModel, FocusTarget};
 use crate::elements;
 
 /// How long the loader's stage stays over the first frames while it fades (`dur-fade`, §1.2):
@@ -86,11 +85,6 @@ impl LoadingUi {
     pub(super) fn loader_up(&self) -> bool {
         self.launches.loader_up()
     }
-
-    /// The session on screen is being cancelled: the frame shows instead.
-    pub(super) fn cancelling(&self, session: &ActiveSession) -> bool {
-        self.launches.cancelling(session)
-    }
 }
 
 impl AppModel {
@@ -99,147 +93,71 @@ impl AppModel {
         self.clock.monotonic_ms()
     }
 
-    fn signed_in(state: &PlayerState) -> bool {
-        matches!(state.authentication, AuthenticationState::SignedIn { .. })
-    }
-
     /// Forget every launch, toast and card: a sign-out, or another server.
     pub(super) fn reset_loading(&mut self) {
         self.account_menu = false;
         self.loading.launches.reset();
         self.loading.pressed = None;
-        *self.live.asked.borrow_mut() = None;
-        *self.live.queued.borrow_mut() = None;
-        self.live.winding_down.set(false);
+        self.live.pending.borrow_mut().reset();
         self.clipboard = None;
         self.life.reset();
     }
 
     /// The launch the guard let go since the last look, followed from now (its press).
     pub(super) fn absorb_asked(&mut self) {
-        let Some(asked) = self.live.asked.borrow_mut().take() else {
+        let Some(press) = self.live.pending.borrow_mut().take_press() else {
             return;
         };
-        let Asked {
-            app_id,
-            choice,
-            publishes,
-            stale,
-            problem_at_press,
-            shown_ms,
-            resume,
-        } = asked;
         // Another launch: the last session's summary has had its moment, and nothing recorded
         // of the session before it (a takeover's samples, its rejoin) carries into this one.
         self.life.begin_launch();
         let now = self.now_ms();
-        // The same seed and start the press's loader was drawn with (`press_loader`).
-        let seed = self.next_loader_seed();
-        let initial_name = self
-            .runtime()
-            .map(|runtime| Self::app_name(&runtime.snapshot().state, app_id));
+        let state = self.runtime().map(|runtime| runtime.snapshot().state);
         let origin = self.take_pressed();
-        self.loading.launches.follow_press(
-            FollowPress {
-                app_id,
-                choice,
-                resume: resume.is_some(),
-                origin,
-                since: publishes,
-                stale,
-                problem_at_press,
-                started_ms: shown_ms.get().unwrap_or(now),
-                now_ms: now,
-                seed,
-                handoff_ms: HANDOFF_MS,
-            },
-            initial_name.as_deref(),
+        self.loading.launches.absorb(
+            press,
+            state.as_deref(),
+            origin,
+            now,
+            self.loader_seed,
+            HANDOFF_MS,
         );
     }
 
-    /// The loader for a press not taken in yet (`asked`) whose session core has already published:
-    /// the loader as at the press. Without it, a frame drawn between that publish and the tick
-    /// that follows the press shows the bare stream screen for a frame (the loader seems to hand
-    /// off at the press, and an automation run waiting for the handoff ends the session under the
-    /// real loader, which cancels it).
+    /// The loader for a press not taken in yet (`pending`) whose session core has already
+    /// published: the loader as at the press. Without it, a frame drawn between that publish and
+    /// the tick that follows the press shows the bare stream screen for a frame (the loader seems
+    /// to hand off at the press, and an automation run waiting for the handoff ends the session
+    /// under the real loader, which cancels it).
     pub(super) fn asked_loader(&self, state: &PlayerState, app_id: Uuid) -> Option<LoaderView> {
-        let asked = self.live.asked.borrow();
-        let asked = asked.as_ref().filter(|asked| asked.app_id == app_id)?;
-        Some(self.press_loader(state, asked))
-    }
-
-    /// The seed the next launch's loader takes (its phrases differ launch to launch).
-    fn next_loader_seed(&self) -> u64 {
-        self.loading.launches.next_loader_seed(self.loader_seed)
-    }
-
-    /// What a press not taken in yet shows: its loader with the seed and the start (the first
-    /// frame that drew it) that `absorb_asked` gives it, observed now. The same view whether
-    /// drawn before or after the press is taken in.
-    fn press_loader(&self, state: &PlayerState, asked: &Asked) -> LoaderView {
-        let now = self.now_ms();
-        let started = match asked.shown_ms.get() {
-            Some(at) => at,
-            None => {
-                asked.shown_ms.set(Some(now));
-                now
-            }
-        };
-        Loader::new(started, self.next_loader_seed()).observe(
-            &pending_session(asked.app_id),
-            &Self::app_name(state, asked.app_id),
-            now,
+        let pending = self.live.pending.borrow();
+        self.loading.launches.press_loader_for(
+            &pending,
+            state,
+            app_id,
+            self.now_ms(),
+            self.loader_seed,
         )
     }
 
     /// The launch shown before core has published a session for it (the press, or a press waiting
     /// for a cancelled session to end): its app and what its loader shows.
     pub(super) fn pending_loader(&self, state: &PlayerState) -> Option<(Uuid, LoaderView)> {
-        if !Self::signed_in(state) || self.session_shown(state).is_some() {
-            return None;
-        }
-        let fresh = |app_id: Uuid| {
-            let now = self.now_ms();
-            let view = Loader::new(now, self.loader_seed).observe(
-                &pending_session(app_id),
-                &Self::app_name(state, app_id),
-                now,
-            );
-            (app_id, view)
-        };
-        if let Some(following) = self
-            .loading
-            .launches
-            .following()
-            .filter(|following| following.is_pending())
-        {
-            // Answered meanwhile: its toast or card shows instead.
-            if self.ending_now(state).is_some() {
-                return None;
-            }
-            return following
-                .view()
-                .cloned()
-                .map(|view| (following.app_id(), view));
-        }
-        if let Some((app_id, _)) = self.live.queued.borrow().as_ref() {
-            return Some(fresh(*app_id));
-        }
-        if self.ending_now(state).is_some() {
-            return None;
-        }
-        self.live
-            .asked
-            .borrow()
-            .as_ref()
-            .map(|asked| (asked.app_id, self.press_loader(state, asked)))
+        let publishes = self.runtime().map_or(0, |runtime| runtime.publishes());
+        let pending = self.live.pending.borrow();
+        self.loading.launches.pending_loader(
+            &pending,
+            state,
+            publishes,
+            self.now_ms(),
+            self.loader_seed,
+            |session_id, resume| self.rejoin_failed(session_id, resume),
+        )
     }
 
     /// The session the screen shows: core's session on screen, unless it is being cancelled.
     pub(super) fn session_shown<'a>(&self, state: &'a PlayerState) -> Option<&'a ActiveSession> {
-        state
-            .session_on_screen()
-            .filter(|session| !self.loading.cancelling(session))
+        self.loading.launches.session_shown(state)
     }
 
     /// A tile's Play went nowhere: say why, in a toast that stays until it is dismissed.
@@ -276,7 +194,7 @@ impl AppModel {
         }
         if update.wound_down {
             // The cancelled session has gone: a Play pressed meanwhile can go now.
-            self.live.winding_down.set(false);
+            self.live.pending.borrow_mut().wound_down();
         }
         if let Some(Ending::Card(card)) = &update.held {
             self.want_focus = Some(FocusTarget::Element(card_primary(&card.failure).to_owned()));
@@ -295,7 +213,7 @@ impl AppModel {
         };
         let state = runtime.snapshot().state;
         if let Some(Ending::Toast(toast)) = self.ending_now(&state) {
-            if self.live.asked.borrow_mut().take().is_some() {
+            if self.live.pending.borrow_mut().take_press().is_some() {
                 self.forget_pressed();
             }
             let now = self.now_ms();
@@ -448,16 +366,13 @@ impl AppModel {
 
     /// A Play pressed while a cancelled session was ending, sent now that it has gone.
     pub(super) fn send_queued_launch(&mut self) {
-        if self.live.winding_down.get() {
-            return;
-        }
-        let Some((app_id, choice)) = self.live.queued.borrow_mut().take() else {
+        let Some(queued) = self.live.pending.borrow_mut().take_ready_queued() else {
             return;
         };
         if let Some(actions) = self.runtime_actions() {
             // The press's place goes with it, now a launch of its own.
             let waiting = self.live.presses.get();
-            if !(actions.launch_with)(app_id, choice) {
+            if !(actions.launch_with)(queued.app_id, queued.choice) {
                 crate::log_line!("photon: the launch pressed during a cancel was refused");
                 self.forget_pressed();
                 return;
@@ -474,45 +389,23 @@ impl AppModel {
     /// screen never draws the frame (and its banner) for the one refresh between a session
     /// failing and its card (or toast) being held.
     pub(super) fn ending_now(&self, state: &PlayerState) -> Option<Ending> {
-        if !Self::signed_in(state) {
-            return None;
-        }
         let publishes = self.runtime().map_or(0, |runtime| runtime.publishes());
-        // A launch answered in one publish (a refusal) ends before any refresh has bound it, or
-        // even taken the press in.
-        if let Some(asked) = self.live.asked.borrow().as_ref() {
-            let answered = launch_answered(
-                asked.app_id,
-                asked.publishes,
-                asked.stale.as_ref(),
-                asked.problem_at_press.as_ref(),
-                state,
-                publishes,
-            );
-            let rejoin = asked.resume.is_some();
-            return answered
-                .then(|| ending(state, asked.app_id, asked.resume, &asked.choice, rejoin))
-                .flatten();
-        }
+        let pending = self.live.pending.borrow();
         self.loading
             .launches
-            .following_ending(state, publishes, |session_id, resume| {
+            .ending_now(&pending, state, publishes, |session_id, resume| {
                 self.rejoin_failed(session_id, resume)
             })
     }
 
     /// The failure card to show: held, or about to be; never once signed out.
     pub(super) fn card_shown(&self, state: &PlayerState) -> Option<HeldCard> {
-        if !Self::signed_in(state) {
-            return None;
-        }
+        let publishes = self.runtime().map_or(0, |runtime| runtime.publishes());
+        let pending = self.live.pending.borrow();
         self.loading
             .launches
-            .card()
-            .cloned()
-            .or_else(|| match self.ending_now(state) {
-                Some(Ending::Card(card)) => Some(card),
-                _ => None,
+            .card_shown(&pending, state, publishes, |session_id, resume| {
+                self.rejoin_failed(session_id, resume)
             })
     }
 
@@ -657,8 +550,8 @@ impl AppModel {
             return false;
         };
         // A press waiting for a cancelled session to end is simply dropped.
-        let queued = self.live.queued.borrow_mut().take();
-        if let Some((app_id, _)) = queued {
+        let queued = self.live.pending.borrow_mut().cancel_queued();
+        if let Some(app_id) = queued {
             let origin = self.take_pressed();
             self.return_to_origin(app_id, origin);
             return true;
@@ -687,7 +580,7 @@ impl AppModel {
         // Play is no longer held by this launch; one pressed before its session has gone waits
         // for it (`queued`).
         self.live.launching.set(None);
-        self.live.winding_down.set(true);
+        self.live.pending.borrow_mut().begin_wind_down();
         self.live.video.set_visible(false);
         self.return_to_origin(app_id, origin);
         true
@@ -710,7 +603,7 @@ impl AppModel {
             return true;
         }
         self.live.launching.set(None);
-        self.live.winding_down.set(true);
+        self.live.pending.borrow_mut().begin_wind_down();
         self.live.video.set_visible(false);
         self.follow_frame();
         true
@@ -742,7 +635,7 @@ impl AppModel {
         };
         let state = runtime.snapshot().state;
         if let Some(Ending::Card(card)) = self.ending_now(&state) {
-            if self.live.asked.borrow_mut().take().is_some() {
+            if self.live.pending.borrow_mut().take_press().is_some() {
                 self.forget_pressed();
             }
             let now = self.now_ms();
@@ -855,7 +748,7 @@ impl AppModel {
     /// A launch followed from its press until its handoff, cancelled or not shown yet included:
     /// what holds the host's sound (`follow_stream_audio`).
     pub(super) fn launch_covered(&self) -> bool {
-        self.live.asked.borrow().is_some()
+        self.live.pending.borrow().has_press()
             || self.loading.launches.covers_launch()
             || self.loader_up()
     }
