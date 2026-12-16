@@ -309,6 +309,11 @@ fn resume_with_dismisses_summary_when_refused_before_press_is_absorbed() {
 /// after the cancelled launch finishes winding down — preserving the queued `LaunchChoice` and
 /// origin. Cancelling a queued press keeps `winding_down` active so a subsequent press still
 /// queues until wind-down completes.
+///
+/// This pins the observable result only: with the queued-send guard removed, `launch_with`
+/// refuses the early send (the session is still on screen) and queues it again, so nothing extra
+/// is dispatched. The guard itself is pinned in core by
+/// `pending_launches_queue_wind_down_cancel_and_reset`.
 #[test]
 fn queued_play_behind_cancelled_launch_waits_for_wind_down() {
     let store = Store::new();
