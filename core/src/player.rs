@@ -5948,7 +5948,14 @@ impl Player {
         {
             self.awaiting_video_after_recovery = true;
             self.video_owes_frame = true;
-        } else if self.session_is_live() && self.media_started && self.signaling_episode_open {
+        } else if !self.media_attached
+            && self.session_is_live()
+            && self.media_started
+            && self.signaling_episode_open
+        {
+            // Only in the backoff before the in-place attempt is sent: once it is (`media_attached`),
+            // the engine was asked for nothing and owes no `FirstFrame`, so a debt set here could
+            // never be paid while frames flow (#170 gate).
             self.video_owes_frame = true;
         }
     }
