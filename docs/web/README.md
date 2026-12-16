@@ -60,8 +60,9 @@ installed.
 merge-base with `develop` without updating its `PHOTON.md` in the same diff.
 
 **CI workflow.** `.github/workflows/play-web.yml` runs on every pull request that touches what the
-bundle is built from (its `paths` filter: `shells/photon-web`, the web and check scripts,
-`third_party/`, the licence config, and core outside its native media code), and by hand
+bundle is built from (its `paths` filter: `shells/photon-web`, the `photon` shell it compiles, `design/`, the web
+and check scripts, `third_party/`, the licence config, `Cargo.lock`, and core outside its native
+media code), and by hand
 (`workflow_dispatch`). It has read-only permissions and no secrets. It runs `scripts/check/check-core-wasm.sh`,
 `scripts/check/check-photon-web.sh` and `scripts/web/build-play.sh`, verifies `play.html`,
 `play/THIRD-PARTY-NOTICES.txt` and the four OFL texts are present, packages `play.html` and
