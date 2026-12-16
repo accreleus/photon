@@ -168,11 +168,7 @@ impl Input {
                     self.was_captured.set(captured);
                 }
                 SeatEvent::LockBroken => {
-                    self.slot.with_input(|input| {
-                        if input.capture_state() == CaptureState::PointerLocked {
-                            input.release();
-                        }
-                    });
+                    self.slot.with_input(|input| input.pointer_lock_lost());
                 }
             }
         }
