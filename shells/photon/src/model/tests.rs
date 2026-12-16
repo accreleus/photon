@@ -6684,3 +6684,141 @@ fn a_heartbeat_that_changed_nothing_asks_for_no_redraw() {
     runtime.publish(PlayerState::default());
     assert!(rig.model.tick(), "a changed state");
 }
+
+/// P1 + P2 regression: an unchanged heartbeat publish (`publishes` up, `changes` the same)
+/// must not rebuild the Library page or its focus map, and repeated frames reuse the cached
+/// `Arc<Library>` and `Arc<FocusMap>` without deep cloning.
+#[test]
+fn unchanged_publish_does_not_rebuild_library_page() {
+    let store = Store::new();
+    let mut rig = Rig::new(&store, TableReviewer::default().offering(A, 1));
+    rig.add(A);
+    let runtime = rig.runtime(0);
+    let mut state = signed_in();
+    state.library = quasar_client_core::player::LibraryState::Ready {
+        items: crate::fixtures::fake_items(),
+        loaded_at_unix_ms: 1_000,
+    };
+    runtime.publish(state.clone());
+    rig.model.tick();
+    let _ = rig.model.navigate(super::nav::Route::Library);
+
+    let first = rig.screen();
+    assert_eq!(rig.model.library_builds(), 1);
+    let first_lib = Arc::clone(first.library_arc().expect("library page"));
+    let first_map = rig.model.focus_map(&first);
+    assert_eq!(rig.model.focus_map_builds(), 1);
+
+    // Repeated frames without any publish reuse the exact cached Arcs.
+    let second = rig.screen();
+    assert_eq!(rig.model.library_builds(), 1);
+    assert!(Arc::ptr_eq(&first_lib, second.library_arc().unwrap()));
+    let second_map = rig.model.focus_map(&second);
+    assert_eq!(rig.model.focus_map_builds(), 1);
+    assert!(Arc::ptr_eq(&first_map, &second_map));
+
+    // Unchanged heartbeat publishes bump `publishes` while `changes` stays constant.
+    let publishes_before = runtime.publishes();
+    let changes_before = runtime.changes();
+    for _ in 0..10 {
+        runtime.publish(state.clone());
+        rig.model.tick();
+        let screen = rig.screen();
+        let map = rig.model.focus_map(&screen);
+        assert!(Arc::ptr_eq(&first_lib, screen.library_arc().unwrap()));
+        assert!(Arc::ptr_eq(&first_map, &map));
+    }
+    assert_eq!(runtime.publishes(), publishes_before + 10);
+    assert_eq!(runtime.changes(), changes_before);
+    assert_eq!(
+        rig.model.library_builds(),
+        1,
+        "unchanged publishes must not rebuild the Library page"
+    );
+    assert_eq!(
+        rig.model.focus_map_builds(),
+        1,
+        "unchanged publishes must not rebuild the Library focus map"
+    );
+}
+
+/// Matching P1 + P2 test: a real change (library state, sort/filter choice, fold posture, or
+/// minute tick while showing relative-time captions) DOES rebuild the Library page and focus map.
+#[test]
+fn real_library_change_rebuilds_library_page() {
+    let store = Store::new();
+    let mut rig = Rig::new(&store, TableReviewer::default().offering(A, 1));
+    rig.add(A);
+    let runtime = rig.runtime(0);
+    let mut state = signed_in();
+    state.library = quasar_client_core::player::LibraryState::Ready {
+        items: crate::fixtures::fake_items(),
+        loaded_at_unix_ms: 1_000,
+    };
+    state.account.play_history = quasar_client_core::player::AccountResource {
+        status: quasar_client_core::player::AccountStatus::Ready,
+        value: Some(crate::fixtures::fake_history()),
+        failure: None,
+    };
+    runtime.publish(state.clone());
+    rig.model.tick();
+    let _ = rig.model.navigate(super::nav::Route::Library);
+
+    let s1 = rig.screen();
+    let m1 = rig.model.focus_map(&s1);
+    assert_eq!(rig.model.library_builds(), 1);
+    assert_eq!(rig.model.focus_map_builds(), 1);
+
+    // 1. Real PlayerState change (an item's favourite flips): `changes` advances -> rebuilds.
+    let mut updated = state.clone();
+    if let quasar_client_core::player::LibraryState::Ready { items, .. } = &mut updated.library {
+        items[0].favourite = !items[0].favourite;
+    }
+    runtime.publish(updated);
+    rig.model.tick();
+    let s2 = rig.screen();
+    let m2 = rig.model.focus_map(&s2);
+    assert_eq!(rig.model.library_builds(), 2, "state change must rebuild");
+    assert!(!Arc::ptr_eq(
+        s1.library_arc().unwrap(),
+        s2.library_arc().unwrap()
+    ));
+    assert_eq!(
+        rig.model.focus_map_builds(),
+        2,
+        "new Library Arc must rebuild focus map"
+    );
+    assert!(!Arc::ptr_eq(&m1, &m2));
+
+    // 2. Choice change (sort -> Recent): rebuilds.
+    rig.model
+        .activate(&crate::elements::sort_choice(
+            super::library::SortMode::Recent,
+        ))
+        .unwrap();
+    let s3 = rig.screen();
+    assert_eq!(rig.model.library_builds(), 3, "sort change must rebuild");
+
+    // 3. Wall-clock minute turn while sorted by Recent (time-dependent captions): rebuilds.
+    rig.clock.advance(Duration::from_secs(60));
+    let _ = rig.screen();
+    assert_eq!(
+        rig.model.library_builds(),
+        4,
+        "minute turn under Recent sort must rebuild"
+    );
+
+    // 4. Fold posture change: rebuilds with updated `fold`.
+    rig.model.set_posture(super::touch::Posture::HalfFolded {
+        fold_top: 300.0,
+        fold_bottom: 320.0,
+    });
+    let s5 = rig.screen();
+    assert_eq!(
+        rig.model.library_builds(),
+        5,
+        "posture/fold change must rebuild"
+    );
+    assert!(s5.library().unwrap().fold.folded());
+    assert!(!s3.library().unwrap().fold.folded());
+}

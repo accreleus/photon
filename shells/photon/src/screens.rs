@@ -856,6 +856,11 @@ impl Screen {
 
     /// The library's grid, when it is on screen (the library or the search page).
     pub fn library(&self) -> Option<&Library> {
+        self.library_arc().map(Arc::as_ref)
+    }
+
+    /// The shared library page handle, when it is on screen (used for O(1) cache keys).
+    pub fn library_arc(&self) -> Option<&Arc<Library>> {
         match self {
             Screen::Frame(Frame {
                 page: Page::Library(library) | Page::Search(library),
@@ -950,9 +955,9 @@ impl Frame {
     fn props(&self) -> serde_json::Result<serde_json::Value> {
         let mut props = match &self.page {
             Page::Home(page) => serde_json::to_value(page)?,
-            Page::Library(page) => serde_json::to_value(page)?,
+            Page::Library(page) => serde_json::to_value(page.as_ref())?,
             Page::Game(page) => serde_json::to_value(page)?,
-            Page::Search(page) => serde_json::to_value(page)?,
+            Page::Search(page) => serde_json::to_value(page.as_ref())?,
             Page::Account(page) => serde_json::to_value(page)?,
         };
         if let serde_json::Value::Object(map) = &mut props {
@@ -984,9 +989,9 @@ impl Frame {
 pub enum Page {
     /// A placeholder until U3 (hero, highlights, Jump back in, Favourites).
     Home(Home),
-    Library(Library),
+    Library(Arc<Library>),
     /// The library's grid ranked by the search field (U4).
-    Search(Library),
+    Search(Arc<Library>),
     /// The account pages (U10, `model::account`).
     Account(crate::model::account::Account),
     /// One app's page (U5).
@@ -2004,6 +2009,9 @@ pub struct ArtSet {
     /// loader, Home's hero on Home. `None`: no art, not decoded yet, or too grey; the beam and
     /// the glow then take the brand fallback.
     pub accent: Option<quasar_client_core::artwork::ArtAccent>,
+    /// Precomputed library grid frame for this render pass (built once in `view::library_art`
+    /// and reused in `library_view::library_column` when pointing to the same `Library`).
+    pub grid_frame: Option<(Arc<Library>, Rc<GridFrame>)>,
 }
 
 impl ArtSet {

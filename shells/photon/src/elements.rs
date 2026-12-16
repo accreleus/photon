@@ -7,6 +7,8 @@
 //! `automation`) addresses elements by these ids and dispatches each to the same `AppModel`
 //! method the element's action calls. No GPUI here: [`elements`] reads the screen's props only.
 
+use std::sync::Arc;
+
 use quasar_client_core::ui::ActionId;
 use uuid::Uuid;
 
@@ -1337,6 +1339,98 @@ fn palette_elements_in(palette: &Palette, scope: Scope) -> Vec<Element> {
     out
 }
 
+/// Cache key for a library/search frame's [`FocusMap`]. Holds the shared `Arc<Library>` so
+/// pointer equality (`Arc::ptr_eq`) is ABA-free and O(1), alongside every frame-level field that
+/// [`focus_map`] reads before delegating to [`library_spots`].
+#[derive(Debug, Clone)]
+struct LibraryFocusKey {
+    library: Arc<Library>,
+    destination: Destination,
+    shows_back: bool,
+    account_menu: bool,
+    not_remembered: bool,
+    toast: Option<(bool, bool)>,
+    has_summary: bool,
+}
+
+impl LibraryFocusKey {
+    fn of(screen: &Screen) -> Option<Self> {
+        let Screen::Frame(frame) = screen else {
+            return None;
+        };
+        if frame.couch_leave || frame.palette.is_some() {
+            return None;
+        }
+        let library = match &frame.page {
+            Page::Library(library) | Page::Search(library) => Arc::clone(library),
+            _ => return None,
+        };
+        Some(LibraryFocusKey {
+            library,
+            destination: frame.route.destination(),
+            shows_back: frame.shows_back(),
+            account_menu: frame.account_menu,
+            not_remembered: frame.not_remembered.is_some(),
+            toast: frame
+                .toast
+                .as_ref()
+                .map(|t| (t.toast.action.is_some(), t.toast.detail.is_some())),
+            has_summary: frame.summary.is_some(),
+        })
+    }
+
+    fn matches(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.library, &other.library)
+            && self.destination == other.destination
+            && self.shows_back == other.shows_back
+            && self.account_menu == other.account_menu
+            && self.not_remembered == other.not_remembered
+            && self.toast == other.toast
+            && self.has_summary == other.has_summary
+    }
+}
+
+/// Caches the most recently built library/search [`FocusMap`] so repeated render frames (and
+/// multiple calls within one frame: `drawn_map`, `view::ring`, `view::actions`, `PilotHost`)
+/// reuse it in O(1) without rebuilding per-tile spots.
+#[derive(Debug, Default)]
+pub struct FocusMapCache {
+    cached: Option<(LibraryFocusKey, Arc<FocusMap>)>,
+    builds: u64,
+}
+
+impl FocusMapCache {
+    /// Return the [`FocusMap`] for `screen`, reusing the cached entry when `screen` is the same
+    /// library/search page with identical frame chrome.
+    pub fn get(&mut self, screen: &Screen) -> Arc<FocusMap> {
+        if let Some(key) = LibraryFocusKey::of(screen) {
+            if let Some((cached_key, map)) = &self.cached {
+                if cached_key.matches(&key) {
+                    return Arc::clone(map);
+                }
+            }
+            let map = Arc::new(focus_map(screen));
+            self.builds += 1;
+            self.cached = Some((key, Arc::clone(&map)));
+            return map;
+        }
+        self.builds += 1;
+        Arc::new(focus_map(screen))
+    }
+
+    /// Return the cached [`FocusMap`] for `screen` if it is already warm, without building.
+    pub fn peek(&self, screen: &Screen) -> Option<Arc<FocusMap>> {
+        let key = LibraryFocusKey::of(screen)?;
+        let (cached_key, map) = self.cached.as_ref()?;
+        cached_key.matches(&key).then(|| Arc::clone(map))
+    }
+
+    /// How many times this cache built a [`FocusMap`] (cache misses + non-library screens).
+    pub fn builds(&self) -> u64 {
+        self.builds
+    }
+}
+
 /// Where each focusable element of `screen` sits, for arrow keys and a controller's d-pad
 /// (`model::spatial`). The frame's bar is one row; its back button counts only while it can go
 /// back (a disabled control takes no focus). The page's elements are one column under it, the
@@ -1864,6 +1958,7 @@ mod tests {
             else {
                 panic!("{name}: a library page");
             };
+            let library = Arc::make_mut(library);
             let template = library.items[0].clone();
             library.items = (0..2000u128)
                 .map(|n| crate::screens::AppRow {

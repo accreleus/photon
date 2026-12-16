@@ -616,7 +616,13 @@ pub struct AppModel {
     /// The game page's refresh, its launch options panel and each route's focus (`model::game`).
     game: game::GameUi,
     /// The library page last built, and what it was built from (`present::library_screen`).
-    library_cache: RefCell<Option<(present::LibraryKey, crate::screens::Library)>>,
+    library_cache: RefCell<Option<(present::LibraryKey, Arc<crate::screens::Library>)>>,
+    /// Cached focus map for the current library/search screen (`AppModel::focus_map`).
+    focus_map_cache: RefCell<crate::elements::FocusMapCache>,
+    /// Cached grid layout for the current library/search page at a given width and fit.
+    grid_layout_cache: RefCell<Option<GridLayoutCacheEntry>>,
+    /// How many times `present::library_screen` rebuilt the library page (cache misses).
+    library_builds: Cell<u64>,
     /// The launch loader, the failure card and the launch toast (`model::loading`).
     loading: loading::LoadingUi,
     /// Picks the getting-ready phrases (any value; fixed in tests).
@@ -662,6 +668,14 @@ pub struct AppModel {
     #[cfg(feature = "automation")]
     art_watched: Cell<bool>,
 }
+
+/// Cached `(library, width_bits, fit, layout)` entry for `AppModel::grid_layout`.
+type GridLayoutCacheEntry = (
+    Arc<crate::screens::Library>,
+    u32,
+    grid::Fit,
+    Arc<grid::Layout>,
+);
 
 /// What the view's launch and end-session actions hold: the runtime as it was when the frame was
 /// rendered, as the actions always did (`retiring::Retiring` counts that reference).
@@ -1019,6 +1033,9 @@ impl AppModel {
             home: home::HomeUi::default(),
             game: game::GameUi::default(),
             library_cache: RefCell::new(None),
+            focus_map_cache: RefCell::new(crate::elements::FocusMapCache::default()),
+            grid_layout_cache: RefCell::new(None),
+            library_builds: Cell::new(0),
             loading: loading::LoadingUi::default(),
             loader_seed,
             window_fullscreen: false,
@@ -2658,6 +2675,64 @@ impl AppModel {
     /// screens' platform words is the platform's `Device`.
     pub fn form(&self) -> crate::device::Form {
         self.notes.form()
+    }
+
+    /// How many times `present::library_screen` rebuilt the library page (cache misses).
+    pub fn library_builds(&self) -> u64 {
+        self.library_builds.get()
+    }
+
+    /// Return the [`spatial::FocusMap`] for `screen`, reusing the cached entry when `screen` is
+    /// the same library/search page with identical frame chrome.
+    pub fn focus_map(&self, screen: &Screen) -> Arc<spatial::FocusMap> {
+        self.focus_map_cache.borrow_mut().get(screen)
+    }
+
+    /// Return the cached [`spatial::FocusMap`] for `screen` if it is already warm, without
+    /// building a new one.
+    pub fn cached_focus_map(&self, screen: &Screen) -> Option<Arc<spatial::FocusMap>> {
+        self.focus_map_cache.borrow().peek(screen)
+    }
+
+    /// How many times this model's focus-map cache built a map (cache misses + non-library
+    /// screens).
+    pub fn focus_map_builds(&self) -> u64 {
+        self.focus_map_cache.borrow().builds()
+    }
+
+    /// Return the laid-out [`grid::Layout`] for `library` at `width` and `fit`, reusing the
+    /// cached layout across scroll frames while `library`, `width`, and `fit` are unchanged.
+    pub fn grid_layout(
+        &self,
+        library: &Arc<crate::screens::Library>,
+        width: f32,
+        fit: grid::Fit,
+    ) -> Arc<grid::Layout> {
+        let width_bits = width.to_bits();
+        if let Some((cached_lib, cached_w, cached_fit, layout)) =
+            self.grid_layout_cache.borrow().as_ref()
+        {
+            if Arc::ptr_eq(cached_lib, library) && *cached_w == width_bits && *cached_fit == fit {
+                return Arc::clone(layout);
+            }
+        }
+        let layout = Arc::new(grid::Layout::fit(&library.blocks, width, fit));
+        *self.grid_layout_cache.borrow_mut() =
+            Some((Arc::clone(library), width_bits, fit, Arc::clone(&layout)));
+        layout
+    }
+
+    /// Build a [`crate::screens::GridFrame`] for `screen`'s library page using this model's
+    /// cached [`grid::Layout`].
+    pub fn library_grid_frame(
+        &self,
+        screen: &Screen,
+        scroll: &gpui::ScrollHandle,
+    ) -> Option<crate::screens::GridFrame> {
+        let library = screen.library_arc()?;
+        let (width, fit) = crate::screens::GridFrame::params(library, scroll);
+        let layout = self.grid_layout(library, width, fit);
+        Some(crate::screens::GridFrame::with_layout(layout, scroll))
     }
 
     /// What to draw now. Hides the video view whenever no session is on screen.

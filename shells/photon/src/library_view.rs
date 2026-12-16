@@ -55,7 +55,7 @@ pub fn laid_out_width(scroll: &gpui::ScrollHandle) -> Option<f32> {
 /// This frame's grid: the layout for the container's width, the viewport, and the rows to build.
 #[derive(Debug, Clone)]
 pub struct GridFrame {
-    pub layout: Layout,
+    pub layout: Arc<Layout>,
     /// The viewport's top in content coordinates, and its height (0 before any layout).
     pub top: f32,
     pub height: f32,
@@ -63,8 +63,11 @@ pub struct GridFrame {
 }
 
 impl GridFrame {
-    /// The grid of `library` as its scroll container last laid it out.
-    pub fn of(library: &Library, scroll: &gpui::ScrollHandle) -> GridFrame {
+    /// The grid width and fit policy for `library` in `scroll`.
+    pub fn params(
+        library: &Library,
+        scroll: &gpui::ScrollHandle,
+    ) -> (f32, crate::model::grid::Fit) {
         let width = laid_out_width(scroll).unwrap_or_else(|| default_grid_width(library));
         // The TV form's layout always takes its own columns; elsewhere the model's choice.
         let fit = if theme::layout().tv {
@@ -72,7 +75,12 @@ impl GridFrame {
         } else {
             library.fit
         };
-        let layout = Layout::fit(&library.blocks, width, fit);
+        (width, fit)
+    }
+
+    /// Build a [`GridFrame`] from a precomputed (or cached) `layout` and the scroll container's
+    /// current viewport.
+    pub fn with_layout(layout: Arc<Layout>, scroll: &gpui::ScrollHandle) -> GridFrame {
         // The TV layout's ring room (`theme::with_ring_room`): the grid starts that far down the
         // container, which shows that much more above and below it. A reveal keeps a row inside
         // the room (`height` is the container's less it, top and bottom); the rows built cover
@@ -87,6 +95,13 @@ impl GridFrame {
             height,
             rows,
         }
+    }
+
+    /// The grid of `library` as its scroll container last laid it out.
+    pub fn of(library: &Library, scroll: &gpui::ScrollHandle) -> GridFrame {
+        let (width, fit) = Self::params(library, scroll);
+        let layout = Arc::new(Layout::fit(&library.blocks, width, fit));
+        Self::with_layout(layout, scroll)
     }
 
     /// The items drawn this frame.
@@ -1048,14 +1063,21 @@ fn library_column(library: &Library, with_head: bool, ui: &Ui, cx: &mut App) -> 
     if let Some(state) = &library.empty {
         return page.child(empty(state, ui, cx));
     }
-    let frame = GridFrame::of(library, &ui.focus.library_scroll);
+    let owned;
+    let frame = match ui.art.grid_frame.as_ref() {
+        Some((cached_lib, frame)) if std::ptr::eq(cached_lib.as_ref(), library) => frame.as_ref(),
+        _ => {
+            owned = GridFrame::of(library, &ui.focus.library_scroll);
+            &owned
+        }
+    };
     let mut body = div()
         .flex_1()
         .min_h_0()
         .flex()
-        .child(grid(library, &frame, ui, cx));
+        .child(grid(library, frame, ui, cx));
     if !library.letters.is_empty() {
-        body = body.child(index(library, &frame, ui, cx));
+        body = body.child(index(library, frame, ui, cx));
     }
     page.child(body)
 }

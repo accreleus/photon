@@ -877,7 +877,7 @@ pub fn library_of(
 }
 
 fn library(library: Library) -> Page {
-    Page::Library(library)
+    Page::Library(std::sync::Arc::new(library))
 }
 
 /// The fake server's library as the app shows it at first: A–Z, grouped by source.
@@ -892,11 +892,11 @@ fn fake_library() -> Library {
 
 /// A library with no title the fixture names, for its loading, failed or empty states.
 fn library_status(status: &str) -> Page {
-    Page::Library(Library {
+    Page::Library(std::sync::Arc::new(Library {
         status: Some(status.to_owned()),
         can_launch: true,
         ..Library::default()
-    })
+    }))
 }
 
 /// The art fixtures' library: the fake server's first five tiles with their covers, one with a
@@ -1215,7 +1215,7 @@ fn base_fixtures() -> Vec<Fixture> {
                 "library-search",
                 frame(
                     Route::Search,
-                    Page::Search(library_of(
+                    Page::Search(std::sync::Arc::new(library_of(
                         fake_items(),
                         Some(fake_history()),
                         Choices {
@@ -1223,7 +1223,7 @@ fn base_fixtures() -> Vec<Fixture> {
                             ..Choices::default()
                         },
                         true,
-                    )),
+                    ))),
                 ),
                 Focused::Nothing,
             )
@@ -1232,7 +1232,7 @@ fn base_fixtures() -> Vec<Fixture> {
             "library-search-empty",
             frame(
                 Route::Search,
-                Page::Search(library_of(
+                Page::Search(std::sync::Arc::new(library_of(
                     fake_items(),
                     Some(fake_history()),
                     Choices {
@@ -1240,7 +1240,7 @@ fn base_fixtures() -> Vec<Fixture> {
                         ..Choices::default()
                     },
                     true,
-                )),
+                ))),
             ),
             Focused::Nothing,
         ),
@@ -1462,7 +1462,7 @@ fn base_fixtures() -> Vec<Fixture> {
                 "frame-search",
                 frame(
                     Route::Search,
-                    Page::Search(library_of(
+                    Page::Search(std::sync::Arc::new(library_of(
                         fake_items(),
                         Some(fake_history()),
                         Choices {
@@ -1470,7 +1470,7 @@ fn base_fixtures() -> Vec<Fixture> {
                             ..Choices::default()
                         },
                         true,
-                    )),
+                    ))),
                 ),
                 Focused::Nothing,
             )

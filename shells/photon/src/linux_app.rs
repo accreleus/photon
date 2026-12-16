@@ -63,7 +63,10 @@ pub struct PhotonView {
     /// The display kept awake while a stream plays (`photon::awake`: the ScreenSaver's inhibit).
     awake: Rc<RefCell<photon::awake::KeepAwake<photon::platform::WakeAssertion>>>,
     /// The focus map of the screen the last frame drew (`ModelView::drawn_map`).
-    drawn_map: photon::model::spatial::FocusMap,
+    drawn_map: Arc<photon::model::spatial::FocusMap>,
+    /// Cached focus map for `LinuxPilotHost::focused` while `self.model` is borrowed by `pilot.step`.
+    #[cfg(feature = "automation")]
+    pilot_focus_cache: photon::elements::FocusMapCache,
     /// A full screen toggle waiting for the frame after a drawn one ([`Self::follow_window`]).
     fullscreen_toggle: photon::model::window::DeferredToggle,
     /// The window's scale when the display was last read (`platform::linux::follow_display`): a
@@ -294,6 +297,8 @@ impl PhotonView {
             _woken: woken,
             awake,
             drawn_map: Default::default(),
+            #[cfg(feature = "automation")]
+            pilot_focus_cache: Default::default(),
             fullscreen_toggle: Default::default(),
             display_scale: window.scale_factor(),
             window_title: String::new(),
@@ -540,7 +545,7 @@ impl Render for PhotonView {
             let handle = view::focus_handle(&self.focus, target, cx);
             window.defer(cx, move |window, cx| window.focus(&handle, cx));
         }
-        self.drawn_map = photon::elements::focus_map(&screen);
+        self.drawn_map = self.model.focus_map(&screen);
         if self.model.has_ui_commands() {
             cx.defer_in(window, |view, window, cx| {
                 view::apply_ui_commands(view, window, cx)
@@ -714,6 +719,7 @@ mod pilot {
                 cx,
                 focus: &self.focus,
                 menus: self.menus_state,
+                focus_cache: &mut self.pilot_focus_cache,
             };
             if pilot.step(&mut self.model, &mut host, batch) {
                 cx.notify();
@@ -780,6 +786,7 @@ mod pilot {
         cx: &'a mut gpui::App,
         focus: &'a Focus,
         menus: Option<photon::screens::MenuState>,
+        focus_cache: &'a mut photon::elements::FocusMapCache,
     }
 
     impl photon::automation::PilotHost for LinuxPilotHost<'_> {
@@ -818,7 +825,7 @@ mod pilot {
         }
 
         fn focused(&mut self, screen: &photon::screens::Screen) -> Option<String> {
-            let map = photon::elements::focus_map(screen);
+            let map = self.focus_cache.get(screen);
             photon::view::focused_in(&map, self.window, self.cx)
         }
 

@@ -268,16 +268,22 @@ pub fn letter_of(name: &str) -> char {
 /// Two names in reading order, the web client's `localeCompare` as far as it matters here:
 /// case and accents ignored first, then as written.
 pub fn name_cmp(a: &str, b: &str) -> Ordering {
-    name_key(a).cmp(&name_key(b)).then_with(|| a.cmp(b))
+    name_key_chars(a)
+        .cmp(name_key_chars(b))
+        .then_with(|| a.cmp(b))
 }
 
-/// [`name_cmp`]'s first key: accents folded, lower case.
-fn name_key(name: &str) -> String {
+/// [`name_cmp`]'s first key as a lazy char iterator: accents folded, lower case.
+fn name_key_chars(name: &str) -> impl Iterator<Item = char> + '_ {
     name.chars()
         .filter(|c| !combining(*c))
         .map(fold_char)
         .flat_map(char::to_lowercase)
-        .collect()
+}
+
+/// [`name_cmp`]'s first key: accents folded, lower case.
+fn name_key(name: &str) -> String {
+    name_key_chars(name).collect()
 }
 
 /// A–Z with the letter first (`byName`) as a sort key: the letter's place (`#` last), so a
@@ -350,21 +356,28 @@ pub fn top_genres(titles: &[Title], extras: Option<&ExtrasMap>) -> Vec<String> {
     let Some(extras) = extras else {
         return Vec::new();
     };
-    let mut counts: Vec<(String, usize)> = Vec::new();
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    let mut index: HashMap<&str, usize> = HashMap::new();
     for title in titles {
         let Some(e) = extras.get(&title.id) else {
             continue;
         };
         for genre in &e.genres {
-            match counts.iter_mut().find(|(g, _)| g == genre) {
-                Some((_, n)) => *n += 1,
-                None => counts.push((genre.clone(), 1)),
+            if let Some(&at) = index.get(genre.as_str()) {
+                counts[at].1 += 1;
+            } else {
+                let at = counts.len();
+                index.insert(genre.as_str(), at);
+                counts.push((genre.as_str(), 1));
             }
         }
     }
     counts.retain(|(_, n)| *n >= GENRE_MIN);
     counts.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
-    counts.into_iter().map(|(genre, _)| genre).collect()
+    counts
+        .into_iter()
+        .map(|(genre, _)| genre.to_owned())
+        .collect()
 }
 
 /// One genre in the filter: its name and how many of the list before the genre filter it would
@@ -383,21 +396,28 @@ pub fn genre_options(
     extras: Option<&ExtrasMap>,
     chosen: Option<&str>,
 ) -> Vec<GenreOption> {
-    let count = |genre: &str| {
-        titles
-            .iter()
-            .filter(|title| {
-                extras
-                    .and_then(|map| map.get(&title.id))
-                    .is_some_and(|e| e.genres.iter().any(|g| g == genre))
-            })
-            .count()
-    };
+    let mut counts: HashMap<&str, usize> = genres.iter().map(|g| (g.as_str(), 0)).collect();
+    if let Some(extras) = extras {
+        for title in titles {
+            let Some(e) = extras.get(&title.id) else {
+                continue;
+            };
+            for (i, genre) in e.genres.iter().enumerate() {
+                // Count each title at most once per genre, matching `e.genres.iter().any(...)`.
+                if e.genres[..i].iter().any(|prev| prev == genre) {
+                    continue;
+                }
+                if let Some(n) = counts.get_mut(genre.as_str()) {
+                    *n += 1;
+                }
+            }
+        }
+    }
     let mut out: Vec<GenreOption> = genres
         .iter()
         .map(|genre| GenreOption {
             genre: genre.clone(),
-            count: count(genre),
+            count: counts.get(genre.as_str()).copied().unwrap_or(0),
         })
         .filter(|option| option.count > 0 || Some(option.genre.as_str()) == chosen)
         .collect();
@@ -622,26 +642,39 @@ pub fn group_by_source<'a>(titles: &[&'a Title]) -> Vec<SourceGroup<'a>> {
 
 /// Optimal-string-alignment distance: Levenshtein plus adjacent swaps (`osa`).
 pub fn osa(a: &[char], b: &[char]) -> usize {
+    let mut buf = Vec::new();
+    osa_with_buf(a, b, &mut buf)
+}
+
+/// [`osa`] backed by a reusable flat `(m + 1) × (n + 1)` buffer so fuzzy search allocates none per
+/// comparison.
+fn osa_with_buf(a: &[char], b: &[char], buf: &mut Vec<usize>) -> usize {
     let (m, n) = (a.len(), b.len());
-    let mut d = vec![vec![0usize; n + 1]; m + 1];
-    for (i, row) in d.iter_mut().enumerate() {
-        row[0] = i;
+    let cols = n + 1;
+    let need = (m + 1) * cols;
+    buf.clear();
+    buf.resize(need, 0);
+    for i in 0..=m {
+        buf[i * cols] = i;
     }
-    for (j, cell) in d[0].iter_mut().enumerate() {
+    for (j, cell) in buf.iter_mut().enumerate().take(n + 1) {
         *cell = j;
     }
     for i in 1..=m {
+        let row = i * cols;
+        let prev = (i - 1) * cols;
         for j in 1..=n {
             let cost = usize::from(a[i - 1] != b[j - 1]);
-            d[i][j] = (d[i - 1][j] + 1)
-                .min(d[i][j - 1] + 1)
-                .min(d[i - 1][j - 1] + cost);
+            let mut cell = (buf[prev + j] + 1)
+                .min(buf[row + j - 1] + 1)
+                .min(buf[prev + j - 1] + cost);
             if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
-                d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
+                cell = cell.min(buf[(i - 2) * cols + (j - 2)] + 1);
             }
+            buf[row + j] = cell;
         }
     }
-    d[m][n]
+    buf[m * cols + n]
 }
 
 /// Edits a query word may carry: none under 4 letters, 1 for 4 to 7, 2 from 8.
@@ -653,54 +686,148 @@ fn allowed(len: usize) -> usize {
     }
 }
 
-/// A name, split the matcher's way (`Prepared`).
-struct Prepared {
-    words: Vec<Vec<char>>,
-    joined: String,
-    full: String,
+/// One normalised query word, precomputed once per search.
+struct QueryWord {
+    chars: Vec<char>,
+    text: String,
+    allowed: usize,
 }
 
-fn prepare(name: &str) -> Prepared {
-    let words = words(name);
-    Prepared {
-        joined: words.concat(),
-        full: words.join(" "),
-        words: words.iter().map(|word| word.chars().collect()).collect(),
+/// Normalised query data hoisted out of the per-title search loop.
+struct PreparedQuery {
+    words: Vec<QueryWord>,
+    joined: String,
+    norm_trimmed: String,
+}
+
+impl PreparedQuery {
+    fn new(query: &str) -> Self {
+        let mut words = Vec::new();
+        let mut joined = String::new();
+        for word in super::library::words(query) {
+            if !joined.is_empty() {
+                joined.push(' ');
+            }
+            joined.push_str(&word);
+            let chars: Vec<char> = word.chars().collect();
+            let allowed = allowed(chars.len());
+            words.push(QueryWord {
+                chars,
+                text: word,
+                allowed,
+            });
+        }
+        let norm_trimmed = if words.is_empty() {
+            String::new()
+        } else {
+            norm(query.trim())
+        };
+        PreparedQuery {
+            words,
+            joined,
+            norm_trimmed,
+        }
     }
 }
 
-/// One query word against a name (`wordScore`): exact word 3, word prefix 2, inside the joined
-/// name 1.5, a typo within the allowance 1 down to 0.5.
-fn word_score(q: &[char], p: &Prepared) -> f64 {
+/// Reusable scratch buffers shared across every title in one [`rank`] call.
+#[derive(Default)]
+struct SearchScratch {
+    word_chars: Vec<char>,
+    word_ranges: Vec<std::ops::Range<usize>>,
+    joined: String,
+    full: String,
+    description: String,
+    osa: Vec<usize>,
+}
+
+impl SearchScratch {
+    /// Split `name` into normalised words, `joined`, and `full` in one pass, reusing buffers.
+    fn prepare(&mut self, name: &str) {
+        self.word_chars.clear();
+        self.word_ranges.clear();
+        self.joined.clear();
+        self.full.clear();
+        let mut in_word = false;
+        let mut word_start = 0usize;
+        for c in name
+            .chars()
+            .filter(|c| !combining(*c) && *c != '\'' && *c != '\u{2019}')
+            .map(fold_char)
+            .flat_map(char::to_lowercase)
+        {
+            if c.is_alphanumeric() {
+                if !in_word {
+                    if !self.full.is_empty() {
+                        self.full.push(' ');
+                    }
+                    word_start = self.word_chars.len();
+                    in_word = true;
+                }
+                self.word_chars.push(c);
+                self.joined.push(c);
+                self.full.push(c);
+            } else if in_word {
+                self.word_ranges.push(word_start..self.word_chars.len());
+                in_word = false;
+            }
+        }
+        if in_word {
+            self.word_ranges.push(word_start..self.word_chars.len());
+        }
+    }
+
+    fn norm_description(&mut self, text: &str) {
+        self.description.clear();
+        self.description.extend(
+            text.chars()
+                .filter(|c| !combining(*c) && *c != '\'' && *c != '\u{2019}')
+                .map(fold_char)
+                .flat_map(char::to_lowercase),
+        );
+    }
+}
+
+/// One query word against a prepared slice of words (`wordScore`): exact word 3, word prefix 2,
+/// inside the joined name 1.5, a typo within the allowance 1 down to 0.5.
+fn word_score(
+    q: &QueryWord,
+    word_ranges: &[std::ops::Range<usize>],
+    word_chars: &[char],
+    joined: &str,
+    osa_buf: &mut Vec<usize>,
+) -> f64 {
+    let q_chars = q.chars.as_slice();
     let mut best = 0.0f64;
-    for word in &p.words {
-        if word.as_slice() == q {
+    for range in word_ranges {
+        let word = &word_chars[range.clone()];
+        if word == q_chars {
             return 3.0;
         }
-        if word.starts_with(q) {
+        if word.starts_with(q_chars) {
             best = 2.0;
         }
     }
     if best > 0.0 {
         return best;
     }
-    let text: String = q.iter().collect();
-    if q.len() >= 3 && p.joined.contains(&text) {
+    if q_chars.len() >= 3 && joined.contains(q.text.as_str()) {
         return 1.5;
     }
-    let k = allowed(q.len());
+    let k = q.allowed;
     if k == 0 {
         return 0.0;
     }
-    for word in &p.words {
-        if word.len() + k < q.len() {
+    for range in word_ranges {
+        let word = &word_chars[range.clone()];
+        if word.len() + k < q_chars.len() {
             continue;
         }
-        for len in q.len() - 1..=q.len() + 1 {
+        for len in q_chars.len() - 1..=q_chars.len() + 1 {
             if len > word.len() {
                 break;
             }
-            let edits = osa(q, &word[..len]);
+            let edits = osa_with_buf(q_chars, &word[..len], osa_buf);
             if edits <= k {
                 best = best.max(1.0 - edits as f64 * 0.25);
             }
@@ -714,22 +841,32 @@ const CLEAN: f64 = 1.5;
 
 /// `(score, clean)`: 0 is no match; clean when every query word landed without a typo and not
 /// only through the description (`detail`).
-fn detail(title: &Title, query: &str) -> (f64, bool) {
-    let query_words: Vec<Vec<char>> = words(query)
-        .iter()
-        .map(|word| word.chars().collect())
-        .collect();
-    if query_words.is_empty() {
+fn detail_prepared(
+    title: &Title,
+    query: &PreparedQuery,
+    scratch: &mut SearchScratch,
+) -> (f64, bool) {
+    if query.words.is_empty() {
         return (0.0, false);
     }
-    let p = prepare(&title.name);
+    scratch.prepare(&title.name);
     let mut score = 0.0;
     let mut clean = true;
-    for q in &query_words {
-        let w = word_score(q, &p);
+    for q in &query.words {
+        let w = word_score(
+            q,
+            &scratch.word_ranges,
+            &scratch.word_chars,
+            &scratch.joined,
+            &mut scratch.osa,
+        );
         if w == 0.0 {
-            let description = norm(&title.description);
-            let found = !title.description.is_empty() && description.contains(&norm(query.trim()));
+            let found = if title.description.is_empty() {
+                false
+            } else {
+                scratch.norm_description(&title.description);
+                scratch.description.contains(query.norm_trimmed.as_str())
+            };
             return (if found { 0.1 } else { 0.0 }, false);
         }
         if w < CLEAN {
@@ -737,25 +874,24 @@ fn detail(title: &Title, query: &str) -> (f64, bool) {
         }
         score += w;
     }
-    let joined: String = query_words
-        .iter()
-        .map(|q| q.iter().collect::<String>())
-        .collect::<Vec<_>>()
-        .join(" ");
-    if p.full == joined {
+    if scratch.full == query.joined {
         score += 20.0;
-    } else if p.full.starts_with(&joined) {
+    } else if scratch.full.starts_with(query.joined.as_str()) {
         score += 8.0;
     }
     // A name is remembered by its first word: "portl" means Portal before Portia.
-    let first = p.words.first().map_or(0.0, |word| {
-        let single = Prepared {
-            joined: word.iter().collect(),
-            full: word.iter().collect(),
-            words: vec![word.clone()],
-        };
-        word_score(&query_words[0], &single)
-    });
+    let first = if scratch.word_ranges.is_empty() {
+        0.0
+    } else {
+        let first_joined = scratch.full.split(' ').next().unwrap_or("");
+        word_score(
+            &query.words[0],
+            &scratch.word_ranges[..1],
+            &scratch.word_chars,
+            first_joined,
+            &mut scratch.osa,
+        )
+    };
     score += if first >= 2.0 {
         1.0
     } else if first > 0.0 {
@@ -768,7 +904,9 @@ fn detail(title: &Title, query: &str) -> (f64, bool) {
 
 /// How well `title` matches `query`: 0 is no match, higher is better (`score`).
 pub fn score(title: &Title, query: &str) -> f64 {
-    detail(title, query).0
+    let prepared = PreparedQuery::new(query);
+    let mut scratch = SearchScratch::default();
+    detail_prepared(title, &prepared, &mut scratch).0
 }
 
 /// Every match for `query`, best first; ties by recency (`recency`: last played, ms), then
@@ -779,16 +917,23 @@ pub fn rank<'a>(
     query: &str,
     recency: impl Fn(&Uuid) -> i64,
 ) -> Vec<&'a Title> {
-    let mut hits: Vec<(&Title, f64, bool)> = titles
-        .iter()
-        .map(|title| {
-            let (score, clean) = detail(title, query);
-            (*title, score, clean)
-        })
-        .filter(|(_, score, _)| *score > 0.0)
-        .collect();
-    let any_clean = hits.iter().any(|(_, _, clean)| *clean);
-    hits.retain(|(_, _, clean)| !any_clean || *clean);
+    let prepared = PreparedQuery::new(query);
+    if prepared.words.is_empty() {
+        return Vec::new();
+    }
+    let mut scratch = SearchScratch::default();
+    let mut hits: Vec<(&Title, f64, bool)> = Vec::new();
+    let mut any_clean = false;
+    for &title in titles {
+        let (score, clean) = detail_prepared(title, &prepared, &mut scratch);
+        if score > 0.0 {
+            any_clean |= clean;
+            hits.push((title, score, clean));
+        }
+    }
+    if any_clean {
+        hits.retain(|(_, _, clean)| *clean);
+    }
     hits.sort_by(|(a, sa, _), (b, sb, _)| {
         sb.partial_cmp(sa)
             .unwrap_or(Ordering::Equal)

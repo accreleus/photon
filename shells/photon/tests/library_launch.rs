@@ -77,7 +77,7 @@ fn rig(can_launch: bool) -> Rig {
         server: "quasar.example".to_owned(),
         problem: None,
         not_remembered: None,
-        page: Page::Library(library(can_launch)),
+        page: Page::Library(std::sync::Arc::new(library(can_launch))),
         palette: None,
         toast: None,
         account_menu: false,
