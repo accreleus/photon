@@ -42,7 +42,7 @@ them according to the display clock.
 _Avoid_: UI renderer, video callback
 
 **Session presentation model**:
-Core's account of what a session looks like from Play to its end (`core::session_view`, ADR-0006):
+Core's account of what a session looks like from Play to its end (ADR-0006):
 the launch loader, the held card or toast, Continue playing, rejoining and the end summary. Every
 shell draws it and none decides it.
 _Avoid_: Session UI state, loading screen logic
@@ -54,8 +54,8 @@ taken for the answer.
 _Avoid_: Pending launch, request
 
 **Queued Play**:
-A Play pressed while a cancelled launch is still winding down. It is held, and sent once the
-cancelled session has ended.
+A Play pressed while a cancelled launch or an ended session is still winding down. It is held,
+and sent once that session has gone.
 _Avoid_: Deferred launch, retry
 
 **Player shell**:

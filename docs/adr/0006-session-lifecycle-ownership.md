@@ -65,13 +65,15 @@ ADR-0004 removed per-platform UI copies; this removes per-client lifecycle guess
    cap only stops waiting for an input channel once the picture is up and the reveal allowed),
    and a phase's stall budget is two thirds of the server's own clock for that phase. Shells draw
    what core decided; no shell decides lifecycle.
-   Since #84, the session's life and the launch's presentation are also core's:
+   Since #84 (2026-12-17), the session's life and the launch's presentation are also core's:
    `session_view::lifecycle::Life` (Continue playing, rejoining, the background grace, the end
    summary) and `session_view::launch` (the followed launch `Follow<O>`, the held card and toast
-   `Launches<O>`, and the press and queued Play before core answers, `PendingLaunches`). Each
-   takes the time and the published `PlayerState` as arguments and returns plain data. The shell
-   keeps routes, focus, element ids, dispatch, video and the launch guard, and calls them in a
-   fixed order each tick.
+   `Launches<O>`, and `PendingLaunches`: the press before core answers and a Play queued behind
+   a winding-down session). They take the time and the published `PlayerState` as arguments
+   rather than reading a clock or the runtime, and return plain data; where a rule needs a shell
+   fact (the loader's origin, whether a rejoin failed) the shell passes it in as a closure. The
+   shell keeps routes, focus, element ids, dispatch, video and the launch guard, and calls them
+   in a fixed order each tick.
 6. **What stays client-owned**: signaling and its re-attach, decode, presentation timing, and the
    media recovery ladder (keyframe request, `restart_ice`, new peer connections, fail). These are
    facts only the client observes. So is the launch watchdog's bound on each stage (admission,
