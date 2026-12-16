@@ -1,0 +1,65 @@
+# Vendored upstream licence texts for crates.io dependencies whose licence file lives
+# outside the published crate tarball (in the upstream workspace root) or differs across
+# locked versions of the same crate (#171, #174).
+#
+# Format: <crate><TAB><locked-version><TAB><spdx-id><TAB><vendor-path><TAB><sha256><TAB><mode><TAB><upstream-source>
+#
+# Every file under packaging/licenses/vendor/ is fetched verbatim from the crate's upstream
+# repository at its locked commit (or the documented upstream commit where the locked commit
+# predated the licence file or is unavailable on the host) and verified against its SHA-256
+# on every notices build. Release notice generation requires zero network access.
+#
+# Mode:
+#   replace — replace cargo-about's generic SPDX fallback body with the verbatim vendored file.
+#   prepend — prepend the verbatim vendored upstream notice header above the SPDX permission
+#             text (placeholder copyright line stripped), for upstream header-only notices.
+accesskit	0.25.2	MIT	vendor/accesskit-0.25.2/LICENSE-MIT	23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3	replace	https://github.com/AccessKit/accesskit@f3026222559c7f5f46d8f25cb7404de68eb149f0:LICENSE-MIT
+accesskit_atspi_common	0.21.1	MIT	vendor/accesskit_atspi_common-0.21.1/LICENSE-MIT	23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3	replace	https://github.com/AccessKit/accesskit@f3026222559c7f5f46d8f25cb7404de68eb149f0:LICENSE-MIT
+accesskit_consumer	0.39.2	MIT	vendor/accesskit_consumer-0.39.2/LICENSE-MIT	23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3	replace	https://github.com/AccessKit/accesskit@f3026222559c7f5f46d8f25cb7404de68eb149f0:LICENSE-MIT
+accesskit_macos	0.27.2	MIT	vendor/accesskit_macos-0.27.2/LICENSE-MIT	23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3	replace	https://github.com/AccessKit/accesskit@f3026222559c7f5f46d8f25cb7404de68eb149f0:LICENSE-MIT
+accesskit_unix	0.24.1	MIT	vendor/accesskit_unix-0.24.1/LICENSE-MIT	23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3	replace	https://github.com/AccessKit/accesskit@f3026222559c7f5f46d8f25cb7404de68eb149f0:LICENSE-MIT
+asn1-rs-impl	0.2.0	MIT	vendor/asn1-rs-impl-0.2.0/LICENSE-MIT	a5c61b93b6ee1d104af9920cf020ff3c7efe818e31fe562c72261847a728f513	replace	https://github.com/rusticata/asn1-rs@a20e5f7319c896737ad0f2557037817b91ad854f:LICENSE-MIT
+block2	0.6.2	MIT	vendor/block2-0.6.2/LICENSE-MIT.txt	f6a2e783669a0dd7a2c3b8a4f76db40ae49033e66e1bdc30f3aa25fe5577b070	replace	https://github.com/madsmtm/objc2@ee9a7ada2131f5944b8750428e265c15632f2a19:LICENSE-MIT.txt
+dispatch2	0.3.1	MIT	vendor/dispatch2-0.3.1/LICENSE-MIT.txt	f6a2e783669a0dd7a2c3b8a4f76db40ae49033e66e1bdc30f3aa25fe5577b070	replace	https://github.com/madsmtm/objc2@ee9a7ada2131f5944b8750428e265c15632f2a19:LICENSE-MIT.txt
+gilrs	0.11.2	MIT	vendor/gilrs-0.11.2/LICENSE-MIT	74497fa3c93ebb5ec32d85de117469cb3fab3276f7c02426f14c0f19f31f4424	replace	https://gitlab.com/gilrs-project/gilrs@07e286e24b046cf39e5c367daa2770b805a64692:LICENSE-MIT
+gilrs-core	0.6.8	MIT	vendor/gilrs-core-0.6.8/LICENSE-MIT	74497fa3c93ebb5ec32d85de117469cb3fab3276f7c02426f14c0f19f31f4424	replace	https://gitlab.com/gilrs-project/gilrs@07e286e24b046cf39e5c367daa2770b805a64692:LICENSE-MIT
+gpu-descriptor	0.3.2	MIT	vendor/gpu-descriptor-0.3.2/MIT	5226e27d5fbc683db56c52853cdb9d15b69abadb525a60f95c862c2dbd77cdc8	replace	https://github.com/zakarumych/gpu-descriptor@bb28b4e55b742e0ea3e7a0968e7ee6287ba0e06a:license/MIT
+gpu-descriptor-types	0.2.0	MIT	vendor/gpu-descriptor-types-0.2.0/MIT	5226e27d5fbc683db56c52853cdb9d15b69abadb525a60f95c862c2dbd77cdc8	replace	https://github.com/zakarumych/gpu-descriptor@9f2fb9546591322e7b77ee1e79385e01effd85e4:license/MIT
+harfrust	0.5.2	MIT	vendor/harfrust-0.5.2/LICENSE	3a7c3f0b887abb7c638faf022d29257418458614c6724b120ceeffb279f9c7d2	replace	https://github.com/harfbuzz/harfrust@efdae3142ab76a2f1524d72cff9e3dfdc5afd7ca:LICENSE
+httlib-huffman	0.3.4	MIT	vendor/httlib-huffman-0.3.4/LICENSE	e9c2aae5b318871e726b787374b6acc637e4ea002301e938c620d14b437fb0fe	replace	https://github.com/xpepermint/httlib-rs@b7e958aa0f7e0a9a10d8b31f1a782863e85542f8:LICENSE
+lyon	1.0.19	MIT	vendor/lyon-1.0.19/LICENSE-MIT	80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e	replace	https://github.com/nical/lyon@56219c95c658d4f39de7b190d98e57d5773ba241:LICENSE-MIT
+lyon_algorithms	1.0.22	MIT	vendor/lyon_algorithms-1.0.22/LICENSE-MIT	80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e	replace	https://github.com/nical/lyon@db98d26a1a90076a7a894262dcb51117eef643c8:LICENSE-MIT
+lyon_geom	1.0.20	MIT	vendor/lyon_geom-1.0.20/LICENSE-MIT	80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e	replace	https://github.com/nical/lyon@db98d26a1a90076a7a894262dcb51117eef643c8:LICENSE-MIT
+lyon_path	1.0.19	MIT	vendor/lyon_path-1.0.19/LICENSE-MIT	80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e	replace	https://github.com/nical/lyon@56219c95c658d4f39de7b190d98e57d5773ba241:LICENSE-MIT
+lyon_tessellation	1.0.23	MIT	vendor/lyon_tessellation-1.0.23/LICENSE-MIT	80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e	replace	https://github.com/nical/lyon@db98d26a1a90076a7a894262dcb51117eef643c8:LICENSE-MIT
+mac-notification-sys	0.6.15	MIT	vendor/mac-notification-sys-0.6.15/LICENSE-MIT	1299b4d9d15e9d67e4ac0e7d47ae9404887ca3cf0764aadeec7588d5a6e8e0cc	replace	https://github.com/h4llow3En/mac-notification-sys@deb559683962d314a7693478476bf8d052efa84e:LICENSE-MIT
+malloc_buf	0.0.6	MIT	vendor/malloc_buf-0.0.6/LICENSE	aced7b57e474a63edb5a724954222bf7659c01ceef0e648a03af799582991db7	replace	https://github.com/SSheldon/malloc_buf@d9a3e539642bd90e07df458d226b19cdfa606863:LICENSE
+objc-sys	0.3.5	MIT	vendor/objc-sys-0.3.5/LICENSE.txt	e353f37b12aefbb9f9b29490e837cfee05d9bda70804b3562839a3285c1df1e5	replace	https://github.com/madsmtm/objc2@4fc083f1c6d6784577e38b0ee8dbd344481e2fd2:LICENSE.txt
+objc2	0.5.3	MIT	vendor/objc2-0.5.3/LICENSE.txt	e353f37b12aefbb9f9b29490e837cfee05d9bda70804b3562839a3285c1df1e5	replace	https://github.com/madsmtm/objc2@5237cbf081d04ef75a1f6a207b4018e7c1ae7438:LICENSE.txt
+objc2	0.6.5	MIT	vendor/objc2-0.6.5/LICENSE-MIT.txt	f6a2e783669a0dd7a2c3b8a4f76db40ae49033e66e1bdc30f3aa25fe5577b070	replace	https://github.com/madsmtm/objc2@ee9a7ada2131f5944b8750428e265c15632f2a19:LICENSE-MIT.txt
+objc2-app-kit	0.2.2	MIT	vendor/objc2-app-kit-0.2.2/LICENSE.txt	e353f37b12aefbb9f9b29490e837cfee05d9bda70804b3562839a3285c1df1e5	replace	https://github.com/madsmtm/objc2@e282618be4c3a3b9542957e0c8540e9588472ce8:LICENSE.txt
+objc2-app-kit	0.3.2	MIT	vendor/objc2-app-kit-0.3.2/LICENSE-MIT.txt	f6a2e783669a0dd7a2c3b8a4f76db40ae49033e66e1bdc30f3aa25fe5577b070	replace	https://github.com/madsmtm/objc2@ee9a7ada2131f5944b8750428e265c15632f2a19:LICENSE-MIT.txt
+objc2-cloud-kit	0.3.2	MIT	vendor/objc2-cloud-kit-0.3.2/LICENSE-MIT.txt	f6a2e783669a0dd7a2c3b8a4f76db40ae49033e66e1bdc30f3aa25fe5577b070	replace	https://github.com/madsmtm/objc2@ee9a7ada2131f5944b8750428e265c15632f2a19:LICENSE-MIT.txt
+objc2-core-data	0.3.2	MIT	vendor/objc2-core-data-0.3.2/LICENSE-MIT.txt	f6a2e783669a0dd7a2c3b8a4f76db40ae49033e66e1bdc30f3aa25fe5577b070	replace	https://github.com/madsmtm/objc2@ee9a7ada2131f5944b8750428e265c15632f2a19:LICENSE-MIT.txt
+objc2-core-foundation	0.3.2	MIT	vendor/objc2-core-foundation-0.3.2/LICENSE-MIT.txt	f6a2e783669a0dd7a2c3b8a4f76db40ae49033e66e1bdc30f3aa25fe5577b070	replace	https://github.com/madsmtm/objc2@ee9a7ada2131f5944b8750428e265c15632f2a19:LICENSE-MIT.txt
+objc2-core-graphics	0.3.2	MIT	vendor/objc2-core-graphics-0.3.2/LICENSE-MIT.txt	f6a2e783669a0dd7a2c3b8a4f76db40ae49033e66e1bdc30f3aa25fe5577b070	replace	https://github.com/madsmtm/objc2@ee9a7ada2131f5944b8750428e265c15632f2a19:LICENSE-MIT.txt
+objc2-core-image	0.3.2	MIT	vendor/objc2-core-image-0.3.2/LICENSE-MIT.txt	f6a2e783669a0dd7a2c3b8a4f76db40ae49033e66e1bdc30f3aa25fe5577b070	replace	https://github.com/madsmtm/objc2@ee9a7ada2131f5944b8750428e265c15632f2a19:LICENSE-MIT.txt
+objc2-core-text	0.3.2	MIT	vendor/objc2-core-text-0.3.2/LICENSE-MIT.txt	f6a2e783669a0dd7a2c3b8a4f76db40ae49033e66e1bdc30f3aa25fe5577b070	replace	https://github.com/madsmtm/objc2@ee9a7ada2131f5944b8750428e265c15632f2a19:LICENSE-MIT.txt
+objc2-core-video	0.3.2	MIT	vendor/objc2-core-video-0.3.2/LICENSE-MIT.txt	f6a2e783669a0dd7a2c3b8a4f76db40ae49033e66e1bdc30f3aa25fe5577b070	replace	https://github.com/madsmtm/objc2@ee9a7ada2131f5944b8750428e265c15632f2a19:LICENSE-MIT.txt
+objc2-encode	4.1.0	MIT	vendor/objc2-encode-4.1.0/LICENSE-MIT.txt	f6a2e783669a0dd7a2c3b8a4f76db40ae49033e66e1bdc30f3aa25fe5577b070	replace	https://github.com/madsmtm/objc2@ee9a7ada2131f5944b8750428e265c15632f2a19:LICENSE-MIT.txt
+objc2-foundation	0.2.2	MIT	vendor/objc2-foundation-0.2.2/LICENSE.txt	e353f37b12aefbb9f9b29490e837cfee05d9bda70804b3562839a3285c1df1e5	replace	https://github.com/madsmtm/objc2@e282618be4c3a3b9542957e0c8540e9588472ce8:LICENSE.txt
+objc2-foundation	0.3.2	MIT	vendor/objc2-foundation-0.3.2/LICENSE-MIT.txt	f6a2e783669a0dd7a2c3b8a4f76db40ae49033e66e1bdc30f3aa25fe5577b070	replace	https://github.com/madsmtm/objc2@ee9a7ada2131f5944b8750428e265c15632f2a19:LICENSE-MIT.txt
+objc2-io-kit	0.3.2	MIT	vendor/objc2-io-kit-0.3.2/LICENSE-MIT.txt	f6a2e783669a0dd7a2c3b8a4f76db40ae49033e66e1bdc30f3aa25fe5577b070	replace	https://github.com/madsmtm/objc2@ee9a7ada2131f5944b8750428e265c15632f2a19:LICENSE-MIT.txt
+objc2-io-surface	0.3.2	MIT	vendor/objc2-io-surface-0.3.2/LICENSE-MIT.txt	f6a2e783669a0dd7a2c3b8a4f76db40ae49033e66e1bdc30f3aa25fe5577b070	replace	https://github.com/madsmtm/objc2@ee9a7ada2131f5944b8750428e265c15632f2a19:LICENSE-MIT.txt
+objc2-metal	0.3.2	MIT	vendor/objc2-metal-0.3.2/LICENSE-MIT.txt	f6a2e783669a0dd7a2c3b8a4f76db40ae49033e66e1bdc30f3aa25fe5577b070	replace	https://github.com/madsmtm/objc2@ee9a7ada2131f5944b8750428e265c15632f2a19:LICENSE-MIT.txt
+objc2-quartz-core	0.3.2	MIT	vendor/objc2-quartz-core-0.3.2/LICENSE-MIT.txt	f6a2e783669a0dd7a2c3b8a4f76db40ae49033e66e1bdc30f3aa25fe5577b070	replace	https://github.com/madsmtm/objc2@ee9a7ada2131f5944b8750428e265c15632f2a19:LICENSE-MIT.txt
+objc2-security	0.3.2	MIT	vendor/objc2-security-0.3.2/LICENSE-MIT.txt	f6a2e783669a0dd7a2c3b8a4f76db40ae49033e66e1bdc30f3aa25fe5577b070	replace	https://github.com/madsmtm/objc2@ee9a7ada2131f5944b8750428e265c15632f2a19:LICENSE-MIT.txt
+objc2-user-notifications	0.3.2	MIT	vendor/objc2-user-notifications-0.3.2/LICENSE-MIT.txt	f6a2e783669a0dd7a2c3b8a4f76db40ae49033e66e1bdc30f3aa25fe5577b070	replace	https://github.com/madsmtm/objc2@ee9a7ada2131f5944b8750428e265c15632f2a19:LICENSE-MIT.txt
+pathfinder_geometry	0.5.1	MIT	vendor/pathfinder_geometry-0.5.1/LICENSE-MIT	0621878e61f0d0fda054bcbe02df75192c28bde1ecc8289cbd86aeba2dd72720	replace	https://github.com/servo/pathfinder@6c3c0466f451c5bd2007087728cd168798cd64e8:LICENSE-MIT
+pathfinder_simd	0.5.6	MIT	vendor/pathfinder_simd-0.5.6/LICENSE-MIT	0621878e61f0d0fda054bcbe02df75192c28bde1ecc8289cbd86aeba2dd72720	replace	https://github.com/servo/pathfinder@6c3c0466f451c5bd2007087728cd168798cd64e8:LICENSE-MIT
+profiling	1.0.18	MIT	vendor/profiling-1.0.18/LICENSE-MIT	c8167fdeeed46d3f244d3f85c5bf998ce889343691c32be2c61a8bc4b5c08333	replace	https://github.com/aclysma/profiling@8271551172eb6fa4cba47369aedd93790c623df9:LICENSE-MIT
+profiling-procmacros	1.0.18	MIT	vendor/profiling-procmacros-1.0.18/LICENSE-MIT	c8167fdeeed46d3f244d3f85c5bf998ce889343691c32be2c61a8bc4b5c08333	replace	https://github.com/aclysma/profiling@8271551172eb6fa4cba47369aedd93790c623df9:LICENSE-MIT
+taffy	0.15.1	MIT	vendor/taffy-0.15.1/LICENSE	f97daf1a0124413dccf399a4e6626b4b74acd05282f80b6d64ac82225650b77a	replace	https://github.com/DioxusLabs/taffy@0064bd54cbe38bf1d8bcd6ec6ab0704d45fb048a:LICENSE
+wtransport	0.7.2	MIT	vendor/wtransport-0.7.2/LICENSE-MIT	2cd08fe6d90701192ea4a85e103a5e298c006975e8c4f4cd44decfde290837ca	replace	https://github.com/BiagioFesta/wtransport@d022a6ad5f6260cb526e06d8ca42d09516ce6440:LICENSE-MIT
+wtransport-proto	0.7.2	MIT	vendor/wtransport-proto-0.7.2/LICENSE-MIT	2cd08fe6d90701192ea4a85e103a5e298c006975e8c4f4cd44decfde290837ca	replace	https://github.com/BiagioFesta/wtransport@d022a6ad5f6260cb526e06d8ca42d09516ce6440:LICENSE-MIT
+zune-inflate	0.2.54	MIT	vendor/zune-inflate-0.2.54/LICENSE.md	e870d7fd7819a9f0453c62798cb52ae95d148a8c91dc2de1d983f997143c72de	prepend	https://github.com/etemesi254/zune-image@69502ce83fdfecdd0beefd677e2abb3781b29d98:LICENSE.md

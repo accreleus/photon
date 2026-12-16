@@ -85,7 +85,10 @@ version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$REPO_ROOT/core/Cargo.toml" | he
 } >"$assembled"
 
 CHECKER="$REPO_ROOT/scripts/release/check-third-party-notices.py"
-python3 "$CHECKER" --strip-audited "$CONFIG_DIR/no-upstream-copyright.tsv" "$assembled"
+python3 "$CHECKER" \
+    --vendor-manifest "$CONFIG_DIR/vendored-notices.tsv" \
+    --strip-audited "$CONFIG_DIR/no-upstream-copyright.tsv" \
+    "$assembled"
 python3 "$CHECKER" "$assembled"
 
 chmod 644 "$assembled"
