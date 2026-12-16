@@ -2926,8 +2926,9 @@ pub struct Player {
     media_ready: bool,
     /// A video ICE interruption or recovery attempt happened on an already-ready attachment, so
     /// ICE reconnecting (`Recovered { peer: Video }`) alone is not proof that video is flowing
-    /// again (#151). Cleared once a video frame arrives (a decoded/presented frame metric,
-    /// `FirstFrame`, or an in-place `Reattached` that kept video) or the attachment resets.
+    /// again (#151). Cleared once a video frame arrives (a decoded/presented frame metric or
+    /// `FirstFrame`) or the attachment resets/re-attaches (an in-place re-attach promotes it into
+    /// `media_recovery_in_flight[Video]` so video is not treated as kept, #159).
     awaiting_video_after_recovery: bool,
     /// The older server's reveal gate and its clock (`legacy_lifecycle`); idle for a server with
     /// typed lifecycle fields.
@@ -5658,7 +5659,6 @@ impl Player {
                 self.clear_recovery_budget();
                 if video_kept {
                     self.media_ready = true;
-                    self.awaiting_video_after_recovery = false;
                 }
                 if self.media_ready && !self.awaiting_video_after_recovery {
                     self.apply_playback_event(PlaybackEvent::Ready);
@@ -6839,6 +6839,12 @@ impl Player {
     /// episode flags are set before the attempt is scheduled, because the schedule reads them to
     /// pick the budget.
     fn enter_reattach(&mut self, in_place: bool) {
+        // A video ICE recovery that has not yet produced a frame is still unresolved: treat video
+        // as recovering on the replacement socket so it asks for a fresh video offer and waits for
+        // `FirstFrame` instead of claiming `video_kept` on `Reattached` (#159).
+        if in_place && self.awaiting_video_after_recovery {
+            self.media_recovery_in_flight[peer_slot(PeerConnection::Video)] = true;
+        }
         // Only signaling is being recovered when video is not also recovering ICE; that is what
         // keeps input live behind a picture that is still moving (`background_media_active`).
         self.signaling_only_recovery =

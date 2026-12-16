@@ -3185,7 +3185,20 @@ fn p06_013_reattach_transcripts() {
                 (Some("ice_disconnected"), _) => rig
                     .media
                     .emit([CandidateEvent::RecoveryAttempt { peer, attempt: 1 }]),
-                (Some("ice_recovered"), _) => rig.media.emit([CandidateEvent::Recovered { peer }]),
+                (Some("ice_recovered"), _) => {
+                    rig.media.emit([CandidateEvent::Recovered { peer }]);
+                    // These transcripts pre-date #151/#159 and use `ice_recovered` for a
+                    // completed recovery whose video frames resumed before any later socket drop;
+                    // frameless post-recovery windows are tested separately.
+                    if peer == PeerConnection::Video {
+                        rig.media.emit_metrics([metric(
+                            MetricName::FramesDecoded,
+                            MeasurementSource::CandidateInternal,
+                            now + 100,
+                            1.0,
+                        )]);
+                    }
+                }
                 (Some("ice_failed"), _) => rig
                     .media
                     .emit([CandidateEvent::RecoveryExhausted { peer, attempts: 3 }]),
@@ -15572,5 +15585,185 @@ fn short_ice_blip_with_frames_never_stopped_stays_playing() {
     )]);
     rig.tick(3_000);
     assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    assert!(rig.player.check_invariants().is_empty());
+}
+
+/// Issue #159 (1): a signaling socket drop during the frameless post-recovery window
+/// (`Interrupted` -> `Recovered { Video }` with no frame yet) must not treat video as kept on
+/// re-attach. The replacement socket asks for a video offer and `Reattached` alone must NOT
+/// return the session to `Playing` until `FirstFrame` arrives.
+#[test]
+fn frameless_recovery_followed_by_socket_drop_waits_for_frame_before_playing() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+
+    rig.media.emit([CandidateEvent::Interrupted {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(2_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+
+    rig.media.emit([CandidateEvent::Recovered {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(2_500);
+    assert_eq!(
+        rig.phase(),
+        PlaybackPhase::Reconnecting,
+        "Recovered with 0 frames must stay Reconnecting"
+    );
+
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 1006 }]);
+    rig.tick(3_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reattaching);
+    assert!(
+        !rig.player
+            .state()
+            .session
+            .as_ref()
+            .unwrap()
+            .background_media_active,
+        "a frameless post-recovery socket drop must not report background media active"
+    );
+    assert!(rig.player.check_invariants().is_empty());
+
+    // Backoff fires: the replacement socket must request a video offer rather than InPlace.
+    rig.tick(11_000);
+    assert_eq!(
+        rig.media.log.lock().unwrap().reattach_modes(),
+        vec![ReattachMode::RequestOffers {
+            video: true,
+            audio: false,
+        }],
+        "re-attaching while awaiting a post-recovery video frame must request a video offer"
+    );
+    assert!(rig.player.check_invariants().is_empty());
+
+    // `Reattached` alone (no frame yet) must NOT return the session to `Playing`.
+    rig.media.emit([CandidateEvent::Reattached]);
+    rig.tick(11_100);
+    assert_ne!(
+        rig.phase(),
+        PlaybackPhase::Playing,
+        "Reattached after a frameless recovery must not enter Playing without a frame"
+    );
+    assert!(rig.player.check_invariants().is_empty());
+
+    // Subsequent server `Running` polls must also stay out of `Playing` until a frame arrives.
+    rig.tick(14_000);
+    assert_ne!(
+        rig.phase(),
+        PlaybackPhase::Playing,
+        "server Running poll before FirstFrame must not enter Playing"
+    );
+
+    // Once a video frame actually lands (`FirstFrame`), the session returns to `Playing`.
+    rig.media.emit([CandidateEvent::FirstFrame]);
+    rig.tick(14_100);
+    assert_eq!(
+        rig.phase(),
+        PlaybackPhase::Playing,
+        "FirstFrame after the post-recovery re-attach must restore Playing"
+    );
+    assert!(rig.player.check_invariants().is_empty());
+}
+
+/// Issue #159 regression guard: once decoded video frames have resumed after `Recovered { Video }`
+/// (clearing the post-recovery frame gate), a subsequent signaling drop still re-attaches
+/// `InPlace` and returns to `Playing` immediately on `Reattached`.
+#[test]
+fn in_place_reattach_after_frames_resumed_returns_to_playing_immediately() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+
+    rig.media.emit([CandidateEvent::Interrupted {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(2_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+
+    rig.media.emit([CandidateEvent::Recovered {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(2_500);
+    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+
+    rig.media.emit_metrics([metric(
+        MetricName::FramesDecoded,
+        MeasurementSource::CandidateInternal,
+        2_600,
+        1.0,
+    )]);
+    rig.tick(2_600);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 1006 }]);
+    rig.tick(3_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reattaching);
+
+    rig.tick(11_000);
+    assert_eq!(
+        rig.media.log.lock().unwrap().reattach_modes(),
+        vec![ReattachMode::InPlace],
+        "once frames resumed after recovery, a later socket drop must stay InPlace"
+    );
+
+    rig.media.emit([CandidateEvent::Reattached]);
+    rig.tick(11_100);
+    assert_eq!(
+        rig.phase(),
+        PlaybackPhase::Playing,
+        "in-place Reattached after the frame gate cleared must return to Playing immediately"
+    );
+    assert!(rig.player.check_invariants().is_empty());
+}
+
+/// Issue #159: pins that `CandidateEvent::FirstFrame` clears `awaiting_video_after_recovery`.
+/// Without that clear, a later signaling drop after `FirstFrame` restored `Playing` would still
+/// think video was awaiting a post-recovery frame, ask for a video offer instead of `InPlace`,
+/// and fail to return to `Playing` on `Reattached`.
+#[test]
+fn first_frame_after_recovery_clears_gate_for_subsequent_in_place_reattach() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+
+    rig.media.emit([CandidateEvent::Interrupted {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(2_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+
+    rig.media.emit([CandidateEvent::Recovered {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(2_500);
+    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+
+    // `FirstFrame` (with no frame metrics) restores `Playing` and must clear the gate.
+    rig.media.emit([CandidateEvent::FirstFrame]);
+    rig.tick(2_600);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 1006 }]);
+    rig.tick(3_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reattaching);
+
+    rig.tick(11_000);
+    assert_eq!(
+        rig.media.log.lock().unwrap().reattach_modes(),
+        vec![ReattachMode::InPlace],
+        "FirstFrame must have cleared the post-recovery gate so the later reattach is InPlace"
+    );
+
+    rig.media.emit([CandidateEvent::Reattached]);
+    rig.tick(11_100);
+    assert_eq!(
+        rig.phase(),
+        PlaybackPhase::Playing,
+        "in-place Reattached after FirstFrame cleared the gate must return to Playing immediately"
+    );
     assert!(rig.player.check_invariants().is_empty());
 }
