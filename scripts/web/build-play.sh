@@ -8,6 +8,8 @@
 # Writes a web root fragment to DIR (default target/play-web, under the repo):
 #
 #   DIR/play.html                     the document (no-cache; no inline script)
+#   DIR/play/THIRD-PARTY-NOTICES.txt  third-party Rust crate notices (cargo-about, wasm32)
+#   DIR/play/*-OFL.txt                SIL OFL 1.1 texts for the bundled fonts
 #   DIR/play/assets/<name>-<hash>.*   everything it loads, content-hashed (immutable), each .js,
 #                                     .wasm and .ttf with precompressed .br and .gz siblings
 #
@@ -29,7 +31,8 @@
 #
 # Needs: the wasm32-unknown-unknown target and the llvm-tools component (its llvm-ar indexes
 # ring's C objects, which Apple's ar cannot) for the pinned toolchain, wasm-bindgen-cli at the
-# lock's wasm-bindgen version, binaryen's wasm-opt (release), brotli and gzip, node (tests).
+# lock's wasm-bindgen version, binaryen's wasm-opt (release), brotli and gzip, node (tests),
+# and cargo-about >= 0.9 (`cargo install cargo-about --locked --features cli`) for notices.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -51,7 +54,7 @@ while [ $# -gt 0 ]; do
         --single-thread) THREADS=0; shift ;;
         --names) NAMES=(-g); shift ;;
         --fake-engine) FEATURES+=(--features fake-engine); FAKE=1; shift ;;
-        -h|--help) sed -n '2,34p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,35p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -75,6 +78,8 @@ HAVE_BINDGEN="$(wasm-bindgen --version | awk '{ print $2 }')"
 if [ "$PROFILE" != debug ]; then command -v wasm-opt >/dev/null || die "binaryen's wasm-opt is not installed"; fi
 command -v brotli >/dev/null || die "brotli is not installed"
 command -v node >/dev/null || die "node is not installed (the bootstrap's tests)"
+cargo about --version >/dev/null 2>&1 ||
+    die "cargo-about is required for play/THIRD-PARTY-NOTICES.txt (install: cargo install cargo-about --locked --features cli)"
 
 # ring's C is compiled for wasm32 by clang; Apple's ar cannot index wasm objects, so the archive
 # would have no symbol table. Use LLVM's when the toolchain has one (llvm-tools), else Homebrew's.
@@ -106,7 +111,7 @@ if [ "$THREADS" = 1 ]; then
 -C link-arg=--export=__tls_align -C link-arg=--export=__tls_base -C link-arg=--export=__heap_base"
     # std built with atomics: `-Z build-std` on the pinned stable compiler.
     export RUSTC_BOOTSTRAP=1
-    CARGO_FLAGS+=(-Z build-std=std,panic_abort --target-dir "$TARGET_DIR")
+    CARGO_FLAGS+=(-Z "build-std=std,panic_abort" --target-dir "$TARGET_DIR")
 else
     TARGET_DIR="$CRATE/target/single"
     [ "$OUT" = "$REPO_ROOT/target/play-web" ] && OUT="$REPO_ROOT/target/play-web-single"
@@ -206,6 +211,16 @@ if [ "$FIXTURES_FLAG" = 0 ] && [ "$FAKE" = 0 ]; then
     fi
 fi
 
+# --- third-party notices and font licences -----------------------------------------------------
+echo "==> third-party notices"
+bash "$REPO_ROOT/scripts/release/third-party-notices.sh" --web "$OUT/play/THIRD-PARTY-NOTICES.txt"
+for licence in Sora-OFL.txt GeistMono-OFL.txt Michroma-OFL.txt; do
+    [ -f "$REPO_ROOT/docs/licenses/$licence" ] || die "no font licence $REPO_ROOT/docs/licenses/$licence"
+    cp "$REPO_ROOT/docs/licenses/$licence" "$OUT/play/$licence"
+done
+[ -f "$CRATE/assets/fonts/IBMPlexSans-LICENSE.txt" ] || die "no font licence $CRATE/assets/fonts/IBMPlexSans-LICENSE.txt"
+cp "$CRATE/assets/fonts/IBMPlexSans-LICENSE.txt" "$OUT/play/IBMPlexSans-OFL.txt"
+
 echo "==> precompress"
 for file in "$ASSETS"/*.js "$ASSETS"/*.wasm "$ASSETS"/*.ttf; do
     brotli -q 11 -f -o "$file.br" "$file"
@@ -218,4 +233,4 @@ printf '%-40s %12s %12s %12s\n' file raw gzip brotli
 for file in "$ASSETS"/*.wasm "$ASSETS"/*.js "$ASSETS"/*.ttf; do
     printf '%-40s %12s %12s %12s\n' "$(basename "$file")" "$(size "$file")" "$(size "$file.gz")" "$(size "$file.br")"
 done
-echo "build-play: wrote $OUT (play.html, play/assets/)"
+echo "build-play: wrote $OUT (play.html, play/assets/, play/THIRD-PARTY-NOTICES.txt, play/*-OFL.txt)"
