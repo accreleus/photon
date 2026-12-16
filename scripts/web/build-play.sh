@@ -108,26 +108,48 @@ case "$PROFILE" in
     web-check) CARGO_FLAGS+=(--profile web-check) ;;
 esac
 # Strip host/CI home-directory prefixes from embedded panic-location strings (#171).
-REMAP_FLAG="--remap-path-prefix=${HOME}=."
+# Pass flags via CARGO_ENCODED_RUSTFLAGS (0x1f-separated) so a $HOME containing spaces stays one
+# rustc argument without Cargo splitting it on whitespace, while preserving and appending to any
+# caller-supplied $CARGO_ENCODED_RUSTFLAGS or $RUSTFLAGS.
+EXTRA_RUSTFLAGS=()
+if [ -n "${HOME:-}" ]; then
+    EXTRA_RUSTFLAGS+=("--remap-path-prefix=${HOME}=.")
+fi
 if [ "$THREADS" = 1 ]; then
     rustup component list --installed --toolchain "$TOOLCHAIN" | grep -q '^rust-src' ||
         die "no rust-src for $TOOLCHAIN (std is rebuilt with atomics): rustup component add rust-src --toolchain $TOOLCHAIN"
     TARGET_DIR="$CRATE/target/threads"
     # Shared memory the page and its workers import; 1 GiB at most (the browser reserves it
     # lazily). The TLS and heap exports are what wasm-bindgen's thread support needs.
-    export RUSTFLAGS="$REMAP_FLAG -C target-feature=+atomics,+bulk-memory,+mutable-globals \
--C link-arg=--shared-memory -C link-arg=--max-memory=1073741824 -C link-arg=--import-memory \
--C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size \
--C link-arg=--export=__tls_align -C link-arg=--export=__tls_base -C link-arg=--export=__heap_base"
+    EXTRA_RUSTFLAGS+=(
+        -C "target-feature=+atomics,+bulk-memory,+mutable-globals"
+        -C link-arg=--shared-memory
+        -C link-arg=--max-memory=1073741824
+        -C link-arg=--import-memory
+        -C link-arg=--export=__wasm_init_tls
+        -C link-arg=--export=__tls_size
+        -C link-arg=--export=__tls_align
+        -C link-arg=--export=__tls_base
+        -C link-arg=--export=__heap_base
+    )
     # std built with atomics: `-Z build-std` on the pinned stable compiler.
     export RUSTC_BOOTSTRAP=1
     CARGO_FLAGS+=(-Z "build-std=std,panic_abort" --target-dir "$TARGET_DIR")
 else
     TARGET_DIR="$CRATE/target/single"
     [ "$OUT" = "$REPO_ROOT/target/play-web" ] && OUT="$REPO_ROOT/target/play-web-single"
-    export RUSTFLAGS="$REMAP_FLAG"
     CARGO_FLAGS+=(--no-default-features --target-dir "$TARGET_DIR")
 fi
+RUSTFLAGS_ARR=()
+if [ -n "${CARGO_ENCODED_RUSTFLAGS:-}" ]; then
+    IFS=$'\x1f' read -r -a RUSTFLAGS_ARR <<< "$CARGO_ENCODED_RUSTFLAGS"
+elif [ -n "${RUSTFLAGS:-}" ]; then
+    # Cargo splits RUSTFLAGS on ASCII whitespace.
+    read -r -a RUSTFLAGS_ARR <<< "$RUSTFLAGS"
+fi
+RUSTFLAGS_ARR+=("${EXTRA_RUSTFLAGS[@]}")
+CARGO_ENCODED_RUSTFLAGS="$(IFS=$'\x1f'; printf '%s' "${RUSTFLAGS_ARR[*]}")"
+export CARGO_ENCODED_RUSTFLAGS
 echo "==> cargo build ($PROFILE, $([ "$THREADS" = 1 ] && echo threaded || echo single-threaded)${FEATURES[*]:+, ${FEATURES[*]}})"
 (cd "$CRATE" && cargo +"$TOOLCHAIN" build "${CARGO_FLAGS[@]}" ${FEATURES[@]+"${FEATURES[@]}"})
 WASM_IN="$TARGET_DIR/wasm32-unknown-unknown/$PROFILE/photon_web.wasm"
