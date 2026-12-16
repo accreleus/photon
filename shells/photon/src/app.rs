@@ -1217,11 +1217,17 @@ impl ScrollSmoothing {
                     );
                 }
             }
-            photon::screens::Page::Game(_) => {
+            photon::screens::Page::Game(game) => {
+                // The same handle the view and reveal use (`Focus::rail_scroll`), so smoothing
+                // cannot drift from what is drawn.
+                let related = match game.related.as_deref() {
+                    Some(rail) => focus.rail_scroll(rail),
+                    None => focus.game_related_scroll.clone(),
+                };
                 moving |= Self::axis(
                     &mut self.game_related,
                     self.wheel_lines.get(),
-                    &focus.game_related_scroll,
+                    &related,
                     true,
                     before.game_related,
                     snap,
