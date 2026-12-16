@@ -2924,6 +2924,11 @@ pub struct Player {
     media_attached: bool,
     /// The engine has reported a presentable stream.
     media_ready: bool,
+    /// A video ICE interruption or recovery attempt happened on an already-ready attachment, so
+    /// ICE reconnecting (`Recovered { peer: Video }`) alone is not proof that video is flowing
+    /// again (#151). Cleared once a video frame arrives (a decoded/presented frame metric,
+    /// `FirstFrame`, or an in-place `Reattached` that kept video) or the attachment resets.
+    awaiting_video_after_recovery: bool,
     /// The older server's reveal gate and its clock (`legacy_lifecycle`); idle for a server with
     /// typed lifecycle fields.
     legacy_reveal: LegacyReveal,
@@ -3258,6 +3263,7 @@ impl Player {
             stream_audio_applied: None,
             media_attached: false,
             media_ready: false,
+            awaiting_video_after_recovery: false,
             legacy_reveal: LegacyReveal::default(),
             held_revision: None,
             decoded_codec_mime_type: None,
@@ -5065,6 +5071,7 @@ impl Player {
         self.media_started = false;
         self.media_attached = false;
         self.media_ready = false;
+        self.awaiting_video_after_recovery = false;
         self.pending_signaling = None;
         self.server_cleanup_pending = false;
         self.cleanup_attempts = 0;
@@ -5293,6 +5300,7 @@ impl Player {
             observer(&output);
         }
 
+        let video_frame_observed = output.metrics.iter().any(is_video_frame_metric);
         // Percentiles are computed here, over a bounded window, and only the reduction crosses
         // the FFI boundary. Dropping these samples is what left the HUD unable to say anything
         // about how the stream was behaving (#101).
@@ -5335,6 +5343,20 @@ impl Player {
 
         for event in output.events {
             self.apply_media_event(event);
+        }
+        // After an in-place video ICE recovery (#151), return to `Playing` only once video media
+        // actually flows again (a decoded or presented frame metric in this drain, or an explicit
+        // `FirstFrame` above) and ICE recovery is no longer in flight.
+        if video_frame_observed
+            && self.session_is_live()
+            && self.media_started
+            && self.media_attached
+            && self.media_ready
+            && self.awaiting_video_after_recovery
+            && !self.media_recovery_in_flight[peer_slot(PeerConnection::Video)]
+        {
+            self.awaiting_video_after_recovery = false;
+            self.apply_playback_event(PlaybackEvent::Ready);
         }
         self.publish_stream_health();
     }
@@ -5571,6 +5593,7 @@ impl Player {
                     return;
                 }
                 self.media_ready = true;
+                self.awaiting_video_after_recovery = false;
                 self.peer_connections_lost = false;
                 self.note_progress(|progress| progress.first_frame = true);
                 // The definitive "this session played" signal, recorded here rather than inferred
@@ -5609,7 +5632,7 @@ impl Player {
                     self.peer_connections_lost = false;
                     self.media_attached = true;
                     self.clear_recovery_budget();
-                    if self.media_ready {
+                    if self.media_ready && !self.awaiting_video_after_recovery {
                         self.apply_playback_event(PlaybackEvent::Ready);
                     }
                 } else {
@@ -5635,8 +5658,9 @@ impl Player {
                 self.clear_recovery_budget();
                 if video_kept {
                     self.media_ready = true;
+                    self.awaiting_video_after_recovery = false;
                 }
-                if self.media_ready {
+                if self.media_ready && !self.awaiting_video_after_recovery {
                     self.apply_playback_event(PlaybackEvent::Ready);
                 }
             }
@@ -5648,6 +5672,7 @@ impl Player {
                 if peer == PeerConnection::Video {
                     self.signaling_only_recovery = false;
                     self.apply_playback_event(PlaybackEvent::Interrupted);
+                    self.require_video_frame_after_recovery();
                 }
                 self.request_ice_restart(peer);
             }
@@ -5666,6 +5691,7 @@ impl Player {
                 if peer == PeerConnection::Video {
                     self.signaling_only_recovery = false;
                     self.apply_playback_event(PlaybackEvent::Interrupted);
+                    self.require_video_frame_after_recovery();
                 }
             }
             // The engine spent its whole in-place budget. Only the video peer triggers a full drop
@@ -5780,6 +5806,7 @@ impl Player {
                 self.media_recovery_in_flight = [false; 2];
                 self.media_attached = false;
                 self.media_ready = false;
+                self.awaiting_video_after_recovery = false;
             }
             CandidateEvent::Failed { message, kind } => match kind {
                 // A codec this machine cannot decode is not a media blip: the host chose it, and
@@ -5884,6 +5911,21 @@ impl Player {
             .filter(|session| !session.phase.is_terminal())
         {
             set(&mut session.progress);
+        }
+    }
+
+    /// Gate returning to [`PlaybackPhase::Playing`] after an in-place video ICE recovery on real
+    /// video frame evidence (#151). Only applies to an already-ready attachment that entered
+    /// [`PlaybackPhase::Reconnecting`]; pre-first-frame launches already wait for `FirstFrame`.
+    fn require_video_frame_after_recovery(&mut self) {
+        if self.media_ready
+            && self
+                .state
+                .session
+                .as_ref()
+                .is_some_and(|session| session.phase == PlaybackPhase::Reconnecting)
+        {
+            self.awaiting_video_after_recovery = true;
         }
     }
 
@@ -6825,6 +6867,7 @@ impl Player {
         self.apply_playback_event(PlaybackEvent::FullDrop);
         self.media_attached = false;
         self.media_ready = false;
+        self.awaiting_video_after_recovery = false;
         // The transport is gone, so neither peer connection is up any more. Leaving the set
         // populated let the *next* attach reach `WaitingForFirstFrame` on a single `TrackReady`,
         // because the two stale entries already satisfied the "both connected" test — putting the
@@ -7126,6 +7169,7 @@ impl Player {
             Ok(()) => {
                 self.media_started = true;
                 self.media_attached = true;
+                self.awaiting_video_after_recovery = false;
                 if self.audio_lost && reattach_audio_requested {
                     self.media_recovery_in_flight[peer_slot(PeerConnection::Audio)] = true;
                     if let Some(retry) = self.audio_retry.as_mut() {
@@ -7154,6 +7198,7 @@ impl Player {
                 // `Playing` on an engine that had never re-attached: the phase said playing over
                 // a frozen surface. Found by the #103 torture gate.
                 self.media_ready = false;
+                self.awaiting_video_after_recovery = false;
                 if !error.is_recoverable() {
                     // The build has no engine. Recovery would re-run the identical failure five
                     // times and then report a budget exhaustion that says nothing about the real
@@ -7564,6 +7609,7 @@ impl Player {
             ServerSessionState::Starting => PlaybackEvent::Starting,
             ServerSessionState::Running => {
                 if self.media_ready
+                    && !self.awaiting_video_after_recovery
                     && !self.media_recovery_in_flight[peer_slot(PeerConnection::Video)]
                 {
                     PlaybackEvent::Ready
@@ -7682,6 +7728,9 @@ impl Player {
         // thing that owns it.
         if self.media_ready && !self.media_attached {
             violations.push("the engine reports a presentable stream while not attached".into());
+        }
+        if self.awaiting_video_after_recovery && !self.media_ready {
+            violations.push("awaiting post-recovery video frame without a ready attachment".into());
         }
         if self.media_attached && !self.media_started {
             violations.push("the engine is attached without having been started".into());
@@ -8145,6 +8194,7 @@ impl Player {
         }
         self.media_attached = false;
         self.media_ready = false;
+        self.awaiting_video_after_recovery = false;
         self.pending_signaling = None;
         // Takeover and audio retry timers belong to the engine's peer connections; with the engine
         // gone, a due time or a refusal count must not carry into the next session or socket.
@@ -8191,6 +8241,7 @@ impl Player {
         self.media_started = false;
         self.media_attached = false;
         self.media_ready = false;
+        self.awaiting_video_after_recovery = false;
         self.stop_sent = false;
         self.server_cleanup_pending = false;
         self.cleanup_attempts = 0;
@@ -9299,6 +9350,25 @@ impl<T: HttpTransport + Send + 'static> ControlPlane for ControlClient<T> {
 
     fn load_session_verdict(&mut self, session_id: Uuid) -> Result<SessionVerdict, ControlFailure> {
         account::load_session_verdict(self, session_id)
+    }
+}
+
+/// Whether `sample` is direct evidence that a video frame was decoded or presented.
+///
+/// Used after an in-place video ICE recovery (#151) so `Playing` resumes on the first real
+/// video frame rather than on ICE `Connected`/`Completed` alone, without requiring a new
+/// `FirstFrame` event that in-place restarts do not re-emit.
+fn is_video_frame_metric(sample: &crate::media_candidate::MetricSample) -> bool {
+    use crate::media_candidate::MetricName;
+    if !sample.value.is_finite() {
+        return false;
+    }
+    match sample.name {
+        MetricName::FramesDecoded
+        | MetricName::PresentIntervalMs
+        | MetricName::PresentSubmitIntervalMs => sample.value > 0.0,
+        MetricName::DecodeMs | MetricName::FrameAgeMs => sample.value >= 0.0,
+        _ => false,
     }
 }
 

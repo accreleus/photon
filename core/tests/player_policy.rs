@@ -2107,6 +2107,12 @@ fn a_transient_drop_restarts_ice_instead_of_re_minting_a_token() {
     rig.media.emit([CandidateEvent::Recovered {
         peer: PeerConnection::Video,
     }]);
+    rig.media.emit_metrics([metric(
+        MetricName::FramesDecoded,
+        MeasurementSource::CandidateInternal,
+        2_100,
+        1.0,
+    )]);
     rig.tick(2_100);
     assert_eq!(rig.phase(), PlaybackPhase::Playing);
 }
@@ -14786,6 +14792,19 @@ fn status_poll_does_not_walk_reconnecting_back_to_playing_while_video_recovers()
         peer: PeerConnection::Video,
     }]);
     rig.tick(21_000);
+    assert_eq!(
+        rig.phase(),
+        PlaybackPhase::Reconnecting,
+        "ICE recovery alone without a new frame must stay Reconnecting (#151)"
+    );
+
+    rig.media.emit_metrics([metric(
+        MetricName::FramesDecoded,
+        MeasurementSource::CandidateInternal,
+        21_100,
+        1.0,
+    )]);
+    rig.tick(21_100);
     assert_eq!(rig.phase(), PlaybackPhase::Playing);
 }
 
@@ -15245,4 +15264,313 @@ fn unrelated_standing_problem_is_not_cleared_when_recovery_reaches_playing() {
         Some(ProblemKind::Authentication),
         "Rebuild recovery reaching Playing must leave a standing Authentication problem intact"
     );
+}
+
+/// Issue #151 (1): after a video stall/interruption, an in-place ICE `Recovered { Video }` that
+/// carries no video frames must NOT return the phase to `Playing` (including across subsequent
+/// server `Running` polls and non-video metrics). Only once video media actually flows again
+/// (a decoded/presented frame metric or `FirstFrame`) does the phase return to `Playing`.
+#[test]
+fn video_recovery_without_frames_stays_reconnecting_until_a_frame_arrives() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+
+    // Part A: engine ladder path (`RecoveryAttempt`) -> `Recovered` with 0 frames.
+    rig.media.emit([CandidateEvent::RecoveryAttempt {
+        peer: PeerConnection::Video,
+        attempt: 1,
+    }]);
+    rig.tick(2_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+
+    // A buffered frame draining *before* ICE recovers must not satisfy the later `Recovered`.
+    rig.media.emit_metrics([metric(
+        MetricName::FramesDecoded,
+        MeasurementSource::CandidateInternal,
+        2_050,
+        1.0,
+    )]);
+    rig.tick(2_100);
+    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+
+    // Outage lifts on ICE, but no video frames arrive (only STUN / non-video metrics).
+    rig.media.emit([
+        CandidateEvent::Recovered {
+            peer: PeerConnection::Video,
+        },
+        CandidateEvent::PeerConnected {
+            peer: PeerConnection::Video,
+        },
+    ]);
+    rig.media.emit_metrics([
+        metric(
+            MetricName::RecoveryMs,
+            MeasurementSource::CandidateInternal,
+            42_000,
+            40_000.0,
+        ),
+        metric(
+            MetricName::InputRttMs,
+            MeasurementSource::CandidateInternal,
+            42_000,
+            12.0,
+        ),
+    ]);
+    rig.tick(42_000);
+    assert_eq!(
+        rig.phase(),
+        PlaybackPhase::Reconnecting,
+        "ICE Recovered with 0 video frames must not return to Playing"
+    );
+
+    // Server status polls reporting `Running` while still at 0 fps must not walk it to `Playing`.
+    for now in (45_000..=54_000).step_by(3_000) {
+        rig.tick(now);
+        assert_eq!(
+            rig.phase(),
+            PlaybackPhase::Reconnecting,
+            "server Running poll after Recovered with 0 frames must keep Reconnecting"
+        );
+    }
+
+    // A decoded video frame arrives -> Playing immediately.
+    rig.media.emit_metrics([metric(
+        MetricName::FramesDecoded,
+        MeasurementSource::CandidateInternal,
+        55_000,
+        1.0,
+    )]);
+    rig.tick(55_000);
+    assert_eq!(
+        rig.phase(),
+        PlaybackPhase::Playing,
+        "phase must return to Playing once decoded video flows again"
+    );
+    assert!(rig.player.check_invariants().is_empty());
+
+    // Part B: non-ladder path (`Interrupted`) -> `Recovered` with 0 frames -> `FirstFrame` -> Playing.
+    rig.media.emit([CandidateEvent::Interrupted {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(60_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+
+    rig.media.emit([CandidateEvent::Recovered {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(61_000);
+    assert_eq!(
+        rig.phase(),
+        PlaybackPhase::Reconnecting,
+        "Interrupted -> Recovered with 0 frames must stay Reconnecting"
+    );
+
+    rig.media.emit([CandidateEvent::FirstFrame]);
+    rig.tick(61_100);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    assert!(rig.player.check_invariants().is_empty());
+}
+
+/// Issue #151 (2): an in-place video recovery that *does* bring frames back returns to `Playing`
+/// promptly — both when a frame lands in the same drain as `Recovered` and on the next tick.
+#[test]
+fn video_recovery_followed_promptly_by_a_frame_returns_to_playing() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+
+    // Case 1: frame arrives in the very next tick after `Recovered`.
+    rig.media.emit([CandidateEvent::RecoveryAttempt {
+        peer: PeerConnection::Video,
+        attempt: 1,
+    }]);
+    rig.tick(2_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+
+    rig.media.emit([CandidateEvent::Recovered {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(2_200);
+    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+
+    rig.media.emit_metrics([metric(
+        MetricName::DecodeMs,
+        MeasurementSource::CandidateInternal,
+        2_220,
+        3.5,
+    )]);
+    rig.tick(2_220);
+    assert_eq!(
+        rig.phase(),
+        PlaybackPhase::Playing,
+        "a decoded frame right after Recovered must restore Playing promptly"
+    );
+
+    // Case 2: frame arrives in the same drain as `Recovered` (e.g. engine completed recovery on
+    // decoded frames).
+    rig.media.emit([CandidateEvent::RecoveryAttempt {
+        peer: PeerConnection::Video,
+        attempt: 1,
+    }]);
+    rig.tick(5_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+
+    rig.media.emit([CandidateEvent::Recovered {
+        peer: PeerConnection::Video,
+    }]);
+    rig.media.emit_metrics([metric(
+        MetricName::FramesDecoded,
+        MeasurementSource::CandidateInternal,
+        5_200,
+        1.0,
+    )]);
+    rig.tick(5_200);
+    assert_eq!(
+        rig.phase(),
+        PlaybackPhase::Playing,
+        "Recovered with frames in the same drain must return to Playing immediately"
+    );
+    assert!(rig.player.check_invariants().is_empty());
+}
+
+/// Issue #151 (3): when no video frame follows an in-place `Recovered { Video }`, the session
+/// stays `Reconnecting` and still triggers the exact same `ReattachMode::Rebuild` when
+/// `RecoveryExhausted` fires.
+#[test]
+fn video_recovery_without_frames_still_rebuilds_on_recovery_exhausted() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+
+    rig.media.emit([CandidateEvent::RecoveryAttempt {
+        peer: PeerConnection::Video,
+        attempt: 1,
+    }]);
+    rig.tick(2_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+
+    rig.media.emit([CandidateEvent::Recovered {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(10_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+
+    // Still 0 frames; the engine's silence/host-ICE-lost ladder exhausts and asks for a rebuild.
+    rig.media.emit([CandidateEvent::RecoveryExhausted {
+        peer: PeerConnection::Video,
+        attempts: 3,
+    }]);
+    rig.tick(25_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reattaching);
+
+    // Same backoff timing -> policy mints fresh signaling and issues `ReattachMode::Rebuild`.
+    rig.tick(30_000);
+    assert_eq!(
+        rig.media.log.lock().unwrap().reattach_modes(),
+        vec![ReattachMode::Rebuild],
+        "rebuild must still trigger on RecoveryExhausted after a frameless Recovered"
+    );
+
+    rig.media
+        .emit([CandidateEvent::Reattached, CandidateEvent::FirstFrame]);
+    rig.tick(31_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    assert!(rig.player.check_invariants().is_empty());
+}
+
+/// Issue #151 (4): audio-only ICE trouble and `Recovered { Audio }` must not touch video
+/// readiness or pull a playing video session out of `Playing`.
+#[test]
+fn audio_only_recovered_leaves_playing_video_session_playing() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+
+    rig.media.emit([CandidateEvent::Interrupted {
+        peer: PeerConnection::Audio,
+    }]);
+    rig.tick(2_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+
+    rig.media.emit([CandidateEvent::Recovered {
+        peer: PeerConnection::Audio,
+    }]);
+    rig.tick(2_500);
+    assert_eq!(
+        rig.phase(),
+        PlaybackPhase::Playing,
+        "audio-only Recovered must leave a playing video session Playing"
+    );
+
+    rig.media.emit([CandidateEvent::RecoveryAttempt {
+        peer: PeerConnection::Audio,
+        attempt: 1,
+    }]);
+    rig.tick(3_000);
+    rig.media.emit([CandidateEvent::Recovered {
+        peer: PeerConnection::Audio,
+    }]);
+    rig.tick(3_500);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    assert!(rig.player.check_invariants().is_empty());
+}
+
+/// Issue #151 (5): an in-place signaling re-attach where video frames never stopped (`video_kept`)
+/// returns to `Playing` immediately on `Reattached` without waiting for a new frame.
+#[test]
+fn in_place_reattached_with_frames_never_stopped_returns_to_playing_immediately() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+
+    rig.media
+        .emit([CandidateEvent::CloseObserved { code: 1006 }]);
+    rig.tick(2_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Reattaching);
+
+    rig.tick(10_000);
+    assert_eq!(
+        rig.media.log.lock().unwrap().reattach_modes(),
+        vec![ReattachMode::InPlace],
+    );
+
+    rig.media.emit([CandidateEvent::Reattached]);
+    rig.tick(10_100);
+    assert_eq!(
+        rig.phase(),
+        PlaybackPhase::Playing,
+        "in-place signaling Reattached with video_kept must return to Playing immediately"
+    );
+    assert!(rig.player.check_invariants().is_empty());
+}
+
+/// Issue #151: a short ICE blip where video never stopped (either `Recovered { Video }` on an
+/// already-playing session, or `Interrupted` + `Recovered` while frames keep arriving in the same
+/// drain) stays `Playing` without getting stranded in `Reconnecting`.
+#[test]
+fn short_ice_blip_with_frames_never_stopped_stays_playing() {
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+
+    // Stray/uninterrupted `Recovered { Video }` while already Playing -> stays Playing, no flap.
+    rig.media.emit([CandidateEvent::Recovered {
+        peer: PeerConnection::Video,
+    }]);
+    rig.tick(2_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+
+    // Same-drain blip (`Interrupted` + `Recovered`) with video frames flowing -> stays Playing.
+    rig.media.emit([
+        CandidateEvent::Interrupted {
+            peer: PeerConnection::Video,
+        },
+        CandidateEvent::Recovered {
+            peer: PeerConnection::Video,
+        },
+    ]);
+    rig.media.emit_metrics([metric(
+        MetricName::FramesDecoded,
+        MeasurementSource::CandidateInternal,
+        3_000,
+        1.0,
+    )]);
+    rig.tick(3_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    assert!(rig.player.check_invariants().is_empty());
 }
