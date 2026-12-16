@@ -39,6 +39,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CRATE="$REPO_ROOT/shells/photon-web"
 TOOLCHAIN="${PHOTON_RUST_TOOLCHAIN:-1.100.0}"
 OUT="$REPO_ROOT/target/play-web"
+WASM_BROTLI_BUDGET_BYTES=2621440 # 2.5 MiB
 PROFILE=release
 FEATURES=()
 FIXTURES_FLAG=0
@@ -76,7 +77,14 @@ command -v wasm-bindgen >/dev/null || die "wasm-bindgen-cli $LOCKED_BINDGEN is n
 HAVE_BINDGEN="$(wasm-bindgen --version | awk '{ print $2 }')"
 [ "$HAVE_BINDGEN" = "$LOCKED_BINDGEN" ] || die "wasm-bindgen-cli is $HAVE_BINDGEN, the lock has $LOCKED_BINDGEN"
 if [ "$PROFILE" != debug ]; then command -v wasm-opt >/dev/null || die "binaryen's wasm-opt is not installed"; fi
-command -v brotli >/dev/null || die "brotli is not installed"
+BROTLI_MODE=""
+if command -v brotli >/dev/null 2>&1; then
+    BROTLI_MODE=cli
+elif python3 -c "import brotli" >/dev/null 2>&1; then
+    BROTLI_MODE=python
+else
+    die "brotli is not installed (need the brotli CLI or python3's brotli module)"
+fi
 command -v node >/dev/null || die "node is not installed (the bootstrap's tests)"
 cargo about --version >/dev/null 2>&1 ||
     die "cargo-about is required for play/THIRD-PARTY-NOTICES.txt (install: cargo install cargo-about --locked --features cli)"
@@ -221,16 +229,30 @@ done
 [ -f "$CRATE/assets/fonts/IBMPlexSans-LICENSE.txt" ] || die "no font licence $CRATE/assets/fonts/IBMPlexSans-LICENSE.txt"
 cp "$CRATE/assets/fonts/IBMPlexSans-LICENSE.txt" "$OUT/play/IBMPlexSans-OFL.txt"
 
+compress_brotli() {
+    local src="$1" dst="$2"
+    if [ "$BROTLI_MODE" = cli ]; then
+        brotli -q 11 -f -o "$dst" "$src"
+    else
+        python3 -c 'import brotli, pathlib, sys; pathlib.Path(sys.argv[2]).write_bytes(brotli.compress(pathlib.Path(sys.argv[1]).read_bytes(), quality=11))' "$src" "$dst"
+    fi
+}
+
 echo "==> precompress"
 for file in "$ASSETS"/*.js "$ASSETS"/*.wasm "$ASSETS"/*.ttf; do
-    brotli -q 11 -f -o "$file.br" "$file"
+    compress_brotli "$file" "$file.br"
     gzip -9 -n -k -f "$file"
 done
 
-# --- report ------------------------------------------------------------------------------------
+# --- report and size budget --------------------------------------------------------------------
 size() { wc -c < "$1" | tr -d ' '; }
 printf '%-40s %12s %12s %12s\n' file raw gzip brotli
 for file in "$ASSETS"/*.wasm "$ASSETS"/*.js "$ASSETS"/*.ttf; do
     printf '%-40s %12s %12s %12s\n' "$(basename "$file")" "$(size "$file")" "$(size "$file.gz")" "$(size "$file.br")"
 done
+WASM_BR_BYTES="$(size "$ASSETS/$WASM_NAME.br")"
+echo "build-play: wasm brotli size: $WASM_BR_BYTES bytes (budget: $WASM_BROTLI_BUDGET_BYTES bytes, 2.5 MiB)"
+if [ "$PROFILE" != debug ] && [ "$WASM_BR_BYTES" -gt "$WASM_BROTLI_BUDGET_BYTES" ]; then
+    die "brotli-compressed wasm ($WASM_BR_BYTES bytes) exceeds budget of $WASM_BROTLI_BUDGET_BYTES bytes (2.5 MiB)"
+fi
 echo "build-play: wrote $OUT (play.html, play/assets/, play/THIRD-PARTY-NOTICES.txt, play/*-OFL.txt)"
