@@ -95,7 +95,7 @@ impl WebInput {
 /// - `move`: `a`, `b` the pointer's position (CSS pixels, the window's points)
 /// - `delta`: `a`, `b` relative motion while the pointer is locked
 /// - `wheel`: `a`, `b` the deltas, `c` 1 when in pixels (precise)
-/// - `unlocked`: the browser ended the pointer lock (Escape, focus): capture is released
+/// - `unlocked`: the browser ended the pointer lock (Escape, focus): reported as pointer-lock loss
 #[wasm_bindgen]
 pub fn photon_input(kind: &str, a: f64, b: f64, c: f64) -> bool {
     let Some(input) = INPUT.with(|slot| slot.borrow().clone()) else {
@@ -138,11 +138,7 @@ pub fn photon_input(kind: &str, a: f64, b: f64, c: f64) -> bool {
             precise: c != 0.0,
         }),
         "unlocked" => {
-            input.with_input(|routed| {
-                if routed.capture_state() != CaptureState::Released {
-                    routed.release();
-                }
-            });
+            input.with_input(|routed| routed.pointer_lock_lost());
             false
         }
         "blur" => {

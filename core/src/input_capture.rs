@@ -856,6 +856,14 @@ impl<T: InputTarget> InputRouter<T> {
         self.after_capture(outcome, Disposition::Swallow)
     }
 
+    /// The platform took the pointer lock away on its own (a browser handling Escape, a
+    /// compositor breaking a constraint). Releases only while pointer-locked, releasing held
+    /// inputs and zeroing pads through the policy.
+    pub fn pointer_lock_lost(&mut self) -> Routed {
+        let outcome = self.target.capture(CaptureEvent::PointerLockLost);
+        self.after_capture(outcome, Disposition::PassToUi)
+    }
+
     /// Summon the HUD from somewhere other than a key or a pad (tvOS Play/Pause, a menu): the
     /// same bookkeeping as ⌃⌥⇧Q and the Start hold, so pads are zeroed on the host and held back
     /// until seen at rest.
@@ -2220,6 +2228,69 @@ mod router_tests {
         router.set_window_key(true);
         router.engage();
         assert_eq!(router.capture_state(), CaptureState::PointerLocked);
+    }
+
+    #[test]
+    fn pointer_lock_lost_releases_pointer_locked_capture() {
+        let mut router = captured();
+        router.handle(key(VK_W, true, 0));
+        assert_eq!(drain(&router), vec![evdev(17, true)]);
+
+        let routed = router.pointer_lock_lost();
+        assert_eq!(routed.disposition, Disposition::PassToUi);
+        assert_eq!(
+            routed.capture,
+            Some(CaptureOutcome {
+                state: CaptureState::Released,
+                consumed: false,
+                open_hud: false,
+                release_held: true,
+            })
+        );
+        assert_eq!(router.capture_state(), CaptureState::Released);
+        assert_eq!(router.target().bursts.get(), 1);
+        assert_eq!(drain(&router), vec![evdev(17, false)]);
+    }
+
+    #[test]
+    fn pointer_lock_lost_when_not_locked_is_a_noop() {
+        // Captured without a pointer lock: stays captured, no release burst.
+        let mut router = released_with(EngageMode::NO_POINTER_LOCK);
+        router.engage();
+        assert_eq!(router.capture_state(), CaptureState::Captured);
+        router.handle(key(VK_W, true, 0));
+        assert_eq!(drain(&router), vec![evdev(17, true)]);
+
+        let routed = router.pointer_lock_lost();
+        assert_eq!(routed.disposition, Disposition::PassToUi);
+        assert_eq!(
+            routed.capture,
+            Some(CaptureOutcome {
+                state: CaptureState::Captured,
+                consumed: false,
+                open_hud: false,
+                release_held: false,
+            })
+        );
+        assert_eq!(router.capture_state(), CaptureState::Captured);
+        assert_eq!(router.target().bursts.get(), 0);
+        assert!(drain(&router).is_empty());
+
+        // Already released: stays released, no release burst.
+        let mut router = released();
+        let routed = router.pointer_lock_lost();
+        assert_eq!(routed.disposition, Disposition::PassToUi);
+        assert_eq!(
+            routed.capture,
+            Some(CaptureOutcome {
+                state: CaptureState::Released,
+                consumed: false,
+                open_hud: false,
+                release_held: false,
+            })
+        );
+        assert_eq!(router.capture_state(), CaptureState::Released);
+        assert_eq!(router.target().bursts.get(), 0);
     }
 
     /// A router whose window is key before core's gate opens, as at a session's start.

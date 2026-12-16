@@ -261,6 +261,14 @@ impl<T: InputTarget> GameInput<T> {
         self.apply(routed);
     }
 
+    /// The platform took the pointer lock away on its own (a browser handling Escape, a
+    /// compositor breaking a constraint).
+    pub fn pointer_lock_lost(&mut self) {
+        crate::input_trace::line(format_args!("pointer lock lost"));
+        let routed = self.router.pointer_lock_lost();
+        self.apply(routed);
+    }
+
     /// The summoned HUD has the pads, or gives them back (`InputRouter::set_pads_to_ui`).
     pub fn set_pads_to_ui(&mut self, on: bool) {
         let routed = self.router.set_pads_to_ui(on);
@@ -724,5 +732,110 @@ mod tests {
         let input = GameInput::attach(OpenGate::default(), Box::new(NoLock), true, None);
         assert_eq!(input.capture_state(), CaptureState::PointerLocked);
         assert!(input.poll_interval().is_some(), "the pad poll is wanted");
+    }
+
+    #[test]
+    fn pointer_lock_lost_routes_through_the_capture_policy() {
+        use quasar_client_core::input_capture::{CaptureEvent, CaptureOutcome};
+        use std::cell::Cell;
+
+        #[derive(Default)]
+        struct CaptureLog {
+            gate: OpenGate,
+            events: RefCell<Vec<CaptureEvent>>,
+        }
+
+        impl InputTarget for CaptureLog {
+            fn send(&self, event: &quasar_client_core::input::InputEvent) -> Result<(), String> {
+                self.gate.send(event)
+            }
+
+            fn capture(&self, event: CaptureEvent) -> CaptureOutcome {
+                self.events.borrow_mut().push(event);
+                self.gate.capture(event)
+            }
+
+            fn capture_state(&self) -> CaptureState {
+                self.gate.capture_state()
+            }
+
+            fn flow(&self) -> quasar_client_core::input_capture::InputFlow {
+                self.gate.flow()
+            }
+
+            fn with_held<R>(
+                &self,
+                read: impl FnOnce(&quasar_client_core::input_capture::HeldInput) -> R,
+            ) -> R {
+                self.gate.with_held(read)
+            }
+        }
+
+        #[derive(Default, Clone)]
+        struct CountingLock {
+            unlocks: Rc<Cell<u32>>,
+        }
+
+        impl PointerLock for CountingLock {
+            fn lock(&mut self, _: Option<(f64, f64)>) {}
+            fn unlock(&mut self) {
+                self.unlocks.set(self.unlocks.get() + 1);
+            }
+        }
+
+        // Pointer-locked: losing the lock emits PointerLockLost, releases, unlocks and notifies.
+        let lock = CountingLock::default();
+        let changes = Rc::new(Cell::new(0u32));
+        let on_change = {
+            let changes = Rc::clone(&changes);
+            Rc::new(move || changes.set(changes.get() + 1))
+        };
+        let mut input = GameInput::attach(
+            CaptureLog::default(),
+            Box::new(lock.clone()),
+            true,
+            Some(on_change),
+        );
+        assert_eq!(input.capture_state(), CaptureState::PointerLocked);
+        let changes_before = changes.get();
+        input.pointer_lock_lost();
+        assert_eq!(input.capture_state(), CaptureState::Released);
+        assert_eq!(lock.unlocks.get(), 1);
+        assert_eq!(changes.get(), changes_before + 1);
+        assert_eq!(
+            input.router().target().events.borrow().last(),
+            Some(&CaptureEvent::PointerLockLost)
+        );
+
+        // Already released: losing the lock is a no-op.
+        input.pointer_lock_lost();
+        assert_eq!(input.capture_state(), CaptureState::Released);
+        assert_eq!(lock.unlocks.get(), 1);
+        assert_eq!(changes.get(), changes_before + 1);
+
+        // Captured without a pointer lock: losing a lock never held changes nothing.
+        let lock = CountingLock::default();
+        let changes = Rc::new(Cell::new(0u32));
+        let on_change = {
+            let changes = Rc::clone(&changes);
+            Rc::new(move || changes.set(changes.get() + 1))
+        };
+        let mut input = GameInput::attach_with(
+            CaptureLog::default(),
+            Box::new(lock.clone()),
+            EngageMode::NO_POINTER_LOCK,
+            true,
+            Some(on_change),
+        );
+        assert_eq!(input.capture_state(), CaptureState::Captured);
+        let changes_before = changes.get();
+        input.pointer_lock_lost();
+        assert_eq!(input.capture_state(), CaptureState::Captured);
+        assert_eq!(lock.unlocks.get(), 0);
+        assert_eq!(changes.get(), changes_before);
+        assert_eq!(
+            input.router().target().events.borrow().last(),
+            Some(&CaptureEvent::PointerLockLost)
+        );
     }
 }
