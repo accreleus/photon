@@ -6154,6 +6154,9 @@ mod pr3_pin_tests;
 #[path = "pr4_pin_tests.rs"]
 mod pr4_pin_tests;
 
+#[path = "pr4b_pin_tests.rs"]
+mod pr4b_pin_tests;
+
 #[path = "account_tests.rs"]
 mod account_tests;
 
