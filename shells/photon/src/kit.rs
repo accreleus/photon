@@ -71,11 +71,6 @@ impl PressA11y {
         }
     }
 
-    pub fn role(mut self, role: gpui_ui_kit::AriaRole) -> Self {
-        self.role = role;
-        self
-    }
-
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
         self
@@ -136,9 +131,18 @@ pub enum SpacePolicy {
 }
 
 impl SpacePolicy {
-    /// Session-HUD Space rule for the current OS (`Os::current()`).
+    /// Session-HUD Space rule for the current OS (`Os::current()`, or the one a test set with
+    /// [`SpacePolicy::set_hud_os`]).
     pub fn hud() -> Self {
-        Self::UnlessRemoteMenu(Os::current())
+        Self::UnlessRemoteMenu(hud_os())
+    }
+
+    /// Snapshot builds (tests): make [`SpacePolicy::hud`] read `os` instead of `Os::current()`
+    /// for the rest of the process, so a test on a Mac can drive the HUD's sites as tvOS draws
+    /// them. The first call wins.
+    #[cfg(feature = "snapshots")]
+    pub fn set_hud_os(os: Os) {
+        let _ = HUD_OS.set(os);
     }
 
     /// Whether `"space"` activates the control under this policy.
@@ -150,6 +154,19 @@ impl SpacePolicy {
             }
         }
     }
+}
+
+/// The OS [`SpacePolicy::hud`] reads: a test's choice ([`SpacePolicy::set_hud_os`]) in snapshot
+/// builds, else this build's.
+#[cfg(feature = "snapshots")]
+static HUD_OS: std::sync::OnceLock<Os> = std::sync::OnceLock::new();
+
+fn hud_os() -> Os {
+    #[cfg(feature = "snapshots")]
+    if let Some(os) = HUD_OS.get() {
+        return *os;
+    }
+    Os::current()
 }
 
 /// How pointer presses activate a [`pressable`] control.
@@ -177,7 +194,6 @@ pub type HoverHook = Box<dyn FnOnce(gpui::StyleRefinement) -> gpui::StyleRefinem
 pub struct PressPolicy {
     pub enabled: bool,
     pub tab: TabPolicy,
-    pub focus_handle: Option<gpui::FocusHandle>,
     pub enter: EnterPolicy,
     pub space: SpacePolicy,
     pub pointer: PointerPolicy,
@@ -190,7 +206,6 @@ impl Default for PressPolicy {
         Self {
             enabled: true,
             tab: TabPolicy::Window,
-            focus_handle: None,
             enter: EnterPolicy::Any,
             space: SpacePolicy::Activates,
             pointer: PointerPolicy::Click,
@@ -213,11 +228,6 @@ impl PressPolicy {
 
     pub fn cycle(mut self, cycle: &Rc<Vec<String>>) -> Self {
         self.tab = TabPolicy::Cycle(Rc::clone(cycle));
-        self
-    }
-
-    pub fn focus_handle(mut self, handle: gpui::FocusHandle) -> Self {
-        self.focus_handle = Some(handle);
         self
     }
 
@@ -315,10 +325,7 @@ pub fn pressable(
             };
         }
         if !matches!(policy.tab, TabPolicy::None) {
-            let handle = policy
-                .focus_handle
-                .unwrap_or_else(|| Button::focus_handle_for(id.clone(), cx))
-                .tab_stop(true);
+            let handle = Button::focus_handle_for(id.clone(), cx).tab_stop(true);
             let key_id = id.clone();
             let key_press = press;
             let tab = policy.tab;
@@ -1119,7 +1126,9 @@ fn draw(
     let pressed = pressable(
         gpui::div().child(body),
         id.clone(),
-        PressA11y::button(label.to_owned()).expanded(open),
+        // A modal-cycle control never says `aria-expanded`, as the panel control it replaced did
+        // not; only a plain disclosure does.
+        PressA11y::button(label.to_owned()).expanded(open.filter(|_| shape.cycle.is_none())),
         Some(activate_cb(id, ui)),
         policy,
         cx,

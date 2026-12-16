@@ -1,7 +1,9 @@
 //! The library's tiles draw no Play when the model says the build cannot play
 //! (`Library::can_launch`, core's `can_start_sessions`), and draw one a tap finds when it can; the
 //! remote starts on the first tile either way: through the real screens on gpui's headless
-//! context, at an iPhone's size.
+//! context, at an iPhone's size. It also pins the press policy of the tile's own sites: ⌘Return
+//! is Play, not Open (`EnterPolicy::PlainOnly`), and a click on the heart or the cover's Play
+//! does not open the tile (`PointerPolicy::ClickStopPropagation`).
 //!
 //! Needs `--features snapshots` (gpui's `test-support`). A plain `main`, one process per case, as
 //! `tests/touch.rs` does and for the same reasons.
@@ -10,13 +12,13 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 #![cfg(all(photon_macos, feature = "snapshots"))]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
     point, px, size, AnyWindowHandle, App, AppContext as _, Context, HeadlessAppContext,
-    IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    IntoElement, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     Platform as _, PlatformInput, Render, Window,
 };
 use gpui_ui_kit::Button;
@@ -56,9 +58,16 @@ struct Rig {
     screen: Screen,
     ui: Ui,
     launched: Rc<Cell<u32>>,
+    /// Every element id pressed through `activate`, in order.
+    activated: Rc<RefCell<Vec<String>>>,
 }
 
 fn rig(can_launch: bool) -> Rig {
+    rig_on(can_launch, photon::device::Form::Phone)
+}
+
+/// [`rig`] on `form`: on the Mac's (a pointer hovers) every tile draws its Play.
+fn rig_on(can_launch: bool, form: photon::device::Form) -> Rig {
     gpui_ui_kit::input::clear_all_input_states();
     let platform = gpui_macos::MacPlatform::new(true);
     let text_system = platform.text_system();
@@ -69,6 +78,7 @@ fn rig(can_launch: bool) -> Rig {
         screens::bind_keys(app);
     });
     let launched = Rc::new(Cell::new(0));
+    let activated: Rc<RefCell<Vec<String>>> = Default::default();
     let screen = Screen::Frame(Frame {
         route: Route::Library,
         can_go_back: false,
@@ -84,7 +94,7 @@ fn rig(can_launch: bool) -> Rig {
         couch_leave: false,
         summary: None,
     });
-    let (shown, count) = (screen.clone(), Rc::clone(&launched));
+    let (shown, count, seen) = (screen.clone(), Rc::clone(&launched), Rc::clone(&activated));
     let ui_slot: Rc<std::cell::RefCell<Option<Ui>>> = Default::default();
     let slot = Rc::clone(&ui_slot);
     let handle = cx
@@ -92,6 +102,7 @@ fn rig(can_launch: bool) -> Rig {
             let mut actions = Actions::inert();
             // A tile's Play is pressed through `activate`, by its element id.
             actions.activate = Rc::new(move |id: &str, _: &mut Window, _: &mut App| {
+                seen.borrow_mut().push(id.to_owned());
                 if id.ends_with(".launch") {
                     count.set(count.get() + 1);
                 }
@@ -106,7 +117,7 @@ fn rig(can_launch: bool) -> Rig {
                     tap_blurs: true,
                     fold: Default::default(),
                 },
-                form: photon::device::Form::Phone,
+                form,
                 // Touch draws a tile's Play only on the focused tile (no hover to reveal it): the
                 // first tile holds the focus, as the remote starts there.
                 ring: photon::screens::Ring::on(photon::elements::app_open(
@@ -126,6 +137,7 @@ fn rig(can_launch: bool) -> Rig {
         screen,
         ui,
         launched,
+        activated,
     };
     rig.draw();
     rig
@@ -188,6 +200,36 @@ impl Rig {
         self.launched.get()
     }
 
+    /// A click as a Mac sends one: a move to the point, then down and up (as [`Self::tap`]).
+    fn click(&mut self, x: f32, y: f32) {
+        self.tap(x, y);
+    }
+
+    fn focus(&mut self, id: gpui::SharedString) {
+        self.cx
+            .update_window(self.window, |_, window, app| {
+                let handle = Button::focus_handle_for(id, app);
+                window.focus(&handle, app);
+            })
+            .unwrap();
+        self.draw();
+    }
+
+    fn press(&mut self, keys: &str) {
+        let keystroke = Keystroke::parse(keys).unwrap();
+        self.cx
+            .update_window(self.window, |_, window, app| {
+                window.dispatch_keystroke(keystroke, app);
+            })
+            .unwrap();
+        self.cx.run_until_parked();
+        self.draw();
+    }
+
+    fn take_activated(&mut self) -> Vec<String> {
+        std::mem::take(&mut *self.activated.borrow_mut())
+    }
+
     fn initial_focus_is(&mut self, button: impl Into<gpui::ElementId>) -> bool {
         let screen = self.screen.clone();
         let ui = self.ui.clone();
@@ -233,7 +275,76 @@ fn a_build_that_cannot_play_draws_no_launch_and_focuses_none() {
     );
 }
 
+/// Site pin (`library_view::control_expanded`, `EnterPolicy::PlainOnly`): ⌘Return on a focused
+/// tile is Play (`tile_keys`), and does not also open the tile; plain Return opens it. With
+/// `EnterPolicy::Any` the tile's own press would take ⌘Return first. (Ctrl+Return is Linux's
+/// primary modifier; this harness is macOS's.)
+fn command_return_on_a_tile_plays_and_does_not_open_it() {
+    let mut rig = rig_on(true, photon::device::Form::Mac);
+    let tile = first_tile();
+    let id = photon::fixtures::fake_id(2);
+    rig.focus(tile.clone());
+    rig.press("cmd-enter");
+    assert_eq!(
+        rig.take_activated(),
+        [photon::elements::app_launch(id)],
+        "⌘Return on a tile is Play alone"
+    );
+    rig.press("enter");
+    assert_eq!(
+        rig.take_activated(),
+        [tile.to_string()],
+        "plain Return opens the tile"
+    );
+}
+
+/// Site pins (`library_view::heart` and `cover_play`, `PointerPolicy::ClickStopPropagation`): a
+/// click on a tile's heart or on its cover's Play presses that alone, never the tile under it as
+/// well. Clicks sweep the first tile; the sweep must land on both.
+fn a_click_on_the_heart_or_play_does_not_open_the_tile() {
+    let mut rig = rig_on(true, photon::device::Form::Mac);
+    let id = photon::fixtures::fake_id(2);
+    let (heart, play) = (
+        photon::elements::app_favourite(id),
+        photon::elements::app_launch(id),
+    );
+    let bounds = photon::theme::placed(&first_tile()).expect("the first tile was drawn");
+    let (left, top) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+    let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+    let (mut hearts, mut plays) = (0, 0);
+    let mut y = top + 2.0;
+    while y < top + height - 2.0 {
+        let mut x = left + 2.0;
+        while x < left + width - 2.0 {
+            rig.click(x, y);
+            let pressed = rig.take_activated();
+            for (what, count) in [(&heart, &mut hearts), (&play, &mut plays)] {
+                if pressed.contains(what) {
+                    *count += 1;
+                    assert_eq!(
+                        pressed.as_slice(),
+                        std::slice::from_ref(what),
+                        "a click at ({x}, {y}) on {what} pressed the tile too"
+                    );
+                }
+            }
+            x += 6.0;
+        }
+        y += 6.0;
+    }
+    assert!(hearts > 0, "the sweep never found the heart");
+    assert!(plays > 0, "the sweep never found Play");
+}
+
 const CASES: &[(&str, fn())] = &[
+    (
+        "command_return_on_a_tile_plays_and_does_not_open_it",
+        command_return_on_a_tile_plays_and_does_not_open_it,
+    ),
+    (
+        "a_click_on_the_heart_or_play_does_not_open_the_tile",
+        a_click_on_the_heart_or_play_does_not_open_the_tile,
+    ),
     (
         "a_build_that_can_play_draws_launch_and_focuses_it",
         a_build_that_can_play_draws_launch_and_focuses_it,

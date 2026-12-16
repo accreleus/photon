@@ -1,7 +1,8 @@
 //! Policy tests for `kit::pressable`: Enter (`Any` vs `PlainOnly`), Space (`Activates` vs
 //! `UnlessRemoteMenu` for macOS and tvOS), remote Select (`enter`), Tab (`Window`, `Cycle`,
 //! `None`), disabled state, accessibility scopes (`Full` vs `NativeOnly`), and pointer policies
-//! (`Click`, `ClickStopPropagation`, `MouseDownStopPropagation`, `None`).
+//! (`Click`, `ClickStopPropagation`, `MouseDownStopPropagation`, `None`). It also pins the session
+//! HUD's three `SpacePolicy::hud()` sites, on macOS and as tvOS draws them.
 //!
 //! Needs `--features snapshots` (gpui's `test-support`). A plain `main`, one process per case,
 //! matching `tests/frame_keys.rs`.
@@ -654,7 +655,114 @@ fn pointer_policies() {
     );
 }
 
+/// The session HUD's three `SpacePolicy::hud()` sites, through the real session screen (the
+/// `hud-bar` fixture, with a dismissable banner): the bar's icon button (`hud_view::icon_button`,
+/// Capture), the kit's glyph pill (`kit::action_glyph`, End session) and the banner
+/// (`hud_view::dismiss_target`). Returns, per site, how many presses Space and then Return made.
+fn hud_site_presses() -> Vec<(&'static str, u32, u32)> {
+    use photon::elements::{HUD_ALERT_DISMISS, HUD_CAPTURE, HUD_EXIT};
+    use photon::model::hud::{Alert, AlertKind, Tone};
+    use photon::screens::{Actions, Focus, Screen, Ui};
+
+    struct Session {
+        screen: Screen,
+        ui: Ui,
+    }
+    impl Render for Session {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            photon::screens::render(&self.screen, &self.ui, cx)
+        }
+    }
+
+    let mut screen = photon::fixtures::all()
+        .into_iter()
+        .find(|fixture| fixture.name == "hud-bar")
+        .expect("the hud-bar fixture")
+        .screen;
+    let Screen::Session(session) = &mut screen else {
+        panic!("hud-bar is a session");
+    };
+    session
+        .hud
+        .as_mut()
+        .expect("hud-bar has a HUD")
+        .alerts
+        .push(Alert {
+            kind: AlertKind::Decode,
+            tone: Tone::Warning,
+            title: "Video decoding is struggling".to_owned(),
+            message: "Frames are arriving late.".to_owned(),
+            figure: None,
+            dismissable: true,
+        });
+    let mut cx = app();
+    let pressed: Rc<std::cell::RefCell<Vec<String>>> = Default::default();
+    let seen = Rc::clone(&pressed);
+    let win: AnyWindowHandle = cx
+        .open_window(size(px(1280.0), px(800.0)), move |_, app: &mut App| {
+            let mut actions = Actions::inert();
+            let activated = Rc::clone(&seen);
+            actions.activate = Rc::new(move |id, _, _| activated.borrow_mut().push(id.to_owned()));
+            let ended = Rc::clone(&seen);
+            actions.end_session = Rc::new(move |_, _| ended.borrow_mut().push(HUD_EXIT.to_owned()));
+            let ui = Ui {
+                actions,
+                focus: Focus::new(app),
+                chrome: photon::screens::Chrome::macos(),
+                form: photon::device::Form::Mac,
+                ring: photon::screens::Ring::none(),
+                art: Default::default(),
+                keyboard: None,
+            };
+            app.new(|_| Session { screen, ui })
+        })
+        .expect("open window")
+        .into();
+    draw(&mut cx, win);
+    let mut counts = Vec::new();
+    for site in [HUD_CAPTURE, HUD_EXIT, HUD_ALERT_DISMISS] {
+        let count = |key: &str, cx: &mut HeadlessAppContext| {
+            pressed.borrow_mut().clear();
+            focus_id(cx, win, site);
+            assert!(is_focused(cx, win, site), "{site} takes the focus");
+            press_key(cx, win, key);
+            pressed.borrow().iter().filter(|id| *id == site).count() as u32
+        };
+        let space = count("space", &mut cx);
+        let enter = count("enter", &mut cx);
+        counts.push((site, space, enter));
+    }
+    counts
+}
+
+/// Control for [`hud_sites_leave_space_to_the_remote_on_tvos`]: on macOS Space presses each HUD
+/// site, as Return does.
+fn hud_sites_press_on_space_on_macos() {
+    for (site, space, enter) in hud_site_presses() {
+        assert_eq!((space, enter), (1, 1), "{site}: Space and Return press it");
+    }
+}
+
+/// Site pins (`SpacePolicy::hud()`): drawn as tvOS draws them (`SpacePolicy::set_hud_os`), Space
+/// presses none of the HUD's three sites (it is the remote's Play/Pause, the session-menu key);
+/// Return still does. A site on `SpacePolicy::Activates` would press on Space.
+fn hud_sites_leave_space_to_the_remote_on_tvos() {
+    SpacePolicy::set_hud_os(Os::TvOs);
+    for (site, space, enter) in hud_site_presses() {
+        assert_eq!(space, 0, "{site}: Space is the remote's, not the button's");
+        assert_eq!(enter, 1, "{site}: Return still presses it");
+    }
+}
+
 const CASES: &[(&str, fn())] = &[
+    (
+        "hud_sites_press_on_space_on_macos",
+        hud_sites_press_on_space_on_macos,
+    ),
+    (
+        "hud_sites_leave_space_to_the_remote_on_tvos",
+        hud_sites_leave_space_to_the_remote_on_tvos,
+    ),
     ("enter_any_vs_plain_only", enter_any_vs_plain_only),
     (
         "space_activates_vs_remote_menu",
