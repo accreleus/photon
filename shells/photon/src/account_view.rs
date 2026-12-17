@@ -696,7 +696,7 @@ fn field_view(field: &Field, ui: &Ui, cx: &mut App) -> gpui::Div {
         Some(secret) => secret.as_str().to_owned(),
         None => field.text.clone(),
     };
-    let input = Input::new(SharedString::from(field.id.clone()))
+    let mut input = Input::new(SharedString::from(field.id.clone()))
         .focus_handle(handle)
         .value(value)
         .placeholder(field.placeholder.clone())
@@ -705,6 +705,16 @@ fn field_view(field: &Field, ui: &Ui, cx: &mut App) -> gpui::Div {
         .disabled(!field.enabled)
         .select_all_on_ctrl(crate::screens::CTRL_SELECTS_ALL)
         .on_text_change(move |text, window, cx| changed(&id, text, window, cx));
+    if let Some(submit_id) = &field.submit {
+        let sync = Rc::clone(&ui.actions.account_field);
+        let activate = Rc::clone(&ui.actions.activate);
+        let field_id = field.id.clone();
+        let submit_id = submit_id.clone();
+        input = input.on_change(move |text, window, cx| {
+            sync(&field_id, text, window, cx);
+            activate(&submit_id, window, cx);
+        });
+    }
     div()
         .flex()
         .flex_col()

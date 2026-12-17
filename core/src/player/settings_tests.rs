@@ -390,3 +390,282 @@ fn default_region_input_covers_every_bound_field_and_merges_partial_descriptors(
         ]
     );
 }
+
+#[test]
+fn text_constraints_parse_and_validate_max_length_and_pattern() {
+    let document = json!({
+        "revision": "text-1",
+        "groups": [ {
+            "id": "region",
+            "title": "Region",
+            "fields": [
+                {
+                    "id": "region.language",
+                    "resource": "region_input",
+                    "kind": "text",
+                    "label": "Language tag",
+                    "constraints": {
+                        "max_length": 6,
+                        "pattern": "^[a-z]{2,3}-[A-Z]{2}$",
+                        "future_constraint": 42
+                    },
+                    "options": [ { "value": "en-GB", "label": "Ignored on text" } ]
+                },
+                {
+                    "id": "region.region_format",
+                    "resource": "region_input",
+                    "kind": "text",
+                    "label": "Unanchored",
+                    "constraints": {
+                        "pattern": "[a-z]{2}|[0-9]{2}"
+                    }
+                },
+                {
+                    "id": "region.timezone",
+                    "resource": "region_input",
+                    "kind": "text",
+                    "label": "Malformed constraints",
+                    "constraints": {
+                        "max_length": 0,
+                        "pattern": "[unclosed"
+                    }
+                }
+            ]
+        } ]
+    });
+    let descriptor = SettingsDescriptor::parse(&document).unwrap();
+    let fields = &descriptor.group("region").unwrap().fields;
+
+    let language = &fields[0];
+    assert_eq!(
+        language.kind,
+        FieldKind::Text {
+            pattern: Some("^[a-z]{2,3}-[A-Z]{2}$".into()),
+            max_length: Some(6),
+        }
+    );
+    assert!(language.options.is_empty(), "text ignores options");
+    assert!(language
+        .edit(FieldUpdate::Set(SettingValue::Text("en-GB".into())))
+        .is_ok());
+    assert!(language
+        .edit(FieldUpdate::Set(SettingValue::Text("ast-ES".into())))
+        .is_ok());
+    // Clear (null) always passes value constraints.
+    assert_eq!(
+        language.edit(FieldUpdate::Clear).unwrap().to_json(),
+        json!({ "region": { "language": null } })
+    );
+    // Pattern mismatch (must match whole string, including no trailing newline).
+    for bad in ["", "EN-gb", "en_GB", "en-GB ", "en-GB\n", "x"] {
+        assert_eq!(
+            language.edit(FieldUpdate::Set(SettingValue::Text(bad.into()))),
+            Err(SettingsEditError::PatternMismatch),
+            "pattern must reject {bad:?}"
+        );
+    }
+    // TooLong checked before/independently in Unicode code points.
+    assert_eq!(
+        language.edit(FieldUpdate::Set(SettingValue::Text("en-GBxx".into()))),
+        Err(SettingsEditError::TooLong)
+    );
+
+    // Unanchored pattern still matches the whole value, not a substring.
+    let unanchored = &fields[1];
+    assert!(unanchored
+        .edit(FieldUpdate::Set(SettingValue::Text("ab".into())))
+        .is_ok());
+    assert!(unanchored
+        .edit(FieldUpdate::Set(SettingValue::Text("42".into())))
+        .is_ok());
+    for bad in ["abc", "xab", "ab42", "ab\n"] {
+        assert_eq!(
+            unanchored.edit(FieldUpdate::Set(SettingValue::Text(bad.into()))),
+            Err(SettingsEditError::PatternMismatch),
+            "unanchored pattern must match whole string, rejecting {bad:?}"
+        );
+    }
+
+    // Invalid max_length (0) and uncompilable regex are treated as absent (no bound).
+    let malformed = &fields[2];
+    assert_eq!(
+        malformed.kind,
+        FieldKind::Text {
+            pattern: None,
+            max_length: None,
+        }
+    );
+    assert!(malformed
+        .edit(FieldUpdate::Set(SettingValue::Text("Europe/London".into())))
+        .is_ok());
+}
+
+#[test]
+fn choice_pattern_is_checked_only_without_options() {
+    let document = json!({
+        "revision": "choice-pat",
+        "groups": [ {
+            "id": "region",
+            "title": "Region",
+            "fields": [
+                {
+                    "id": "region.language",
+                    "resource": "region_input",
+                    "kind": "choice",
+                    "label": "Language",
+                    "constraints": { "pattern": "^[a-z]{2,3}-[A-Z]{2}$" }
+                },
+                {
+                    "id": "region.region_format",
+                    "resource": "region_input",
+                    "kind": "choice",
+                    "label": "Format",
+                    "constraints": { "pattern": "^[a-z]{2,3}-[A-Z]{2}$" },
+                    "options": [ { "value": "custom-server-opt", "label": "Server Custom" } ]
+                }
+            ]
+        } ]
+    });
+    let descriptor = SettingsDescriptor::parse(&document).unwrap();
+    let fields = &descriptor.group("region").unwrap().fields;
+
+    assert!(fields[0]
+        .edit(FieldUpdate::Set(SettingValue::Text("de-DE".into())))
+        .is_ok());
+    assert_eq!(
+        fields[0].edit(FieldUpdate::Set(SettingValue::Text("not-a-tag".into()))),
+        Err(SettingsEditError::PatternMismatch)
+    );
+    // When the server supplies options, an unknown option value is not rejected by pattern.
+    assert!(fields[1]
+        .edit(FieldUpdate::Set(SettingValue::Text(
+            "custom-server-opt".into()
+        )))
+        .is_ok());
+}
+
+#[test]
+fn options_parse_preserves_server_order_labels_and_unknown_values() {
+    let document = json!({
+        "revision": "opts-1",
+        "groups": [ {
+            "id": "region",
+            "title": "Region",
+            "fields": [
+                {
+                    "id": "region.language",
+                    "resource": "region_input",
+                    "kind": "choice",
+                    "label": "Language",
+                    "options": [
+                        { "value": "eo-XX", "label": "Esperanto (Server)", "extra": true },
+                        { "value": "ja-JP", "label": "Japanese (Custom)" },
+                        { "value": "eo-XX", "label": "Duplicate ignored" },
+                        { "value": "bad-blank", "label": "   " },
+                        { "value": "bad-ctrl", "label": "bell\u{7}" },
+                        { "value": "en-GB", "label": "UK English" }
+                    ]
+                },
+                {
+                    "id": "region.timezone",
+                    "resource": "region_input",
+                    "kind": "timezone",
+                    "label": "Zone",
+                    "options": [
+                        { "value": "Mars/Olympus", "label": "Olympus Mons" },
+                        { "value": "UTC", "label": "Universal" }
+                    ]
+                }
+            ]
+        }, {
+            "id": "input",
+            "title": "Input",
+            "fields": [
+                {
+                    "id": "input.match_cursor",
+                    "resource": "region_input",
+                    "kind": "choice",
+                    "label": "Cursor",
+                    "options": [
+                        { "value": "off", "label": "Disabled" },
+                        { "value": "adaptive", "label": "Adaptive" }
+                    ]
+                },
+                {
+                    "id": "input.keyboard",
+                    "resource": "region_input",
+                    "kind": "choice",
+                    "label": "Excluded keyboard",
+                    "options": [ { "value": "us", "label": "US" } ]
+                }
+            ]
+        } ]
+    });
+    let descriptor = SettingsDescriptor::parse(&document).unwrap();
+    let lang = descriptor
+        .field(SettingBinding::RegionInput(RegionInputField::Language))
+        .unwrap();
+    assert_eq!(
+        lang.options,
+        vec![
+            SettingsOption {
+                value: "eo-XX".into(),
+                label: "Esperanto (Server)".into(),
+            },
+            SettingsOption {
+                value: "ja-JP".into(),
+                label: "Japanese (Custom)".into(),
+            },
+            SettingsOption {
+                value: "en-GB".into(),
+                label: "UK English".into(),
+            },
+        ]
+    );
+    let tz = descriptor
+        .field(SettingBinding::RegionInput(RegionInputField::Timezone))
+        .unwrap();
+    assert_eq!(
+        tz.options,
+        vec![
+            SettingsOption {
+                value: "Mars/Olympus".into(),
+                label: "Olympus Mons".into(),
+            },
+            SettingsOption {
+                value: "UTC".into(),
+                label: "Universal".into(),
+            },
+        ]
+    );
+    let cursor = descriptor
+        .field(SettingBinding::RegionInput(RegionInputField::MatchCursor))
+        .unwrap();
+    assert_eq!(
+        cursor.options,
+        vec![
+            SettingsOption {
+                value: "off".into(),
+                label: "Disabled".into(),
+            },
+            SettingsOption {
+                value: "adaptive".into(),
+                label: "Adaptive".into(),
+            },
+        ]
+    );
+    // An unknown server option for match_cursor round-trips into the JSON patch verbatim.
+    let patch = cursor
+        .edit(FieldUpdate::Set(SettingValue::Text("adaptive".into())))
+        .unwrap();
+    assert_eq!(
+        patch.to_json(),
+        json!({ "input": { "match_cursor": "adaptive" } })
+    );
+    // `input.keyboard` is excluded by the contract.
+    assert_eq!(
+        SettingBinding::parse("region_input", "input.keyboard"),
+        None
+    );
+    assert_eq!(descriptor.group("input").unwrap().fields.len(), 1);
+}

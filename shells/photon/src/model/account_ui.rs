@@ -15,7 +15,8 @@ use std::sync::{Arc, PoisonError};
 use quasar_client_core::player::{
     AccountAction, AccountStatus, FieldKind, FieldUpdate, PasswordChange, PasswordChangeFailure,
     PasswordChangeState, PlayerAction, PlayerProblem, PlayerState, ProblemKind,
-    ProfilePreferencesPatch, RegionInputPatch, SettingValue, SteamDialogs,
+    ProfilePreferencesPatch, RegionInputPatch, SettingBinding, SettingValue, SettingsEditError,
+    SteamDialogs,
 };
 use quasar_client_core::storage::ListStore;
 use uuid::Uuid;
@@ -246,6 +247,7 @@ impl AppModel {
         self.drop_failed(None);
         // Nothing typed on an earlier visit is still there.
         self.account.password.forget();
+        self.account.text_drafts.clear();
         if let Some(runtime) = self.runtime() {
             for action in [
                 AccountAction::LoadProfile,
@@ -334,9 +336,10 @@ impl AppModel {
     }
 
     /// The Account route was left (another route, the palette, a session starting): what was
-    /// typed into the password fields goes.
+    /// typed into the password and described text fields goes.
     pub(super) fn account_left(&mut self) {
         self.account.password.forget();
+        self.account.text_drafts.clear();
     }
 
     /// The page as on screen now, if the Account route is.
@@ -639,13 +642,20 @@ impl AppModel {
         }
     }
 
-    /// A press on a described control (#17): a switch or step saves through the typed Region and
-    /// Input update; a list opens its picker. Uses core's static default descriptor when the
-    /// server serves none.
+    /// A press on a described control (#17): a switch, step, or text Save saves through the typed
+    /// Region and Input update; a list opens its picker. Uses core's static default descriptor when
+    /// the server serves none.
     fn described_press(&mut self, id: &str, press: Press) -> Result<(), String> {
         let binding = match press {
-            Press::Main(b) | Press::Down(b) | Press::Up(b) | Press::Option(b, _) => b,
+            Press::Main(b)
+            | Press::Down(b)
+            | Press::Up(b)
+            | Press::Option(b, _)
+            | Press::Save(b) => b,
         };
+        if matches!(press, Press::Save(_)) {
+            return self.save_described_text(binding);
+        }
         let runtime = self.runtime().ok_or("no runtime")?;
         let state = runtime.snapshot().state;
         let descriptor = account::described::effective(state.account.described_settings());
@@ -660,7 +670,8 @@ impl AppModel {
         let shown = self.shown_region().ok_or("settings not loaded")?;
         match account::described::press_update(&field, press, &shown)? {
             None if matches!(field.kind, FieldKind::Text { .. }) => {
-                Err(format!("{} cannot be typed here", field.label))
+                self.want_focus = Some(FocusTarget::Element(id.to_owned()));
+                Ok(())
             }
             None => {
                 self.open_dialog(id, DialogState::Picker(PickerKind::Described(binding)));
@@ -670,6 +681,96 @@ impl AppModel {
                 let patch = field.edit(update).map_err(|e| e.to_string())?;
                 self.save_region(section, patch, SAVED.into())
             }
+        }
+    }
+
+    /// What a described `text` field holds now: its unsaved draft, else its shown saved value.
+    pub(super) fn described_text(&self, binding: SettingBinding) -> String {
+        if let Some(draft) = self.account.text_draft(binding) {
+            return draft.value.clone();
+        }
+        let Some(shown) = self.shown_region() else {
+            return String::new();
+        };
+        binding
+            .read(&shown)
+            .saved
+            .and_then(|v| v.as_text().map(str::to_owned))
+            .unwrap_or_default()
+    }
+
+    /// Validate a described `text` field's draft against its descriptor constraints and save
+    /// through the typed Region and Input update (or show the constraint error without sending).
+    pub(super) fn save_described_text(&mut self, binding: SettingBinding) -> Result<(), String> {
+        let runtime = self.runtime().ok_or("no runtime")?;
+        let state = runtime.snapshot().state;
+        let descriptor = account::described::effective(state.account.described_settings());
+        let field = descriptor
+            .field(binding)
+            .ok_or("that setting is not described")?
+            .clone();
+        if !matches!(field.kind, FieldKind::Text { .. }) {
+            return Err(format!("{} is not a text setting", field.label));
+        }
+        if field.read_only {
+            return Err(format!("{} is read-only", field.label));
+        }
+        let section = account::described::section_of(&descriptor, binding);
+        let shown = self.shown_region().ok_or("settings not loaded")?;
+        let bound = field.read(&shown);
+        let saved = bound.saved.as_ref().and_then(SettingValue::as_text);
+        let text = match self.account.text_draft(binding) {
+            Some(draft) => draft.value.clone(),
+            None => saved.unwrap_or("").to_owned(),
+        };
+        let update = if text.is_empty() {
+            if saved.is_none() {
+                self.account.clear_text_draft(binding);
+                return Ok(());
+            }
+            FieldUpdate::Clear
+        } else {
+            if saved == Some(text.as_str()) {
+                self.account.clear_text_draft(binding);
+                return Ok(());
+            }
+            FieldUpdate::Set(SettingValue::Text(text.clone()))
+        };
+        let patch = match field.edit(update) {
+            Ok(patch) => patch,
+            Err(error) => {
+                let message = described_text_error(&field.kind, error);
+                self.account.set_text_draft(binding, text, Some(message));
+                return Ok(());
+            }
+        };
+        if self.account.unanswered(Section::Region) || self.account.unanswered(Section::Input) {
+            return Err("a save is still out".into());
+        }
+        self.account.clear_text_draft(binding);
+        self.save_region(section, patch, SAVED.into())
+    }
+
+    fn described_text_changed(&mut self, binding: SettingBinding, text: &str) {
+        let Some(runtime) = self.runtime() else {
+            return;
+        };
+        let state = runtime.snapshot().state;
+        let descriptor = account::described::effective(state.account.described_settings());
+        let Some(field) = descriptor.field(binding) else {
+            return;
+        };
+        if field.read_only || !matches!(field.kind, FieldKind::Text { .. }) {
+            return;
+        }
+        let saved = self
+            .shown_region()
+            .and_then(|r| field.read(&r).saved)
+            .and_then(|v| v.as_text().map(str::to_owned));
+        if text == saved.as_deref().unwrap_or("") {
+            self.account.clear_text_draft(binding);
+        } else {
+            self.account.set_text_draft(binding, text.to_owned(), None);
         }
     }
 
@@ -894,7 +995,8 @@ impl AppModel {
 
     // --- fields ------------------------------------------------------------------------------
 
-    /// A field of the page changed (the password fields, the rename field).
+    /// A field of the page changed (the password fields, the rename field, described `text`
+    /// settings).
     pub fn account_field_changed(&mut self, id: &str, text: &str) {
         let draft = &mut self.account.password;
         match id {
@@ -907,7 +1009,12 @@ impl AppModel {
                 }
                 return;
             }
-            _ => return,
+            other => {
+                if let Some(Press::Main(binding)) = account::described::parse_press(other) {
+                    self.described_text_changed(binding, text);
+                }
+                return;
+            }
         }
         draft.error = None;
     }
@@ -1423,6 +1530,22 @@ fn outcome(
         cause: failure.as_ref().map(save_cause),
         message: failure.map(|p| p.message),
         parked_stopped,
+    }
+}
+
+fn described_text_error(kind: &FieldKind, error: SettingsEditError) -> String {
+    match (kind, error) {
+        (
+            FieldKind::Text {
+                max_length: Some(max),
+                ..
+            },
+            SettingsEditError::TooLong,
+        ) => format!("Use at most {max} characters."),
+        (_, SettingsEditError::PatternMismatch) => {
+            "Value does not match the required format.".to_owned()
+        }
+        _ => error.to_string(),
     }
 }
 

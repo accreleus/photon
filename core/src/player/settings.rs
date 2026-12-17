@@ -322,6 +322,8 @@ pub enum SettingsEditError {
     OutOfRange,
     /// Text longer than the field's `max_length`.
     TooLong,
+    /// Text that does not match the field's `pattern`.
+    PatternMismatch,
 }
 
 impl std::fmt::Display for SettingsEditError {
@@ -331,6 +333,7 @@ impl std::fmt::Display for SettingsEditError {
             SettingsEditError::WrongType => "that value does not fit this setting",
             SettingsEditError::OutOfRange => "that value is out of range",
             SettingsEditError::TooLong => "that value is too long",
+            SettingsEditError::PatternMismatch => "that value does not match the required format",
         })
     }
 }
@@ -370,8 +373,9 @@ impl SettingsField {
     }
 
     /// The typed edit that applies `update` to this field, checked against the field's kind and
-    /// constraints. `pattern` is not checked here: the typed route validates every write and its
-    /// `400` is shown as that route's error (rule 7).
+    /// constraints (`min`/`max`, `max_length`, and `pattern` on `text` and `choice` without
+    /// `options`). The typed route stays the authority and its `400` is shown as that route's
+    /// error (rule 7).
     pub fn edit(
         &self,
         update: FieldUpdate<SettingValue>,
@@ -382,15 +386,29 @@ impl SettingsField {
         if let FieldUpdate::Set(value) = &update {
             match (&self.kind, value) {
                 (FieldKind::Toggle, SettingValue::Bool(_))
-                | (FieldKind::Choice { .. } | FieldKind::Timezone, SettingValue::Text(_)) => {}
+                | (FieldKind::Timezone, SettingValue::Text(_)) => {}
+                (FieldKind::Choice { pattern }, SettingValue::Text(t)) => {
+                    if self.options.is_empty() && !matches_pattern(pattern.as_deref(), t) {
+                        return Err(SettingsEditError::PatternMismatch);
+                    }
+                }
                 (FieldKind::Number { min, max }, SettingValue::Number(n)) => {
                     if !n.is_finite() || n < min || n > max {
                         return Err(SettingsEditError::OutOfRange);
                     }
                 }
-                (FieldKind::Text { max_length, .. }, SettingValue::Text(t)) => {
+                (
+                    FieldKind::Text {
+                        pattern,
+                        max_length,
+                    },
+                    SettingValue::Text(t),
+                ) => {
                     if max_length.is_some_and(|max| t.chars().count() as u64 > max) {
                         return Err(SettingsEditError::TooLong);
+                    }
+                    if !matches_pattern(pattern.as_deref(), t) {
+                        return Err(SettingsEditError::PatternMismatch);
                     }
                 }
                 _ => return Err(SettingsEditError::WrongType),
@@ -694,6 +712,23 @@ fn display(object: &Map<String, Value>, key: &str, max: usize) -> Option<String>
         .map(str::to_owned)
 }
 
+/// Compile a descriptor `pattern` to match the whole value (`control-api.md` §Settings
+/// descriptor: ECMAScript/RE2 common subset). Empty or uncompilable patterns are treated as
+/// absent so the server's typed route stays the authority.
+fn compile_pattern(pattern: &str) -> Option<regress::Regex> {
+    if pattern.is_empty() {
+        return None;
+    }
+    regress::Regex::new(&format!("^(?:{pattern})$")).ok()
+}
+
+fn matches_pattern(pattern: Option<&str>, value: &str) -> bool {
+    let Some(pattern) = pattern else {
+        return true;
+    };
+    compile_pattern(pattern).is_none_or(|re| re.find(value).is_some())
+}
+
 fn parse_field(field: &Map<String, Value>) -> Option<SettingsField> {
     let binding =
         SettingBinding::parse(field.get("resource")?.as_str()?, field.get("id")?.as_str()?)?;
@@ -707,6 +742,7 @@ fn parse_field(field: &Map<String, Value>) -> Option<SettingsField> {
     let pattern = constraints
         .and_then(|c| c.get("pattern"))
         .and_then(Value::as_str)
+        .filter(|p| compile_pattern(p).is_some())
         .map(str::to_owned);
     let kind = match field.get("kind")?.as_str()? {
         "toggle" => FieldKind::Toggle,
