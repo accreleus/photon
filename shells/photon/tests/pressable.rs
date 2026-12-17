@@ -16,9 +16,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    div, point, prelude::*, px, size, AnyElement, AnyWindowHandle, App, Context, ElementId,
-    HeadlessAppContext, IntoElement, KeyDownEvent, Keystroke, Modifiers, MouseButton,
-    MouseDownEvent, MouseUpEvent, Platform as _, PlatformInput, Render, SharedString, Window,
+    canvas, div, point, prelude::*, px, size, AnyElement, AnyWindowHandle, App, Bounds, Context,
+    ElementId, HeadlessAppContext, IntoElement, KeyDownEvent, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseUpEvent, Pixels, Platform as _, PlatformInput, Render, ScrollDelta,
+    ScrollWheelEvent, SharedString, TouchPhase, Window,
 };
 use gpui_ui_kit::{AccessibilityTree, AriaRole, AriaState, Button};
 use photon::platform::keys::Os;
@@ -754,6 +755,411 @@ fn hud_sites_leave_space_to_the_remote_on_tvos() {
     }
 }
 
+/// Pin `kit::Dialog` scrim occlusion: clicks on the scrim over an underlying page control must
+/// not activate the control behind the dialog (certificate, remove, and couch dialogs set
+/// `close_on_backdrop(false)` and rely on `.occlude()`).
+fn dialog_scrim_occludes_page_controls() {
+    use photon::screens::{Actions, Chrome, Focus, Ring, Ui};
+
+    let render_case = |with_dialog: bool| -> u32 {
+        let mut cx = app();
+        let behind_hits = Rc::new(Cell::new(0u32));
+        let hits = Rc::clone(&behind_hits);
+        let win = open(
+            &mut cx,
+            Box::new(move |_, cx| {
+                let ui = Ui {
+                    actions: Actions::inert(),
+                    focus: Focus::new(cx),
+                    chrome: Chrome::macos(),
+                    form: photon::device::Form::Mac,
+                    ring: Ring::none(),
+                    art: Default::default(),
+                    keyboard: None,
+                };
+                let mut root = div().relative().size_full().child(kit::pressable(
+                    div().w(px(120.0)).h(px(60.0)),
+                    "page.behind",
+                    PressA11y::button("Behind"),
+                    Some(counter(&hits)),
+                    PressPolicy::default(),
+                    cx,
+                ));
+                if with_dialog {
+                    root = root.child(
+                        kit::dialog("scrim-test", "Confirm", &ui)
+                            .close_on_backdrop(false)
+                            .content(div().child("Body"))
+                            .footer(div().child("Footer")),
+                    );
+                }
+                root.into_any_element()
+            }),
+        );
+        click_at(&mut cx, win, 20.0, 20.0);
+        behind_hits.get()
+    };
+
+    assert_eq!(
+        render_case(false),
+        1,
+        "control: click reaches the page button when no dialog scrim is shown"
+    );
+    assert_eq!(
+        render_case(true),
+        0,
+        "dialog scrim must occlude clicks over underlying page controls"
+    );
+}
+
+/// Pin `kit::switch` press policy (`EnterPolicy::PlainOnly`, `enabled`) on the real Account
+/// settings screen (`account-appearance`, `SwitchLayout::Leading`).
+fn account_switch_press_policy() {
+    use photon::model::account::Block;
+    use photon::screens::{Actions, Chrome, Focus, Page, Ring, Screen, Ui};
+
+    struct ScreenView {
+        screen: Screen,
+        ui: Ui,
+    }
+    impl Render for ScreenView {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            photon::screens::render(&self.screen, &self.ui, cx)
+        }
+    }
+
+    const SWITCH_ID: &str = "account.appearance.couch";
+
+    let open_account = |enabled: bool| -> (HeadlessAppContext, AnyWindowHandle, Rc<Cell<u32>>) {
+        let mut screen = photon::fixtures::all()
+            .into_iter()
+            .find(|f| f.name == "account-appearance")
+            .expect("account-appearance fixture")
+            .screen;
+        if !enabled {
+            let Screen::Frame(frame) = &mut screen else {
+                panic!("account-appearance is a frame");
+            };
+            let Page::Account(account) = &mut frame.page else {
+                panic!("account-appearance is an account page");
+            };
+            let mut found = false;
+            for block in &mut account.card.blocks {
+                if let Block::Switch { switch, .. } = block {
+                    if switch.id == SWITCH_ID {
+                        switch.enabled = false;
+                        found = true;
+                    }
+                }
+            }
+            assert!(found, "found {SWITCH_ID} switch in account-appearance");
+        }
+        let mut cx = app();
+        let hits = Rc::new(Cell::new(0u32));
+        let seen = Rc::clone(&hits);
+        let win: AnyWindowHandle = cx
+            .open_window(size(px(1120.0), px(700.0)), move |_, app: &mut App| {
+                let mut actions = Actions::inert();
+                let count = Rc::clone(&seen);
+                actions.activate = Rc::new(move |id, _, _| {
+                    if id == SWITCH_ID {
+                        count.set(count.get() + 1);
+                    }
+                });
+                let ui = Ui {
+                    actions,
+                    focus: Focus::new(app),
+                    chrome: Chrome::macos(),
+                    form: photon::device::Form::Mac,
+                    ring: Ring::none(),
+                    art: Default::default(),
+                    keyboard: None,
+                };
+                app.new(|_| ScreenView { screen, ui })
+            })
+            .expect("open window")
+            .into();
+        draw(&mut cx, win);
+        (cx, win, hits)
+    };
+
+    let (mut cx, win, hits) = open_account(true);
+    focus_id(&mut cx, win, SWITCH_ID);
+    assert!(
+        is_focused(&mut cx, win, SWITCH_ID),
+        "account switch focuses"
+    );
+    press_key(&mut cx, win, "enter");
+    assert_eq!(hits.get(), 1, "plain Enter activates account switch");
+    press_key(&mut cx, win, "space");
+    assert_eq!(hits.get(), 2, "Space activates account switch");
+    press_key(&mut cx, win, "cmd-enter");
+    assert_eq!(
+        hits.get(),
+        2,
+        "PlainOnly: cmd-enter does not activate account switch"
+    );
+    press_key(&mut cx, win, "ctrl-enter");
+    assert_eq!(
+        hits.get(),
+        2,
+        "PlainOnly: ctrl-enter does not activate account switch"
+    );
+
+    let (mut cx, win, hits) = open_account(false);
+    focus_id(&mut cx, win, SWITCH_ID);
+    press_key(&mut cx, win, "enter");
+    press_key(&mut cx, win, "space");
+    assert_eq!(
+        hits.get(),
+        0,
+        "disabled account switch ignores Enter and Space"
+    );
+    let disabled = cx.update(|app| {
+        app.global::<AccessibilityTree>()
+            .nodes_in_order()
+            .into_iter()
+            .find(|n| n.element_id == ElementId::Name(SWITCH_ID.into()))
+            .is_some_and(|n| n.props.states.contains(&AriaState::Disabled))
+    });
+    assert!(
+        disabled,
+        "disabled account switch marks AriaState::Disabled"
+    );
+}
+
+/// Pin `kit::switch` press policy (`EnterPolicy::PlainOnly`, `enabled`) on the real HUD input
+/// shelf (`hud-shelf-input`, `SwitchLayout::TrailingRow`).
+fn hud_switch_row_press_policy() {
+    use photon::elements::HUD_INPUT_CAPTURE;
+    use photon::screens::{Actions, Chrome, Focus, Ring, Screen, Ui};
+
+    struct ScreenView {
+        screen: Screen,
+        ui: Ui,
+    }
+    impl Render for ScreenView {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            photon::screens::render(&self.screen, &self.ui, cx)
+        }
+    }
+
+    let screen = photon::fixtures::all()
+        .into_iter()
+        .find(|f| f.name == "hud-shelf-input")
+        .expect("hud-shelf-input fixture")
+        .screen;
+    let mut cx = app();
+    let hits = Rc::new(Cell::new(0u32));
+    let seen = Rc::clone(&hits);
+    let win: AnyWindowHandle = cx
+        .open_window(size(px(1280.0), px(800.0)), move |_, app: &mut App| {
+            let mut actions = Actions::inert();
+            let count = Rc::clone(&seen);
+            actions.activate = Rc::new(move |id, _, _| {
+                if id == HUD_INPUT_CAPTURE {
+                    count.set(count.get() + 1);
+                }
+            });
+            let ui = Ui {
+                actions,
+                focus: Focus::new(app),
+                chrome: Chrome::macos(),
+                form: photon::device::Form::Mac,
+                ring: Ring::none(),
+                art: Default::default(),
+                keyboard: None,
+            };
+            app.new(|_| ScreenView { screen, ui })
+        })
+        .expect("open window")
+        .into();
+    draw(&mut cx, win);
+
+    focus_id(&mut cx, win, HUD_INPUT_CAPTURE);
+    assert!(
+        is_focused(&mut cx, win, HUD_INPUT_CAPTURE),
+        "HUD switch_row focuses"
+    );
+    press_key(&mut cx, win, "enter");
+    assert_eq!(hits.get(), 1, "plain Enter activates HUD switch_row");
+    press_key(&mut cx, win, "space");
+    assert_eq!(hits.get(), 2, "Space activates HUD switch_row");
+    press_key(&mut cx, win, "cmd-enter");
+    assert_eq!(
+        hits.get(),
+        2,
+        "PlainOnly: cmd-enter does not activate HUD switch_row"
+    );
+    press_key(&mut cx, win, "ctrl-enter");
+    assert_eq!(
+        hits.get(),
+        2,
+        "PlainOnly: ctrl-enter does not activate HUD switch_row"
+    );
+
+    // Disabled `TrailingRow` switch via `kit::switch`.
+    let mut cx = app();
+    let disabled_hits = Rc::new(Cell::new(0u32));
+    let seen = Rc::clone(&disabled_hits);
+    let win = open(
+        &mut cx,
+        Box::new(move |_, cx| {
+            let mut actions = Actions::inert();
+            let count = Rc::clone(&seen);
+            actions.activate = Rc::new(move |id, _, _| {
+                if id == "hud.switch.disabled" {
+                    count.set(count.get() + 1);
+                }
+            });
+            let ui = Ui {
+                actions,
+                focus: Focus::new(cx),
+                chrome: Chrome::macos(),
+                form: photon::device::Form::Mac,
+                ring: Ring::none(),
+                art: Default::default(),
+                keyboard: None,
+            };
+            kit::switch(
+                &kit::Switch {
+                    id: "hud.switch.disabled",
+                    label: "Disabled switch",
+                    subtitle: Some("Unavailable"),
+                    a11y_label: "Disabled switch",
+                    on: false,
+                    enabled: false,
+                    layout: kit::SwitchLayout::TrailingRow,
+                },
+                &ui,
+                cx,
+            )
+            .into_any_element()
+        }),
+    );
+    focus_id(&mut cx, win, "hud.switch.disabled");
+    press_key(&mut cx, win, "enter");
+    press_key(&mut cx, win, "space");
+    assert_eq!(
+        disabled_hits.get(),
+        0,
+        "disabled TrailingRow switch ignores Enter and Space"
+    );
+    let disabled = cx.update(|app| {
+        app.global::<AccessibilityTree>()
+            .nodes_in_order()
+            .into_iter()
+            .find(|n| n.element_id == ElementId::Name("hud.switch.disabled".into()))
+            .is_some_and(|n| n.props.states.contains(&AriaState::Disabled))
+    });
+    assert!(
+        disabled,
+        "disabled TrailingRow switch marks AriaState::Disabled"
+    );
+}
+
+/// Pin `kit::Dialog` content-only scrolling: the header and footer stay fixed while only the
+/// `(id, "content")` container scrolls, and the panel height respects the 45 rem (720 pt) cap.
+fn dialog_scrolls_content_only_with_fixed_header_and_footer() {
+    use photon::screens::{Actions, Chrome, Focus, Ring, Ui};
+
+    let measure = |slot: &Rc<Cell<Option<Bounds<Pixels>>>>| {
+        let slot = Rc::clone(slot);
+        canvas(
+            move |bounds, _, _| {
+                slot.set(Some(bounds));
+            },
+            |_, _, _, _| {},
+        )
+        .h(px(20.0))
+        .w_full()
+    };
+
+    // Tall window (900 pt) with 2000 pt content: verify 45 rem (720 pt) cap, fixed footer, and
+    // scrolling content.
+    let mut cx = app();
+    let content_top = Rc::new(Cell::new(None::<Bounds<Pixels>>));
+    let footer_box = Rc::new(Cell::new(None::<Bounds<Pixels>>));
+    let (ct, fb) = (Rc::clone(&content_top), Rc::clone(&footer_box));
+    let win: AnyWindowHandle = cx
+        .open_window(size(px(640.0), px(900.0)), move |_, app: &mut App| {
+            let build: Build = Box::new(move |_, cx| {
+                let ui = Ui {
+                    actions: Actions::inert(),
+                    focus: Focus::new(cx),
+                    chrome: Chrome::macos(),
+                    form: photon::device::Form::Mac,
+                    ring: Ring::none(),
+                    art: Default::default(),
+                    keyboard: None,
+                };
+                kit::dialog("scroll-test", "Tall dialog", &ui)
+                    .content(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(measure(&ct))
+                            .child(div().h(px(2000.0))),
+                    )
+                    .footer(measure(&fb))
+                    .into_any_element()
+            });
+            app.new(|_| View { build })
+        })
+        .expect("open window")
+        .into();
+    draw(&mut cx, win);
+
+    let before_content = content_top.get().expect("content bounds before scroll");
+    let before_footer = footer_box.get().expect("footer bounds before scroll");
+    assert!(
+        f32::from(before_footer.bottom()) <= 900.0,
+        "footer must remain inside viewport: {:?}",
+        before_footer
+    );
+    // Panel sits centered in 900 pt window with max_h 720 pt -> bottom <= (900+720)/2 = 810.
+    assert!(
+        f32::from(before_footer.bottom()) <= 812.0,
+        "dialog panel must respect 45 rem (720 pt) max height cap: footer bottom = {}",
+        f32::from(before_footer.bottom())
+    );
+
+    // Scroll wheel over the center of the dialog content area.
+    let scroll_pos = point(
+        before_content.origin.x + px(40.0),
+        before_content.origin.y + px(40.0),
+    );
+    cx.update_window(win, |_, window, app| {
+        window.dispatch_event(
+            PlatformInput::ScrollWheel(ScrollWheelEvent {
+                position: scroll_pos,
+                delta: ScrollDelta::Pixels(point(px(0.0), px(-200.0))),
+                modifiers: Modifiers::none(),
+                touch_phase: TouchPhase::Moved,
+            }),
+            app,
+        );
+    })
+    .expect("scroll wheel");
+    cx.run_until_parked();
+    draw(&mut cx, win);
+
+    let after_content = content_top.get().expect("content bounds after scroll");
+    let after_footer = footer_box.get().expect("footer bounds after scroll");
+    assert!(
+        f32::from(after_content.origin.y) < f32::from(before_content.origin.y) - 50.0,
+        "content must scroll up on wheel: before={:?}, after={:?}",
+        before_content.origin.y,
+        after_content.origin.y
+    );
+    assert!(
+        (f32::from(after_footer.origin.y) - f32::from(before_footer.origin.y)).abs() < 0.5,
+        "footer must stay fixed while content scrolls: before={:?}, after={:?}",
+        before_footer.origin.y,
+        after_footer.origin.y
+    );
+}
+
 const CASES: &[(&str, fn())] = &[
     (
         "hud_sites_press_on_space_on_macos",
@@ -775,6 +1181,16 @@ const CASES: &[(&str, fn())] = &[
     ),
     ("a11y_full_vs_native_only", a11y_full_vs_native_only),
     ("pointer_policies", pointer_policies),
+    (
+        "dialog_scrim_occludes_page_controls",
+        dialog_scrim_occludes_page_controls,
+    ),
+    ("account_switch_press_policy", account_switch_press_policy),
+    ("hud_switch_row_press_policy", hud_switch_row_press_policy),
+    (
+        "dialog_scrolls_content_only_with_fixed_header_and_footer",
+        dialog_scrolls_content_only_with_fixed_header_and_footer,
+    ),
 ];
 
 fn main() {

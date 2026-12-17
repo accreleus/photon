@@ -28,18 +28,26 @@ const ROLE_READERS: &[(&str, &str)] = &[
     ("automation/driver.rs", "state"),
 ];
 
-/// (file, function) pairs that read a danger token outside the kit. None draws a registry
-/// action's button.
+/// (file, function) pairs that read a danger token (or `kit::NoticeTone::Danger` /
+/// `kit::notice_palette`) outside the kit. None draws a registry action's button.
 const DANGER_READERS: &[(&str, &str)] = &[
     // Token plumbing: the theme's status colours (error text, badge and alert fills).
     ("theme.rs", "kit_theme"),
+    // The account page's status tones (error text in a row / live-region status, not a button).
+    ("account_view.rs", "notice_tone"),
+    ("account_view.rs", "tone_color"),
     // Launch-option verdict tones (dot, text) and the option notice: text, not a button.
     ("game_view.rs", "tone_color"),
     ("game_view.rs", "launch_options"),
     // The favourite heart on the game page: a toggle glyph, not a destructive action.
     ("game_view.rs", "hero"),
-    // The HUD's signal bars: status tones.
+    // The HUD's alert stripe and signal bars: status tones.
+    ("hud_view.rs", "alerts"),
     ("hud_view.rs", "signal"),
+    // The toast's danger variant: an alert card, its close is a neutral ×.
+    ("loader_view.rs", "toast"),
+    // The sign-in / form error box (`problem`): error text on a card.
+    ("screens.rs", "problem"),
 ];
 
 /// Files that may build a colour value from numbers rather than take a token.
@@ -258,14 +266,26 @@ const DANGER_TOKENS: &[&str] = &[
 ];
 
 fn danger_reads(_: &str, code: &[u8]) -> Vec<(usize, String)> {
-    DANGER_TOKENS
+    let mut found: Vec<(usize, String)> = DANGER_TOKENS
         .iter()
         .flat_map(|name| {
             word(code, name)
                 .into_iter()
                 .map(move |at| (at, name.to_string()))
         })
-        .collect()
+        .collect();
+    // `kit::notice_palette` hands out raw danger colour tokens when passed `NoticeTone::Danger`;
+    // scan both so views cannot obtain a danger colour via the kit palette outside DANGER_READERS.
+    for at in word(code, "Danger") {
+        if before(code, at).ends_with(b"NoticeTone::") {
+            found.push((at, "NoticeTone::Danger".to_owned()));
+        }
+    }
+    for at in word(code, "notice_palette") {
+        found.push((at, "notice_palette".to_owned()));
+    }
+    found.sort_by_key(|(at, _)| *at);
+    found
 }
 
 const COLOUR_CALLS: &[&str] = &[
@@ -500,12 +520,14 @@ fn view() {
     let c = gpui::Role::Button;
     let d = tokens::DANGER_TEXT;
     let e = tokens::D_DANGER;
+    let d2 = kit::NoticeTone::Danger;
+    let d3 = kit::notice_palette(d2);
     let f = rgb(0x112233);
     let g = gpui::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
     let h = "End session";
     let i = "Revoke";
     let j = gpui_ui_kit::Button::new("x", "Close");
-    // Role::X DANGER rgb(1) "End session" "Revoke" Button::new("x", "y")
+    // Role::X DANGER NoticeTone::Danger notice_palette rgb(1) "End session" "Revoke" Button::new("x", "y")
 }
 fn typed() -> gpui::Rgba { x }
 #[cfg(test)]
@@ -517,7 +539,12 @@ mod tests { fn t() { let _ = Role::X; rgb(1); let _ = Button::new("a", "b"); } }
     assert_eq!(role_uses(sample, &code).len(), 2);
     assert_eq!(
         names(danger_reads(sample, &code)),
-        ["DANGER_TEXT", "D_DANGER"]
+        [
+            "DANGER_TEXT",
+            "D_DANGER",
+            "NoticeTone::Danger",
+            "notice_palette",
+        ]
     );
     assert_eq!(
         names(colour_literals(sample, &code)),

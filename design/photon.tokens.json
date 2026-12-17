@@ -158,6 +158,7 @@
     "account-dialog-w": { "type": "length", "px": 440 },
     "dialog-md-w": { "type": "length", "px": 480 },
     "dialog-lg-w": { "type": "length", "px": 640 },
+    "dialog-max-h": { "type": "length", "px": 720 },
     "account-list-max-h": { "type": "length", "px": 360 },
     "account-avatar": { "type": "length", "px": 56 },
     "play-h": { "type": "length", "px": 44 },

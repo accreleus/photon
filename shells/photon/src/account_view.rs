@@ -430,7 +430,7 @@ fn block_view(block: &Block, ui: &Ui, cx: &mut App) -> AnyElement {
                     enabled: opt.enabled,
                 })
                 .collect();
-            let group = kit::segmented(&segments, None, false, ui, cx);
+            let group = kit::segmented(&segments, None, kit::SegmentedStyle::Inset, ui, cx);
             div()
                 .flex()
                 .flex_col()
