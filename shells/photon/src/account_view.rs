@@ -707,13 +707,16 @@ fn field_view(field: &Field, cycle: Option<&Rc<Vec<String>>>, ui: &Ui, cx: &mut 
         .disabled(!field.enabled)
         .select_all_on_ctrl(crate::screens::CTRL_SELECTS_ALL)
         .on_text_change(move |text, window, cx| changed(&id, text, window, cx));
+    // Only a described setting's text field (it has `submit`) moves focus on Tab; the other
+    // fields (password change, rename) keep develop's behaviour, where Tab does nothing.
+    let tab_moves = field.submit.is_some();
     let mut wrap = div()
         .key_context(super::TEXT_CONTEXT)
         .on_action(move |_: &super::ClearSearch, window, cx| clear(&clear_id, "", window, cx))
         // `gpui_ui_kit::Input` lets Tab bubble so the host advances focus (as `kit::pressable`
         // does for every other control on the card / modal dialog).
         .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
-            if event.keystroke.key.as_str() != "tab" {
+            if !tab_moves || event.keystroke.key.as_str() != "tab" {
                 return;
             }
             if let Some(cycle) = &tab_cycle {
