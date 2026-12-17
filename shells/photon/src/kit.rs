@@ -2078,6 +2078,7 @@ mod tests {
         for (surface, under) in [
             ("surf-panel", tokens::SURF_PANEL),
             ("surf-canvas", tokens::SURF_CANVAS),
+            ("surf-raised", tokens::SURF_RAISED),
             (
                 "hud-glass-control",
                 over(
@@ -2099,6 +2100,7 @@ mod tests {
         for (surface, under) in [
             ("surf-panel", tokens::light::SURF_PANEL),
             ("surf-canvas", tokens::light::SURF_CANVAS),
+            ("surf-raised", tokens::light::SURF_RAISED),
         ] {
             let track = over(light_track, under);
             let knob = over(light_knob, track);
