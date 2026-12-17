@@ -434,18 +434,11 @@ pub(super) fn failure(
         let at = At::new(id).words(card.failure.kind.words(action)).tall();
         actions = actions.child(kit::action_button(action, at.glass(), ui, cx));
     }
-    let mut body = div()
+    let mut body = kit::surface(kit::SurfaceLevel::Feature)
         .id(SharedString::from(format!("{}.failure", elements::LOADER)))
         .w(len(CARD_W))
         .max_w_full()
         .p(len(tokens::S6))
-        .rounded(len(tokens::R_FEATURE))
-        .border_1()
-        .border_color(color(tokens::LINE_2))
-        .bg(color(tokens::SURF_RAISED))
-        .elevation_lg()
-        .flex()
-        .flex_col()
         .gap(len(tokens::S2))
         .child(
             theme::heading(failure.title.clone())
@@ -531,17 +524,7 @@ pub(super) fn failure(
 /// a failure, a status (polite) for news (§6, VoiceOver). The element itself carries the same
 /// role and name natively.
 fn announce(cx: &mut gpui::App, id: &'static str, label: String, polite: bool) {
-    use gpui_ui_kit::{AccessibilityExt as _, AccessibilityNode, AriaLive, AriaProps, AriaRole};
-    let props = if polite {
-        AriaProps::with_role(AriaRole::Status).live(AriaLive::Polite)
-    } else {
-        AriaProps::with_role(AriaRole::Alert).live(AriaLive::Assertive)
-    };
-    cx.register_accessible(AccessibilityNode {
-        element_id: id.into(),
-        label: label.into(),
-        props,
-    });
+    kit::announce(cx, id, label, polite);
 }
 
 /// A refused launch's toast, bottom right over the frame (§3.2 Toast): level 2, at most 420 pt
@@ -557,29 +540,22 @@ pub(super) fn toast(panel: &ToastPanel, ui: &Ui, cx: &mut gpui::App) -> AnyEleme
         format!("{}. {}", toast.title, toast.body),
         toast.variant == ToastVariant::Info,
     );
-    let (glyph, ink, fill, line, role) = match toast.variant {
-        ToastVariant::Danger => (
-            "!",
-            tokens::DANGER_TEXT,
-            tokens::DANGER_BG,
-            tokens::DANGER_LINE,
-            gpui::Role::Alert,
-        ),
-        ToastVariant::Warning => (
-            "!",
-            tokens::WARNING_TEXT,
-            tokens::WARNING_BG,
-            tokens::WARNING_LINE,
-            gpui::Role::Alert,
-        ),
-        ToastVariant::Info => (
-            "i",
-            tokens::INFO_TEXT,
-            tokens::INFO_BG,
-            tokens::INFO_LINE,
-            gpui::Role::Status,
-        ),
+    let (tone, glyph) = match toast.variant {
+        ToastVariant::Danger => (kit::NoticeTone::Danger, "!"),
+        ToastVariant::Warning => (kit::NoticeTone::Warning, "!"),
+        ToastVariant::Info => (kit::NoticeTone::Info, "i"),
     };
+    let look = kit::notice_palette(tone);
+    let (ink, fill, line, role) = (
+        look.ink,
+        look.bg,
+        look.line,
+        if look.assertive {
+            gpui::Role::Alert
+        } else {
+            gpui::Role::Status
+        },
+    );
     // The tone's icon: a warning is a triangle, so it differs from an error by its shape and
     // not only its colour (review of PR #391); an error and info are a letter in a tinted disc.
     let icon = div()

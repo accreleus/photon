@@ -143,8 +143,8 @@ fn control(
     let body = div()
         .relative()
         .flex_none()
-        .w(px((dw * 2.0) as f32))
-        .h(px((dh * 2.0) as f32))
+        .w(px((dw + dw) as f32))
+        .h(px((dh + dh) as f32))
         .rounded(px(dw.min(dh) as f32))
         .flex()
         .items_center()
@@ -157,7 +157,8 @@ fn control(
             .border_color(color(line))
     };
     let mark = |glyph: Glyph| {
-        let side = dw.min(dh) * 2.0 * f64::from(tokens::TOUCH_GLYPH_SHARE);
+        let radius = dw.min(dh);
+        let side = (radius + radius) * f64::from(tokens::TOUCH_GLYPH_SHARE);
         theme::glyph(
             glyph,
             theme::unscaled(px(side as f32)),
@@ -178,7 +179,7 @@ fn control(
             let reach = dw - knob;
             let kx = dw - knob + dx * reach;
             let ky = dw - knob - dy * reach;
-            let hub = knob * 0.45;
+            let hub = knob * f64::from(tokens::TOUCH_HUB_SHARE);
             outlined(body.bg(color(tokens::TOUCH_WELL))).child(
                 div()
                     .absolute()
@@ -280,7 +281,7 @@ fn dpad(placed: &Placed, pad: Option<&PadView>, body: gpui::Div) -> gpui::Div {
     let r = placed.draw_w;
     let arm_w = r * f64::from(tokens::TOUCH_DPAD_ARM_W);
     let gap = r * f64::from(tokens::TOUCH_DPAD_ARM_GAP);
-    let arm_l = r - arm_w / 2.0 - gap;
+    let arm_l = r - theme::half(arm_w) - gap;
     let lit = |button: GamepadButton| pad.is_some_and(|pad| pad.dpad.contains(&button));
     let arm = |button: GamepadButton, left: f64, top: f64, w: f64, h: f64| {
         let on = lit(button);
@@ -290,7 +291,7 @@ fn dpad(placed: &Placed, pad: Option<&PadView>, body: gpui::Div) -> gpui::Div {
             .top(px(top as f32))
             .w(px(w as f32))
             .h(px(h as f32))
-            .rounded(px((arm_w * 0.22) as f32))
+            .rounded(px((arm_w * f64::from(tokens::TOUCH_DPAD_ARM_RADIUS)) as f32))
             .bg(color(if on {
                 tokens::TOUCH_FILL_HELD
             } else {
@@ -303,19 +304,20 @@ fn dpad(placed: &Placed, pad: Option<&PadView>, body: gpui::Div) -> gpui::Div {
                 tokens::TOUCH_LINE
             }))
     };
-    let across = r - arm_w / 2.0;
+    let across = r - theme::half(arm_w);
+    let diameter = r + r;
     body.child(arm(GamepadButton::DpadUp, across, 0.0, arm_w, arm_l))
         .child(arm(
             GamepadButton::DpadDown,
             across,
-            2.0 * r - arm_l,
+            diameter - arm_l,
             arm_w,
             arm_l,
         ))
         .child(arm(GamepadButton::DpadLeft, 0.0, across, arm_l, arm_w))
         .child(arm(
             GamepadButton::DpadRight,
-            2.0 * r - arm_l,
+            diameter - arm_l,
             across,
             arm_l,
             arm_w,

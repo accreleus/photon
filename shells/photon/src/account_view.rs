@@ -3,18 +3,17 @@
 //! `shadow-sm`, `r-panel`), and a dialog over the page. A child module of `screens`, a pure
 //! function of the [`Account`] props; every rule is the model's (`model::account`).
 
-use crate::theme::Elevation as _;
 use std::rc::Rc;
 
 use gpui::{div, prelude::*, AnyElement, App, FontWeight, SharedString};
 use gpui_ui_kit::{Button, Input};
 
 use super::game_view::panel_control;
-use super::kit::{self, At, DeviceRow, Plain, ServerRow};
+use super::kit::{self, At, DeviceRow, NoticeTone, Plain, Segment, ServerRow};
 use super::library_view::{control, ringed};
 use super::Ui;
 use crate::model::account::{
-    Account, AccountLayout, Block, Btn, Card, Dialog, Field, Item, Opt, StorageRow, Switch, Tone,
+    Account, AccountLayout, Block, Btn, Card, Dialog, Field, Item, StorageRow, Switch, Tone,
 };
 use crate::theme::PointerHover as _;
 use crate::theme::{self, color, len, metrics, text_len, tokens};
@@ -90,7 +89,7 @@ fn split_sections(account: &Account, ui: &Ui, cx: &mut App) -> AnyElement {
         theme::with_ring_room_across(
             section_scroll(account, false, ui, cx)
                 .flex_none()
-                .w(len(metrics::ACCOUNT_NAV_W + 2.0 * theme::ring_room())),
+                .w(len(metrics::ACCOUNT_NAV_W + theme::ring_room_both())),
         )
         .into_any_element()
     } else {
@@ -218,16 +217,9 @@ fn section_row(
 
 /// The section's card: its head, then each block.
 fn card(card: &Card, ui: &Ui, cx: &mut App) -> gpui::Div {
-    let mut body = div()
+    let mut body = kit::surface(kit::SurfaceLevel::Panel)
         .max_w(len(metrics::ACCOUNT_CARD_MAX_W))
-        .bg(color(tokens::SURF_PANEL))
-        .border_1()
-        .border_color(color(tokens::LINE))
-        .rounded(len(tokens::R_PANEL))
-        .elevation_sm()
         .p(len(tokens::CARD_PAD))
-        .flex()
-        .flex_col()
         .gap(len(tokens::S4))
         .child(
             div()
@@ -277,26 +269,16 @@ fn status_note(
     ui: &Ui,
     cx: &mut App,
 ) -> AnyElement {
-    use gpui_ui_kit::accessibility::apply_native_accessibility;
-    use gpui_ui_kit::{AccessibilityExt as _, AccessibilityNode, AriaLive, AriaProps, AriaRole};
     let card = card.to_lowercase().replace(' ', "-");
     let id = SharedString::from(format!("account.status.{card}.{index}"));
-    let props = if tone == Tone::Error {
-        AriaProps::with_role(AriaRole::Alert).live(AriaLive::Assertive)
-    } else {
-        AriaProps::with_role(AriaRole::Status).live(AriaLive::Polite)
-    };
-    cx.register_accessible(AccessibilityNode {
-        element_id: id.clone().into(),
-        label: text.to_owned().into(),
-        props: props.clone(),
-    });
-    let note = div()
-        .id(id)
-        .text_size(text_len(tokens::T_SM))
-        .text_color(color(tone_color(tone)))
-        .child(mixed(text, tone_color(tone), ui));
-    apply_native_accessibility(note, text.to_owned(), &props).into_any_element()
+    kit::status_notice(
+        id,
+        notice_tone(tone),
+        tone == Tone::Error,
+        text,
+        mixed(text, tone_color(tone), ui),
+        cx,
+    )
 }
 
 fn label_text(text: &str) -> gpui::Div {
@@ -314,13 +296,17 @@ fn hint_text(text: &str) -> gpui::Div {
         .child(text.to_owned())
 }
 
-fn tone_color(tone: Tone) -> u32 {
+fn notice_tone(tone: Tone) -> NoticeTone {
     match tone {
-        Tone::Muted => tokens::TEXT_2,
-        Tone::Warn => tokens::WARNING_TEXT,
-        Tone::Error => tokens::DANGER_TEXT,
-        Tone::Ok => tokens::SUCCESS_TEXT,
+        Tone::Muted => NoticeTone::Muted,
+        Tone::Warn => NoticeTone::Warning,
+        Tone::Error => NoticeTone::Danger,
+        Tone::Ok => NoticeTone::Success,
     }
+}
+
+fn tone_color(tone: Tone) -> u32 {
+    kit::notice_palette(notice_tone(tone)).ink
 }
 
 /// Words with their figures in the figure face (`theme::mixed`).
@@ -435,19 +421,16 @@ fn block_view(block: &Block, ui: &Ui, cx: &mut App) -> AnyElement {
             options,
             hint,
         } => {
-            let mut group = div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(len(tokens::S1))
-                .p(len(tokens::S1))
-                .rounded(len(tokens::R_PANEL))
-                .bg(color(tokens::SURF_INSET))
-                .border_1()
-                .border_color(color(tokens::GLASS_BORDER));
-            for opt in options {
-                group = group.child(segment(opt, ui, cx));
-            }
+            let segments: Vec<Segment<'_>> = options
+                .iter()
+                .map(|opt| Segment {
+                    id: &opt.id,
+                    label: &opt.label,
+                    selected: opt.selected,
+                    enabled: opt.enabled,
+                })
+                .collect();
+            let group = kit::segmented(&segments, None, false, ui, cx);
             div()
                 .flex()
                 .flex_col()
@@ -588,16 +571,7 @@ fn item_view(item: &Item, ui: &Ui, cx: &mut App) -> gpui::Div {
             .child(item.title.clone()),
     );
     for tag in &item.tags {
-        head = head.child(
-            div()
-                .px(len(tokens::S2))
-                .rounded(len(tokens::R_PILL))
-                .border_1()
-                .border_color(color(tokens::LINE_2))
-                .text_size(text_len(tokens::T_XS))
-                .text_color(color(tokens::TEXT_2))
-                .child(tag.clone()),
-        );
+        head = head.child(kit::outline_chip(tag.clone()));
     }
     let mut body = div()
         .pt(len(tokens::S3))
@@ -758,88 +732,21 @@ fn field_view(field: &Field, cycle: Option<&Rc<Vec<String>>>, ui: &Ui, cx: &mut 
         .child(wrap)
 }
 
-/// A switch row: the label, then the track (the HUD's switch, `theme::hud`).
+/// A switch row: the track, then the label (`kit::switch`).
 fn switch_view(switch: &Switch, ui: &Ui, cx: &mut App) -> gpui::Div {
-    use crate::theme::hud as m;
-    let knob_room = len(m::SWITCH_W - m::SWITCH_H);
-    let track = div()
-        .flex_none()
-        .w(len(m::SWITCH_W))
-        .h(len(m::SWITCH_H))
-        .rounded(len(tokens::R_PILL))
-        .p(len(m::SWITCH_PAD))
-        .bg(color(if switch.on {
-            tokens::PLAY_FILL
-        } else {
-            tokens::LINE_3
-        }))
-        .child(
-            div()
-                .when(switch.on, |knob| knob.ml(knob_room))
-                .size(len(m::SWITCH_KNOB))
-                .rounded(len(tokens::R_PILL))
-                .bg(color(if switch.on {
-                    tokens::PLAY_INK
-                } else {
-                    tokens::SURF_PANEL
-                })),
-        );
-    let body = div()
-        .flex()
-        .items_center()
-        .gap(len(tokens::S3))
-        .py(len(tokens::S1))
-        .px(len(tokens::S1))
-        .rounded(len(tokens::R_CONTROL))
-        .when(!switch.enabled, |row| {
-            row.opacity(metrics::DISABLED_OPACITY)
-        })
-        .child(track)
-        .child(
-            div()
-                .text_size(text_len(tokens::T_BASE))
-                .text_color(color(tokens::TEXT))
-                .child(switch.label.clone()),
-        );
     let label = format!("{}: {}", switch.label, if switch.on { "on" } else { "off" });
-    ringed(
-        &switch.id,
-        tokens::R_CONTROL,
+    kit::switch(
+        &kit::Switch {
+            id: &switch.id,
+            label: &switch.label,
+            subtitle: None,
+            a11y_label: &label,
+            on: switch.on,
+            enabled: switch.enabled,
+            layout: kit::SwitchLayout::Leading,
+        },
         ui,
-        control(&switch.id, &label, body, switch.on, switch.enabled, ui, cx),
-    )
-}
-
-/// One segment of a choice: the one selected look (§3.2) when chosen.
-fn segment(opt: &Opt, ui: &Ui, cx: &mut App) -> gpui::Div {
-    let body = div()
-        .px(len(tokens::S3))
-        .py(len(metrics::SEGMENT_PY))
-        .rounded(len(tokens::R_CONTROL))
-        .text_size(text_len(tokens::T_SM))
-        .font_weight(FontWeight::SEMIBOLD)
-        .whitespace_nowrap()
-        .flex()
-        .items_center()
-        .gap(len(tokens::S1))
-        .text_color(color(if opt.selected {
-            tokens::TEXT
-        } else {
-            tokens::TEXT_2
-        }))
-        .when(opt.selected, |s| {
-            s.bg(color(tokens::SURF_CONTROL)).child("✓")
-        })
-        .when(!opt.selected && opt.enabled, |s| {
-            s.hover_pointer(|style| style.text_color(color(tokens::TEXT)))
-        })
-        .when(!opt.enabled, |s| s.opacity(metrics::DISABLED_OPACITY))
-        .child(opt.label.clone());
-    ringed(
-        &opt.id,
-        tokens::R_CONTROL,
-        ui,
-        control(&opt.id, &opt.label, body, opt.selected, opt.enabled, ui, cx),
+        cx,
     )
 }
 
@@ -920,9 +827,9 @@ fn button(b: &Btn, cycle: Option<&Rc<Vec<String>>>, ui: &Ui, cx: &mut App) -> ki
     }
 }
 
-/// The dialog over the page, if one is open: a scrim, and a level-2 panel with its title, words,
-/// field or list, and buttons. Modal: Tab stays inside it, Escape and B cancel it (the model's
-/// `go_back`), a click outside cancels it.
+/// The dialog over the page, if one is open: `kit::dialog` (a scrim, and a level-2 panel with its
+/// title, words, field or list, and buttons). Modal: Tab stays inside it via `cycle`, Escape and B
+/// cancel it (the model's `go_back`), a click outside cancels it.
 pub fn dialog(account: &Account, ui: &Ui, cx: &mut App) -> Option<AnyElement> {
     let dialog: &Dialog = account.dialog.as_ref()?;
     let cycle: Rc<Vec<String>> = Rc::new(
@@ -933,30 +840,9 @@ pub fn dialog(account: &Account, ui: &Ui, cx: &mut App) -> Option<AnyElement> {
             .map(|c| c.id)
             .collect(),
     );
-    // As wide as `account-dialog-w`, narrower where the window is (a phone below 440 points):
-    // the scrim keeps the page's side padding round it.
-    let mut panel = div()
-        .w_full()
-        .max_w(len(metrics::ACCOUNT_DIALOG_W))
-        .min_w_0()
-        .bg(color(tokens::SURF_RAISED))
-        .border_1()
-        .border_color(color(tokens::LINE_2))
-        .rounded(len(tokens::R_FEATURE))
-        .elevation_md()
-        .p(len(tokens::S6))
-        .flex()
-        .flex_col()
-        .gap(len(tokens::S4))
-        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(
-            theme::heading(dialog.title.clone())
-                .text_size(text_len(tokens::T_H3))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(color(tokens::TEXT)),
-        );
+    let mut content = div().flex().flex_col().gap(len(tokens::S4));
     for line in &dialog.body {
-        panel = panel.child(
+        content = content.child(
             div()
                 .text_size(text_len(tokens::T_BASE))
                 .text_color(color(tokens::TEXT_2))
@@ -964,7 +850,7 @@ pub fn dialog(account: &Account, ui: &Ui, cx: &mut App) -> Option<AnyElement> {
         );
     }
     if let Some(field) = &dialog.field {
-        panel = panel.child(field_view(field, Some(&cycle), ui, cx));
+        content = content.child(field_view(field, Some(&cycle), ui, cx));
     }
     if !dialog.list.is_empty() {
         let mut list = div()
@@ -1011,69 +897,32 @@ pub fn dialog(account: &Account, ui: &Ui, cx: &mut App) -> Option<AnyElement> {
                 .w_full(),
             );
         }
-        panel = panel.child(list);
+        content = content.child(list);
     }
     let mut foot = div().flex().flex_wrap().justify_end().gap(len(tokens::S3));
     for b in &dialog.buttons {
         foot = foot.child(button(b, Some(&cycle), ui, cx));
     }
-    panel = panel.child(foot);
-    // Never taller than its pane: a tall dialog (a long pick list, a phone held flat, the pane
-    // above a table's fold) scrolls inside it rather than spilling past the pane's edge.
-    let panel = panel
-        .id("account.dialog.panel")
-        .max_h_full()
-        .overflow_y_scroll();
     let cancel = dialog
         .buttons
         .first()
         .map(|b| b.id.clone())
         .unwrap_or_default();
     let outside = Rc::clone(&ui.actions.activate);
-    let safe = ui.chrome.safe_area;
-    let pad = len(theme::page_pad(ui.form));
-    // The pane the panel is centred in: the window, or half folded the card's side of the band
-    // (above it on a table, after it book-wise), so the panel never straddles the fold. The
-    // scrim still covers the whole window.
-    let pane = div()
-        .absolute()
-        .flex()
-        .items_center()
-        .justify_center()
-        .pl(pad + safe.left)
-        .pr(pad + safe.right)
-        .pt(safe.top)
-        .pb(safe.bottom);
     let pane = match account.layout {
-        AccountLayout::Across { fold_top, .. } => pane
-            .top_0()
-            .left_0()
-            .right_0()
-            .h(gpui::px(fold_top))
-            .pb(len(tokens::S4)),
-        AccountLayout::Beside { fold_right, .. } => pane
-            .top_0()
-            .bottom_0()
-            .left(gpui::px(fold_right))
-            .right_0()
-            .pl(len(tokens::S4)),
-        AccountLayout::Split | AccountLayout::List | AccountLayout::Card => {
-            pane.top_0().left_0().size_full()
-        }
+        AccountLayout::Across { fold_top, .. } => kit::DialogPane::Across { fold_top },
+        AccountLayout::Beside { fold_right, .. } => kit::DialogPane::Beside { fold_right },
+        AccountLayout::Split | AccountLayout::List | AccountLayout::Card => kit::DialogPane::Full,
     };
     Some(
-        div()
-            .id("account.dialog.scrim")
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .occlude()
-            .bg(color(tokens::MODAL_SCRIM))
-            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-                outside(&cancel, window, cx)
-            })
-            .child(pane.child(panel))
+        kit::dialog("account.dialog.panel", dialog.title.clone(), ui)
+            .scrim_id("account.dialog.scrim")
+            .size(kit::DialogSize::Sm)
+            .pane(pane)
+            .close_on_backdrop(true)
+            .on_close(Rc::new(move |window, cx| outside(&cancel, window, cx)))
+            .content(content)
+            .footer(foot)
             .into_any_element(),
     )
 }

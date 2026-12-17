@@ -33,20 +33,13 @@ const ROLE_READERS: &[(&str, &str)] = &[
 const DANGER_READERS: &[(&str, &str)] = &[
     // Token plumbing: the theme's status colours (error text, badge and alert fills).
     ("theme.rs", "kit_theme"),
-    // The account page's status tones (error text in a row).
-    ("account_view.rs", "tone_color"),
     // Launch-option verdict tones (dot, text) and the option notice: text, not a button.
     ("game_view.rs", "tone_color"),
     ("game_view.rs", "launch_options"),
     // The favourite heart on the game page: a toggle glyph, not a destructive action.
     ("game_view.rs", "hero"),
-    // The HUD's alert stripe and signal bars: status tones.
-    ("hud_view.rs", "alerts"),
+    // The HUD's signal bars: status tones.
     ("hud_view.rs", "signal"),
-    // The toast's danger variant: an alert card, its close is a neutral ×.
-    ("loader_view.rs", "toast"),
-    // The sign-in / form error box (`problem`): error text on a card.
-    ("screens.rs", "problem"),
 ];
 
 /// Files that may build a colour value from numbers rather than take a token.

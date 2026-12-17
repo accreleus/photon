@@ -78,11 +78,12 @@ fn alerts(alerts: &[Alert], at_bottom: bool, ui: &Ui, cx: &mut App) -> gpui::Sta
         .flex_col()
         .gap(len(tokens::S2));
     for alert in alerts {
-        let stripe = match alert.tone {
-            Tone::Success => tokens::SUCCESS,
-            Tone::Warning => tokens::WARNING,
-            Tone::Critical => tokens::DANGER,
+        let tone = match alert.tone {
+            Tone::Success => super::kit::NoticeTone::Success,
+            Tone::Warning => super::kit::NoticeTone::Warning,
+            Tone::Critical => super::kit::NoticeTone::Danger,
         };
+        let stripe = super::kit::notice_palette(tone).accent;
         let card = theme::glass(
             theme::GlassLevel::Hud,
             gpui::Corners::all(len(tokens::R_PANEL)),
@@ -403,27 +404,15 @@ fn docked(hud: &HudView, room: &super::SessionRoom, ui: &Ui, cx: &mut App) -> An
 /// The hint slot of a side dock: a refused change's notice (an alert, in the warning text) or the
 /// focused glyph's name, as a small glass label.
 fn hint_chip(text: SharedString, notice: bool) -> gpui::Stateful<gpui::Div> {
-    theme::glass(
-        theme::GlassLevel::Hud,
-        gpui::Corners::all(len(tokens::R_CONTROL)),
-    )
-    .id("hud-hint-chip")
-    // A refused change is an alert; the focused glyph's name is a plain label (VoiceOver already
-    // reads the focused button's name, so a status here would say it twice on every move).
-    .when(notice, |chip| chip.role(gpui::Role::Alert))
-    .mx(len(tokens::S2))
-    .px(len(tokens::S2))
-    .py(len(tokens::S1))
-    .max_w(len(m::SHELF_COL_W))
-    .text_size(text_len(tokens::T_XS))
-    .text_color(color(if notice {
-        tokens::WARNING_TEXT
-    } else {
-        tokens::TEXT
-    }))
-    // A press on it is its own, not the drag strip's or the picture's.
-    .block_mouse_except_scroll()
-    .child(text)
+    super::kit::glass_chip(text, notice.then_some(super::kit::NoticeTone::Warning))
+        .id("hud-hint-chip")
+        // A refused change is an alert; the focused glyph's name is a plain label (VoiceOver already
+        // reads the focused button's name, so a status here would say it twice on every move).
+        .when(notice, |chip| chip.role(gpui::Role::Alert))
+        .mx(len(tokens::S2))
+        .max_w(len(m::SHELF_COL_W))
+        // A press on it is its own, not the drag strip's or the picture's.
+        .block_mouse_except_scroll()
 }
 
 /// The beam's edge form (§1.1): a line of the beam along the HUD's screen-edge side, where it is
@@ -709,14 +698,7 @@ fn signal(signal: Signal) -> gpui::Stateful<gpui::Div> {
 
 /// The codec chip (`t-xs`, mono, on the control fill).
 fn chip(text: &'static str) -> gpui::Div {
-    theme::figure(text)
-        .whitespace_nowrap()
-        .px(len(tokens::S1))
-        .py(len(metrics::CHIP_PY))
-        .rounded(len(tokens::R_CONTROL))
-        .bg(color(tokens::SURF_CONTROL))
-        .text_size(text_len(tokens::T_XS))
-        .text_color(color(tokens::TEXT_2))
+    super::kit::readout_chip(text)
 }
 
 fn activate_owned(ui: &Ui, id: String) -> Cb {
@@ -736,15 +718,7 @@ struct Tip(SharedString);
 
 impl Render for Tip {
     fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-        theme::glass(
-            theme::GlassLevel::Hud,
-            gpui::Corners::all(len(tokens::R_CONTROL)),
-        )
-        .px(len(tokens::S2))
-        .py(len(tokens::S1))
-        .text_size(text_len(tokens::T_XS))
-        .text_color(color(tokens::TEXT))
-        .child(self.0.clone())
+        super::kit::glass_chip(self.0.clone(), None)
     }
 }
 
@@ -918,13 +892,7 @@ fn item_marked(
 /// A shelf control `id`, holding the shelf's scroll anchor while it has focus: a key or pad move
 /// onto it scrolls the shelf just far enough to show it (`view::reveal_hud`).
 fn anchored(id: &str, ui: &Ui, control: gpui::Div) -> gpui::Stateful<gpui::Div> {
-    let focused = ui.ring.focused.as_deref() == Some(id);
-    if focused {
-        ui.focus.hud_anchored.set(true);
-    }
-    control
-        .id(SharedString::from(format!("{id}.anchor")))
-        .anchor_scroll(focused.then(|| ui.focus.hud_anchor.clone()))
+    super::kit::hud_anchor(id, ui, control)
 }
 
 /// The actions the item set shows: capture, microphone, full screen, end session; each with its
@@ -1502,13 +1470,7 @@ fn column() -> gpui::Div {
 
 /// A glass panel inside the shelf (`.card` in the reference): an inset group of rows.
 fn card() -> gpui::Div {
-    div()
-        .flex()
-        .flex_col()
-        .rounded(len(tokens::R_PANEL))
-        .bg(color(tokens::GLASS_CONTROL))
-        .border_1()
-        .border_color(color(tokens::GLASS_BORDER))
+    super::kit::surface(super::kit::SurfaceLevel::GlassInset)
 }
 
 fn rule() -> gpui::Div {
@@ -1546,57 +1508,22 @@ fn switch_row(
     ui: &Ui,
     cx: &mut App,
 ) -> gpui::Stateful<gpui::Div> {
-    let knob_room = len(m::SWITCH_W - m::SWITCH_H);
-    let track = div()
-        .flex_none()
-        .w(len(m::SWITCH_W))
-        .h(len(m::SWITCH_H))
-        .rounded(len(tokens::R_PILL))
-        .p(len(m::SWITCH_PAD))
-        .bg(color(if on {
-            tokens::PLAY_FILL
-        } else {
-            tokens::SURF_CONTROL
-        }))
-        .child(
-            div()
-                .when(on, |knob| knob.ml(knob_room))
-                .size(len(m::SWITCH_KNOB))
-                .rounded(len(tokens::R_PILL))
-                .bg(color(if on { tokens::PLAY_INK } else { tokens::TEXT_2 })),
-        );
-    let body = div()
-        .px(len(tokens::S3))
-        .py(len(tokens::S1))
-        .flex()
-        .items_center()
-        .gap(len(tokens::S3))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(text_len(tokens::T_SM))
-                        .text_color(color(tokens::TEXT))
-                        .child(name),
-                )
-                .child(note(line).truncate()),
-        )
-        .child(track);
     anchored(
         id,
         ui,
-        ringed(
-            id,
-            tokens::R_PANEL,
+        super::kit::switch(
+            &super::kit::Switch {
+                id,
+                label: name,
+                subtitle: Some(line),
+                a11y_label: name,
+                on,
+                enabled,
+                layout: super::kit::SwitchLayout::TrailingRow,
+            },
             ui,
-            control(id, name, body, on, enabled, ui, cx),
-        )
-        .w_full(),
+            cx,
+        ),
     )
 }
 
@@ -1604,24 +1531,26 @@ fn switch_row(
 /// columns, and the server's verdict beside them). The lead holds the Simple/Detailed choice.
 fn stats(hud: &HudView, ui: &Ui, cx: &mut App) -> gpui::Div {
     let dock = hud.dock();
-    let segments = wrap_row()
-        .gap(len(tokens::S1))
-        .child(item(
-            elements::HUD_STATS_SIMPLE,
-            "Simple",
-            !hud.stats_detailed,
-            true,
-            ui,
-            cx,
-        ))
-        .child(item(
-            elements::HUD_STATS_DETAILED,
-            "Detailed",
-            hud.stats_detailed,
-            true,
-            ui,
-            cx,
-        ));
+    let segments = div().flex().child(super::kit::segmented(
+        &[
+            super::kit::Segment {
+                id: elements::HUD_STATS_SIMPLE,
+                label: "Simple",
+                selected: !hud.stats_detailed,
+                enabled: true,
+            },
+            super::kit::Segment {
+                id: elements::HUD_STATS_DETAILED,
+                label: "Detailed",
+                selected: hud.stats_detailed,
+                enabled: true,
+            },
+        ],
+        None,
+        true,
+        ui,
+        cx,
+    ));
     let mut lead = div().flex().flex_col().gap(len(tokens::S2)).child(segments);
     let verdict = match &hud.verdict {
         Some(verdict) => {
@@ -1737,13 +1666,7 @@ fn stats(hud: &HudView, ui: &Ui, cx: &mut App) -> gpui::Div {
         lead = lead.child(verdict);
         cards
     };
-    section_with(
-        beside(hud),
-        "Performance stats",
-        lead,
-        body,
-        !hud.stats_detailed,
-    )
+    section_with(beside(hud), "Performance stats", lead, body, true)
 }
 
 /// A card: its name, the figure now in its series' colour, and the last 44 seconds as a sparkline

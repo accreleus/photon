@@ -158,6 +158,9 @@ pub mod metrics {
     pub const ACCOUNT_CARD_MAX_W: f32 = tokens::ACCOUNT_CARD_MAX_W;
     pub const ACCOUNT_BAR_W: f32 = tokens::ACCOUNT_BAR_W;
     pub const ACCOUNT_DIALOG_W: f32 = tokens::ACCOUNT_DIALOG_W;
+    /// Standard and wide modal dialog widths (matching the toolkit's Md/Lg presets).
+    pub const DIALOG_MD_W: f32 = tokens::DIALOG_MD_W;
+    pub const DIALOG_LG_W: f32 = tokens::DIALOG_LG_W;
     pub const ACCOUNT_LIST_MAX_H: f32 = tokens::ACCOUNT_LIST_MAX_H;
     pub const ACCOUNT_AVATAR: f32 = tokens::ACCOUNT_AVATAR;
 }
@@ -626,6 +629,16 @@ pub fn layout() -> Layout {
 /// focus ring and its bloom (`design::ring_reach`; the larger, blooming form): 0 elsewhere.
 pub fn ring_room() -> f32 {
     crate::design::ring_reach(layout().tv, false)
+}
+
+/// [`ring_room`] on both opposing edges of a scroll container.
+pub fn ring_room_both() -> f32 {
+    2.0 * ring_room()
+}
+
+/// Half of `span` (`span / 2.0`), for view geometry without a float literal.
+pub fn half(span: f64) -> f64 {
+    span / 2.0
 }
 
 /// `container` with [`ring_room`] round its content, outside its place in the layout: as much

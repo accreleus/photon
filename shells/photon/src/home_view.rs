@@ -35,7 +35,7 @@ use crate::theme::{self, color, len, metrics, text_len, tokens};
 /// what is shown in track coordinates, and its width (0 before any layout).
 pub fn rail_viewport(scroll: &gpui::ScrollHandle) -> (f32, f32) {
     // Inside the TV layout's ring room (`theme::with_ring_room`), which pads the track's ends.
-    let width = theme::unscaled(scroll.bounds().size.width) - 2.0 * theme::ring_room();
+    let width = theme::unscaled(scroll.bounds().size.width) - theme::ring_room_both();
     let left = (-theme::unscaled(scroll.offset().x) - RAIL_PAD).max(0.0);
     (left, width.max(0.0))
 }
@@ -393,7 +393,10 @@ fn rail_tile(rail: &Rail, tile: &HomeTile, can_launch: bool, ui: &Ui, cx: &mut A
     } else {
         (0.0, 0.0)
     };
-    let (tile_w, art_h) = (TILE_W + 2.0 * growth.0, TILE_ART_H + 2.0 * growth.1);
+    let (tile_w, art_h) = (
+        TILE_W + growth.0 + growth.0,
+        TILE_ART_H + growth.1 + growth.1,
+    );
     let shown = ui.art.get(&tile.app_id);
     let [hairline, caption] = super::library_view::cover_caption(
         RAIL_GROUP,

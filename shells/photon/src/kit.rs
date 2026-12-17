@@ -31,6 +31,7 @@ use crate::elements;
 use crate::glyphs::Glyph;
 use crate::model::account;
 use crate::platform::keys::Os;
+use crate::theme::Elevation as _;
 use crate::theme::PointerHover as _;
 use crate::theme::{self, color, len, metrics, text_len, tokens};
 
@@ -805,15 +806,7 @@ impl gpui::Render for GlyphTip {
         _: &mut gpui::Window,
         _: &mut gpui::Context<Self>,
     ) -> impl gpui::IntoElement {
-        theme::glass(
-            theme::GlassLevel::Hud,
-            gpui::Corners::all(len(tokens::R_CONTROL)),
-        )
-        .px(len(tokens::S2))
-        .py(len(tokens::S1))
-        .text_size(text_len(tokens::T_XS))
-        .text_color(color(tokens::TEXT))
-        .child(self.0.clone())
+        glass_chip(self.0.clone(), None)
     }
 }
 
@@ -1136,6 +1129,831 @@ fn draw(
     // The toolkit's own buttons carried this context so a form's Return (`PhotonForm`) is left
     // to the focused button; the kit's do the same.
     ActionButton(ringed(element, tokens::R_MD, ui, pressed).key_context("ToolkitButton"))
+}
+
+// --- surfaces ------------------------------------------------------------------------------------
+
+/// Elevation/surface levels for cards and panels across the shell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SurfaceLevel {
+    /// Level 1 card (`account_view::card`): `surf-panel`, `line`, `r-panel`, `elevation_sm`.
+    Panel,
+    /// Level 2 raised panel (`kit::dialog`): `surf-raised`, `line-2`, `r-feature`, `elevation_md`.
+    Raised,
+    /// Level 2/3 feature card (`loader_view::failure`): `surf-raised`, `line-2`, `r-feature`,
+    /// `elevation_lg`.
+    Feature,
+    /// Inset control card over HUD glass (`hud_view::card`): `glass-control`, `glass-border`,
+    /// `r-panel`.
+    GlassInset,
+}
+
+/// A card/panel surface at `level`, built solely from design tokens.
+pub fn surface(level: SurfaceLevel) -> gpui::Div {
+    let base = gpui::div().flex().flex_col().border_1();
+    match level {
+        SurfaceLevel::Panel => base
+            .bg(color(tokens::SURF_PANEL))
+            .border_color(color(tokens::LINE))
+            .rounded(len(tokens::R_PANEL))
+            .elevation_sm(),
+        SurfaceLevel::Raised => base
+            .bg(color(tokens::SURF_RAISED))
+            .border_color(color(tokens::LINE_2))
+            .rounded(len(tokens::R_FEATURE))
+            .elevation_md(),
+        SurfaceLevel::Feature => base
+            .bg(color(tokens::SURF_RAISED))
+            .border_color(color(tokens::LINE_2))
+            .rounded(len(tokens::R_FEATURE))
+            .elevation_lg(),
+        SurfaceLevel::GlassInset => base
+            .bg(color(tokens::GLASS_CONTROL))
+            .border_color(color(tokens::GLASS_BORDER))
+            .rounded(len(tokens::R_PANEL)),
+    }
+}
+
+// --- switch --------------------------------------------------------------------------------------
+
+/// Where the toggle track sits relative to a [`switch`]'s label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwitchLayout {
+    /// Track first, then single-line `T_BASE` label, ringed at `R_CONTROL` (Account settings).
+    Leading,
+    /// `T_SM` title + `T_XS` subtitle first, then trailing track, full width, ringed at `R_PANEL`
+    /// (in-stream HUD shelf).
+    TrailingRow,
+}
+
+/// Specification for [`switch`].
+pub struct Switch<'a> {
+    pub id: &'a str,
+    pub label: &'a str,
+    pub subtitle: Option<&'a str>,
+    pub a11y_label: &'a str,
+    pub on: bool,
+    pub enabled: bool,
+    pub layout: SwitchLayout,
+}
+
+/// The one toggle switch control: on uses `PLAY_FILL`/`PLAY_INK`; off uses `LINE_3`/`SURF_PANEL`
+/// so the track holds contrast on both light (`SURF_PANEL` card) and dark (`SURF_PANEL` / HUD
+/// glass) surfaces. Wired through [`pressable`].
+pub fn switch(spec: &Switch<'_>, ui: &Ui, cx: &mut App) -> gpui::Div {
+    use crate::theme::hud as m;
+
+    let knob_room = len(m::SWITCH_W - m::SWITCH_H);
+    let track = gpui::div()
+        .flex_none()
+        .w(len(m::SWITCH_W))
+        .h(len(m::SWITCH_H))
+        .rounded(len(tokens::R_PILL))
+        .p(len(m::SWITCH_PAD))
+        .bg(color(if spec.on {
+            tokens::PLAY_FILL
+        } else {
+            tokens::LINE_3
+        }))
+        .child(
+            gpui::div()
+                .when(spec.on, |knob| knob.ml(knob_room))
+                .size(len(m::SWITCH_KNOB))
+                .rounded(len(tokens::R_PILL))
+                .bg(color(if spec.on {
+                    tokens::PLAY_INK
+                } else {
+                    tokens::SURF_PANEL
+                })),
+        );
+
+    let (body, radius, full_width) = match spec.layout {
+        SwitchLayout::Leading => (
+            gpui::div()
+                .flex()
+                .items_center()
+                .gap(len(tokens::S3))
+                .py(len(tokens::S1))
+                .px(len(tokens::S1))
+                .rounded(len(tokens::R_CONTROL))
+                .when(!spec.enabled, |row| row.opacity(metrics::DISABLED_OPACITY))
+                .child(track)
+                .child(
+                    gpui::div()
+                        .text_size(text_len(tokens::T_BASE))
+                        .text_color(color(tokens::TEXT))
+                        .child(spec.label.to_owned()),
+                ),
+            tokens::R_CONTROL,
+            false,
+        ),
+        SwitchLayout::TrailingRow => {
+            let text = gpui::div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(
+                    gpui::div()
+                        .truncate()
+                        .text_size(text_len(tokens::T_SM))
+                        .text_color(color(tokens::TEXT))
+                        .child(spec.label.to_owned()),
+                )
+                .children(spec.subtitle.map(|line| {
+                    gpui::div()
+                        .truncate()
+                        .text_size(text_len(tokens::T_XS))
+                        .text_color(color(tokens::TEXT_2))
+                        .child(line.to_owned())
+                }));
+            (
+                gpui::div()
+                    .px(len(tokens::S3))
+                    .py(len(tokens::S1))
+                    .flex()
+                    .items_center()
+                    .gap(len(tokens::S3))
+                    .when(!spec.enabled, |row| row.opacity(metrics::DISABLED_OPACITY))
+                    .child(text)
+                    .child(track),
+                tokens::R_PANEL,
+                true,
+            )
+        }
+    };
+
+    let id = SharedString::from(spec.id.to_owned());
+    let pressed = pressable(
+        gpui::div().child(body),
+        id.clone(),
+        PressA11y::button(spec.a11y_label.to_owned()).selected(spec.on),
+        Some(activate_cb(id, ui)),
+        PressPolicy::default()
+            .enabled(spec.enabled)
+            .enter(EnterPolicy::PlainOnly),
+        cx,
+    );
+    ringed(spec.id, radius, ui, pressed).when(full_width, |row| row.w_full())
+}
+
+// --- segmented control ---------------------------------------------------------------------------
+
+/// One option in a [`segmented`] control.
+pub struct Segment<'a> {
+    pub id: &'a str,
+    pub label: &'a str,
+    pub selected: bool,
+    pub enabled: bool,
+}
+
+/// Wrap `control` in the HUD shelf's scroll anchor when `id` is the focused control, so a key or
+/// pad move onto it scrolls the shelf just far enough to show it.
+pub(super) fn hud_anchor(id: &str, ui: &Ui, control: gpui::Div) -> gpui::Stateful<gpui::Div> {
+    let focused = ui.ring.focused.as_deref() == Some(id);
+    if focused {
+        ui.focus.hud_anchored.set(true);
+    }
+    control
+        .id(SharedString::from(format!("{id}.anchor")))
+        .anchor_scroll(focused.then(|| ui.focus.hud_anchor.clone()))
+}
+
+/// The one segmented control: a row of mutually exclusive options in one `SURF_INSET` container
+/// with `GLASS_BORDER` hairline and the selected look (`SURF_CONTROL` fill + `✓` mark).
+///
+/// - `label`: optional inline leading caption (`T_XS`, `TEXT_3`, used by Library).
+/// - `anchor_hud`: attach the HUD shelf's scroll anchor to each segment (used by HUD Stats).
+pub fn segmented(
+    segments: &[Segment<'_>],
+    label: Option<&'static str>,
+    anchor_hud: bool,
+    ui: &Ui,
+    cx: &mut App,
+) -> gpui::Div {
+    let mut group = gpui::div()
+        .flex()
+        .flex_wrap()
+        .when(label.is_some(), |g| g.flex_initial().min_w_0())
+        .items_center()
+        .gap(len(tokens::S1))
+        .p(len(tokens::S1))
+        .rounded(len(tokens::R_PANEL))
+        .bg(color(tokens::SURF_INSET))
+        .border_1()
+        .border_color(color(tokens::GLASS_BORDER));
+
+    let (pad_x, pad_y) = if anchor_hud {
+        (tokens::S2, tokens::S1)
+    } else {
+        (tokens::S3, metrics::SEGMENT_PY)
+    };
+    for seg in segments {
+        let body = gpui::div()
+            .px(len(pad_x))
+            .py(len(pad_y))
+            .rounded(len(tokens::R_CONTROL))
+            .text_size(text_len(tokens::T_SM))
+            .font_weight(FontWeight::SEMIBOLD)
+            .whitespace_nowrap()
+            .flex()
+            .items_center()
+            .gap(len(tokens::S1))
+            .text_color(color(if seg.selected {
+                tokens::TEXT
+            } else {
+                tokens::TEXT_2
+            }))
+            .when(seg.selected, |s| {
+                s.bg(color(tokens::SURF_CONTROL)).child("✓")
+            })
+            .when(!seg.selected && seg.enabled, |s| {
+                s.hover_pointer(|style| style.text_color(color(tokens::TEXT)))
+            })
+            .when(!seg.enabled, |s| s.opacity(metrics::DISABLED_OPACITY))
+            .child(seg.label.to_owned());
+        let id = SharedString::from(seg.id.to_owned());
+        let pressed = pressable(
+            gpui::div().child(body),
+            id.clone(),
+            PressA11y::button(seg.label.to_owned()).selected(seg.selected),
+            Some(activate_cb(id, ui)),
+            PressPolicy::default()
+                .enabled(seg.enabled)
+                .enter(EnterPolicy::PlainOnly),
+            cx,
+        );
+        let item = ringed(seg.id, tokens::R_CONTROL, ui, pressed);
+        group = if anchor_hud {
+            group.child(hud_anchor(seg.id, ui, item))
+        } else {
+            group.child(item)
+        };
+    }
+
+    match label {
+        Some(label) => gpui::div()
+            .flex()
+            .items_center()
+            .max_w_full()
+            .min_w_0()
+            .gap(len(tokens::S2))
+            .child(
+                gpui::div()
+                    .flex_none()
+                    .text_size(text_len(tokens::T_XS))
+                    .text_color(color(tokens::TEXT_3))
+                    .child(label),
+            )
+            .child(group),
+        None => group,
+    }
+}
+
+// --- chips ---------------------------------------------------------------------------------------
+
+/// The one interactive pill chip (e.g. a library genre filter): selected look (`SURF_CONTROL` +
+/// `LINE_3` + `✓`) when chosen, wired through [`pressable`].
+pub fn chip(id: &str, label: &str, selected: bool, ui: &Ui, cx: &mut App) -> gpui::Div {
+    let body = gpui::div()
+        .flex()
+        .items_center()
+        .gap(len(tokens::S1))
+        .px(len(tokens::S3))
+        .py(len(tokens::S1))
+        .rounded(len(tokens::R_PILL))
+        .border_1()
+        .text_size(text_len(tokens::T_SM))
+        .font_weight(FontWeight::SEMIBOLD)
+        .whitespace_nowrap()
+        .when(selected, |chip| {
+            chip.bg(color(tokens::SURF_CONTROL))
+                .border_color(color(tokens::LINE_3))
+                .text_color(color(tokens::TEXT))
+                .child("✓")
+        })
+        .when(!selected, |chip| {
+            chip.border_color(color(tokens::LINE_2))
+                .text_color(color(tokens::TEXT_2))
+                .hover_pointer(|style| style.text_color(color(tokens::TEXT)))
+        })
+        .child(label.to_owned());
+    let shared_id = SharedString::from(id.to_owned());
+    let pressed = pressable(
+        gpui::div().child(body),
+        shared_id.clone(),
+        PressA11y::button(label.to_owned()).selected(selected),
+        Some(activate_cb(shared_id, ui)),
+        PressPolicy::default().enter(EnterPolicy::PlainOnly),
+        cx,
+    );
+    ringed(id, tokens::R_PILL.min(metrics::SEGMENT_RADIUS), ui, pressed)
+}
+
+/// Compact monospace readout chip (e.g. the HUD bar's codec badge). Non-interactive.
+pub fn readout_chip(text: impl Into<SharedString>) -> gpui::Div {
+    theme::figure(text)
+        .whitespace_nowrap()
+        .px(len(tokens::S1))
+        .py(len(metrics::CHIP_PY))
+        .rounded(len(tokens::R_CONTROL))
+        .bg(color(tokens::SURF_CONTROL))
+        .text_size(text_len(tokens::T_XS))
+        .text_color(color(tokens::TEXT_2))
+}
+
+/// Compact HUD glass label chip (side-dock hint chip and HUD tooltips). Non-interactive.
+pub fn glass_chip(text: impl Into<SharedString>, tone: Option<NoticeTone>) -> gpui::Div {
+    let ink = tone.map_or(tokens::TEXT, |t| notice_palette(t).ink);
+    theme::glass(
+        theme::GlassLevel::Hud,
+        gpui::Corners::all(len(tokens::R_CONTROL)),
+    )
+    .px(len(tokens::S2))
+    .py(len(tokens::S1))
+    .text_size(text_len(tokens::T_XS))
+    .text_color(color(ink))
+    .child(text.into())
+}
+
+/// Compact outlined pill tag (e.g. Account device/session badges). Non-interactive.
+pub fn outline_chip(text: impl Into<SharedString>) -> gpui::Div {
+    gpui::div()
+        .px(len(tokens::S2))
+        .rounded(len(tokens::R_PILL))
+        .border_1()
+        .border_color(color(tokens::LINE_2))
+        .text_size(text_len(tokens::T_XS))
+        .text_color(color(tokens::TEXT_2))
+        .child(text.into())
+}
+
+// --- notices -------------------------------------------------------------------------------------
+
+/// Status tones shared across notices, banners, toasts, HUD alerts and inline status lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeTone {
+    Muted,
+    Info,
+    Success,
+    Warning,
+    Danger,
+}
+
+/// The design tokens for a [`NoticeTone`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoticePalette {
+    pub ink: u32,
+    pub bg: u32,
+    pub line: u32,
+    pub accent: u32,
+    pub assertive: bool,
+}
+
+/// The one mapping from a [`NoticeTone`] to its design tokens.
+pub const fn notice_palette(tone: NoticeTone) -> NoticePalette {
+    match tone {
+        NoticeTone::Muted => NoticePalette {
+            ink: tokens::TEXT_2,
+            bg: tokens::SURF_CONTROL,
+            line: tokens::LINE_2,
+            accent: tokens::TEXT_3,
+            assertive: false,
+        },
+        NoticeTone::Info => NoticePalette {
+            ink: tokens::INFO_TEXT,
+            bg: tokens::INFO_BG,
+            line: tokens::INFO_LINE,
+            accent: tokens::INFO,
+            assertive: false,
+        },
+        NoticeTone::Success => NoticePalette {
+            ink: tokens::SUCCESS_TEXT,
+            bg: tokens::SUCCESS_BG,
+            line: tokens::SUCCESS_LINE,
+            accent: tokens::SUCCESS,
+            assertive: false,
+        },
+        NoticeTone::Warning => NoticePalette {
+            ink: tokens::WARNING_TEXT,
+            bg: tokens::WARNING_BG,
+            line: tokens::WARNING_LINE,
+            accent: tokens::WARNING,
+            assertive: true,
+        },
+        NoticeTone::Danger => NoticePalette {
+            ink: tokens::DANGER_TEXT,
+            bg: tokens::DANGER_BG,
+            line: tokens::DANGER_LINE,
+            accent: tokens::DANGER,
+            assertive: true,
+        },
+    }
+}
+
+/// Register a live-region announcement in the toolkit accessibility tree (`Status`/`Polite` vs
+/// `Alert`/`Assertive`).
+pub fn announce(cx: &mut App, id: impl Into<gpui::ElementId>, label: String, polite: bool) {
+    use gpui_ui_kit::{AccessibilityExt as _, AccessibilityNode, AriaLive, AriaProps, AriaRole};
+    let props = if polite {
+        AriaProps::with_role(AriaRole::Status).live(AriaLive::Polite)
+    } else {
+        AriaProps::with_role(AriaRole::Alert).live(AriaLive::Assertive)
+    };
+    cx.register_accessible(AccessibilityNode {
+        element_id: id.into(),
+        label: label.into(),
+        props,
+    });
+}
+
+/// A bordered inline notice box in `tone` at `T_SM` (`screens::problem`, `screens::notice`).
+pub fn notice(tone: NoticeTone, message: impl Into<SharedString>) -> gpui::Div {
+    notice_sized(tone, message, tokens::T_SM)
+}
+
+/// A bordered inline notice box in `tone` at an explicit text-size token (e.g. `T_BASE`).
+pub fn notice_sized(tone: NoticeTone, message: impl Into<SharedString>, size: f32) -> gpui::Div {
+    let look = notice_palette(tone);
+    gpui::div()
+        .w_full()
+        .min_w_0()
+        .p(len(tokens::S3))
+        .rounded(len(tokens::R_SM))
+        .bg(color(look.bg))
+        .border_1()
+        .border_color(color(look.line))
+        .text_size(text_len(size))
+        .text_color(color(look.ink))
+        .child(message.into())
+}
+
+/// A titled inline notice banner with an icon, wrapping body and optional Close button
+/// (`screens::warning`). Drawn from design tokens directly (never the toolkit theme).
+pub fn notice_banner(
+    id: &'static str,
+    tone: NoticeTone,
+    title: &'static str,
+    message: impl Into<SharedString>,
+    on_close: Option<&'static str>,
+    ui: &Ui,
+    cx: &mut App,
+) -> gpui::Stateful<gpui::Div> {
+    use gpui_ui_kit::{AccessibilityExt as _, AccessibilityNode, AriaProps, AriaRole};
+
+    let look = notice_palette(tone);
+    let glyph = match tone {
+        NoticeTone::Warning | NoticeTone::Danger => "!",
+        NoticeTone::Success => "✓",
+        NoticeTone::Info | NoticeTone::Muted => "i",
+    };
+    cx.register_accessible(AccessibilityNode {
+        element_id: id.into(),
+        label: title.into(),
+        props: AriaProps::with_role(if look.assertive {
+            AriaRole::Alert
+        } else {
+            AriaRole::Status
+        }),
+    });
+    let mut banner = gpui::div()
+        .id(id)
+        .font_family(SharedString::from(tokens::FACE_BODY))
+        .flex()
+        .items_start()
+        .gap(len(tokens::S3))
+        .p(len(tokens::S4))
+        .bg(color(look.bg))
+        .border_1()
+        .border_color(color(look.line))
+        .rounded(len(tokens::R_CONTROL))
+        .child(
+            gpui::div()
+                .text_size(text_len(tokens::T_LG))
+                .text_color(color(look.accent))
+                .child(glyph),
+        )
+        .child(
+            gpui::div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(len(tokens::S1))
+                .child(
+                    gpui::div()
+                        .text_size(text_len(tokens::T_BASE))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(color(tokens::TEXT))
+                        .child(title),
+                )
+                .child(
+                    gpui::div()
+                        .text_size(text_len(tokens::T_BASE))
+                        .text_color(color(tokens::TEXT_2))
+                        .child(message.into()),
+                ),
+        );
+    if let Some(close_id) = on_close {
+        banner = banner.child(button(
+            Plain::new(close_id),
+            "Close",
+            Tone::Secondary,
+            ui,
+            cx,
+        ));
+    }
+    banner
+}
+
+/// An inline live-region status line (Account section status announcements: borderless text
+/// coloured by `tone`, registered in both the toolkit tree and native accessibility).
+pub fn status_notice(
+    id: SharedString,
+    tone: NoticeTone,
+    assertive: bool,
+    label: &str,
+    content: impl IntoElement,
+    cx: &mut App,
+) -> gpui::AnyElement {
+    use gpui_ui_kit::accessibility::apply_native_accessibility;
+    use gpui_ui_kit::{AccessibilityExt as _, AccessibilityNode, AriaLive, AriaProps, AriaRole};
+
+    let look = notice_palette(tone);
+    let props = if assertive {
+        AriaProps::with_role(AriaRole::Alert).live(AriaLive::Assertive)
+    } else {
+        AriaProps::with_role(AriaRole::Status).live(AriaLive::Polite)
+    };
+    cx.register_accessible(AccessibilityNode {
+        element_id: id.clone().into(),
+        label: label.to_owned().into(),
+        props: props.clone(),
+    });
+    let note = gpui::div()
+        .id(id)
+        .text_size(text_len(tokens::T_SM))
+        .text_color(color(look.ink))
+        .child(content);
+    apply_native_accessibility(note, label.to_owned(), &props).into_any_element()
+}
+
+// --- dialog --------------------------------------------------------------------------------------
+
+/// Width presets for [`Dialog`], each backed by a token in `design/photon.tokens.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DialogSize {
+    /// Account confirm / rename / picker dialogs (440 pt max).
+    Sm,
+    /// Standard confirmation dialogs such as remove server and Couch leave (480 pt max).
+    #[default]
+    Md,
+    /// Wide inspection dialogs such as certificate review (640 pt max).
+    Lg,
+}
+
+impl DialogSize {
+    fn max_width(self) -> f32 {
+        match self {
+            Self::Sm => metrics::ACCOUNT_DIALOG_W,
+            Self::Md => metrics::DIALOG_MD_W,
+            Self::Lg => metrics::DIALOG_LG_W,
+        }
+    }
+}
+
+/// Where the dialog panel centres inside its full-window scrim.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum DialogPane {
+    /// Whole window (default).
+    #[default]
+    Full,
+    /// Top half above a horizontal fold at `fold_top` window points.
+    Across { fold_top: f32 },
+    /// Trailing half past a vertical fold at `fold_right` window points.
+    Beside { fold_right: f32 },
+}
+
+/// The one modal dialog across Photon: `MODAL_SCRIM` backdrop (occluding), level-2 raised panel
+/// (`surface(SurfaceLevel::Raised)`), `T_H3` heading, scrollable when shorter than the viewport,
+/// and optional focus-trap / backdrop-dismiss wiring.
+///
+/// Implements `RenderOnce` so its `AriaRole::Dialog` `[modal]` registration happens at prepaint
+/// (after the buttons built into its content/footer), matching the committed `a11y-tree` order.
+#[derive(gpui::IntoElement)]
+pub struct Dialog {
+    id: gpui::ElementId,
+    scrim_id: Option<gpui::ElementId>,
+    title: SharedString,
+    size: DialogSize,
+    pane: DialogPane,
+    safe_area: gpui::Edges<gpui::Pixels>,
+    page_pad: f32,
+    content: Option<gpui::AnyElement>,
+    footer: Option<gpui::AnyElement>,
+    close_on_backdrop: bool,
+    focus_handle: Option<gpui::FocusHandle>,
+    restore_focus_to: Option<gpui::FocusHandle>,
+    trap_targets: Vec<gpui::FocusHandle>,
+    on_close: Option<Cb>,
+}
+
+/// Construct a [`Dialog`] sized and padded for `ui`.
+pub fn dialog(id: impl Into<gpui::ElementId>, title: impl Into<SharedString>, ui: &Ui) -> Dialog {
+    Dialog {
+        id: id.into(),
+        scrim_id: None,
+        title: title.into(),
+        size: DialogSize::default(),
+        pane: DialogPane::Full,
+        safe_area: ui.chrome.safe_area,
+        page_pad: theme::page_pad(ui.form),
+        content: None,
+        footer: None,
+        close_on_backdrop: false,
+        focus_handle: None,
+        restore_focus_to: None,
+        trap_targets: Vec::new(),
+        on_close: None,
+    }
+}
+
+impl Dialog {
+    pub fn scrim_id(mut self, id: impl Into<gpui::ElementId>) -> Self {
+        self.scrim_id = Some(id.into());
+        self
+    }
+
+    pub fn size(mut self, size: DialogSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    pub fn pane(mut self, pane: DialogPane) -> Self {
+        self.pane = pane;
+        self
+    }
+
+    pub fn content(mut self, element: impl IntoElement) -> Self {
+        self.content = Some(element.into_any_element());
+        self
+    }
+
+    pub fn footer(mut self, element: impl IntoElement) -> Self {
+        self.footer = Some(element.into_any_element());
+        self
+    }
+
+    pub fn close_on_backdrop(mut self, close: bool) -> Self {
+        self.close_on_backdrop = close;
+        self
+    }
+
+    pub fn focus_handle(mut self, handle: gpui::FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
+        self
+    }
+
+    pub fn restore_focus_to(mut self, handle: gpui::FocusHandle) -> Self {
+        self.restore_focus_to = Some(handle);
+        self
+    }
+
+    pub fn trap_targets(mut self, handles: impl IntoIterator<Item = gpui::FocusHandle>) -> Self {
+        self.trap_targets = handles.into_iter().collect();
+        self
+    }
+
+    pub fn on_close(mut self, handler: Cb) -> Self {
+        self.on_close = Some(handler);
+        self
+    }
+}
+
+impl gpui::RenderOnce for Dialog {
+    fn render(self, _window: &mut gpui::Window, cx: &mut App) -> impl IntoElement {
+        use gpui_ui_kit::{
+            AccessibilityExt as _, AccessibilityNode, AriaProps, AriaRole, AriaState,
+        };
+
+        cx.register_accessible(AccessibilityNode {
+            element_id: self.id.clone(),
+            label: self.title.clone(),
+            props: AriaProps::with_role(AriaRole::Dialog).state(AriaState::Modal),
+        });
+
+        let mut panel = surface(SurfaceLevel::Raised)
+            .w_full()
+            .max_w(len(self.size.max_width()))
+            .min_w_0()
+            .p(len(tokens::S6))
+            .gap(len(tokens::S4))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                theme::heading(self.title)
+                    .text_size(text_len(tokens::T_H3))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color(tokens::TEXT)),
+            );
+        if let Some(content) = self.content {
+            panel = panel.child(content);
+        }
+        if let Some(footer) = self.footer {
+            panel = panel.child(footer);
+        }
+        let mut panel = panel.id(self.id).max_h_full().overflow_y_scroll();
+
+        if let Some(handle) = self.focus_handle {
+            let trap_targets = self.trap_targets;
+            let on_close = self.on_close.clone();
+            let restore_focus_to = self.restore_focus_to.clone();
+            panel = panel.track_focus(&handle).focusable().on_key_down(
+                move |event: &gpui::KeyDownEvent, window, cx| {
+                    let key = event.keystroke.key.as_str();
+                    if key == "tab" {
+                        if !trap_targets.is_empty() {
+                            let current = trap_targets
+                                .iter()
+                                .position(|target| target.is_focused(window));
+                            if let Some(index) = gpui_ui_kit::FocusTrap::cycle_index(
+                                trap_targets.len(),
+                                current,
+                                event.keystroke.modifiers.shift,
+                            ) {
+                                window.focus(&trap_targets[index], cx);
+                            }
+                            cx.stop_propagation();
+                            return;
+                        }
+                        if handle.is_focused(window) {
+                            cx.stop_propagation();
+                            return;
+                        }
+                    }
+                    if key == "escape" && handle.is_focused(window) {
+                        if let Some(handler) = on_close.as_ref() {
+                            cx.stop_propagation();
+                            if let Some(ref restore) = restore_focus_to {
+                                window.focus(restore, cx);
+                            }
+                            handler(window, cx);
+                        }
+                    }
+                },
+            );
+        }
+
+        let safe = self.safe_area;
+        let pad = len(self.page_pad);
+        let pane = gpui::div()
+            .absolute()
+            .flex()
+            .items_center()
+            .justify_center()
+            .pl(pad + safe.left)
+            .pr(pad + safe.right)
+            .pt(safe.top)
+            .pb(safe.bottom);
+        let pane = match self.pane {
+            DialogPane::Across { fold_top } => pane
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(gpui::px(fold_top))
+                .pb(len(tokens::S4)),
+            DialogPane::Beside { fold_right } => pane
+                .top_0()
+                .bottom_0()
+                .left(gpui::px(fold_right))
+                .right_0()
+                .pl(len(tokens::S4)),
+            DialogPane::Full => pane.top_0().left_0().size_full(),
+        };
+
+        let mut scrim = gpui::div()
+            .id(self
+                .scrim_id
+                .unwrap_or_else(|| gpui::ElementId::Name("kit.dialog.scrim".into())))
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .bg(color(tokens::MODAL_SCRIM))
+            .on_scroll_wheel(|_, _, _| {});
+        if self.close_on_backdrop {
+            if let Some(handler) = self.on_close {
+                let restore = self.restore_focus_to;
+                scrim = scrim.on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                    if let Some(ref handle) = restore {
+                        window.focus(handle, cx);
+                    }
+                    handler(window, cx);
+                });
+            }
+        }
+        scrim.child(pane.child(panel))
+    }
 }
 
 #[cfg(test)]
