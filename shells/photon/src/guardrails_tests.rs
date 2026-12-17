@@ -276,9 +276,30 @@ fn danger_reads(_: &str, code: &[u8]) -> Vec<(usize, String)> {
         .collect();
     // `kit::notice_palette` hands out raw danger colour tokens when passed `NoticeTone::Danger`;
     // scan both so views cannot obtain a danger colour via the kit palette outside DANGER_READERS.
-    for at in word(code, "Danger") {
-        if before(code, at).ends_with(b"NoticeTone::") {
-            found.push((at, "NoticeTone::Danger".to_owned()));
+    // A file that names `NoticeTone` can also reach the variant through an import
+    // (`use kit::NoticeTone::{self, Danger}`, `use NoticeTone::*`) or an alias
+    // (`use kit::NoticeTone as T; T::Danger`), so in such a file a bare `Danger` or one behind
+    // an alias path counts too. Other enums' `X::Danger` (`SignalTone`, `ToastVariant`) do not.
+    if !word(code, "NoticeTone").is_empty() {
+        let mut paths = vec![b"NoticeTone::".to_vec()];
+        let text = String::from_utf8_lossy(code);
+        let mut rest = text.as_ref();
+        while let Some(i) = rest.find("NoticeTone as ") {
+            rest = &rest[i + "NoticeTone as ".len()..];
+            let alias: String = rest
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            if !alias.is_empty() {
+                paths.push(format!("{alias}::").into_bytes());
+            }
+        }
+        for at in word(code, "Danger") {
+            let head = before(code, at);
+            let aliased = paths.iter().any(|p| head.ends_with(p));
+            if aliased || !head.ends_with(b"::") {
+                found.push((at, "NoticeTone::Danger".to_owned()));
+            }
         }
     }
     for at in word(code, "notice_palette") {
@@ -507,6 +528,30 @@ fn views_do_not_construct_raw_toolkit_buttons() {
         "Draw buttons through `kit::action_button`, `kit::button`, or `kit::dismiss_button` so \
          colours and action roles cannot bypass the action kit.",
     );
+}
+
+/// `NoticeTone::Danger` is caught however a view imports or aliases it, and another enum's
+/// `Danger` variant is not.
+#[test]
+fn danger_scanner_sees_imported_and_aliased_notice_tone() {
+    let sample = r##"
+use kit::NoticeTone::{self, Danger};
+use kit::NoticeTone as T;
+fn view() {
+    let a = Danger;
+    let b = T::Danger;
+    let c = SignalTone::Danger;
+    let d = ToastVariant::Danger;
+}
+"##;
+    let code = code_only(sample);
+    let found: Vec<String> = danger_reads(sample, &code)
+        .into_iter()
+        .map(|(_, w)| w)
+        .collect();
+    assert_eq!(found, ["NoticeTone::Danger"; 3]);
+    let other = "fn v() { let c = SignalTone::Danger; let d = Danger; }";
+    assert!(danger_reads(other, &code_only(other)).is_empty());
 }
 
 /// The scanners find what they should in a sample, and skip comments, strings, `gpui::Role`,
