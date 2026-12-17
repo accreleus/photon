@@ -317,3 +317,678 @@ fn the_input_cards_own_group_says_its_title_and_description_once() {
         "no descriptor: the built-in line"
     );
 }
+
+fn described_json(doc: serde_json::Value) -> DescribedSettings {
+    DescribedSettings::Described(SettingsDescriptor::parse(&doc).unwrap())
+}
+
+const LANGUAGE_SAVE: &str = "account.described.region_input.region.language:save";
+
+#[test]
+fn server_options_are_used_verbatim_and_in_order_without_adding_client_options() {
+    let doc = serde_json::json!({
+        "revision": "opts-order",
+        "groups": [
+            {
+                "id": "region",
+                "title": "Region",
+                "fields": [
+                    {
+                        "id": "region.timezone",
+                        "resource": "region_input",
+                        "kind": "timezone",
+                        "label": "Time zone",
+                        "options": [
+                            { "value": "Asia/Tokyo", "label": "Tokyo Server Label" },
+                            { "value": "Europe/London", "label": "London Server Label" }
+                        ]
+                    },
+                    {
+                        "id": "region.language",
+                        "resource": "region_input",
+                        "kind": "choice",
+                        "label": "Language",
+                        "options": [
+                            { "value": "ja-JP", "label": "Japanese (Server)" },
+                            { "value": "fr-FR", "label": "French (Server)" },
+                            { "value": "en-GB", "label": "British (Server)" }
+                        ]
+                    },
+                    {
+                        "id": "region.region_format",
+                        "resource": "region_input",
+                        "kind": "choice",
+                        "label": "Format",
+                        "options": [
+                            { "value": "ja-JP", "label": "Japan Format" },
+                            { "value": "de-DE", "label": "Germany Format" },
+                            { "value": "fr-FR", "label": "France Format" },
+                            { "value": "en-AU", "label": "Australia Format" },
+                            { "value": "en-GB", "label": "UK Format" }
+                        ]
+                    }
+                ]
+            },
+            {
+                "id": "input",
+                "title": "Input",
+                "fields": [
+                    {
+                        "id": "input.match_cursor",
+                        "resource": "region_input",
+                        "kind": "choice",
+                        "label": "Cursor matching",
+                        "options": [
+                            { "value": "off", "label": "Never match" },
+                            { "value": "on", "label": "Always match" }
+                        ]
+                    }
+                ]
+            }
+        ]
+    });
+    let state = state_with(ready(described_json(doc)));
+
+    // Segmented choice (<= 4 server options): exact server order and labels, no client additions.
+    let region_page = card(&state, Section::Region);
+    let lang_opts: Vec<&str> = region_page
+        .card
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::Choice { label, options, .. } if label == "Language" => {
+                Some(options.iter().map(|o| o.label.as_str()).collect())
+            }
+            _ => None,
+        })
+        .expect("server language options as segmented choice");
+    assert_eq!(
+        lang_opts,
+        vec!["Japanese (Server)", "French (Server)", "British (Server)"]
+    );
+
+    // Picker (> 4 server options): exact server order and labels, no client additions.
+    let store = Store::new();
+    let (mut rig, _runtime) = playing_home_rig(&store, state.clone());
+    assert!(rig.model.navigate(Route::Account));
+    rig.model.activate(&Section::Region.id()).unwrap();
+    rig.model.activate(FORMAT).unwrap();
+    let dialog = account_of(&rig).dialog.expect("format picker");
+    let format_labels: Vec<&str> = dialog.list.iter().map(|o| o.label.as_str()).collect();
+    assert_eq!(
+        format_labels,
+        vec![
+            "Same as language",
+            "Japan Format",
+            "Germany Format",
+            "France Format",
+            "Australia Format",
+            "UK Format",
+        ]
+    );
+    rig.model.activate(account::PICK_CANCEL).unwrap();
+
+    // Timezone picker uses server options verbatim in server order (no TIMEZONES added).
+    rig.model.activate(TZ).unwrap();
+    let tz_dialog = account_of(&rig).dialog.expect("timezone picker");
+    let tz_labels: Vec<&str> = tz_dialog.list.iter().map(|o| o.label.as_str()).collect();
+    assert_eq!(
+        tz_labels,
+        vec![
+            "Install default (UTC)",
+            "Tokyo Server Label",
+            "London Server Label",
+        ]
+    );
+
+    // Match cursor uses server options verbatim when no outside value is saved ("auto" not added).
+    let mut unset_cursor = state.clone();
+    let mut region = region_value();
+    region.input.match_cursor = None;
+    unset_cursor.account.region_input = ready(region);
+    let input_page = card(&unset_cursor, Section::Input);
+    let cursor_opts: Vec<&str> = input_page
+        .card
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::Choice { label, options, .. } if label == "Cursor matching" => {
+                Some(options.iter().map(|o| o.label.as_str()).collect())
+            }
+            _ => None,
+        })
+        .expect("server match_cursor options");
+    assert_eq!(cursor_opts, vec!["Never match", "Always match"]);
+
+    // With "auto" saved outside the server options, Rule 6 preserves it at the end.
+    let saved_outside = card(&state, Section::Input);
+    let with_saved: Vec<&str> = saved_outside
+        .card
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::Choice { label, options, .. } if label == "Cursor matching" => {
+                Some(options.iter().map(|o| o.label.as_str()).collect())
+            }
+            _ => None,
+        })
+        .expect("server match_cursor options with saved outside value");
+    assert_eq!(with_saved, vec!["Never match", "Always match", "auto"]);
+}
+
+#[test]
+fn client_lists_are_fallback_when_server_sends_no_options_and_keyboard_stays_client_owned() {
+    let doc = serde_json::json!({
+        "revision": "no-opts",
+        "groups": [
+            {
+                "id": "region",
+                "title": "Region",
+                "fields": [
+                    { "id": "region.timezone", "resource": "region_input", "kind": "timezone", "label": "Timezone" },
+                    { "id": "region.language", "resource": "region_input", "kind": "choice", "label": "Language",
+                      "constraints": { "pattern": "^[a-z]{2,3}-[A-Z]{2}$" } },
+                    { "id": "region.region_format", "resource": "region_input", "kind": "choice", "label": "Region format",
+                      "constraints": { "pattern": "^[a-z]{2,3}-[A-Z]{2}$" } }
+                ]
+            },
+            {
+                "id": "input",
+                "title": "Input",
+                "fields": [
+                    { "id": "input.match_cursor", "resource": "region_input", "kind": "choice", "label": "Match cursor" },
+                    { "id": "input.keyboard", "resource": "region_input", "kind": "choice", "label": "Server keyboard",
+                      "options": [ { "value": "us", "label": "Server US" } ] }
+                ]
+            }
+        ]
+    });
+    let mut state = state_with(ready(described_json(doc)));
+    let mut region = region_value();
+    region.default_input.keyboard = Some(quasar_client_core::player::KeyboardLayout {
+        layout: "us".into(),
+        variant: String::new(),
+    });
+    state.account.region_input = ready(region);
+
+    let store = Store::new();
+    let (mut rig, _runtime) = playing_home_rig(&store, state.clone());
+    assert!(rig.model.navigate(Route::Account));
+    rig.model.activate(&Section::Region.id()).unwrap();
+
+    // Timezone falls back to TIMEZONES.
+    rig.model.activate(TZ).unwrap();
+    let tz_count = account_of(&rig).dialog.unwrap().list.len();
+    assert_eq!(tz_count, 1 + account::TIMEZONES.len());
+    rig.model.activate(account::PICK_CANCEL).unwrap();
+
+    // Language falls back to LANGUAGES.
+    rig.model.activate(LANGUAGE).unwrap();
+    let lang_count = account_of(&rig).dialog.unwrap().list.len();
+    assert_eq!(lang_count, 1 + account::LANGUAGES.len());
+    rig.model.activate(account::PICK_CANCEL).unwrap();
+
+    // Region format falls back to REGION_FORMATS.
+    rig.model.activate(FORMAT).unwrap();
+    let fmt_count = account_of(&rig).dialog.unwrap().list.len();
+    assert_eq!(fmt_count, 1 + account::REGION_FORMATS.len());
+    rig.model.activate(account::PICK_CANCEL).unwrap();
+
+    // Match cursor falls back to the client trio.
+    let input_page = card(&state, Section::Input);
+    let cursor_opts: Vec<&str> = input_page
+        .card
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::Choice { label, options, .. } if label == "Match cursor" => {
+                Some(options.iter().map(|o| o.label.as_str()).collect())
+            }
+            _ => None,
+        })
+        .expect("fallback match_cursor trio");
+    assert_eq!(cursor_opts, vec!["Auto", "Always on", "Off"]);
+
+    // `input.keyboard` is excluded by the contract: client keeps its own Layout/Variant pickers.
+    let ids = input_page.card_ids();
+    assert!(ids.contains(&account::INPUT_LAYOUT.to_owned()));
+    assert!(ids.contains(&account::INPUT_VARIANT.to_owned()));
+    assert!(!ids.iter().any(|id| id.contains("input.keyboard")));
+}
+
+#[test]
+fn unknown_server_option_values_are_shown_and_selectable() {
+    let doc = serde_json::json!({
+        "revision": "unknown-opts",
+        "groups": [
+            {
+                "id": "region",
+                "title": "Region",
+                "fields": [
+                    {
+                        "id": "region.timezone",
+                        "resource": "region_input",
+                        "kind": "timezone",
+                        "label": "Time zone",
+                        "options": [
+                            { "value": "Mars/Olympus", "label": "Olympus Mons" },
+                            { "value": "UTC", "label": "UTC" }
+                        ]
+                    },
+                    {
+                        "id": "region.language",
+                        "resource": "region_input",
+                        "kind": "choice",
+                        "label": "Language",
+                        "options": [
+                            { "value": "eo-XX", "label": "Esperanto" },
+                            { "value": "en-GB", "label": "English (UK)" }
+                        ]
+                    }
+                ]
+            },
+            {
+                "id": "input",
+                "title": "Input",
+                "fields": [
+                    {
+                        "id": "input.match_cursor",
+                        "resource": "region_input",
+                        "kind": "choice",
+                        "label": "Match cursor",
+                        "options": [
+                            { "value": "adaptive", "label": "Adaptive" },
+                            { "value": "off", "label": "Off" }
+                        ]
+                    }
+                ]
+            }
+        ]
+    });
+    let mut state = state_with(ready(described_json(doc)));
+    let mut region = region_value();
+    region.region.timezone = Some("Mars/Olympus".into());
+    region.region.language = Some("eo-XX".into());
+    region.input.match_cursor = Some(MatchCursor::Unknown("adaptive".into()));
+    state.account.region_input = ready(region);
+
+    // Saved unknown server option values render with the server's labels.
+    let region_page = card(&state, Section::Region);
+    let tz_shown = region_page
+        .card
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::Picker { id, value, .. } if id == TZ => Some(value.as_str()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(tz_shown, "Olympus Mons");
+
+    let lang_opts: Vec<(&str, bool)> = region_page
+        .card
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::Choice { label, options, .. } if label == "Language" => Some(
+                options
+                    .iter()
+                    .map(|o| (o.label.as_str(), o.selected))
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        lang_opts,
+        vec![("Esperanto", true), ("English (UK)", false)]
+    );
+
+    let input_page = card(&state, Section::Input);
+    let cursor_opts: Vec<(&str, bool)> = input_page
+        .card
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::Choice { label, options, .. } if label == "Match cursor" => Some(
+                options
+                    .iter()
+                    .map(|o| (o.label.as_str(), o.selected))
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(cursor_opts, vec![("Adaptive", true), ("Off", false)]);
+
+    // Picking an unknown server option value dispatches that exact value.
+    let mut start_state = state;
+    start_state.account.region_input = ready(region_value());
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, start_state);
+    assert!(rig.model.navigate(Route::Account));
+    rig.model.activate(&Section::Input.id()).unwrap();
+    rig.model.activate(&format!("{MATCH}:opt.0")).unwrap();
+    runtime.run_jobs();
+    assert!(
+        runtime
+            .player
+            .borrow()
+            .dispatched
+            .iter()
+            .any(|a| { a.contains("UpdateRegionInput") && a.contains(r#"Unknown("adaptive")"#) }),
+        "{:?}",
+        runtime.player.borrow().dispatched
+    );
+}
+
+fn text_descriptor() -> serde_json::Value {
+    serde_json::json!({
+        "revision": "text-edit-1",
+        "groups": [ {
+            "id": "region",
+            "title": "Region",
+            "fields": [
+                {
+                    "id": "region.language",
+                    "resource": "region_input",
+                    "kind": "text",
+                    "label": "Language tag",
+                    "help": "BCP-47 tag, e.g. en-GB.",
+                    "constraints": {
+                        "max_length": 6,
+                        "pattern": "^[a-z]{2,3}-[A-Z]{2}$"
+                    }
+                },
+                {
+                    "id": "region.region_format",
+                    "resource": "region_input",
+                    "kind": "text",
+                    "label": "Locked format",
+                    "read_only": true,
+                    "constraints": { "max_length": 10 }
+                }
+            ]
+        } ]
+    })
+}
+
+#[test]
+fn text_edit_dispatches_save_and_supports_clearing_and_read_only() {
+    let mut state = state_with(ready(described_json(text_descriptor())));
+    let mut region = region_value();
+    region.region.language = Some("en-GB".into());
+    region.region.region_format = Some("en-GB".into());
+    state.account.region_input = ready(region);
+
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, state);
+    assert!(rig.model.navigate(Route::Account));
+    rig.model.activate(&Section::Region.id()).unwrap();
+
+    // Editable text field renders as Block::Field (enabled), with a disabled Save button until edited.
+    let page = account_of(&rig);
+    let field = page
+        .card
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::Field { field, .. } if field.id == LANGUAGE => Some(field.clone()),
+            _ => None,
+        })
+        .expect("editable text field");
+    assert!(field.enabled);
+    assert_eq!(field.text, "en-GB");
+    assert_eq!(field.submit.as_deref(), Some(LANGUAGE_SAVE));
+
+    // Read-only text field is disabled and has no Save button.
+    let locked = page
+        .card
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::Field { field, .. } if field.id == FORMAT => Some(field.clone()),
+            _ => None,
+        })
+        .expect("read-only text field");
+    assert!(!locked.enabled);
+    assert_eq!(locked.submit, None);
+    assert!(!page.card_ids().contains(&format!("{FORMAT}:save")));
+
+    // Typing into read-only field is ignored.
+    rig.model.account_field_changed(FORMAT, "de-DE");
+    assert!(rig.model.activate(&format!("{FORMAT}:save")).is_err());
+
+    // Touch / iOS keyboard traits recognise the described text field.
+    assert_eq!(
+        crate::elements::keyboard_for(&rig.model.screen(), LANGUAGE),
+        Some(crate::elements::Keyboard::Text)
+    );
+
+    // Edit text and save: dispatches UpdateRegionInput with the new value.
+    rig.model.account_field_changed(LANGUAGE, "fr-FR");
+    rig.model.activate(LANGUAGE_SAVE).unwrap();
+    runtime.run_jobs();
+    rig.model.drain();
+    assert!(
+        runtime.player.borrow().dispatched.iter().any(|a| {
+            a.contains("UpdateRegionInput") && a.contains(r#"language: Some(Set("fr-FR"))"#)
+        }),
+        "{:?}",
+        runtime.player.borrow().dispatched
+    );
+
+    // Clearing the text field to empty dispatches Clear (null).
+    runtime.player.borrow_mut().dispatched.clear();
+    rig.model.account_field_changed(LANGUAGE, "");
+    rig.model.activate(LANGUAGE_SAVE).unwrap();
+    runtime.run_jobs();
+    rig.model.drain();
+    assert!(
+        runtime
+            .player
+            .borrow()
+            .dispatched
+            .iter()
+            .any(|a| { a.contains("UpdateRegionInput") && a.contains("language: Some(Clear)") }),
+        "{:?}",
+        runtime.player.borrow().dispatched
+    );
+}
+
+#[test]
+fn text_field_works_with_tv_on_screen_keyboard() {
+    use crate::model::keyboard::Input as KeyInput;
+
+    let mut state = state_with(ready(described_json(text_descriptor())));
+    let mut region = region_value();
+    region.region.language = Some("de-DE".into());
+    state.account.region_input = ready(region);
+
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, state);
+    assert!(rig.model.navigate(Route::Account));
+    rig.model.activate(&Section::Region.id()).unwrap();
+
+    // Controller A / TV Select opens the on-screen keyboard pre-filled with the saved value.
+    rig.model.pad_activate(LANGUAGE).unwrap();
+    let view = rig
+        .model
+        .keyboard_view()
+        .expect("keyboard opened on text field");
+    assert_eq!(view.field, LANGUAGE);
+    assert_eq!(view.shown, "de-DE");
+    assert!(!view.secure);
+
+    // Erase "DE" and replace with "AT" (so "de-AT"), then Done saves.
+    rig.model.keyboard_input(KeyInput::Back);
+    rig.model.keyboard_input(KeyInput::Back);
+    rig.model.keyboard_input(KeyInput::Char('A'));
+    rig.model.keyboard_input(KeyInput::Char('T'));
+    assert_eq!(rig.model.keyboard_view().unwrap().shown, "de-AT");
+    rig.model.keyboard_input(KeyInput::Done);
+    assert!(!rig.model.keyboard_open());
+
+    runtime.run_jobs();
+    rig.model.drain();
+    assert!(
+        runtime.player.borrow().dispatched.iter().any(|a| {
+            a.contains("UpdateRegionInput") && a.contains(r#"language: Some(Set("de-AT"))"#)
+        }),
+        "{:?}",
+        runtime.player.borrow().dispatched
+    );
+
+    // Invalid value submitted via keyboard Done shows constraint error and does not dispatch.
+    runtime.player.borrow_mut().dispatched.clear();
+    rig.model.pad_activate(LANGUAGE).unwrap();
+    rig.model.keyboard_input(KeyInput::Char('!'));
+    rig.model.keyboard_input(KeyInput::Done);
+    runtime.run_jobs();
+    assert!(
+        !runtime
+            .player
+            .borrow()
+            .dispatched
+            .iter()
+            .any(|a| a.contains("UpdateRegionInput")),
+        "invalid keyboard Done must not dispatch"
+    );
+    assert!(account_of(&rig).card.blocks.iter().any(|b| matches!(
+        b,
+        Block::Note {
+            tone: Tone::Error,
+            live: true,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn text_constraint_validation_blocks_invalid_saves_and_shows_error() {
+    let state = state_with(ready(described_json(text_descriptor())));
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, state);
+    assert!(rig.model.navigate(Route::Account));
+    rig.model.activate(&Section::Region.id()).unwrap();
+
+    let errors = |rig: &Rig| -> Vec<String> {
+        account_of(rig)
+            .card
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Note {
+                    text,
+                    tone: Tone::Error,
+                    live: true,
+                } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // Exceeding max_length (6 code points): refused locally, nothing dispatched.
+    rig.model.account_field_changed(LANGUAGE, "en-GBxx");
+    rig.model.activate(LANGUAGE_SAVE).unwrap();
+    runtime.run_jobs();
+    assert!(
+        !runtime
+            .player
+            .borrow()
+            .dispatched
+            .iter()
+            .any(|a| a.contains("UpdateRegionInput")),
+        "invalid length must not dispatch"
+    );
+    assert_eq!(errors(&rig), vec!["Use at most 6 characters."]);
+
+    // Pattern mismatch: refused locally, nothing dispatched.
+    rig.model.account_field_changed(LANGUAGE, "bad");
+    assert!(errors(&rig).is_empty(), "editing clears prior error");
+    rig.model.activate(LANGUAGE_SAVE).unwrap();
+    runtime.run_jobs();
+    assert!(
+        !runtime
+            .player
+            .borrow()
+            .dispatched
+            .iter()
+            .any(|a| a.contains("UpdateRegionInput")),
+        "pattern mismatch must not dispatch"
+    );
+    assert_eq!(
+        errors(&rig),
+        vec!["Value does not match the required format."]
+    );
+
+    // Fixing to a valid value clears the error and dispatches.
+    rig.model.account_field_changed(LANGUAGE, "en-GB");
+    rig.model.activate(LANGUAGE_SAVE).unwrap();
+    runtime.run_jobs();
+    assert!(runtime
+        .player
+        .borrow()
+        .dispatched
+        .iter()
+        .any(|a| a.contains("UpdateRegionInput") && a.contains(r#"language: Some(Set("en-GB"))"#)));
+}
+
+#[test]
+fn a_refused_text_save_keeps_the_value_and_shows_the_servers_message() {
+    let state = state_with(ready(described_json(text_descriptor())));
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, state);
+    assert!(rig.model.navigate(Route::Account));
+    rig.model.activate(&Section::Region.id()).unwrap();
+
+    rig.model.account_field_changed(LANGUAGE, "zz-ZZ");
+    rig.model.activate(LANGUAGE_SAVE).unwrap();
+
+    let server_msg = "locale zz-ZZ is not installed on this server";
+    {
+        let mut player = runtime.player.borrow_mut();
+        player.account.region_input.status = AccountStatus::Failed;
+        player.account.region_input.failure = Some(PlayerProblem {
+            retryable: false,
+            ..problem(ProblemKind::Control, server_msg)
+        });
+    }
+    runtime.run_jobs();
+    rig.model.drain();
+
+    // Attempted text stays in the field; section shows refusal with Details revealing the server's message.
+    let shown = account_of(&rig)
+        .card
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::Field { field, .. } if field.id == LANGUAGE => Some(field.text.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(shown, "zz-ZZ");
+    let (line, tone) = notice_of(&account_of(&rig)).expect("refusal status line");
+    assert_eq!(tone, Tone::Error);
+    assert!(
+        line.contains("Could not save your region settings."),
+        "{line}"
+    );
+
+    rig.model
+        .activate(&account::save_details_id(Section::Region))
+        .unwrap();
+    let notes: Vec<String> = account_of(&rig)
+        .card
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            Block::Note { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        notes.iter().any(|n| n.contains(server_msg)),
+        "expected server message under Details: {notes:?}"
+    );
+}

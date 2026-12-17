@@ -51,8 +51,13 @@ impl AppModel {
             super::account::PASSWORD_CURRENT => self.account.password.current.to_string(),
             super::account::PASSWORD_NEW => self.account.password.new.to_string(),
             super::account::PASSWORD_CONFIRM => self.account.password.confirm.to_string(),
-            // Every text field is named above; anything else holds nothing the model keeps.
-            _ => String::new(),
+            // Described `text` settings start from their current draft or saved value.
+            other => match super::account::described::parse_press(other) {
+                Some(super::account::described::Press::Main(binding)) => {
+                    self.described_text(binding)
+                }
+                _ => String::new(),
+            },
         })
     }
 
@@ -177,7 +182,13 @@ impl AppModel {
             elements::SIGN_IN_PASSWORD => self.sign_in(),
             // The palette's first result is selected: the d-pad walks the rows from here.
             elements::PALETTE_SEARCH => {}
-            _ => {}
+            other => {
+                if let Some(super::account::described::Press::Main(binding)) =
+                    super::account::described::parse_press(other)
+                {
+                    let _ = self.save_described_text(binding);
+                }
+            }
         }
     }
 

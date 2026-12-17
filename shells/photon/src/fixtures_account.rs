@@ -3,10 +3,11 @@
 //! of `fixtures`; every name and key here is made up.
 
 use quasar_client_core::player::{
-    AccountResource, AccountState, AccountStatus, DeviceRecord, InputSettings, KeyboardLayout,
-    LibraryState, MatchCursor, ProfilePreferences, ProfilesState, RecordLaunch, RegionInput,
-    RegionSettings, ServerSessionState, SessionRecord, StorageItem, StreamDescription,
-    UiPreferences, UserProfile,
+    AccountResource, AccountState, AccountStatus, DescribedSettings, DeviceRecord, FieldKind,
+    InputSettings, KeyboardLayout, LibraryState, MatchCursor, ProfilePreferences, ProfilesState,
+    RecordLaunch, RegionInput, RegionInputField, RegionSettings, ServerSessionState, SessionRecord,
+    SettingBinding, SettingsDescriptor, SettingsField, SettingsGroup, SettingsOption, StorageItem,
+    StreamDescription, UiPreferences, UserProfile,
 };
 use uuid::Uuid;
 
@@ -312,7 +313,103 @@ pub fn account_fixtures() -> Vec<Fixture> {
         account_frame(&on(Section::Devices)),
         Focused::Element("account.section.devices"),
     ));
+    // Amendment 109: an editable `text` setting and server-described `options` on Region.
+    out.push(fixture(
+        "account-described-text",
+        account_described_text_frame(),
+        Focused::Nothing,
+    ));
     out
+}
+
+/// Account › Region with a server-described editable `text` field and server-supplied `options`.
+fn account_described_text_frame() -> Screen {
+    let mut state = fake_account_state();
+    state.settings_descriptor = ready(DescribedSettings::Described(SettingsDescriptor {
+        revision: "fixture-text-1".into(),
+        groups: vec![SettingsGroup {
+            id: "region".into(),
+            title: "Region".into(),
+            description: Some("Used by your games from your next launch.".into()),
+            fields: vec![
+                SettingsField {
+                    binding: SettingBinding::RegionInput(RegionInputField::Timezone),
+                    kind: FieldKind::Timezone,
+                    label: "Time zone".into(),
+                    help: None,
+                    options: vec![
+                        SettingsOption {
+                            value: "Europe/London".into(),
+                            label: "London (Server)".into(),
+                        },
+                        SettingsOption {
+                            value: "Mars/Olympus".into(),
+                            label: "Olympus Mons".into(),
+                        },
+                    ],
+                    read_only: false,
+                },
+                SettingsField {
+                    binding: SettingBinding::RegionInput(RegionInputField::Language),
+                    kind: FieldKind::Text {
+                        pattern: Some("^[a-z]{2,3}-[A-Z]{2}$".into()),
+                        max_length: Some(12),
+                    },
+                    label: "Language tag".into(),
+                    help: Some("BCP-47 tag, e.g. en-GB.".into()),
+                    options: Vec::new(),
+                    read_only: false,
+                },
+                SettingsField {
+                    binding: SettingBinding::RegionInput(RegionInputField::RegionFormat),
+                    kind: FieldKind::Choice { pattern: None },
+                    label: "Region format".into(),
+                    help: Some("For dates, numbers and time.".into()),
+                    options: vec![
+                        SettingsOption {
+                            value: "en-GB".into(),
+                            label: "UK Format".into(),
+                        },
+                        SettingsOption {
+                            value: "eo-XX".into(),
+                            label: "Esperanto (Server)".into(),
+                        },
+                    ],
+                    read_only: false,
+                },
+            ],
+        }],
+    }));
+    let mut ui = on(Section::Region);
+    ui.set_text_draft(
+        SettingBinding::RegionInput(RegionInputField::Language),
+        "en-GB".into(),
+        None,
+    );
+    let library = LibraryState::Ready {
+        items: fake_items(),
+        loaded_at_unix_ms: NOW_MS,
+    };
+    let profiles = ProfilesState::Ready(fake_profiles());
+    let page = account_page(&AccountInput {
+        account: &state,
+        profiles: &profiles,
+        library: &library,
+        sessions: vec![fake_live_session()],
+        ui: &ui,
+        hud: crate::model::hud::HudPrefs::default(),
+        hud_notice: None,
+        swap_ab: false,
+        launch_fullscreen: true,
+        form: crate::device::Form::Mac,
+        couch: false,
+        now_ms: NOW_MS,
+        stream_live: false,
+        can_resume: true,
+        email: ACCOUNT.to_owned(),
+        audio: fixture_audio(),
+    });
+    frame(Route::Account, Page::Account(page))
 }
 
 /// The Account fixtures a form variant draws (`fixtures::form_variants`): the devices and

@@ -9,8 +9,9 @@
 //! over it), never from the descriptor, and every change becomes a typed `RegionInputPatch`.
 
 use super::{
-    name_of, note, sensitivity_step, show_sensitivity, switch_block, zone_label, Block, Btn,
-    ButtonKind, Opt, PickerRows, Section, Tone, LANGUAGES, REGION_FORMATS, TIMEZONES,
+    name_of, note, sensitivity_step, show_sensitivity, status_line, switch_block, zone_label,
+    Block, Btn, ButtonKind, Field, Opt, PickerRows, Section, TextDraft, Tone, LANGUAGES,
+    REGION_FORMATS, TIMEZONES,
 };
 use quasar_client_core::player::{
     BoundValue, FieldKind, FieldUpdate, RegionInput, RegionInputField, SettingBinding,
@@ -43,15 +44,22 @@ fn op_id(binding: SettingBinding, op: &str) -> String {
     format!("{}:{op}", field_id(binding))
 }
 
+/// The element id of a described text field's Save button.
+pub fn save_id(binding: SettingBinding) -> String {
+    op_id(binding, "save")
+}
+
 /// What a press on a described control asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Press {
-    /// A switch flips; a picker opens.
+    /// A switch flips; a picker opens; a text field's own id.
     Main(SettingBinding),
     Down(SettingBinding),
     Up(SettingBinding),
     /// The segmented control's option at this index of [`choices`].
     Option(SettingBinding, usize),
+    /// Save a described `text` field's draft.
+    Save(SettingBinding),
 }
 
 /// The press an element id names, or `None` when it is not a described control.
@@ -67,6 +75,7 @@ pub fn parse_press(id: &str) -> Option<Press> {
         None => Press::Main(binding),
         Some("down") => Press::Down(binding),
         Some("up") => Press::Up(binding),
+        Some("save") => Press::Save(binding),
         Some(op) => Press::Option(binding, op.strip_prefix("opt.")?.parse().ok()?),
     })
 }
@@ -88,9 +97,9 @@ pub fn section_of(descriptor: &SettingsDescriptor, binding: SettingBinding) -> S
         .map_or(Section::Input, |g| section_of_group(&g.id))
 }
 
-/// The client's own list for a field the server gives no options for (`choice` without
-/// `options`, or `timezone` without them).
-fn own_list(binding: SettingBinding) -> Vec<(String, String)> {
+/// The client's fallback list when the server descriptor sends no `options` for a `choice` or
+/// `timezone` field. Never mixed into server-supplied `options`.
+fn fallback_options(binding: SettingBinding) -> Vec<(String, String)> {
     let SettingBinding::RegionInput(field) = binding;
     let pairs = |list: &[(&str, &str)]| {
         list.iter()
@@ -115,16 +124,18 @@ fn saved_text(bound: &BoundValue) -> Option<&str> {
     bound.saved.as_ref().and_then(SettingValue::as_text)
 }
 
-/// The (value, label) pairs a choice or timezone field offers: the server's options, else the
-/// client's own list, with a saved value outside them kept at the end as itself (rule 6).
+/// The (value, label) pairs a choice or timezone field offers: the server's `options` verbatim
+/// (server order, labels and values, without dropping unknown values or adding client entries),
+/// falling back to [`fallback_options`] only when the server sent no options; a saved value
+/// outside them is kept at the end (rule 6).
 pub fn choices(field: &SettingsField, saved: Option<&str>) -> Vec<(String, String)> {
     let mut list: Vec<(String, String)> = if field.options.is_empty() {
-        own_list(field.binding)
+        fallback_options(field.binding)
     } else {
         field
-            .options_with(None)
-            .into_iter()
-            .map(|o| (o.value, o.label))
+            .options
+            .iter()
+            .map(|o| (o.value.clone(), o.label.clone()))
             .collect()
     };
     if let Some(saved) = saved {
@@ -211,6 +222,7 @@ fn number_fallback(min: f64, max: f64) -> f64 {
 pub fn group_blocks(
     group: &SettingsGroup,
     shown: Option<&RegionInput>,
+    drafts: &[(SettingBinding, TextDraft)],
     busy: bool,
     heading: bool,
 ) -> Vec<Block> {
@@ -224,7 +236,7 @@ pub fn group_blocks(
         blocks.push(note(description.clone(), Tone::Muted));
     }
     for field in &group.fields {
-        blocks.push(field_block(field, shown, busy));
+        blocks.extend(field_blocks(field, shown, drafts, busy));
     }
     blocks
 }
@@ -239,12 +251,17 @@ pub fn card_sub(group: &SettingsGroup) -> Option<&str> {
         .filter(|text| !text.is_empty())
 }
 
-fn field_block(field: &SettingsField, shown: Option<&RegionInput>, busy: bool) -> Block {
+fn field_blocks(
+    field: &SettingsField,
+    shown: Option<&RegionInput>,
+    drafts: &[(SettingBinding, TextDraft)],
+    busy: bool,
+) -> Vec<Block> {
     let bound = shown.map(|s| field.read(s)).unwrap_or_default();
     let enabled = !busy && shown.is_some() && !field.read_only;
     let binding = field.binding;
     match &field.kind {
-        FieldKind::Toggle => switch_block(
+        FieldKind::Toggle => vec![switch_block(
             &field_id(binding),
             &field.label,
             bound
@@ -253,20 +270,20 @@ fn field_block(field: &SettingsField, shown: Option<&RegionInput>, busy: bool) -
                 .unwrap_or(false),
             enabled,
             field.help.as_deref(),
-        ),
+        )],
         FieldKind::Number { min, max } => {
             let value = bound
                 .effective()
                 .and_then(SettingValue::as_number)
                 .unwrap_or_else(|| number_fallback(*min, *max));
-            Block::Stepper {
+            vec![Block::Stepper {
                 label: field.label.clone(),
                 value: show_number(binding, value),
                 down: Btn::new(op_id(binding, "down"), "Less", ButtonKind::Quiet)
                     .enabled(enabled && value > *min),
                 up: Btn::new(op_id(binding, "up"), "More", ButtonKind::Quiet)
                     .enabled(enabled && value < *max),
-            }
+            }]
         }
         FieldKind::Choice { .. } | FieldKind::Timezone => {
             let saved = saved_text(&bound);
@@ -274,7 +291,7 @@ fn field_block(field: &SettingsField, shown: Option<&RegionInput>, busy: bool) -
             let segmented = matches!(field.kind, FieldKind::Choice { .. })
                 && list.len() <= SEGMENTS
                 && !list.is_empty();
-            if segmented {
+            vec![if segmented {
                 let current = bound.effective().and_then(SettingValue::as_text);
                 Block::Choice {
                     label: field.label.clone(),
@@ -301,19 +318,39 @@ fn field_block(field: &SettingsField, shown: Option<&RegionInput>, busy: bool) -
                     enabled,
                     hint: field.help.clone(),
                 }
-            }
+            }]
         }
-        // No free-text entry on the Account page yet (only the password form types): the value
-        // is shown, and changed on another client.
-        FieldKind::Text { .. } => Block::Picker {
-            id: field_id(binding),
-            label: field.label.clone(),
-            value: saved_text(&bound)
-                .map(str::to_owned)
-                .unwrap_or_else(|| unset_label(field, &bound)),
-            enabled: false,
-            hint: field.help.clone(),
-        },
+        FieldKind::Text { .. } => {
+            let saved = saved_text(&bound);
+            let draft = drafts.iter().find(|(b, _)| *b == binding).map(|(_, d)| d);
+            let text = draft
+                .map(|d| d.value.clone())
+                .or_else(|| saved.map(str::to_owned))
+                .unwrap_or_default();
+            let dirty = text.as_str() != saved.unwrap_or("");
+            let mut blocks = vec![Block::Field {
+                field: Field {
+                    id: field_id(binding),
+                    label: field.label.clone(),
+                    placeholder: unset_label(field, &bound),
+                    text,
+                    secret: None,
+                    enabled,
+                    submit: (!field.read_only).then(|| save_id(binding)),
+                },
+                hint: field.help.clone(),
+            }];
+            if let Some(error) = draft.and_then(|d| d.error.as_ref()) {
+                blocks.push(status_line(error.clone(), Tone::Error));
+            }
+            if !field.read_only {
+                blocks.push(Block::Buttons {
+                    buttons: vec![Btn::new(save_id(binding), "Save", ButtonKind::Quiet)
+                        .enabled(enabled && dirty)],
+                });
+            }
+            blocks
+        }
     }
 }
 

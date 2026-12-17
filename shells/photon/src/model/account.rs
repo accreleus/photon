@@ -501,6 +501,9 @@ pub struct Field {
     /// A password field's text, never shown.
     pub secret: Option<Masked>,
     pub enabled: bool,
+    /// Element id activated when Return commits the field (described `text` settings).
+    #[cfg_attr(feature = "automation", serde(skip_serializing_if = "Option::is_none"))]
+    pub submit: Option<String>,
 }
 
 /// A row of a device list or a session list: a name, small tags, lines under it, a mono line,
@@ -1008,6 +1011,13 @@ pub struct Notice {
     pub text: String,
 }
 
+/// Unsaved text typed into a described `text` setting, and any client-side constraint error.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TextDraft {
+    pub value: String,
+    pub error: Option<String>,
+}
+
 /// The Account page's state on the model.
 #[derive(Debug, Default)]
 pub struct AccountUi {
@@ -1019,6 +1029,8 @@ pub struct AccountUi {
     /// The control a dialog was opened from: focus goes back to it.
     pub opener: Option<String>,
     pub password: PasswordDraft,
+    /// Draft text and client-side validation error per described `text` setting.
+    pub text_drafts: Vec<(SettingBinding, TextDraft)>,
     pub seq: u64,
     pub pending: Vec<Pending>,
     pub notices: Vec<Notice>,
@@ -1057,6 +1069,31 @@ impl AccountUi {
     /// The status line of `section`, if any.
     pub fn notice(&self, section: Section) -> Option<&Notice> {
         self.notices.iter().find(|n| n.section == section)
+    }
+
+    pub fn text_draft(&self, binding: SettingBinding) -> Option<&TextDraft> {
+        self.text_drafts
+            .iter()
+            .find(|(b, _)| *b == binding)
+            .map(|(_, draft)| draft)
+    }
+
+    pub fn set_text_draft(
+        &mut self,
+        binding: SettingBinding,
+        value: String,
+        error: Option<String>,
+    ) {
+        if let Some((_, draft)) = self.text_drafts.iter_mut().find(|(b, _)| *b == binding) {
+            draft.value = value;
+            draft.error = error;
+        } else {
+            self.text_drafts.push((binding, TextDraft { value, error }));
+        }
+    }
+
+    pub fn clear_text_draft(&mut self, binding: SettingBinding) {
+        self.text_drafts.retain(|(b, _)| *b != binding);
     }
 
     /// Say `text` on `section`'s status line (replacing its last).
@@ -1142,9 +1179,10 @@ pub fn apply_region(value: &RegionInput, patch: &RegionInputPatch) -> RegionInpu
     out
 }
 
-// --- lists (the web client's `lib/region/options.ts`, and a curated list of zones) -------------
+// --- fallback lists (used only when the settings descriptor sends no `options`, or for
+// `input.keyboard`, which amendment 109 excludes from the descriptor) --------------------------
 
-/// [language tag, name in that language].
+/// Fallback `[language tag, name in that language]` when the descriptor sends no `options`.
 pub const LANGUAGES: &[(&str, &str)] = &[
     ("en-GB", "English (UK)"),
     ("en-US", "English (US)"),
@@ -1162,7 +1200,7 @@ pub const LANGUAGES: &[(&str, &str)] = &[
     ("zh-CN", "简体中文"),
 ];
 
-/// [locale tag, name], for dates, numbers and time.
+/// Fallback `[locale tag, name]` when the descriptor sends no `options`.
 pub const REGION_FORMATS: &[(&str, &str)] = &[
     ("en-GB", "English (United Kingdom)"),
     ("en-US", "English (United States)"),
@@ -1249,8 +1287,8 @@ pub const KEYBOARDS: &[KeyboardOption] = &[
     },
 ];
 
-/// The zones offered (IANA names). The web client lists every zone with a world map; here a
-/// curated list covers each region's main zones, and a saved zone outside it shows as itself.
+/// Fallback IANA zones when the descriptor sends no `options`. A saved zone outside the list
+/// shows as itself.
 pub const TIMEZONES: &[&str] = &[
     "UTC",
     "Pacific/Honolulu",
@@ -1857,7 +1895,13 @@ fn region(input: &AccountInput) -> Vec<Block> {
     let busy = input.ui.unanswered(Section::Region);
     let descriptor = described::effective(input.account.described_settings());
     if let Some(group) = descriptor.group("region") {
-        blocks.extend(described::group_blocks(group, Some(&shown), busy, false));
+        blocks.extend(described::group_blocks(
+            group,
+            Some(&shown),
+            &input.ui.text_drafts,
+            busy,
+            false,
+        ));
     }
     blocks.extend(status(input, Section::Region, Some("Saved as you pick.")));
     blocks
@@ -1916,7 +1960,13 @@ fn input_section(input: &AccountInput) -> Vec<Block> {
     // and description (#41, `card_sub`); non-described controls and unknown groups follow under
     // their own headings.
     if let Some(group) = descriptor.group("input") {
-        blocks.extend(described::group_blocks(group, shown.as_ref(), busy, false));
+        blocks.extend(described::group_blocks(
+            group,
+            shown.as_ref(),
+            &input.ui.text_drafts,
+            busy,
+            false,
+        ));
     }
     if let Some(shown) = &shown {
         if let Some(install) = &shown.default_input.keyboard {
@@ -1969,7 +2019,12 @@ fn input_section(input: &AccountInput) -> Vec<Block> {
             )),
         ));
     }
-    blocks.extend(unknown_groups(Some(&descriptor), shown.as_ref(), busy));
+    blocks.extend(unknown_groups(
+        Some(&descriptor),
+        shown.as_ref(),
+        &input.ui.text_drafts,
+        busy,
+    ));
     blocks.extend(status(input, Section::Input, Some("Saved as you pick.")));
     blocks
 }
@@ -1979,13 +2034,14 @@ fn input_section(input: &AccountInput) -> Vec<Block> {
 fn unknown_groups(
     described: Option<&quasar_client_core::player::SettingsDescriptor>,
     shown: Option<&RegionInput>,
+    drafts: &[(SettingBinding, TextDraft)],
     busy: bool,
 ) -> Vec<Block> {
     described
         .into_iter()
         .flat_map(|d| &d.groups)
         .filter(|g| !described::KNOWN_GROUPS.contains(&g.id.as_str()))
-        .flat_map(|g| described::group_blocks(g, shown, busy, true))
+        .flat_map(|g| described::group_blocks(g, shown, drafts, busy, true))
         .collect()
 }
 
@@ -2423,6 +2479,7 @@ fn password(input: &AccountInput) -> Vec<Block> {
             text: String::new(),
             secret: Some(Masked::new(text)),
             enabled: !busy,
+            submit: None,
         },
         hint: None,
     };
@@ -2695,6 +2752,7 @@ fn dialog(input: &AccountInput) -> Option<Dialog> {
                 text: draft.clone(),
                 secret: None,
                 enabled: true,
+                submit: None,
             }),
             list: Vec::new(),
             buttons: vec![
