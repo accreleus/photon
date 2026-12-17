@@ -992,3 +992,315 @@ fn a_refused_text_save_keeps_the_value_and_shows_the_servers_message() {
         "expected server message under Details: {notes:?}"
     );
 }
+
+fn text_field_state(page: &account::Account, field_id: &str, save_id: &str) -> (String, bool) {
+    let text = page
+        .card
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::Field { field, .. } if field.id == field_id => Some(field.text.clone()),
+            _ => None,
+        })
+        .expect("described text field");
+    let save_enabled = page
+        .card
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::Buttons { buttons } => buttons
+                .iter()
+                .find(|btn| btn.id == save_id)
+                .map(|btn| btn.enabled),
+            _ => None,
+        })
+        .expect("described text Save button");
+    (text, save_enabled)
+}
+
+#[test]
+fn tv_keyboard_cancel_and_back_restore_opened_value_and_disable_save() {
+    use crate::model::keyboard::Input as KeyInput;
+
+    let mut state = state_with(ready(described_json(text_descriptor())));
+    let mut region = region_value();
+    region.region.language = Some("de-DE".into());
+    state.account.region_input = ready(region);
+
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, state);
+    assert!(rig.model.navigate(Route::Account));
+    rig.model.activate(&Section::Region.id()).unwrap();
+    assert_eq!(
+        text_field_state(&account_of(&rig), LANGUAGE, LANGUAGE_SAVE),
+        ("de-DE".into(), false)
+    );
+
+    // Cancel (Close) after typing restores the opened value and disables Save.
+    rig.model.pad_activate(LANGUAGE).unwrap();
+    rig.model.keyboard_input(KeyInput::Char('x'));
+    assert_eq!(
+        text_field_state(&account_of(&rig), LANGUAGE, LANGUAGE_SAVE),
+        ("de-DEx".into(), true)
+    );
+    rig.model.keyboard_input(KeyInput::Close);
+    assert!(!rig.model.keyboard_open());
+    assert_eq!(
+        text_field_state(&account_of(&rig), LANGUAGE, LANGUAGE_SAVE),
+        ("de-DE".into(), false),
+        "Cancel must restore the opened value and disable Save"
+    );
+
+    // Back past empty closes the keyboard, restores the opened value, and disables Save.
+    rig.model.pad_activate(LANGUAGE).unwrap();
+    for _ in 0..5 {
+        rig.model.keyboard_input(KeyInput::Back);
+    }
+    assert!(rig.model.keyboard_open());
+    assert_eq!(
+        text_field_state(&account_of(&rig), LANGUAGE, LANGUAGE_SAVE),
+        (String::new(), true)
+    );
+    rig.model.keyboard_input(KeyInput::Back);
+    assert!(!rig.model.keyboard_open());
+    assert_eq!(
+        text_field_state(&account_of(&rig), LANGUAGE, LANGUAGE_SAVE),
+        ("de-DE".into(), false),
+        "Back-to-close must restore the opened value and disable Save"
+    );
+
+    // When a draft already existed before opening the keyboard, Cancel restores that draft.
+    rig.model.account_field_changed(LANGUAGE, "fr-FR");
+    assert_eq!(
+        text_field_state(&account_of(&rig), LANGUAGE, LANGUAGE_SAVE),
+        ("fr-FR".into(), true)
+    );
+    rig.model.pad_activate(LANGUAGE).unwrap();
+    rig.model.keyboard_input(KeyInput::Char('z'));
+    rig.model.keyboard_input(KeyInput::Close);
+    assert_eq!(
+        text_field_state(&account_of(&rig), LANGUAGE, LANGUAGE_SAVE),
+        ("fr-FR".into(), true),
+        "Cancel must restore whatever value the field had when the keyboard opened"
+    );
+
+    runtime.run_jobs();
+    assert!(
+        !runtime
+            .player
+            .borrow()
+            .dispatched
+            .iter()
+            .any(|a| a.contains("UpdateRegionInput")),
+        "Cancel/Back must never dispatch a save"
+    );
+
+    // Unset field: Cancel restores empty and leaves Save disabled.
+    let empty_state = state_with(ready(described_json(text_descriptor())));
+    let (mut empty_rig, _) = playing_home_rig(&store, empty_state);
+    assert!(empty_rig.model.navigate(Route::Account));
+    empty_rig.model.activate(&Section::Region.id()).unwrap();
+    assert_eq!(
+        text_field_state(&account_of(&empty_rig), LANGUAGE, LANGUAGE_SAVE),
+        (String::new(), false)
+    );
+    empty_rig.model.pad_activate(LANGUAGE).unwrap();
+    empty_rig.model.keyboard_input(KeyInput::Char('a'));
+    assert_eq!(
+        text_field_state(&account_of(&empty_rig), LANGUAGE, LANGUAGE_SAVE),
+        ("a".into(), true)
+    );
+    empty_rig.model.keyboard_input(KeyInput::Close);
+    assert_eq!(
+        text_field_state(&account_of(&empty_rig), LANGUAGE, LANGUAGE_SAVE),
+        (String::new(), false)
+    );
+}
+
+#[test]
+fn tv_keyboard_done_while_save_in_flight_shows_refusal_on_status_line() {
+    use crate::model::keyboard::Input as KeyInput;
+
+    let state = state_with(ready(described_json(text_descriptor())));
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, state);
+    assert!(rig.model.navigate(Route::Account));
+
+    // Start an Input save and leave it in flight (do not run worker jobs yet).
+    rig.model.activate(&Section::Input.id()).unwrap();
+    rig.model.activate(RAW).unwrap();
+
+    // Switch to Region, type into the described text field via TV keyboard, and press Done.
+    rig.model.activate(&Section::Region.id()).unwrap();
+    rig.model.pad_activate(LANGUAGE).unwrap();
+    for ch in "fr-FR".chars() {
+        rig.model.keyboard_input(KeyInput::Char(ch));
+    }
+    rig.model.keyboard_input(KeyInput::Done);
+    assert!(!rig.model.keyboard_open());
+
+    let page = account_of(&rig);
+    let (line, tone) = notice_of(&page).expect("refusal must appear on Region status line");
+    assert_eq!(tone, Tone::Error);
+    assert!(
+        line.to_lowercase().contains("in flight"),
+        "expected in-flight refusal on status line, got {line:?}"
+    );
+    // The typed draft is kept so the user can retry once the in-flight save finishes.
+    assert_eq!(
+        text_field_state(&page, LANGUAGE, LANGUAGE_SAVE),
+        ("fr-FR".into(), true)
+    );
+
+    // Only the Input save runs; the refused text save was never queued.
+    runtime.run_jobs();
+    rig.model.drain();
+    assert!(
+        !runtime
+            .player
+            .borrow()
+            .dispatched
+            .iter()
+            .any(|a| a.contains("language: Some")),
+        "refused in-flight Done must not dispatch language update"
+    );
+}
+
+#[test]
+fn described_sections_with_editable_text_show_accurate_idle_copy_and_empty_fixture() {
+    let notes_of = |page: &account::Account| -> Vec<String> {
+        page.card
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Note { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // Default Region and Input (no text fields) keep "Saved as you pick.".
+    let default_region = notes_of(&card(&account_state(), Section::Region));
+    assert!(
+        default_region.iter().any(|n| n == "Saved as you pick."),
+        "{default_region:?}"
+    );
+    let default_input = notes_of(&card(&account_state(), Section::Input));
+    assert!(
+        default_input.iter().any(|n| n == "Saved as you pick."),
+        "{default_input:?}"
+    );
+
+    // Region with an editable text field + choices explains Save is used for text fields.
+    let text_state = state_with(ready(described_json(text_descriptor())));
+    let region_notes = notes_of(&card(&text_state, Section::Region));
+    assert!(
+        !region_notes.iter().any(|n| n == "Saved as you pick."),
+        "must not say Saved as you pick over an editable text field: {region_notes:?}"
+    );
+    assert!(
+        region_notes
+            .iter()
+            .any(|n| n == "Choices save as you pick; use Save for text fields."),
+        "{region_notes:?}"
+    );
+
+    // A read-only text field has no Save button, so the section keeps "Saved as you pick.".
+    let ro_doc = serde_json::json!({
+        "revision": "ro-only",
+        "groups": [ {
+            "id": "region",
+            "title": "Region",
+            "fields": [
+                {
+                    "id": "region.language",
+                    "resource": "region_input",
+                    "kind": "text",
+                    "label": "Locked language",
+                    "read_only": true
+                }
+            ]
+        } ]
+    });
+    let ro_notes = notes_of(&card(
+        &state_with(ready(described_json(ro_doc))),
+        Section::Region,
+    ));
+    assert!(
+        ro_notes.iter().any(|n| n == "Saved as you pick."),
+        "{ro_notes:?}"
+    );
+
+    // Region where every field is an editable text field says "Use Save for text fields.".
+    let all_text_doc = serde_json::json!({
+        "revision": "all-text",
+        "groups": [ {
+            "id": "region",
+            "title": "Region",
+            "fields": [
+                { "id": "region.timezone", "resource": "region_input", "kind": "text", "label": "Zone" },
+                { "id": "region.language", "resource": "region_input", "kind": "text", "label": "Lang" },
+                { "id": "region.region_format", "resource": "region_input", "kind": "text", "label": "Format" }
+            ]
+        } ]
+    });
+    let all_text_notes = notes_of(&card(
+        &state_with(ready(described_json(all_text_doc))),
+        Section::Region,
+    ));
+    assert!(
+        all_text_notes
+            .iter()
+            .any(|n| n == "Use Save for text fields."),
+        "{all_text_notes:?}"
+    );
+
+    // An unknown group hosted on Input holding an editable text field updates Input's idle line.
+    let unknown_text_doc = serde_json::json!({
+        "revision": "unknown-text",
+        "groups": [ {
+            "id": "locale_extra",
+            "title": "Locale",
+            "fields": [
+                { "id": "region.language", "resource": "region_input", "kind": "text", "label": "Tag" }
+            ]
+        } ]
+    });
+    let input_notes = notes_of(&card(
+        &state_with(ready(described_json(unknown_text_doc))),
+        Section::Input,
+    ));
+    assert!(
+        input_notes
+            .iter()
+            .any(|n| n == "Choices save as you pick; use Save for text fields."),
+        "{input_notes:?}"
+    );
+
+    // New empty-field fixture shows empty text, visible placeholder, and disabled Save.
+    let empty_fixture = crate::fixtures::all()
+        .into_iter()
+        .find(|f| f.name == "account-described-text-empty")
+        .expect("account-described-text-empty fixture");
+    let crate::screens::Screen::Frame(frame) = empty_fixture.screen else {
+        panic!("expected Frame");
+    };
+    let crate::screens::Page::Account(page) = frame.page else {
+        panic!("expected Account page");
+    };
+    let field = page
+        .card
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::Field { field, .. } if field.id == LANGUAGE => Some(field.clone()),
+            _ => None,
+        })
+        .expect("empty fixture text field");
+    assert_eq!(field.text, "");
+    assert_eq!(field.placeholder, "Install default (English (US))");
+    assert_eq!(
+        text_field_state(&page, LANGUAGE, LANGUAGE_SAVE),
+        (String::new(), false)
+    );
+}

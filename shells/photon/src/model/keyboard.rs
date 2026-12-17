@@ -111,6 +111,8 @@ pub enum Outcome {
 /// The keyboard open on one field. Its `Debug` gives the text's length only.
 pub struct Keyboard {
     field: Field,
+    /// The text the field held when the keyboard opened (wiped on drop).
+    initial: Zeroizing<String>,
     /// Wiped whenever it is replaced or dropped.
     text: Zeroizing<String>,
     row: usize,
@@ -136,6 +138,7 @@ impl Keyboard {
     pub fn open(field: Field, text: &str) -> Keyboard {
         Keyboard {
             field,
+            initial: Zeroizing::new(text.to_owned()),
             text: Zeroizing::new(text.to_owned()),
             row: 1,
             col: 0,
@@ -146,6 +149,11 @@ impl Keyboard {
 
     pub fn field(&self) -> &Field {
         &self.field
+    }
+
+    /// The text the field held when the keyboard opened (never logged).
+    pub fn initial(&self) -> &str {
+        &self.initial
     }
 
     /// The text as typed (for the field; never logged).

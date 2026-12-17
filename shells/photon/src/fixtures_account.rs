@@ -6,8 +6,8 @@ use quasar_client_core::player::{
     AccountResource, AccountState, AccountStatus, DescribedSettings, DeviceRecord, FieldKind,
     InputSettings, KeyboardLayout, LibraryState, MatchCursor, ProfilePreferences, ProfilesState,
     RecordLaunch, RegionInput, RegionInputField, RegionSettings, ServerSessionState, SessionRecord,
-    SettingBinding, SettingsDescriptor, SettingsField, SettingsGroup, SettingsOption, StorageItem,
-    StreamDescription, UiPreferences, UserProfile,
+    SettingBinding, SettingsDescriptor, SettingsField, SettingsGroup, SettingsOption,
+    SettingsPattern, StorageItem, StreamDescription, UiPreferences, UserProfile,
 };
 use uuid::Uuid;
 
@@ -313,17 +313,24 @@ pub fn account_fixtures() -> Vec<Fixture> {
         account_frame(&on(Section::Devices)),
         Focused::Element("account.section.devices"),
     ));
-    // Amendment 109: an editable `text` setting and server-described `options` on Region.
+    // Amendment 109: an editable `text` setting and server-described `options` on Region
+    // (populated draft with Save enabled, plus empty field with placeholder visible and Save
+    // disabled).
     out.push(fixture(
         "account-described-text",
-        account_described_text_frame(),
+        account_described_text_frame(Some("en-GB")),
+        Focused::Nothing,
+    ));
+    out.push(fixture(
+        "account-described-text-empty",
+        account_described_text_frame(None),
         Focused::Nothing,
     ));
     out
 }
 
 /// Account › Region with a server-described editable `text` field and server-supplied `options`.
-fn account_described_text_frame() -> Screen {
+fn account_described_text_frame(draft: Option<&str>) -> Screen {
     let mut state = fake_account_state();
     state.settings_descriptor = ready(DescribedSettings::Described(SettingsDescriptor {
         revision: "fixture-text-1".into(),
@@ -352,7 +359,7 @@ fn account_described_text_frame() -> Screen {
                 SettingsField {
                     binding: SettingBinding::RegionInput(RegionInputField::Language),
                     kind: FieldKind::Text {
-                        pattern: Some("^[a-z]{2,3}-[A-Z]{2}$".into()),
+                        pattern: SettingsPattern::compile("^[a-z]{2,3}-[A-Z]{2}$"),
                         max_length: Some(12),
                     },
                     label: "Language tag".into(),
@@ -381,11 +388,13 @@ fn account_described_text_frame() -> Screen {
         }],
     }));
     let mut ui = on(Section::Region);
-    ui.set_text_draft(
-        SettingBinding::RegionInput(RegionInputField::Language),
-        "en-GB".into(),
-        None,
-    );
+    if let Some(text) = draft {
+        ui.set_text_draft(
+            SettingBinding::RegionInput(RegionInputField::Language),
+            text.to_owned(),
+            None,
+        );
+    }
     let library = LibraryState::Ready {
         items: fake_items(),
         loaded_at_unix_ms: NOW_MS,

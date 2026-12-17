@@ -251,6 +251,33 @@ pub fn card_sub(group: &SettingsGroup) -> Option<&str> {
         .filter(|text| !text.is_empty())
 }
 
+/// Idle status copy for a section hosting `groups` (plus any built-in instant controls such as
+/// Keyboard or Gamepad). Sections holding an editable `text` field cannot claim every setting
+/// saves immediately on pick.
+pub fn idle_status<'a>(
+    groups: impl Iterator<Item = &'a SettingsGroup>,
+    has_builtin_instant: bool,
+) -> &'static str {
+    let mut has_editable_text = false;
+    let mut has_instant = has_builtin_instant;
+    for group in groups {
+        for field in &group.fields {
+            if field.read_only {
+                continue;
+            }
+            match field.kind {
+                FieldKind::Text { .. } => has_editable_text = true,
+                _ => has_instant = true,
+            }
+        }
+    }
+    match (has_editable_text, has_instant) {
+        (false, _) => "Saved as you pick.",
+        (true, true) => "Choices save as you pick; use Save for text fields.",
+        (true, false) => "Use Save for text fields.",
+    }
+}
+
 fn field_blocks(
     field: &SettingsField,
     shown: Option<&RegionInput>,

@@ -1903,7 +1903,8 @@ fn region(input: &AccountInput) -> Vec<Block> {
             false,
         ));
     }
-    blocks.extend(status(input, Section::Region, Some("Saved as you pick.")));
+    let idle = described::idle_status(descriptor.group("region").into_iter(), false);
+    blocks.extend(status(input, Section::Region, Some(idle)));
     blocks
 }
 
@@ -2025,7 +2026,16 @@ fn input_section(input: &AccountInput) -> Vec<Block> {
         &input.ui.text_drafts,
         busy,
     ));
-    blocks.extend(status(input, Section::Input, Some("Saved as you pick.")));
+    let input_groups = descriptor
+        .groups
+        .iter()
+        .filter(|g| g.id == "input" || !described::KNOWN_GROUPS.contains(&g.id.as_str()));
+    let has_builtin_instant = shown
+        .as_ref()
+        .is_some_and(|s| s.default_input.keyboard.is_some())
+        || input.form != crate::device::Form::Tv;
+    let idle = described::idle_status(input_groups, has_builtin_instant);
+    blocks.extend(status(input, Section::Input, Some(idle)));
     blocks
 }
 

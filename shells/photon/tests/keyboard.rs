@@ -11,13 +11,14 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 #![cfg(all(photon_macos, feature = "snapshots"))]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    px, size, AnyWindowHandle, App, AppContext as _, Context, FocusHandle, HeadlessAppContext,
-    IntoElement, Keystroke, Platform as _, Render, Window,
+    point, px, size, AnyWindowHandle, App, AppContext as _, Context, FocusHandle,
+    HeadlessAppContext, IntoElement, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    Platform as _, PlatformInput, Render, Window,
 };
 use gpui_ui_kit::Button;
 use photon::screens::{
@@ -46,6 +47,8 @@ struct Counts {
     remember: Rc<Cell<u32>>,
     confirm_remove: Rc<Cell<u32>>,
     cancel_remove: Rc<Cell<u32>>,
+    described_save: Rc<Cell<u32>>,
+    account_field_edits: Rc<RefCell<Vec<(String, String)>>>,
 }
 
 struct Rig {
@@ -93,10 +96,16 @@ fn rig(screen: Screen) -> Rig {
                     photon::elements::CERTIFICATE_TRUST => &pressed.trust,
                     photon::elements::REMOVE_CONFIRM => &pressed.confirm_remove,
                     photon::elements::REMOVE_CANCEL => &pressed.cancel_remove,
+                    DESCRIBED_LANGUAGE_SAVE => &pressed.described_save,
                     _ => return,
                 };
                 cell.set(cell.get() + 1);
             });
+            let edits = Rc::clone(&c.account_field_edits);
+            actions.account_field =
+                Rc::new(move |id: &str, text: &str, _: &mut Window, _: &mut App| {
+                    edits.borrow_mut().push((id.to_owned(), text.to_owned()));
+                });
             let remember = Rc::clone(&c.remember);
             actions.remember_changed = Rc::new(move |_, _, _| remember.set(remember.get() + 1));
             let focus = Focus::new(app);
@@ -121,7 +130,11 @@ fn rig(screen: Screen) -> Rig {
         focus,
         counts,
     };
+    rig.cx
+        .update_window(rig.window, |_, window, _| window.activate_window())
+        .unwrap();
     rig.draw();
+    rig.cx.run_until_parked();
     rig
 }
 
@@ -149,8 +162,8 @@ impl Rig {
                     window.dispatch_keystroke(keystroke, app);
                 })
                 .unwrap();
-            self.cx.run_until_parked();
             self.draw();
+            self.cx.run_until_parked();
         }
     }
 
@@ -164,6 +177,42 @@ impl Rig {
     fn button(&mut self, id: &'static str) -> FocusHandle {
         self.cx.update(|app| Button::focus_handle_for(id, app))
     }
+
+    fn blur(&mut self) {
+        self.cx
+            .update_window(self.window, |_, window, app| window.blur(app))
+            .unwrap();
+        self.draw();
+        self.cx.run_until_parked();
+    }
+
+    fn click_at(&mut self, x: f32, y: f32) {
+        let down = PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: point(px(x), px(y)),
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        });
+        self.cx
+            .update_window(self.window, |_, window, app| {
+                window.dispatch_event(down, app);
+            })
+            .unwrap();
+        self.draw();
+        self.cx.run_until_parked();
+    }
+}
+
+const DESCRIBED_LANGUAGE: &str = "account.described.region_input.region.language";
+const DESCRIBED_LANGUAGE_SAVE: &str = "account.described.region_input.region.language:save";
+
+fn described_text_screen() -> Screen {
+    photon::fixtures::all()
+        .into_iter()
+        .find(|fixture| fixture.name == "account-described-text")
+        .expect("account-described-text fixture")
+        .screen
 }
 
 fn entry() -> Screen {
@@ -399,6 +448,95 @@ fn cmd_q_quits_from_a_focused_field() {
     assert_eq!(rig.counts.submit_address.get(), 0, "Cmd-Q is not Return");
 }
 
+fn described_text_tab_does_not_save() {
+    let mut rig = rig(described_text_screen());
+    let field = rig.button(DESCRIBED_LANGUAGE);
+
+    rig.focus(&field);
+    rig.press("f r");
+    assert!(
+        !rig.counts.account_field_edits.borrow().is_empty(),
+        "typing updates the draft live"
+    );
+    assert_eq!(rig.counts.described_save.get(), 0);
+
+    rig.press("tab");
+    assert!(
+        !rig.focused(&field),
+        "Tab moves focus out of the text field"
+    );
+    assert_eq!(
+        rig.counts.described_save.get(),
+        0,
+        "Tab out of a described text field must not save"
+    );
+}
+
+fn described_text_blur_does_not_save() {
+    let mut rig = rig(described_text_screen());
+    let field = rig.button(DESCRIBED_LANGUAGE);
+
+    rig.focus(&field);
+    rig.press("d e");
+    assert_eq!(rig.counts.described_save.get(), 0);
+
+    rig.blur();
+    assert!(
+        !rig.focused(&field),
+        "blur removes focus from the text field"
+    );
+    assert_eq!(
+        rig.counts.described_save.get(),
+        0,
+        "blurring a described text field must not save"
+    );
+}
+
+fn described_text_outside_click_does_not_save() {
+    let mut rig = rig(described_text_screen());
+    let field = rig.button(DESCRIBED_LANGUAGE);
+
+    rig.focus(&field);
+    rig.press("e s");
+    assert_eq!(rig.counts.described_save.get(), 0);
+
+    // Mouse-down outside the input bounds triggers `input.rs`'s capture-phase `commit_edit`.
+    rig.click_at(5.0, 5.0);
+    assert_eq!(
+        rig.counts.described_save.get(),
+        0,
+        "an outside click must not save a described text field"
+    );
+}
+
+fn described_text_enter_dispatches_exactly_one_save() {
+    let mut rig = rig(described_text_screen());
+    let field = rig.button(DESCRIBED_LANGUAGE);
+
+    rig.focus(&field);
+    rig.press("f r");
+    assert_eq!(rig.counts.described_save.get(), 0);
+    rig.press("enter");
+    assert_eq!(
+        rig.counts.described_save.get(),
+        1,
+        "Enter in a described text field dispatches exactly one save"
+    );
+}
+
+fn described_text_save_button_saves() {
+    let mut rig = rig(described_text_screen());
+    let save = rig.button(DESCRIBED_LANGUAGE_SAVE);
+
+    rig.focus(&save);
+    rig.press("enter");
+    assert_eq!(
+        rig.counts.described_save.get(),
+        1,
+        "activating the Save button dispatches exactly one save"
+    );
+}
+
 const CASES: &[(&str, fn())] = &[
     (
         "tab_walks_the_add_server_form_and_shift_tab_walks_back",
@@ -436,6 +574,26 @@ const CASES: &[(&str, fn())] = &[
     (
         "tab_stays_inside_the_remove_dialog",
         tab_stays_inside_the_remove_dialog,
+    ),
+    (
+        "described_text_tab_does_not_save",
+        described_text_tab_does_not_save,
+    ),
+    (
+        "described_text_blur_does_not_save",
+        described_text_blur_does_not_save,
+    ),
+    (
+        "described_text_outside_click_does_not_save",
+        described_text_outside_click_does_not_save,
+    ),
+    (
+        "described_text_enter_dispatches_exactly_one_save",
+        described_text_enter_dispatches_exactly_one_save,
+    ),
+    (
+        "described_text_save_button_saves",
+        described_text_save_button_saves,
     ),
 ];
 

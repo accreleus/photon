@@ -699,8 +699,22 @@ impl AppModel {
             .unwrap_or_default()
     }
 
+    /// The Account section hosting the described field `binding`.
+    pub(super) fn described_section(&self, binding: SettingBinding) -> Section {
+        let Some(runtime) = self.runtime() else {
+            return self.account.section;
+        };
+        let state = runtime.snapshot().state;
+        let descriptor = account::described::effective(state.account.described_settings());
+        account::described::section_of(&descriptor, binding)
+    }
+
     /// Validate a described `text` field's draft against its descriptor constraints and save
     /// through the typed Region and Input update (or show the constraint error without sending).
+    ///
+    /// Submitting an empty string sends [`FieldUpdate::Clear`] (JSON `null`) so the field unsets
+    /// back to the install default rather than persisting `""`; submitting empty when no value is
+    /// saved is a no-op.
     pub(super) fn save_described_text(&mut self, binding: SettingBinding) -> Result<(), String> {
         let runtime = self.runtime().ok_or("no runtime")?;
         let state = runtime.snapshot().state;
