@@ -162,10 +162,12 @@ impl AppModel {
         }
     }
 
-    /// Close the keyboard (focus back on its field, or on to the next one), and on Done submit
-    /// the field's form where Return would: the address, the sign-in from its password.
+    /// Close the keyboard (focus back on its field, or on to the next one). For a described
+    /// `text` setting, Cancel/Back (`!done`) restores the value the field had when the keyboard
+    /// opened, while Done keeps and saves it (surfacing any refusal on the section status line).
+    /// Other fields keep their typed text on close and submit on Done where Return would.
     fn close_keyboard(&mut self, id: &str, done: bool) {
-        self.keyboard = None;
+        let keyboard = self.keyboard.take();
         let back = match id {
             elements::ADD_SERVER_ADDRESS => FocusTarget::Address,
             elements::SIGN_IN_EMAIL if done => FocusTarget::Password,
@@ -175,6 +177,14 @@ impl AppModel {
         };
         self.want_focus = Some(back);
         if !done {
+            if let Some(super::account::described::Press::Main(_)) =
+                super::account::described::parse_press(id)
+            {
+                if let Some(keyboard) = keyboard {
+                    let initial = Zeroizing::new(keyboard.initial().to_owned());
+                    self.account_field_changed(id, &initial);
+                }
+            }
             return;
         }
         match id {
@@ -186,7 +196,17 @@ impl AppModel {
                 if let Some(super::account::described::Press::Main(binding)) =
                     super::account::described::parse_press(other)
                 {
-                    let _ = self.save_described_text(binding);
+                    if let Err(reason) = self.save_described_text(binding) {
+                        let section = self.described_section(binding);
+                        let message = match reason.as_str() {
+                            "a save is still out" => {
+                                "Could not save: a save is already in flight.".to_owned()
+                            }
+                            _ => format!("Could not save: {reason}."),
+                        };
+                        self.account
+                            .say(section, super::account::Tone::Error, message);
+                    }
                 }
             }
         }

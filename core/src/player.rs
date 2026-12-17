@@ -95,7 +95,7 @@ pub use lifecycle::{SessionEndReason, SessionLifecycle, SwapRefusal};
 pub use settings::{
     BoundValue, DescribedSettings, DescriptorError, FieldKind, RegionInputField, SettingBinding,
     SettingValue, SettingsDescriptor, SettingsEditError, SettingsField, SettingsGroup,
-    SettingsOption,
+    SettingsOption, SettingsPattern,
 };
 pub use shell_rules::{
     can_start_sessions, AfterSignIn, HostHold, PacingArm, PacingKey, PlayerScreen, PresentPacing,

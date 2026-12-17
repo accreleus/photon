@@ -269,6 +269,64 @@ impl BoundValue {
 
 // --- the described model -------------------------------------------------------------------
 
+#[cfg(test)]
+thread_local! {
+    static PATTERN_COMPILES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A descriptor `pattern` compiled once at parse time (`control-api.md` §Settings descriptor:
+/// ECMAScript/RE2 common subset, whole-string match).
+///
+/// Equality compares the source pattern string so [`FieldKind`] keeps [`PartialEq`] and [`Clone`].
+#[derive(Clone)]
+pub struct SettingsPattern {
+    source: String,
+    regex: std::sync::Arc<regress::Regex>,
+}
+
+impl SettingsPattern {
+    /// Compile `pattern` to match the whole value. Empty or uncompilable patterns return `None`,
+    /// so the server's typed route stays the authority.
+    pub fn compile(pattern: &str) -> Option<Self> {
+        if pattern.is_empty() {
+            return None;
+        }
+        #[cfg(test)]
+        PATTERN_COMPILES.with(|count| count.set(count.get() + 1));
+        let regex = regress::Regex::new(&format!("^(?:{pattern})$")).ok()?;
+        Some(Self {
+            source: pattern.to_owned(),
+            regex: std::sync::Arc::new(regex),
+        })
+    }
+
+    /// The original descriptor pattern string.
+    pub fn as_str(&self) -> &str {
+        &self.source
+    }
+
+    /// Whether `value` matches the compiled whole-string pattern.
+    pub fn is_match(&self, value: &str) -> bool {
+        self.regex.find(value).is_some()
+    }
+}
+
+impl std::fmt::Debug for SettingsPattern {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("SettingsPattern")
+            .field(&self.source)
+            .finish()
+    }
+}
+
+impl PartialEq for SettingsPattern {
+    fn eq(&self, other: &Self) -> bool {
+        self.source == other.source
+    }
+}
+
+impl Eq for SettingsPattern {}
+
 /// The closed set of field kinds (amendment 109), with the constraints each one uses.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FieldKind {
@@ -276,10 +334,10 @@ pub enum FieldKind {
     Toggle,
     /// A string: picked from the field's options; without options, from the client's own list
     /// for that field, or typed and checked against `pattern`.
-    Choice { pattern: Option<String> },
+    Choice { pattern: Option<SettingsPattern> },
     /// A string, checked against `pattern` and `max_length` (Unicode code points).
     Text {
-        pattern: Option<String>,
+        pattern: Option<SettingsPattern>,
         max_length: Option<u64>,
     },
     /// A number between `min` and `max`, inclusive.
@@ -374,7 +432,9 @@ impl SettingsField {
 
     /// The typed edit that applies `update` to this field, checked against the field's kind and
     /// constraints (`min`/`max`, `max_length`, and `pattern` on `text` and `choice` without
-    /// `options`). The typed route stays the authority and its `400` is shown as that route's
+    /// `options`). [`FieldUpdate::Clear`] unsets the saved value (JSON `null`) to fall back to
+    /// the install default and therefore bypasses value constraints while still refusing
+    /// `read_only`. The typed route stays the authority and its `400` is shown as that route's
     /// error (rule 7).
     pub fn edit(
         &self,
@@ -388,7 +448,8 @@ impl SettingsField {
                 (FieldKind::Toggle, SettingValue::Bool(_))
                 | (FieldKind::Timezone, SettingValue::Text(_)) => {}
                 (FieldKind::Choice { pattern }, SettingValue::Text(t)) => {
-                    if self.options.is_empty() && !matches_pattern(pattern.as_deref(), t) {
+                    if self.options.is_empty() && pattern.as_ref().is_some_and(|re| !re.is_match(t))
+                    {
                         return Err(SettingsEditError::PatternMismatch);
                     }
                 }
@@ -407,7 +468,7 @@ impl SettingsField {
                     if max_length.is_some_and(|max| t.chars().count() as u64 > max) {
                         return Err(SettingsEditError::TooLong);
                     }
-                    if !matches_pattern(pattern.as_deref(), t) {
+                    if pattern.as_ref().is_some_and(|re| !re.is_match(t)) {
                         return Err(SettingsEditError::PatternMismatch);
                     }
                 }
@@ -712,23 +773,6 @@ fn display(object: &Map<String, Value>, key: &str, max: usize) -> Option<String>
         .map(str::to_owned)
 }
 
-/// Compile a descriptor `pattern` to match the whole value (`control-api.md` §Settings
-/// descriptor: ECMAScript/RE2 common subset). Empty or uncompilable patterns are treated as
-/// absent so the server's typed route stays the authority.
-fn compile_pattern(pattern: &str) -> Option<regress::Regex> {
-    if pattern.is_empty() {
-        return None;
-    }
-    regress::Regex::new(&format!("^(?:{pattern})$")).ok()
-}
-
-fn matches_pattern(pattern: Option<&str>, value: &str) -> bool {
-    let Some(pattern) = pattern else {
-        return true;
-    };
-    compile_pattern(pattern).is_none_or(|re| re.find(value).is_some())
-}
-
 fn parse_field(field: &Map<String, Value>) -> Option<SettingsField> {
     let binding =
         SettingBinding::parse(field.get("resource")?.as_str()?, field.get("id")?.as_str()?)?;
@@ -739,16 +783,19 @@ fn parse_field(field: &Map<String, Value>) -> Option<SettingsField> {
             .and_then(Value::as_f64)
             .filter(|n| n.is_finite())
     };
-    let pattern = constraints
-        .and_then(|c| c.get("pattern"))
-        .and_then(Value::as_str)
-        .filter(|p| compile_pattern(p).is_some())
-        .map(str::to_owned);
+    let compile_pattern = || {
+        constraints
+            .and_then(|c| c.get("pattern"))
+            .and_then(Value::as_str)
+            .and_then(SettingsPattern::compile)
+    };
     let kind = match field.get("kind")?.as_str()? {
         "toggle" => FieldKind::Toggle,
-        "choice" => FieldKind::Choice { pattern },
+        "choice" => FieldKind::Choice {
+            pattern: compile_pattern(),
+        },
         "text" => FieldKind::Text {
-            pattern,
+            pattern: compile_pattern(),
             max_length: constraints
                 .and_then(|c| c.get("max_length"))
                 .and_then(Value::as_u64)

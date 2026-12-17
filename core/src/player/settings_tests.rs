@@ -82,7 +82,7 @@ fn a_known_descriptor_reads_whole_in_the_servers_order() {
     assert_eq!(
         language.kind,
         FieldKind::Choice {
-            pattern: Some("^[a-z]{2,3}-[A-Z]{2}$".into())
+            pattern: SettingsPattern::compile("^[a-z]{2,3}-[A-Z]{2}$")
         }
     );
     assert!(language.options.is_empty(), "the client keeps its own list");
@@ -440,7 +440,7 @@ fn text_constraints_parse_and_validate_max_length_and_pattern() {
     assert_eq!(
         language.kind,
         FieldKind::Text {
-            pattern: Some("^[a-z]{2,3}-[A-Z]{2}$".into()),
+            pattern: SettingsPattern::compile("^[a-z]{2,3}-[A-Z]{2}$"),
             max_length: Some(6),
         }
     );
@@ -668,4 +668,61 @@ fn options_parse_preserves_server_order_labels_and_unknown_values() {
         None
     );
     assert_eq!(descriptor.group("input").unwrap().fields.len(), 1);
+}
+
+#[test]
+fn pattern_is_compiled_once_at_parse_and_reused_across_edits() {
+    let document = json!({
+        "revision": "compile-once",
+        "groups": [ {
+            "id": "region",
+            "title": "Region",
+            "fields": [
+                {
+                    "id": "region.language",
+                    "resource": "region_input",
+                    "kind": "text",
+                    "label": "Language tag",
+                    "constraints": { "pattern": "^[a-z]{2,3}-[A-Z]{2}$" }
+                },
+                {
+                    "id": "region.region_format",
+                    "resource": "region_input",
+                    "kind": "choice",
+                    "label": "Format",
+                    "constraints": { "pattern": "^[a-z]{2}-[A-Z]{2}$" }
+                }
+            ]
+        } ]
+    });
+    let before_parse = PATTERN_COMPILES.with(std::cell::Cell::get);
+    let descriptor = SettingsDescriptor::parse(&document).unwrap();
+    let after_parse = PATTERN_COMPILES.with(std::cell::Cell::get);
+    assert_eq!(
+        after_parse - before_parse,
+        2,
+        "each pattern compiles exactly once at parse time"
+    );
+
+    let fields = &descriptor.group("region").unwrap().fields;
+    let text_pattern = match &fields[0].kind {
+        FieldKind::Text {
+            pattern: Some(compiled),
+            ..
+        } => compiled,
+        other => panic!("expected compiled Text pattern, got {other:?}"),
+    };
+    assert_eq!(text_pattern.as_str(), "^[a-z]{2,3}-[A-Z]{2}$");
+    assert!(text_pattern.is_match("en-GB"));
+    assert!(!text_pattern.is_match("invalid"));
+
+    for sample in ["en-GB", "fr-FR", "bad", "de-DE", "nope"] {
+        let _ = fields[0].edit(FieldUpdate::Set(SettingValue::Text(sample.into())));
+        let _ = fields[1].edit(FieldUpdate::Set(SettingValue::Text(sample.into())));
+    }
+    let after_edits = PATTERN_COMPILES.with(std::cell::Cell::get);
+    assert_eq!(
+        after_edits, after_parse,
+        "checking edits must reuse the compiled regex without recompiling"
+    );
 }

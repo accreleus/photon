@@ -420,7 +420,7 @@ fn block_view(block: &Block, ui: &Ui, cx: &mut App) -> AnyElement {
             .flex()
             .flex_col()
             .gap(len(tokens::S1))
-            .child(field_view(field, ui, cx))
+            .child(field_view(field, None, ui, cx))
             .children(hint.as_deref().map(hint_text))
             .into_any_element(),
         Block::Switch { switch, hint } => div()
@@ -686,17 +686,19 @@ fn storage_row(row: &StorageRow, ui: &Ui) -> gpui::Div {
 }
 
 /// A labelled field: the kit's `Input` (masked for a password), reached by its element id.
-fn field_view(field: &Field, ui: &Ui, cx: &mut App) -> gpui::Div {
+fn field_view(field: &Field, cycle: Option<&Rc<Vec<String>>>, ui: &Ui, cx: &mut App) -> gpui::Div {
     let changed = Rc::clone(&ui.actions.account_field);
     let clear = Rc::clone(&ui.actions.account_field);
     let id = field.id.clone();
     let clear_id = field.id.clone();
+    let tab_id = field.id.clone();
+    let tab_cycle = cycle.cloned();
     let handle = Button::focus_handle_for(SharedString::from(field.id.clone()), cx).tab_stop(true);
     let value = match &field.secret {
         Some(secret) => secret.as_str().to_owned(),
         None => field.text.clone(),
     };
-    let mut input = Input::new(SharedString::from(field.id.clone()))
+    let input = Input::new(SharedString::from(field.id.clone()))
         .focus_handle(handle)
         .value(value)
         .placeholder(field.placeholder.clone())
@@ -705,29 +707,52 @@ fn field_view(field: &Field, ui: &Ui, cx: &mut App) -> gpui::Div {
         .disabled(!field.enabled)
         .select_all_on_ctrl(crate::screens::CTRL_SELECTS_ALL)
         .on_text_change(move |text, window, cx| changed(&id, text, window, cx));
-    if let Some(submit_id) = &field.submit {
-        let sync = Rc::clone(&ui.actions.account_field);
+    let mut wrap = div()
+        .key_context(super::TEXT_CONTEXT)
+        .on_action(move |_: &super::ClearSearch, window, cx| clear(&clear_id, "", window, cx))
+        // `gpui_ui_kit::Input` lets Tab bubble so the host advances focus (as `kit::pressable`
+        // does for every other control on the card / modal dialog).
+        .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
+            if event.keystroke.key.as_str() != "tab" {
+                return;
+            }
+            if let Some(cycle) = &tab_cycle {
+                let at = cycle.iter().position(|other| other == &tab_id).unwrap_or(0);
+                let count = cycle.len().max(1);
+                let next = if event.keystroke.modifiers.shift {
+                    (at + count - 1) % count
+                } else {
+                    (at + 1) % count
+                };
+                if let Some(next) = cycle.get(next) {
+                    let handle = Button::focus_handle_for(SharedString::from(next.clone()), cx);
+                    window.focus(&handle, cx);
+                }
+            } else if event.keystroke.modifiers.shift {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+            cx.stop_propagation();
+        })
+        .child(input);
+    // Enter-only submit (`PhotonForm`'s `Submit` key-context pattern, `screens.rs`): never wire
+    // the kit Input's `on_change`, which also fires on focus-out and outside mouse-down
+    // (`third_party/gpui_ui_kit/src/input.rs` `commit_edit`).
+    if let Some(submit_id) = field.submit.as_ref().filter(|_| field.enabled) {
         let activate = Rc::clone(&ui.actions.activate);
-        let field_id = field.id.clone();
         let submit_id = submit_id.clone();
-        input = input.on_change(move |text, window, cx| {
-            sync(&field_id, text, window, cx);
-            activate(&submit_id, window, cx);
-        });
+        wrap = div()
+            .key_context(super::FORM_CONTEXT)
+            .on_action(move |_: &super::Submit, window, cx| activate(&submit_id, window, cx))
+            .child(wrap);
     }
     div()
         .flex()
         .flex_col()
         .gap(len(tokens::S1))
         .child(label_text(&field.label))
-        .child(
-            div()
-                .key_context(super::TEXT_CONTEXT)
-                .on_action(move |_: &super::ClearSearch, window, cx| {
-                    clear(&clear_id, "", window, cx)
-                })
-                .child(input),
-        )
+        .child(wrap)
 }
 
 /// A switch row: the label, then the track (the HUD's switch, `theme::hud`).
@@ -936,7 +961,7 @@ pub fn dialog(account: &Account, ui: &Ui, cx: &mut App) -> Option<AnyElement> {
         );
     }
     if let Some(field) = &dialog.field {
-        panel = panel.child(field_view(field, ui, cx));
+        panel = panel.child(field_view(field, Some(&cycle), ui, cx));
     }
     if !dialog.list.is_empty() {
         let mut list = div()
