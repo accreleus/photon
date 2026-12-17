@@ -781,7 +781,7 @@ fn reveal_on_home(home: &crate::screens::Home, id: &str, focus: &Focus) {
         // (the focused row in one place, the page moving under it): revealed just enough, the
         // stage's kicker came to rest under the faded strip's label.
         let reveal = if tv && found.is_some() {
-            Some(span.top - strip).filter(|to| (to - top).abs() > 0.5)
+            Some(span.top - strip).filter(|to| (to - top).abs() > crate::theme::hud::SCROLL_SLACK)
         } else {
             Layout::reveal(span.top - strip, span.height, top, viewport - strip - below)
         };
@@ -797,7 +797,7 @@ fn reveal_on_home(home: &crate::screens::Home, id: &str, focus: &Focus) {
         let left = (-crate::theme::unscaled(track.offset().x)).max(0.0);
         // Inside the TV layout's ring room, which pads the track's ends.
         let width =
-            crate::theme::unscaled(track.bounds().size.width) - 2.0 * crate::theme::ring_room();
+            crate::theme::unscaled(track.bounds().size.width) - crate::theme::ring_room_both();
         // The track's padding on both sides keeps the focus ring inside it.
         let x = tile_left(index);
         if let Some(to) = Layout::reveal(x, TILE_W + RAIL_PAD + RAIL_PAD, left, width) {
@@ -828,7 +828,7 @@ fn reveal_on_game(game: &crate::screens::Game, id: &str, focus: &Focus) {
     page.set_offset(gpui::point(page.offset().x, -page.max_offset().y));
     let track = focus.rail_scroll(rail);
     let left = (-crate::theme::unscaled(track.offset().x)).max(0.0);
-    let width = crate::theme::unscaled(track.bounds().size.width) - 2.0 * crate::theme::ring_room();
+    let width = crate::theme::unscaled(track.bounds().size.width) - crate::theme::ring_room_both();
     let x = tile_left(index);
     if let Some(to) =
         crate::model::grid::Layout::reveal(x, TILE_W + RAIL_PAD + RAIL_PAD, left, width)

@@ -48,6 +48,8 @@ VIEW_FILES = [
     "touch_view.rs",
     "view.rs",
     "elements.rs",
+    "kit.rs",
+    "play_view.rs",
 ]
 
 SPACING = r"(?:p|px|py|pt|pb|pl|pr|m|mx|my|mt|mb|ml|mr|gap|gap_x|gap_y|w|h|size|min_w|min_h|max_w|max_h|top|left|right|bottom|inset)"

@@ -46,7 +46,7 @@ pub fn default_grid_width(library: &Library) -> f32 {
 /// The grid's width from its scroll container's last layout, if it has one: inside the room
 /// the TV layout keeps round it for the ring (`theme::with_ring_room`).
 pub fn laid_out_width(scroll: &gpui::ScrollHandle) -> Option<f32> {
-    let width = theme::unscaled(scroll.bounds().size.width) - 2.0 * theme::ring_room();
+    let width = theme::unscaled(scroll.bounds().size.width) - theme::ring_room_both();
     (width > 1.0).then_some(width)
 }
 
@@ -84,9 +84,10 @@ impl GridFrame {
         // the room (`height` is the container's less it, top and bottom); the rows built cover
         // all the container shows.
         let room = theme::ring_room();
-        let height = (theme::unscaled(scroll.bounds().size.height) - 2.0 * room).max(0.0);
+        let both = room + room;
+        let height = (theme::unscaled(scroll.bounds().size.height) - both).max(0.0);
         let top = (-theme::unscaled(scroll.offset().y)).max(0.0);
-        let rows = layout.rows_near((top - room).max(0.0), height + 2.0 * room);
+        let rows = layout.rows_near((top - room).max(0.0), height + both);
         GridFrame {
             layout,
             top,
@@ -191,125 +192,23 @@ pub(super) fn ringed_on(
     theme::beam_ring(id, on, radius, ui.beam(), child)
 }
 
-/// The one "selected" look (§3.2): the neutral control surface, the strong text and a check, so
-/// the state is not carried by colour alone. Brand violet is never a fill.
-fn marked(label: &str, selected: bool) -> gpui::Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(len(tokens::S1))
-        .when(selected, |line| line.child("✓"))
-        .child(label.to_owned())
-}
-
-/// One segment of a segmented control (`.home .segmented button`): the selected look when chosen.
-fn segment(choice: &Choice, ui: &Ui, cx: &mut App) -> gpui::Div {
-    let (bg, fg) = if choice.selected {
-        (Some(tokens::SURF_CONTROL), tokens::TEXT)
-    } else {
-        (None, tokens::TEXT_2)
-    };
-    let body = div()
-        .px(len(tokens::S3))
-        .py(len(metrics::SEGMENT_PY))
-        .rounded(len(tokens::R_CONTROL))
-        .text_size(text_len(tokens::T_SM))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(color(fg))
-        .whitespace_nowrap()
-        .child(marked(&choice.label, choice.selected));
-    let body = match bg {
-        Some(bg) => body.bg(color(bg)),
-        None => body.hover_pointer(|style| style.text_color(color(tokens::TEXT))),
-    };
-    ringed(
-        &choice.id,
-        tokens::R_CONTROL,
-        ui,
-        control(
-            &choice.id,
-            &choice.label,
-            body,
-            choice.selected,
-            true,
-            ui,
-            cx,
-        ),
-    )
-}
-
 /// A row of segments in the segmented box (`.segmented`, `.lib-menus`).
 fn segmented(choices: &[Choice], label: &'static str, ui: &Ui, cx: &mut App) -> gpui::Div {
-    // Its segments wrap inside the box when the row is narrower than they are (a phone's
-    // Sort: four choices), rather than running off the screen.
-    let mut group = div()
-        .flex()
-        .flex_wrap()
-        .flex_initial()
-        .min_w_0()
-        .items_center()
-        .gap(len(tokens::S1))
-        .p(len(tokens::S1))
-        .rounded(len(tokens::R_PANEL))
-        .bg(color(tokens::SURF_INSET))
-        .border_1()
-        .border_color(color(tokens::GLASS_BORDER));
-    for choice in choices {
-        group = group.child(segment(choice, ui, cx));
-    }
-    div()
-        .flex()
-        .items_center()
-        .max_w_full()
-        .min_w_0()
-        .gap(len(tokens::S2))
-        .child(
-            div()
-                .flex_none()
-                .text_size(text_len(tokens::T_XS))
-                .text_color(color(tokens::TEXT_3))
-                .child(label),
-        )
-        .child(group)
+    let segments: Vec<super::kit::Segment<'_>> = choices
+        .iter()
+        .map(|choice| super::kit::Segment {
+            id: &choice.id,
+            label: &choice.label,
+            selected: choice.selected,
+            enabled: true,
+        })
+        .collect();
+    super::kit::segmented(&segments, Some(label), false, ui, cx)
 }
 
 /// A genre chip (`.lib-chip`): the selected look when chosen.
 fn chip(choice: &Choice, ui: &Ui, cx: &mut App) -> gpui::Div {
-    let body = div()
-        .flex()
-        .items_center()
-        .gap(len(tokens::S1))
-        .px(len(tokens::S3))
-        .py(len(tokens::S1))
-        .rounded(len(tokens::R_PILL))
-        .border_1()
-        .text_size(text_len(tokens::T_SM))
-        .font_weight(FontWeight::SEMIBOLD)
-        .whitespace_nowrap()
-        .child(marked(&choice.label, choice.selected));
-    let body = if choice.selected {
-        body.bg(color(tokens::SURF_CONTROL))
-            .border_color(color(tokens::LINE_3))
-            .text_color(color(tokens::TEXT))
-    } else {
-        body.border_color(color(tokens::LINE_2))
-            .text_color(color(tokens::TEXT_2))
-            .hover_pointer(|style| style.text_color(color(tokens::TEXT)))
-    };
-    ringed(
-        &choice.id,
-        tokens::R_PILL.min(metrics::SEGMENT_RADIUS),
-        ui,
-        control(
-            &choice.id,
-            &choice.label,
-            body,
-            choice.selected,
-            true,
-            ui,
-            cx,
-        ),
-    )
+    super::kit::chip(&choice.id, &choice.label, choice.selected, ui, cx)
 }
 
 // --- the head ----------------------------------------------------------------------------------
@@ -713,8 +612,8 @@ fn tile(item: &AppRow, layout: &Layout, can_launch: bool, ui: &Ui, cx: &mut App)
     } else {
         (0.0, 0.0)
     };
-    let width = layout.tile_width + 2.0 * grow_x;
-    let art_h = layout.tile_height + 2.0 * grow_y;
+    let width = layout.tile_width + grow_x + grow_x;
+    let art_h = layout.tile_height + grow_y + grow_y;
     let shown = ui.art.get(&item.id);
     let [hairline, caption] = cover_caption(
         TILE_GROUP,

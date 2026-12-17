@@ -156,6 +156,8 @@
     "account-card-max-w": { "type": "length", "px": 760 },
     "account-bar-w": { "type": "length", "px": 160 },
     "account-dialog-w": { "type": "length", "px": 440 },
+    "dialog-md-w": { "type": "length", "px": 480 },
+    "dialog-lg-w": { "type": "length", "px": 640 },
     "account-list-max-h": { "type": "length", "px": 360 },
     "account-avatar": { "type": "length", "px": 56 },
     "play-h": { "type": "length", "px": 44 },
@@ -248,8 +250,10 @@
     "touch-toggle-gap": { "type": "length", "px": 8 },
     "touch-toggle-inset": { "type": "length", "px": 12 },
     "touch-knob-share": { "type": "number", "value": 0.46 },
+    "touch-hub-share": { "type": "number", "value": 0.45 },
     "touch-dpad-arm-w": { "type": "number", "value": 0.64 },
     "touch-dpad-arm-gap": { "type": "number", "value": 0.05 },
+    "touch-dpad-arm-radius": { "type": "number", "value": 0.22 },
     "touch-glyph-share": { "type": "number", "value": 0.62 }
   },
   "faces": {

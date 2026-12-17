@@ -24,8 +24,8 @@ use gpui::{
     FocusHandle, KeyBinding, MouseButton, Pixels, RenderImage, SharedString, Window,
 };
 use gpui_ui_kit::{
-    AccessibilityExt as _, AccessibilityNode, AlertVariant, AriaProps, AriaRole, Button, Card,
-    Checkbox, Dialog, DialogSize, FocusTrap, Input, InputKind, KeyboardShortcutLabel,
+    AccessibilityExt as _, AccessibilityNode, AriaProps, AriaRole, Button, Card, Checkbox,
+    FocusTrap, Input, InputKind, KeyboardShortcutLabel,
 };
 use quasar_client_core::ui::{ActionId, Tone};
 use uuid::Uuid;
@@ -2152,14 +2152,8 @@ fn small(content: impl Into<SharedString>) -> gpui::Div {
         .child(content.into())
 }
 
-/// A local copy of the kit's warning `Alert`, the shell's only alert (the sign-in panel and the
-/// library both use it): drawn the same way (its theme colours, the installed design's spacing,
-/// radius and type sizes, `!` and a close `x`), except that the message wraps.
-///
-/// Why it exists: the kit's `Alert` does not wrap (its content column does not shrink), so on the
-/// 560-wide sign-in panel a longer message ran past the alert's edge (#336); reported upstream as
-/// gpui-toolkit issue 109. Delete this copy and go back to the kit's `Alert` once the kit wraps.
-/// Registered as an alert for assistive technology, as the kit's is.
+/// A titled warning banner (`kit::notice_banner`): wraps long messages and reads Photon tokens
+/// directly instead of the toolkit theme.
 fn warning(
     id: &'static str,
     title: &'static str,
@@ -2168,66 +2162,15 @@ fn warning(
     ui: &Ui,
     cx: &mut App,
 ) -> gpui::Stateful<gpui::Div> {
-    use gpui::FontWeight;
-    use gpui_ui_kit::ThemeExt as _;
-
-    cx.register_accessible(AccessibilityNode {
-        element_id: id.into(),
-        label: title.into(),
-        props: AriaProps::with_role(AriaRole::Alert),
-    });
-    let design = gpui_ui_kit::design::resolve_design(None, cx);
-    let theme = cx.theme();
-    let (background, border, icon) = AlertVariant::Warning.colors(&theme);
-    let mut alert = div()
-        .id(id)
-        .font_family(theme.font_family.clone())
-        .flex()
-        .items_start()
-        .gap(len(tokens::S3))
-        .p(px(design.spacing.section_gap))
-        .bg(background)
-        .border_1()
-        .border_color(border)
-        .rounded(px(design.corners.md))
-        .child(
-            div()
-                .text_size(px(design.typography.large_size))
-                .text_color(icon)
-                .child("!"),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(design.spacing.grid_unit))
-                .child(
-                    div()
-                        .text_size(px(design.typography.base_size))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.text_primary)
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .text_size(px(design.typography.base_size))
-                        .text_color(theme.text_secondary)
-                        .child(message.into()),
-                ),
-        );
-    // Its close is a real button: focusable and ringed, so Tab and a controller reach it.
-    if let Some(close_id) = on_close {
-        alert = alert.child(kit::button(
-            kit::Plain::new(close_id),
-            "Close",
-            Tone::Secondary,
-            ui,
-            cx,
-        ));
-    }
-    alert
+    kit::notice_banner(
+        id,
+        kit::NoticeTone::Warning,
+        title,
+        message,
+        on_close,
+        ui,
+        cx,
+    )
 }
 
 fn row() -> gpui::Div {
@@ -2250,38 +2193,8 @@ fn stack() -> gpui::Div {
     div().flex().flex_col().gap(len(tokens::S4))
 }
 
-/// A notice box. The kit's `Alert` would be the component, but it does not wrap its message (its
-/// text column is a flex item without `min_w_0`, so a long line runs out of the box and is cut off
-/// by the panel; the LAN acknowledgement is two long paragraphs), which is not acceptable for text
-/// a person has to read in full. This is the box the shell had before, in the token colours.
-fn notice(
-    message: impl Into<SharedString>,
-    background: u32,
-    line: u32,
-    text_color: u32,
-    size: f32,
-) -> gpui::Div {
-    div()
-        .w_full()
-        .min_w_0()
-        .p(len(tokens::S3))
-        .rounded(len(tokens::R_SM))
-        .bg(color(background))
-        .border_1()
-        .border_color(color(line))
-        .text_size(text_len(size))
-        .text_color(color(text_color))
-        .child(message.into())
-}
-
 fn problem(_id: impl Into<SharedString>, message: impl Into<SharedString>) -> gpui::Div {
-    notice(
-        message,
-        tokens::DANGER_BG,
-        tokens::DANGER_LINE,
-        tokens::DANGER_TEXT,
-        tokens::T_SM,
-    )
+    kit::notice(kit::NoticeTone::Danger, message)
 }
 
 fn centered(ui: &Ui, body: impl IntoElement) -> gpui::Div {
@@ -2709,11 +2622,9 @@ fn add_server(screen: &AddServer, ui: &Ui, cx: &mut App) -> AnyElement {
                 panel(
                     stack()
                         .child(heading("Unencrypted connection"))
-                        .child(notice(
+                        .child(kit::notice_sized(
+                            kit::NoticeTone::Warning,
                             server_url_message(),
-                            tokens::WARNING_BG,
-                            tokens::WARNING_LINE,
-                            tokens::WARNING_TEXT,
                             tokens::T_BASE,
                         ))
                         .child(small(format!("Address: {input}")))
@@ -2893,15 +2804,13 @@ fn certificate_dialog(offer: &Offer, ui: &Ui, cx: &mut App) -> AnyElement {
 
     let back = Rc::clone(&actions.back);
     let escape = Rc::clone(&actions.back);
-    let dialog = Dialog::new("certificate-review")
-        .title("Check this server's certificate")
-        .size(DialogSize::Lg)
-        .show_close_button(false)
+    let dialog = kit::dialog("certificate-review", "Check this server's certificate", ui)
+        .size(kit::DialogSize::Lg)
         .close_on_backdrop(false)
         .focus_handle(ui.focus.dialog.clone())
         .restore_focus_to(ui.focus.address.clone())
         .trap_targets([trust_focus.clone(), back_focus.clone()])
-        .on_close(move |window, cx| back(window, cx))
+        .on_close(back)
         .content(content)
         .footer(footer);
 
@@ -3086,15 +2995,12 @@ fn servers(screen: &Servers, ui: &Ui, cx: &mut App) -> AnyElement {
                             .as_ref()
                             .map(|message| problem("servers-problem", message.clone())),
                     )
-                    .children(screen.set_aside_notice.as_ref().map(|message| {
-                        notice(
-                            message.clone(),
-                            tokens::WARNING_BG,
-                            tokens::WARNING_LINE,
-                            tokens::WARNING_TEXT,
-                            tokens::T_SM,
-                        )
-                    }))
+                    .children(
+                        screen
+                            .set_aside_notice
+                            .as_ref()
+                            .map(|message| kit::notice(kit::NoticeTone::Warning, message.clone())),
+                    )
                     .child(div().flex().flex_col().gap(len(tokens::S2)).children(rows))
                     .when(!screen.set_aside.is_empty(), |stack| {
                         stack.child(
@@ -3142,14 +3048,12 @@ fn remove_dialog(server: &ServerRow, ui: &Ui, cx: &mut App) -> AnyElement {
         ));
     let close = Rc::clone(&actions.cancel_remove);
     let escape = Rc::clone(&actions.cancel_remove);
-    let dialog = Dialog::new("remove-server")
-        .title(format!("Remove {}?", server.name))
-        .size(DialogSize::Md)
-        .show_close_button(false)
+    let dialog = kit::dialog("remove-server", format!("Remove {}?", server.name), ui)
+        .size(kit::DialogSize::Md)
         .close_on_backdrop(false)
         .focus_handle(ui.focus.dialog.clone())
         .trap_targets([confirm_focus.clone(), cancel_focus.clone()])
-        .on_close(move |window, cx| close(window, cx))
+        .on_close(close)
         .content(text(format!(
             "{} and everything {} keeps for it are removed: its sign-in, any saved \
              password, and the certificate or plain-HTTP choice you trusted it with.",
@@ -3194,14 +3098,12 @@ fn couch_prompt(ui: &Ui, cx: &mut App) -> AnyElement {
             cx,
         ));
     let (close, escape) = (Rc::clone(&stay), Rc::clone(&stay));
-    let dialog = Dialog::new("couch-leave")
-        .title(crate::model::couch::LEAVE_TITLE)
-        .size(DialogSize::Md)
-        .show_close_button(false)
+    let dialog = kit::dialog("couch-leave", crate::model::couch::LEAVE_TITLE, ui)
+        .size(kit::DialogSize::Md)
         .close_on_backdrop(false)
         .focus_handle(ui.focus.dialog.clone())
         .trap_targets([leave_focus.clone(), stay_focus.clone()])
-        .on_close(move |window, cx| close(window, cx))
+        .on_close(close)
         .content(text(crate::model::couch::LEAVE_BODY))
         .footer(footer);
     div()
