@@ -1,0 +1,28 @@
+Window       ""  #
+  Navigation   "Primary navigation"  #nav
+    Button       "Home"  #nav.home
+    Button       "Library"  #nav.library
+  Button       "Search"  #frame.search
+  Button       "Account"  #frame.account
+  Button       "Profile"  #account.section.profile
+  Button       "Stream quality"  #account.section.streaming
+  Button       "Region"  #account.section.region
+  Button       "Input"  #account.section.input
+  Button       "Audio"  #account.section.audio
+  Button       "In-session overlay"  #account.section.overlay
+  Button       "Appearance"  #account.section.appearance
+  Button       "Devices"  #account.section.devices
+  Button       "Password"  #account.section.password
+  Button       "Storage"  #account.section.storage
+  Button       "My sessions"  #account.section.sessions
+  Button       "Trusted device: on"  #account.devices.00000000-0000-0000-0000-00000000d001.trusted
+  Button       "Rename"  #account.devices.00000000-0000-0000-0000-00000000d001.rename
+  Button       "Sign out of this Mac"  #account.devices.00000000-0000-0000-0000-00000000d001.sign-out
+  Button       "Trusted device: off"  #account.devices.00000000-0000-0000-0000-00000000d002.trusted
+  Button       "Rename"  #account.devices.00000000-0000-0000-0000-00000000d002.rename
+  Button       "Revoke"  #account.devices.00000000-0000-0000-0000-00000000d002.revoke
+  Button       "Trusted device: off"  #account.devices.00000000-0000-0000-0000-00000000d003.trusted
+  Button       "Rename"  #account.devices.00000000-0000-0000-0000-00000000d003.rename
+  Button       "Revoke"  #account.devices.00000000-0000-0000-0000-00000000d003.revoke
+  Button       "Cancel"  #account.confirm.cancel
+  Button       "Sign out"  #account.confirm.ok

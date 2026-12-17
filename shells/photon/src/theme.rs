@@ -158,9 +158,11 @@ pub mod metrics {
     pub const ACCOUNT_CARD_MAX_W: f32 = tokens::ACCOUNT_CARD_MAX_W;
     pub const ACCOUNT_BAR_W: f32 = tokens::ACCOUNT_BAR_W;
     pub const ACCOUNT_DIALOG_W: f32 = tokens::ACCOUNT_DIALOG_W;
-    /// Standard and wide modal dialog widths (matching the toolkit's Md/Lg presets).
+    /// Standard and wide modal dialog widths (matching the toolkit's Md/Lg presets) and max height
+    /// (45 rem at scale 1.0, matching the toolkit dialog's cap).
     pub const DIALOG_MD_W: f32 = tokens::DIALOG_MD_W;
     pub const DIALOG_LG_W: f32 = tokens::DIALOG_LG_W;
+    pub const DIALOG_MAX_H: f32 = tokens::DIALOG_MAX_H;
     pub const ACCOUNT_LIST_MAX_H: f32 = tokens::ACCOUNT_LIST_MAX_H;
     pub const ACCOUNT_AVATAR: f32 = tokens::ACCOUNT_AVATAR;
 }

@@ -47,6 +47,8 @@ struct Counts {
     remember: Rc<Cell<u32>>,
     confirm_remove: Rc<Cell<u32>>,
     cancel_remove: Rc<Cell<u32>>,
+    couch_leave: Rc<Cell<u32>>,
+    couch_stay: Rc<Cell<u32>>,
     described_save: Rc<Cell<u32>>,
     account_field_edits: Rc<RefCell<Vec<(String, String)>>>,
 }
@@ -96,6 +98,8 @@ fn rig(screen: Screen) -> Rig {
                     photon::elements::CERTIFICATE_TRUST => &pressed.trust,
                     photon::elements::REMOVE_CONFIRM => &pressed.confirm_remove,
                     photon::elements::REMOVE_CANCEL => &pressed.cancel_remove,
+                    photon::elements::COUCH_LEAVE => &pressed.couch_leave,
+                    photon::elements::COUCH_STAY => &pressed.couch_stay,
                     DESCRIBED_LANGUAGE_SAVE => &pressed.described_save,
                     _ => return,
                 };
@@ -537,6 +541,63 @@ fn described_text_save_button_saves() {
     );
 }
 
+fn couch_leave_screen() -> Screen {
+    photon::fixtures::all()
+        .into_iter()
+        .find(|fixture| fixture.name == "couch-leave")
+        .expect("couch-leave fixture")
+        .screen
+}
+
+fn tab_stays_inside_the_couch_prompt() {
+    let mut rig = rig(couch_leave_screen());
+    let dialog = rig.focus.dialog.clone();
+    let (leave, stay) = (
+        rig.button(photon::elements::COUCH_LEAVE),
+        rig.button(photon::elements::COUCH_STAY),
+    );
+    rig.focus(&dialog);
+    for expected in [&leave, &stay, &leave, &stay] {
+        rig.press("tab");
+        assert!(rig.focused(expected), "Tab cycles Leave Couch mode / Stay");
+    }
+    rig.press("shift-tab");
+    assert!(rig.focused(&leave), "Shift-Tab wraps back to Leave");
+}
+
+fn escape_and_stay_close_the_couch_prompt_without_leaving() {
+    let mut rig = rig(couch_leave_screen());
+    let dialog = rig.focus.dialog.clone();
+    let (leave, stay) = (
+        rig.button(photon::elements::COUCH_LEAVE),
+        rig.button(photon::elements::COUCH_STAY),
+    );
+    rig.focus(&dialog);
+    rig.press("escape");
+    assert_eq!(rig.counts.couch_stay.get(), 1, "Escape with dialog focused");
+    assert_eq!(rig.counts.couch_leave.get(), 0, "Escape never leaves");
+
+    rig.press("tab");
+    assert!(rig.focused(&leave), "Tab lands on Leave Couch mode");
+    rig.press("escape");
+    assert_eq!(
+        rig.counts.couch_stay.get(),
+        2,
+        "Escape with Leave button focused"
+    );
+    assert_eq!(rig.counts.couch_leave.get(), 0, "Escape never leaves");
+
+    rig.press("tab");
+    assert!(rig.focused(&stay), "Tab lands on Stay");
+    rig.press("enter");
+    assert_eq!(
+        rig.counts.couch_stay.get(),
+        3,
+        "Enter on Stay closes the prompt"
+    );
+    assert_eq!(rig.counts.couch_leave.get(), 0, "Stay never leaves");
+}
+
 const CASES: &[(&str, fn())] = &[
     (
         "tab_walks_the_add_server_form_and_shift_tab_walks_back",
@@ -574,6 +635,14 @@ const CASES: &[(&str, fn())] = &[
     (
         "tab_stays_inside_the_remove_dialog",
         tab_stays_inside_the_remove_dialog,
+    ),
+    (
+        "tab_stays_inside_the_couch_prompt",
+        tab_stays_inside_the_couch_prompt,
+    ),
+    (
+        "escape_and_stay_close_the_couch_prompt_without_leaving",
+        escape_and_stay_close_the_couch_prompt_without_leaving,
     ),
     (
         "described_text_tab_does_not_save",

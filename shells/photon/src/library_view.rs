@@ -203,7 +203,13 @@ fn segmented(choices: &[Choice], label: &'static str, ui: &Ui, cx: &mut App) -> 
             enabled: true,
         })
         .collect();
-    super::kit::segmented(&segments, Some(label), false, ui, cx)
+    super::kit::segmented(
+        &segments,
+        Some(label),
+        super::kit::SegmentedStyle::Inset,
+        ui,
+        cx,
+    )
 }
 
 /// A genre chip (`.lib-chip`): the selected look when chosen.

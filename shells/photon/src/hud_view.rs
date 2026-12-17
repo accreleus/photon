@@ -1531,7 +1531,7 @@ fn switch_row(
 /// columns, and the server's verdict beside them). The lead holds the Simple/Detailed choice.
 fn stats(hud: &HudView, ui: &Ui, cx: &mut App) -> gpui::Div {
     let dock = hud.dock();
-    let segments = div().flex().child(super::kit::segmented(
+    let segments = super::kit::segmented(
         &[
             super::kit::Segment {
                 id: elements::HUD_STATS_SIMPLE,
@@ -1547,10 +1547,10 @@ fn stats(hud: &HudView, ui: &Ui, cx: &mut App) -> gpui::Div {
             },
         ],
         None,
-        true,
+        super::kit::SegmentedStyle::CompactHud,
         ui,
         cx,
-    ));
+    );
     let mut lead = div().flex().flex_col().gap(len(tokens::S2)).child(segments);
     let verdict = match &hud.verdict {
         Some(verdict) => {
@@ -1666,7 +1666,13 @@ fn stats(hud: &HudView, ui: &Ui, cx: &mut App) -> gpui::Div {
         lead = lead.child(verdict);
         cards
     };
-    section_with(beside(hud), "Performance stats", lead, body, true)
+    section_with(
+        beside(hud),
+        "Performance stats",
+        lead,
+        body,
+        !hud.stats_detailed,
+    )
 }
 
 /// A card: its name, the figure now in its series' colour, and the last 44 seconds as a sparkline

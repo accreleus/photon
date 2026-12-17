@@ -43,9 +43,9 @@ use photon::elements::{self, ElementKind};
 use photon::screens::{self, Actions, Focus, Screen, Ui};
 
 /// The key screens: the forms before the frame, Home, the library, a game page and its launch
-/// options, Account (a section, Appearance, a refused save), the layers over the frame (the
-/// palette, the account menu, a toast, the couch prompt), the loader, its failure card, and the
-/// HUD's bar.
+/// options, Account (a section, Appearance, a refused save, a confirm dialog), the layers over the
+/// frame (the palette, the account menu, a toast, the couch prompt), the loader, its failure card,
+/// and the HUD's bar.
 const KEY: &[&str] = &[
     "add-server-empty",
     "sign-in-empty",
@@ -57,6 +57,7 @@ const KEY: &[&str] = &[
     "account-profile",
     "account-appearance",
     "account-save-failed",
+    "account-signout-confirm",
     "library-palette",
     "frame-account-menu",
     "frame-toast",
@@ -220,6 +221,9 @@ fn overlay_of(name: &str) -> Option<fn(&str) -> bool> {
         }),
         "frame-toast" => Some(|id| id == "toast" || id.starts_with("toast.")),
         "couch-leave" => Some(|id| id == "couch-leave" || id.starts_with("couch.")),
+        "account-signout-confirm" => {
+            Some(|id| id == "account.dialog.panel" || id.starts_with("account.confirm."))
+        }
         _ => None,
     }
 }
@@ -227,7 +231,10 @@ fn overlay_of(name: &str) -> Option<fn(&str) -> bool> {
 /// Whether `name`'s layer is modal: the page stays drawn behind its scrim, but only the layer's own
 /// controls are listed (`elements()`) and checked, as for the launch options.
 fn modal(name: &str) -> bool {
-    matches!(name, "library-palette" | "couch-leave")
+    matches!(
+        name,
+        "library-palette" | "couch-leave" | "account-signout-confirm"
+    )
 }
 
 /// Reading order = visual order (#393): the strip, then the page, then the layer over them

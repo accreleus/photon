@@ -1197,9 +1197,14 @@ pub struct Switch<'a> {
     pub layout: SwitchLayout,
 }
 
-/// The one toggle switch control: on uses `PLAY_FILL`/`PLAY_INK`; off uses `LINE_3`/`SURF_PANEL`
-/// so the track holds contrast on both light (`SURF_PANEL` card) and dark (`SURF_PANEL` / HUD
-/// glass) surfaces. Wired through [`pressable`].
+/// Off-state switch track and knob tokens: `LINE_3` track with `TEXT_2` knob holds ≥ 3:1
+/// contrast (WCAG 1.4.11) in both dark and light themes over panels, canvases, and HUD glass.
+const SWITCH_OFF_TRACK: u32 = tokens::LINE_3;
+const SWITCH_OFF_KNOB: u32 = tokens::TEXT_2;
+
+/// The one toggle switch control: on uses `PLAY_FILL`/`PLAY_INK`; off uses `LINE_3`/`TEXT_2`
+/// so the knob holds ≥ 3:1 contrast against the track in both light and dark themes (WCAG 1.4.11).
+/// Wired through [`pressable`].
 pub fn switch(spec: &Switch<'_>, ui: &Ui, cx: &mut App) -> gpui::Div {
     use crate::theme::hud as m;
 
@@ -1213,7 +1218,7 @@ pub fn switch(spec: &Switch<'_>, ui: &Ui, cx: &mut App) -> gpui::Div {
         .bg(color(if spec.on {
             tokens::PLAY_FILL
         } else {
-            tokens::LINE_3
+            SWITCH_OFF_TRACK
         }))
         .child(
             gpui::div()
@@ -1223,7 +1228,7 @@ pub fn switch(spec: &Switch<'_>, ui: &Ui, cx: &mut App) -> gpui::Div {
                 .bg(color(if spec.on {
                     tokens::PLAY_INK
                 } else {
-                    tokens::SURF_PANEL
+                    SWITCH_OFF_KNOB
                 })),
         );
 
@@ -1319,53 +1324,71 @@ pub(super) fn hud_anchor(id: &str, ui: &Ui, control: gpui::Div) -> gpui::Statefu
         .anchor_scroll(focused.then(|| ui.focus.hud_anchor.clone()))
 }
 
-/// The one segmented control: a row of mutually exclusive options in one `SURF_INSET` container
-/// with `GLASS_BORDER` hairline and the selected look (`SURF_CONTROL` fill + `✓` mark).
+/// Visual density for [`segmented`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SegmentedStyle {
+    /// Standard inset container (`SURF_INSET` + `GLASS_BORDER` + `S1` padding) with `✓` on the
+    /// selected segment, `SEMIBOLD` weight and `S3`×`SEGMENT_PY` padding (Library, Account).
+    Inset,
+    /// Compact row for the in-stream HUD shelf: no inset frame/padding, no `✓`, `MEDIUM` weight,
+    /// `S2`×`S1` padding, and each segment carries the HUD scroll anchor.
+    CompactHud,
+}
+
+/// The one segmented control: a row of mutually exclusive options, wired through [`pressable`].
 ///
 /// - `label`: optional inline leading caption (`T_XS`, `TEXT_3`, used by Library).
-/// - `anchor_hud`: attach the HUD shelf's scroll anchor to each segment (used by HUD Stats).
+/// - `style`: [`SegmentedStyle::Inset`] (Library, Account) or [`SegmentedStyle::CompactHud`] (HUD
+///   Stats).
 pub fn segmented(
     segments: &[Segment<'_>],
     label: Option<&'static str>,
-    anchor_hud: bool,
+    style: SegmentedStyle,
     ui: &Ui,
     cx: &mut App,
 ) -> gpui::Div {
+    let compact = style == SegmentedStyle::CompactHud;
     let mut group = gpui::div()
         .flex()
         .flex_wrap()
         .when(label.is_some(), |g| g.flex_initial().min_w_0())
-        .items_center()
         .gap(len(tokens::S1))
-        .p(len(tokens::S1))
-        .rounded(len(tokens::R_PANEL))
-        .bg(color(tokens::SURF_INSET))
-        .border_1()
-        .border_color(color(tokens::GLASS_BORDER));
+        .when(!compact, |g| {
+            g.items_center()
+                .p(len(tokens::S1))
+                .rounded(len(tokens::R_PANEL))
+                .bg(color(tokens::SURF_INSET))
+                .border_1()
+                .border_color(color(tokens::GLASS_BORDER))
+        });
 
-    let (pad_x, pad_y) = if anchor_hud {
-        (tokens::S2, tokens::S1)
+    let (pad_x, pad_y, weight) = if compact {
+        (tokens::S2, tokens::S1, FontWeight::MEDIUM)
     } else {
-        (tokens::S3, metrics::SEGMENT_PY)
+        (tokens::S3, metrics::SEGMENT_PY, FontWeight::SEMIBOLD)
     };
     for seg in segments {
+        let text_color = if seg.selected {
+            tokens::TEXT
+        } else if seg.enabled || !compact {
+            tokens::TEXT_2
+        } else {
+            tokens::TEXT_4
+        };
         let body = gpui::div()
             .px(len(pad_x))
             .py(len(pad_y))
             .rounded(len(tokens::R_CONTROL))
             .text_size(text_len(tokens::T_SM))
-            .font_weight(FontWeight::SEMIBOLD)
+            .font_weight(weight)
             .whitespace_nowrap()
             .flex()
             .items_center()
             .gap(len(tokens::S1))
-            .text_color(color(if seg.selected {
-                tokens::TEXT
-            } else {
-                tokens::TEXT_2
-            }))
+            .text_color(color(text_color))
             .when(seg.selected, |s| {
-                s.bg(color(tokens::SURF_CONTROL)).child("✓")
+                s.bg(color(tokens::SURF_CONTROL))
+                    .when(!compact, |s| s.child("✓"))
             })
             .when(!seg.selected && seg.enabled, |s| {
                 s.hover_pointer(|style| style.text_color(color(tokens::TEXT)))
@@ -1384,7 +1407,7 @@ pub fn segmented(
             cx,
         );
         let item = ringed(seg.id, tokens::R_CONTROL, ui, pressed);
-        group = if anchor_hud {
+        group = if compact {
             group.child(hud_anchor(seg.id, ui, item))
         } else {
             group.child(item)
@@ -1842,65 +1865,79 @@ impl gpui::RenderOnce for Dialog {
             props: AriaProps::with_role(AriaRole::Dialog).state(AriaState::Modal),
         });
 
+        let content_id = self.id.clone();
         let mut panel = surface(SurfaceLevel::Raised)
             .w_full()
-            .max_w(len(self.size.max_width()))
+            .max_h(len(metrics::DIALOG_MAX_H))
             .min_w_0()
+            .min_h_0()
+            .flex_initial()
+            .overflow_hidden()
             .p(len(tokens::S6))
             .gap(len(tokens::S4))
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 theme::heading(self.title)
+                    .flex_none()
                     .text_size(text_len(tokens::T_H3))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(color(tokens::TEXT)),
             );
         if let Some(content) = self.content {
-            panel = panel.child(content);
+            panel = panel.child(
+                gpui::div()
+                    .id((content_id, "content"))
+                    .flex_initial()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(content),
+            );
         }
         if let Some(footer) = self.footer {
-            panel = panel.child(footer);
+            panel = panel.child(gpui::div().flex_none().child(footer));
         }
-        let mut panel = panel.id(self.id).max_h_full().overflow_y_scroll();
+        let mut panel = panel.id(self.id);
 
         if let Some(handle) = self.focus_handle {
             let trap_targets = self.trap_targets;
             let on_close = self.on_close.clone();
             let restore_focus_to = self.restore_focus_to.clone();
-            panel = panel.track_focus(&handle).focusable().on_key_down(
-                move |event: &gpui::KeyDownEvent, window, cx| {
-                    let key = event.keystroke.key.as_str();
-                    if key == "tab" {
-                        if !trap_targets.is_empty() {
-                            let current = trap_targets
-                                .iter()
-                                .position(|target| target.is_focused(window));
-                            if let Some(index) = gpui_ui_kit::FocusTrap::cycle_index(
-                                trap_targets.len(),
-                                current,
-                                event.keystroke.modifiers.shift,
-                            ) {
-                                window.focus(&trap_targets[index], cx);
-                            }
-                            cx.stop_propagation();
-                            return;
-                        }
-                        if handle.is_focused(window) {
-                            cx.stop_propagation();
-                            return;
-                        }
+            panel = panel.track_focus(&handle).focusable();
+            if !trap_targets.is_empty() {
+                let targets = trap_targets.clone();
+                // Capture phase so child `kit::button`s (`TabPolicy::Window`) cannot steal Tab
+                // and move focus behind the modal scrim.
+                panel = panel.capture_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
+                    if event.keystroke.key.as_str() != "tab" {
+                        return;
                     }
-                    if key == "escape" && handle.is_focused(window) {
-                        if let Some(handler) = on_close.as_ref() {
-                            cx.stop_propagation();
-                            if let Some(ref restore) = restore_focus_to {
-                                window.focus(restore, cx);
-                            }
-                            handler(window, cx);
-                        }
+                    let current = targets.iter().position(|target| target.is_focused(window));
+                    if let Some(index) = gpui_ui_kit::FocusTrap::cycle_index(
+                        targets.len(),
+                        current,
+                        event.keystroke.modifiers.shift,
+                    ) {
+                        window.focus(&targets[index], cx);
                     }
-                },
-            );
+                    cx.stop_propagation();
+                });
+            }
+            panel = panel.on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
+                let key = event.keystroke.key.as_str();
+                if key == "tab" && handle.is_focused(window) {
+                    cx.stop_propagation();
+                    return;
+                }
+                if key == "escape" && handle.is_focused(window) {
+                    if let Some(handler) = on_close.as_ref() {
+                        cx.stop_propagation();
+                        if let Some(ref restore) = restore_focus_to {
+                            window.focus(restore, cx);
+                        }
+                        handler(window, cx);
+                    }
+                }
+            });
         }
 
         let safe = self.safe_area;
@@ -1952,7 +1989,14 @@ impl gpui::RenderOnce for Dialog {
                 });
             }
         }
-        scrim.child(pane.child(panel))
+        let holder = gpui::div()
+            .w_full()
+            .max_w(len(self.size.max_width()))
+            .max_h_full()
+            .flex()
+            .flex_col()
+            .child(panel);
+        scrim.child(pane.child(holder))
     }
 }
 
@@ -2026,6 +2070,44 @@ mod tests {
     #[should_panic(expected = "destructive action")]
     fn plain_button_rejects_one_word_end_label() {
         assert_not_registered_action("custom.id", "End");
+    }
+
+    #[test]
+    fn off_switch_knob_meets_three_to_one_against_track_in_both_themes() {
+        use crate::design::{contrast, light_of, over};
+        for (surface, under) in [
+            ("surf-panel", tokens::SURF_PANEL),
+            ("surf-canvas", tokens::SURF_CANVAS),
+            (
+                "hud-glass-control",
+                over(
+                    tokens::GLASS_CONTROL,
+                    over(tokens::HUD_GLASS, tokens::SURF_CANVAS),
+                ),
+            ),
+        ] {
+            let track = over(SWITCH_OFF_TRACK, under);
+            let knob = over(SWITCH_OFF_KNOB, track);
+            let ratio = contrast(knob, track);
+            assert!(
+                ratio >= 3.0,
+                "dark off-switch knob on track over {surface}: {ratio:.2}:1 < 3.0:1"
+            );
+        }
+        let light_track = light_of(SWITCH_OFF_TRACK);
+        let light_knob = light_of(SWITCH_OFF_KNOB);
+        for (surface, under) in [
+            ("surf-panel", tokens::light::SURF_PANEL),
+            ("surf-canvas", tokens::light::SURF_CANVAS),
+        ] {
+            let track = over(light_track, under);
+            let knob = over(light_knob, track);
+            let ratio = contrast(knob, track);
+            assert!(
+                ratio >= 3.0,
+                "light off-switch knob on track over {surface}: {ratio:.2}:1 < 3.0:1"
+            );
+        }
     }
 
     #[test]
