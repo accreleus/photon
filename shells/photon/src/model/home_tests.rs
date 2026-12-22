@@ -1267,3 +1267,190 @@ fn server_layout_fixture_emits_elements_and_spots_in_server_order() {
         Some(crate::elements::HOME_OPEN_LIBRARY)
     );
 }
+
+fn small_library_without_favourites() -> LibraryState {
+    LibraryState::Ready {
+        items: fake_items()
+            .into_iter()
+            .take(3)
+            .map(|mut item| {
+                item.favourite = false;
+                item
+            })
+            .collect(),
+        loaded_at_unix_ms: NOW_MS,
+    }
+}
+
+fn small_highlights() -> Vec<HighlightItem> {
+    vec![
+        highlight(1, HighlightReason::MostPlayed),
+        highlight(2, HighlightReason::Resume),
+        highlight(3, HighlightReason::RecentlyAdded),
+    ]
+}
+
+#[test]
+fn server_layout_non_leading_highlights_shows_on_small_library() {
+    let library = small_library_without_favourites();
+    let highlights = small_highlights();
+    let history = ready(fake_history());
+    let layout = HomeLayoutState::Ready(vec![
+        section("favs", HomeSectionKind::Favourites, "Pinned", true),
+        section("picks", HomeSectionKind::Highlights, "Staff picks", true),
+        section("recent", HomeSectionKind::JumpBackIn, "Keep playing", true),
+    ]);
+    let home = page_with_layout(
+        &library,
+        Highlights::Ready(&highlights),
+        &history,
+        &layout,
+        &HashMap::new(),
+        None,
+    );
+    assert_eq!(home.hero, HeroPanel::Welcome);
+    let summary: Vec<(&str, RailKind, &str)> = home
+        .rails
+        .iter()
+        .map(|r| (r.id.as_str(), r.kind, r.title.as_str()))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("picks", RailKind::Highlights, "Staff picks"),
+            ("recent", RailKind::Recent, "Keep playing"),
+        ]
+    );
+    let picks = rail(&home, RailKind::Highlights).expect("highlights rail drawn");
+    assert_eq!(
+        names(picks),
+        ["Rally Forever", "Orbital Garden", "Night Train"]
+    );
+}
+
+#[test]
+fn built_in_home_hides_highlights_rail_on_small_library() {
+    let library = small_library_without_favourites();
+    let highlights = small_highlights();
+    let history = ready(fake_history());
+    let home = page_with_layout(
+        &library,
+        Highlights::Ready(&highlights),
+        &history,
+        &HomeLayoutState::Unavailable,
+        &HashMap::new(),
+        None,
+    );
+    let HeroPanel::Featured(featured) = &home.hero else {
+        panic!("expected featured hero on built-in Home: {:?}", home.hero);
+    };
+    assert_eq!(featured.app_id, fake_id(1));
+    assert!(
+        rail(&home, RailKind::Highlights).is_none(),
+        "show_rail hides highlights rail when library is no larger than the rail"
+    );
+    assert!(rail(&home, RailKind::Recent).is_some());
+}
+
+#[test]
+fn server_layout_non_leading_highlights_with_zero_cards_omits_rail() {
+    let library = library();
+    let history = ready(fake_history());
+    let layout = HomeLayoutState::Ready(vec![
+        section("favs", HomeSectionKind::Favourites, "Saved", true),
+        section("picks", HomeSectionKind::Highlights, "Staff picks", true),
+        section("recent", HomeSectionKind::JumpBackIn, "Keep playing", true),
+    ]);
+    let home = page_with_layout(
+        &library,
+        Highlights::Ready(&[]),
+        &history,
+        &layout,
+        &HashMap::new(),
+        None,
+    );
+    assert_eq!(home.hero, HeroPanel::Welcome);
+    assert!(rail(&home, RailKind::Highlights).is_none());
+    let summary: Vec<(&str, RailKind, &str)> = home
+        .rails
+        .iter()
+        .map(|r| (r.id.as_str(), r.kind, r.title.as_str()))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("favs", RailKind::Favourites, "Saved"),
+            ("recent", RailKind::Recent, "Keep playing"),
+        ]
+    );
+}
+
+#[test]
+fn server_layout_leading_highlights_keeps_show_rail_rule_on_small_library() {
+    let library = small_library_without_favourites();
+    let highlights = small_highlights();
+    let history = ready(fake_history());
+    let layout = HomeLayoutState::Ready(vec![
+        section("picks", HomeSectionKind::Highlights, "Staff picks", true),
+        section("recent", HomeSectionKind::JumpBackIn, "Keep playing", true),
+    ]);
+
+    // Small library with non-live cards: stage features first highlight, show_rail hides the rail.
+    let home = page_with_layout(
+        &library,
+        Highlights::Ready(&highlights),
+        &history,
+        &layout,
+        &HashMap::new(),
+        None,
+    );
+    let HeroPanel::Featured(featured) = &home.hero else {
+        panic!(
+            "expected featured hero when highlights leads: {:?}",
+            home.hero
+        );
+    };
+    assert_eq!(featured.app_id, fake_id(1));
+    assert!(
+        rail(&home, RailKind::Highlights).is_none(),
+        "leading highlights under a server layout keeps show_rail, matching built-in Home"
+    );
+    let summary: Vec<(&str, RailKind, &str)> = home
+        .rails
+        .iter()
+        .map(|r| (r.id.as_str(), r.kind, r.title.as_str()))
+        .collect();
+    assert_eq!(summary, [("recent", RailKind::Recent, "Keep playing")]);
+
+    // Live card on the same small library: show_rail keeps the rail as a one-press resume.
+    let mut live = highlight(1, HighlightReason::Live);
+    live.session_id = Some(Uuid::from_u128(77));
+    let home_live = page_with_layout(
+        &library,
+        Highlights::Ready(&[live]),
+        &history,
+        &layout,
+        &HashMap::new(),
+        None,
+    );
+    assert!(matches!(home_live.hero, HeroPanel::Featured(_)));
+    let picks = rail(&home_live, RailKind::Highlights).expect("live card shows leading rail");
+    assert_eq!(picks.id, "picks");
+    assert_eq!(picks.title, "Staff picks");
+
+    // Larger library with leading highlights: stage features first card and the rail is drawn.
+    let big_library = self::library();
+    let big_highlights = fake_highlights();
+    let home_big = page_with_layout(
+        &big_library,
+        Highlights::Ready(&big_highlights),
+        &history,
+        &layout,
+        &HashMap::new(),
+        None,
+    );
+    assert!(matches!(home_big.hero, HeroPanel::Featured(_)));
+    let picks = rail(&home_big, RailKind::Highlights).expect("larger library shows leading rail");
+    assert_eq!(picks.id, "picks");
+    assert_eq!(picks.title, "Staff picks");
+}
