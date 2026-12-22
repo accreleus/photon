@@ -573,33 +573,38 @@ class Session {
     if ("requestVideoFrameCallback" in video) {
       const each = (_now, metadata) => {
         if (this.closed || !this.watching) return;
-        seen();
-        this.presented += 1;
-        // Feed the playout sigma window exactly as React telemetry.ts:980-1018 does.
-        const now = performance.now();
-        const presented = metadata?.presentedFrames;
-        const displayMs = presentedDisplayMs(metadata);
-        if (typeof presented === "number" && Number.isFinite(presented) && displayMs != null) {
-          const { intervalsMs, nextState } = feedPresentedFrames(
-            this.presentMetadataState,
-            presented,
-            displayMs,
-            this.presentMedianMs,
-          );
-          this.presentMetadataState = nextState;
-          this.presentIntervals.push(...intervalsMs);
-        } else {
-          const { intervalMs, nextState } = feedPresentedFrame(
-            this.frameDedupState,
-            presentedFrameKey(metadata),
-            now,
-          );
-          this.frameDedupState = nextState;
-          if (intervalMs != null) {
-            this.presentIntervals.push(intervalMs);
+        // The next callback is asked for whatever the bookkeeping does: one throw must not end
+        // the frame loop for the rest of the session.
+        try {
+          seen();
+          this.presented += 1;
+          // Feed the playout sigma window exactly as React telemetry.ts:980-1018 does.
+          const now = performance.now();
+          const presented = metadata?.presentedFrames;
+          const displayMs = presentedDisplayMs(metadata);
+          if (typeof presented === "number" && Number.isFinite(presented) && displayMs != null) {
+            const { intervalsMs, nextState } = feedPresentedFrames(
+              this.presentMetadataState,
+              presented,
+              displayMs,
+              this.presentMedianMs,
+            );
+            this.presentMetadataState = nextState;
+            this.presentIntervals.push(...intervalsMs);
+          } else {
+            const { intervalMs, nextState } = feedPresentedFrame(
+              this.frameDedupState,
+              presentedFrameKey(metadata),
+              now,
+            );
+            this.frameDedupState = nextState;
+            if (intervalMs != null) {
+              this.presentIntervals.push(intervalMs);
+            }
           }
+        } finally {
+          this.frameCallbackId = video.requestVideoFrameCallback(each);
         }
-        this.frameCallbackId = video.requestVideoFrameCallback(each);
       };
       this.frameCallbackId = video.requestVideoFrameCallback(each);
     } else {

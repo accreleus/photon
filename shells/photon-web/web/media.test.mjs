@@ -1634,3 +1634,199 @@ test("windows shorter than 950 ms are not drained into the playout controller", 
   await settle();
   assert.equal(receiver.jitterBufferTarget, 150);
 });
+
+/** Helper: drive one peer's inbound-rtp counters, one 500 ms stats poll per call. */
+function statsDriver(t, peer, ts = 1000) {
+  let decoded = 0;
+  let freezes = 0;
+  return async (dtMs, freezeDelta = 0) => {
+    ts += dtMs;
+    decoded += 30;
+    freezes += freezeDelta;
+    peer.stats = [{
+      type: "inbound-rtp", kind: "video", timestamp: ts,
+      framesDecoded: decoded, bytesReceived: decoded * 1000, packetsReceived: decoded, freezeCount: freezes,
+    }];
+    t.mock.timers.tick(500);
+    await settle();
+  };
+}
+
+/** Helper: rebuild the session's peers (closePeers) and bring up a fresh video track. */
+async function rebuildPlayoutSession(g) {
+  media.reattach(JSON.stringify({ gen: g, url: "wss://host/s-rebuilt", offers: { video: true, audio: true }, rebuild: true }));
+  const ws = sockets.at(-1);
+  ws.open();
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 rebuilt" });
+  await settle();
+  const peer = peers.at(-1);
+  const receiver = { playoutDelayHint: null, jitterBufferTarget: null };
+  peer.emitVideoTrack(receiver);
+  return { peer, receiver };
+}
+
+/** Helper: fire presented-frame callbacks `dts` apart; returns the advanced clock. */
+function firePresented(clock, dts) {
+  for (const dt of dts) {
+    clock.presented += 1;
+    clock.displayMs += dt;
+    fireVideoFrame(clock.displayMs, { presentedFrames: clock.presented, expectedDisplayTime: clock.displayMs });
+  }
+}
+
+test("a freeze on the first of two polls in one drain window still reaches the controller", async (t) => {
+  const { peer, receiver } = await attachPlayoutSession(t, { playout0Ms: 100 });
+  const poll = statsDriver(t, peer);
+  await poll(0);
+  // The freeze lands on the first 500 ms poll; the second poll (no freeze) drains the window.
+  // Overwriting instead of accumulating would drop it and the target would hold at 100.
+  await poll(500, 1);
+  await poll(500, 0);
+  t.mock.timers.tick(5000);
+  await settle();
+  assert.equal(receiver.jitterBufferTarget, 150);
+});
+
+test("callback-cadence dedup restarts per drain: a frame key repeated across the boundary seeds the next window", async (t) => {
+  const { peer, receiver } = await attachPlayoutSession(t, { playout0Ms: 100 });
+  const poll = statsDriver(t, peer);
+  await poll(0);
+  let nowMs = Date.now();
+  t.mock.method(performance, "now", () => nowMs);
+  let mediaTime = 0;
+  // Window 1: 8 distinct frames 50 ms apart (no presentedFrames -> callback cadence), sigma 0.
+  for (let i = 0; i < 8; i += 1) {
+    mediaTime += 0.05;
+    nowMs += 50;
+    fireVideoFrame(0, { mediaTime });
+  }
+  await poll(500);
+  await poll(500);
+  // Window 2 opens with the last frame's key again, 300 ms later, then 6 frames 50 ms apart.
+  // React (telemetry.ts drainPresentWindow) resets the dedup state per drain, so the repeat
+  // seeds the window and every interval is 50 ms (sigma 0 -> 100 -> 90). Kept across the
+  // drain, the repeat is skipped and the next frame spans 350 ms (sigma ~112 -> 150).
+  nowMs += 300;
+  fireVideoFrame(0, { mediaTime });
+  for (let i = 0; i < 6; i += 1) {
+    mediaTime += 0.05;
+    nowMs += 50;
+    fireVideoFrame(0, { mediaTime });
+  }
+  await poll(500);
+  await poll(500);
+  t.mock.timers.tick(5000);
+  await settle();
+  assert.equal(receiver.jitterBufferTarget, 90);
+});
+
+test("stop() removes the session's visibilitychange listener", (t) => {
+  const listeners = () => docListeners.get("visibilitychange")?.size ?? 0;
+  const before = listeners();
+  const { g } = session(t);
+  assert.equal(listeners(), before + 1, "a session listens for visibilitychange");
+  media.stop(g);
+  assert.equal(listeners(), before, "a stopped session no longer listens");
+});
+
+test("closePeers drops a freeze counted before the rebuild", async (t) => {
+  const { g, peer } = await attachPlayoutSession(t, { playout0Ms: 100 });
+  const poll = statsDriver(t, peer);
+  await poll(0);
+  await poll(500, 1); // half a window: counted, not yet drained
+  const { peer: next, receiver } = await rebuildPlayoutSession(g);
+  const pollNext = statsDriver(t, next);
+  await pollNext(0);
+  await pollNext(500);
+  await pollNext(500);
+  t.mock.timers.tick(5000);
+  await settle();
+  // No frames and no freeze on the new peer: the new controller holds.
+  assert.equal(receiver.jitterBufferTarget, 100);
+});
+
+test("closePeers restarts the drain span, so the old peer's half window does not drain the new one early", async (t) => {
+  const { g, peer } = await attachPlayoutSession(t, { playout0Ms: 100 });
+  const poll = statsDriver(t, peer);
+  await poll(0);
+  await poll(500); // 500 ms of span on the old peer
+  const { peer: next, receiver } = await rebuildPlayoutSession(g);
+  const pollNext = statsDriver(t, next);
+  await pollNext(0);
+  firePresented({ presented: 0, displayMs: 1000 }, [0, 10, 80, 10, 80, 10, 80, 10, 80]);
+  await pollNext(500); // 500 ms on the new peer: below 950, no drain
+  // Hold the counters still past the evaluation so no further span accrues.
+  t.mock.timers.tick(5000);
+  await settle();
+  assert.equal(receiver.jitterBufferTarget, 100);
+});
+
+test("closePeers discards present intervals gathered on the old peer", async (t) => {
+  const { g } = await attachPlayoutSession(t, { playout0Ms: 100 });
+  // Jittery intervals on the old peer, never drained.
+  firePresented({ presented: 0, displayMs: 1000 }, [0, 10, 80, 10, 80, 10, 80, 10, 80]);
+  const { peer: next, receiver } = await rebuildPlayoutSession(g);
+  const pollNext = statsDriver(t, next);
+  await pollNext(0);
+  firePresented({ presented: 100, displayMs: 50_000 }, [0, 16.67, 16.67, 16.67, 16.67, 16.67, 16.67, 16.67]);
+  await pollNext(500);
+  await pollNext(500);
+  t.mock.timers.tick(5000);
+  await settle();
+  // Only the new peer's steady cadence (sigma 0) is judged: 100 -> 90.
+  assert.equal(receiver.jitterBufferTarget, 90);
+});
+
+test("closePeers forgets the old window's median, so a coalesced callback after a rebuild splits evenly", async (t) => {
+  const { g, peer } = await attachPlayoutSession(t, { playout0Ms: 100 });
+  const poll = statsDriver(t, peer);
+  await poll(0);
+  // Old peer drains a 10 ms-cadence window: its median is 10 ms.
+  firePresented({ presented: 0, displayMs: 1000 }, [0, 10, 10, 10, 10, 10, 10, 10, 10]);
+  await poll(500);
+  await poll(500);
+  const { peer: next, receiver } = await rebuildPlayoutSession(g);
+  const pollNext = statsDriver(t, next);
+  await pollNext(0);
+  // Seed, then one callback covering 6 frames over 600 ms. With no median it splits into six
+  // 100 ms intervals (sigma 0 -> 90); the stale 10 ms median would make it [10 x5, 550] (-> 150).
+  const clock = { presented: 0, displayMs: 1000 };
+  firePresented(clock, [0]);
+  clock.presented += 5;
+  firePresented(clock, [600]);
+  await pollNext(500);
+  await pollNext(500);
+  t.mock.timers.tick(5000);
+  await settle();
+  assert.equal(receiver.jitterBufferTarget, 90);
+});
+
+test("a restarted frame loop reseeds the display clock instead of spanning the rebuild", async (t) => {
+  const { g } = await attachPlayoutSession(t, { playout0Ms: 100 });
+  const clock = { presented: 0, displayMs: 1000 };
+  firePresented(clock, [0, 16.67, 16.67, 16.67]);
+  const { peer: next, receiver } = await rebuildPlayoutSession(g);
+  const pollNext = statsDriver(t, next);
+  await pollNext(0);
+  // The new loop's first frame continues the counter 3 s later: it must seed, not read as a
+  // 3000 ms interval (sigma >> 18 -> 150).
+  firePresented(clock, [3000, 16.67, 16.67, 16.67, 16.67, 16.67, 16.67]);
+  await pollNext(500);
+  await pollNext(500);
+  t.mock.timers.tick(5000);
+  await settle();
+  assert.equal(receiver.jitterBufferTarget, 90);
+});
+
+test("a frame callback whose bookkeeping throws still schedules the next one", async (t) => {
+  const { g, peer } = await attachPlayoutSession(t, { playout0Ms: 100 });
+  const poll = statsDriver(t, peer);
+  await poll(0);
+  clearEvents();
+  const throwing = { get presentedFrames() { throw new Error("metadata"); } };
+  assert.throws(() => fireVideoFrame(1000, throwing), /metadata/);
+  firePresented({ presented: 0, displayMs: 1000 }, [16.67, 16.67, 16.67]);
+  await poll(500);
+  const stats = eventsFor(g).filter((e) => e[0] === "stats").map((e) => e[1]);
+  assert.equal(stats.at(-1).presented, 4, "the throwing frame and the three after it are counted");
+});
