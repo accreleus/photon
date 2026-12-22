@@ -45,6 +45,8 @@ pub struct BrowserCodecs {
     pub hevc: bool,
     pub av1: bool,
     pub max_height: u32,
+    /// Whether the page's renderer probe obtained a WebGPU adapter and device.
+    pub webgpu: bool,
 }
 
 impl Default for BrowserCodecs {
@@ -53,6 +55,7 @@ impl Default for BrowserCodecs {
             hevc: false,
             av1: false,
             max_height: 1080,
+            webgpu: false,
         }
     }
 }
@@ -111,6 +114,7 @@ impl Decoders {
                 codecs.hevc,
                 codecs.av1,
                 codecs.max_height,
+                codecs.webgpu,
             );
         }
         let report = Capabilities::macos_videotoolbox(
@@ -351,11 +355,13 @@ mod tests {
             hevc: false,
             av1: true,
             max_height: 1080,
+            webgpu: false,
         });
-        let report = decoders.report(facts, Measurements::unmeasured());
+        let report = decoders.report(facts.clone(), Measurements::unmeasured());
         let codecs = report.codecs();
         assert!(codecs.h264 && codecs.av1 && !codecs.hevc, "{codecs:?}");
         assert_eq!(decoders.known_codecs(), codecs);
+        assert!(!report.claims_webgpu());
         let value = report.to_value();
         for key in ["webtransport", "webcodecs", "webgpu"] {
             assert!(value.get(key).is_none(), "{key} claimed: {value}");
@@ -366,6 +372,22 @@ mod tests {
         assert_eq!(value["platform"], "Web", "{value}");
         assert!(value["decode"].get("h264").is_none(), "{value}");
         assert_eq!(value["max_decode_height"], 1080, "{value}");
+
+        // When the browser's renderer probe chose WebGPU, the report carries `webgpu.available: true`
+        // while keeping `webtransport` and `webcodecs` absent without the developer switch.
+        let with_webgpu = Decoders::Browser(BrowserCodecs {
+            hevc: false,
+            av1: true,
+            max_height: 1080,
+            webgpu: true,
+        })
+        .report(facts, Measurements::unmeasured());
+        assert!(with_webgpu.claims_webgpu());
+        let gpu_value = with_webgpu.to_value();
+        assert_eq!(gpu_value["webgpu"]["available"], true, "{gpu_value}");
+        for key in ["webtransport", "webcodecs"] {
+            assert!(gpu_value.get(key).is_none(), "{key} claimed: {gpu_value}");
+        }
     }
 
     /// What the model decides from (`known_codecs`) agrees with the report the worker builds from

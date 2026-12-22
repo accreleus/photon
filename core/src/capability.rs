@@ -828,12 +828,14 @@ impl Capabilities {
     }
 
     /// The browser build's report (`shells/photon-web`): the page's own WebRTC, its codecs as the
-    /// page measured them (`hevc`, `av1`; H.264 is the floor), and the tallest picture it decodes
-    /// smoothly (`max_height`). A web client's identity (`client_type: "web"`), with no native
-    /// decode matrix: the server keeps a web probe on its H.264 floor (constrained baseline),
-    /// which every browser decodes. WebTransport, WebCodecs and WebGPU are claimed only while the
-    /// page's developer switch claims WebTransport ([`claim_browser_webtransport`]), and then for
-    /// H.264 alone, the codec its WebTransport path is proved for.
+    /// page measured them (`hevc`, `av1`; H.264 is the floor), the tallest picture it decodes
+    /// smoothly (`max_height`), and whether its renderer probe obtained a WebGPU adapter and
+    /// device (`webgpu`). A web client's identity (`client_type: "web"`), with no native decode
+    /// matrix: the server keeps a web probe on its H.264 floor (constrained baseline), which every
+    /// browser decodes. WebTransport and WebCodecs are claimed only while the page's developer
+    /// switch claims WebTransport ([`claim_browser_webtransport`]), and then for H.264 alone;
+    /// `webgpu` always reports the renderer probe's actual outcome.
+    #[allow(clippy::too_many_arguments)]
     pub fn browser_webrtc(
         client_name: impl Into<String>,
         os: OsInfo,
@@ -842,6 +844,7 @@ impl Capabilities {
         hevc: bool,
         av1: bool,
         max_height: u32,
+        webgpu: bool,
     ) -> Self {
         let claimed = browser_webtransport();
         let report = Capabilities {
@@ -886,11 +889,16 @@ impl Capabilities {
             webcodecs: None,
             webgpu: None,
         };
-        report.with_webtransport(WebTransportReadiness {
+        let mut report = report.with_webtransport(WebTransportReadiness {
             transport: false,
             pyrowave_decoder: false,
             browser: claimed,
-        })
+        });
+        report.webgpu = webgpu.then(|| WebGpuProbe {
+            available: true,
+            features: Vec::new(),
+        });
+        report
     }
 
     /// This report with the WebTransport and PyroWave probe keys, when `ready` says the whole
@@ -1146,6 +1154,41 @@ mod tests {
         assert_eq!(v["webcodecs"]["hevc"], false);
         assert_eq!(v["codecs"]["av1"], false);
         assert!(!browser_webtransport(), "a native build never claims it");
+    }
+
+    #[test]
+    fn browser_webrtc_webgpu_reflects_the_renderer_probe_outcome() {
+        let os = OsInfo {
+            name: "Web".into(),
+            version: String::new(),
+            arch: "wasm32".into(),
+        };
+        let with_gpu = Capabilities::browser_webrtc(
+            "Photon (browser)",
+            os.clone(),
+            None,
+            Measurements::unmeasured(),
+            false,
+            false,
+            1080,
+            true,
+        );
+        assert!(with_gpu.claims_webgpu());
+        assert_eq!(with_gpu.to_value()["webgpu"]["available"], true);
+        assert!(!with_gpu.claims_webtransport());
+
+        let without_gpu = Capabilities::browser_webrtc(
+            "Photon (browser)",
+            os,
+            None,
+            Measurements::unmeasured(),
+            false,
+            false,
+            1080,
+            false,
+        );
+        assert!(!without_gpu.claims_webgpu());
+        assert!(without_gpu.to_value().get("webgpu").is_none());
     }
 
     /// OF2-P: the report claims WebTransport exactly when the launch path plays it.

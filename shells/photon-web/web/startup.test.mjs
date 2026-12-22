@@ -8,6 +8,8 @@ import {
   startWatchdog,
   rememberClassicChoice,
   decideRenderer,
+  probeRenderer,
+  buildDeviceFacts,
 } from "./startup.js";
 import { CLASSIC_KEY } from "./routes.js";
 
@@ -223,4 +225,54 @@ test("an explicit classic choice is remembered until ?classic=0 clears it", asyn
   assert.equal(cleared.action, "gpu");
   assert.equal(cleared.renderer, "webgpu");
   assert.equal(store.getItem(CLASSIC_KEY), null);
+});
+
+test("probeRenderer requires a WebGPU adapter and device, and buildDeviceFacts pins webgpu to the probe outcome", async () => {
+  let destroyed = 0;
+  const webgpuEnv = {
+    WebAssembly: {},
+    navigator: {
+      gpu: {
+        requestAdapter: async () => ({
+          requestDevice: async () => ({ destroy() { destroyed += 1; } }),
+        }),
+      },
+    },
+    document: { createElement: () => ({ getContext: () => null }) },
+  };
+  const renderer = await probeRenderer(webgpuEnv);
+  assert.equal(renderer, "webgpu");
+  assert.equal(destroyed, 1, "temporary probe device is destroyed");
+  assert.deepEqual(
+    buildDeviceFacts("dev-1", { hevc: false, av1: true, maxHeight: 2160 }, renderer),
+    { key: "dev-1", hevc: false, av1: true, maxHeight: 2160, webgpu: true },
+  );
+
+  // Adapter returned, but requestDevice fails -> falls through to webgl2 and webgpu is false.
+  let glLost = 0;
+  const webglFallbackEnv = {
+    WebAssembly: {},
+    navigator: {
+      gpu: {
+        requestAdapter: async () => ({
+          requestDevice: async () => { throw new Error("device lost"); },
+        }),
+      },
+    },
+    document: {
+      createElement: () => ({
+        getContext: (kind) => (kind === "webgl2"
+          ? { getExtension: () => ({ loseContext() { glLost += 1; } }) }
+          : null),
+      }),
+    },
+  };
+  const fallback = await probeRenderer(webglFallbackEnv);
+  assert.equal(fallback, "webgl2");
+  assert.equal(glLost, 1);
+  assert.deepEqual(
+    buildDeviceFacts("dev-1", { hevc: false, av1: false, maxHeight: 1080 }, fallback),
+    { key: "dev-1", hevc: false, av1: false, maxHeight: 1080, webgpu: false },
+  );
+  assert.equal(buildDeviceFacts("dev-1", { hevc: false, av1: false, maxHeight: 1080 }, null).webgpu, false);
 });
