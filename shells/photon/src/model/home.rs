@@ -552,6 +552,10 @@ pub fn home_page(input: &HomeInput<'_>) -> Home {
             // ordered it.
             let highlights_leads = matches!(shown.first(), Some((_, RailKind::Highlights, _)));
             home.hero = HeroPanel::Welcome;
+            // A leading Highlights rail that `show_rail` would hide, kept with its position until
+            // the other rails are built: it is still drawn if any highlighted title after the
+            // featured one has no tile anywhere else on Home.
+            let mut held_highlights: Option<(usize, Rail)> = None;
 
             for (rail_id, kind, title) in shown {
                 match kind {
@@ -583,19 +587,19 @@ pub fn home_page(input: &HomeInput<'_>) -> Home {
                                     .map_or(HeroPanel::Welcome, HeroPanel::Featured);
                             }
                             // When highlights leads, the stage already features the first card, so
-                            // keep `show_rail`'s small-library suppression to match built-in Home.
-                            // When highlights does not lead, the stage is Welcome, so show the rail
-                            // whenever it has at least one card rather than dropping highlights on
-                            // small libraries.
-                            let show = if highlights_leads {
-                                show_rail(&cards, items.len())
-                            } else {
-                                !cards.is_empty()
-                            };
+                            // keep `show_rail`'s small-library suppression to match built-in Home,
+                            // unless that would leave a highlighted title off Home (decided below,
+                            // once the other rails exist). When highlights does not lead, the stage
+                            // is Welcome, so show the rail whenever it has at least one card.
+                            let show = !highlights_leads || show_rail(&cards, items.len());
                             if let Some(rail) =
-                                highlights_rail(rail_id, &cards, &by_id, show, title)
+                                highlights_rail(rail_id, &cards, &by_id, !cards.is_empty(), title)
                             {
-                                home.rails.push(rail);
+                                if show {
+                                    home.rails.push(rail);
+                                } else {
+                                    held_highlights = Some((home.rails.len(), rail));
+                                }
                             }
                         }
                     },
@@ -612,6 +616,22 @@ pub fn home_page(input: &HomeInput<'_>) -> Home {
                         }
                     }
                     RailKind::Related => {}
+                }
+            }
+            if let Some((at, rail)) = held_highlights {
+                let elsewhere: std::collections::HashSet<Uuid> = home
+                    .rails
+                    .iter()
+                    .flat_map(|other| other.tiles.iter().map(|tile| tile.app_id))
+                    .collect();
+                // The stage features the first tile; every other one must be reachable.
+                if rail
+                    .tiles
+                    .iter()
+                    .skip(1)
+                    .any(|tile| !elsewhere.contains(&tile.app_id))
+                {
+                    home.rails.insert(at, rail);
                 }
             }
         }

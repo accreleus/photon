@@ -1386,7 +1386,7 @@ fn server_layout_non_leading_highlights_with_zero_cards_omits_rail() {
 }
 
 #[test]
-fn server_layout_leading_highlights_keeps_show_rail_rule_on_small_library() {
+fn server_layout_leading_highlights_keeps_show_rail_only_while_every_title_stays_reachable() {
     let library = small_library_without_favourites();
     let highlights = small_highlights();
     let history = ready(fake_history());
@@ -1395,11 +1395,20 @@ fn server_layout_leading_highlights_keeps_show_rail_rule_on_small_library() {
         section("recent", HomeSectionKind::JumpBackIn, "Keep playing", true),
     ]);
 
-    // Small library with non-live cards: stage features first highlight, show_rail hides the rail.
+    // Small library, non-live cards, and every highlighted title after the featured one has a
+    // tile in another drawn rail (Keep playing holds 2 and 3): show_rail hides the rail, as
+    // built-in Home does, and nothing highlighted is lost from Home.
+    let played = |n: u128, hours_ago: i64| PlayHistoryEntry {
+        app_id: fake_id(n),
+        last_played_at_unix_ms: NOW_MS - hours_ago * HOUR,
+        sessions: 1,
+        total_seconds: 600,
+    };
+    let covering = ready(vec![played(2, 1), played(3, 2)]);
     let home = page_with_layout(
         &library,
         Highlights::Ready(&highlights),
-        &history,
+        &covering,
         &layout,
         &HashMap::new(),
         None,
@@ -1413,7 +1422,7 @@ fn server_layout_leading_highlights_keeps_show_rail_rule_on_small_library() {
     assert_eq!(featured.app_id, fake_id(1));
     assert!(
         rail(&home, RailKind::Highlights).is_none(),
-        "leading highlights under a server layout keeps show_rail, matching built-in Home"
+        "leading highlights keeps show_rail when every highlighted title is reachable"
     );
     let summary: Vec<(&str, RailKind, &str)> = home
         .rails
@@ -1421,6 +1430,52 @@ fn server_layout_leading_highlights_keeps_show_rail_rule_on_small_library() {
         .map(|r| (r.id.as_str(), r.kind, r.title.as_str()))
         .collect();
     assert_eq!(summary, [("recent", RailKind::Recent, "Keep playing")]);
+
+    // Same, but Keep playing lacks title 2 (history holds 1 and 3): hiding the rail would drop
+    // a highlighted title from Home, so it is drawn, first, in the server's position.
+    let home = page_with_layout(
+        &library,
+        Highlights::Ready(&highlights),
+        &history,
+        &layout,
+        &HashMap::new(),
+        None,
+    );
+    assert!(matches!(home.hero, HeroPanel::Featured(_)));
+    let summary: Vec<(&str, RailKind, &str)> = home
+        .rails
+        .iter()
+        .map(|r| (r.id.as_str(), r.kind, r.title.as_str()))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("picks", RailKind::Highlights, "Staff picks"),
+            ("recent", RailKind::Recent, "Keep playing"),
+        ]
+    );
+
+    // No other drawn rail at all (the seat's case): every card after the featured one would
+    // be unreachable, so the rail is drawn.
+    let alone = HomeLayoutState::Ready(vec![
+        section("picks", HomeSectionKind::Highlights, "Staff picks", true),
+        section("favs", HomeSectionKind::Favourites, "Saved", true),
+    ]);
+    let home = page_with_layout(
+        &library,
+        Highlights::Ready(&highlights),
+        &ready(Vec::new()),
+        &alone,
+        &HashMap::new(),
+        None,
+    );
+    assert!(matches!(home.hero, HeroPanel::Featured(_)));
+    let picks = rail(&home, RailKind::Highlights).expect("no highlighted title is dropped");
+    assert_eq!(
+        picks.tiles.iter().map(|t| t.app_id).collect::<Vec<_>>(),
+        [fake_id(1), fake_id(2), fake_id(3)]
+    );
+    assert_eq!(home.rails.len(), 1, "favourites is empty, so only the rail");
 
     // Live card on the same small library: show_rail keeps the rail as a one-press resume.
     let mut live = highlight(1, HighlightReason::Live);
