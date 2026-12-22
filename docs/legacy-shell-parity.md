@@ -25,7 +25,7 @@ Paths are under `shells/photon/` unless stated.
 | Sign-in, token restore, optional saved password | yes | `src/storage.rs` (`Storage::restore`) |
 | Keychain storage with user interaction off, device key, per-origin binding | yes | `src/platform/keychain.rs`. Services are `com.quasar.photon.gpui.*`, not the Swift `com.quasar.photon.*` |
 | Migrate the Swift app's servers, tokens and device key | no | Deliberate: the GPUI app registers as its own device. See README "Differences from the Apple shells" |
-| Address edit (`ServerAddressChange`) | missing | Not ported; an unused core port (`Storage::change_address`) was removed as dead code |
+| Address edit (`ServerAddressChange`) | no | Not ported; an unused core port (`Storage::change_address`) was removed as dead code |
 | Dev token login (`PHOTON_DEV_*`, debug builds) | yes | `src/dev_login.rs` |
 | Forget dev keychain items | yes | `--forget-dev-keychain`, debug builds |
 | Secrets on Linux | yes, better | `src/platform/linux/vault.rs` (Secret Service, portal file, plain-file fallback). The GTK shell kept tokens in a `0600` file and never saved passwords |
