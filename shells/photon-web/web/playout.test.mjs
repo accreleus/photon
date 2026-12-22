@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   PlayoutController,
+  PRESENT_MIN_SAMPLES,
   DEFAULT_PLAYOUT_MS,
   PLAYOUT_FLOOR_MS,
   PLAYOUT_CAP_MS,
@@ -88,6 +89,7 @@ describe("playout thresholds — pinned to fixtures/quasar-thresholds/playout.js
       readFileSync(join(here, "../../../fixtures/quasar-thresholds/playout.json"), "utf8"),
     );
     const val = (key) => golden.thresholds[key].value;
+    assert.equal(PRESENT_MIN_SAMPLES, val("web.present_cadence.min_samples"));
     assert.equal(DEFAULT_PLAYOUT_MS, val("web.playout.default_ms"));
     assert.equal(PLAYOUT_FLOOR_MS, val("web.playout.floor_ms"));
     assert.equal(PLAYOUT_CAP_MS, val("web.playout.cap_ms"));
@@ -184,17 +186,50 @@ describe("PlayoutController — IL-1 verdict-aware fast descent", () => {
     for (let i = 0; i < 10; i++) h.healthyWindow();
     assert.equal(h.ctl.currentMs(), PLAYOUT_FLOOR_MS);
 
+    // Start below the 50 ms default floor, step UP past 50 first, then descend:
+    // must pass through 50 down to 20 (fails if min(floor, playout0) clamp is removed)
+    // and must not go below 20.
     const low = harness(t, 20);
+    low.freezeWindow(); // 20 -> 30
+    low.freezeWindow(); // 30 -> 45
+    low.freezeWindow(); // 45 -> 68
+    assert.equal(low.ctl.currentMs(), 68);
     for (let i = 0; i < 10; i++) low.healthyWindow();
     assert.equal(low.ctl.currentMs(), 20);
   });
 
-  it("caps re-inflation at 150 ms under sustained degradation", (t) => {
+  it("caps re-inflation at 150 ms under sustained degradation and emits no change at the cap", (t) => {
     const h = harness(t, 120);
     h.freezeWindow(); // 120 * 1.5 = 180 -> capped 150
     assert.equal(h.ctl.currentMs(), 150);
-    h.freezeWindow(); // stays at cap
+    assert.deepEqual(h.applied, [120, 150]);
+    h.freezeWindow(); // stays at cap, no change emitted
     assert.equal(h.ctl.currentMs(), 150);
+    assert.deepEqual(h.applied, [120, 150]);
+  });
+
+  it("boundary cases: sigma == 12 is healthy, sigma == 18 is degraded, odd x1.5 uses Math.round", (t) => {
+    // sigma === 12 (<= HEALTHY_SD_MS) counts as healthy and descends.
+    const h12 = harness(t, 100);
+    h12.ctl.sample({ sdMs: 12, freezeCount: 0 });
+    t.mock.timers.tick(EVAL_MS);
+    assert.equal(h12.ctl.currentMs(), 90);
+
+    // sigma === 18 (>= DEGRADED_SD_MS) counts as degraded and re-inflates.
+    const h18 = harness(t, 60);
+    h18.ctl.sample({ sdMs: 18, freezeCount: 0 });
+    t.mock.timers.tick(EVAL_MS);
+    assert.equal(h18.ctl.currentMs(), 90);
+
+    // Odd values under x1.5 use Math.round (matching React playout.ts:191), not Math.floor:
+    // 55 * 1.5 = 82.5 -> 83 (floor would give 82); 75 * 1.5 = 112.5 -> 113 (floor would give 112).
+    const h55 = harness(t, 55);
+    h55.freezeWindow();
+    assert.equal(h55.ctl.currentMs(), 83);
+
+    const h75 = harness(t, 75);
+    h75.freezeWindow();
+    assert.equal(h75.ctl.currentMs(), 113);
   });
 
   it("holds (does not guess) when a window has neither sigma samples nor freezes", (t) => {

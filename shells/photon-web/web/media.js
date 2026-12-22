@@ -8,15 +8,24 @@
 // the host offers, the client answers, trickle ICE both ways, `pc` "video" or "audio") and reports
 // what happened.
 
-// @PLAYOUT@ is filled in by scripts/web/build-play.sh with the hashed URL.
+// @PLAYOUT@ and @PRESENT_DEDUP@ are filled in by scripts/web/build-play.sh with hashed URLs.
 import {
   PlayoutController,
   PRESENT_MIN_SAMPLES,
   applyPlayout,
+  median,
   playoutOverride,
   resolveInitialPlayoutMs,
   stddev,
 } from "@PLAYOUT@";
+import {
+  INITIAL_FRAME_DEDUP_STATE,
+  INITIAL_PRESENT_FRAME_METADATA_STATE,
+  feedPresentedFrame,
+  feedPresentedFrames,
+  presentedDisplayMs,
+  presentedFrameKey,
+} from "@PRESENT_DEDUP@";
 
 /** @type {(json: string) => void} */
 let emitToCore = () => {};
@@ -92,10 +101,21 @@ class Session {
     this.playoutOverrideMs = playoutOverride(search);
     this.initialPlayoutMs = resolveInitialPlayoutMs(playout0Ms, search);
     this.playout = null;
-    this.lastPresentAt = null;
+    this.presentMetadataState = INITIAL_PRESENT_FRAME_METADATA_STATE;
+    this.frameDedupState = INITIAL_FRAME_DEDUP_STATE;
+    this.presentMedianMs = null;
     this.presentIntervals = [];
     this.playoutFreezes = 0;
     this.playoutSpanMs = 0;
+    // A hidden tab presents nothing: drop both presentation clocks immediately on hide (matching
+    // React telemetry.ts:405-411, #552) so the first frame after returning reseeds instead of
+    // turning the hidden gap into one long interval.
+    this.onVisibilityChange = () => {
+      if (globalThis.document?.visibilityState !== "visible") {
+        this.resetPresentFrameState();
+      }
+    };
+    globalThis.document?.addEventListener?.("visibilitychange", this.onVisibilityChange);
     this.pcs = { video: null, audio: null };
     this.offerEpoch = { video: 0, audio: 0 };
     this.inbound = { video: Promise.resolve(), audio: Promise.resolve() };
@@ -127,6 +147,13 @@ class Session {
     // Counts peer-connection sets: work queued for one set never touches the next.
     this.peerSet = 0;
     this.connect(url, offers, false, false);
+  }
+
+  /** Drop both presentation clocks so the next callback seeds instead of spanning a hidden or
+   *  restarted gap (matching React telemetry.ts resetPresentFrameState, #552). */
+  resetPresentFrameState() {
+    this.presentMetadataState = INITIAL_PRESENT_FRAME_METADATA_STATE;
+    this.frameDedupState = INITIAL_FRAME_DEDUP_STATE;
   }
 
   /** Current receiver playout target (ms), reported to telemetry as `playout_target_ms`. */
@@ -164,7 +191,6 @@ class Session {
     // Watched: on screen, and the stream has shown a picture (a launch still waiting for its
     // first frame is the loader's, not a stall).
     const hidden = globalThis.document?.visibilityState === "hidden";
-    if (hidden) this.lastPresentAt = null;
     const watched = !hidden && this.presented > 0;
     emit(this.gen, "media", media, watched);
     // A host that answers no input ping: the transport's own round trip stands in for it.
@@ -205,7 +231,13 @@ class Session {
       const freezeCount = this.playoutFreezes;
       this.playoutFreezes = 0;
       this.playoutSpanMs = 0;
-      const sdMs = intervals.length >= PRESENT_MIN_SAMPLES ? stddev(intervals) : null;
+      // Matching React telemetry.ts drainPresentWindow (#552): reset callback-cadence dedup state
+      // per drain, but keep presentMetadataState across drains so a real stall spanning the
+      // boundary still reads as one long interval.
+      this.frameDedupState = INITIAL_FRAME_DEDUP_STATE;
+      const med = intervals.length >= PRESENT_MIN_SAMPLES ? median(intervals) : null;
+      this.presentMedianMs = med != null && med > 0 ? med : null;
+      const sdMs = this.presentMedianMs != null ? stddev(intervals) : null;
       this.playout?.sample({ sdMs, freezeCount });
     }
     emit(this.gen, "stats", {
@@ -531,27 +563,41 @@ class Session {
   watchFrames(video) {
     if (this.watching) return;
     this.watching = true;
+    // A restarted loop cannot continue the previous run's display clock (React telemetry.ts #552).
+    this.resetPresentFrameState();
     const seen = () => {
       if (this.firstFrame || this.closed) return;
       this.firstFrame = true;
       emit(this.gen, "frame");
     };
     if ("requestVideoFrameCallback" in video) {
-      const each = (now, metadata) => {
+      const each = (_now, metadata) => {
         if (this.closed || !this.watching) return;
         seen();
         this.presented += 1;
-        const t = typeof metadata?.presentationTime === "number"
-          ? metadata.presentationTime
-          : (typeof now === "number" ? now : null);
-        if (t !== null && Number.isFinite(t)) {
-          if (this.lastPresentAt !== null) {
-            const dt = t - this.lastPresentAt;
-            if (dt > 0 && Number.isFinite(dt)) {
-              this.presentIntervals.push(dt);
-            }
+        // Feed the playout sigma window exactly as React telemetry.ts:980-1018 does.
+        const now = performance.now();
+        const presented = metadata?.presentedFrames;
+        const displayMs = presentedDisplayMs(metadata);
+        if (typeof presented === "number" && Number.isFinite(presented) && displayMs != null) {
+          const { intervalsMs, nextState } = feedPresentedFrames(
+            this.presentMetadataState,
+            presented,
+            displayMs,
+            this.presentMedianMs,
+          );
+          this.presentMetadataState = nextState;
+          this.presentIntervals.push(...intervalsMs);
+        } else {
+          const { intervalMs, nextState } = feedPresentedFrame(
+            this.frameDedupState,
+            presentedFrameKey(metadata),
+            now,
+          );
+          this.frameDedupState = nextState;
+          if (intervalMs != null) {
+            this.presentIntervals.push(intervalMs);
           }
-          this.lastPresentAt = t;
         }
         this.frameCallbackId = video.requestVideoFrameCallback(each);
       };
@@ -576,7 +622,7 @@ class Session {
 
   stopWatchingFrames(video) {
     this.watching = false;
-    this.lastPresentAt = null;
+    this.resetPresentFrameState();
     if (this.frameCallbackId != null) {
       video?.cancelVideoFrameCallback?.(this.frameCallbackId);
       this.frameCallbackId = null;
@@ -595,7 +641,7 @@ class Session {
   closePeers() {
     this.playout?.stop();
     this.playout = null;
-    this.lastPresentAt = null;
+    this.presentMedianMs = null;
     this.presentIntervals = [];
     this.playoutFreezes = 0;
     this.playoutSpanMs = 0;
@@ -732,6 +778,7 @@ class Session {
 
   stop() {
     this.closed = true;
+    globalThis.document?.removeEventListener?.("visibilitychange", this.onVisibilityChange);
     this.restartDone("video");
     this.restartDone("audio");
     clearInterval(this.swapWatch);
