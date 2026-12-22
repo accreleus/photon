@@ -428,6 +428,7 @@ pub fn active_session(app_id: uuid::Uuid) -> quasar_client_core::player::ActiveS
             render_width: Some(1920),
             render_height: Some(1080),
             ui_scale: None,
+            playout0_ms: None,
         }),
         state_detail: None,
         reconnect_attempt: 0,

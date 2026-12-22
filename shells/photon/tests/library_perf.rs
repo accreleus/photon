@@ -273,6 +273,7 @@ fn catalogue_2000_state(with_held_session: bool) -> PlayerState {
                     render_width: None,
                     render_height: None,
                     ui_scale: None,
+                    playout0_ms: None,
                 }),
                 favourite: v["favourite"].as_bool().unwrap_or(false),
                 kind,

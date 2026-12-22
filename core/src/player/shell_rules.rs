@@ -640,6 +640,7 @@ mod tests {
             render_width: None,
             render_height: None,
             ui_scale: None,
+            playout0_ms: None,
         }
     }
 }

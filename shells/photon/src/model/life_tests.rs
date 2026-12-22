@@ -36,6 +36,7 @@ fn live_record(app: u128) -> SessionRecord {
             render_width: None,
             render_height: None,
             ui_scale: None,
+            playout0_ms: None,
         },
         started_at_unix_ms: None,
         host_id: None,

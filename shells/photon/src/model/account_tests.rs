@@ -527,6 +527,7 @@ fn life_tests_record() -> quasar_client_core::player::SessionRecord {
             render_width: None,
             render_height: None,
             ui_scale: None,
+            playout0_ms: None,
         },
         started_at_unix_ms: None,
         host_id: None,

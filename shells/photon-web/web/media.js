@@ -8,6 +8,16 @@
 // the host offers, the client answers, trickle ICE both ways, `pc` "video" or "audio") and reports
 // what happened.
 
+// @PLAYOUT@ is filled in by scripts/web/build-play.sh with the hashed URL.
+import {
+  PlayoutController,
+  PRESENT_MIN_SAMPLES,
+  applyPlayout,
+  playoutOverride,
+  resolveInitialPlayoutMs,
+  stddev,
+} from "@PLAYOUT@";
+
 /** @type {(json: string) => void} */
 let emitToCore = () => {};
 let session = null;
@@ -75,9 +85,17 @@ function play(element) {
 const RESTART_WAIT_MS = 8000;
 
 class Session {
-  constructor({ gen, url, iceServers, offers }) {
+  constructor({ gen, url, iceServers, offers, playout0Ms }) {
     this.gen = gen;
     this.iceServers = iceServers ?? [];
+    const search = globalThis.location?.search ?? "";
+    this.playoutOverrideMs = playoutOverride(search);
+    this.initialPlayoutMs = resolveInitialPlayoutMs(playout0Ms, search);
+    this.playout = null;
+    this.lastPresentAt = null;
+    this.presentIntervals = [];
+    this.playoutFreezes = 0;
+    this.playoutSpanMs = 0;
     this.pcs = { video: null, audio: null };
     this.offerEpoch = { video: 0, audio: 0 };
     this.inbound = { video: Promise.resolve(), audio: Promise.resolve() };
@@ -111,6 +129,11 @@ class Session {
     this.connect(url, offers, false, false);
   }
 
+  /** Current receiver playout target (ms), reported to telemetry as `playout_target_ms`. */
+  playoutTargetMs() {
+    return this.playout ? this.playout.currentMs() : this.initialPlayoutMs;
+  }
+
   /** The video receiver's figures since the last look, for core's stream health and the HUD. */
   async sample() {
     const peer = this.pcs.video;
@@ -140,7 +163,9 @@ class Session {
     const media = (inbound?.packetsReceived ?? 0) + reports + this.pongs;
     // Watched: on screen, and the stream has shown a picture (a launch still waiting for its
     // first frame is the loader's, not a stall).
-    const watched = globalThis.document?.visibilityState !== "hidden" && this.presented > 0;
+    const hidden = globalThis.document?.visibilityState === "hidden";
+    if (hidden) this.lastPresentAt = null;
+    const watched = !hidden && this.presented > 0;
     emit(this.gen, "media", media, watched);
     // A host that answers no input ping: the transport's own round trip stands in for it.
     if (pairRtt !== null && !(performance.now() - (this.lastPong ?? -Infinity) < 3000)) {
@@ -159,6 +184,7 @@ class Session {
       bytes: inbound.bytesReceived ?? 0,
       decode: inbound.totalDecodeTime ?? 0,
       lost: inbound.packetsLost ?? 0,
+      freezes: typeof inbound.freezeCount === "number" ? inbound.freezeCount : null,
     };
     const last = this.last;
     this.last = now;
@@ -168,6 +194,20 @@ class Session {
       typeof cur === "number" && typeof prev === "number" ? Math.max(0, cur - prev) : null;
     const frames = Math.max(0, now.frames - last.frames);
     const presented = Math.max(0, now.presented - last.presented);
+    const freezeDelta = delta(now.freezes, last.freezes) ?? 0;
+    this.playoutFreezes += freezeDelta;
+    this.playoutSpanMs += seconds * 1000;
+    // Feed the AS-05 playout controller at ~1 Hz (matching React's telemetry cadence) so each
+    // 5 s evaluation window holds ~5 one-second sigma samples.
+    if (this.playoutSpanMs >= 950) {
+      const intervals = this.presentIntervals;
+      this.presentIntervals = [];
+      const freezeCount = this.playoutFreezes;
+      this.playoutFreezes = 0;
+      this.playoutSpanMs = 0;
+      const sdMs = intervals.length >= PRESENT_MIN_SAMPLES ? stddev(intervals) : null;
+      this.playout?.sample({ sdMs, freezeCount });
+    }
     emit(this.gen, "stats", {
       seconds,
       frames,
@@ -182,6 +222,7 @@ class Session {
       kbps: ((now.bytes - last.bytes) * 8) / 1000 / seconds,
       decodeMs: frames > 0 ? ((now.decode - last.decode) * 1000) / frames : null,
       lost: Math.max(0, now.lost - last.lost),
+      playoutTargetMs: this.playoutTargetMs(),
     });
   }
 
@@ -405,12 +446,19 @@ class Session {
       if (this.pcs[pc] !== peer || this.closed) return;
       const stream = event.streams[0] ?? new MediaStream([event.track]);
       if (pc === "video" && event.track.kind === "video") {
-        // As little playout delay as the browser allows: this is interactive.
-        try {
-          if ("playoutDelayHint" in event.receiver) event.receiver.playoutDelayHint = 0;
-          if ("jitterBufferTarget" in event.receiver) event.receiver.jitterBufferTarget = 0;
-        } catch {
-          // Not every browser takes them.
+        this.playout?.stop();
+        this.playout = null;
+        if (event.receiver) {
+          if (this.playoutOverrideMs != null) {
+            // `?playout=` pins the buffer and keeps the adaptive controller off.
+            applyPlayout(event.receiver, this.initialPlayoutMs);
+          } else {
+            this.playout = new PlayoutController({
+              receiver: event.receiver,
+              playout0Ms: this.initialPlayoutMs,
+            });
+            this.playout.start();
+          }
         }
         const video = videoElement();
         video.muted = true;
@@ -489,10 +537,22 @@ class Session {
       emit(this.gen, "frame");
     };
     if ("requestVideoFrameCallback" in video) {
-      const each = () => {
+      const each = (now, metadata) => {
         if (this.closed || !this.watching) return;
         seen();
         this.presented += 1;
+        const t = typeof metadata?.presentationTime === "number"
+          ? metadata.presentationTime
+          : (typeof now === "number" ? now : null);
+        if (t !== null && Number.isFinite(t)) {
+          if (this.lastPresentAt !== null) {
+            const dt = t - this.lastPresentAt;
+            if (dt > 0 && Number.isFinite(dt)) {
+              this.presentIntervals.push(dt);
+            }
+          }
+          this.lastPresentAt = t;
+        }
         this.frameCallbackId = video.requestVideoFrameCallback(each);
       };
       this.frameCallbackId = video.requestVideoFrameCallback(each);
@@ -516,6 +576,7 @@ class Session {
 
   stopWatchingFrames(video) {
     this.watching = false;
+    this.lastPresentAt = null;
     if (this.frameCallbackId != null) {
       video?.cancelVideoFrameCallback?.(this.frameCallbackId);
       this.frameCallbackId = null;
@@ -532,6 +593,12 @@ class Session {
 
   /** Tear down the current peer connections so a rebuild starts on fresh ones. */
   closePeers() {
+    this.playout?.stop();
+    this.playout = null;
+    this.lastPresentAt = null;
+    this.presentIntervals = [];
+    this.playoutFreezes = 0;
+    this.playoutSpanMs = 0;
     clearInterval(this.pinger);
     this.pinger = null;
     this.pings = null;

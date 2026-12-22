@@ -754,6 +754,7 @@ fn stream_description(stream: &quasar_client_core::api::generated::Stream) -> St
         ui_scale: stream
             .ui_scale
             .and_then(quasar_client_core::player::UiScale::from_f64),
+        playout0_ms: stream.playout0_ms.and_then(|ms| u32::try_from(ms).ok()),
     }
 }
 

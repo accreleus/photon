@@ -1,7 +1,22 @@
 // node --test shells/photon-web/web/media.test.mjs — the media engine's signaling rules that need
 // no browser: one `restart_ice` per peer connection at a time (accreleus/quasar#1774).
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const dir = mkdtempSync(join(tmpdir(), "media-test-"));
+const mediaPath = join(dir, "media.js");
+writeFileSync(
+  mediaPath,
+  readFileSync(join(here, "media.js"), "utf8")
+    .replaceAll("@PLAYOUT@", pathToFileURL(join(here, "playout.js")).href),
+);
+const mediaUrl = pathToFileURL(mediaPath).href;
+after(() => rmSync(dir, { recursive: true, force: true }));
 
 const sockets = [];
 const peers = [];
@@ -45,11 +60,11 @@ class FakePeer {
     this.iceConnectionState = state;
     this.oniceconnectionstatechange?.();
   }
-  emitVideoTrack() {
+  emitVideoTrack(receiver = {}) {
     this.ontrack?.({
       track: { kind: "video" },
       streams: [{ id: "stream" }],
-      receiver: {},
+      receiver,
     });
   }
   close() { this.closed = true; }
@@ -70,10 +85,10 @@ const fakeVideo = {
     frameCallbacks = frameCallbacks.filter((entry) => entry.id !== id);
   },
 };
-const fireVideoFrame = () => {
+const fireVideoFrame = (now, metadata) => {
   const current = frameCallbacks;
   frameCallbacks = [];
-  for (const entry of current) entry.cb();
+  for (const entry of current) entry.cb(now, metadata);
 };
 globalThis.WebSocket = FakeSocket;
 globalThis.RTCPeerConnection = FakePeer;
@@ -84,7 +99,7 @@ globalThis.document = {
   body: { appendChild() {} },
 };
 
-const engine = await import("./media.js");
+const engine = await import(mediaUrl);
 engine.install({
   photon_media_event(json) {
     events.push(JSON.parse(json));
@@ -469,7 +484,7 @@ test("each stats sample reports the video peer's media count: RTP, sender report
 });
 
 test("connected pads are reported, standard or not, with button values and axes", async () => {
-  const { gamepadReport } = await import("./media.js");
+  const { gamepadReport } = engine;
   const pad = (over) => ({
     index: 0, id: "Xbox Wireless Controller", connected: true, mapping: "standard",
     buttons: Array.from({ length: 17 }, (_, i) => ({ value: i === 0 ? 1 : 0, pressed: i === 0 })),
@@ -499,7 +514,7 @@ test("connected pads are reported, standard or not, with button values and axes"
 });
 
 test("a pad with no standard layout is named once per pad id, not on every poll", async () => {
-  const { gamepadReport } = await import("./media.js");
+  const { gamepadReport } = engine;
   const warned = [];
   const warn = console.warn;
   console.warn = (...args) => warned.push(args.join(" "));
@@ -518,7 +533,7 @@ test("a pad with no standard layout is named once per pad id, not on every poll"
 });
 
 test("full screen is asked of the page's root, and left when the page is already in it", async () => {
-  const { toggleFullscreen } = await import("./media.js");
+  const { toggleFullscreen } = engine;
   const asked = [];
   const root = { requestFullscreen: (options) => { asked.push(options); return Promise.resolve(); } };
   let exited = 0;
@@ -558,7 +573,7 @@ function fakeKeyboard({ refuse = false, pending = false } = {}) {
 }
 
 test("the keyboard lock follows captured and full screen together", async () => {
-  const { keyboardLocker } = await import("./media.js");
+  const { keyboardLocker } = engine;
   const kb = fakeKeyboard();
   const lock = keyboardLocker(() => kb);
   const captured = (c, f) => lock.sync(c && f);
@@ -580,7 +595,7 @@ test("the keyboard lock follows captured and full screen together", async () => 
 });
 
 test("a lock that settles after the wish moved on is released again", async () => {
-  const { keyboardLocker } = await import("./media.js");
+  const { keyboardLocker } = engine;
   const kb = fakeKeyboard({ pending: true });
   const lock = keyboardLocker(() => kb);
   lock.sync(true);
@@ -611,7 +626,7 @@ test("a lock that settles after the wish moved on is released again", async () =
 });
 
 test("a refused keyboard lock is warned about once; no API is no error", async () => {
-  const { keyboardLocker } = await import("./media.js");
+  const { keyboardLocker } = engine;
   const warned = [];
   const kb = fakeKeyboard({ refuse: true });
   const lock = keyboardLocker(() => kb, (...args) => warned.push(args.join(" ")));
@@ -631,7 +646,7 @@ test("a refused keyboard lock is warned about once; no API is no error", async (
 });
 
 test("a replaced lock request rejected after its successor started is not a refusal", async () => {
-  const { keyboardLocker } = await import("./media.js");
+  const { keyboardLocker } = engine;
   const warned = [];
   const settles = [];
   const kb = { unlocks: 0, unlock() { this.unlocks += 1; },
@@ -1104,4 +1119,138 @@ test("stats deltas clamp to 0 across a counter reset (never negative or raw valu
   assert.equal(resumed.playbackTotalFrames, 30);
   assert.equal(resumed.playbackDroppedFrames, 3);
   assert.equal(resumed.lost, 1);
+});
+
+test("video track applies default 100 ms playout and reports playoutTargetMs in stats", async (t) => {
+  t.mock.method(console, "info", () => {});
+  const { g, ws } = session(t);
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 initial" });
+  await settle();
+  const peer = peers.at(-1);
+  const receiver = { playoutDelayHint: null, jitterBufferTarget: null };
+  peer.emitVideoTrack(receiver);
+  assert.equal(receiver.playoutDelayHint, 0.1);
+  assert.equal(receiver.jitterBufferTarget, 100);
+
+  peer.stats = [{ type: "inbound-rtp", kind: "video", timestamp: 1000, framesDecoded: 1, bytesReceived: 1000, packetsReceived: 1 }];
+  t.mock.timers.tick(500);
+  await settle();
+  clearEvents();
+  peer.stats = [{ type: "inbound-rtp", kind: "video", timestamp: 1500, framesDecoded: 31, bytesReceived: 2000, packetsReceived: 31 }];
+  t.mock.timers.tick(500);
+  await settle();
+
+  const stats = eventsFor(g).filter((e) => e[0] === "stats").map((e) => e[1]);
+  assert.equal(stats.length, 1);
+  assert.equal(stats[0].playoutTargetMs, 100);
+});
+
+test("tier playout0Ms sets the starting target and adapts on freezes and smooth rVFC cadence", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+  t.mock.method(performance, "now", () => Date.now());
+  t.mock.method(console, "info", () => {});
+  clearEvents();
+  const g = (gen += 1);
+  media.attach(JSON.stringify({ gen: g, url: "wss://host/s", playout0Ms: 100 }));
+  t.after(() => media.stop(g));
+  const ws = sockets.at(-1);
+  ws.open();
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 initial" });
+  await settle();
+  const peer = peers.at(-1);
+  const receiver = { playoutDelayHint: null, jitterBufferTarget: null };
+  peer.emitVideoTrack(receiver);
+  assert.equal(receiver.playoutDelayHint, 0.1);
+  assert.equal(receiver.jitterBufferTarget, 100);
+
+  let ts = 1000;
+  let decoded = 0;
+  let freezes = 0;
+  let frameTime = 0;
+  const stepSecond = async (intervalMs, freezeDelta = 0) => {
+    // 20 frames at `intervalMs` spacing -> sigma = 0 ms when uniform.
+    for (let i = 0; i < 20; i += 1) {
+      frameTime += intervalMs;
+      fireVideoFrame(frameTime, { presentationTime: frameTime });
+    }
+    for (let half = 0; half < 2; half += 1) {
+      ts += 500;
+      decoded += 30;
+      if (half === 1) freezes += freezeDelta;
+      peer.stats = [{
+        type: "inbound-rtp",
+        kind: "video",
+        timestamp: ts,
+        framesDecoded: decoded,
+        bytesReceived: decoded * 1000,
+        packetsReceived: decoded,
+        freezeCount: freezes,
+      }];
+      t.mock.timers.tick(500);
+      await settle();
+    }
+  };
+
+  // Establish baseline sample at t = 500 ms.
+  peer.stats = [{
+    type: "inbound-rtp",
+    kind: "video",
+    timestamp: ts,
+    framesDecoded: 0,
+    bytesReceived: 0,
+    packetsReceived: 0,
+    freezeCount: 0,
+  }];
+  t.mock.timers.tick(500);
+  await settle();
+
+  // First 5 s healthy window: 100 -> 90 (slow step).
+  for (let s = 0; s < 5; s += 1) await stepSecond(16.67, 0);
+  assert.equal(receiver.jitterBufferTarget, 90);
+  assert.equal(receiver.playoutDelayHint, 0.09);
+
+  // Degrade with a freeze in the next 5 s window: 90 -> 135 (x1.5).
+  await stepSecond(16.67, 1);
+  for (let s = 0; s < 4; s += 1) await stepSecond(16.67, 0);
+  assert.equal(receiver.jitterBufferTarget, 135);
+  assert.equal(receiver.playoutDelayHint, 0.135);
+
+  const lastStats = eventsFor(g).filter((e) => e[0] === "stats").at(-1)?.[1];
+  assert.equal(lastStats.playoutTargetMs, 135);
+});
+
+test("?playout= override pins the receiver and disables the adaptive controller", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+  t.mock.method(performance, "now", () => Date.now());
+  t.mock.method(console, "info", () => {});
+  const prevSearch = globalThis.location.search;
+  globalThis.location.search = "?playout=30";
+  t.after(() => { globalThis.location.search = prevSearch; });
+
+  clearEvents();
+  const g = (gen += 1);
+  media.attach(JSON.stringify({ gen: g, url: "wss://host/s", playout0Ms: 100 }));
+  t.after(() => media.stop(g));
+  const ws = sockets.at(-1);
+  ws.open();
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 initial" });
+  await settle();
+  const peer = peers.at(-1);
+  const receiver = { playoutDelayHint: null, jitterBufferTarget: null };
+  peer.emitVideoTrack(receiver);
+  assert.equal(receiver.playoutDelayHint, 0.03);
+  assert.equal(receiver.jitterBufferTarget, 30);
+
+  // Even a freeze over a 5 s window leaves the pinned target untouched.
+  peer.stats = [{ type: "inbound-rtp", kind: "video", timestamp: 1000, framesDecoded: 1, bytesReceived: 1000, packetsReceived: 1, freezeCount: 0 }];
+  t.mock.timers.tick(500);
+  await settle();
+  peer.stats = [{ type: "inbound-rtp", kind: "video", timestamp: 2000, framesDecoded: 60, bytesReceived: 2000, packetsReceived: 60, freezeCount: 2 }];
+  t.mock.timers.tick(5000);
+  await settle();
+
+  assert.equal(receiver.playoutDelayHint, 0.03);
+  assert.equal(receiver.jitterBufferTarget, 30);
+  const lastStats = eventsFor(g).filter((e) => e[0] === "stats").at(-1)?.[1];
+  assert.equal(lastStats.playoutTargetMs, 30);
 });
