@@ -1072,13 +1072,7 @@ pub fn palette(palette: &Palette, ui: &Ui, cx: &mut App) -> AnyElement {
                         .child(palette_play_hint()),
                 );
             }
-            list = list.child(
-                div()
-                    .mx(len(tokens::S2))
-                    .flex()
-                    .flex_col()
-                    .child(item.build(ui, cx)),
-            );
+            list = list.child(item.inset(tokens::S2).build(ui, cx));
             index += 1;
         }
     }

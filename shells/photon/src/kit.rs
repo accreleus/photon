@@ -2282,6 +2282,7 @@ pub struct Row {
     enabled: bool,
     cycle: Option<Rc<Vec<String>>>,
     ring_override: Option<bool>,
+    inset: Option<f32>,
 }
 
 /// Construct a [`Row`] carrying `title`. Call [`Row::pressable`] to make it interactive (wired
@@ -2304,6 +2305,7 @@ pub fn row(title: impl Into<SharedString>) -> Row {
         enabled: true,
         cycle: None,
         ring_override: None,
+        inset: None,
     }
 }
 
@@ -2412,6 +2414,13 @@ impl Row {
         self
     }
 
+    /// Inset the ringed body by `x` on each side *inside* the press target, so the margin and
+    /// the ring's band still take the pointer (the palette's result rows).
+    pub fn inset(mut self, x: f32) -> Self {
+        self.inset = Some(x);
+        self
+    }
+
     pub fn build(self, ui: &Ui, cx: &mut App) -> gpui::Div {
         let (title_size, subtitle_size) = match self.density {
             RowDensity::Compact => (tokens::T_SM, tokens::T_XS),
@@ -2481,8 +2490,12 @@ impl Row {
             .font_weight(weight)
             .text_color(color(text_ink))
             .when(selected_bg, |row| row.bg(color(tokens::SURF_CONTROL)))
+            // Modal picker rows (`cycle`) had no hover look; keep it that way.
             .when(
-                self.enabled && self.surface == RowSurface::Page && !self.selected,
+                self.enabled
+                    && self.surface == RowSurface::Page
+                    && !self.selected
+                    && self.cycle.is_none(),
                 |row| row.hover_pointer(|style| style.text_color(color(tokens::TEXT))),
             )
             .when(self.enabled && self.surface == RowSurface::Glass, |row| {
@@ -2527,6 +2540,25 @@ impl Row {
                 .enabled(self.enabled)
                 .enter(EnterPolicy::PlainOnly),
         };
+        // With an inset, the press target wraps margin + ring + body, as the palette's rows
+        // always have, so the margin and the ring band stay clickable.
+        if let Some(x) = self.inset {
+            let inner = gpui::div().mx(len(x)).flex().flex_col().child(ringed_on(
+                id.as_ref(),
+                ring_on,
+                tokens::R_CONTROL,
+                ui,
+                body,
+            ));
+            return gpui::div().flex().flex_col().child(pressable(
+                gpui::div().child(inner),
+                id.clone(),
+                PressA11y::button(a11y_label).selected(self.selected),
+                Some(activate_cb(id.clone(), ui)),
+                policy,
+                cx,
+            ));
+        }
         let pressed = pressable(
             gpui::div().child(body),
             id.clone(),

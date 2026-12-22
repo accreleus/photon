@@ -1767,9 +1767,10 @@ fn palette_result_rows_pin() {
         let _ = w.draw(app);
     })
     .unwrap();
-    let at = photon::theme::placed("palette.item.0")
-        .expect("placed")
-        .center();
+    // 1.5 px inside the row's left edge: the margin and the ring band are part of the press
+    // target, as they always were (#201 review), not only the body's centre.
+    let bounds = photon::theme::placed("palette.item.0").expect("placed");
+    let at = gpui::point(bounds.origin.x + gpui::px(1.5), bounds.center().y);
     let modifiers = gpui::Modifiers::default();
     for event in [
         gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
