@@ -39,6 +39,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+_SCRIPTS_WEB = os.path.dirname(os.path.abspath(__file__))
+if _SCRIPTS_WEB not in sys.path:
+    sys.path.insert(0, _SCRIPTS_WEB)
+import play_tokens  # noqa: E402
+
 CSP = ("default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; "
        "img-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; "
        "script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; "
@@ -74,8 +79,10 @@ document.getElementById("new-player").addEventListener("click", () => {
 if (params.get("auto") === "1") button.click();
 """
 
+DEV_PAGE_TOKENS = ("surf-canvas", "text")
+
 DEV_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Stand-in for the web app</title>
-<style>body{{font:15px/1.5 system-ui,sans-serif;background:#0b0d12;color:#c9d1e3;padding:32px}}button{{font:inherit;margin-right:8px}}</style></head>
+<style>:root{{{tokens}}}body{{font:15px/1.5 system-ui,sans-serif;background:var(--surf-canvas);color:var(--text);padding:32px}}button{{font:inherit;margin-right:8px}}</style></head>
 <body><h1>Stand-in for the React web app</h1>
 <p>serve-play.py answers <code id="where"></code> here; the real server serves the React app.</p>
 <p>{reason}</p>
@@ -83,6 +90,12 @@ DEV_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>
 <button id="sign-out">Sign out</button>
 <button id="new-player">Clear the classic flag, open /play</button></p>
 <script src="/__dev/login.js"></script></body></html>"""
+
+
+def render_dev_page(reason):
+    """Render the stand-in /login and /app page with CSS custom properties from the design tokens."""
+    tokens = play_tokens.chrome_css_declarations(DEV_PAGE_TOKENS)
+    return DEV_PAGE.format(tokens=tokens, reason=html.escape(reason))
 
 
 def rewrite_signaling_url(url, api_url, local_host):
@@ -191,7 +204,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self.serve_play(path)
         if path == "/login" or path == "/app" or path.startswith("/app/") or path == "/":
             reason = "Sent here to sign in." if path == "/login" else "This is where the classic view would be."
-            page = DEV_PAGE.format(reason=html.escape(reason)).encode()
+            page = render_dev_page(reason).encode()
             return self.send_bytes(page, "text/html; charset=utf-8", NO_CACHE)
         return self.send_error(404)
 

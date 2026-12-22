@@ -30,7 +30,8 @@ echo "==> [photon-web 2] clippy, wasm32-unknown-unknown, threaded, fixtures"
 echo "==> [photon-web 3] bootstrap tests"
 node --test "$CRATE/web/routes.test.mjs" "$CRATE/web/startup.test.mjs" "$CRATE/web/playout.test.mjs" "$CRATE/web/present-dedup.test.mjs" "$CRATE/web/media.test.mjs" "$CRATE/web/wt-media.test.mjs" "$CRATE/web/wt.test.mjs"
 
-echo "==> [photon-web 4] serve-play.py"
+echo "==> [photon-web 4] serve-play.py, play_tokens.py, and chrome colour check"
+python3 -c "import ast, sys; ast.parse(open(sys.argv[1]).read())" "$REPO_ROOT/scripts/web/play_tokens.py"
 python3 -c "import ast, sys; ast.parse(open(sys.argv[1]).read())" "$REPO_ROOT/scripts/web/serve-play.py"
 (cd "$REPO_ROOT" && python3 -m unittest "$REPO_ROOT/scripts/web/test_serve_play.py")
 

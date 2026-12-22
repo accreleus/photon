@@ -86,6 +86,7 @@ else
     die "brotli is not installed (need the brotli CLI or python3's brotli module)"
 fi
 command -v node >/dev/null || die "node is not installed (the bootstrap's tests)"
+command -v python3 >/dev/null || die "python3 is not installed (generating /play chrome tokens)"
 [ "$PROFILE" != release ] || cargo about --version >/dev/null 2>&1 ||
     die "cargo-about is required for play/THIRD-PARTY-NOTICES.txt (install: cargo install cargo-about --locked --features cli)"
 
@@ -238,8 +239,10 @@ sed -e "s#@GLUE@#/play/assets/$GLUE_NAME#g" -e "s#@WASM@#/play/assets/$WASM_NAME
 BOOT_NAME="bootstrap-$(hash_of "$STAGE/bootstrap.js").js"
 cp "$STAGE/bootstrap.js" "$ASSETS/$BOOT_NAME"
 
+PLAY_TOKENS="$(python3 "$REPO_ROOT/scripts/web/play_tokens.py" --css)"
 sed -e "s#@GLUE@#/play/assets/$GLUE_NAME#g" -e "s#@WASM@#/play/assets/$WASM_NAME#g" \
     -e "s#@BOOTSTRAP@#/play/assets/$BOOT_NAME#g" -e "s#@FONT_PRELOADS@#$FONT_PRELOADS#g" \
+    -e "s|@PLAY_TOKENS@|$PLAY_TOKENS|g" \
     "$CRATE/web/play.html" > "$OUT/play.html"
 
 # Nothing may be left unfilled, and nothing may be inline script.
