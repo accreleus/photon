@@ -417,7 +417,7 @@ impl Tracker {
         self.observe_with_presented(
             session,
             fps,
-            session.and_then(|s| s.stream_health.present_fps),
+            session.and_then(|s| s.stream_health.summary_presented_fps()),
             latency_ms,
             now,
         )
@@ -736,7 +736,7 @@ impl Life {
                 fps,
                 presented_fps: state
                     .session_on_screen()
-                    .and_then(|session| session.stream_health.present_fps),
+                    .and_then(|session| session.stream_health.summary_presented_fps()),
                 latency_ms,
                 card_shown,
                 toast_shown,

@@ -169,11 +169,23 @@ pub struct StreamHealth {
     /// whole window (an engine that stopped reporting is not a stream at 0 fps); `Some(0)` when
     /// frames were decoded in the window but none in the newest second (a real stall).
     pub decoded_fps: Option<f64>,
-    /// Ratio of presented frames per second to decoded frames per second (`present_fps /
-    /// decoded_fps`), on both browser (`FramesPresented` / `FramesDecoded`) and native
-    /// (`PresentIntervalMs` / `FramesDecoded`). `None` when either rate is absent or `decoded_fps`
-    /// is non-positive.
+    /// Ratio of presented frames per second to decoded frames per second, using the counted
+    /// presentation rate when [`MetricName::FramesPresented`] is emitted (browser rVFC / canvas)
+    /// and [`Self::present_fps`] otherwise (native interval cadence). `None` when either rate is
+    /// absent, when no presented frames were counted in the newest second (e.g. a hidden tab), or
+    /// when `decoded_fps` is non-positive.
     pub presented_decoded_ratio: Option<f64>,
+    /// Frames presented over the newest second when [`MetricName::FramesPresented`] is emitted
+    /// (browser rVFC / canvas). Used only for [`Self::presented_decoded_ratio`] and the end
+    /// summary's presented p50/p95 — never for [`Self::present_fps`] or device certifications.
+    /// `None` before a full second of presentation, on native engines that emit intervals only, or
+    /// when no presented frames were counted in the newest second (hidden/occluded presentation).
+    pub presented_fps_counted: Option<f64>,
+    /// Whether this summary came from an engine emitting [`MetricName::FramesPresented`], so a
+    /// `None` in [`Self::presented_fps_counted`] skips the sample instead of falling back to stale
+    /// interval cadence.
+    #[serde(skip)]
+    pub presented_counted_mode: bool,
     /// Frames dropped in the window across every latest-wins stage.
     pub stale_drops: u64,
     /// Frames dropped since the session began, across every latest-wins stage: the **running
@@ -269,6 +281,32 @@ impl StreamHealth {
     /// The class, when one was derived.
     pub fn health_class(&self) -> Option<ClientHealth> {
         self.health.as_ref().map(|result| result.class)
+    }
+
+    /// Presented frame rate for the end summary's `Presented p50 / p95` figures. Uses the counted
+    /// rate when the engine reports [`MetricName::FramesPresented`] (returning `None` while
+    /// hidden/occluded so zero-present windows are skipped), and [`Self::present_fps`] otherwise.
+    pub fn summary_presented_fps(&self) -> Option<f64> {
+        if self.presented_counted_mode {
+            self.presented_fps_counted
+        } else {
+            self.presented_fps_counted.or(self.present_fps)
+        }
+    }
+
+    /// Presented/decoded ratio for the HUD: returns [`Self::presented_decoded_ratio`] when already
+    /// summarized, and derives `present_fps / decoded_fps` for hand-built summaries that are not in
+    /// counted-presentation mode (where `None` intentionally means hidden/unpresented).
+    pub fn effective_presented_decoded_ratio(&self) -> Option<f64> {
+        self.presented_decoded_ratio.or_else(|| {
+            if self.presented_counted_mode {
+                return None;
+            }
+            match (self.present_fps, self.decoded_fps) {
+                (Some(presented), Some(decoded)) if decoded > 0.0 => Some(presented / decoded),
+                _ => None,
+            }
+        })
     }
 }
 
@@ -740,21 +778,20 @@ impl StreamHealthAggregator {
     }
 
     /// Frames presented over the newest second when [`MetricName::FramesPresented`] is emitted.
-    /// Reports `Some(0.0)` if frames were previously presented (or decoding is still active) and
-    /// none were presented in the newest second.
+    /// Returns `None` until a full second has elapsed or when no presented frames were counted in
+    /// the newest second (e.g. hidden/occluded presentation while decoding continues), so those
+    /// samples are skipped instead of reporting zero.
     fn presented_fps_counted(&self) -> Option<f64> {
         let first = self.first_presented_ns?;
         let now = self.newest_candidate_ns;
         if now.saturating_sub(first) < CADENCE_WINDOW_NS {
             return None;
         }
-        if self.frames_presented.is_empty() && self.decoded_fps().is_none() {
+        let count = self.frames_presented.count_in_newest(now, CADENCE_WINDOW_NS);
+        if count == 0 {
             return None;
         }
-        Some(
-            self.frames_presented
-                .count_in_newest(now, CADENCE_WINDOW_NS) as f64,
-        )
+        Some(count as f64)
     }
 
     /// Reduce the window to a summary.
@@ -788,14 +825,20 @@ impl StreamHealthAggregator {
 
         let present_interval_ms = present.percentiles();
         let present_sigma_ms = present.sigma();
-        // Prefer direct presented-frame counts when emitted (browser rVFC); fall back to median
-        // cadence (`1000 / present_interval_ms.p50`) on engines that emit per-frame intervals.
-        let present_fps = self.presented_fps_counted().or_else(|| {
-            present_interval_ms
-                .and_then(|p| (p.p50 > 0.0 && p.p50.is_finite()).then(|| 1000.0 / p.p50))
-        });
+        // Keep `present_fps` (and therefore device certifications) strictly on the interval-based
+        // median (`1000 / present_interval_ms.p50`). Use the counted presented rate only for the
+        // presented/decoded ratio and the end summary's presented p50/p95.
+        let present_fps = present_interval_ms
+            .and_then(|p| (p.p50 > 0.0 && p.p50.is_finite()).then(|| 1000.0 / p.p50));
         let decoded_fps = self.decoded_fps();
-        let presented_decoded_ratio = match (present_fps, decoded_fps) {
+        let presented_counted_mode = self.first_presented_ns.is_some();
+        let presented_fps_counted = self.presented_fps_counted();
+        let ratio_presented_fps = if presented_counted_mode {
+            presented_fps_counted
+        } else {
+            present_fps
+        };
+        let presented_decoded_ratio = match (ratio_presented_fps, decoded_fps) {
             (Some(presented), Some(decoded)) if decoded > 0.0 => Some(presented / decoded),
             _ => None,
         };
@@ -844,6 +887,8 @@ impl StreamHealthAggregator {
             present_fps,
             decoded_fps,
             presented_decoded_ratio,
+            presented_fps_counted,
+            presented_counted_mode,
             bitrate_kbps: self.received_bitrate_kbps.percentiles(),
             bitrate_now_kbps: self.received_bitrate_kbps.latest(),
             // A delta counter: each sample is an increment, so the window's total is their sum.
@@ -1719,7 +1764,9 @@ mod tests {
         }
         let b = browser.summarize(None);
         assert_eq!(b.decoded_fps, Some(50.0));
-        assert_eq!(b.present_fps, Some(25.0));
+        assert_eq!(b.present_fps, None, "present_fps stays interval-based");
+        assert_eq!(b.presented_fps_counted, Some(25.0));
+        assert_eq!(b.summary_presented_fps(), Some(25.0));
         assert_eq!(b.presented_decoded_ratio, Some(0.5));
 
         // Native path: PresentIntervalMs (60 fps) against FramesDecoded (120 fps) -> 0.5.
@@ -1737,5 +1784,40 @@ mod tests {
             .presented_decoded_ratio
             .expect("native presented/decoded ratio");
         assert!((ratio - 0.5).abs() < 0.02, "expected ~0.5, got {ratio}");
+    }
+
+    #[test]
+    fn hidden_tab_zero_presented_keeps_interval_present_fps_and_clears_ratio() {
+        let mut agg = StreamHealthAggregator::new();
+        // 1 s of normal visible playback: 60 decoded, 60 presented, 16.7 ms intervals.
+        for i in 0..60u64 {
+            let at_ms = 1_000 + (i * 1_000) / 60;
+            agg.ingest(&[
+                sample(MetricName::FramesDecoded, at_ms, 1.0),
+                sample(MetricName::FramesPresented, at_ms, 1.0),
+                sample(MetricName::PresentIntervalMs, at_ms, 16.7),
+            ]);
+        }
+        // Tab hidden for 2 s: decoding keeps running at 60 fps, rVFC stops (0 presented, no new
+        // intervals), while the 10 s window still holds the 16.7 ms interval median.
+        for i in 0..120u64 {
+            let at_ms = 2_000 + (i * 1_000) / 60;
+            agg.ingest(&[sample(MetricName::FramesDecoded, at_ms, 1.0)]);
+        }
+        let health = agg.summarize(None);
+        let present_fps = health
+            .present_fps
+            .expect("interval-based present_fps stays populated");
+        assert!(
+            (present_fps - (1000.0 / 16.7)).abs() < 0.5,
+            "expected ~59.9 fps from interval median, got {present_fps}"
+        );
+        assert_eq!(health.decoded_fps, Some(60.0));
+        assert_eq!(health.presented_fps_counted, None);
+        assert_eq!(health.summary_presented_fps(), None);
+        assert_eq!(
+            health.presented_decoded_ratio, None,
+            "hidden tab with 0 presented frames must yield ratio None, not 0"
+        );
     }
 }

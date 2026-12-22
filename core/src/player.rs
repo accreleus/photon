@@ -11247,6 +11247,104 @@ mod wire_projection_tests {
         assert_eq!(problem.kind, ProblemKind::Control);
         assert_eq!(problem.message, "idle: transport never established");
     }
+
+    #[test]
+    fn certification_present_fps_is_unaffected_by_counted_presented_rate() {
+        use crate::media_candidate::{
+            CandidateConfig, CandidateRuntime, MeasurementSource, MetricName, MetricSample,
+            NativeSurface, NoMediaEngine, SystemMeasurementClock,
+        };
+
+        let control = ControlClient::new(
+            ScriptedHttp(crate::sync::Mutex::new(Vec::new())),
+            crate::control::ClientConfig::new(),
+            crate::control::CredentialTransport::from_base_url("https://server.test"),
+        );
+        let runtime = CandidateRuntime {
+            surface: NativeSurface::headless(1920, 1080),
+            clock: Arc::new(SystemMeasurementClock::new()),
+            config: CandidateConfig::default(),
+        };
+        let mut player = Player::new(Box::new(control), Box::new(NoMediaEngine), runtime);
+        let session_id = Uuid::from_u128(1);
+        let app_id = Uuid::from_u128(2);
+        player.state.session = Some(ActiveSession {
+            id: Some(session_id),
+            app_id,
+            phase: PlaybackPhase::Playing,
+            server_state: Some(ServerSessionState::Running),
+            stream: None,
+            state_detail: None,
+            reconnect_attempt: 0,
+            next_attempt_at_ms: None,
+            microphone: false,
+            stream_health: StreamHealth::default(),
+            background_media_active: false,
+            audio_output: None,
+            microphone_available: true,
+            progress: LaunchProgress::default(),
+            decoded_codec: None,
+            transport_fallback: None,
+            swap_target: None,
+            started_at_unix_ms: None,
+        });
+        player.decoded_codec_mime_type = Some("video/H264".into());
+        player.current_stream_profile_id = Some("1080p60-h264".into());
+        player.now_unix_ms = 1_700_000_000_000;
+        player.now_monotonic_ms = HEALTH_SAMPLE_INTERVAL_MS;
+
+        // 2 s of 60 fps decode + 30 fps counted presented + 16.7 ms intervals (full 1 s cadence
+        // window active), followed by 2 s hidden (60 fps decode, 0 counted presented).
+        const MS: u64 = 1_000_000;
+        let sample = |name, at_ms: u64, value| MetricSample {
+            name,
+            source: MeasurementSource::PresentationAdapter,
+            observed_at_ns: at_ms * MS,
+            value,
+        };
+        let mut agg = crate::stream_health::StreamHealthAggregator::new();
+        for i in 0..120u64 {
+            let at_ms = 1_000 + (i * 1_000) / 60;
+            agg.ingest(&[
+                sample(MetricName::FramesDecoded, at_ms, 1.0),
+                sample(MetricName::PresentIntervalMs, at_ms, 16.7),
+            ]);
+            if i % 2 == 0 {
+                agg.ingest(&[sample(MetricName::FramesPresented, at_ms, 1.0)]);
+            }
+        }
+        // First sample while visible (counted 30 fps vs interval ~60 fps).
+        let visible = agg.summarize(Some(16.7));
+        assert_eq!(visible.presented_fps_counted, Some(30.0));
+        player.maybe_accumulate_health_sample(&visible, Some(16.7));
+        let cert_visible = player
+            .profile_certifications
+            .get("1080p60-h264")
+            .expect("certification recorded while visible");
+        assert!(
+            (cert_visible.present_fps.expect("present_fps") - (1000.0 / 16.7)).abs() < 0.5,
+            "certification present_fps must come from interval median, got {:?}",
+            cert_visible.present_fps
+        );
+
+        // Now hidden for 2 s (0 counted presented frames while decode continues).
+        for i in 0..120u64 {
+            let at_ms = 3_000 + (i * 1_000) / 60;
+            agg.ingest(&[sample(MetricName::FramesDecoded, at_ms, 1.0)]);
+        }
+        player.now_monotonic_ms += HEALTH_SAMPLE_INTERVAL_MS;
+        let hidden = agg.summarize(Some(16.7));
+        player.maybe_accumulate_health_sample(&hidden, Some(16.7));
+        let cert_hidden = player
+            .profile_certifications
+            .get("1080p60-h264")
+            .expect("certification still recorded while hidden");
+        assert!(
+            (cert_hidden.present_fps.expect("present_fps") - (1000.0 / 16.7)).abs() < 0.5,
+            "hidden tab must not overwrite certification present_fps with 0, got {:?}",
+            cert_hidden.present_fps
+        );
+    }
 }
 
 #[cfg(test)]
