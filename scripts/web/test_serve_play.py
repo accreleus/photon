@@ -26,18 +26,37 @@ tok_spec.loader.exec_module(play_tokens)
 # Raw CSS colour literals forbidden in play.html and serve-play.py: hex (#rgb/#rgba/#rrggbb/#rrggbbaa)
 # and CSS colour functions (rgb/rgba/hsl/hsla/oklch). Negative lookbehind/lookahead avoid matching
 # identifiers/anchors such as `#classic-link` or `quasar#1766`.
+# `&` keeps numeric entities (`&#8230;`) out; anchors (`href="#beef"`, `url(#abc)`) are skipped
+# below.
 RAW_HEX_RE = re.compile(
-    r"(?<![A-Za-z0-9_-])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})(?![A-Za-z0-9_-])"
+    r"(?<![A-Za-z0-9_&-])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})(?![A-Za-z0-9_-])"
 )
-RAW_COLOR_FN_RE = re.compile(r"\b(?:rgba?|hsla?|oklch)\s*\(", re.IGNORECASE)
+ANCHOR_BEFORE_RE = re.compile(r"(?:href\s*=\s*[\"']|url\(\s*[\"']?)$", re.IGNORECASE)
+RAW_COLOR_FN_RE = re.compile(
+    r"\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)\s*\(", re.IGNORECASE
+)
+# Named colours used as a CSS value: inside a declaration (a `:` earlier on the line), so prose
+# such as "a white label" is not a hit.
+NAMED_COLORS = (
+    "black|white|red|green|blue|yellow|orange|purple|pink|gray|grey|silver|navy|teal|"
+    "maroon|olive|lime|aqua|fuchsia|cyan|magenta"
+)
+RAW_NAMED_RE = re.compile(
+    rf"(?<=[:\s,(])(?:{NAMED_COLORS})(?=\s*[;}}!,)]|\s|$)", re.IGNORECASE
+)
 
 
 def find_raw_colors_in_text(text):
     """Return every raw hex colour or CSS colour function literal found in `text`."""
     found = []
     for line_no, line in enumerate(text.splitlines(), 1):
-        for pattern in (RAW_HEX_RE, RAW_COLOR_FN_RE):
+        for pattern in (RAW_HEX_RE, RAW_COLOR_FN_RE, RAW_NAMED_RE):
             for match in pattern.finditer(line):
+                if pattern is RAW_HEX_RE and ANCHOR_BEFORE_RE.search(line[: match.start()]):
+                    continue
+                # A named colour only counts inside a declaration (a `:` before it on the line).
+                if pattern is RAW_NAMED_RE and ":" not in line[: match.start()]:
+                    continue
                 found.append((line_no, match.group(0)))
     return found
 
@@ -132,6 +151,15 @@ class ServePlayTest(unittest.TestCase):
             ("#classic-link { color: var(--text); }", []),
             ("#play-status { color: var(--text-3); }", []),
             ("see quasar#1766 and #23", []),
+            ("<p>Loading&#8230; &#039;x&#039;</p>", []),
+            ('<a href="#beef">top</a> fill: url(#abc);', []),
+            ("background: black;", ["black"]),
+            ("color:white}", ["white"]),
+            ("border: 1px solid red !important;", ["red"]),
+            ("color: color-mix(in srgb, red, blue);", ["color-mix(", "red", "blue"]),
+            ("color: hwb(0 0% 0%); color: oklab(0.5 0 0);", ["hwb(", "oklab("]),
+            ("color: currentColor; background: transparent;", []),
+            ("<p>a white label on the page</p>", []),
         ]
         for snippet, expected in samples:
             got = [hit for _, hit in find_raw_colors_in_text(snippet)]
