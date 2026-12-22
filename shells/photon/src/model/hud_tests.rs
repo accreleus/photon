@@ -338,9 +338,15 @@ fn fps_is_the_streams_decoded_rate_not_the_displays() {
     assert_eq!(figures(&readout)[0].value, "120");
     let rows = stat_rows(&readout);
     assert_eq!(rows[2].value, "120 fps");
-    assert_eq!(rows[3].value, "60 fps", "the panel's rate is its own row");
-    assert_eq!(rows[12].label, "Presented / decoded");
-    assert_eq!(rows[12].value, "50%");
+    assert_eq!(
+        rows[3].value, "60 fps (50%)",
+        "the panel's rate is its own row, with the share of decoded frames it presents"
+    );
+    assert_eq!(
+        rows.len(),
+        12,
+        "no row of its own for the share: it would open a column of one"
+    );
 }
 
 #[test]
