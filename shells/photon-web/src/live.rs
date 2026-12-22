@@ -79,6 +79,7 @@ impl photon::model::Device for WebDevice {
             hevc: facts.hevc,
             av1: facts.av1,
             max_height: facts.max_height,
+            webgpu: facts.webgpu,
         })
     }
 

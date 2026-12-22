@@ -250,6 +250,8 @@ pub struct WebDeviceFacts {
     pub av1: bool,
     /// The tallest picture WebRTC decodes well here (1080 or 2160).
     pub max_height: u32,
+    /// The bootstrap's renderer probe obtained a WebGPU adapter and device.
+    pub webgpu: bool,
 }
 
 impl Default for WebDeviceFacts {
@@ -259,6 +261,7 @@ impl Default for WebDeviceFacts {
             hevc: false,
             av1: false,
             max_height: 1080,
+            webgpu: false,
         }
     }
 }
@@ -283,5 +286,6 @@ pub fn device_facts() -> WebDeviceFacts {
             Some(height) if height >= 2160.0 => 2160,
             _ => 1080,
         },
+        webgpu: field("webgpu").and_then(|v| v.as_bool()).unwrap_or(false),
     }
 }

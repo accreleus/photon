@@ -14,7 +14,7 @@ import {
 } from "@ROUTES@";
 import {
   checkIsolation, watchWorkers, startWatchdog,
-  checkClassicFlag, rememberClassicChoice, rememberBuildFailure, probeRenderer,
+  checkClassicFlag, rememberClassicChoice, rememberBuildFailure, probeRenderer, buildDeviceFacts,
 } from "@STARTUP@";
 import * as media from "@MEDIA@";
 
@@ -220,7 +220,7 @@ async function boot() {
     let deviceKey = null;
     try { deviceKey = webDeviceKey(localStorage); } catch { /* storage refused */ }
     const decode = await browserDecode(globalThis.RTCRtpReceiver, navigator.mediaCapabilities);
-    globalThis.photonDevice = Object.freeze({ key: deviceKey, ...decode });
+    globalThis.photonDevice = Object.freeze(buildDeviceFacts(deviceKey, decode, renderer));
     if (deviceKey) {
       try { clearProbeStamps(localStorage); } catch { /* storage refused */ }
     }

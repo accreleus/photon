@@ -92,13 +92,19 @@ export function checkClassicFlag(
   return false;
 }
 
-/** Which backend gpui_web will get: a real WebGPU adapter, else WebGL2, else none. */
+/** Which backend gpui_web will get: a real WebGPU adapter + device, else WebGL2, else none. */
 export async function probeRenderer(env = globalThis) {
   if (typeof env.WebAssembly !== "object") return null;
   if (env.navigator?.gpu) {
     try {
       const adapter = await env.navigator.gpu.requestAdapter();
-      if (adapter) return "webgpu";
+      if (adapter) {
+        const device = await adapter.requestDevice?.();
+        if (device) {
+          device.destroy?.();
+          return "webgpu";
+        }
+      }
     } catch {
       // Fall through to WebGL2.
     }
@@ -113,6 +119,16 @@ export async function probeRenderer(env = globalThis) {
     // No WebGL2 either.
   }
   return null;
+}
+
+/** Combine the web app's device key, decoded codec probe and renderer probe outcome into
+ *  `globalThis.photonDevice`. `webgpu` reflects the probe's actual outcome (adapter + device). */
+export function buildDeviceFacts(key, decode, renderer) {
+  return {
+    key,
+    ...decode,
+    webgpu: renderer === "webgpu",
+  };
 }
 
 /**
