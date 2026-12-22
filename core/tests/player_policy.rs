@@ -6519,6 +6519,29 @@ fn a_stale_resume_whose_ladder_exhausts_releases_it_and_launches_the_same_app_fr
 }
 
 #[test]
+fn a_resume_marks_its_launch_progress_resumed_and_a_fresh_launch_does_not() {
+    // A shell's play-time tracker counts a resumed session from the server's `started_at`, and
+    // knows a resume only by `progress.resumed`: the flag must be set by `ReattachTo` and left
+    // clear by an ordinary launch.
+    let mut control = FakeControl::new();
+    control.listed = vec![record(ServerSessionState::Running)];
+    control
+        .sessions
+        .push_back(Ok(record(ServerSessionState::Running)));
+    let mut rig = Rig::signed_in(control);
+    rig.player.dispatch(PlayerAction::DiscoverSessions);
+    let resumed = rig.player.dispatch(PlayerAction::ReattachTo(session_id()));
+    let session = resumed.session.as_ref().expect("a resumed session");
+    assert!(session.progress.resumed, "a ReattachTo is a resume");
+
+    let mut rig = Rig::signed_in(FakeControl::new());
+    rig.launch();
+    let state = rig.player.state();
+    let session = state.session.as_ref().expect("a launched session");
+    assert!(!session.progress.resumed, "a fresh launch is not a resume");
+}
+
+#[test]
 fn a_rejoin_whose_ladder_exhausts_detaches_and_leaves_the_session_running() {
     // A shell's automatic rejoin (an app back from the background): the same stale shape as
     // above, but the session may well be alive on the host (this device's network is what came
