@@ -1253,3 +1253,34 @@ fn play_time_after_rejoin_counts_from_session_start() {
     assert_eq!(summary.play_ms, 180_000);
     assert_eq!(summary.figures()[0].value, "3m 00s");
 }
+
+/// The end summary reports presented fps (and presented/decoded ratio) next to decoded fps.
+#[test]
+fn end_summary_carries_presented_fps_next_to_decoded_fps() {
+    let store = Store::new();
+    let mut state = session_state(3, PlaybackPhase::Playing);
+    let health = &mut state.session.as_mut().unwrap().stream_health;
+    health.decoded_fps = Some(100.0);
+    health.present_fps = Some(50.0);
+    let (mut rig, runtime) = playing_home_rig(&store, state);
+    rig.model.tick();
+    rig.clock.advance(Duration::from_secs(2));
+    rig.model.tick();
+    assert!(rig.model.end_session());
+    runtime.publish(session_state(3, PlaybackPhase::Stopped));
+    rig.model.tick();
+    let summary = rig.model.summary().expect("end summary recorded");
+    let figures = summary.figures();
+    assert!(
+        figures
+            .iter()
+            .any(|f| f.label == "Frame rate p50 / p95" && f.value == "100 / 100 fps"),
+        "{figures:?}"
+    );
+    assert!(
+        figures
+            .iter()
+            .any(|f| f.label == "Presented p50 / p95" && f.value == "50 / 50 fps (50%)"),
+        "{figures:?}"
+    );
+}

@@ -948,3 +948,67 @@ test("an answer made after the socket closed, before its replacement exists, ask
 // A coalescing check, not the regression proof (it passes without the fix; the case above is).
 test("that request is coalesced with one already pending for the next socket", (t) =>
   answerAfterClose(t, true));
+
+test("stats carry rVFC presented count alongside decoded count, playback quality and inbound-rtp counters", async (t) => {
+  const { g, ws } = session(t);
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 initial" });
+  await settle();
+  const peer = peers.at(-1);
+  peer.emitVideoTrack();
+
+  let quality = { totalVideoFrames: 0, droppedVideoFrames: 0 };
+  fakeVideo.getVideoPlaybackQuality = () => quality;
+  t.after(() => { delete fakeVideo.getVideoPlaybackQuality; });
+
+  // Baseline sample at t = 1000 ms.
+  peer.stats = [
+    {
+      type: "inbound-rtp",
+      kind: "video",
+      timestamp: 1000,
+      framesReceived: 0,
+      framesDecoded: 0,
+      framesDropped: 0,
+      bytesReceived: 0,
+      totalDecodeTime: 0,
+      packetsLost: 0,
+      packetsReceived: 10,
+    },
+  ];
+  t.mock.timers.tick(500);
+  await settle();
+  clearEvents();
+
+  // Over 2 s: 50 rVFC callbacks presented against 100 decoded frames (ratio 0.5).
+  for (let i = 0; i < 50; i += 1) fireVideoFrame();
+  quality = { totalVideoFrames: 100, droppedVideoFrames: 50 };
+  peer.stats = [
+    {
+      type: "inbound-rtp",
+      kind: "video",
+      timestamp: 3000,
+      framesReceived: 105,
+      framesDecoded: 100,
+      framesDropped: 5,
+      bytesReceived: 2_000_000,
+      totalDecodeTime: 0.4,
+      packetsLost: 0,
+      packetsReceived: 1200,
+    },
+  ];
+  t.mock.timers.tick(500);
+  await settle();
+
+  const statsEvents = eventsFor(g).filter((e) => e[0] === "stats");
+  assert.equal(statsEvents.length, 1);
+  const stats = statsEvents[0][1];
+  assert.equal(stats.seconds, 2);
+  assert.equal(stats.presented, 50);
+  assert.equal(stats.decoded, 100);
+  assert.equal(stats.frames, 100);
+  assert.equal(stats.presentedRatio, 0.5);
+  assert.equal(stats.framesReceived, 105);
+  assert.equal(stats.framesDropped, 5);
+  assert.equal(stats.playbackTotalFrames, 100);
+  assert.equal(stats.playbackDroppedFrames, 50);
+});

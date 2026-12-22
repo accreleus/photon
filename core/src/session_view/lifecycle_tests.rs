@@ -204,7 +204,9 @@ fn the_summary_is_play_time_and_the_web_clients_percentiles() {
         }
     );
     assert_eq!(summary.figures()[1].value, "58 / 60 fps");
-    assert_eq!(summary.figures()[2].value, "11 / 13 ms");
+    assert_eq!(summary.figures()[2].label, "Presented p50 / p95");
+    assert_eq!(summary.figures()[2].value, "– / – fps");
+    assert_eq!(summary.figures()[3].value, "11 / 13 ms");
     // 58 is under 90 % of 60? No (54): sustained.
     assert!(summary
         .recommendation
@@ -233,6 +235,35 @@ fn play_time_counts_from_server_session_start_across_rejoin() {
     assert_eq!(attach_unix_ms - started_at, 150_000);
     assert_eq!(summary.play_ms, 180_000);
     assert_eq!(summary.figures()[0].value, "3m 00s");
+}
+
+#[test]
+fn summary_carries_presented_fps_and_ratio_next_to_decoded_fps() {
+    let mut tracker = Tracker::default();
+    let session = active_session(Uuid::from_u128(7));
+    for (i, (decoded, presented)) in [(100.0, 50.0), (100.0, 50.0), (100.0, 50.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let at = 1_000 + i as u64 * SAMPLE_EVERY_MS;
+        tracker.observe_with_presented(
+            Some(&session),
+            Some(decoded),
+            Some(presented),
+            Some(10.0),
+            at,
+        );
+    }
+    let summary = tracker
+        .summary("Rally Forever".into(), ENDED_BY_YOU, 5_000)
+        .expect("summary recorded");
+    assert_eq!(summary.fps_p50, Some(100.0));
+    assert_eq!(summary.presented_fps_p50, Some(50.0));
+    assert_eq!(summary.presented_fps_p95, Some(50.0));
+    assert_eq!(summary.presented_decoded_ratio, Some(0.5));
+    assert_eq!(summary.figures()[1].value, "100 / 100 fps");
+    assert_eq!(summary.figures()[2].label, "Presented p50 / p95");
+    assert_eq!(summary.figures()[2].value, "50 / 50 fps (50%)");
 }
 
 #[test]
