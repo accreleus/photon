@@ -178,11 +178,11 @@ pub const STREAM_SHORTCUTS: &[(Chord, &str)] = &[
 /// the item's name). A menu item shows the key of its action's first binding; the test beside
 /// `menus` holds the two lists together.
 pub const GO_SHORTCUTS: &[(Chord, &str)] = &[
-    (Chord::Home, "Home"),
-    (Chord::Library, "Library"),
+    (Chord::Home, Destination::Home.label()),
+    (Chord::Library, Destination::Library.label()),
     (Chord::Search, "Focus Search"),
-    (Chord::Account, "Account"),
-    (Chord::Palette, "Search…"),
+    (Chord::Account, Destination::Account.label()),
+    (Chord::Palette, SEARCH_ITEM),
     (Chord::Back, "Back"),
     (Chord::Forward, "Forward"),
 ];
@@ -536,7 +536,11 @@ pub fn menus(state: MenuState) -> Vec<gpui::Menu> {
                 true,
             )
         },
-        item("Search Page", Box::new(GoSearchPage), !state.in_frame),
+        item(
+            &format!("{} Page", Destination::Search.label()),
+            Box::new(GoSearchPage),
+            !state.in_frame,
+        ),
         MenuItem::separator(),
         go(Chord::Back, Box::new(GoBack)),
         go(Chord::Forward, Box::new(GoForward)),
@@ -684,7 +688,7 @@ pub fn shortcut_sheet_rows(os: Os) -> Vec<(String, &'static str)> {
         ),
         (&[Palette], "Open or close the palette (games and pages)"),
         (&[PalettePlay], "In the palette: play the selected game"),
-        (&[FindGames], "Search"),
+        (&[FindGames], Destination::Search.label()),
         (&[Back, Forward], "Back, Forward"),
         (&[Settings], "Settings (Account)"),
         (&[Fullscreen], "Enter or leave full screen"),
@@ -760,13 +764,13 @@ pub const NO_SESSION_ITEM: &str = "No session: play a game to use these";
 pub fn frame_keys(os: Os) -> Vec<(String, &'static str)> {
     let shown = |chord: Chord| keys::label(chord, os).unwrap_or_default();
     vec![
-        (shown(Chord::Home), "Home"),
-        (shown(Chord::Library), "Library"),
+        (shown(Chord::Home), Destination::Home.label()),
+        (shown(Chord::Library), Destination::Library.label()),
         (
             shown(Chord::Search),
             "Search: focus the strip's search field (opens the palette)",
         ),
-        (shown(Chord::Account), "Account"),
+        (shown(Chord::Account), Destination::Account.label()),
         (
             shown(Chord::Palette),
             "Open or close the palette (games and pages)",
@@ -3492,7 +3496,7 @@ fn bar(frame: &Frame, ui: &Ui, cx: &mut App) -> gpui::Div {
                     .truncate()
                     .font_weight(gpui::FontWeight::NORMAL)
                     .text_color(color(tokens::TEXT_3))
-                    .child("Search"),
+                    .child(Destination::Search.label()),
             )
             // The TV form (Couch mode) is driven by a controller: its key is Y, not ⌘K.
             .child(if theme::layout().tv {
@@ -3503,7 +3507,7 @@ fn bar(frame: &Frame, ui: &Ui, cx: &mut App) -> gpui::Div {
     };
     let search = strip_item(
         elements::FRAME_SEARCH,
-        "Search",
+        Destination::Search.label(),
         search_content,
         frame.route == Route::Search,
         true,
@@ -3518,7 +3522,7 @@ fn bar(frame: &Frame, ui: &Ui, cx: &mut App) -> gpui::Div {
     );
     let account = bar_item(
         elements::FRAME_ACCOUNT,
-        "Account",
+        Destination::Account.label(),
         avatar(&frame.account, tokens::S6, tokens::T_XS),
         frame.route == Route::Account,
         true,
@@ -5326,6 +5330,95 @@ mod tests {
             .map(|(_, action, _)| action.rsplit("::").next().unwrap())
             .collect();
         assert_eq!(names, actions);
+    }
+
+    /// Every nav destination's Go menu item and shortcut labels derive from `Destination::label`
+    /// (one source of truth across `GO_SHORTCUTS`, `menus`, `frame_keys`, and `Chord::does`).
+    #[test]
+    fn menu_and_shortcut_labels_match_destination_labels() {
+        let go_menu: Vec<(String, String)> = menus(MenuState {
+            in_frame: true,
+            can_go_back: true,
+            can_go_forward: true,
+            palette: true,
+            ..MenuState::blank(crate::device::Form::Mac)
+        })
+        .into_iter()
+        .find(|menu| menu.name == "Go")
+        .expect("a Go menu")
+        .items
+        .into_iter()
+        .filter_map(|item| match item {
+            gpui::MenuItem::Action { name, action, .. } => Some((
+                action.name().rsplit("::").next().unwrap().to_owned(),
+                name.to_string(),
+            )),
+            _ => None,
+        })
+        .collect();
+        let go_item = |action: &str| {
+            go_menu
+                .iter()
+                .find(|(a, _)| a == action)
+                .map(|(_, n)| n.as_str())
+                .unwrap_or_else(|| panic!("Go menu has no {action}"))
+        };
+        let go_shortcut = |chord: Chord| {
+            GO_SHORTCUTS
+                .iter()
+                .find(|(c, _)| *c == chord)
+                .map(|(_, n)| *n)
+                .unwrap_or_else(|| panic!("GO_SHORTCUTS has no {chord:?}"))
+        };
+        let frame_key_label = |chord: Chord| {
+            let shown = keys::label(chord, Os::MacOs).unwrap();
+            frame_keys(Os::MacOs)
+                .into_iter()
+                .find(|(k, _)| *k == shown)
+                .map(|(_, label)| label)
+                .unwrap_or_else(|| panic!("frame_keys has no {chord:?}"))
+        };
+        for dest in Destination::ALL {
+            let label = dest.label();
+            match dest {
+                Destination::Home => {
+                    assert_eq!(go_shortcut(Chord::Home), label);
+                    assert_eq!(go_item("GoHome"), label);
+                    assert_eq!(Chord::Home.does(), label);
+                    assert_eq!(frame_key_label(Chord::Home), label);
+                }
+                Destination::Library => {
+                    assert_eq!(go_shortcut(Chord::Library), label);
+                    assert_eq!(go_item("GoLibrary"), label);
+                    assert_eq!(Chord::Library.does(), label);
+                    assert_eq!(frame_key_label(Chord::Library), label);
+                }
+                Destination::Search => {
+                    assert_eq!(go_shortcut(Chord::Search), format!("Focus {label}"));
+                    assert_eq!(go_item("GoSearch"), format!("Focus {label}"));
+                    assert_eq!(go_item("GoSearchPage"), format!("{label} Page"));
+                    assert_eq!(Chord::FindGames.does(), label);
+                    assert!(
+                        Chord::Search
+                            .does()
+                            .eq_ignore_ascii_case(&format!("Focus {label}")),
+                        "Chord::Search.does() = {:?}",
+                        Chord::Search.does()
+                    );
+                    assert!(
+                        frame_key_label(Chord::Search).starts_with(&format!("{label}:")),
+                        "frame_keys Search = {:?}",
+                        frame_key_label(Chord::Search)
+                    );
+                }
+                Destination::Account => {
+                    assert_eq!(go_shortcut(Chord::Account), label);
+                    assert_eq!(go_item("GoAccount"), label);
+                    assert_eq!(Chord::Account.does(), label);
+                    assert_eq!(frame_key_label(Chord::Account), label);
+                }
+            }
+        }
     }
 
     /// The window's title names the screen, in the words its heading uses, so a password
