@@ -1012,3 +1012,96 @@ test("stats carry rVFC presented count alongside decoded count, playback quality
   assert.equal(stats.playbackTotalFrames, 100);
   assert.equal(stats.playbackDroppedFrames, 50);
 });
+
+test("stats deltas clamp to 0 across a counter reset (never negative or raw value)", async (t) => {
+  const { g, ws } = session(t);
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 initial" });
+  await settle();
+  const peer = peers.at(-1);
+  peer.emitVideoTrack();
+
+  let quality = { totalVideoFrames: 100, droppedVideoFrames: 20 };
+  fakeVideo.getVideoPlaybackQuality = () => quality;
+  t.after(() => { delete fakeVideo.getVideoPlaybackQuality; });
+
+  // Baseline with high cumulative counters.
+  peer.stats = [
+    {
+      type: "inbound-rtp",
+      kind: "video",
+      timestamp: 1000,
+      framesReceived: 120,
+      framesDecoded: 100,
+      framesDropped: 10,
+      bytesReceived: 2_000_000,
+      totalDecodeTime: 0.4,
+      packetsLost: 5,
+      packetsReceived: 1200,
+    },
+  ];
+  t.mock.timers.tick(500);
+  await settle();
+  clearEvents();
+
+  // Counter reset (e.g. new video element / new session stats): all cumulative counters drop below
+  // the previous reading. Deltas must clamp to 0 for this sample (neither negative nor raw).
+  quality = { totalVideoFrames: 8, droppedVideoFrames: 2 };
+  peer.stats = [
+    {
+      type: "inbound-rtp",
+      kind: "video",
+      timestamp: 2000,
+      framesReceived: 12,
+      framesDecoded: 10,
+      framesDropped: 1,
+      bytesReceived: 2_200_000,
+      totalDecodeTime: 0.45,
+      packetsLost: 1,
+      packetsReceived: 1300,
+    },
+  ];
+  t.mock.timers.tick(500);
+  await settle();
+
+  const resetEvents = eventsFor(g).filter((e) => e[0] === "stats");
+  assert.equal(resetEvents.length, 1);
+  const afterReset = resetEvents[0][1];
+  assert.equal(afterReset.decoded, 0);
+  assert.equal(afterReset.frames, 0);
+  assert.equal(afterReset.framesReceived, 0);
+  assert.equal(afterReset.framesDropped, 0);
+  assert.equal(afterReset.playbackTotalFrames, 0);
+  assert.equal(afterReset.playbackDroppedFrames, 0);
+  assert.equal(afterReset.lost, 0);
+  assert.equal(afterReset.presentedRatio, null);
+
+  // Subsequent sample resumes normal positive deltas from the post-reset baseline.
+  clearEvents();
+  quality = { totalVideoFrames: 38, droppedVideoFrames: 5 };
+  peer.stats = [
+    {
+      type: "inbound-rtp",
+      kind: "video",
+      timestamp: 3000,
+      framesReceived: 45,
+      framesDecoded: 40,
+      framesDropped: 3,
+      bytesReceived: 2_500_000,
+      totalDecodeTime: 0.57,
+      packetsLost: 2,
+      packetsReceived: 1500,
+    },
+  ];
+  t.mock.timers.tick(500);
+  await settle();
+
+  const resumedEvents = eventsFor(g).filter((e) => e[0] === "stats");
+  assert.equal(resumedEvents.length, 1);
+  const resumed = resumedEvents[0][1];
+  assert.equal(resumed.decoded, 30);
+  assert.equal(resumed.framesReceived, 33);
+  assert.equal(resumed.framesDropped, 2);
+  assert.equal(resumed.playbackTotalFrames, 30);
+  assert.equal(resumed.playbackDroppedFrames, 3);
+  assert.equal(resumed.lost, 1);
+});
