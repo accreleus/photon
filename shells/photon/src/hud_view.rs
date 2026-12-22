@@ -1376,20 +1376,20 @@ fn input(hud: &HudView, ui: &Ui, cx: &mut App) -> gpui::Div {
     // Only where the device offers a microphone at all (`HudControls`): elsewhere its reason
     // (launch again with one) would be advice that cannot work.
     if let Some(reason) = hud.mic.unavailable.filter(|_| hud.controls.mic) {
-        let mut mic = info_row("Microphone", reason).w_full().min_w_0();
-        if hud.mic.state.offers_settings() {
-            mic = mic.child(
-                item(
-                    elements::HUD_MIC_SETTINGS,
-                    crate::model::audio::OPEN_SETTINGS,
-                    false,
-                    true,
-                    ui,
-                    cx,
-                )
-                .self_start(),
-            );
-        }
+        let settings = hud.mic.state.offers_settings().then(|| {
+            item(
+                elements::HUD_MIC_SETTINGS,
+                crate::model::audio::OPEN_SETTINGS,
+                false,
+                true,
+                ui,
+                cx,
+            )
+            .self_start()
+        });
+        let mic = info_row("Microphone", reason, settings, ui, cx)
+            .w_full()
+            .min_w_0();
         audio = Some(card().child(mic));
     }
     // A choice of one is no choice: the picker shows with two outputs or more.
@@ -1479,21 +1479,22 @@ fn rule() -> gpui::Div {
         .bg(color(tokens::GLASS_BORDER))
 }
 
-/// A row with a name, a line under it, and nothing to press.
-fn info_row(name: &'static str, line: &'static str) -> gpui::Div {
-    div()
-        .px(len(tokens::S3))
-        .py(len(tokens::S2))
-        .flex()
-        .flex_col()
-        .gap(len(tokens::S1))
-        .child(
-            div()
-                .text_size(text_len(tokens::T_SM))
-                .text_color(color(tokens::TEXT))
-                .child(name),
-        )
-        .child(note(line))
+/// A row with a name, a line under it, and nothing to press (optionally with a control below).
+fn info_row(
+    name: &'static str,
+    line: &'static str,
+    below: Option<impl IntoElement>,
+    ui: &Ui,
+    cx: &mut App,
+) -> gpui::Div {
+    let mut row = super::kit::row(name)
+        .subtitle(line)
+        .density(super::kit::RowDensity::Compact)
+        .surface(super::kit::RowSurface::Glass);
+    if let Some(below) = below {
+        row = row.below(below);
+    }
+    row.build(ui, cx)
 }
 
 /// A switch row (`.toggle` in the reference): its name and what it does, and the switch at the

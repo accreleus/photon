@@ -7,8 +7,9 @@ use std::rc::Rc;
 
 use gpui::{div, prelude::*, AnyElement, App, FontWeight, SharedString};
 
-use super::game_view::panel_control;
-use super::kit::{self, At, DeviceRow, FieldTab, NoticeTone, Plain, Segment, ServerRow};
+use super::kit::{
+    self, At, DeviceRow, FieldTab, NoticeTone, Plain, RowDensity, Segment, ServerRow,
+};
 use super::library_view::{control, ringed};
 use super::Ui;
 use crate::model::account::{
@@ -136,27 +137,13 @@ fn card_scroll(account: &Account, ui: &Ui, cx: &mut App) -> gpui::Stateful<gpui:
 
 /// The card's way back to the section list on a compact width: "‹ Account", a touch target tall.
 fn back_row(ui: &Ui, cx: &mut App) -> gpui::Div {
-    let id = crate::model::account::ACCOUNT_BACK;
-    let body = div()
-        .px(len(tokens::S2))
-        .when_some(theme::touch_target(ui.form), |row, target| {
-            row.min_h(len(target))
-        })
-        .rounded(len(tokens::R_CONTROL))
-        .flex()
-        .items_center()
-        .gap(len(tokens::S2))
-        .text_size(text_len(tokens::T_BASE))
-        .text_color(color(tokens::TEXT_2))
-        .hover_pointer(|style| style.text_color(color(tokens::TEXT)))
-        .child(div().text_size(text_len(tokens::T_LG)).child("\u{2039}"))
-        .child("Account");
-    div().flex().child(ringed(
-        id,
-        tokens::R_CONTROL,
-        ui,
-        control(id, "Back to Account", body, false, true, ui, cx),
-    ))
+    kit::row("Account")
+        .pressable(crate::model::account::ACCOUNT_BACK)
+        .a11y_label("Back to Account")
+        .density(RowDensity::Inline)
+        .leading_chevron()
+        .touch_target(true)
+        .build(ui, cx)
 }
 
 /// One section row: the section shown on the control fill in the strong text, semibold. No check
@@ -170,48 +157,16 @@ fn section_row(
     ui: &Ui,
     cx: &mut App,
 ) -> gpui::Div {
-    let body = div()
-        .w_full()
-        .px(len(tokens::S3))
-        .py(len(tokens::S2))
-        .when_some(theme::touch_target(ui.form), |row, target| {
-            row.min_h(len(target))
-        })
-        .rounded(len(tokens::R_CONTROL))
-        .text_size(text_len(tokens::T_BASE))
-        .font_weight(if selected {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::NORMAL
-        })
-        .text_color(color(if selected {
-            tokens::TEXT
-        } else {
-            tokens::TEXT_2
-        }))
-        .when(selected, |row| row.bg(color(tokens::SURF_CONTROL)))
-        .when(!selected, |row| {
-            row.hover_pointer(|style| style.text_color(color(tokens::TEXT)))
-        })
-        .flex()
-        .items_center()
-        .child(div().flex_1().min_w_0().child(label.to_owned()))
+    let mut row = kit::row(label.to_owned())
+        .pressable(id.to_owned())
+        .selected(selected)
+        .semibold_selected(true)
+        .touch_target(true);
+    if drill {
         // A drill-in row says it opens something.
-        .when(drill, |row| {
-            row.child(
-                div()
-                    .text_size(text_len(tokens::T_LG))
-                    .text_color(color(tokens::TEXT_3))
-                    .child("\u{203a}"),
-            )
-        });
-    ringed(
-        id,
-        tokens::R_CONTROL,
-        ui,
-        control(id, label, body, selected, true, ui, cx).w_full(),
-    )
-    .w_full()
+        row = row.trailing_disclosure();
+    }
+    row.build(ui, cx)
 }
 
 /// The section's card: its head, then each block.
@@ -823,41 +778,15 @@ pub fn dialog(account: &Account, ui: &Ui, cx: &mut App) -> Option<AnyElement> {
             .flex_col()
             .gap(len(tokens::S1));
         for opt in &dialog.list {
-            let body = div()
-                .w_full()
-                .px(len(tokens::S3))
-                .py(len(tokens::S2))
-                .rounded(len(tokens::R_CONTROL))
-                .text_size(text_len(tokens::T_BASE))
-                .text_color(color(if opt.selected {
-                    tokens::TEXT
-                } else {
-                    tokens::TEXT_2
-                }))
-                .when(opt.selected, |row| row.bg(color(tokens::SURF_CONTROL)))
-                .flex()
-                .justify_between()
-                .child(opt.label.clone())
-                .when(opt.selected, |row| row.child("✓"));
-            list = list.child(
-                ringed(
-                    &opt.id,
-                    tokens::R_CONTROL,
-                    ui,
-                    panel_control(
-                        &opt.id,
-                        &opt.label,
-                        body,
-                        opt.selected,
-                        opt.enabled,
-                        &cycle,
-                        ui,
-                        cx,
-                    )
-                    .w_full(),
-                )
-                .w_full(),
-            );
+            let mut row = kit::row(opt.label.clone())
+                .pressable(opt.id.clone())
+                .selected(opt.selected)
+                .enabled(opt.enabled)
+                .cycle(&cycle);
+            if opt.selected {
+                row = row.trailing_check();
+            }
+            list = list.child(row.build(ui, cx));
         }
         content = content.child(list);
     }
