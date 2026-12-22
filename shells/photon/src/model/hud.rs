@@ -618,12 +618,7 @@ impl Readout {
         Readout {
             fps: health.decoded_fps,
             presented_fps: health.present_fps,
-            presented_decoded_ratio: health.presented_decoded_ratio.or_else(|| {
-                match (health.present_fps, health.decoded_fps) {
-                    (Some(presented), Some(decoded)) if decoded > 0.0 => Some(presented / decoded),
-                    _ => None,
-                }
-            }),
+            presented_decoded_ratio: health.effective_presented_decoded_ratio(),
             latency_ms: state.round_trip_ms.or(health.input_rtt_p50_ms),
             bitrate_mbps: health.bitrate_now_kbps.map(|kbps| kbps / 1000.0),
             target_bitrate_mbps: stream.map(|stream| f64::from(stream.bitrate_kbps) / 1000.0),

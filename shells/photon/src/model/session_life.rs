@@ -39,7 +39,7 @@ impl AppModel {
             state,
             ObserveInput {
                 fps: readout.as_ref().and_then(|r| r.fps),
-                presented_fps: readout.as_ref().and_then(|r| r.presented_fps),
+                presented_fps: session.and_then(|s| s.stream_health.summary_presented_fps()),
                 latency_ms: readout.as_ref().and_then(|r| r.latency_ms),
                 card_shown,
                 toast_shown,
