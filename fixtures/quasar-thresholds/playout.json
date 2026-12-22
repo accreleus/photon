@@ -20,6 +20,11 @@
     ]
   },
   "thresholds": {
+    "web.present_cadence.min_samples": {
+      "value": 5,
+      "unit": "count",
+      "why": "Fewer intervals than this in a 1 s window is not a cadence, it is a fragment (a hidden tab, or a window the RVFC loop barely filled). Every present_* summary is null below it rather than confidently wrong. Web-only consumer."
+    },
     "web.playout.default_ms": {
       "value": 100,
       "unit": "ms",

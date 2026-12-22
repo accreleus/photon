@@ -13,7 +13,8 @@ const mediaPath = join(dir, "media.js");
 writeFileSync(
   mediaPath,
   readFileSync(join(here, "media.js"), "utf8")
-    .replaceAll("@PLAYOUT@", pathToFileURL(join(here, "playout.js")).href),
+    .replaceAll("@PLAYOUT@", pathToFileURL(join(here, "playout.js")).href)
+    .replaceAll("@PRESENT_DEDUP@", pathToFileURL(join(here, "present-dedup.js")).href),
 );
 const mediaUrl = pathToFileURL(mediaPath).href;
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -93,10 +94,22 @@ const fireVideoFrame = (now, metadata) => {
 globalThis.WebSocket = FakeSocket;
 globalThis.RTCPeerConnection = FakePeer;
 globalThis.location = { search: "", host: "test" };
+const docListeners = new Map();
 globalThis.document = {
+  visibilityState: "visible",
   getElementById: (id) => (id === "play-video" ? fakeVideo : null),
   createElement: () => ({ style: {}, srcObject: null, play: () => Promise.resolve() }),
   body: { appendChild() {} },
+  addEventListener(type, fn) {
+    if (!docListeners.has(type)) docListeners.set(type, new Set());
+    docListeners.get(type).add(fn);
+  },
+  removeEventListener(type, fn) {
+    docListeners.get(type)?.delete(fn);
+  },
+  dispatchEvent(type) {
+    for (const fn of [...(docListeners.get(type) ?? [])]) fn();
+  },
 };
 
 const engine = await import(mediaUrl);
@@ -1151,7 +1164,8 @@ test("tier playout0Ms sets the starting target and adapts on freezes and smooth 
   t.mock.method(console, "info", () => {});
   clearEvents();
   const g = (gen += 1);
-  media.attach(JSON.stringify({ gen: g, url: "wss://host/s", playout0Ms: 100 }));
+  // Use 60 ms (distinct from the 100 ms default) so ignoring playout0Ms fails.
+  media.attach(JSON.stringify({ gen: g, url: "wss://host/s", playout0Ms: 60 }));
   t.after(() => media.stop(g));
   const ws = sockets.at(-1);
   ws.open();
@@ -1160,18 +1174,20 @@ test("tier playout0Ms sets the starting target and adapts on freezes and smooth 
   const peer = peers.at(-1);
   const receiver = { playoutDelayHint: null, jitterBufferTarget: null };
   peer.emitVideoTrack(receiver);
-  assert.equal(receiver.playoutDelayHint, 0.1);
-  assert.equal(receiver.jitterBufferTarget, 100);
+  assert.equal(receiver.playoutDelayHint, 0.06);
+  assert.equal(receiver.jitterBufferTarget, 60);
 
   let ts = 1000;
   let decoded = 0;
   let freezes = 0;
+  let frameCount = 0;
   let frameTime = 0;
   const stepSecond = async (intervalMs, freezeDelta = 0) => {
     // 20 frames at `intervalMs` spacing -> sigma = 0 ms when uniform.
     for (let i = 0; i < 20; i += 1) {
+      frameCount += 1;
       frameTime += intervalMs;
-      fireVideoFrame(frameTime, { presentationTime: frameTime });
+      fireVideoFrame(frameTime, { presentedFrames: frameCount, expectedDisplayTime: frameTime });
     }
     for (let half = 0; half < 2; half += 1) {
       ts += 500;
@@ -1204,19 +1220,19 @@ test("tier playout0Ms sets the starting target and adapts on freezes and smooth 
   t.mock.timers.tick(500);
   await settle();
 
-  // First 5 s healthy window: 100 -> 90 (slow step).
+  // First 5 s healthy window: 60 -> 50 (slow step, hits floor).
   for (let s = 0; s < 5; s += 1) await stepSecond(16.67, 0);
-  assert.equal(receiver.jitterBufferTarget, 90);
-  assert.equal(receiver.playoutDelayHint, 0.09);
+  assert.equal(receiver.jitterBufferTarget, 50);
+  assert.equal(receiver.playoutDelayHint, 0.05);
 
-  // Degrade with a freeze in the next 5 s window: 90 -> 135 (x1.5).
+  // Degrade with a freeze in the next 5 s window: 50 -> 75 (x1.5).
   await stepSecond(16.67, 1);
   for (let s = 0; s < 4; s += 1) await stepSecond(16.67, 0);
-  assert.equal(receiver.jitterBufferTarget, 135);
-  assert.equal(receiver.playoutDelayHint, 0.135);
+  assert.equal(receiver.jitterBufferTarget, 75);
+  assert.equal(receiver.playoutDelayHint, 0.075);
 
   const lastStats = eventsFor(g).filter((e) => e[0] === "stats").at(-1)?.[1];
-  assert.equal(lastStats.playoutTargetMs, 135);
+  assert.equal(lastStats.playoutTargetMs, 75);
 });
 
 test("?playout= override pins the receiver and disables the adaptive controller", async (t) => {
@@ -1241,11 +1257,16 @@ test("?playout= override pins the receiver and disables the adaptive controller"
   assert.equal(receiver.playoutDelayHint, 0.03);
   assert.equal(receiver.jitterBufferTarget, 30);
 
-  // Even a freeze over a 5 s window leaves the pinned target untouched.
+  // Feed baseline, then a 1 s stats window carrying 2 freezes so an active controller would
+  // ingest freezeCount = 2 before the next 5 s evaluation tick.
   peer.stats = [{ type: "inbound-rtp", kind: "video", timestamp: 1000, framesDecoded: 1, bytesReceived: 1000, packetsReceived: 1, freezeCount: 0 }];
   t.mock.timers.tick(500);
   await settle();
   peer.stats = [{ type: "inbound-rtp", kind: "video", timestamp: 2000, framesDecoded: 60, bytesReceived: 2000, packetsReceived: 60, freezeCount: 2 }];
+  t.mock.timers.tick(500);
+  await settle();
+  // Advance past the 5 s evaluation boundary: if the controller were wrongly active it would
+  // step up 30 -> 45 here.
   t.mock.timers.tick(5000);
   await settle();
 
@@ -1253,4 +1274,363 @@ test("?playout= override pins the receiver and disables the adaptive controller"
   assert.equal(receiver.jitterBufferTarget, 30);
   const lastStats = eventsFor(g).filter((e) => e[0] === "stats").at(-1)?.[1];
   assert.equal(lastStats.playoutTargetMs, 30);
+});
+
+/** Helper: attach a playout-enabled WebRTC session and emit its video track. */
+async function attachPlayoutSession(t, { playout0Ms = 100, receiver } = {}) {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+  t.mock.method(performance, "now", () => Date.now());
+  t.mock.method(console, "info", () => {});
+  clearEvents();
+  const g = (gen += 1);
+  media.attach(JSON.stringify({ gen: g, url: "wss://host/s", playout0Ms }));
+  t.after(() => media.stop(g));
+  const ws = sockets.at(-1);
+  ws.open();
+  ws.receive({ type: "offer", pc: "video", sdp: "v=0 initial" });
+  await settle();
+  const peer = peers.at(-1);
+  const recv = receiver ?? { playoutDelayHint: null, jitterBufferTarget: null };
+  peer.emitVideoTrack(recv);
+  return { g, ws, peer, receiver: recv };
+}
+
+/** Helper: make a receiver proxy that records every write to playout knobs. */
+function trackingReceiver() {
+  const writes = [];
+  let hint = null;
+  let target = null;
+  const receiver = {
+    get playoutDelayHint() { return hint; },
+    set playoutDelayHint(v) { hint = v; writes.push(["playoutDelayHint", v]); },
+    get jitterBufferTarget() { return target; },
+    set jitterBufferTarget(v) { target = v; writes.push(["jitterBufferTarget", v]); },
+  };
+  return { receiver, writes };
+}
+
+test("rVFC sigma uses expectedDisplayTime over presentationTime and ignores presentedFrames delta 0", async (t) => {
+  const { peer, receiver } = await attachPlayoutSession(t, { playout0Ms: 100 });
+  let ts = 1000;
+  let decoded = 0;
+  const pushStats = async (dtMs) => {
+    ts += dtMs;
+    decoded += 30;
+    peer.stats = [{
+      type: "inbound-rtp", kind: "video", timestamp: ts,
+      framesDecoded: decoded, bytesReceived: decoded * 1000, packetsReceived: decoded, freezeCount: 0,
+    }];
+    t.mock.timers.tick(500);
+    await settle();
+  };
+  // Baseline sample.
+  await pushStats(0);
+
+  // Feed 5 one-second windows where expectedDisplayTime is perfectly steady (16.67 ms, sigma = 0)
+  // while presentationTime oscillates wildly (sigma >> 18 ms) AND duplicate vsync ticks carry
+  // presentedFrames delta = 0. React's dedup reads expectedDisplayTime and ignores delta-0 ticks,
+  // so sigma = 0 -> controller descends 100 -> 90 (whereas reading presentationTime steps UP to 150).
+  let presented = 0;
+  let displayMs = 0;
+  let presMs = 0;
+  for (let sec = 0; sec < 5; sec += 1) {
+    for (let i = 0; i < 10; i += 1) {
+      presented += 1;
+      displayMs += 16.67;
+      presMs += i % 2 === 0 ? 5 : 80;
+      fireVideoFrame(presMs, {
+        presentedFrames: presented,
+        expectedDisplayTime: displayMs,
+        presentationTime: presMs,
+      });
+      // Duplicate vsync tick for the same presented frame (delta 0): must not emit a short interval.
+      fireVideoFrame(presMs + 3, {
+        presentedFrames: presented,
+        expectedDisplayTime: displayMs + 8.33,
+        presentationTime: presMs + 3,
+      });
+    }
+    await pushStats(500);
+    await pushStats(500);
+  }
+  assert.equal(receiver.jitterBufferTarget, 90);
+});
+
+test("rVFC coalesced callbacks split N-1 on-time frames plus one stall interval (React #1791)", async (t) => {
+  const { peer, receiver } = await attachPlayoutSession(t, { playout0Ms: 100 });
+  let ts = 1000;
+  let decoded = 0;
+  const pushStats = async (dtMs) => {
+    ts += dtMs;
+    decoded += 30;
+    peer.stats = [{
+      type: "inbound-rtp", kind: "video", timestamp: ts,
+      framesDecoded: decoded, bytesReceived: decoded * 1000, packetsReceived: decoded, freezeCount: 0,
+    }];
+    t.mock.timers.tick(500);
+    await settle();
+  };
+  await pushStats(0);
+
+  // Window 1 (5 s): establish on-time median (16.67 ms) with benign coalesced callbacks
+  // (2 frames over 33.34 ms each -> 2x 16.67 ms, sigma = 0 -> descends 100 -> 90).
+  let presented = 0;
+  let displayMs = 0;
+  // Seed frame.
+  fireVideoFrame(0, { presentedFrames: 0, expectedDisplayTime: 0 });
+  for (let sec = 0; sec < 5; sec += 1) {
+    for (let i = 0; i < 6; i += 1) {
+      presented += 2;
+      displayMs += 33.34;
+      fireVideoFrame(displayMs, { presentedFrames: presented, expectedDisplayTime: displayMs });
+    }
+    await pushStats(500);
+    await pushStats(500);
+  }
+  assert.equal(receiver.jitterBufferTarget, 90);
+
+  // Window 2 (5 s): each second delivers ONE coalesced callback covering 7 frames over 200 ms.
+  // With prior median = 16.67 ms, feedPresentedFrames produces six 16.67 ms intervals + one
+  // 99.98 ms stall interval (7 intervals >= PRESENT_MIN_SAMPLES, sigma ~= 29.15 ms >= 18 ms),
+  // stepping playout UP 90 -> 135. Without presentedFrames splitting, 1 callback/s has < 5
+  // intervals and feeds no sigma at all.
+  for (let sec = 0; sec < 5; sec += 1) {
+    presented += 7;
+    displayMs += 200;
+    fireVideoFrame(displayMs, { presentedFrames: presented, expectedDisplayTime: displayMs });
+    await pushStats(500);
+    await pushStats(500);
+  }
+  assert.equal(receiver.jitterBufferTarget, 135);
+});
+
+test("rVFC without presentedFrames falls back to callback cadence with mediaTime dedup", async (t) => {
+  const { peer, receiver } = await attachPlayoutSession(t, { playout0Ms: 100 });
+  let ts = 1000;
+  let decoded = 0;
+  const pushStats = async (dtMs) => {
+    ts += dtMs;
+    decoded += 30;
+    peer.stats = [{
+      type: "inbound-rtp", kind: "video", timestamp: ts,
+      framesDecoded: decoded, bytesReceived: decoded * 1000, packetsReceived: decoded, freezeCount: 0,
+    }];
+    t.mock.timers.tick(500);
+    await settle();
+  };
+  await pushStats(0);
+
+  // Simulate metadata without presentedFrames: callback timing via performance.now() with
+  // duplicate mediaTime ticks on a higher refresh display. Deduplicating repeated mediaTime
+  // keeps uniform ~50 ms gaps (sigma = 0 -> descends 100 -> 90), whereas counting duplicate
+  // ticks would mix short + long intervals and keep sigma high.
+  let nowMs = Date.now();
+  t.mock.method(performance, "now", () => nowMs);
+  let mediaTime = 0;
+  for (let sec = 0; sec < 5; sec += 1) {
+    for (let i = 0; i < 8; i += 1) {
+      mediaTime += 0.05;
+      nowMs += 50;
+      // Distinct frame at +50 ms (and pass a wildly jittery `now` arg that must be ignored
+      // because callback cadence reads performance.now(), as React telemetry.ts:982 does).
+      fireVideoFrame(i % 2 === 0 ? 1 : 200, { mediaTime });
+      // Duplicate vsync tick 1 ms later with same mediaTime: must be skipped without truncating
+      // the next distinct frame's 50 ms interval.
+      nowMs += 1;
+      fireVideoFrame(999, { mediaTime });
+      nowMs -= 1;
+    }
+    await pushStats(500);
+    await pushStats(500);
+  }
+  assert.equal(receiver.jitterBufferTarget, 90);
+});
+
+test("visibilitychange hidden reset between two samples adds no long interval", async (t) => {
+  t.after(() => { globalThis.document.visibilityState = "visible"; });
+  const { peer, receiver } = await attachPlayoutSession(t, { playout0Ms: 100 });
+  let ts = 1000;
+  let decoded = 0;
+  const pushStats = async (dtMs) => {
+    ts += dtMs;
+    decoded += 30;
+    peer.stats = [{
+      type: "inbound-rtp", kind: "video", timestamp: ts,
+      framesDecoded: decoded, bytesReceived: decoded * 1000, packetsReceived: decoded, freezeCount: 0,
+    }];
+    t.mock.timers.tick(500);
+    await settle();
+  };
+  await pushStats(0);
+
+  let presented = 0;
+  let displayMs = 1000;
+  // Seed and deliver steady 16.67 ms frames.
+  for (let i = 0; i < 10; i += 1) {
+    presented += 1;
+    displayMs += 16.67;
+    fireVideoFrame(displayMs, { presentedFrames: presented, expectedDisplayTime: displayMs });
+  }
+
+  // Hide AND show between two 500 ms sample() calls (so sample() never sees visibilityState === "hidden").
+  // React resets present frame state immediately on visibilitychange (telemetry.ts:405-411).
+  globalThis.document.visibilityState = "hidden";
+  globalThis.document.dispatchEvent("visibilitychange");
+  // Simulate 5 seconds elapsed while hidden before returning to visible.
+  displayMs += 5000;
+  globalThis.document.visibilityState = "visible";
+  globalThis.document.dispatchEvent("visibilitychange");
+
+  // Resume steady 16.67 ms frames after returning; drain this single 1 s window and evaluate.
+  // Without a visibilitychange reset, the 5000 ms hidden gap enters presentIntervals and spikes
+  // this window's sigma (~1200 ms >= 18 ms), stepping playout UP 100 -> 150; with the reset,
+  // all intervals are 16.67 ms (sigma = 0) and playout descends 100 -> 90.
+  for (let i = 0; i < 6; i += 1) {
+    presented += 1;
+    displayMs += 16.67;
+    fireVideoFrame(displayMs, { presentedFrames: presented, expectedDisplayTime: displayMs });
+  }
+  await pushStats(500);
+  await pushStats(500);
+  t.mock.timers.tick(5000);
+  await settle();
+  assert.equal(receiver.jitterBufferTarget, 90);
+});
+
+test("closePeers (rebuild) stops the playout controller so no further writes reach the old receiver", async (t) => {
+  const { receiver: oldReceiver, writes: oldWrites } = trackingReceiver();
+  const { g, peer } = await attachPlayoutSession(t, { playout0Ms: 100, receiver: oldReceiver });
+  assert.ok(oldWrites.length > 0, "initial applyPlayout ran");
+  oldWrites.length = 0;
+
+  // Queue a freeze sample into the active controller before its 5 s evaluate() tick fires.
+  peer.stats = [{ type: "inbound-rtp", kind: "video", timestamp: 1000, framesDecoded: 1, bytesReceived: 1000, packetsReceived: 1, freezeCount: 0 }];
+  t.mock.timers.tick(500);
+  await settle();
+  peer.stats = [{ type: "inbound-rtp", kind: "video", timestamp: 2000, framesDecoded: 60, bytesReceived: 2000, packetsReceived: 60, freezeCount: 1 }];
+  t.mock.timers.tick(500);
+  await settle();
+
+  // Rebuild triggers closePeers() which must stop() the old PlayoutController.
+  media.reattach(JSON.stringify({ gen: g, url: "wss://host/s-rebuilt", offers: { video: true, audio: true }, rebuild: true }));
+
+  // Advance past the old controller's 5 s evaluation timer: if closePeers() did not stop() it,
+  // evaluate() would see the queued freeze and write 150 ms to oldReceiver.
+  t.mock.timers.tick(5000);
+  await settle();
+  assert.deepEqual(oldWrites, []);
+});
+
+test("ontrack swap stops the previous playout controller so no further writes reach the old receiver", async (t) => {
+  const { receiver: oldReceiver, writes: oldWrites } = trackingReceiver();
+  const { peer } = await attachPlayoutSession(t, { playout0Ms: 100, receiver: oldReceiver });
+  assert.ok(oldWrites.length > 0, "initial applyPlayout ran");
+  oldWrites.length = 0;
+
+  // Queue a freeze sample into the first controller before its 5 s evaluate() tick fires.
+  peer.stats = [{ type: "inbound-rtp", kind: "video", timestamp: 1000, framesDecoded: 1, bytesReceived: 1000, packetsReceived: 1, freezeCount: 0 }];
+  t.mock.timers.tick(500);
+  await settle();
+  peer.stats = [{ type: "inbound-rtp", kind: "video", timestamp: 2000, framesDecoded: 60, bytesReceived: 2000, packetsReceived: 60, freezeCount: 1 }];
+  t.mock.timers.tick(500);
+  await settle();
+
+  // Second video track arrives on the same peer: must stop() the old controller first.
+  const { receiver: newReceiver } = trackingReceiver();
+  peer.emitVideoTrack(newReceiver);
+
+  // Advance past the old controller's 5 s evaluation timer: oldReceiver must see zero writes.
+  t.mock.timers.tick(5000);
+  await settle();
+  assert.deepEqual(oldWrites, []);
+});
+
+test("fewer than PRESENT_MIN_SAMPLES intervals in a window feed no sigma to the playout controller", async (t) => {
+  const { peer, receiver } = await attachPlayoutSession(t, { playout0Ms: 100 });
+  let ts = 1000;
+  let decoded = 0;
+  const pushStats = async (dtMs) => {
+    ts += dtMs;
+    decoded += 30;
+    peer.stats = [{
+      type: "inbound-rtp", kind: "video", timestamp: ts,
+      framesDecoded: decoded, bytesReceived: decoded * 1000, packetsReceived: decoded, freezeCount: 0,
+    }];
+    t.mock.timers.tick(500);
+    await settle();
+  };
+  await pushStats(0);
+
+  // Seed frame, then exactly 4 intervals with huge jitter ([10, 80, 10, 80], sigma = 35 ms >= 18 ms).
+  // Fewer than PRESENT_MIN_SAMPLES (5) -> sdMs must be null -> target stays at 100 ms.
+  let presented = 1;
+  let displayMs = 1000;
+  fireVideoFrame(displayMs, { presentedFrames: presented, expectedDisplayTime: displayMs });
+  for (const dt of [10, 80, 10, 80]) {
+    presented += 1;
+    displayMs += dt;
+    fireVideoFrame(displayMs, { presentedFrames: presented, expectedDisplayTime: displayMs });
+  }
+  await pushStats(1000);
+  // Advance past 5 s evaluation window (keep timestamp flat so no new stats drain runs).
+  t.mock.timers.tick(5000);
+  await settle();
+  assert.equal(receiver.jitterBufferTarget, 100);
+
+  // Now feed exactly 5 intervals with the same high jitter ([10, 80, 10, 80, 10], sigma ~= 34.3 ms >= 18 ms):
+  // meets PRESENT_MIN_SAMPLES (5) -> sigma is fed -> target steps UP 100 -> 150.
+  for (const dt of [10, 80, 10, 80, 10]) {
+    presented += 1;
+    displayMs += dt;
+    fireVideoFrame(displayMs, { presentedFrames: presented, expectedDisplayTime: displayMs });
+  }
+  await pushStats(1000);
+  t.mock.timers.tick(5000);
+  await settle();
+  assert.equal(receiver.jitterBufferTarget, 150);
+});
+
+test("windows shorter than 950 ms are not drained into the playout controller", async (t) => {
+  const { peer, receiver } = await attachPlayoutSession(t, { playout0Ms: 100 });
+  // Baseline sample at timestamp 1000.
+  peer.stats = [{
+    type: "inbound-rtp", kind: "video", timestamp: 1000,
+    framesDecoded: 1, bytesReceived: 1000, packetsReceived: 1, freezeCount: 0,
+  }];
+  t.mock.timers.tick(500);
+  await settle();
+
+  // Feed 8 high-jitter intervals (sigma = 35 ms >= 18 ms) and a stats sample only 900 ms later (< 950 ms).
+  let presented = 1;
+  let displayMs = 1000;
+  fireVideoFrame(displayMs, { presentedFrames: presented, expectedDisplayTime: displayMs });
+  for (const dt of [10, 80, 10, 80, 10, 80, 10, 80]) {
+    presented += 1;
+    displayMs += dt;
+    fireVideoFrame(displayMs, { presentedFrames: presented, expectedDisplayTime: displayMs });
+  }
+  peer.stats = [{
+    type: "inbound-rtp", kind: "video", timestamp: 1900,
+    framesDecoded: 30, bytesReceived: 2000, packetsReceived: 30, freezeCount: 0,
+  }];
+  t.mock.timers.tick(500);
+  await settle();
+
+  // Advance past the 5 s evaluation window without crossing 950 ms: window was NOT drained,
+  // so controller sees an empty window and holds 100 ms.
+  t.mock.timers.tick(5000);
+  await settle();
+  assert.equal(receiver.jitterBufferTarget, 100);
+
+  // Advance stats timestamp by 100 ms (cumulative span 1000 ms >= 950 ms): now the accumulated
+  // intervals drain, feeding sigma = 35 ms -> controller steps UP 100 -> 150.
+  peer.stats = [{
+    type: "inbound-rtp", kind: "video", timestamp: 2000,
+    framesDecoded: 36, bytesReceived: 2500, packetsReceived: 36, freezeCount: 0,
+  }];
+  t.mock.timers.tick(500);
+  await settle();
+  t.mock.timers.tick(5000);
+  await settle();
+  assert.equal(receiver.jitterBufferTarget, 150);
 });
