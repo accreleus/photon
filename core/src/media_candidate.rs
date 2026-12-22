@@ -585,6 +585,10 @@ pub enum MetricName {
     /// whatever decoder produced it. Its rate over the newest second is the stream's own frame
     /// rate (`StreamHealth::decoded_fps`, the web client's `framesPerSecond`).
     FramesDecoded,
+    /// One frame reached presentation (value 1): a delta counter, one sample per presented frame
+    /// (rVFC / canvas draw on web, scanout on native when emitted directly). Paired with
+    /// [`MetricName::FramesDecoded`] to compute `StreamHealth::presented_decoded_ratio`.
+    FramesPresented,
     /// Client wall clock minus the host's, from the input channel's ping/pong (min-RTT estimate;
     /// see [`crate::clock_offset`]). A gauge: the newest value is the current estimate. Posted to
     /// `POST /v1/sessions/{id}/trace/clock`, never as a stats key.

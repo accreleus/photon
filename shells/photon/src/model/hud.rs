@@ -583,6 +583,7 @@ pub const SD_EXCELLENT_MS: f64 = 6.0;
 pub struct Readout {
     pub fps: Option<f64>,
     pub presented_fps: Option<f64>,
+    pub presented_decoded_ratio: Option<f64>,
     pub latency_ms: Option<f64>,
     pub bitrate_mbps: Option<f64>,
     pub target_bitrate_mbps: Option<f64>,
@@ -617,6 +618,12 @@ impl Readout {
         Readout {
             fps: health.decoded_fps,
             presented_fps: health.present_fps,
+            presented_decoded_ratio: health.presented_decoded_ratio.or_else(|| {
+                match (health.present_fps, health.decoded_fps) {
+                    (Some(presented), Some(decoded)) if decoded > 0.0 => Some(presented / decoded),
+                    _ => None,
+                }
+            }),
             latency_ms: state.round_trip_ms.or(health.input_rtt_p50_ms),
             bitrate_mbps: health.bitrate_now_kbps.map(|kbps| kbps / 1000.0),
             target_bitrate_mbps: stream.map(|stream| f64::from(stream.bitrate_kbps) / 1000.0),
@@ -1062,6 +1069,13 @@ pub fn stat_rows(readout: &Readout) -> Vec<StatRow> {
                 figure(readout.bitrate_mbps, 1),
                 figure(readout.target_bitrate_mbps, 1)
             ),
+        ),
+        row(
+            "Presented / decoded",
+            match readout.presented_decoded_ratio {
+                Some(ratio) if ratio.is_finite() => format!("{:.0}%", ratio * 100.0),
+                _ => "–".to_owned(),
+            },
         ),
     ]
 }

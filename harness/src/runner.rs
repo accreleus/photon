@@ -1495,6 +1495,7 @@ fn allowed_sources(name: MetricName) -> &'static [MeasurementSource] {
         // one spoke is how a reader tells a time-to-glass from a time-to-submit.
         MetricName::FirstFrameMs => &[CandidateInternal, PresentationAdapter],
         MetricName::DecodeMs | MetricName::FramesDecoded => &[CandidateInternal],
+        MetricName::FramesPresented => &[CandidateInternal, PresentationAdapter],
         // Receive-side facts the engine reads from its own `get-stats` poll and freeze accounting.
         MetricName::FreezeCount
         | MetricName::JitterTargetMs

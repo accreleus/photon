@@ -9481,6 +9481,7 @@ fn is_video_frame_metric(sample: &crate::media_candidate::MetricSample) -> bool 
     }
     match sample.name {
         MetricName::FramesDecoded
+        | MetricName::FramesPresented
         | MetricName::PresentIntervalMs
         | MetricName::PresentSubmitIntervalMs => sample.value > 0.0,
         MetricName::DecodeMs | MetricName::FrameAgeMs => sample.value >= 0.0,

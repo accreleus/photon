@@ -1065,7 +1065,7 @@ fn life_view_automation_json_shape_snapshot() {
         "state",
         "summary",
     ];
-    const SUMMARY_KEYS: [&str; 9] = [
+    const SUMMARY_KEYS: [&str; 12] = [
         "app_id",
         "app_name",
         "end_reason",
@@ -1074,6 +1074,9 @@ fn life_view_automation_json_shape_snapshot() {
         "latency_p50_ms",
         "latency_p95_ms",
         "play_ms",
+        "presented_decoded_ratio",
+        "presented_fps_p50",
+        "presented_fps_p95",
         "recommendation",
     ];
 
@@ -1294,6 +1297,9 @@ fn life_view_automation_json_shape_snapshot() {
                 "play_ms": 42_000,
                 "fps_p50": null,
                 "fps_p95": null,
+                "presented_fps_p50": null,
+                "presented_fps_p95": null,
+                "presented_decoded_ratio": null,
                 "latency_p50_ms": null,
                 "latency_p95_ms": null,
                 "end_reason": "Ended by you",

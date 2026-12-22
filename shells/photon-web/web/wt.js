@@ -304,6 +304,9 @@ export class WtSession {
     this.emit("stats", {
       seconds,
       frames,
+      decoded: frames,
+      presented,
+      presentedRatio: frames > 0 ? presented / frames : null,
       intervalMs: presented > 0 ? (seconds * 1000) / presented : null,
       kbps: ((now.bytes - last.bytes) * 8) / 1000 / seconds,
       decodeMs: frames > 0 ? (now.decodeMsTotal - last.decodeMsTotal) / frames : null,

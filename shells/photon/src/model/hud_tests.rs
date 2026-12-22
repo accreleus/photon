@@ -334,10 +334,13 @@ fn fps_is_the_streams_decoded_rate_not_the_displays() {
     let readout = Readout::of(&state, &session);
     assert_eq!(readout.fps, Some(120.0));
     assert_eq!(readout.presented_fps, Some(60.0));
+    assert_eq!(readout.presented_decoded_ratio, Some(0.5));
     assert_eq!(figures(&readout)[0].value, "120");
     let rows = stat_rows(&readout);
     assert_eq!(rows[2].value, "120 fps");
     assert_eq!(rows[3].value, "60 fps", "the panel's rate is its own row");
+    assert_eq!(rows[12].label, "Presented / decoded");
+    assert_eq!(rows[12].value, "50%");
 }
 
 #[test]

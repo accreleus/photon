@@ -2264,6 +2264,7 @@ fn stats(state: &PlayerState, session: &ActiveSession) -> Value {
         "bitrate_kbps": stream.map(|stream| stream.bitrate_kbps),
         "present_fps": health.present_fps,
         "decoded_fps": health.decoded_fps,
+        "presented_decoded_ratio": health.presented_decoded_ratio,
         "bitrate_now_kbps": health.bitrate_now_kbps,
         "frames_in_window": frames_in_window(session),
         "frames_dropped_total": health.frames_dropped_total,

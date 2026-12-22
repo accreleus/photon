@@ -169,6 +169,11 @@ pub struct StreamHealth {
     /// whole window (an engine that stopped reporting is not a stream at 0 fps); `Some(0)` when
     /// frames were decoded in the window but none in the newest second (a real stall).
     pub decoded_fps: Option<f64>,
+    /// Ratio of presented frames per second to decoded frames per second (`present_fps /
+    /// decoded_fps`), on both browser (`FramesPresented` / `FramesDecoded`) and native
+    /// (`PresentIntervalMs` / `FramesDecoded`). `None` when either rate is absent or `decoded_fps`
+    /// is non-positive.
+    pub presented_decoded_ratio: Option<f64>,
     /// Frames dropped in the window across every latest-wins stage.
     pub stale_drops: u64,
     /// Frames dropped since the session began, across every latest-wins stage: the **running
@@ -497,6 +502,10 @@ pub struct StreamHealthAggregator {
     frames_decoded: Series,
     /// When the first decoded frame was seen (candidate clock): a rate needs a full second.
     first_decoded_ns: Option<u64>,
+    /// One sample per presented frame ([`MetricName::FramesPresented`]).
+    frames_presented: Series,
+    /// When the first presented frame counter was seen (candidate clock).
+    first_presented_ns: Option<u64>,
     /// Candidate-clock series: round trips the engine measured itself over the input channel.
     engine_rtt_ms: Series,
     /// Policy-clock series: round trips observed through `PlayerAction::ObserveRoundTrip`, for
@@ -632,6 +641,10 @@ impl StreamHealthAggregator {
                     self.first_decoded_ns.get_or_insert(at);
                     &mut self.frames_decoded
                 }
+                MetricName::FramesPresented => {
+                    self.first_presented_ns.get_or_insert(at);
+                    &mut self.frames_presented
+                }
                 MetricName::InputRttMs => &mut self.engine_rtt_ms,
                 MetricName::FirstFrameMs => {
                     // The source says which clock timed it — see the emitter in the engine's
@@ -706,6 +719,7 @@ impl StreamHealthAggregator {
             &mut self.glass_to_glass_ms,
             &mut self.received_bitrate_kbps,
             &mut self.frames_decoded,
+            &mut self.frames_presented,
             &mut self.engine_rtt_ms,
         ] {
             series.prune(newest);
@@ -723,6 +737,24 @@ impl StreamHealthAggregator {
             return None;
         }
         Some(self.frames_decoded.count_in_newest(now, CADENCE_WINDOW_NS) as f64)
+    }
+
+    /// Frames presented over the newest second when [`MetricName::FramesPresented`] is emitted.
+    /// Reports `Some(0.0)` if frames were previously presented (or decoding is still active) and
+    /// none were presented in the newest second.
+    fn presented_fps_counted(&self) -> Option<f64> {
+        let first = self.first_presented_ns?;
+        let now = self.newest_candidate_ns;
+        if now.saturating_sub(first) < CADENCE_WINDOW_NS {
+            return None;
+        }
+        if self.frames_presented.is_empty() && self.decoded_fps().is_none() {
+            return None;
+        }
+        Some(
+            self.frames_presented
+                .count_in_newest(now, CADENCE_WINDOW_NS) as f64,
+        )
     }
 
     /// Reduce the window to a summary.
@@ -756,11 +788,17 @@ impl StreamHealthAggregator {
 
         let present_interval_ms = present.percentiles();
         let present_sigma_ms = present.sigma();
-        // Median cadence, not mean: a mean is pulled around by the occasional stall in a way a
-        // reader would misread as the steady-state rate (the same reasoning `present_interval_ms`
-        // itself already applies by reporting p50/p95 rather than an average).
-        let present_fps = present_interval_ms
-            .and_then(|p| (p.p50 > 0.0 && p.p50.is_finite()).then(|| 1000.0 / p.p50));
+        // Prefer direct presented-frame counts when emitted (browser rVFC); fall back to median
+        // cadence (`1000 / present_interval_ms.p50`) on engines that emit per-frame intervals.
+        let present_fps = self.presented_fps_counted().or_else(|| {
+            present_interval_ms
+                .and_then(|p| (p.p50 > 0.0 && p.p50.is_finite()).then(|| 1000.0 / p.p50))
+        });
+        let decoded_fps = self.decoded_fps();
+        let presented_decoded_ratio = match (present_fps, decoded_fps) {
+            (Some(presented), Some(decoded)) if decoded > 0.0 => Some(presented / decoded),
+            _ => None,
+        };
         let decode_ms = self.decode_ms.percentiles();
         let freeze_count = self.totals.freeze_count.value().map(|value| value as u32);
         // Freezes that happened inside the window: what the classifier may act on.
@@ -804,7 +842,8 @@ impl StreamHealthAggregator {
             present_source,
             frame_age_p95_ms: self.frame_age_ms.percentiles().map(|p| p.p95),
             present_fps,
-            decoded_fps: self.decoded_fps(),
+            decoded_fps,
+            presented_decoded_ratio,
             bitrate_kbps: self.received_bitrate_kbps.percentiles(),
             bitrate_now_kbps: self.received_bitrate_kbps.latest(),
             // A delta counter: each sample is an increment, so the window's total is their sum.
@@ -1665,5 +1704,38 @@ mod tests {
         assert_eq!(later.freeze_count, Some(2), "the wire total stays");
         assert_eq!(later.freeze_count_window, 0, "but nothing froze recently");
         assert_eq!(later.health_class(), Some(ClientHealth::Smooth));
+    }
+
+    #[test]
+    fn presented_decoded_ratio_works_for_both_counted_frames_and_native_intervals() {
+        // Browser path: 50 FramesPresented against 100 FramesDecoded over 2 s -> 25 / 50 = 0.5.
+        let mut browser = StreamHealthAggregator::new();
+        for i in 0..100u64 {
+            let at_ms = 1_000 + i * 20;
+            browser.ingest(&[sample(MetricName::FramesDecoded, at_ms, 1.0)]);
+            if i % 2 == 0 {
+                browser.ingest(&[sample(MetricName::FramesPresented, at_ms, 1.0)]);
+            }
+        }
+        let b = browser.summarize(None);
+        assert_eq!(b.decoded_fps, Some(50.0));
+        assert_eq!(b.present_fps, Some(25.0));
+        assert_eq!(b.presented_decoded_ratio, Some(0.5));
+
+        // Native path: PresentIntervalMs (60 fps) against FramesDecoded (120 fps) -> 0.5.
+        let mut native = StreamHealthAggregator::new();
+        for i in 0..240u64 {
+            let at_ms = 1_000 + (i * 1_000) / 120;
+            native.ingest(&[sample(MetricName::FramesDecoded, at_ms, 1.0)]);
+            if i % 2 == 0 {
+                native.ingest(&[sample(MetricName::PresentIntervalMs, at_ms, 1000.0 / 60.0)]);
+            }
+        }
+        let n = native.summarize(None);
+        assert_eq!(n.decoded_fps, Some(120.0));
+        let ratio = n
+            .presented_decoded_ratio
+            .expect("native presented/decoded ratio");
+        assert!((ratio - 0.5).abs() < 0.02, "expected ~0.5, got {ratio}");
     }
 }

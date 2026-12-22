@@ -147,10 +147,15 @@ class Session {
       emit(this.gen, "rtt", pairRtt);
     }
     if (!inbound) return;
+    const quality = videoElement()?.getVideoPlaybackQuality?.() ?? null;
     const now = {
       presented: this.presented,
       at: inbound.timestamp,
       frames: inbound.framesDecoded ?? 0,
+      received: typeof inbound.framesReceived === "number" ? inbound.framesReceived : null,
+      dropped: typeof inbound.framesDropped === "number" ? inbound.framesDropped : null,
+      playbackTotal: typeof quality?.totalVideoFrames === "number" ? quality.totalVideoFrames : null,
+      playbackDropped: typeof quality?.droppedVideoFrames === "number" ? quality.droppedVideoFrames : null,
       bytes: inbound.bytesReceived ?? 0,
       decode: inbound.totalDecodeTime ?? 0,
       lost: inbound.packetsLost ?? 0,
@@ -159,11 +164,20 @@ class Session {
     this.last = now;
     if (!last || now.at <= last.at) return;
     const seconds = (now.at - last.at) / 1000;
+    const delta = (cur, prev) =>
+      typeof cur === "number" && typeof prev === "number" ? Math.max(0, cur - prev) : null;
     const frames = Math.max(0, now.frames - last.frames);
     const presented = Math.max(0, now.presented - last.presented);
     emit(this.gen, "stats", {
       seconds,
       frames,
+      decoded: frames,
+      presented,
+      presentedRatio: frames > 0 ? presented / frames : null,
+      framesReceived: delta(now.received, last.received),
+      framesDropped: delta(now.dropped, last.dropped),
+      playbackTotalFrames: delta(now.playbackTotal, last.playbackTotal),
+      playbackDroppedFrames: delta(now.playbackDropped, last.playbackDropped),
       intervalMs: presented > 0 ? (seconds * 1000) / presented : null,
       kbps: ((now.bytes - last.bytes) * 8) / 1000 / seconds,
       decodeMs: frames > 0 ? ((now.decode - last.decode) * 1000) / frames : null,

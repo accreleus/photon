@@ -298,6 +298,9 @@ pub struct EndSummary {
     pub play_ms: u64,
     pub fps_p50: Option<f64>,
     pub fps_p95: Option<f64>,
+    pub presented_fps_p50: Option<f64>,
+    pub presented_fps_p95: Option<f64>,
+    pub presented_decoded_ratio: Option<f64>,
     pub latency_p50_ms: Option<f64>,
     pub latency_p95_ms: Option<f64>,
     pub end_reason: String,
@@ -305,11 +308,23 @@ pub struct EndSummary {
 }
 
 impl EndSummary {
-    /// The figures, in the web card's order: duration, frame rate, latency, end reason.
+    /// The figures, in the web card's order: duration, decoded frame rate, presented frame rate
+    /// (with presented/decoded ratio when both are known), latency.
     pub fn figures(&self) -> Vec<Figure> {
         let pair = |a: Option<f64>, b: Option<f64>| {
             let show = |v: Option<f64>| v.map_or_else(|| "–".to_owned(), |v| format!("{v:.0}"));
             format!("{} / {}", show(a), show(b))
+        };
+        let presented = match self.presented_decoded_ratio {
+            Some(ratio) if ratio.is_finite() => format!(
+                "{} fps ({:.0}%)",
+                pair(self.presented_fps_p50, self.presented_fps_p95),
+                ratio * 100.0
+            ),
+            _ => format!(
+                "{} fps",
+                pair(self.presented_fps_p50, self.presented_fps_p95)
+            ),
         };
         vec![
             Figure {
@@ -319,6 +334,10 @@ impl EndSummary {
             Figure {
                 label: "Frame rate p50 / p95",
                 value: format!("{} fps", pair(self.fps_p50, self.fps_p95)),
+            },
+            Figure {
+                label: "Presented p50 / p95",
+                value: presented,
             },
             Figure {
                 label: "Latency p50 / p95",
@@ -373,6 +392,7 @@ pub struct Tracker {
     /// The latest time it was seen, playing or rejoining.
     last_seen: Option<u64>,
     fps: Vec<f64>,
+    presented_fps: Vec<f64>,
     latency: Vec<f64>,
     last_sample: Option<u64>,
     target_fps: Option<u32>,
@@ -385,12 +405,30 @@ pub struct Tracker {
 }
 
 impl Tracker {
-    /// Follow the session on screen at `now`, with its measured frame rate and latency. Returns
-    /// whether what the screen shows of it (the rejoin alert's second) changed.
+    /// Follow the session on screen at `now`, with its measured decoded frame rate and latency.
+    /// Returns whether what the screen shows of it (the rejoin alert's second) changed.
     pub fn observe(
         &mut self,
         session: Option<&ActiveSession>,
         fps: Option<f64>,
+        latency_ms: Option<f64>,
+        now: u64,
+    ) -> bool {
+        self.observe_with_presented(
+            session,
+            fps,
+            session.and_then(|s| s.stream_health.present_fps),
+            latency_ms,
+            now,
+        )
+    }
+
+    /// Follow the session on screen at `now`, recording decoded fps, presented fps and latency.
+    pub fn observe_with_presented(
+        &mut self,
+        session: Option<&ActiveSession>,
+        fps: Option<f64>,
+        presented_fps: Option<f64>,
         latency_ms: Option<f64>,
         now: u64,
     ) -> bool {
@@ -427,6 +465,7 @@ impl Tracker {
             {
                 self.last_sample = Some(now);
                 push_bounded(&mut self.fps, fps);
+                push_bounded(&mut self.presented_fps, presented_fps);
                 push_bounded(&mut self.latency, latency_ms);
             }
         } else if self.played_at.is_some() && rejoining(session.phase) {
@@ -484,6 +523,12 @@ impl Tracker {
         let (_, app_id) = self.session?;
         let played_at = self.played_at?;
         let fps_p50 = percentile(&self.fps, 0.5);
+        let presented_fps_p50 = percentile(&self.presented_fps, 0.5);
+        let presented_fps_p95 = percentile(&self.presented_fps, 0.95);
+        let presented_decoded_ratio = match (presented_fps_p50, fps_p50) {
+            (Some(presented), Some(decoded)) if decoded > 0.0 => Some(presented / decoded),
+            _ => None,
+        };
         let attach_ms = now
             .max(self.last_seen.unwrap_or(now))
             .saturating_sub(played_at);
@@ -501,6 +546,9 @@ impl Tracker {
             play_ms,
             fps_p50,
             fps_p95: percentile(&self.fps, 0.95),
+            presented_fps_p50,
+            presented_fps_p95,
+            presented_decoded_ratio,
             latency_p50_ms: percentile(&self.latency, 0.5),
             latency_p95_ms: percentile(&self.latency, 0.95),
             end_reason: end_reason.to_owned(),
@@ -595,6 +643,7 @@ pub struct LifeUpdate {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ObserveInput {
     pub fps: Option<f64>,
+    pub presented_fps: Option<f64>,
     pub latency_ms: Option<f64>,
     pub card_shown: bool,
     pub toast_shown: bool,
@@ -685,6 +734,9 @@ impl Life {
             state,
             ObserveInput {
                 fps,
+                presented_fps: state
+                    .session_on_screen()
+                    .and_then(|session| session.stream_health.present_fps),
                 latency_ms,
                 card_shown,
                 toast_shown,
@@ -722,9 +774,13 @@ impl Life {
         }
         self.follow_discovered(state);
         let session = state.session_on_screen();
-        let changed = self
-            .tracker
-            .observe(session, input.fps, input.latency_ms, input.now_ms);
+        let changed = self.tracker.observe_with_presented(
+            session,
+            input.fps,
+            input.presented_fps,
+            input.latency_ms,
+            input.now_ms,
+        );
         if let Some(session) = session {
             let started_at = session.started_at_unix_ms.or_else(|| {
                 let id = session.id?;
