@@ -2,12 +2,12 @@
 repo:   accreleus/quasar
 path:   docs/session-trace/metrics.json
 ref:    integration/0.6.8
-sha:    b994722aa2ef94d870f921034eea517fb3bbd071
+sha:    0344734d2777c3f6fde8a66d3ff370cc91bec4ac
 blob:   108c1cb258300396ca2269646c6ad6196b28a825
 bytes:  96985
 fnv1a64: eac039d54bac1bf8
 manifest_version: 2026-12-14.1
-fetched: 2026-12-17, read-only, at that sha (protocol bump to git-955963a, which adds the amendment 113 browser keys)
+fetched: 2026-12-22, read-only, at that sha (protocol bump to git-8f35715, amendment 111 and the amendment 66 erratum). The blob is unchanged since b994722a (the git-955963a bump).
 # Vendored from the 0.6.8 integration branch, not develop: 0.6.8 work reaches develop in one PR
 # at the end, so develop's manifest lags the signed contract until then. Re-vendor from the 0.6.8
 # release tag when 0.6.8 ships.
