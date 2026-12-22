@@ -51,8 +51,9 @@ export function rememberBuildFailure(
  *
  * Only an explicit user choice (`kind: "choice"`) or an active same-build crash marker
  * (`kind: "build"`, within [BUILD_FAILURE_MS]) redirects. Earlier builds wrote `kind: "browser"`
- * (or a plain non-JSON string) on a failed renderer probe; any such legacy entry is ignored and
- * removed so it never traps a browser that can now run the player.
+ * for both explicit choices (`reason: "chosen"` / `"asked for"`) and failed renderer probes:
+ * explicit choices are preserved and migrated to `kind: "choice"`, while other legacy `browser`
+ * entries and plain non-JSON strings are ignored and removed so they never trap a working GPU load.
  */
 export function checkClassicFlag(
   store,
@@ -78,6 +79,14 @@ export function checkClassicFlag(
   try { flag = JSON.parse(raw); } catch { /* legacy plain string */ }
 
   if (flag?.kind === "choice") {
+    return !fixture;
+  }
+  if (flag?.kind === "browser" && (flag.reason === "chosen" || flag.reason === "asked for")) {
+    // Earlier builds persisted explicit classic choices as `kind: "browser"`: preserve and migrate
+    // them to `kind: "choice"` rather than discarding the user's choice.
+    try {
+      store?.setItem?.(key, JSON.stringify({ ...flag, kind: "choice" }));
+    } catch { /* storage refused */ }
     return !fixture;
   }
   if (flag?.kind === "build") {
@@ -137,27 +146,19 @@ export function buildDeviceFacts(key, decode, probe) {
 }
 
 /**
- * Decide whether to honour an explicit classic preference, run the GPU view, or fall back for
- * this visit only (never persisting classic on a failed probe).
+ * Decide whether a startup/runtime error will recur identically on this build (`"build"`) or
+ * should only fall back for this visit (`false`). Wasm compile, link and runtime errors repeat for
+ * the same build; network/fetch errors do not.
  */
-export async function decideRenderer({
-  store,
-  params = null,
-  build = "",
-  now = Date.now(),
-  fixture = false,
-  env = globalThis,
-  probe = () => probeRenderer(env),
-  key = DEFAULT_CLASSIC_KEY,
-} = {}) {
-  if (checkClassicFlag(store, { params, build, now, fixture, key })) {
-    return { action: "classic", reason: "chosen", renderer: null };
+export function fallbackStickyForError(error) {
+  if (
+    error instanceof WebAssembly.CompileError ||
+    error instanceof WebAssembly.LinkError ||
+    error instanceof WebAssembly.RuntimeError
+  ) {
+    return "build";
   }
-  const renderer = await probe();
-  if (!renderer) {
-    return { action: "fallback", reason: "no WebGPU or WebGL2", renderer: null };
-  }
-  return { action: "gpu", reason: null, renderer };
+  return false;
 }
 
 /**
@@ -170,7 +171,7 @@ export function checkIsolation(threaded, env = globalThis) {
     return { reason: "cross-origin isolation required", sticky: false };
   }
   if (typeof env.SharedArrayBuffer !== "function") {
-    return { reason: "SharedArrayBuffer unavailable", sticky: "browser" };
+    return { reason: "SharedArrayBuffer unavailable", sticky: "build" };
   }
   return null;
 }

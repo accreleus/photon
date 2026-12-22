@@ -3,13 +3,16 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   WORKER_ERROR_CHANNEL,
+  BUILD_FAILURE_MS,
   checkIsolation,
   watchWorkers,
   startWatchdog,
+  checkClassicFlag,
   rememberClassicChoice,
-  decideRenderer,
+  rememberBuildFailure,
   probeRenderer,
   buildDeviceFacts,
+  fallbackStickyForError,
 } from "./startup.js";
 import { CLASSIC_KEY } from "./routes.js";
 
@@ -20,7 +23,7 @@ test("checkIsolation rejects missing crossOriginIsolated or SharedArrayBuffer on
   );
   assert.deepEqual(
     checkIsolation(true, { crossOriginIsolated: true, SharedArrayBuffer: undefined }),
-    { reason: "SharedArrayBuffer unavailable", sticky: "browser" },
+    { reason: "SharedArrayBuffer unavailable", sticky: "build" },
   );
   assert.equal(
     checkIsolation(true, { crossOriginIsolated: true, SharedArrayBuffer: function () {} }),
@@ -153,77 +156,108 @@ function memoryStore(entries = {}) {
 
 test("a failed renderer probe falls back without persisting classic", async () => {
   const store = memoryStore();
-  const result = await decideRenderer({
-    store,
-    params: new URLSearchParams(),
-    build: "/play/assets/photon-a.js",
-    probe: async () => null,
-  });
-  assert.equal(result.action, "fallback");
+  assert.equal(
+    checkClassicFlag(store, { params: new URLSearchParams(), build: "/play/assets/photon-a.js" }),
+    false,
+  );
+  const noGpuEnv = {
+    WebAssembly: {},
+    navigator: {},
+    document: { createElement: () => ({ getContext: () => null }) },
+  };
+  assert.equal(await probeRenderer(noGpuEnv), null);
   assert.equal(store.getItem(CLASSIC_KEY), null, "failed probe must not write classic key");
-
-  // A later load with a working probe renders the GPU view.
-  const retry = await decideRenderer({
-    store,
-    params: new URLSearchParams(),
-    build: "/play/assets/photon-a.js",
-    probe: async () => "webgpu",
-  });
-  assert.equal(retry.action, "gpu");
-  assert.equal(retry.renderer, "webgpu");
 });
 
-test("an old failed-probe key from an earlier build does not trap a working GPU load", async () => {
-  for (const legacy of [
-    JSON.stringify({
+test("build-failure markers redirect for the same build within 24 h and clear otherwise", () => {
+  const t0 = Date.parse("2026-12-22T00:00:00.000Z");
+  const buildA = "/play/assets/photon-a.js";
+  const buildB = "/play/assets/photon-b.js";
+
+  // Same build within 24 h -> redirects to classic and keeps marker.
+  const sameBuild = memoryStore();
+  rememberBuildFailure(sameBuild, "wasm: compile failed", buildA, t0);
+  assert.equal(
+    checkClassicFlag(sameBuild, { build: buildA, now: t0 + BUILD_FAILURE_MS - 1 }),
+    true,
+  );
+  assert.ok(sameBuild.getItem(CLASSIC_KEY), "active build marker is preserved");
+
+  // Different build id -> does not redirect and clears marker.
+  const otherBuild = memoryStore();
+  rememberBuildFailure(otherBuild, "wasm: compile failed", buildA, t0);
+  assert.equal(
+    checkClassicFlag(otherBuild, { build: buildB, now: t0 + 1_000 }),
+    false,
+  );
+  assert.equal(otherBuild.getItem(CLASSIC_KEY), null, "old-build marker is cleared");
+
+  // Same build older than 24 h -> does not redirect and clears marker.
+  const expired = memoryStore();
+  rememberBuildFailure(expired, "wasm: compile failed", buildA, t0);
+  assert.equal(
+    checkClassicFlag(expired, { build: buildA, now: t0 + BUILD_FAILURE_MS }),
+    false,
+  );
+  assert.equal(expired.getItem(CLASSIC_KEY), null, "expired build marker is cleared");
+});
+
+test("legacy browser keys preserve explicit choices by migrating to choice and delete probe/plain keys", () => {
+  // Old explicit classic choices (`kind: "browser"` with reason "chosen" or "asked for") are
+  // preserved and migrated to `kind: "choice"`.
+  for (const reason of ["chosen", "asked for"]) {
+    const store = memoryStore({
+      [CLASSIC_KEY]: JSON.stringify({
+        reason,
+        kind: "browser",
+        build: "/play/assets/photon-old.js",
+        at: "2026-12-01T00:00:00.000Z",
+      }),
+    });
+    assert.equal(
+      checkClassicFlag(store, { build: "/play/assets/photon-new.js" }),
+      true,
+      `legacy explicit choice (${reason}) must stay active`,
+    );
+    const migrated = JSON.parse(store.getItem(CLASSIC_KEY));
+    assert.equal(migrated.kind, "choice");
+    assert.equal(migrated.reason, reason);
+  }
+
+  // Other legacy `kind: "browser"` entries (failed probe / graphics unavailable) are deleted.
+  const probeLegacy = memoryStore({
+    [CLASSIC_KEY]: JSON.stringify({
       reason: "no WebGPU or WebGL2",
       kind: "browser",
       build: "/play/assets/photon-old.js",
       at: "2026-12-01T00:00:00.000Z",
     }),
-    "1",
-  ]) {
-    const store = memoryStore({ [CLASSIC_KEY]: legacy });
-    const result = await decideRenderer({
-      store,
-      params: new URLSearchParams(),
-      build: "/play/assets/photon-new.js",
-      probe: async () => "webgpu",
-    });
-    assert.equal(result.action, "gpu", `legacy key ${legacy} must be ignored`);
-    assert.equal(result.renderer, "webgpu");
-    assert.equal(store.getItem(CLASSIC_KEY), null, "stale browser key is cleared");
-  }
+  });
+  assert.equal(checkClassicFlag(probeLegacy, { build: "/play/assets/photon-new.js" }), false);
+  assert.equal(probeLegacy.getItem(CLASSIC_KEY), null, "stale browser probe key is cleared");
+
+  // Legacy plain-string entries (non-JSON) are deleted.
+  const plainLegacy = memoryStore({ [CLASSIC_KEY]: "1" });
+  assert.equal(checkClassicFlag(plainLegacy, { build: "/play/assets/photon-new.js" }), false);
+  assert.equal(plainLegacy.getItem(CLASSIC_KEY), null, "plain-string legacy key is cleared");
 });
 
-test("an explicit classic choice is remembered until ?classic=0 clears it", async () => {
+test("an explicit classic choice is remembered until ?classic=0 clears it", () => {
   const store = memoryStore();
   rememberClassicChoice(store, "chosen", "/play/assets/photon-a.js", Date.parse("2026-12-22T00:00:00Z"));
   const stored = JSON.parse(store.getItem(CLASSIC_KEY));
   assert.equal(stored.kind, "choice");
 
-  let probed = false;
-  const chosen = await decideRenderer({
-    store,
-    params: new URLSearchParams(),
-    build: "/play/assets/photon-b.js",
-    probe: async () => {
-      probed = true;
-      return "webgpu";
-    },
-  });
-  assert.equal(chosen.action, "classic");
-  assert.equal(probed, false, "explicit choice skips probing");
+  assert.equal(
+    checkClassicFlag(store, { params: new URLSearchParams(), build: "/play/assets/photon-b.js" }),
+    true,
+  );
 
-  // `?classic=0` clears the explicit choice and re-probes.
-  const cleared = await decideRenderer({
-    store,
-    params: new URLSearchParams("classic=0"),
-    build: "/play/assets/photon-b.js",
-    probe: async () => "webgpu",
-  });
-  assert.equal(cleared.action, "gpu");
-  assert.equal(cleared.renderer, "webgpu");
+  // `?classic=0` clears the explicit choice.
+  assert.equal(
+    checkClassicFlag(store, { params: new URLSearchParams("classic=0"), build: "/play/assets/photon-b.js" }),
+    false,
+  );
   assert.equal(store.getItem(CLASSIC_KEY), null);
 });
 
@@ -299,4 +333,12 @@ test("a software/fallback WebGPU adapter still selects renderer webgpu but sets 
     const facts = buildDeviceFacts("dev-1", { hevc: false, av1: false, maxHeight: 1080 }, probe);
     assert.equal(facts.webgpu, false, "software adapter must not claim webgpu capability");
   }
+});
+
+test("fallbackStickyForError pins deterministic wasm compile/link/runtime errors per build and leaves network errors non-sticky", () => {
+  assert.equal(fallbackStickyForError(new WebAssembly.CompileError("bad magic")), "build");
+  assert.equal(fallbackStickyForError(new WebAssembly.LinkError("missing import")), "build");
+  assert.equal(fallbackStickyForError(new WebAssembly.RuntimeError("unreachable")), "build");
+  assert.equal(fallbackStickyForError(new TypeError("HTTP 503")), false);
+  assert.equal(fallbackStickyForError(new Error("transient")), false);
 });

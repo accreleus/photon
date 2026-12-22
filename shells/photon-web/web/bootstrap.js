@@ -2,9 +2,9 @@
 // probes whether this browser can run the GPUI player (WebGPU → WebGL2) on every load and falls
 // back to the classic web app (`/app`) on failure. A failed probe is never persisted; only an
 // explicit user choice (`kind: "choice"`, via the classic link or `?classic=1`) stays sticky
-// until `?classic=0` clears it, and a runtime crash/device-lost (`kind: "build"`) holds for this
-// build (at most a day). A download that fails with a network error falls back for this visit
-// alone.
+// until `?classic=0` clears it, and a build/runtime failure (`kind: "build"`, including wasm
+// compile/link/runtime errors, missing SharedArrayBuffer, or device-lost) holds for this build
+// (at most a day). A download that fails with a network error falls back for this visit alone.
 //
 // @GLUE@, @WASM@, @WORKER@, @ROUTES@, @STARTUP@, @MEDIA@, @FONTS@, @FIXTURES@ and @THREADS@ are
 // filled in by scripts/web/build-play.sh with the hashed /play/assets/ URLs.
@@ -14,7 +14,8 @@ import {
 } from "@ROUTES@";
 import {
   checkIsolation, watchWorkers, startWatchdog,
-  checkClassicFlag, rememberClassicChoice, rememberBuildFailure, probeRenderer, buildDeviceFacts,
+  checkClassicFlag, rememberClassicChoice, rememberBuildFailure,
+  probeRenderer, buildDeviceFacts, fallbackStickyForError,
 } from "@STARTUP@";
 import * as media from "@MEDIA@";
 
@@ -128,11 +129,12 @@ document.addEventListener("photon:ready", () => {
 // A WebGL canvas that loses its context does not come back by itself.
 document.addEventListener("webglcontextlost", () => fallBack("graphics device lost", "build"), true);
 addEventListener("error", (event) => {
-  if (event.error instanceof WebAssembly.RuntimeError) fallBack(`wasm: ${event.error.message}`, "build");
+  const sticky = fallbackStickyForError(event.error);
+  if (sticky) fallBack(`wasm: ${event.error.message}`, sticky);
 });
 addEventListener("unhandledrejection", (event) => {
-  if (event.reason instanceof WebAssembly.CompileError) fallBack(`wasm: ${event.reason.message}`, false);
-  else if (event.reason instanceof WebAssembly.RuntimeError) fallBack(`wasm: ${event.reason.message}`, "build");
+  const sticky = fallbackStickyForError(event.reason);
+  if (sticky) fallBack(`wasm: ${event.reason.message}`, sticky);
 });
 
 /** A download that answers with an error status fails like a network error. */
@@ -188,17 +190,9 @@ async function boot() {
     fallBack(isolationProblem.reason, isolationProblem.sticky);
     return;
   }
-  stopWatchingWorkers = watchWorkers((reason) => fallBack(reason, "build"));
-
-  const webTransport = probeWebTransport();
-  // Everything the player needs starts at once: the module compiles and the faces download while
-  // the renderer probe runs (each was preloaded by play.html already).
-  const glueLoad = import(GLUE);
-  const moduleLoad = compile(WASM);
-  const fontsLoad = Promise.all(FONTS.map(async (url) => (await download(url)).arrayBuffer()));
-  // Settled below or abandoned with the page: never an unhandled rejection (which would read as
-  // a module this browser cannot compile).
-  for (const pending of [glueLoad, moduleLoad, fontsLoad]) pending.catch(() => {});
+  // Probe the renderer before kicking off module compilation and font downloads: play.html has
+  // already issued `<link rel="preload">` for capable browsers, while a browser without WebGPU or
+  // WebGL2 fails fast without starting JS module imports or wasm streaming compilation.
   const rendererProbe = await probeRenderer();
   if (!rendererProbe) {
     fallBack("no WebGPU or WebGL2", false);
@@ -206,10 +200,22 @@ async function boot() {
   }
   document.documentElement.dataset.photonProbe = rendererProbe.renderer;
   if (leaving) return;
+
+  stopWatchingWorkers = watchWorkers((reason) => fallBack(reason, "build"));
+
+  const webTransport = probeWebTransport();
+  // Everything the player needs starts at once: the module compiles and the faces download in
+  // parallel (each was preloaded by play.html already).
+  const glueLoad = import(GLUE);
+  const moduleLoad = compile(WASM);
+  const fontsLoad = Promise.all(FONTS.map(async (url) => (await download(url)).arrayBuffer()));
+  // Settled below or abandoned with the page: never an unhandled rejection (which would read as
+  // a module this browser cannot compile).
+  for (const pending of [glueLoad, moduleLoad, fontsLoad]) pending.catch(() => {});
   try {
-    // The module first: a module this browser cannot compile is what decides a lasting fallback,
-    // whichever download failed first. A face that cannot be fetched fails the visit, as the
-    // module's own download would: the canvas has no other text to draw with.
+    // Await the module first: a wasm compile/link error decides a per-build fallback
+    // (`kind: "build"`), whichever download failed first. A network/fetch failure for the module
+    // or a face falls back for this visit alone (`false`): the canvas has no other text to draw.
     const module = await moduleLoad;
     const [glue, fonts] = await Promise.all([glueLoad, fontsLoad]);
     if (leaving) return;
@@ -233,7 +239,7 @@ async function boot() {
     await glue.default({ module_or_path: module });
     media.start(glue);
   } catch (error) {
-    fallBack(`could not start: ${error?.message ?? error}`, false);
+    fallBack(`could not start: ${error?.message ?? error}`, fallbackStickyForError(error));
   }
 }
 
