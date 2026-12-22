@@ -6,7 +6,8 @@ use quasar_client_core::player::{PlayerAction, PlayerState, SessionRecord};
 use uuid::Uuid;
 
 use super::lifecycle::{
-    self, CardKind, EndSummary, LifeInputs, OfferScope, Resume, State, Suspension, ENDED_BY_YOU,
+    self, CardKind, EndSummary, LifeInputs, ObserveInput, OfferScope, Resume, State, Suspension,
+    ENDED_BY_YOU,
 };
 use super::nav::Route;
 use super::{AppModel, FocusTarget};
@@ -34,13 +35,16 @@ impl AppModel {
         let readout = session.map(|session| super::hud::Readout::of(state, session));
         let card_shown = self.card_shown(state).is_some();
         let toast_shown = self.loading.launches.toast().is_some();
-        let update = self.life.observe(
+        let update = self.life.observe_at(
             state,
-            readout.as_ref().and_then(|r| r.fps),
-            readout.as_ref().and_then(|r| r.latency_ms),
-            card_shown,
-            toast_shown,
-            now,
+            ObserveInput {
+                fps: readout.as_ref().and_then(|r| r.fps),
+                latency_ms: readout.as_ref().and_then(|r| r.latency_ms),
+                card_shown,
+                toast_shown,
+                now_ms: now,
+                now_unix_ms: Some(self.clock.unix_ms()),
+            },
         );
         if update.summary_recorded {
             self.want_focus = Some(FocusTarget::Element(elements::SUMMARY_DISMISS.to_owned()));
@@ -311,7 +315,12 @@ impl AppModel {
             return;
         };
         let name = Self::app_name(state, session.app_id);
-        if self.life.record_summary(name, ENDED_BY_YOU, self.now_ms()) {
+        if self.life.record_summary_at(
+            name,
+            ENDED_BY_YOU,
+            self.now_ms(),
+            Some(self.clock.unix_ms()),
+        ) {
             self.want_focus = Some(FocusTarget::Element(elements::SUMMARY_DISMISS.to_owned()));
         }
     }

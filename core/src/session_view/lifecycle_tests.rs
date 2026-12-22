@@ -51,6 +51,7 @@ fn active_session(app_id: Uuid) -> ActiveSession {
         decoded_codec: None,
         transport_fallback: None,
         swap_target: None,
+        started_at_unix_ms: None,
     }
 }
 
@@ -208,6 +209,30 @@ fn the_summary_is_play_time_and_the_web_clients_percentiles() {
     assert!(summary
         .recommendation
         .starts_with("This profile was sustained"));
+}
+
+#[test]
+fn play_time_counts_from_server_session_start_across_rejoin() {
+    let mut tracker = Tracker::default();
+    let started_at: i64 = 1_800_000_000_000;
+    let attach_unix_ms: i64 = started_at + 150_000;
+    let end_unix_ms: i64 = started_at + 180_000;
+    let mut session = active_session(Uuid::from_u128(7));
+    session.started_at_unix_ms = Some(started_at);
+
+    // Attached (rejoined) at T + 150 s (monotonic 1_000 ms), ended at T + 180 s (monotonic 31_000 ms).
+    tracker.observe(Some(&session), Some(60.0), Some(10.0), 1_000);
+    let summary = tracker
+        .summary_at(
+            "Rally Forever".into(),
+            ENDED_BY_YOU,
+            31_000,
+            Some(end_unix_ms),
+        )
+        .expect("summary recorded");
+    assert_eq!(attach_unix_ms - started_at, 150_000);
+    assert_eq!(summary.play_ms, 180_000);
+    assert_eq!(summary.figures()[0].value, "3m 00s");
 }
 
 #[test]

@@ -2060,6 +2060,7 @@ fn playing() -> PlayerState {
         decoded_codec: None,
         transport_fallback: None,
         swap_target: None,
+        started_at_unix_ms: None,
     });
     // Its engine has attached (a session past launch has).
     if let Some(session) = state.session.as_mut() {

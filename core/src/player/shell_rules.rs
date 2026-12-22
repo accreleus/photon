@@ -620,6 +620,7 @@ mod tests {
             decoded_codec: None,
             transport_fallback: None,
             swap_target: None,
+            started_at_unix_ms: None,
         }
     }
 

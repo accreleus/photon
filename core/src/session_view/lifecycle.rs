@@ -366,6 +366,8 @@ pub fn recommendation(fps_p50: Option<f64>, target_fps: Option<u32>) -> String {
 pub struct Tracker {
     /// The session being recorded, and its app.
     session: Option<(Option<Uuid>, Uuid)>,
+    /// When the session started running on the server (`Session.started_at`, UNIX ms).
+    started_at_unix_ms: Option<i64>,
     /// When the stream first played (the model's clock).
     played_at: Option<u64>,
     /// The latest time it was seen, playing or rejoining.
@@ -410,6 +412,9 @@ impl Tracker {
         }
         if let Some(stream) = &session.stream {
             self.target_fps = Some(stream.fps);
+        }
+        if let Some(started_at) = session.started_at_unix_ms {
+            self.started_at_unix_ms = Some(started_at);
         }
         if session.phase == PlaybackPhase::Playing {
             self.played_at.get_or_insert(now);
@@ -458,18 +463,42 @@ impl Tracker {
         self.was_rejoining && session.is_some() && self.session.is_some_and(|(id, _)| id == session)
     }
 
+    /// Record the server's session start time (UNIX ms) when known from a session record.
+    pub fn note_started_at(&mut self, started_at_unix_ms: Option<i64>) {
+        if let Some(started_at) = started_at_unix_ms {
+            self.started_at_unix_ms = Some(started_at);
+        }
+    }
+
     /// The summary of the session recorded, ended at `now` for `end_reason`; `None` when it never
-    /// played.
-    pub fn summary(&self, app_name: String, end_reason: &str, now: u64) -> Option<EndSummary> {
+    /// played. When `started_at_unix_ms` and `now_unix_ms` are both known, play time counts from
+    /// the server's session start rather than from this client's attach (so a reload rejoin or
+    /// Continue playing shows the whole session's play time).
+    pub fn summary_at(
+        &self,
+        app_name: String,
+        end_reason: &str,
+        now: u64,
+        now_unix_ms: Option<i64>,
+    ) -> Option<EndSummary> {
         let (_, app_id) = self.session?;
         let played_at = self.played_at?;
         let fps_p50 = percentile(&self.fps, 0.5);
+        let attach_ms = now
+            .max(self.last_seen.unwrap_or(now))
+            .saturating_sub(played_at);
+        let play_ms = match (self.started_at_unix_ms, now_unix_ms) {
+            (Some(started_at), Some(now_unix_ms)) => {
+                u64::try_from(now_unix_ms.saturating_sub(started_at).max(0))
+                    .unwrap_or(0)
+                    .max(attach_ms)
+            }
+            _ => attach_ms,
+        };
         Some(EndSummary {
             app_id,
             app_name,
-            play_ms: now
-                .max(self.last_seen.unwrap_or(now))
-                .saturating_sub(played_at),
+            play_ms,
             fps_p50,
             fps_p95: percentile(&self.fps, 0.95),
             latency_p50_ms: percentile(&self.latency, 0.5),
@@ -477,6 +506,12 @@ impl Tracker {
             end_reason: end_reason.to_owned(),
             recommendation: recommendation(fps_p50, self.target_fps),
         })
+    }
+
+    /// The summary of the session recorded, ended at `now` for `end_reason`; `None` when it never
+    /// played.
+    pub fn summary(&self, app_name: String, end_reason: &str, now: u64) -> Option<EndSummary> {
+        self.summary_at(app_name, end_reason, now, None)
     }
 }
 
@@ -554,6 +589,17 @@ pub struct LifeUpdate {
     /// Whether this observation recorded a summary for a session that ended elsewhere (the shell
     /// focuses its Dismiss control).
     pub summary_recorded: bool,
+}
+
+/// Per-refresh inputs for [`Life::observe_at`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ObserveInput {
+    pub fps: Option<f64>,
+    pub latency_ms: Option<f64>,
+    pub card_shown: bool,
+    pub toast_shown: bool,
+    pub now_ms: u64,
+    pub now_unix_ms: Option<i64>,
 }
 
 /// What the shell passes to [`Life::view`] to derive the lifecycle's current [`LifeState`].
@@ -635,6 +681,22 @@ impl Life {
         toast_shown: bool,
         now_ms: u64,
     ) -> LifeUpdate {
+        self.observe_at(
+            state,
+            ObserveInput {
+                fps,
+                latency_ms,
+                card_shown,
+                toast_shown,
+                now_ms,
+                now_unix_ms: None,
+            },
+        )
+    }
+
+    /// [`Self::observe`] with wall-clock time (`now_unix_ms`) so end-summary play time counts from
+    /// the server's session start across rejoins.
+    pub fn observe_at(&mut self, state: &PlayerState, input: ObserveInput) -> LifeUpdate {
         let mut ended = None;
         let mut summary_recorded = false;
         if let Some(id) = state
@@ -650,11 +712,30 @@ impl Life {
             self.list_at_mark = Some(state.resumable_sessions.clone());
             self.note_ended(id);
             ended = Some(id);
-            summary_recorded = self.record_ended_elsewhere(state, card_shown, toast_shown, now_ms);
+            summary_recorded = self.record_ended_elsewhere(
+                state,
+                input.card_shown,
+                input.toast_shown,
+                input.now_ms,
+                input.now_unix_ms,
+            );
         }
         self.follow_discovered(state);
         let session = state.session_on_screen();
-        let changed = self.tracker.observe(session, fps, latency_ms, now_ms);
+        let changed = self
+            .tracker
+            .observe(session, input.fps, input.latency_ms, input.now_ms);
+        if let Some(session) = session {
+            let started_at = session.started_at_unix_ms.or_else(|| {
+                let id = session.id?;
+                state
+                    .resumable_sessions
+                    .iter()
+                    .find(|record| record.id == id)
+                    .and_then(|record| record.started_at_unix_ms)
+            });
+            self.tracker.note_started_at(started_at);
+        }
         LifeUpdate {
             changed,
             ended,
@@ -672,6 +753,7 @@ impl Life {
         card_shown: bool,
         toast_shown: bool,
         now_ms: u64,
+        now_unix_ms: Option<i64>,
     ) -> bool {
         if self.summary.is_some() || card_shown || toast_shown || state.problem.is_some() {
             return false;
@@ -683,7 +765,7 @@ impl Life {
             return false;
         };
         let name = app_name(state, session.app_id);
-        self.record_summary(name, reason, now_ms)
+        self.record_summary_at(name, reason, now_ms, now_unix_ms)
     }
 
     /// A list of live sessions other than the one on record when a session was marked ended is a
@@ -801,11 +883,26 @@ impl Life {
         })
     }
 
+    /// Record the end summary for the tracked session, ended at `now_ms` (`now_unix_ms` wall time)
+    /// for `end_reason`. Returns whether a summary was recorded (`false` when the session never
+    /// played).
+    pub fn record_summary_at(
+        &mut self,
+        app_name: String,
+        end_reason: &str,
+        now_ms: u64,
+        now_unix_ms: Option<i64>,
+    ) -> bool {
+        self.summary = self
+            .tracker
+            .summary_at(app_name, end_reason, now_ms, now_unix_ms);
+        self.summary.is_some()
+    }
+
     /// Record the end summary for the tracked session, ended at `now_ms` for `end_reason`.
     /// Returns whether a summary was recorded (`false` when the session never played).
     pub fn record_summary(&mut self, app_name: String, end_reason: &str, now_ms: u64) -> bool {
-        self.summary = self.tracker.summary(app_name, end_reason, now_ms);
-        self.summary.is_some()
+        self.record_summary_at(app_name, end_reason, now_ms, None)
     }
 
     /// Clear the end summary over the frame. Returns whether one was present.

@@ -33,6 +33,7 @@ fn session(phase: PlaybackPhase, app_id: Uuid, detail: Option<&str>) -> ActiveSe
         decoded_codec: None,
         transport_fallback: None,
         swap_target: None,
+        started_at_unix_ms: None,
     }
 }
 

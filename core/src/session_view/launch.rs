@@ -162,6 +162,7 @@ pub fn pending_session(app_id: Uuid) -> ActiveSession {
         decoded_codec: None,
         transport_fallback: None,
         swap_target: None,
+        started_at_unix_ms: None,
     }
 }
 
