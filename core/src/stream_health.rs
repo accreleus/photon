@@ -839,7 +839,9 @@ impl StreamHealthAggregator {
         if now.saturating_sub(first) < CADENCE_WINDOW_NS {
             return None;
         }
-        let count = self.frames_presented.count_in_newest(now, CADENCE_WINDOW_NS);
+        let count = self
+            .frames_presented
+            .count_in_newest(now, CADENCE_WINDOW_NS);
         if count == 0 {
             return None;
         }
