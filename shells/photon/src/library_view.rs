@@ -688,12 +688,7 @@ fn source_heading(title: &str, sub: &str, count: usize, height: f32) -> gpui::Di
                 .text_color(color(tokens::TEXT_3))
                 .child(count.to_string()),
         )
-        .child(
-            div()
-                .text_size(text_len(tokens::T_SM))
-                .text_color(color(tokens::TEXT_3))
-                .child(sub.to_owned()),
-        )
+        .child(theme::type_role(theme::TypeRole::Caption, sub.to_owned()))
 }
 
 /// A letter heading inside A–Z (`.lib-letter-h`), in a row `height` tall (as
@@ -1038,22 +1033,11 @@ pub fn palette(palette: &Palette, ui: &Ui, cx: &mut App) -> AnyElement {
                 );
             }
             if let Some(source) = row.source.clone() {
-                item = item.trailing(
-                    div()
-                        .flex_none()
-                        .text_size(text_len(tokens::T_SM))
-                        .text_color(color(tokens::TEXT_3))
-                        .child(source),
-                );
+                item =
+                    item.trailing(theme::type_role(theme::TypeRole::Caption, source).flex_none());
             }
             if let Some(meta) = row.meta.clone() {
-                item = item.trailing(
-                    div()
-                        .flex_none()
-                        .text_size(text_len(tokens::T_SM))
-                        .text_color(color(tokens::TEXT_3))
-                        .child(meta),
-                );
+                item = item.trailing(theme::type_role(theme::TypeRole::Caption, meta).flex_none());
             }
             // The selected game's hint key (§3.2 Palette): ⌘Return plays it.
             if row.selected && row.app_id.is_some() {

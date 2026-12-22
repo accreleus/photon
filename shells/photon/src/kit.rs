@@ -1063,7 +1063,7 @@ pub enum ButtonSize {
     /// Primary stage Play (`PLAY_H`, `PLAY_MIN_W`, `S5` horizontal padding, `R_MD`, `T_LG` medium).
     Play,
     /// Compact toast primary (`CONTROL_H` fixed height, `QUIET_INSET` horizontal padding,
-    /// `R_CONTROL`, `BUTTON_LABEL` normal weight).
+    /// `R_CONTROL`, `BUTTON_LABEL`, inherited weight).
     Compact,
 }
 
@@ -1089,9 +1089,10 @@ pub enum ButtonState {
     /// Disabled: no hover highlight, dimmed to `DISABLED_OPACITY`.
     Disabled,
     /// Busy primary (Play while `"Starting…"`): keeps the primary fill at full opacity, no hover.
+    /// Primary-only: it replaces the tone's face, so a `Secondary` button never takes it.
     Busy,
     /// Off primary (Play when unavailable): muted `SURF_CONTROL` / `LINE_2` / `TEXT_2` face at
-    /// full opacity, no hover.
+    /// full opacity, no hover. Primary-only, like `Busy`.
     Off,
 }
 
@@ -1141,6 +1142,11 @@ pub fn button_body(
     size: ButtonSize,
     state: ButtonState,
 ) -> gpui::Div {
+    debug_assert!(
+        matches!(tone, Tone::Primary)
+            || matches!(state, ButtonState::Enabled | ButtonState::Disabled),
+        "Busy and Off are primary-only button states"
+    );
     render_body(button_body_style(tone, surface, size, state), size, state)
 }
 
