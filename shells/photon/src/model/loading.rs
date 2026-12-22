@@ -110,7 +110,11 @@ impl AppModel {
         };
         // Another launch: the last session's summary has had its moment, and nothing recorded
         // of the session before it (a takeover's samples, its rejoin) carries into this one.
-        self.life.begin_launch();
+        if press.resume.is_some() {
+            self.life.begin_resume();
+        } else {
+            self.life.begin_launch();
+        }
         let now = self.now_ms();
         let state = self.runtime().map(|runtime| runtime.snapshot().state);
         let origin = self.take_pressed();

@@ -1135,6 +1135,9 @@ pub struct LaunchProgress {
     /// `needs_user`, the last swap and the server's budgets. Not a flag: it follows every applied
     /// record. `None` while the server is older than the amendment (or before the first record).
     pub lifecycle: Option<SessionLifecycle>,
+    /// This launch attached to an already-running session (`ReattachTo` / `RejoinTo`) rather than
+    /// creating a fresh session on the server.
+    pub resumed: bool,
 }
 
 /// A launch waiting out a refusal before it is sent again.
@@ -4610,6 +4613,7 @@ impl Player {
             microphone_available: true,
             progress: LaunchProgress {
                 launch: self.launches_started,
+                resumed: true,
                 ..LaunchProgress::default()
             },
             decoded_codec: None,
