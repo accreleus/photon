@@ -787,7 +787,8 @@ fn pathological_patterns_complete_in_bounded_time() {
     });
     let descriptor = SettingsDescriptor::parse(&document).unwrap();
     let field = &descriptor.groups[0].fields[0];
-    let adversarial = format!("{}c", "a".repeat(N));
+    // At the match cap the client still checks the pattern (longer values go to the server).
+    let adversarial = format!("{}c", "a".repeat(MAX_MATCH_VALUE_LEN - 1));
     let start = Instant::now();
     assert_eq!(
         field.edit(FieldUpdate::Set(SettingValue::Text(adversarial))),
@@ -961,4 +962,69 @@ fn choice_without_options_is_capped_at_256_code_points_before_matching() {
             "x".repeat(MAX_CHOICE_VALUE_LEN + 44)
         )))
         .is_ok());
+}
+
+/// `\<` and `\>` are the literal `<` and `>` in the contract's ECMAScript/RE2 subset, not
+/// regex-lite's word boundaries; an escaped backslash before them stays a backslash (#192 review).
+#[test]
+fn angle_escapes_are_literal_as_ecmascript_and_re2_read_them() {
+    let lt = SettingsPattern::compile(r"x\<y").expect("compiles");
+    assert!(lt.is_match("x<y"));
+    assert!(!lt.is_match("xy"));
+    let only = SettingsPattern::compile(r"\<").expect("compiles");
+    assert!(only.is_match("<"));
+    let leading = SettingsPattern::compile(r"\<x").expect("compiles");
+    assert!(!leading.is_match("x"), "not a start-of-word assertion");
+    assert!(leading.is_match("<x"));
+    let gt = SettingsPattern::compile(r"a\>").expect("compiles");
+    assert!(gt.is_match("a>"));
+    assert!(!gt.is_match("a"));
+    let class = SettingsPattern::compile(r"[\<\>]+").expect("a class with them compiles");
+    assert!(class.is_match("<><"));
+    assert!(!class.is_match("a"));
+    let backslash = SettingsPattern::compile(r"\\<").expect("compiles");
+    assert!(backslash.is_match(r"\<"));
+    assert!(!backslash.is_match("<"));
+    assert_eq!(lt.as_str(), r"x\<y", "the source pattern is kept as sent");
+}
+
+/// A value longer than `MAX_MATCH_VALUE_LEN` is left to the server (rule 7), so a worst-case
+/// pattern cannot cost more than matching `MAX_MATCH_VALUE_LEN` code points (#192 review).
+#[test]
+fn values_over_the_match_cap_are_left_to_the_server_and_matching_stays_bounded() {
+    use crate::timing::{Duration, Instant};
+
+    let digits = SettingsPattern::compile("[0-9]+").expect("compiles");
+    assert!(digits.allows(&"1".repeat(MAX_MATCH_VALUE_LEN)));
+    assert!(!digits.allows(&format!("{}x", "1".repeat(MAX_MATCH_VALUE_LEN - 1))));
+    assert!(
+        digits.allows(&"x".repeat(MAX_MATCH_VALUE_LEN + 1)),
+        "over the cap: not checked here, the server's typed route decides"
+    );
+    assert!(
+        digits.allows(&"é".repeat(MAX_MATCH_VALUE_LEN + 1)),
+        "the cap counts code points"
+    );
+    assert!(!digits.allows(&"é".repeat(MAX_MATCH_VALUE_LEN)));
+
+    // The seat's slowest patterns that still fit the compiled-size budget, at the cap.
+    let mut compiled = 0;
+    for raw in ["(a|aa)+.{2000}", "(.*){200}", "((a|b)*a){100}"] {
+        let Some(pat) = SettingsPattern::compile(raw) else {
+            continue; // over the size budget: absent, nothing to match
+        };
+        compiled += 1;
+        let value = "a".repeat(MAX_MATCH_VALUE_LEN);
+        let start = Instant::now();
+        let _ = pat.allows(&value);
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "pattern {raw:?} took {elapsed:?} at the match cap"
+        );
+    }
+    assert!(
+        compiled > 0,
+        "at least one worst case fits the budget and is timed"
+    );
 }

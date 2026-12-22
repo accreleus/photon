@@ -280,8 +280,15 @@ thread_local! {
 pub const MAX_PATTERN_LEN: usize = 1024;
 
 /// Maximum compiled NFA size (bytes) for a descriptor `pattern` (#180). Prevents short patterns
-/// with huge quantifiers (such as `a{100000}`) from allocating unbounded memory at parse time.
-const MAX_PATTERN_COMPILED_BYTES: usize = 256 * 1024;
+/// with huge quantifiers (such as `a{100000}`) from allocating unbounded memory at parse time,
+/// and bounds the per-character matching cost (it scales with the NFA size).
+const MAX_PATTERN_COMPILED_BYTES: usize = 64 * 1024;
+
+/// Longest value the client checks against a `pattern`, in Unicode code points (#180). Matching
+/// is linear in the value but its constant grows with the pattern, so a longer value (a `text`
+/// field with a huge or absent `max_length`) is not checked here: the server's typed route
+/// validates it and stays the authority (client rule 7).
+pub const MAX_MATCH_VALUE_LEN: usize = 4096;
 
 /// Maximum length of a value edited on a `choice` field without `options`, in Unicode code
 /// points (#180). Checked before matching `pattern`.
@@ -311,6 +318,8 @@ impl SettingsPattern {
         }
         #[cfg(test)]
         PATTERN_COMPILES.with(|count| count.set(count.get() + 1));
+        let source = pattern;
+        let pattern = &literal_angle_escapes(pattern);
         // Validate the raw pattern standalone first so unbalanced parentheses (e.g. `a)|(?:b`)
         // cannot break out of the whole-string `(?:...)` wrapper below.
         regex_lite::RegexBuilder::new(pattern)
@@ -322,7 +331,7 @@ impl SettingsPattern {
             .build()
             .ok()?;
         Some(Self {
-            source: pattern.to_owned(),
+            source: source.to_owned(),
             regex: std::sync::Arc::new(regex),
         })
     }
@@ -336,6 +345,37 @@ impl SettingsPattern {
     pub fn is_match(&self, value: &str) -> bool {
         self.regex.is_match(value)
     }
+
+    /// Whether the client lets `value` through this pattern: it matches, or it is longer than
+    /// [`MAX_MATCH_VALUE_LEN`] and is left to the server's typed route to validate.
+    pub fn allows(&self, value: &str) -> bool {
+        value.chars().count() > MAX_MATCH_VALUE_LEN || self.is_match(value)
+    }
+}
+
+/// ECMAScript (without the `u` flag) and RE2 both read `\<` and `\>` as the literal `<` and
+/// `>`, but `regex-lite` reads them as word-boundary assertions (outside a class) or rejects
+/// them (inside one). Rewrite each to its literal character so the pattern means what the
+/// contract's ECMAScript/RE2 subset says. An escaped backslash (`\\`) is copied as is, so
+/// `\\<` stays a literal backslash followed by `<`.
+fn literal_angle_escapes(pattern: &str) -> String {
+    let mut out = String::with_capacity(pattern.len());
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some(next @ ('<' | '>')) => out.push(next),
+            Some(next) => {
+                out.push('\\');
+                out.push(next);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
 }
 
 impl std::fmt::Debug for SettingsPattern {
@@ -480,7 +520,7 @@ impl SettingsField {
                         if t.chars().count() > MAX_CHOICE_VALUE_LEN {
                             return Err(SettingsEditError::TooLong);
                         }
-                        if pattern.as_ref().is_some_and(|re| !re.is_match(t)) {
+                        if pattern.as_ref().is_some_and(|re| !re.allows(t)) {
                             return Err(SettingsEditError::PatternMismatch);
                         }
                     }
@@ -500,7 +540,7 @@ impl SettingsField {
                     if max_length.is_some_and(|max| t.chars().count() as u64 > max) {
                         return Err(SettingsEditError::TooLong);
                     }
-                    if pattern.as_ref().is_some_and(|re| !re.is_match(t)) {
+                    if pattern.as_ref().is_some_and(|re| !re.allows(t)) {
                         return Err(SettingsEditError::PatternMismatch);
                     }
                 }
