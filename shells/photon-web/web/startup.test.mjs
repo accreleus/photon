@@ -241,7 +241,7 @@ test("probeRenderer requires a WebGPU adapter and device, and buildDeviceFacts p
     document: { createElement: () => ({ getContext: () => null }) },
   };
   const renderer = await probeRenderer(webgpuEnv);
-  assert.equal(renderer, "webgpu");
+  assert.deepEqual(renderer, { renderer: "webgpu", webgpuHardware: true });
   assert.equal(destroyed, 1, "temporary probe device is destroyed");
   assert.deepEqual(
     buildDeviceFacts("dev-1", { hevc: false, av1: true, maxHeight: 2160 }, renderer),
@@ -268,11 +268,35 @@ test("probeRenderer requires a WebGPU adapter and device, and buildDeviceFacts p
     },
   };
   const fallback = await probeRenderer(webglFallbackEnv);
-  assert.equal(fallback, "webgl2");
+  assert.deepEqual(fallback, { renderer: "webgl2", webgpuHardware: false });
   assert.equal(glLost, 1);
   assert.deepEqual(
     buildDeviceFacts("dev-1", { hevc: false, av1: false, maxHeight: 1080 }, fallback),
     { key: "dev-1", hevc: false, av1: false, maxHeight: 1080, webgpu: false },
   );
   assert.equal(buildDeviceFacts("dev-1", { hevc: false, av1: false, maxHeight: 1080 }, null).webgpu, false);
+});
+
+test("a software/fallback WebGPU adapter still selects renderer webgpu but sets webgpu fact false", async () => {
+  for (const adapter of [
+    {
+      info: { isFallbackAdapter: true },
+      requestDevice: async () => ({ destroy() {} }),
+    },
+    {
+      isFallbackAdapter: true,
+      requestDevice: async () => ({ destroy() {} }),
+    },
+  ]) {
+    const env = {
+      WebAssembly: {},
+      navigator: { gpu: { requestAdapter: async () => adapter } },
+      document: { createElement: () => ({ getContext: () => null }) },
+    };
+    const probe = await probeRenderer(env);
+    assert.equal(probe?.renderer, "webgpu");
+    assert.equal(probe?.webgpuHardware, false);
+    const facts = buildDeviceFacts("dev-1", { hevc: false, av1: false, maxHeight: 1080 }, probe);
+    assert.equal(facts.webgpu, false, "software adapter must not claim webgpu capability");
+  }
 });

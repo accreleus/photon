@@ -92,7 +92,10 @@ export function checkClassicFlag(
   return false;
 }
 
-/** Which backend gpui_web will get: a real WebGPU adapter + device, else WebGL2, else none. */
+/** Which backend gpui_web will get: a real WebGPU adapter + device, else WebGL2, else none.
+ *  Returns `{ renderer: "webgpu" | "webgl2", webgpuHardware: boolean }` or `null`. A software
+ *  (fallback) WebGPU adapter can still render GPUI (`renderer: "webgpu"`), but must not claim
+ *  hardware WebGPU capability (`webgpuHardware: false`, amendment 78). */
 export async function probeRenderer(env = globalThis) {
   if (typeof env.WebAssembly !== "object") return null;
   if (env.navigator?.gpu) {
@@ -102,7 +105,8 @@ export async function probeRenderer(env = globalThis) {
         const device = await adapter.requestDevice?.();
         if (device) {
           device.destroy?.();
-          return "webgpu";
+          const isFallback = Boolean(adapter.info?.isFallbackAdapter ?? adapter.isFallbackAdapter);
+          return { renderer: "webgpu", webgpuHardware: !isFallback };
         }
       }
     } catch {
@@ -113,7 +117,7 @@ export async function probeRenderer(env = globalThis) {
     const gl = env.document?.createElement?.("canvas")?.getContext?.("webgl2");
     if (gl) {
       gl.getExtension?.("WEBGL_lose_context")?.loseContext?.();
-      return "webgl2";
+      return { renderer: "webgl2", webgpuHardware: false };
     }
   } catch {
     // No WebGL2 either.
@@ -122,12 +126,13 @@ export async function probeRenderer(env = globalThis) {
 }
 
 /** Combine the web app's device key, decoded codec probe and renderer probe outcome into
- *  `globalThis.photonDevice`. `webgpu` reflects the probe's actual outcome (adapter + device). */
-export function buildDeviceFacts(key, decode, renderer) {
+ *  `globalThis.photonDevice`. `webgpu` reflects a hardware WebGPU adapter + device only
+ *  (software/fallback adapters stay false per amendment 78). */
+export function buildDeviceFacts(key, decode, probe) {
   return {
     key,
     ...decode,
-    webgpu: renderer === "webgpu",
+    webgpu: Boolean(probe?.renderer === "webgpu" && probe?.webgpuHardware),
   };
 }
 
