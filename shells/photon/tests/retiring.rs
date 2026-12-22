@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use photon::game_input::{GameInput, InputSlot, PointerLock};
-use photon::retiring::{reap, retire_live, Finishes, Retiring};
+use photon::retiring::{reap, retire_with, Finishes, Retiring};
 use quasar_client_core::input::{InputEvent, InputPlatform, RawInput};
 use quasar_client_core::input_capture::{
     CaptureEvent, CaptureOutcome, CapturePolicy, CaptureState, Disposition, HeldInput, InputFlow,
@@ -84,7 +84,7 @@ fn the_runtime_is_dropped_before_its_layer() {
     assert_eq!(*log.borrow(), ["runtime", "layer"]);
 }
 
-// --- game input goes before the runtime (`retire_live`) ----------------------------------------
+// --- game input goes before the runtime (`retire_with`) ----------------------------------------
 
 /// One runtime's input path: core's gate open for one playing session, recording what reaches
 /// that runtime's host. Shared with the test through an `Rc`, as the engine is with the player.
@@ -175,10 +175,14 @@ fn game_input_is_detached_and_the_pointer_unlocked_before_the_runtime_is_retired
     );
     let live = RefCell::new(Some(Rc::new("runtime")));
 
-    retire_live(&slot, &live, |_| {
-        assert!(!slot.is_attached(), "input is gone before the runtime is");
-        log.borrow_mut().push("retire");
-    });
+    retire_with(
+        || slot.detach(),
+        &live,
+        |_| {
+            assert!(!slot.is_attached(), "input is gone before the runtime is");
+            log.borrow_mut().push("retire");
+        },
+    );
 
     assert_eq!(*log.borrow(), ["lock", "unlock", "retire"]);
     assert!(live.borrow().is_none());
@@ -193,7 +197,7 @@ fn input_goes_even_with_no_runtime_live() {
     attach(&slot, Sink::default(), &log);
     let live: RefCell<Option<Rc<&str>>> = RefCell::new(None);
 
-    retire_live(&slot, &live, |_| log.borrow_mut().push("retire"));
+    retire_with(|| slot.detach(), &live, |_| log.borrow_mut().push("retire"));
 
     assert_eq!(*log.borrow(), ["lock", "unlock"]);
     assert!(!slot.is_attached());
@@ -212,7 +216,7 @@ fn a_retired_runtime_s_input_cannot_reach_the_next_runtime() {
     assert_eq!(old.0.sent.borrow().len(), 1);
 
     let live = RefCell::new(Some(Rc::new("old runtime")));
-    retire_live(&slot, &live, |_| {});
+    retire_with(|| slot.detach(), &live, |_| {});
     // Between runtimes the monitor finds no input (`with_input` is `None`), so the event goes to
     // the UI (`Disposition::PassToUi`) and to no host.
     assert_eq!(slot.with_input(|input| input.route(w_down())), None);
@@ -240,7 +244,11 @@ fn a_sink_still_waiting_for_a_window_is_dropped_with_its_runtime() {
     slot.await_window(old.clone());
     assert!(slot.is_awaiting());
 
-    retire_live(&slot, &RefCell::new(Some(Rc::new("old runtime"))), |_| {});
+    retire_with(
+        || slot.detach(),
+        &RefCell::new(Some(Rc::new("old runtime"))),
+        |_| {},
+    );
 
     // The layout that would have built it finds nothing to build from.
     let built = slot.try_attach(Some(()), |sink, ()| {
