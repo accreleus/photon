@@ -274,26 +274,53 @@ thread_local! {
     static PATTERN_COMPILES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Maximum length of a server-supplied descriptor `pattern`, in Unicode code points (#180).
+/// Longer patterns are treated as uncompilable (`None`), leaving the server's typed route as
+/// the authority.
+pub const MAX_PATTERN_LEN: usize = 1024;
+
+/// Maximum compiled NFA size (bytes) for a descriptor `pattern` (#180). Prevents short patterns
+/// with huge quantifiers (such as `a{100000}`) from allocating unbounded memory at parse time.
+const MAX_PATTERN_COMPILED_BYTES: usize = 256 * 1024;
+
+/// Maximum length of a value edited on a `choice` field without `options`, in Unicode code
+/// points (#180). Checked before matching `pattern`.
+pub const MAX_CHOICE_VALUE_LEN: usize = 256;
+
 /// A descriptor `pattern` compiled once at parse time (`control-api.md` §Settings descriptor:
-/// ECMAScript/RE2 common subset, whole-string match).
+/// ECMAScript/RE2 common subset, whole-string match) using a linear-time, non-backtracking
+/// engine (`regex-lite`, O(m·n) worst case) so a server-supplied pattern can never hang the UI
+/// thread (#180).
 ///
 /// Equality compares the source pattern string so [`FieldKind`] keeps [`PartialEq`] and [`Clone`].
 #[derive(Clone)]
 pub struct SettingsPattern {
     source: String,
-    regex: std::sync::Arc<regress::Regex>,
+    regex: std::sync::Arc<regex_lite::Regex>,
 }
 
 impl SettingsPattern {
-    /// Compile `pattern` to match the whole value. Empty or uncompilable patterns return `None`,
-    /// so the server's typed route stays the authority.
+    /// Compile `pattern` to match the whole value. Empty patterns, patterns longer than
+    /// [`MAX_PATTERN_LEN`] Unicode code points, patterns exceeding the compiled NFA size budget,
+    /// or patterns using constructs outside the ECMAScript/RE2 common subset (such as lookaround,
+    /// backreferences, or `\p{…}`) return `None`, leaving the server's typed route as the
+    /// authority.
     pub fn compile(pattern: &str) -> Option<Self> {
-        if pattern.is_empty() {
+        if pattern.is_empty() || pattern.chars().count() > MAX_PATTERN_LEN {
             return None;
         }
         #[cfg(test)]
         PATTERN_COMPILES.with(|count| count.set(count.get() + 1));
-        let regex = regress::Regex::new(&format!("^(?:{pattern})$")).ok()?;
+        // Validate the raw pattern standalone first so unbalanced parentheses (e.g. `a)|(?:b`)
+        // cannot break out of the whole-string `(?:...)` wrapper below.
+        regex_lite::RegexBuilder::new(pattern)
+            .size_limit(MAX_PATTERN_COMPILED_BYTES)
+            .build()
+            .ok()?;
+        let regex = regex_lite::RegexBuilder::new(&format!(r"\A(?:{pattern})\z"))
+            .size_limit(MAX_PATTERN_COMPILED_BYTES)
+            .build()
+            .ok()?;
         Some(Self {
             source: pattern.to_owned(),
             regex: std::sync::Arc::new(regex),
@@ -307,7 +334,7 @@ impl SettingsPattern {
 
     /// Whether `value` matches the compiled whole-string pattern.
     pub fn is_match(&self, value: &str) -> bool {
-        self.regex.find(value).is_some()
+        self.regex.is_match(value)
     }
 }
 
@@ -378,7 +405,8 @@ pub enum SettingsEditError {
     WrongType,
     /// A number outside the field's `min`..=`max`, or not finite.
     OutOfRange,
-    /// Text longer than the field's `max_length`.
+    /// Text longer than the field's `max_length` (or [`MAX_CHOICE_VALUE_LEN`] on a `choice`
+    /// field without `options`).
     TooLong,
     /// Text that does not match the field's `pattern`.
     PatternMismatch,
@@ -431,11 +459,11 @@ impl SettingsField {
     }
 
     /// The typed edit that applies `update` to this field, checked against the field's kind and
-    /// constraints (`min`/`max`, `max_length`, and `pattern` on `text` and `choice` without
-    /// `options`). [`FieldUpdate::Clear`] unsets the saved value (JSON `null`) to fall back to
-    /// the install default and therefore bypasses value constraints while still refusing
-    /// `read_only`. The typed route stays the authority and its `400` is shown as that route's
-    /// error (rule 7).
+    /// constraints (`min`/`max`, `max_length`, [`MAX_CHOICE_VALUE_LEN`] on `choice` without
+    /// `options`, and `pattern` on `text` and `choice` without `options`). [`FieldUpdate::Clear`]
+    /// unsets the saved value (JSON `null`) to fall back to the install default and therefore
+    /// bypasses value constraints while still refusing `read_only`. The typed route stays the
+    /// authority and its `400` is shown as that route's error (rule 7).
     pub fn edit(
         &self,
         update: FieldUpdate<SettingValue>,
@@ -448,9 +476,13 @@ impl SettingsField {
                 (FieldKind::Toggle, SettingValue::Bool(_))
                 | (FieldKind::Timezone, SettingValue::Text(_)) => {}
                 (FieldKind::Choice { pattern }, SettingValue::Text(t)) => {
-                    if self.options.is_empty() && pattern.as_ref().is_some_and(|re| !re.is_match(t))
-                    {
-                        return Err(SettingsEditError::PatternMismatch);
+                    if self.options.is_empty() {
+                        if t.chars().count() > MAX_CHOICE_VALUE_LEN {
+                            return Err(SettingsEditError::TooLong);
+                        }
+                        if pattern.as_ref().is_some_and(|re| !re.is_match(t)) {
+                            return Err(SettingsEditError::PatternMismatch);
+                        }
                     }
                 }
                 (FieldKind::Number { min, max }, SettingValue::Number(n)) => {
