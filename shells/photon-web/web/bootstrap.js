@@ -199,12 +199,12 @@ async function boot() {
   // Settled below or abandoned with the page: never an unhandled rejection (which would read as
   // a module this browser cannot compile).
   for (const pending of [glueLoad, moduleLoad, fontsLoad]) pending.catch(() => {});
-  const renderer = await probeRenderer();
-  if (!renderer) {
+  const rendererProbe = await probeRenderer();
+  if (!rendererProbe) {
     fallBack("no WebGPU or WebGL2", false);
     return;
   }
-  document.documentElement.dataset.photonProbe = renderer;
+  document.documentElement.dataset.photonProbe = rendererProbe.renderer;
   if (leaving) return;
   try {
     // The module first: a module this browser cannot compile is what decides a lasting fallback,
@@ -220,7 +220,7 @@ async function boot() {
     let deviceKey = null;
     try { deviceKey = webDeviceKey(localStorage); } catch { /* storage refused */ }
     const decode = await browserDecode(globalThis.RTCRtpReceiver, navigator.mediaCapabilities);
-    globalThis.photonDevice = Object.freeze(buildDeviceFacts(deviceKey, decode, renderer));
+    globalThis.photonDevice = Object.freeze(buildDeviceFacts(deviceKey, decode, rendererProbe));
     if (deviceKey) {
       try { clearProbeStamps(localStorage); } catch { /* storage refused */ }
     }
