@@ -16,7 +16,7 @@ use gpui::{
     div, img, linear_color_stop, linear_gradient, prelude::*, px, Animation, AnimationExt as _,
     AnyElement, App, FontWeight, ImageSource, ObjectFit, SharedString,
 };
-use gpui_ui_kit::{Button, EmptyState, Input};
+use gpui_ui_kit::EmptyState;
 
 use super::{
     cover_glyph, cover_gradient, warning, AppRow, Choice, Empty, Library, Palette, Ui,
@@ -224,25 +224,16 @@ fn chip(choice: &Choice, ui: &Ui, cx: &mut App) -> gpui::Div {
 /// ranks the games and its "See all results" opens this page). Its own key context (`PhotonText`) keeps the arrows that
 /// move the caret from the frame's focus moves, and gives Escape to clearing the query.
 fn search_field(library: &Library, ui: &Ui, cx: &mut App) -> gpui::Div {
-    let changed = Rc::clone(&ui.actions.library_query);
-    let clear = Rc::clone(&ui.actions.library_query);
-    let label = "Search your library";
-    // The kit's handle registry, by element id, as the frame's other controls: the focus map and
-    // the model's focus requests reach the field by its id.
-    let handle = Button::focus_handle_for(elements::LIBRARY_SEARCH, cx).tab_stop(true);
-    let field = Input::new(elements::LIBRARY_SEARCH)
-        .focus_handle(handle)
-        .value(library.query.clone())
-        .placeholder(label)
-        .aria_label(label)
-        .select_all_on_ctrl(super::CTRL_SELECTS_ALL)
-        .on_text_change(move |text, window, cx| changed(text, window, cx));
-    div()
-        .key_context(super::TEXT_CONTEXT)
-        .on_action(move |_: &super::ClearSearch, window, cx| clear("", window, cx))
-        .flex_1()
-        .min_w(len(metrics::SEARCH_MIN_W))
-        .child(field)
+    super::kit::field(
+        elements::LIBRARY_SEARCH,
+        library.query.clone(),
+        "Search your library",
+        Rc::clone(&ui.actions.library_query),
+    )
+    .clear_on_escape(true)
+    .build(cx)
+    .flex_1()
+    .min_w(len(metrics::SEARCH_MIN_W))
 }
 
 /// The library's head (`.lib-head`): the search field (the Search page only), the count, the kind
@@ -965,16 +956,14 @@ pub fn palette_play_hint() -> &'static str {
 /// (`PhotonPalette`) takes the arrows, Return and Escape before the frame does; a click outside
 /// the panel closes it.
 pub fn palette(palette: &Palette, ui: &Ui, cx: &mut App) -> AnyElement {
-    let changed = Rc::clone(&ui.actions.palette_query);
     let command = &ui.actions.palette;
-    let handle = Button::focus_handle_for(elements::PALETTE_SEARCH, cx).tab_stop(true);
-    let field = Input::new(elements::PALETTE_SEARCH)
-        .focus_handle(handle)
-        .value(palette.query.clone())
-        .placeholder("Search games and pages")
-        .aria_label("Search games and pages")
-        .select_all_on_ctrl(super::CTRL_SELECTS_ALL)
-        .on_text_change(move |text, window, cx| changed(text, window, cx));
+    let field = super::kit::field(
+        elements::PALETTE_SEARCH,
+        palette.query.clone(),
+        "Search games and pages",
+        Rc::clone(&ui.actions.palette_query),
+    )
+    .build(cx);
     // The results scroll inside the panel (its height is capped to the window); the selected
     // row is scrolled into view when the selection moves. `child` counts the list's children
     // (group titles and rows), as the scroll handle does.

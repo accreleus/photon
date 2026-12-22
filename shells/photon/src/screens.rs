@@ -25,7 +25,7 @@ use gpui::{
 };
 use gpui_ui_kit::{
     AccessibilityExt as _, AccessibilityNode, AriaProps, AriaRole, Button, Card, Checkbox,
-    FocusTrap, Input, InputKind, KeyboardShortcutLabel,
+    FocusTrap, KeyboardShortcutLabel,
 };
 use quasar_client_core::ui::{ActionId, Tone};
 use uuid::Uuid;
@@ -2346,12 +2346,12 @@ fn remove_id(id: Uuid) -> SharedString {
 
 /// What the form field `id` holds, and whether it is masked: its native role (an email, URL or
 /// secure text field) is how password managers find the add-server and sign-in forms to fill.
-fn field_content(id: &str) -> (InputKind, bool) {
+fn field_content(id: &str) -> (kit::FieldKind, bool) {
     match id {
-        elements::ADD_SERVER_ADDRESS => (InputKind::Url, false),
-        elements::SIGN_IN_EMAIL => (InputKind::Email, false),
-        elements::SIGN_IN_PASSWORD => (InputKind::Text, true),
-        _ => (InputKind::Text, false),
+        elements::ADD_SERVER_ADDRESS => (kit::FieldKind::Url, false),
+        elements::SIGN_IN_EMAIL => (kit::FieldKind::Email, false),
+        elements::SIGN_IN_PASSWORD => (kit::FieldKind::Text, true),
+        _ => (kit::FieldKind::Text, false),
     }
 }
 
@@ -2364,30 +2364,15 @@ fn text_input(
     value: &str,
     placeholder: &'static str,
     changed: &TextCb,
+    cx: &mut App,
 ) -> gpui::Div {
     let (kind, password) = field_content(id);
-    let changed = Rc::clone(changed);
-    let input = Input::new(id)
+    kit::field(id, value.to_owned(), placeholder, Rc::clone(changed))
+        .label(label)
         .focus_handle(handle.clone())
-        .value(value.to_owned())
-        .placeholder(placeholder)
-        .aria_label(label)
         .kind(kind)
         .password(password)
-        .select_all_on_ctrl(CTRL_SELECTS_ALL)
-        .on_text_change(move |text, window, cx| changed(text, window, cx));
-    div()
-        .flex()
-        .flex_col()
-        .gap(len(tokens::S1))
-        .child(
-            div()
-                .text_size(text_len(tokens::T_SM))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(color(tokens::TEXT_2))
-                .child(label),
-        )
-        .child(input)
+        .build(cx)
 }
 
 // --- rendering ---------------------------------------------------------------------------------
@@ -2691,6 +2676,7 @@ fn entry(
             &screen.address,
             "https://quasar.example:8443",
             &actions.address_changed,
+            cx,
         ))
         .children(error.map(|message| problem("address-error", message.to_owned())))
         // The raw socket or TLS error, under a quiet Details row (§3.2: the sentence first).
@@ -3161,6 +3147,7 @@ fn sign_in(screen: &SignIn, ui: &Ui, cx: &mut App) -> AnyElement {
                 &screen.email,
                 "Email",
                 &actions.email_changed,
+                cx,
             ))
             .child(text_input(
                 "Password",
@@ -3169,6 +3156,7 @@ fn sign_in(screen: &SignIn, ui: &Ui, cx: &mut App) -> AnyElement {
                 screen.password.as_str(),
                 "Password",
                 &actions.password_changed,
+                cx,
             ))
             .child({
                 let changed = Rc::clone(&actions.remember_changed);
