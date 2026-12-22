@@ -1049,36 +1049,147 @@ pub fn disclosure(
     )
 }
 
-/// The one body every kit button is drawn as: `look`'s tokens around `label` (and, for a
-/// disclosure, its chevron: `open` is `Some`), pressed through the model's element-id dispatch.
-#[allow(clippy::too_many_arguments)]
-fn draw(
-    element: &str,
-    label: &str,
-    look: Style,
-    enabled: bool,
-    open: Option<bool>,
-    shape: &Shape,
-    ui: &Ui,
-    cx: &mut App,
-) -> ActionButton {
+/// Size and typography metrics for a [`button_body`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ButtonSize {
+    /// Standard control (`CONTROL_H`, `S4` horizontal padding, `R_MD`, `T_BASE` medium).
+    #[default]
+    Standard,
+    /// Tall card action (`PLAY_H`, `PLAY_MIN_W`, `S5` horizontal padding, `R_MD`, `T_BASE` medium).
+    Tall,
+    /// Stage pill (`PLAY_H` height without a minimum width, `S4` horizontal padding, `R_MD`,
+    /// `T_BASE` medium) — game-page hero and settings controls.
+    Pill,
+    /// Primary stage Play (`PLAY_H`, `PLAY_MIN_W`, `S5` horizontal padding, `R_MD`, `T_LG` medium).
+    Play,
+    /// Compact toast primary (`CONTROL_H` fixed height, `QUIET_INSET` horizontal padding,
+    /// `R_CONTROL`, `BUTTON_LABEL` normal weight).
+    Compact,
+}
+
+/// Surface a neutral [`button_body`] sits on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ButtonSurface {
+    /// Page / panel surface (`SURF_CONTROL` / `LINE_2` / `TEXT`, hover `LINE_3`).
+    #[default]
+    Page,
+    /// Session / HUD glass surface (`GLASS_CONTROL` / `GLASS_BORDER` / `TEXT`, hover `LINE_3`).
+    Glass,
+    /// Dark-stage glass (`D_GLASS` / `D_GLASS_LINE` / `D_INK_STRONG`, hover `D_GLASS_HOVER` +
+    /// `D_GLASS_LINE_HOVER`).
+    StageGlass,
+}
+
+/// Interactive visual state of a [`button_body`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ButtonState {
+    /// Active: accepts hover highlight, full opacity.
+    #[default]
+    Enabled,
+    /// Disabled: no hover highlight, dimmed to `DISABLED_OPACITY`.
+    Disabled,
+    /// Busy primary (Play while `"Starting…"`): keeps the primary fill at full opacity, no hover.
+    Busy,
+    /// Off primary (Play when unavailable): muted `SURF_CONTROL` / `LINE_2` / `TEXT_2` face at
+    /// full opacity, no hover.
+    Off,
+}
+
+/// Resolve the visual tokens for a neutral [`button_body`].
+fn button_body_style(
+    tone: Tone,
+    surface: ButtonSurface,
+    size: ButtonSize,
+    state: ButtonState,
+) -> Style {
+    if state == ButtonState::Off {
+        return Style {
+            fill: tokens::SURF_CONTROL,
+            line: Some(tokens::LINE_2),
+            ink: tokens::TEXT_2,
+            hover_fill: None,
+            hover_line: None,
+        };
+    }
+    match (tone, surface) {
+        (Tone::Primary, _) => Style {
+            // Play and Compact carry a 1 px fill-coloured border so their box height and width
+            // align with adjacent bordered controls (and with Play's Off state without shifting).
+            line: matches!(size, ButtonSize::Play | ButtonSize::Compact)
+                .then_some(tokens::PLAY_FILL),
+            ..tone_style(Tone::Primary, false)
+        },
+        (Tone::Secondary, ButtonSurface::Page) => tone_style(Tone::Secondary, false),
+        (Tone::Secondary, ButtonSurface::Glass) => tone_style(Tone::Secondary, true),
+        (Tone::Secondary, ButtonSurface::StageGlass) => Style {
+            fill: tokens::D_GLASS,
+            line: Some(tokens::D_GLASS_LINE),
+            ink: tokens::D_INK_STRONG,
+            hover_fill: Some(tokens::D_GLASS_HOVER),
+            hover_line: Some(tokens::D_GLASS_LINE_HOVER),
+        },
+    }
+}
+
+/// The one shared visual body for buttons and pills across the shell: resolves `tone` on
+/// `surface` at `size` and `state` from design tokens alone (always neutral; registry actions
+/// still go through [`action_button`]). Callers append their content and wrap the body in
+/// [`pressable`] and a beam ring.
+pub fn button_body(
+    tone: Tone,
+    surface: ButtonSurface,
+    size: ButtonSize,
+    state: ButtonState,
+) -> gpui::Div {
+    render_body(button_body_style(tone, surface, size, state), size, state)
+}
+
+/// Shared visual body renderer used by [`button_body`] and [`draw`].
+fn render_body(look: Style, size: ButtonSize, state: ButtonState) -> gpui::Div {
     let body = gpui::div()
         .flex()
         .items_center()
         .justify_center()
-        .gap(len(tokens::S2))
-        .min_h(len(if shape.tall {
-            metrics::PLAY_H
-        } else {
-            tokens::CONTROL_H
-        }))
-        .when(shape.tall, |body| body.min_w(len(metrics::PLAY_MIN_W)))
-        .px(len(if shape.tall { tokens::S5 } else { tokens::S4 }))
-        .rounded(len(tokens::R_MD))
-        .text_size(text_len(tokens::T_BASE))
-        .font_weight(FontWeight::MEDIUM)
-        .whitespace_nowrap()
-        .bg(color(look.fill))
+        .gap(len(tokens::S2));
+    let body = match size {
+        ButtonSize::Standard => body
+            .min_h(len(tokens::CONTROL_H))
+            .px(len(tokens::S4))
+            .rounded(len(tokens::R_MD))
+            .text_size(text_len(tokens::T_BASE))
+            .font_weight(FontWeight::MEDIUM)
+            .whitespace_nowrap(),
+        ButtonSize::Tall => body
+            .min_h(len(metrics::PLAY_H))
+            .min_w(len(metrics::PLAY_MIN_W))
+            .px(len(tokens::S5))
+            .rounded(len(tokens::R_MD))
+            .text_size(text_len(tokens::T_BASE))
+            .font_weight(FontWeight::MEDIUM)
+            .whitespace_nowrap(),
+        ButtonSize::Pill => body
+            .min_h(len(metrics::PLAY_H))
+            .px(len(tokens::S4))
+            .rounded(len(tokens::R_MD))
+            .text_size(text_len(tokens::T_BASE))
+            .font_weight(FontWeight::MEDIUM),
+        ButtonSize::Play => body
+            .min_h(len(metrics::PLAY_H))
+            .min_w(len(metrics::PLAY_MIN_W))
+            .px(len(tokens::S5))
+            .rounded(len(tokens::R_MD))
+            .text_size(text_len(tokens::T_LG))
+            .font_weight(FontWeight::MEDIUM)
+            .whitespace_nowrap(),
+        ButtonSize::Compact => body
+            .h(len(tokens::CONTROL_H))
+            .px(len(metrics::QUIET_INSET))
+            .rounded(len(tokens::R_CONTROL))
+            .text_size(text_len(metrics::BUTTON_LABEL))
+            .whitespace_nowrap(),
+    };
+    let enabled = state == ButtonState::Enabled;
+    body.bg(color(look.fill))
         .text_color(color(look.ink))
         .when_some(look.line, |body, line| {
             body.border_1().border_color(color(line))
@@ -1095,7 +1206,35 @@ fn draw(
                 }
             })
         })
-        .when(!enabled, |body| body.opacity(metrics::DISABLED_OPACITY))
+        .when(state == ButtonState::Disabled, |body| {
+            body.opacity(metrics::DISABLED_OPACITY)
+        })
+}
+
+/// The one body every kit button is drawn as: `look`'s tokens around `label` (and, for a
+/// disclosure, its chevron: `open` is `Some`), pressed through the model's element-id dispatch.
+#[allow(clippy::too_many_arguments)]
+fn draw(
+    element: &str,
+    label: &str,
+    look: Style,
+    enabled: bool,
+    open: Option<bool>,
+    shape: &Shape,
+    ui: &Ui,
+    cx: &mut App,
+) -> ActionButton {
+    let size = if shape.tall {
+        ButtonSize::Tall
+    } else {
+        ButtonSize::Standard
+    };
+    let state = if enabled {
+        ButtonState::Enabled
+    } else {
+        ButtonState::Disabled
+    };
+    let body = render_body(look, size, state)
         .when_some(open, |body, open| {
             body.child(theme::glyph(
                 if open {
@@ -1876,13 +2015,7 @@ impl gpui::RenderOnce for Dialog {
             .p(len(tokens::S6))
             .gap(len(tokens::S4))
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                theme::heading(self.title)
-                    .flex_none()
-                    .text_size(text_len(tokens::T_H3))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(color(tokens::TEXT)),
-            );
+            .child(theme::type_role(theme::TypeRole::CardTitle, self.title).flex_none());
         if let Some(content) = self.content {
             panel = panel.child(
                 gpui::div()
@@ -2216,13 +2349,11 @@ impl Field {
 
         match self.label {
             Some(label) => {
-                let container = gpui::div().flex().flex_col().gap(len(tokens::S1)).child(
-                    gpui::div()
-                        .text_size(text_len(tokens::T_SM))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(color(tokens::TEXT_2))
-                        .child(label),
-                );
+                let container = gpui::div()
+                    .flex()
+                    .flex_col()
+                    .gap(len(tokens::S1))
+                    .child(theme::type_role(theme::TypeRole::FieldLabel, label));
                 if needs_wrap {
                     container.child(build_wrap(input))
                 } else {

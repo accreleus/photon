@@ -2138,18 +2138,8 @@ fn text(content: impl Into<SharedString>) -> gpui::Div {
         .child(content.into())
 }
 
-fn heading(content: impl Into<SharedString>) -> gpui::Div {
-    div()
-        .text_size(text_len(tokens::T_H2))
-        .text_color(color(tokens::TEXT))
-        .child(content.into())
-}
-
 fn small(content: impl Into<SharedString>) -> gpui::Div {
-    div()
-        .text_size(text_len(tokens::T_SM))
-        .text_color(color(tokens::TEXT_3))
-        .child(content.into())
+    theme::type_role(theme::TypeRole::Caption, content)
 }
 
 /// A titled warning banner (`kit::notice_banner`): wraps long messages and reads Photon tokens
@@ -2584,7 +2574,10 @@ fn add_server(screen: &AddServer, ui: &Ui, cx: &mut App) -> AnyElement {
             ui,
             panel(
                 stack()
-                    .child(heading("Checking the server"))
+                    .child(theme::type_role(
+                        theme::TypeRole::PanelHeading,
+                        "Checking the server",
+                    ))
                     .child(text(format!("Connecting to {base}…"))),
             ),
         )
@@ -2606,7 +2599,10 @@ fn add_server(screen: &AddServer, ui: &Ui, cx: &mut App) -> AnyElement {
                 ],
                 panel(
                     stack()
-                        .child(heading("Unencrypted connection"))
+                        .child(theme::type_role(
+                            theme::TypeRole::PanelHeading,
+                            "Unencrypted connection",
+                        ))
                         .child(kit::notice_sized(
                             kit::NoticeTone::Warning,
                             server_url_message(),
@@ -2664,7 +2660,10 @@ fn entry(
         ));
     }
     let body = stack()
-        .child(heading("Add a Quasar server"))
+        .child(theme::type_role(
+            theme::TypeRole::PanelHeading,
+            "Add a Quasar server",
+        ))
         .child(small(
             "The server's address, for example https://quasar.example:8443. Without a scheme, \
              https:// is used.",
@@ -2974,7 +2973,10 @@ fn servers(screen: &Servers, ui: &Ui, cx: &mut App) -> AnyElement {
             targets,
             panel(
                 stack()
-                    .child(heading(SERVERS_TITLE))
+                    .child(theme::type_role(
+                        theme::TypeRole::PanelHeading,
+                        SERVERS_TITLE,
+                    ))
                     .children(
                         screen
                             .problem
@@ -3112,7 +3114,10 @@ fn sign_in(screen: &SignIn, ui: &Ui, cx: &mut App) -> AnyElement {
     ];
     let body =
         stack()
-            .child(heading(SIGN_IN_TITLE))
+            .child(theme::type_role(
+                theme::TypeRole::PanelHeading,
+                SIGN_IN_TITLE,
+            ))
             .child(small(screen.server.clone()))
             .children(screen.saved_elsewhere.then(|| {
                 warning(
@@ -4260,19 +4265,16 @@ fn faded_strip(frame: &Frame, ui: &Ui) -> AnyElement {
             gpui::linear_color_stop(theme::clear(tokens::SURF_CANVAS), 0.0),
             gpui::linear_color_stop(color(tokens::SURF_CANVAS), 1.0),
         ))
-        .child(
-            theme::kicker(frame.route.destination().label().to_owned())
-                .text_color(color(tokens::TEXT_2)),
-        )
+        .child(theme::type_role(
+            theme::TypeRole::GlassKicker,
+            frame.route.destination().label().to_owned(),
+        ))
         .into_any_element()
 }
 
 /// A page's title, the type scale's first heading.
 fn page_title(title: impl Into<SharedString>) -> gpui::Div {
-    div()
-        .text_size(text_len(tokens::T_H1))
-        .text_color(color(tokens::TEXT))
-        .child(title.into())
+    theme::type_role(theme::TypeRole::PageTitle, title)
 }
 
 /// Just after a capture: what releases it, one line on glass at the picture's top edge, fading in

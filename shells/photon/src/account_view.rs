@@ -15,9 +15,8 @@ use super::Ui;
 use crate::model::account::{
     Account, AccountLayout, Block, Btn, Card, Dialog, Field, Item, StorageRow, Switch, Tone,
 };
-use crate::theme::PointerHover as _;
-use crate::theme::{self, color, len, metrics, text_len, tokens};
-use quasar_client_core::ui::{LabelContext, TargetKind};
+use crate::theme::{self, color, len, metrics, text_len, tokens, TypeRole};
+use quasar_client_core::ui::{LabelContext, TargetKind, Tone as ButtonTone};
 
 /// The page as its layout says (`model::account::AccountLayout`): the section list and the card
 /// side by side (the card scrolls), or on a compact width one at a time, the list and then the
@@ -180,12 +179,7 @@ fn card(card: &Card, ui: &Ui, cx: &mut App) -> gpui::Div {
                 .flex()
                 .flex_col()
                 .gap(len(tokens::S1))
-                .child(
-                    theme::heading(card.title.clone())
-                        .text_size(text_len(tokens::T_H3))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(color(tokens::TEXT)),
-                )
+                .child(theme::type_role(TypeRole::CardTitle, card.title.clone()))
                 .child(
                     div()
                         .text_size(text_len(tokens::T_SM))
@@ -236,18 +230,11 @@ fn status_note(
 }
 
 fn label_text(text: &str) -> gpui::Div {
-    div()
-        .text_size(text_len(tokens::T_SM))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(color(tokens::TEXT_2))
-        .child(text.to_owned())
+    theme::type_role(TypeRole::FieldLabel, text.to_owned())
 }
 
 fn hint_text(text: &str) -> gpui::Div {
-    div()
-        .text_size(text_len(tokens::T_SM))
-        .text_color(color(tokens::TEXT_3))
-        .child(text.to_owned())
+    theme::type_role(TypeRole::Caption, text.to_owned())
 }
 
 fn notice_tone(tone: Tone) -> NoticeTone {
@@ -310,12 +297,7 @@ fn block_view(block: &Block, ui: &Ui, cx: &mut App) -> AnyElement {
                             .flex()
                             .items_center()
                             .gap(len(tokens::S3))
-                            .child(
-                                theme::heading(name.clone())
-                                    .text_size(text_len(tokens::T_H2))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(color(tokens::TEXT)),
-                            )
+                            .child(theme::type_role(TypeRole::FeatureTitle, name.clone()))
                             .child(hint_text(hint)),
                     )
                     .child(
@@ -400,37 +382,51 @@ fn block_view(block: &Block, ui: &Ui, cx: &mut App) -> AnyElement {
             value,
             enabled,
             hint,
-        } => div()
-            .flex()
-            .flex_col()
-            .gap(len(tokens::S2))
-            .child(label_text(label))
-            .child(
-                div().flex().child(ringed(
-                    id,
-                    tokens::R_MD,
-                    ui,
-                    control(
+        } => {
+            let state = if *enabled {
+                kit::ButtonState::Enabled
+            } else {
+                kit::ButtonState::Disabled
+            };
+            div()
+                .flex()
+                .flex_col()
+                .gap(len(tokens::S2))
+                .child(label_text(label))
+                .child(
+                    div().flex().child(ringed(
                         id,
-                        &format!("{label}: {value}"),
-                        picker_body(
-                            *enabled,
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(len(tokens::S3))
-                                .child(value.clone())
-                                .child(div().text_color(color(tokens::TEXT_3)).child("Change…")),
-                        ),
-                        false,
-                        *enabled,
+                        tokens::R_MD,
                         ui,
-                        cx,
-                    ),
-                )),
-            )
-            .children(hint.as_deref().map(hint_text))
-            .into_any_element(),
+                        control(
+                            id,
+                            &format!("{label}: {value}"),
+                            kit::button_body(
+                                ButtonTone::Secondary,
+                                kit::ButtonSurface::Page,
+                                kit::ButtonSize::Standard,
+                                state,
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(len(tokens::S3))
+                                    .child(value.clone())
+                                    .child(
+                                        div().text_color(color(tokens::TEXT_3)).child("Change…"),
+                                    ),
+                            ),
+                            false,
+                            *enabled,
+                            ui,
+                            cx,
+                        ),
+                    )),
+                )
+                .children(hint.as_deref().map(hint_text))
+                .into_any_element()
+        }
         Block::Stepper {
             label,
             value,
@@ -497,13 +493,7 @@ fn block_view(block: &Block, ui: &Ui, cx: &mut App) -> AnyElement {
             .flex()
             .flex_col()
             .gap(len(tokens::S1))
-            .child(
-                div()
-                    .text_size(text_len(tokens::T_LG))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(color(tokens::TEXT))
-                    .child(title.clone()),
-            )
+            .child(theme::type_role(TypeRole::ItemTitle, title.clone()))
             .child(
                 div()
                     .text_size(text_len(tokens::T_SM))
@@ -517,13 +507,11 @@ fn block_view(block: &Block, ui: &Ui, cx: &mut App) -> AnyElement {
 /// A device or a session: the name and its tags, the mono line, the lines, then the switch and
 /// the buttons.
 fn item_view(item: &Item, ui: &Ui, cx: &mut App) -> gpui::Div {
-    let mut head = div().flex().items_center().gap(len(tokens::S2)).child(
-        div()
-            .text_size(text_len(tokens::T_LG))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(color(tokens::TEXT))
-            .child(item.title.clone()),
-    );
+    let mut head = div()
+        .flex()
+        .items_center()
+        .gap(len(tokens::S2))
+        .child(theme::type_role(TypeRole::ItemTitle, item.title.clone()));
     for tag in &item.tags {
         head = head.child(kit::outline_chip(tag.clone()));
     }
@@ -665,33 +653,6 @@ fn switch_view(switch: &Switch, ui: &Ui, cx: &mut App) -> gpui::Div {
         ui,
         cx,
     )
-}
-
-/// The look of a picker's button, around `content`: the quiet control.
-fn picker_body(enabled: bool, content: impl IntoElement) -> gpui::Div {
-    let body = div()
-        .flex()
-        .items_center()
-        .justify_center()
-        .min_h(len(tokens::CONTROL_H))
-        .px(len(tokens::S4))
-        .rounded(len(tokens::R_MD))
-        .text_size(text_len(tokens::T_BASE))
-        .font_weight(FontWeight::MEDIUM)
-        .whitespace_nowrap()
-        .child(content)
-        .bg(color(tokens::SURF_CONTROL))
-        .border_1()
-        .border_color(color(tokens::LINE_2))
-        .text_color(color(tokens::TEXT))
-        .when(enabled, |b| {
-            b.hover_pointer(|s| s.border_color(color(tokens::LINE_3)))
-        });
-    if enabled {
-        body
-    } else {
-        body.opacity(metrics::DISABLED_OPACITY)
-    }
 }
 
 /// A button of the page or of its dialog (`cycle`: Tab walks the dialog's own controls): a

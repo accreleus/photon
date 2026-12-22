@@ -672,13 +672,10 @@ fn source_heading(title: &str, sub: &str, count: usize, height: f32) -> gpui::Di
         .flex()
         .items_center()
         .gap(len(tokens::S3))
-        .child(
-            div()
-                .text_size(text_len(tokens::T_H3))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(color(tokens::TEXT))
-                .child(title.to_owned()),
-        )
+        .child(theme::type_role(
+            theme::TypeRole::SectionTitle,
+            title.to_owned(),
+        ))
         .child(
             div()
                 .px(len(tokens::S2))
@@ -843,13 +840,10 @@ fn empty(state: &Empty, ui: &Ui, cx: &mut App) -> gpui::Div {
         .items_center()
         .gap(len(tokens::S3))
         .py(len(tokens::S9))
-        .child(
-            div()
-                .text_size(text_len(tokens::T_H3))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(color(tokens::TEXT))
-                .child(state.title.clone()),
-        )
+        .child(theme::type_role(
+            theme::TypeRole::SectionTitle,
+            state.title.clone(),
+        ))
         .child(
             div()
                 .text_size(text_len(tokens::T_BASE))

@@ -30,28 +30,18 @@ fn pill(
     ui: &Ui,
     cx: &mut App,
 ) -> gpui::Div {
-    let body = div()
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap(len(tokens::S2))
-        .min_h(len(metrics::PLAY_H))
-        .px(len(tokens::S4))
-        .rounded(len(tokens::R_MD))
-        .text_size(text_len(tokens::T_BASE))
-        .font_weight(FontWeight::MEDIUM)
-        .border_1()
-        .bg(color(tokens::D_GLASS))
-        .border_color(color(tokens::D_GLASS_LINE))
-        .text_color(color(tokens::D_INK_STRONG))
-        .when(enabled, |b| {
-            b.hover_pointer(|s| {
-                s.bg(color(tokens::D_GLASS_HOVER))
-                    .border_color(color(tokens::D_GLASS_LINE_HOVER))
-            })
-        })
-        .child(content);
-    let body = body.when(!enabled, |b| b.opacity(metrics::DISABLED_OPACITY));
+    let state = if enabled {
+        kit::ButtonState::Enabled
+    } else {
+        kit::ButtonState::Disabled
+    };
+    let body = kit::button_body(
+        ButtonTone::Secondary,
+        kit::ButtonSurface::StageGlass,
+        kit::ButtonSize::Pill,
+        state,
+    )
+    .child(content);
     ringed(
         id,
         tokens::R_MD,
@@ -296,13 +286,7 @@ fn section(title: &'static str, content: impl IntoElement) -> gpui::Div {
         .flex()
         .flex_col()
         .gap(len(tokens::S4))
-        .child(
-            div()
-                .text_size(text_len(tokens::T_H3))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(color(tokens::TEXT))
-                .child(title),
-        )
+        .child(theme::type_role(theme::TypeRole::SectionTitle, title))
         .child(content)
 }
 
@@ -755,12 +739,8 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
                 .min_w_0()
                 .child(caption("Launch options"))
                 .child(
-                    div()
-                        .text_size(text_len(tokens::T_H3))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(color(tokens::TEXT))
-                        .truncate()
-                        .child(panel.app_name.clone()),
+                    theme::type_role(theme::TypeRole::SectionTitle, panel.app_name.clone())
+                        .truncate(),
                 ),
         )
         .child(
@@ -960,13 +940,7 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
 /// What stands for the page while it cannot show the app: "Loading…", the library that did not
 /// load with Try again, or the app that is not in it with Back to library.
 fn placeholder(game: &Game, ui: &Ui, cx: &mut App) -> AnyElement {
-    let heading = |text: String| {
-        div()
-            .text_size(text_len(tokens::T_H3))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(color(tokens::TEXT))
-            .child(text)
-    };
+    let heading = |text: String| theme::type_role(theme::TypeRole::SectionTitle, text);
     let state = div()
         .size_full()
         .flex()
