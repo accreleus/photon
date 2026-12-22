@@ -6388,7 +6388,7 @@ impl ::std::convert::TryFrom<::std::string::String> for ApplyRunState {
 #[doc = "      \"type\": \"number\""]
 #[doc = "    },"]
 #[doc = "    \"wt_arrival_jitter_ms\": {"]
-#[doc = "      \"description\": \"Amendment 66 (accreleus/quasar#1317), additive. A WebTransport session's smoothed video frame arrival jitter in ms (the change in transit time between consecutive decoded frames, averaged over about 16 frames): the input to the client's display cushion, whose size is playout_target_ms. Absent on a PyroWave session and on WebRTC.\","]
+#[doc = "      \"description\": \"Amendment 66 (accreleus/quasar#1317), additive. A WebTransport session's smoothed video frame arrival jitter in ms (the change in transit time between consecutive decoded frames, averaged over about 16 frames), as telemetry. Erratum (accreleus/quasar#1790, wording only, signed off 2026-12-19 by the owner): the client's display cushion, whose size is playout_target_ms, does not follow it. Absent on a PyroWave session and on WebRTC.\","]
 #[doc = "      \"type\": \"number\""]
 #[doc = "    },"]
 #[doc = "    \"wt_audio_arrival_p99_ms\": {"]
@@ -6547,7 +6547,7 @@ pub struct BrowserMetrics {
     #[doc = "Amendment 113 (accreleus/quasar#1694, #1446, #1755), additive. WebRTC only: CUMULATIVE ms of video freeze for the page view, inbound-rtp totalFreezesDuration × 1000, summed over the page view's peer connections."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub total_freezes_duration_ms: ::std::option::Option<f64>,
-    #[doc = "Amendment 66 (accreleus/quasar#1317), additive. A WebTransport session's smoothed video frame arrival jitter in ms (the change in transit time between consecutive decoded frames, averaged over about 16 frames): the input to the client's display cushion, whose size is playout_target_ms. Absent on a PyroWave session and on WebRTC."]
+    #[doc = "Amendment 66 (accreleus/quasar#1317), additive. A WebTransport session's smoothed video frame arrival jitter in ms (the change in transit time between consecutive decoded frames, averaged over about 16 frames), as telemetry. Erratum (accreleus/quasar#1790, wording only, signed off 2026-12-19 by the owner): the client's display cushion, whose size is playout_target_ms, does not follow it. Absent on a PyroWave session and on WebRTC."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub wt_arrival_jitter_ms: ::std::option::Option<f64>,
     #[doc = "Amendment 113 (accreleus/quasar#1694, #1446, #1755), additive. WebTransport only: the 99th percentile, over the window's audio packets (each once, at its first copy's arrival), of arrival minus capture_us above the lowest that difference has been on this connection, ms. A standing queue shows. Absent for a window with no audio packet (control-api.md)."]
