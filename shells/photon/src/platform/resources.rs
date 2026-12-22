@@ -275,7 +275,10 @@ mod tests {
         let first = read(true).unwrap();
         assert!(first.footprint_bytes > 1 << 20, "{first:?}");
         assert!(first.resident_bytes > 0);
-        assert!(first.lifetime_max_footprint_bytes >= first.footprint_bytes);
+        // Not `>= footprint_bytes`: the kernel raises the lifetime-max ledger after the balance,
+        // so a reading taken while the process allocates can see the new footprint above the
+        // old maximum. Only that it is reported is certain.
+        assert!(first.lifetime_max_footprint_bytes > 0, "{first:?}");
         assert!(!first.threads.is_empty());
         assert_eq!(first.threads.iter().filter(|t| t.caller).count(), 1);
         // Burn a little CPU on this thread: its time and the process's move.
