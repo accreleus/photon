@@ -1489,8 +1489,7 @@ fn info_row(
 ) -> gpui::Div {
     let mut row = super::kit::row(name)
         .subtitle(line)
-        .density(super::kit::RowDensity::Compact)
-        .surface(super::kit::RowSurface::Glass);
+        .density(super::kit::RowDensity::Compact);
     if let Some(below) = below {
         row = row.below(below);
     }
