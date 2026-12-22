@@ -440,12 +440,10 @@ pub(super) fn failure(
         .max_w_full()
         .p(len(tokens::S6))
         .gap(len(tokens::S2))
-        .child(
-            theme::heading(failure.title.clone())
-                .text_size(text_len(tokens::T_H2))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(color(tokens::TEXT)),
-        )
+        .child(theme::type_role(
+            theme::TypeRole::FeatureTitle,
+            failure.title.clone(),
+        ))
         .child(words(
             failure.message.clone(),
             tokens::T_BASE,

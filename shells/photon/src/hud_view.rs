@@ -1117,7 +1117,7 @@ fn section_with(
         .flex()
         .flex_col()
         .gap(len(tokens::S1))
-        .child(theme::kicker(title).text_color(color(tokens::TEXT_2)))
+        .child(theme::type_role(theme::TypeRole::GlassKicker, title))
         .child(lead);
     if rows {
         div()
@@ -1294,7 +1294,7 @@ fn game_tile(
                 .child(game.name.clone()),
         );
     if game.current {
-        words = words.child(theme::kicker("Playing").text_color(color(tokens::TEXT_3)));
+        words = words.child(theme::kicker("Playing"));
     }
     let body = div()
         .flex()
@@ -1641,7 +1641,10 @@ fn stats(hud: &HudView, ui: &Ui, cx: &mut App) -> gpui::Div {
                     .flex()
                     .flex_col()
                     .gap(len(tokens::S1))
-                    .child(theme::kicker("Server verdict").text_color(color(tokens::TEXT_2)))
+                    .child(theme::type_role(
+                        theme::TypeRole::GlassKicker,
+                        "Server verdict",
+                    ))
                     .child(verdict),
             )
     } else {
@@ -1825,7 +1828,7 @@ fn display(hud: &HudView, ui: &Ui, cx: &mut App) -> gpui::Div {
             .flex()
             .items_center()
             .gap(len(tokens::S2))
-            .child(theme::kicker(title).text_color(color(tokens::TEXT_2)));
+            .child(theme::type_role(theme::TypeRole::GlassKicker, title));
         if let Some(chip) = chip {
             head = head.child(
                 theme::figure(chip.to_owned())
@@ -1883,7 +1886,7 @@ fn display(hud: &HudView, ui: &Ui, cx: &mut App) -> gpui::Div {
             .flex()
             .items_center()
             .gap(len(tokens::S1))
-            .child(theme::kicker(title).text_color(color(tokens::TEXT_2)))
+            .child(theme::type_role(theme::TypeRole::GlassKicker, title))
             .child(choices)
     };
     let prefs = &hud.prefs;

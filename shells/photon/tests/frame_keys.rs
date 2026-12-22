@@ -212,6 +212,11 @@ impl Rig {
         let at = photon::theme::placed(id)
             .unwrap_or_else(|| panic!("{id} was not drawn"))
             .center();
+        self.click_at(at, button);
+    }
+
+    /// Click at an explicit window position.
+    fn click_at(&mut self, at: gpui::Point<gpui::Pixels>, button: gpui::MouseButton) {
         let modifiers = gpui::Modifiers::default();
         for event in [
             gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
@@ -240,6 +245,25 @@ impl Rig {
                 .unwrap();
             self.cx.run_until_parked();
             self.draw();
+        }
+    }
+
+    /// Click 1.5 px inside each of the four edges of a ringed control's body (just past the
+    /// `beam_ring` room), verifying that the press target covers the full button body and has not
+    /// shrunk to its inner label.
+    fn click_body_edges(&mut self, id: &str) {
+        let bounds = photon::theme::placed(id).unwrap_or_else(|| panic!("{id} was not drawn"));
+        let inset =
+            photon::theme::len(photon::theme::tokens::BEAM_OFFSET + photon::theme::tokens::BEAM_W)
+                + px(1.5);
+        let center = bounds.center();
+        for at in [
+            gpui::point(bounds.origin.x + inset, center.y),
+            gpui::point(bounds.right() - inset, center.y),
+            gpui::point(center.x, bounds.origin.y + inset),
+            gpui::point(center.x, bounds.bottom() - inset),
+        ] {
+            self.click_at(at, gpui::MouseButton::Left);
         }
     }
 
@@ -1822,6 +1846,262 @@ fn palette_result_rows_pin() {
     assert_eq!(state(&mut cx), (false, Route::Library));
 }
 
+/// Site pin (`game_view::pill`): element ids (`GAME_FAVOURITE`, `GAME_SETTINGS_CHANGE`), a11y
+/// role/name/disabled, `EnterPolicy::PlainOnly`, Space, centre and near-edge clicks, and disabled
+/// state suppression.
+fn game_pill_buttons_pin() {
+    fn game_loaded() -> Screen {
+        fixture_screen("game-loaded")
+    }
+    fn game_pills_disabled() -> Screen {
+        let mut s = fixture_screen("game-loaded");
+        if let Screen::Frame(Frame {
+            page: Page::Game(game),
+            ..
+        }) = &mut s
+        {
+            game.options_open = true;
+        }
+        s
+    }
+
+    let mut rig = rig_on(game_loaded);
+    let nodes = a11y_nodes(&mut rig.cx, rig.window);
+    assert_a11y_btn(
+        &nodes,
+        elements::GAME_FAVOURITE,
+        "Remove Rally Forever from favourites",
+        false,
+        false,
+    );
+    assert_a11y_btn(
+        &nodes,
+        elements::GAME_SETTINGS_CHANGE,
+        "Change stream settings",
+        false,
+        false,
+    );
+
+    for id in [elements::GAME_FAVOURITE, elements::GAME_SETTINGS_CHANGE] {
+        rig.seen.activated.borrow_mut().clear();
+        rig.focus(id);
+        rig.press("cmd-enter");
+        assert!(
+            rig.seen.activated.borrow().is_empty(),
+            "{id} uses EnterPolicy::PlainOnly"
+        );
+        rig.press("enter space");
+        rig.click(id);
+        rig.click_body_edges(id);
+        assert_eq!(
+            rig.seen.activated.borrow().as_slice(),
+            [id; 7],
+            "{id} activates on Enter, Space, centre click and all four near-edge clicks"
+        );
+    }
+
+    let mut rig = rig_on(game_pills_disabled);
+    let nodes = a11y_nodes(&mut rig.cx, rig.window);
+    assert_a11y_btn(
+        &nodes,
+        elements::GAME_FAVOURITE,
+        "Remove Rally Forever from favourites",
+        false,
+        true,
+    );
+    assert_a11y_btn(
+        &nodes,
+        elements::GAME_SETTINGS_CHANGE,
+        "Change stream settings",
+        false,
+        true,
+    );
+    rig.click(elements::GAME_FAVOURITE);
+    rig.click(elements::GAME_SETTINGS_CHANGE);
+    assert!(rig.seen.activated.borrow().is_empty());
+}
+
+/// Site pin (`play_view::play` and `play_view::play_body` via `game_view::play_now`): element ids
+/// (`HOME_HERO_LAUNCH`, `GAME_LAUNCH`, `GAME_OPTIONS_LAUNCH`), a11y role/name/disabled, press
+/// policies (`PlainOnly` on page vs `Any` in modal options panel), Space, centre and near-edge
+/// clicks, and Busy/Off disabled states.
+fn play_buttons_pin() {
+    fn home_loaded() -> Screen {
+        fixture_screen("home-loaded")
+    }
+    fn game_loaded() -> Screen {
+        fixture_screen("game-loaded")
+    }
+    fn game_play_busy() -> Screen {
+        let mut s = fixture_screen("game-loaded");
+        if let Screen::Frame(Frame {
+            page: Page::Game(game),
+            ..
+        }) = &mut s
+        {
+            game.play_enabled = false;
+            game.play_busy = true;
+            game.play_label = "Starting…".into();
+        }
+        s
+    }
+    fn game_play_off() -> Screen {
+        let mut s = fixture_screen("game-loaded");
+        if let Screen::Frame(Frame {
+            page: Page::Game(game),
+            ..
+        }) = &mut s
+        {
+            game.play_enabled = false;
+            game.play_busy = false;
+        }
+        s
+    }
+    fn options_default() -> Screen {
+        fixture_screen("options-default")
+    }
+
+    // Home hero Play (`HOME_HERO_LAUNCH`).
+    let mut rig = rig_on(home_loaded);
+    let nodes = a11y_nodes(&mut rig.cx, rig.window);
+    assert_a11y_btn(
+        &nodes,
+        elements::HOME_HERO_LAUNCH,
+        "Play Rally Forever",
+        false,
+        false,
+    );
+    rig.focus(elements::HOME_HERO_LAUNCH);
+    rig.press("cmd-enter");
+    assert!(rig.seen.activated.borrow().is_empty());
+    rig.press("enter space");
+    rig.click(elements::HOME_HERO_LAUNCH);
+    rig.click_body_edges(elements::HOME_HERO_LAUNCH);
+    assert_eq!(
+        rig.seen.activated.borrow().as_slice(),
+        [elements::HOME_HERO_LAUNCH; 7]
+    );
+
+    // Game hero Play (`GAME_LAUNCH`).
+    let mut rig = rig_on(game_loaded);
+    let nodes = a11y_nodes(&mut rig.cx, rig.window);
+    assert_a11y_btn(
+        &nodes,
+        elements::GAME_LAUNCH,
+        "Play Rally Forever",
+        false,
+        false,
+    );
+    rig.focus(elements::GAME_LAUNCH);
+    rig.press("cmd-enter");
+    assert!(rig.seen.activated.borrow().is_empty());
+    rig.press("enter space");
+    rig.click(elements::GAME_LAUNCH);
+    rig.click_body_edges(elements::GAME_LAUNCH);
+    assert_eq!(
+        rig.seen.activated.borrow().as_slice(),
+        [elements::GAME_LAUNCH; 7]
+    );
+
+    // Busy and Off states are disabled and do not activate.
+    for (make, label) in [
+        (game_play_busy as fn() -> Screen, "Starting… Rally Forever"),
+        (game_play_off as fn() -> Screen, "Play Rally Forever"),
+    ] {
+        let mut rig = rig_on(make);
+        let nodes = a11y_nodes(&mut rig.cx, rig.window);
+        assert_a11y_btn(&nodes, elements::GAME_LAUNCH, label, false, true);
+        rig.click(elements::GAME_LAUNCH);
+        assert!(rig.seen.activated.borrow().is_empty());
+    }
+
+    // Launch options modal Play now (`GAME_OPTIONS_LAUNCH`): modal `EnterPolicy::Any`.
+    let mut rig = rig_on(options_default);
+    let nodes = a11y_nodes(&mut rig.cx, rig.window);
+    assert_a11y_btn(
+        &nodes,
+        elements::GAME_OPTIONS_LAUNCH,
+        "Play now",
+        false,
+        false,
+    );
+    rig.focus(elements::GAME_OPTIONS_LAUNCH);
+    rig.press("enter cmd-enter space");
+    rig.click(elements::GAME_OPTIONS_LAUNCH);
+    rig.click_body_edges(elements::GAME_OPTIONS_LAUNCH);
+    assert_eq!(
+        rig.seen.activated.borrow().as_slice(),
+        [elements::GAME_OPTIONS_LAUNCH; 8]
+    );
+}
+
+/// Site pin (`play_view::primary_compact`): element id (`TOAST_ACTION`), a11y role/name,
+/// `EnterPolicy::PlainOnly`, Space, centre click and near-edge clicks on the compact toast button.
+fn toast_primary_compact_pin() {
+    fn frame_toast() -> Screen {
+        fixture_screen("frame-toast")
+    }
+    let mut rig = rig_on(frame_toast);
+    let nodes = a11y_nodes(&mut rig.cx, rig.window);
+    assert_a11y_btn(&nodes, elements::TOAST_ACTION, "Try again", false, false);
+
+    rig.focus(elements::TOAST_ACTION);
+    rig.press("cmd-enter");
+    assert!(rig.seen.activated.borrow().is_empty());
+    rig.press("enter space");
+    rig.click(elements::TOAST_ACTION);
+    rig.click_body_edges(elements::TOAST_ACTION);
+    assert_eq!(
+        rig.seen.activated.borrow().as_slice(),
+        [elements::TOAST_ACTION; 7]
+    );
+}
+
+/// Site pin (`account_view` `Block::Picker`): element id, a11y role/name/disabled,
+/// `EnterPolicy::PlainOnly`, Space, centre and near-edge clicks, and disabled suppression.
+fn account_picker_button_pin() {
+    const TZ: &str = "account.described.region_input.region.timezone";
+    fn region() -> Screen {
+        fixture_screen("account-region")
+    }
+    fn region_disabled() -> Screen {
+        let mut s = fixture_screen("account-region");
+        if let Screen::Frame(Frame {
+            page: Page::Account(acc),
+            ..
+        }) = &mut s
+        {
+            for block in &mut acc.card.blocks {
+                if let photon::model::account::Block::Picker { id, enabled, .. } = block {
+                    if id == TZ {
+                        *enabled = false;
+                    }
+                }
+            }
+        }
+        s
+    }
+
+    let mut rig = rig_on(region);
+    let nodes = a11y_nodes(&mut rig.cx, rig.window);
+    let expected_label = "Timezone: London (Europe/London)";
+    assert_a11y_btn(&nodes, TZ, expected_label, false, false);
+
+    rig.focus(TZ);
+    rig.press("cmd-enter");
+    assert!(rig.seen.activated.borrow().is_empty());
+    rig.press("enter space");
+    rig.click(TZ);
+    rig.click_body_edges(TZ);
+    assert_eq!(rig.seen.activated.borrow().as_slice(), [TZ; 7]);
+
+    let mut rig = rig_on(region_disabled);
+    let nodes = a11y_nodes(&mut rig.cx, rig.window);
+    assert_a11y_btn(&nodes, TZ, expected_label, false, true);
+    rig.click(TZ);
+    assert!(rig.seen.activated.borrow().is_empty());
+}
+
 const CASES: &[(&str, fn())] = &[
     (
         "escape_with_nothing_focused_closes_visible_palette_and_consumes_key",
@@ -1897,6 +2177,10 @@ const CASES: &[(&str, fn())] = &[
     ),
     ("hud_info_row_pin", hud_info_row_pin),
     ("palette_result_rows_pin", palette_result_rows_pin),
+    ("game_pill_buttons_pin", game_pill_buttons_pin),
+    ("play_buttons_pin", play_buttons_pin),
+    ("toast_primary_compact_pin", toast_primary_compact_pin),
+    ("account_picker_button_pin", account_picker_button_pin),
 ];
 
 fn main() {

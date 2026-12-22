@@ -6,12 +6,13 @@
 //! label is "Starting…", no spinner: still the Play colours, but it takes no press), off
 //! (`surf-control` fill, `text-2` ink).
 
-use gpui::{div, prelude::*, App, FontWeight};
+use gpui::{prelude::*, App};
+use quasar_client_core::ui::Tone;
 
+use super::kit::{self, ButtonSize, ButtonState, ButtonSurface};
 use super::library_view::{control, ringed};
 use super::Ui;
-use crate::theme::PointerHover as _;
-use crate::theme::{color, len, metrics, text_len, tokens};
+use crate::theme::tokens;
 
 /// The glyph that leads Play's word.
 const GLYPH: &str = "▶";
@@ -19,32 +20,15 @@ const GLYPH: &str = "▶";
 /// What Play looks like: its body, to be wrapped in a focusable control (the page's
 /// `control`, or the options panel's `panel_control`, which keeps Tab inside the panel).
 pub(super) fn play_body(word: &str, enabled: bool, busy: bool) -> gpui::Div {
-    let body = div()
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap(len(tokens::S2))
-        .min_h(len(metrics::PLAY_H))
-        .min_w(len(metrics::PLAY_MIN_W))
-        .px(len(tokens::S5))
-        .rounded(len(tokens::R_MD))
-        .text_size(text_len(tokens::T_LG))
-        .font_weight(FontWeight::MEDIUM)
-        .whitespace_nowrap()
-        .border_1();
-    let body = if enabled || busy {
-        body.bg(color(tokens::PLAY_FILL))
-            .border_color(color(tokens::PLAY_FILL))
-            .text_color(color(tokens::PLAY_INK))
-            .when(enabled, |body| {
-                body.hover_pointer(|style| style.bg(color(tokens::TEXT)))
-            })
+    let state = if enabled {
+        ButtonState::Enabled
+    } else if busy {
+        ButtonState::Busy
     } else {
-        body.bg(color(tokens::SURF_CONTROL))
-            .border_color(color(tokens::LINE_2))
-            .text_color(color(tokens::TEXT_2))
+        ButtonState::Off
     };
-    body.when(!busy, |body| body.child(GLYPH))
+    kit::button_body(Tone::Primary, ButtonSurface::Page, ButtonSize::Play, state)
+        .when(!busy, |body| body.child(GLYPH))
         .child(word.to_owned())
 }
 
@@ -52,32 +36,19 @@ pub(super) fn play_body(word: &str, enabled: bool, busy: bool) -> gpui::Div {
 /// width a toast's Try again stood far larger than its Details): the height, corners and side
 /// room of the disclosure beside it.
 pub(super) fn primary_compact(id: &str, word: &str, ui: &Ui, cx: &mut App) -> gpui::Div {
-    let body = action_body(word)
-        .h(len(tokens::CONTROL_H))
-        .px(len(metrics::QUIET_INSET))
-        .rounded(len(tokens::R_CONTROL));
+    let body = kit::button_body(
+        Tone::Primary,
+        ButtonSurface::Page,
+        ButtonSize::Compact,
+        ButtonState::Enabled,
+    )
+    .child(word.to_owned());
     ringed(
         id,
         tokens::R_CONTROL,
         ui,
         control(id, word, body, false, true, ui, cx),
     )
-}
-
-/// A primary's face: the Play pair, the button label, nothing else (its caller sizes it).
-fn action_body(word: &str) -> gpui::Div {
-    div()
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(text_len(metrics::BUTTON_LABEL))
-        .whitespace_nowrap()
-        .border_1()
-        .bg(color(tokens::PLAY_FILL))
-        .border_color(color(tokens::PLAY_FILL))
-        .text_color(color(tokens::PLAY_INK))
-        .hover_pointer(|style| style.bg(color(tokens::TEXT)))
-        .child(word.to_owned())
 }
 
 /// Play as a control of a page: an id, its accessible `label` ("Play Rally Forever"), the ring.

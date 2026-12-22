@@ -396,14 +396,7 @@ pub fn mixed(
 
 /// A kicker (§1.4): `t-xs`, weight 600, uppercase, `text-3`, in the heading face.
 pub fn kicker(text: impl Into<SharedString>) -> gpui::Div {
-    use gpui::{ParentElement as _, Styled as _};
-    let text: SharedString = text.into();
-    gpui::div()
-        .font_family(SharedString::from(tokens::FACE_HEADING))
-        .text_size(text_len(tokens::T_XS))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(color(tokens::TEXT_3))
-        .child(SharedString::from(text.to_uppercase()))
+    type_role(TypeRole::Kicker, text)
 }
 
 /// Where a box `size` wide sits centred in a span `span` wide.
@@ -1266,7 +1259,8 @@ pub fn clear(token: u32) -> Rgba {
     color(token & 0xffff_ff00)
 }
 
-/// Text in the heading face (Sora, `face-heading`): titles, kickers.
+/// Low-level heading-face primitive (Sora, `face-heading`). Prefer [`type_role`] for standard
+/// headings, titles and kickers; use this only for one-off heading sizes that do not fit a role.
 pub fn heading(text: impl Into<SharedString>) -> gpui::Div {
     use gpui::ParentElement as _;
     gpui::div()
@@ -1274,13 +1268,107 @@ pub fn heading(text: impl Into<SharedString>) -> gpui::Div {
         .child(text.into())
 }
 
+/// Semantic typography roles across Photon: each owns its face, size, weight, colour and
+/// line-height/case from design tokens so views do not hand-assemble heading or caption chains.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypeRole {
+    /// Stage display headline (`FACE_HEADING`, `T_DISPLAY`, semibold, `T_DISPLAY + S1` leading,
+    /// `TEXT`) — hero titles without logo art and the welcome stage headline.
+    DisplayTitle,
+    /// Top-of-page title (`T_H1`, normal, `TEXT`) — Library, Search and Account page titles.
+    PageTitle,
+    /// Setup / auth panel heading (`T_H2`, normal, `TEXT`) — Add server, Servers, Sign in,
+    /// Checking server, Unencrypted connection.
+    PanelHeading,
+    /// Feature / profile heading (`FACE_HEADING`, `T_H2`, semibold, `TEXT`) — loader failure
+    /// card title and Account identity name.
+    FeatureTitle,
+    /// Card / modal dialog title (`FACE_HEADING`, `T_H3`, semibold, `TEXT`) — Account section
+    /// card titles and `kit::Dialog` titles.
+    CardTitle,
+    /// Section heading (`T_H3`, semibold, `TEXT`) — Home rail headings, Game sections, launch
+    /// options title, Game placeholders, Library source headings and empty-state titles.
+    SectionTitle,
+    /// Item / empty-card title (`T_LG`, medium, `TEXT`) — Account device/session item titles
+    /// and Account empty-block titles.
+    ItemTitle,
+    /// Form / control field label (`T_SM`, medium, `TEXT_2`) — `kit::Field` labels and Account
+    /// setting labels.
+    FieldLabel,
+    /// Muted caption / hint (`T_SM`, normal, `TEXT_3`) — Account hints and setup screen notes.
+    Caption,
+    /// Uppercase eyebrow on page surfaces (`FACE_HEADING`, `T_XS`, semibold, uppercase,
+    /// `TEXT_3`).
+    Kicker,
+    /// Uppercase eyebrow on glass / HUD surfaces (`FACE_HEADING`, `T_XS`, semibold, uppercase,
+    /// `TEXT_2`).
+    GlassKicker,
+}
+
+/// Render `text` in a semantic [`TypeRole`] from design tokens.
+pub fn type_role(role: TypeRole, text: impl Into<SharedString>) -> gpui::Div {
+    use gpui::{FontWeight, ParentElement as _};
+    match role {
+        TypeRole::DisplayTitle => heading(text)
+            .text_size(text_len(tokens::T_DISPLAY))
+            .font_weight(FontWeight::SEMIBOLD)
+            .line_height(text_len(tokens::T_DISPLAY + tokens::S1))
+            .text_color(color(tokens::TEXT)),
+        TypeRole::PageTitle => gpui::div()
+            .text_size(text_len(tokens::T_H1))
+            .text_color(color(tokens::TEXT))
+            .child(text.into()),
+        TypeRole::PanelHeading => gpui::div()
+            .text_size(text_len(tokens::T_H2))
+            .text_color(color(tokens::TEXT))
+            .child(text.into()),
+        TypeRole::FeatureTitle => heading(text)
+            .text_size(text_len(tokens::T_H2))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(color(tokens::TEXT)),
+        TypeRole::CardTitle => heading(text)
+            .text_size(text_len(tokens::T_H3))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(color(tokens::TEXT)),
+        TypeRole::SectionTitle => gpui::div()
+            .text_size(text_len(tokens::T_H3))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(color(tokens::TEXT))
+            .child(text.into()),
+        TypeRole::ItemTitle => gpui::div()
+            .text_size(text_len(tokens::T_LG))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(color(tokens::TEXT))
+            .child(text.into()),
+        TypeRole::FieldLabel => gpui::div()
+            .text_size(text_len(tokens::T_SM))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(color(tokens::TEXT_2))
+            .child(text.into()),
+        TypeRole::Caption => gpui::div()
+            .text_size(text_len(tokens::T_SM))
+            .text_color(color(tokens::TEXT_3))
+            .child(text.into()),
+        TypeRole::Kicker => {
+            let text: SharedString = text.into();
+            heading(SharedString::from(text.to_uppercase()))
+                .text_size(text_len(tokens::T_XS))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(color(tokens::TEXT_3))
+        }
+        TypeRole::GlassKicker => {
+            let text: SharedString = text.into();
+            heading(SharedString::from(text.to_uppercase()))
+                .text_size(text_len(tokens::T_XS))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(color(tokens::TEXT_2))
+        }
+    }
+}
+
 /// A stage title set in type (§3.2: `t-display`, 600, when there is no logo art).
 pub fn display_title(text: impl Into<SharedString>) -> gpui::Div {
-    heading(text)
-        .text_size(text_len(tokens::T_DISPLAY))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .line_height(text_len(tokens::T_DISPLAY + tokens::S1))
-        .text_color(color(tokens::TEXT))
+    type_role(TypeRole::DisplayTitle, text)
 }
 
 /// A duration token (milliseconds) as a `Duration`.

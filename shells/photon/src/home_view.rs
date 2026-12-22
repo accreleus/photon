@@ -481,13 +481,10 @@ fn rail_heading(rail: &Rail) -> gpui::Div {
         .flex()
         .items_center()
         .gap(len(tokens::S3))
-        .child(
-            div()
-                .text_size(text_len(tokens::T_H3))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(color(tokens::TEXT))
-                .child(rail.title.clone()),
-        )
+        .child(theme::type_role(
+            theme::TypeRole::SectionTitle,
+            rail.title.clone(),
+        ))
         .children(rail.count.map(|count| {
             div()
                 .px(len(tokens::S2))
