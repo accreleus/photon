@@ -380,6 +380,10 @@ pub fn recommendation(fps_p50: Option<f64>, target_fps: Option<u32>) -> String {
     }
 }
 
+/// Upper bound on server-`started_at` play time for rejoined sessions, so a client wall clock set
+/// far ahead of the server never produces an unbounded duration.
+pub const MAX_REJOIN_PLAY_TIME_MS: u64 = 24 * 60 * 60 * 1_000;
+
 /// What the model records of the session on screen, for the rejoin alert and the end summary.
 #[derive(Debug, Default)]
 pub struct Tracker {
@@ -387,6 +391,13 @@ pub struct Tracker {
     session: Option<(Option<Uuid>, Uuid)>,
     /// When the session started running on the server (`Session.started_at`, UNIX ms).
     started_at_unix_ms: Option<i64>,
+    /// Whether this tracker first saw the session as a rejoin/attach to an already-running
+    /// session (not a fresh launch from this client, and not after an app swap inside the same
+    /// session). Only then may `started_at_unix_ms` extend play time past `attach_ms`.
+    use_started_at: bool,
+    /// The next session observed was started as a fresh launch from this client (`begin_launch`),
+    /// so its attach duration is authoritative even if first observed already `Playing`.
+    fresh_launch: bool,
     /// When the stream first played (the model's clock).
     played_at: Option<u64>,
     /// The latest time it was seen, playing or rejoining.
@@ -405,6 +416,14 @@ pub struct Tracker {
 }
 
 impl Tracker {
+    /// A tracker primed for a fresh launch from this client (not a rejoin).
+    fn fresh_launch() -> Self {
+        Self {
+            fresh_launch: true,
+            ..Self::default()
+        }
+    }
+
     /// Follow the session on screen at `now`, with its measured decoded frame rate and latency.
     /// Returns whether what the screen shows of it (the rejoin alert's second) changed.
     pub fn observe(
@@ -441,8 +460,23 @@ impl Tracker {
             app == key.1 && (id.is_none() || key.0.is_none() || id == key.0)
         });
         if !same {
+            // A swap changes `app_id` while keeping the same session id and server `started_at`:
+            // count play time for the new app from the swap, not from the original session start.
+            let swapped_app = self
+                .session
+                .is_some_and(|(id, app)| app != key.1 && id.is_some() && id == key.0);
+            let use_started_at = !swapped_app
+                && !self.fresh_launch
+                && (session.progress.resumed
+                    || matches!(
+                        session.phase,
+                        PlaybackPhase::Playing
+                            | PlaybackPhase::Reconnecting
+                            | PlaybackPhase::Reattaching
+                    ));
             *self = Tracker {
                 session: Some(key),
+                use_started_at,
                 ..Tracker::default()
             };
         } else if let Some((id, _)) = self.session.as_mut() {
@@ -451,8 +485,10 @@ impl Tracker {
         if let Some(stream) = &session.stream {
             self.target_fps = Some(stream.fps);
         }
-        if let Some(started_at) = session.started_at_unix_ms {
-            self.started_at_unix_ms = Some(started_at);
+        if self.use_started_at {
+            if let Some(started_at) = session.started_at_unix_ms {
+                self.started_at_unix_ms = Some(started_at);
+            }
         }
         if session.phase == PlaybackPhase::Playing {
             self.played_at.get_or_insert(now);
@@ -503,16 +539,21 @@ impl Tracker {
     }
 
     /// Record the server's session start time (UNIX ms) when known from a session record.
+    /// Ignored for fresh launches and post-swap apps where monotonic attach time is authoritative.
     pub fn note_started_at(&mut self, started_at_unix_ms: Option<i64>) {
+        if !self.use_started_at {
+            return;
+        }
         if let Some(started_at) = started_at_unix_ms {
             self.started_at_unix_ms = Some(started_at);
         }
     }
 
     /// The summary of the session recorded, ended at `now` for `end_reason`; `None` when it never
-    /// played. When `started_at_unix_ms` and `now_unix_ms` are both known, play time counts from
-    /// the server's session start rather than from this client's attach (so a reload rejoin or
-    /// Continue playing shows the whole session's play time).
+    /// played. For a fresh launch or after an in-session app swap, play time is `attach_ms`
+    /// (monotonic). For a rejoin/attach to an already-running session where `started_at_unix_ms`
+    /// and `now_unix_ms` are both known, play time is
+    /// `max(attach_ms, min(now_unix_ms - started_at, MAX_REJOIN_PLAY_TIME_MS))`.
     pub fn summary_at(
         &self,
         app_name: String,
@@ -532,13 +573,18 @@ impl Tracker {
         let attach_ms = now
             .max(self.last_seen.unwrap_or(now))
             .saturating_sub(played_at);
-        let play_ms = match (self.started_at_unix_ms, now_unix_ms) {
-            (Some(started_at), Some(now_unix_ms)) => {
-                u64::try_from(now_unix_ms.saturating_sub(started_at).max(0))
-                    .unwrap_or(0)
-                    .max(attach_ms)
+        let play_ms = if self.use_started_at {
+            match (self.started_at_unix_ms, now_unix_ms) {
+                (Some(started_at), Some(now_unix_ms)) => {
+                    let wall = u64::try_from(now_unix_ms.saturating_sub(started_at).max(0))
+                        .unwrap_or(0)
+                        .min(MAX_REJOIN_PLAY_TIME_MS);
+                    wall.max(attach_ms)
+                }
+                _ => attach_ms,
             }
-            _ => attach_ms,
+        } else {
+            attach_ms
         };
         Some(EndSummary {
             app_id,
@@ -710,9 +756,17 @@ impl Life {
         };
     }
 
-    /// Clear the previous session's summary and tracker when a new launch starts, so nothing
-    /// recorded of an earlier session (a takeover's samples, its rejoin) carries into the next.
+    /// Clear the previous session's summary and tracker when a fresh launch starts, so nothing
+    /// recorded of an earlier session (a takeover's samples, its rejoin) carries into the next
+    /// and play time uses monotonic attach duration rather than server `started_at`.
     pub fn begin_launch(&mut self) {
+        self.summary = None;
+        self.tracker = Tracker::fresh_launch();
+    }
+
+    /// Clear the previous session's summary and tracker when a resume (`ReattachTo` / `RejoinTo`)
+    /// starts, keeping server `started_at` eligible for play time.
+    pub fn begin_resume(&mut self) {
         self.summary = None;
         self.tracker = Tracker::default();
     }

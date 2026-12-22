@@ -238,6 +238,112 @@ fn play_time_counts_from_server_session_start_across_rejoin() {
 }
 
 #[test]
+fn fresh_launch_play_time_uses_attach_duration_even_when_client_clock_is_ahead() {
+    let mut tracker = Tracker::default();
+    let server_started_at: i64 = 1_800_000_000_000;
+    let mut session = active_session(Uuid::from_u128(7));
+    session.id = None;
+    session.phase = PlaybackPhase::Launching;
+    session.started_at_unix_ms = None;
+
+    // Fresh launch begins in Launching, then server assigns id + started_at and enters Playing.
+    tracker.observe(Some(&session), None, None, 1_000);
+    session.id = Some(Uuid::from_u128(0x5e55));
+    session.started_at_unix_ms = Some(server_started_at);
+    session.phase = PlaybackPhase::Playing;
+    tracker.observe(Some(&session), Some(60.0), Some(10.0), 5_000);
+
+    // 5 min monotonic play, client wall clock 1 h ahead of server.
+    let end_monotonic = 5_000 + 300_000;
+    let client_end_unix = server_started_at + 3_600_000 + 300_000;
+    let summary = tracker
+        .summary_at(
+            "Rally Forever".into(),
+            ENDED_BY_YOU,
+            end_monotonic,
+            Some(client_end_unix),
+        )
+        .expect("summary recorded");
+    assert_eq!(summary.play_ms, 300_000);
+    assert_eq!(summary.figures()[0].value, "5m 00s");
+}
+
+#[test]
+fn rejoin_play_time_caps_ahead_client_clock_at_24_hours() {
+    let mut tracker = Tracker::default();
+    let server_started_at: i64 = 1_800_000_000_000;
+    let mut session = active_session(Uuid::from_u128(7));
+    session.started_at_unix_ms = Some(server_started_at);
+
+    // Rejoin/attach to an already-running session, play 5 min while client clock is 30 h fast.
+    tracker.observe(Some(&session), Some(60.0), Some(10.0), 1_000);
+    let end_monotonic = 1_000 + 300_000;
+    let client_end_unix = server_started_at + 30 * 3_600_000 + 300_000;
+    let summary = tracker
+        .summary_at(
+            "Rally Forever".into(),
+            ENDED_BY_YOU,
+            end_monotonic,
+            Some(client_end_unix),
+        )
+        .expect("summary recorded");
+    assert_eq!(summary.play_ms, 24 * 60 * 60 * 1_000);
+    assert_eq!(summary.figures()[0].value, "24h 00m");
+
+    // A ReattachTo/RejoinTo that passes through Launching with `progress.resumed = true` also
+    // counts from server started_at (and applies the same 24 h cap).
+    let mut resumed_tracker = Tracker::default();
+    let mut resumed = active_session(Uuid::from_u128(7));
+    resumed.phase = PlaybackPhase::Launching;
+    resumed.progress.resumed = true;
+    resumed.started_at_unix_ms = Some(server_started_at);
+    resumed_tracker.observe(Some(&resumed), None, None, 1_000);
+    resumed.phase = PlaybackPhase::Playing;
+    resumed_tracker.observe(Some(&resumed), Some(60.0), Some(10.0), 2_000);
+    let resumed_summary = resumed_tracker
+        .summary_at(
+            "Rally Forever".into(),
+            ENDED_BY_YOU,
+            32_000,
+            Some(server_started_at + 180_000),
+        )
+        .expect("resumed summary recorded");
+    assert_eq!(resumed_summary.play_ms, 180_000);
+}
+
+#[test]
+fn swap_inside_same_session_counts_play_time_from_swap_not_session_start() {
+    let mut tracker = Tracker::default();
+    let server_started_at: i64 = 1_800_000_000_000;
+    let sid = Uuid::from_u128(0x5e55);
+    let app_a = Uuid::from_u128(10);
+    let app_b = Uuid::from_u128(20);
+
+    // 30 min of app A.
+    let mut session_a = active_session(app_a);
+    session_a.id = Some(sid);
+    session_a.started_at_unix_ms = Some(server_started_at);
+    tracker.observe(Some(&session_a), Some(60.0), Some(10.0), 1_000);
+    tracker.observe(Some(&session_a), Some(60.0), Some(10.0), 1_000 + 1_800_000);
+
+    // Swap to app B inside the same session (same id and server started_at), then play 5 min.
+    let mut session_b = active_session(app_b);
+    session_b.id = Some(sid);
+    session_b.started_at_unix_ms = Some(server_started_at);
+    let swap_at = 1_000 + 1_800_000;
+    tracker.observe(Some(&session_b), Some(60.0), Some(10.0), swap_at);
+
+    let end_monotonic = swap_at + 300_000;
+    let end_unix = server_started_at + 1_800_000 + 300_000;
+    let summary = tracker
+        .summary_at("App B".into(), ENDED_BY_YOU, end_monotonic, Some(end_unix))
+        .expect("summary recorded");
+    assert_eq!(summary.app_id, app_b);
+    assert_eq!(summary.play_ms, 300_000);
+    assert_eq!(summary.figures()[0].value, "5m 00s");
+}
+
+#[test]
 fn summary_carries_presented_fps_and_ratio_next_to_decoded_fps() {
     let mut tracker = Tracker::default();
     let session = active_session(Uuid::from_u128(7));
