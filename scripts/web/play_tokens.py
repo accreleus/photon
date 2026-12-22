@@ -57,7 +57,9 @@ def _oklch_to_srgb(l: float, c: float, h: float) -> tuple[float, float, float]:
 
 
 def _channel(value: float) -> int:
-    return int(round(_clamp01(value) * 255.0))
+    # Half away from zero, as Rust's `f64::round` in shells/photon/build.rs does (Python's
+    # `round` sends .5 to even, which could drift a future token by 1/255).
+    return int(math.floor(_clamp01(value) * 255.0 + 0.5))
 
 
 def resolve_dark_colors(repo_root: Path = REPO_ROOT) -> dict[str, tuple[int, int, int, float]]:
@@ -108,7 +110,8 @@ def format_css_color(rgba: tuple[int, int, int, float]) -> str:
     r, g, b, a = rgba
     if _channel(a) == 255:
         return f"#{r:02x}{g:02x}{b:02x}"
-    return f"rgba({r}, {g}, {b}, {a:g})"
+    # The Rust build stores alpha as an 8-bit channel; quantise the same way.
+    return f"rgba({r}, {g}, {b}, {_channel(a) / 255:.4g})"
 
 
 def chrome_tokens(
