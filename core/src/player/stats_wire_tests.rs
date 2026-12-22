@@ -542,3 +542,56 @@ fn no_webtransport_or_agent_only_key_is_ever_posted() {
         assert!(!key.starts_with("abr_"), "{key} is an agent key");
     }
 }
+
+#[test]
+fn webrtc_play_stats_with_playback_and_rtp_drops_post_no_frames_dropped_key() {
+    use crate::media_candidate::{MeasurementSource, MetricSample};
+    use crate::stream_health::{browser_stats_metrics, StreamHealthAggregator};
+
+    let mut agg = StreamHealthAggregator::new();
+    let sample_json = serde_json::json!({
+        "seconds": 2.0,
+        "frames": 100,
+        "decoded": 100,
+        "presented": 50,
+        "presentedRatio": 0.5,
+        "framesReceived": 105,
+        "framesDropped": 5,
+        "playbackTotalFrames": 100,
+        "playbackDroppedFrames": 50,
+        "intervalMs": 40.0,
+        "kbps": 8_000.0,
+        "decodeMs": 4.0,
+        "lost": 0
+    });
+    let at_ns: u64 = 3_000_000_000;
+    let metrics: Vec<MetricSample> = browser_stats_metrics(&sample_json)
+        .into_iter()
+        .map(|(name, value, before)| MetricSample {
+            name,
+            source: MeasurementSource::CandidateInternal,
+            observed_at_ns: at_ns.saturating_sub(u64::try_from(before.as_nanos()).unwrap_or(0)),
+            value,
+        })
+        .collect();
+    agg.ingest(&metrics);
+    let summary = agg.summarize(Some(16.67));
+    assert_eq!(summary.stale_drops, 0);
+    assert_eq!(summary.frames_dropped_total, None);
+
+    let (inputs, telemetry) = health_snapshot(&summary, Some(16.67), Some("video/H264"));
+    let item = project_health_sample(
+        &HealthSample {
+            observed_at_unix_ms: 1_735_689_600_000,
+            inputs,
+            telemetry,
+        },
+        Some("dev-key-1".into()),
+    );
+    let body = serde_json::to_value(StatsRequest::native(vec![item])).unwrap();
+    let posted = body["samples"][0]["metrics"].as_object().unwrap();
+    assert!(
+        !posted.contains_key("frames_dropped"),
+        "WebRTC /play stats post must not carry frames_dropped, got {posted:?}"
+    );
+}
