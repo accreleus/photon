@@ -33,9 +33,61 @@
 //!   newest sample wins. Summing a cumulative counter would multiply it by the tick count.
 
 use std::collections::VecDeque;
+use std::time::Duration;
 
 use crate::health::{classify, ClientHealth, HealthInputs, HealthResult};
 use crate::media_candidate::{MeasurementSource, MetricName, MetricSample};
+
+/// Convert one `media.js` / `wt.js` stats report JSON object into `(metric, value, age)` tuples
+/// for [`StreamHealthAggregator`]. Shared with `shells/photon-web` so the stats-wire tests cover
+/// the exact browser mapping.
+pub fn browser_stats_metrics(stats: &serde_json::Value) -> Vec<(MetricName, f64, Duration)> {
+    let number = |key: &str| stats.get(key).and_then(serde_json::Value::as_f64);
+    let span = number("seconds")
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .map_or(Duration::ZERO, |s| Duration::from_secs_f64(s.min(10.0)));
+    let mut out = Vec::new();
+    // One sample per decoded frame, spread evenly over the interval: core reads the stream's rate
+    // from how many fall in its newest second.
+    let frames = number("decoded")
+        .or_else(|| number("frames"))
+        .unwrap_or(0.0)
+        .clamp(0.0, 1000.0) as u32;
+    for index in 0..frames {
+        out.push((
+            MetricName::FramesDecoded,
+            1.0,
+            span.mul_f64(f64::from(frames - index) / f64::from(frames)),
+        ));
+    }
+    // One sample per presented frame (rVFC / canvas draw), spread evenly over the interval so
+    // core computes presented fps and the presented/decoded ratio alongside decoded fps.
+    let presented = number("presented").unwrap_or(0.0).clamp(0.0, 1000.0) as u32;
+    for index in 0..presented {
+        out.push((
+            MetricName::FramesPresented,
+            1.0,
+            span.mul_f64(f64::from(presented - index) / f64::from(presented)),
+        ));
+    }
+    // The presented frames' interval (`requestVideoFrameCallback`), what the HUD's cadence shows.
+    if let Some(interval) = number("intervalMs").filter(|ms| ms.is_finite() && *ms > 0.0) {
+        out.push((MetricName::PresentIntervalMs, interval, Duration::ZERO));
+    }
+    // `playbackDroppedFrames` and inbound-rtp `framesDropped` (pre-decode drops) stay local to
+    // `media.js` and never feed `StaleFrameDrops` / `frames_dropped_total`, so WebRTC `/play`
+    // keeps its stats wire and HUD stale-drops figure unchanged.
+    if let Some(kbps) = number("kbps").filter(|kbps| kbps.is_finite() && *kbps >= 0.0) {
+        out.push((MetricName::ReceivedBitrateKbps, kbps, Duration::ZERO));
+    }
+    if let Some(decode) = number("decodeMs").filter(|ms| ms.is_finite() && *ms >= 0.0) {
+        out.push((MetricName::DecodeMs, decode, Duration::ZERO));
+    }
+    if let Some(lost) = number("lost").filter(|lost| *lost > 0.0) {
+        out.push((MetricName::PacketsLost, lost, Duration::ZERO));
+    }
+    out
+}
 
 /// How much history the summary reflects. Long enough that a 1 Hz gauge lands in it several times
 /// over, short enough that the HUD tracks what is happening now rather than the whole session.
