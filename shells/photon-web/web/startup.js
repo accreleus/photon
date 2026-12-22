@@ -8,6 +8,137 @@ export const WORKER_ERROR_CHANNEL = "photon-worker-error";
 /** How long `/play` waits for `photon:ready` before falling back to the classic view. */
 export const STARTUP_TIMEOUT_MS = 20_000;
 
+/** How long a runtime failure of this build (`kind: "build"`) keeps the classic view. */
+export const BUILD_FAILURE_MS = 24 * 60 * 60 * 1000;
+
+const DEFAULT_CLASSIC_KEY = "quasar.play.classic";
+
+function writeClassicFlag(store, reason, kind, build, now, key) {
+  try {
+    store?.setItem?.(key, JSON.stringify({
+      reason, kind, build, at: new Date(now).toISOString(),
+    }));
+  } catch {
+    // Storage refused (private mode): the fallback still happens, just not sticky.
+  }
+}
+
+/** Remember a person's explicit choice of the classic view (`kind: "choice"`). */
+export function rememberClassicChoice(
+  store,
+  reason,
+  build,
+  now = Date.now(),
+  key = DEFAULT_CLASSIC_KEY,
+) {
+  writeClassicFlag(store, reason, "choice", build, now, key);
+}
+
+/** Remember a runtime failure of this build (`kind: "build"`), cleared on a new build or after
+ *  [BUILD_FAILURE_MS]. Never used for a failed capability/renderer probe. */
+export function rememberBuildFailure(
+  store,
+  reason,
+  build,
+  now = Date.now(),
+  key = DEFAULT_CLASSIC_KEY,
+) {
+  writeClassicFlag(store, reason, "build", build, now, key);
+}
+
+/**
+ * Check whether the page should go straight to the classic view before probing.
+ *
+ * Only an explicit user choice (`kind: "choice"`) or an active same-build crash marker
+ * (`kind: "build"`, within [BUILD_FAILURE_MS]) redirects. Earlier builds wrote `kind: "browser"`
+ * (or a plain non-JSON string) on a failed renderer probe; any such legacy entry is ignored and
+ * removed so it never traps a browser that can now run the player.
+ */
+export function checkClassicFlag(
+  store,
+  {
+    params = null,
+    build = "",
+    now = Date.now(),
+    fixture = false,
+    buildFailureMs = BUILD_FAILURE_MS,
+    key = DEFAULT_CLASSIC_KEY,
+  } = {},
+) {
+  if (params?.get("classic") === "0") {
+    try { store?.removeItem?.(key); } catch { /* nothing stored */ }
+  } else if (params?.get("classic") === "1") {
+    rememberClassicChoice(store, "asked for", build, now, key);
+  }
+  let raw = null;
+  try { raw = store?.getItem?.(key) ?? null; } catch { /* storage refused */ }
+  if (!raw) return false;
+
+  let flag = null;
+  try { flag = JSON.parse(raw); } catch { /* legacy plain string */ }
+
+  if (flag?.kind === "choice") {
+    return !fixture;
+  }
+  if (flag?.kind === "build") {
+    const age = now - Date.parse(flag.at ?? "");
+    if (flag.build === build && age >= 0 && age < buildFailureMs) {
+      return !fixture;
+    }
+  }
+  // Expired build marker, or an old automatic `kind: "browser"` / plain flag from earlier builds:
+  // clear it so this load re-probes cleanly.
+  try { store?.removeItem?.(key); } catch { /* nothing stored */ }
+  return false;
+}
+
+/** Which backend gpui_web will get: a real WebGPU adapter, else WebGL2, else none. */
+export async function probeRenderer(env = globalThis) {
+  if (typeof env.WebAssembly !== "object") return null;
+  if (env.navigator?.gpu) {
+    try {
+      const adapter = await env.navigator.gpu.requestAdapter();
+      if (adapter) return "webgpu";
+    } catch {
+      // Fall through to WebGL2.
+    }
+  }
+  try {
+    const gl = env.document?.createElement?.("canvas")?.getContext?.("webgl2");
+    if (gl) {
+      gl.getExtension?.("WEBGL_lose_context")?.loseContext?.();
+      return "webgl2";
+    }
+  } catch {
+    // No WebGL2 either.
+  }
+  return null;
+}
+
+/**
+ * Decide whether to honour an explicit classic preference, run the GPU view, or fall back for
+ * this visit only (never persisting classic on a failed probe).
+ */
+export async function decideRenderer({
+  store,
+  params = null,
+  build = "",
+  now = Date.now(),
+  fixture = false,
+  env = globalThis,
+  probe = () => probeRenderer(env),
+  key = DEFAULT_CLASSIC_KEY,
+} = {}) {
+  if (checkClassicFlag(store, { params, build, now, fixture, key })) {
+    return { action: "classic", reason: "chosen", renderer: null };
+  }
+  const renderer = await probe();
+  if (!renderer) {
+    return { action: "fallback", reason: "no WebGPU or WebGL2", renderer: null };
+  }
+  return { action: "gpu", reason: null, renderer };
+}
+
 /**
  * Verify cross-origin isolation and `SharedArrayBuffer` before downloading the threaded wasm
  * bundle. Returns `{ reason, sticky }` when startup cannot proceed, or `null` when ready.
