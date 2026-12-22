@@ -619,17 +619,24 @@ pub fn home_page(input: &HomeInput<'_>) -> Home {
                 }
             }
             if let Some((at, rail)) = held_highlights {
-                let elsewhere: std::collections::HashSet<Uuid> = home
+                let elsewhere: HashSet<Uuid> = home
                     .rails
                     .iter()
                     .flat_map(|other| other.tiles.iter().map(|tile| tile.app_id))
                     .collect();
-                // The stage features the first tile; every other one must be reachable.
+                // The stage features one title: a live session's (it replaces the stage below,
+                // whatever the highlights say) or else the first tile. Every other highlighted
+                // title must be reachable from Home. A loading rail has no tiles, so it covers
+                // nothing: the rail is drawn while history loads and may go once it covers all.
+                let staged = input
+                    .live
+                    .map(|live| live.app_id)
+                    .filter(|app| by_id.contains_key(app))
+                    .or_else(|| rail.tiles.first().map(|tile| tile.app_id));
                 if rail
                     .tiles
                     .iter()
-                    .skip(1)
-                    .any(|tile| !elsewhere.contains(&tile.app_id))
+                    .any(|tile| Some(tile.app_id) != staged && !elsewhere.contains(&tile.app_id))
                 {
                     home.rails.insert(at, rail);
                 }

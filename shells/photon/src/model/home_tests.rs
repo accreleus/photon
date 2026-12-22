@@ -1477,6 +1477,30 @@ fn server_layout_leading_highlights_keeps_show_rail_only_while_every_title_stays
     );
     assert_eq!(home.rails.len(), 1, "favourites is empty, so only the rail");
 
+    // A live session on title 2 takes the stage (not the rail's first card). Keep playing covers
+    // 2 and 3, so title 1 would be on neither the stage nor a rail: the rail is drawn.
+    let live = LiveSession {
+        session_id: Uuid::from_u128(78),
+        app_id: fake_id(2),
+        started_at_unix_ms: Some(NOW_MS - HOUR),
+    };
+    let home = page_with_layout(
+        &library,
+        Highlights::Ready(&highlights),
+        &covering,
+        &layout,
+        &HashMap::new(),
+        Some(live),
+    );
+    let HeroPanel::Featured(featured) = &home.hero else {
+        panic!("a live session takes the stage: {:?}", home.hero);
+    };
+    assert_eq!(featured.app_id, fake_id(2));
+    assert!(
+        rail(&home, RailKind::Highlights).is_some(),
+        "title 1 must stay reachable when the live session holds the stage"
+    );
+
     // Live card on the same small library: show_rail keeps the rail as a one-press resume.
     let mut live = highlight(1, HighlightReason::Live);
     live.session_id = Some(Uuid::from_u128(77));
