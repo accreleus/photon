@@ -6,7 +6,10 @@ import {
   checkIsolation,
   watchWorkers,
   startWatchdog,
+  rememberClassicChoice,
+  decideRenderer,
 } from "./startup.js";
+import { CLASSIC_KEY } from "./routes.js";
 
 test("checkIsolation rejects missing crossOriginIsolated or SharedArrayBuffer on threaded builds", () => {
   assert.deepEqual(
@@ -135,4 +138,89 @@ test("startWatchdog pauses while the document is hidden and resumes when visible
   assert.deepEqual(timeouts, ["startup timed out after 5 s"]);
   assert.equal(listeners.size, 0, "visibility listener removed after firing");
   cancel();
+});
+
+function memoryStore(entries = {}) {
+  const map = new Map(Object.entries(entries));
+  return {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+    removeItem: (k) => map.delete(k),
+  };
+}
+
+test("a failed renderer probe falls back without persisting classic", async () => {
+  const store = memoryStore();
+  const result = await decideRenderer({
+    store,
+    params: new URLSearchParams(),
+    build: "/play/assets/photon-a.js",
+    probe: async () => null,
+  });
+  assert.equal(result.action, "fallback");
+  assert.equal(store.getItem(CLASSIC_KEY), null, "failed probe must not write classic key");
+
+  // A later load with a working probe renders the GPU view.
+  const retry = await decideRenderer({
+    store,
+    params: new URLSearchParams(),
+    build: "/play/assets/photon-a.js",
+    probe: async () => "webgpu",
+  });
+  assert.equal(retry.action, "gpu");
+  assert.equal(retry.renderer, "webgpu");
+});
+
+test("an old failed-probe key from an earlier build does not trap a working GPU load", async () => {
+  for (const legacy of [
+    JSON.stringify({
+      reason: "no WebGPU or WebGL2",
+      kind: "browser",
+      build: "/play/assets/photon-old.js",
+      at: "2026-12-01T00:00:00.000Z",
+    }),
+    "1",
+  ]) {
+    const store = memoryStore({ [CLASSIC_KEY]: legacy });
+    const result = await decideRenderer({
+      store,
+      params: new URLSearchParams(),
+      build: "/play/assets/photon-new.js",
+      probe: async () => "webgpu",
+    });
+    assert.equal(result.action, "gpu", `legacy key ${legacy} must be ignored`);
+    assert.equal(result.renderer, "webgpu");
+    assert.equal(store.getItem(CLASSIC_KEY), null, "stale browser key is cleared");
+  }
+});
+
+test("an explicit classic choice is remembered until ?classic=0 clears it", async () => {
+  const store = memoryStore();
+  rememberClassicChoice(store, "chosen", "/play/assets/photon-a.js", Date.parse("2026-12-22T00:00:00Z"));
+  const stored = JSON.parse(store.getItem(CLASSIC_KEY));
+  assert.equal(stored.kind, "choice");
+
+  let probed = false;
+  const chosen = await decideRenderer({
+    store,
+    params: new URLSearchParams(),
+    build: "/play/assets/photon-b.js",
+    probe: async () => {
+      probed = true;
+      return "webgpu";
+    },
+  });
+  assert.equal(chosen.action, "classic");
+  assert.equal(probed, false, "explicit choice skips probing");
+
+  // `?classic=0` clears the explicit choice and re-probes.
+  const cleared = await decideRenderer({
+    store,
+    params: new URLSearchParams("classic=0"),
+    build: "/play/assets/photon-b.js",
+    probe: async () => "webgpu",
+  });
+  assert.equal(cleared.action, "gpu");
+  assert.equal(cleared.renderer, "webgpu");
+  assert.equal(store.getItem(CLASSIC_KEY), null);
 });
