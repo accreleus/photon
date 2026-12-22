@@ -42,6 +42,7 @@ struct Counts {
     submit_address: Rc<Cell<u32>>,
     sign_in: Rc<Cell<u32>>,
     back: Rc<Cell<u32>>,
+    form_back: Rc<Cell<u32>>,
     trust: Rc<Cell<u32>>,
     quit: Rc<Cell<u32>>,
     remember: Rc<Cell<u32>>,
@@ -50,6 +51,11 @@ struct Counts {
     couch_leave: Rc<Cell<u32>>,
     couch_stay: Rc<Cell<u32>>,
     described_save: Rc<Cell<u32>>,
+    password_submit: Rc<Cell<u32>>,
+    rename_save: Rc<Cell<u32>>,
+    address_edits: Rc<RefCell<Vec<String>>>,
+    email_edits: Rc<RefCell<Vec<String>>>,
+    password_edits: Rc<RefCell<Vec<String>>>,
     account_field_edits: Rc<RefCell<Vec<(String, String)>>>,
 }
 
@@ -85,7 +91,17 @@ fn rig(screen: Screen) -> Rig {
             actions.submit_address = count(&c.submit_address);
             actions.sign_in = count(&c.sign_in);
             actions.back = count(&c.back);
+            actions.form_back = count(&c.form_back);
             actions.cancel_remove = count(&c.cancel_remove);
+            let record = |list: &Rc<RefCell<Vec<String>>>| {
+                let list = Rc::clone(list);
+                Rc::new(move |text: &str, _: &mut Window, _: &mut App| {
+                    list.borrow_mut().push(text.to_owned());
+                })
+            };
+            actions.address_changed = record(&c.address_edits);
+            actions.email_changed = record(&c.email_edits);
+            actions.password_changed = record(&c.password_edits);
             // The dialogs' and forms' buttons are kit buttons: a press reaches the model as its
             // element id, counted here as the callback it stands for.
             let pressed = c.clone();
@@ -101,6 +117,8 @@ fn rig(screen: Screen) -> Rig {
                     photon::elements::COUCH_LEAVE => &pressed.couch_leave,
                     photon::elements::COUCH_STAY => &pressed.couch_stay,
                     DESCRIBED_LANGUAGE_SAVE => &pressed.described_save,
+                    photon::model::account::PASSWORD_SUBMIT => &pressed.password_submit,
+                    photon::model::account::RENAME_SAVE => &pressed.rename_save,
                     _ => return,
                 };
                 cell.set(cell.get() + 1);
@@ -541,6 +559,247 @@ fn described_text_save_button_saves() {
     );
 }
 
+fn account_password_screen() -> Screen {
+    photon::fixtures::all()
+        .into_iter()
+        .find(|fixture| fixture.name == "account-password")
+        .expect("account-password fixture")
+        .screen
+}
+
+fn account_rename_screen() -> Screen {
+    use photon::model::account::{
+        Btn, ButtonKind, Dialog, Field, RENAME_CANCEL, RENAME_FIELD, RENAME_SAVE,
+    };
+    let mut screen = photon::fixtures::all()
+        .into_iter()
+        .find(|f| f.name == "account-devices")
+        .expect("account-devices fixture")
+        .screen;
+    let Screen::Frame(frame) = &mut screen else {
+        unreachable!()
+    };
+    let photon::screens::Page::Account(account) = &mut frame.page else {
+        unreachable!()
+    };
+    let btn = |id: &str, label: &str, kind| Btn {
+        id: id.into(),
+        label: label.into(),
+        kind,
+        enabled: true,
+        action: None,
+        words: quasar_client_core::ui::LabelContext::Default,
+        row: None,
+    };
+    account.dialog = Some(Dialog {
+        title: "Rename device".into(),
+        body: Vec::new(),
+        field: Some(Field {
+            id: RENAME_FIELD.into(),
+            label: "Device name".into(),
+            placeholder: "Living room".into(),
+            text: "Old".into(),
+            secret: None,
+            enabled: true,
+            submit: None,
+        }),
+        list: Vec::new(),
+        buttons: vec![
+            btn(RENAME_CANCEL, "Cancel", ButtonKind::Quiet),
+            btn(RENAME_SAVE, "Save", ButtonKind::Primary),
+        ],
+        focus: RENAME_FIELD.into(),
+    });
+    screen
+}
+
+fn disabled_described_text_screen() -> Screen {
+    let mut screen = described_text_screen();
+    let Screen::Frame(frame) = &mut screen else {
+        unreachable!()
+    };
+    let photon::screens::Page::Account(account) = &mut frame.page else {
+        unreachable!()
+    };
+    for block in &mut account.card.blocks {
+        if let photon::model::account::Block::Field { field, .. } = block {
+            if field.id == DESCRIBED_LANGUAGE {
+                field.enabled = false;
+            }
+        }
+    }
+    screen
+}
+
+/// Site pin (`screens::text_input`): typing into the add-server and sign-in fields flows into
+/// their text callbacks, and Escape neither clears (`ClearSearch` is not attached) nor backs out.
+fn form_fields_emit_text_changes_and_escape_does_not_clear_or_back() {
+    let mut rig = rig(entry());
+    let address = rig.focus.address.clone();
+    rig.focus(&address);
+    rig.press("h i");
+    assert_eq!(
+        rig.counts.address_edits.borrow().last().map(String::as_str),
+        Some("hi")
+    );
+    let before = rig.counts.address_edits.borrow().len();
+    rig.press("escape");
+    assert_eq!(
+        rig.counts.address_edits.borrow().len(),
+        before,
+        "Escape must not clear address"
+    );
+    assert_eq!(
+        rig.counts.form_back.get(),
+        0,
+        "Escape in address must not back out"
+    );
+
+    let mut rig = self::rig(sign_in());
+    let (email, password) = (rig.focus.email.clone(), rig.focus.password.clone());
+    rig.focus(&email);
+    rig.press("a b");
+    assert_eq!(
+        rig.counts.email_edits.borrow().last().map(String::as_str),
+        Some("ab")
+    );
+    let before = rig.counts.email_edits.borrow().len();
+    rig.press("escape");
+    assert_eq!(rig.counts.email_edits.borrow().len(), before);
+    assert_eq!(rig.counts.form_back.get(), 0);
+
+    rig.focus(&password);
+    rig.press("x y");
+    assert_eq!(
+        rig.counts
+            .password_edits
+            .borrow()
+            .last()
+            .map(String::as_str),
+        Some("xy")
+    );
+    let before = rig.counts.password_edits.borrow().len();
+    rig.press("escape");
+    assert_eq!(rig.counts.password_edits.borrow().len(), before);
+    assert_eq!(rig.counts.form_back.get(), 0);
+}
+
+/// Site pin (`account_view::field_view`, described text): Escape clears via `PhotonText`
+/// `ClearSearch` without saving, and Shift-Tab moves focus out without saving.
+fn described_text_escape_clears_and_shift_tab_moves_without_saving() {
+    let mut rig = rig(described_text_screen());
+    let field = rig.button(DESCRIBED_LANGUAGE);
+    rig.focus(&field);
+    rig.press("f r");
+    rig.press("escape");
+    assert_eq!(
+        rig.counts.account_field_edits.borrow().last(),
+        Some(&(DESCRIBED_LANGUAGE.to_owned(), String::new())),
+        "Escape clears described text field via ClearSearch"
+    );
+    assert_eq!(rig.counts.described_save.get(), 0);
+    rig.focus(&field);
+    rig.press("shift-tab");
+    assert!(
+        !rig.focused(&field),
+        "Shift-Tab moves focus out of described text field"
+    );
+    assert_eq!(rig.counts.described_save.get(), 0);
+}
+
+/// Site pin (`account_view::field_view`, password & rename fields): Tab stays on the field
+/// (`tab_moves = field.submit.is_some()`), Enter does not submit, typing flows to `account_field`,
+/// and Escape clears via `ClearSearch`.
+fn account_non_described_fields_keep_tab_do_not_submit_and_clear_on_escape() {
+    let mut rig = rig(account_password_screen());
+    let current = rig.button(photon::model::account::PASSWORD_CURRENT);
+    rig.focus(&current);
+    rig.press("a b");
+    assert_eq!(
+        rig.counts.account_field_edits.borrow().last(),
+        Some(&(
+            photon::model::account::PASSWORD_CURRENT.to_owned(),
+            "ab".to_owned()
+        ))
+    );
+    rig.press("tab");
+    assert!(
+        rig.focused(&current),
+        "Tab must stay on Account password field"
+    );
+    rig.press("enter");
+    assert_eq!(
+        rig.counts.password_submit.get(),
+        0,
+        "Enter must not submit password"
+    );
+    rig.focus(&current);
+    rig.press("escape");
+    assert_eq!(
+        rig.counts.account_field_edits.borrow().last(),
+        Some(&(
+            photon::model::account::PASSWORD_CURRENT.to_owned(),
+            String::new()
+        ))
+    );
+
+    let mut rig = self::rig(account_rename_screen());
+    let rename = rig.button(photon::model::account::RENAME_FIELD);
+    rig.focus(&rename);
+    rig.press("x");
+    assert!(rig
+        .counts
+        .account_field_edits
+        .borrow()
+        .iter()
+        .any(|(id, _)| id == photon::model::account::RENAME_FIELD));
+    rig.press("tab");
+    assert!(
+        rig.focused(&rename),
+        "Tab must stay on Account rename field"
+    );
+    rig.press("enter");
+    assert_eq!(
+        rig.counts.rename_save.get(),
+        0,
+        "Enter must not submit rename"
+    );
+    rig.focus(&rename);
+    rig.press("escape");
+    assert_eq!(
+        rig.counts.account_field_edits.borrow().last(),
+        Some(&(
+            photon::model::account::RENAME_FIELD.to_owned(),
+            String::new()
+        ))
+    );
+}
+
+/// Site pin (`account_view::field_view`, disabled described text): marks `AriaState::Disabled`
+/// and suppresses Enter submit.
+fn disabled_described_text_field_does_not_submit_on_enter() {
+    let mut rig = rig(disabled_described_text_screen());
+    let disabled = rig.cx.update(|app| {
+        app.global::<gpui_ui_kit::AccessibilityTree>()
+            .nodes_in_order()
+            .into_iter()
+            .find(|n| matches!(&n.element_id, gpui::ElementId::Name(id) if id.as_ref() == DESCRIBED_LANGUAGE))
+            .is_some_and(|n| n.props.states.contains(&gpui_ui_kit::AriaState::Disabled))
+    });
+    assert!(
+        disabled,
+        "disabled described text field must mark AriaState::Disabled"
+    );
+    let field = rig.button(DESCRIBED_LANGUAGE);
+    rig.focus(&field);
+    rig.press("enter");
+    assert_eq!(
+        rig.counts.described_save.get(),
+        0,
+        "Enter on disabled field must not save"
+    );
+}
+
 fn couch_leave_screen() -> Screen {
     photon::fixtures::all()
         .into_iter()
@@ -663,6 +922,22 @@ const CASES: &[(&str, fn())] = &[
     (
         "described_text_save_button_saves",
         described_text_save_button_saves,
+    ),
+    (
+        "form_fields_emit_text_changes_and_escape_does_not_clear_or_back",
+        form_fields_emit_text_changes_and_escape_does_not_clear_or_back,
+    ),
+    (
+        "described_text_escape_clears_and_shift_tab_moves_without_saving",
+        described_text_escape_clears_and_shift_tab_moves_without_saving,
+    ),
+    (
+        "account_non_described_fields_keep_tab_do_not_submit_and_clear_on_escape",
+        account_non_described_fields_keep_tab_do_not_submit_and_clear_on_escape,
+    ),
+    (
+        "disabled_described_text_field_does_not_submit_on_enter",
+        disabled_described_text_field_does_not_submit_on_enter,
     ),
 ];
 

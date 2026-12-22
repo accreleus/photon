@@ -2000,6 +2000,240 @@ impl gpui::RenderOnce for Dialog {
     }
 }
 
+// --- field ---------------------------------------------------------------------------------------
+
+/// Semantic content kind of a [`Field`]: sets its native accessibility role (macOS `AXTextField`,
+/// `EmailInput`, `UrlInput`, or `AXSecureTextField` / `PasswordInput` when [`Field::password`] is
+/// set) so password managers and assistive technology identify form fields.
+pub use gpui_ui_kit::InputKind as FieldKind;
+
+/// How Tab / Shift-Tab behaves when a [`Field`] has focus.
+///
+/// Every field is focusable (`tab_stop(true)` on its focus handle). This controls only whether
+/// the field's own wrapper intercepts Tab to advance focus:
+/// - [`FieldTab::PassThrough`]: do not handle Tab on the field wrapper (used when an enclosing
+///   `FocusTrap` or `PhotonPalette` owns Tab, or on fields where Tab does nothing such as Account
+///   password change and device rename).
+/// - [`FieldTab::Window`]: Tab / Shift-Tab moves through window Tab order (`focus_next` /
+///   `focus_prev`), as on Account's described text settings.
+/// - [`FieldTab::Cycle`]: Tab / Shift-Tab wraps through a modal dialog's control ids via
+///   `Button::focus_handle_for`.
+#[derive(Debug, Clone, Default)]
+pub enum FieldTab {
+    #[default]
+    PassThrough,
+    Window,
+    Cycle(Rc<Vec<String>>),
+}
+
+/// The one single-line text field across Photon: wraps `gpui_ui_kit::Input` with design-token
+/// surface/text/border/placeholder colours, platform Ctrl+A policy (`CTRL_SELECTS_ALL`), focus
+/// handle wiring, accessibility name/role/kind, optional visible label above the field, optional
+/// `PhotonText` / `ClearSearch` Escape-clear context, optional Tab advancement ([`FieldTab`]), and
+/// optional Enter-only `PhotonForm` `Submit` (never `Input::on_change`, which also fires on
+/// focus-out and outside mouse-down).
+pub struct Field {
+    id: SharedString,
+    value: SharedString,
+    placeholder: SharedString,
+    label: Option<SharedString>,
+    focus_handle: Option<gpui::FocusHandle>,
+    kind: FieldKind,
+    password: bool,
+    enabled: bool,
+    clear_on_escape: bool,
+    tab: FieldTab,
+    on_change: super::TextCb,
+    on_submit: Option<Cb>,
+}
+
+/// Construct a [`Field`] with its element `id`, current `value`, `placeholder`, and live
+/// `on_change` callback (invoked on every keystroke via `Input::on_text_change`, never on blur).
+pub fn field(
+    id: impl Into<SharedString>,
+    value: impl Into<SharedString>,
+    placeholder: impl Into<SharedString>,
+    on_change: super::TextCb,
+) -> Field {
+    Field {
+        id: id.into(),
+        value: value.into(),
+        placeholder: placeholder.into(),
+        label: None,
+        focus_handle: None,
+        kind: FieldKind::Text,
+        password: false,
+        enabled: true,
+        clear_on_escape: false,
+        tab: FieldTab::PassThrough,
+        on_change,
+        on_submit: None,
+    }
+}
+
+impl Field {
+    /// Draw a visible `T_SM` label above the input (`S1` gap) and use it as the accessible name.
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    /// Use an explicit focus handle (e.g. `ui.focus.address`/`email`/`password` owned by a form's
+    /// `FocusTrap`); otherwise the kit allocates `Button::focus_handle_for(id, cx).tab_stop(true)`.
+    pub fn focus_handle(mut self, handle: gpui::FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
+        self
+    }
+
+    /// Semantic content kind (`Text`, `Email`, `Url`) for native AX / password-manager autofill.
+    pub fn kind(mut self, kind: FieldKind) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    /// Mask the field as a secure password input (`AXSecureTextField` / `PasswordInput`).
+    pub fn password(mut self, password: bool) -> Self {
+        self.password = password;
+        self
+    }
+
+    /// Whether the field accepts edits and Enter submission.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// Attach `PhotonText` so Left/Right arrows stay in the field for caret movement inside
+    /// `PhotonFrame` and Escape dispatches `ClearSearch` (calling `on_change("")`).
+    pub fn clear_on_escape(mut self, clear: bool) -> Self {
+        self.clear_on_escape = clear;
+        self
+    }
+
+    /// Control whether Tab / Shift-Tab advances focus from this field ([`FieldTab`]).
+    pub fn tab(mut self, tab: FieldTab) -> Self {
+        self.tab = tab;
+        self
+    }
+
+    /// Submit on Enter only via `PhotonForm`'s `Submit` key-context action (suppressed when
+    /// disabled; never wired to `Input::on_change`, so blur, Tab and outside clicks never submit).
+    pub fn on_submit(mut self, submit: Cb) -> Self {
+        self.on_submit = Some(submit);
+        self
+    }
+
+    /// Build the field element, ready to place or size (e.g. `.flex_1().min_w(...)`).
+    pub fn build(self, cx: &mut App) -> gpui::Div {
+        use gpui_ui_kit::{Button, Input};
+
+        let handle = self
+            .focus_handle
+            .unwrap_or_else(|| Button::focus_handle_for(self.id.clone(), cx).tab_stop(true));
+        let aria_label = self
+            .label
+            .clone()
+            .unwrap_or_else(|| self.placeholder.clone());
+        let changed = Rc::clone(&self.on_change);
+        let input = Input::new(self.id.clone())
+            .focus_handle(handle)
+            .value(self.value)
+            .placeholder(self.placeholder)
+            .aria_label(aria_label)
+            .kind(self.kind)
+            .password(self.password)
+            .disabled(!self.enabled)
+            .bg_color(color(tokens::SURF_CANVAS))
+            .text_color(color(tokens::TEXT))
+            .border_color(color(tokens::LINE_2))
+            .placeholder_color(color(tokens::TEXT_3))
+            .select_all_on_ctrl(super::CTRL_SELECTS_ALL)
+            .on_text_change(move |text, window, cx| changed(text, window, cx));
+
+        let needs_wrap = self.clear_on_escape
+            || !matches!(self.tab, FieldTab::PassThrough)
+            || self.on_submit.as_ref().is_some_and(|_| self.enabled);
+
+        let build_wrap = |input: Input| {
+            let mut wrap = gpui::div();
+            if self.clear_on_escape {
+                let clear = Rc::clone(&self.on_change);
+                wrap = wrap
+                    .key_context(super::TEXT_CONTEXT)
+                    .on_action(move |_: &super::ClearSearch, window, cx| clear("", window, cx));
+            }
+            if !matches!(self.tab, FieldTab::PassThrough) {
+                let tab_id = self.id.clone();
+                let tab = self.tab;
+                // `gpui_ui_kit::Input` lets Tab bubble so the host advances focus (as
+                // `kit::pressable` does for every other control on the card / modal dialog).
+                wrap = wrap.on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
+                    if event.keystroke.key.as_str() != "tab" {
+                        return;
+                    }
+                    match &tab {
+                        FieldTab::Window => {
+                            if event.keystroke.modifiers.shift {
+                                window.focus_prev(cx);
+                            } else {
+                                window.focus_next(cx);
+                            }
+                        }
+                        FieldTab::Cycle(cycle) => {
+                            let at = cycle
+                                .iter()
+                                .position(|other| other.as_str() == tab_id.as_ref())
+                                .unwrap_or(0);
+                            let count = cycle.len().max(1);
+                            let next = if event.keystroke.modifiers.shift {
+                                (at + count - 1) % count
+                            } else {
+                                (at + 1) % count
+                            };
+                            if let Some(next) = cycle.get(next) {
+                                let handle =
+                                    Button::focus_handle_for(SharedString::from(next.clone()), cx);
+                                window.focus(&handle, cx);
+                            }
+                        }
+                        FieldTab::PassThrough => return,
+                    }
+                    cx.stop_propagation();
+                });
+            }
+            wrap = wrap.child(input);
+            // Enter-only submit (`PhotonForm`'s `Submit` key-context pattern): never wire the kit
+            // Input's `on_change`, which also fires on focus-out and outside mouse-down
+            // (`third_party/gpui_ui_kit/src/input.rs` `commit_edit`).
+            if let Some(submit) = self.on_submit.filter(|_| self.enabled) {
+                wrap = gpui::div()
+                    .key_context(super::FORM_CONTEXT)
+                    .on_action(move |_: &super::Submit, window, cx| submit(window, cx))
+                    .child(wrap);
+            }
+            wrap
+        };
+
+        match self.label {
+            Some(label) => {
+                let container = gpui::div().flex().flex_col().gap(len(tokens::S1)).child(
+                    gpui::div()
+                        .text_size(text_len(tokens::T_SM))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(color(tokens::TEXT_2))
+                        .child(label),
+                );
+                if needs_wrap {
+                    container.child(build_wrap(input))
+                } else {
+                    container.child(input)
+                }
+            }
+            None => build_wrap(input),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

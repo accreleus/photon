@@ -942,8 +942,8 @@ mod palette_rig {
         }
     }
 
-    /// A model signed in to the fake server, on the frame, with the palette open.
-    fn model_with_palette() -> AppModel {
+    /// A model signed in to the fake server, on the frame.
+    pub fn signed_in_model() -> AppModel {
         let mut model = AppModel::new(
             Platform {
                 host: Rc::new(InlineHost),
@@ -970,12 +970,22 @@ mod palette_rig {
         model.password_changed("correct horse");
         model.sign_in();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !matches!(model.screen(), Screen::Frame(_)) {
+        while !matches!(
+            model.screen(),
+            Screen::Frame(ref frame)
+                if matches!(&frame.page, screens::Page::Home(home) if home.has_foot())
+        ) {
             assert!(std::time::Instant::now() < deadline, "timed out signing in");
             model.drain();
             model.tick();
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+        model
+    }
+
+    /// A model signed in to the fake server, on the frame, with the palette open.
+    fn model_with_palette() -> AppModel {
+        let mut model = signed_in_model();
         model.palette_command(PaletteCommand::Open);
         assert!(model.palette_visible());
         model
@@ -1274,6 +1284,161 @@ fn palette_escape_fallback_drops_with_its_view() {
     );
 }
 
+/// Site pin (`library_view::search_field` and `library_view::palette`): typing into
+/// `LIBRARY_SEARCH` flows through the real view and `AppModel` to filter the Search page's items,
+/// and Escape clears the filter back; typing into `PALETTE_SEARCH` flows through the real view
+/// and `AppModel` to filter the palette's results, and Escape closes the palette (via
+/// `PhotonPalette`) rather than clearing via `ClearSearch`.
+fn search_queries_flow_into_library_and_palette_filters() {
+    use photon::model::library::PaletteCommand;
+    use photon::model::AppModel;
+    use photon::view::{self, ModelView};
+
+    struct LiveView {
+        model: AppModel,
+        focus: Focus,
+    }
+    impl ModelView for LiveView {
+        fn model(&mut self) -> &mut AppModel {
+            &mut self.model
+        }
+        fn focus(&self) -> Option<&Focus> {
+            Some(&self.focus)
+        }
+    }
+    impl Render for LiveView {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            photon::theme::forget_placed();
+            let screen = Rc::new(self.model.screen());
+            let ui = Ui {
+                actions: view::actions(&self.model, &screen, cx),
+                focus: self.focus.clone(),
+                chrome: screens::Chrome::macos(),
+                form: self.model.form(),
+                ring: screens::Ring::none(),
+                art: Default::default(),
+                keyboard: self.model.keyboard_view(),
+            };
+            screens::render(&screen, &ui, cx)
+        }
+    }
+
+    let model = palette_rig::signed_in_model();
+    let mut cx = palette_rig::app();
+    let entity: Rc<RefCell<Option<gpui::Entity<LiveView>>>> = Default::default();
+    let slot = Rc::clone(&entity);
+    let window: AnyWindowHandle = cx
+        .open_window(size(px(1120.0), px(700.0)), move |_, app: &mut App| {
+            let focus = Focus::new(app);
+            let view = app.new(|_| LiveView { model, focus });
+            *slot.borrow_mut() = Some(view.clone());
+            view
+        })
+        .unwrap()
+        .into();
+    let view = entity.borrow().clone().unwrap();
+
+    let press = |cx: &mut HeadlessAppContext, keys: &str| {
+        for key in keys.split(' ') {
+            palette_rig::press(cx, window, key);
+        }
+    };
+    let focus_id = |cx: &mut HeadlessAppContext, id: &'static str| {
+        cx.update_window(window, |_, window, app| {
+            let handle = Button::focus_handle_for(SharedString::from(id), app);
+            window.focus(&handle, app);
+        })
+        .unwrap();
+        palette_rig::draw(cx, window);
+    };
+
+    // 1. Search page (`LIBRARY_SEARCH`): typing filters items; Escape clears the filter.
+    cx.update(|app| {
+        view.update(app, |view, cx| {
+            assert!(view.model.navigate(Route::Search));
+            cx.notify();
+        });
+    });
+    palette_rig::draw(&mut cx, window);
+    let all_count = cx.update(|app| {
+        view.read(app)
+            .model
+            .screen()
+            .library()
+            .expect("search page")
+            .items
+            .len()
+    });
+    assert!(all_count > 1, "fixture library should have multiple games");
+
+    focus_id(&mut cx, elements::LIBRARY_SEARCH);
+    press(&mut cx, "r a l l y");
+    let (query, names): (String, Vec<String>) = cx.update(|app| {
+        let screen = view.read(app).model.screen();
+        let lib = screen.library().expect("search page");
+        (
+            lib.query.clone(),
+            lib.items.iter().map(|i| i.name.clone()).collect(),
+        )
+    });
+    assert_eq!(query, "rally", "LIBRARY_SEARCH updates query in model");
+    assert_eq!(
+        names,
+        vec!["Rally Forever"],
+        "LIBRARY_SEARCH query filters the library items"
+    );
+    press(&mut cx, "escape");
+    let (cleared_query, restored_count) = cx.update(|app| {
+        let screen = view.read(app).model.screen();
+        let lib = screen.library().expect("search page");
+        (lib.query.clone(), lib.items.len())
+    });
+    assert_eq!(cleared_query, "", "Escape clears LIBRARY_SEARCH");
+    assert_eq!(
+        restored_count, all_count,
+        "clearing LIBRARY_SEARCH restores all library items"
+    );
+
+    // 2. Command palette (`PALETTE_SEARCH`): typing filters palette rows; Escape closes palette.
+    cx.update(|app| {
+        view.update(app, |view, cx| {
+            view.model.palette_command(PaletteCommand::Open);
+            assert!(view.model.palette_open());
+            cx.notify();
+        });
+    });
+    palette_rig::draw(&mut cx, window);
+    focus_id(&mut cx, elements::PALETTE_SEARCH);
+    press(&mut cx, "r a l l y");
+    let (pal_query, pal_labels): (String, Vec<String>) = cx.update(|app| {
+        let Screen::Frame(frame) = view.read(app).model.screen() else {
+            panic!("expected frame");
+        };
+        let palette = frame.palette.expect("palette open");
+        let labels = palette
+            .groups
+            .iter()
+            .flat_map(|g| g.items.iter().map(|i| i.label.clone()))
+            .collect();
+        (palette.query, labels)
+    });
+    assert_eq!(pal_query, "rally", "PALETTE_SEARCH updates query in model");
+    assert!(
+        pal_labels.iter().any(|l| l == "Rally Forever"),
+        "PALETTE_SEARCH includes matching game: {pal_labels:?}"
+    );
+    assert!(
+        !pal_labels.iter().any(|l| l == "Orbital Garden"),
+        "PALETTE_SEARCH filters out non-matching games: {pal_labels:?}"
+    );
+    press(&mut cx, "escape");
+    let still_open = cx.update(|app| view.read(app).model.palette_open());
+    assert!(
+        !still_open,
+        "Escape in PALETTE_SEARCH closes the palette rather than clearing via ClearSearch"
+    );
+}
+
 const CASES: &[(&str, fn())] = &[
     (
         "escape_with_nothing_focused_closes_visible_palette_and_consumes_key",
@@ -1334,6 +1499,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "tab_walks_on_into_the_open_account_menu",
         tab_walks_on_into_the_open_account_menu,
+    ),
+    (
+        "search_queries_flow_into_library_and_palette_filters",
+        search_queries_flow_into_library_and_palette_filters,
     ),
 ];
 

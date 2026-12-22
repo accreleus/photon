@@ -418,6 +418,21 @@ fn raw_toolkit_button(_: &str, code: &[u8]) -> Vec<(usize, String)> {
     found
 }
 
+/// (file, function) pairs that construct a platform game-input `Input::new(..)` rather than
+/// `gpui_ui_kit::Input`.
+const GAME_INPUT_HOSTS: &[(&str, &str)] = &[("app.rs", "new"), ("linux_app.rs", "new")];
+
+fn raw_toolkit_input(_: &str, code: &[u8]) -> Vec<(usize, String)> {
+    let mut found = Vec::new();
+    for at in word(code, "Input") {
+        let after = at + "Input".len();
+        if code[after..].starts_with(b"::new(") {
+            found.push((at, "Input::new(..)".to_owned()));
+        }
+    }
+    found
+}
+
 fn src() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
 }
@@ -530,6 +545,19 @@ fn views_do_not_construct_raw_toolkit_buttons() {
     );
 }
 
+#[test]
+fn views_do_not_construct_raw_toolkit_inputs() {
+    let hits = scan(&src(), &raw_toolkit_input);
+    let hits = hits.into_iter().filter(|h| h.file != "kit.rs").collect();
+    in_functions(
+        &hits,
+        &pairs(GAME_INPUT_HOSTS),
+        "a view constructs a raw gpui_ui_kit::Input",
+        "Draw single-line text fields through `kit::field` so tokens, focus, key contexts and \
+         accessibility stay in one place.",
+    );
+}
+
 /// `NoticeTone::Danger` is caught however a view imports or aliases it, and another enum's
 /// `Danger` variant is not.
 #[test]
@@ -572,11 +600,12 @@ fn view() {
     let h = "End session";
     let i = "Revoke";
     let j = gpui_ui_kit::Button::new("x", "Close");
-    // Role::X DANGER NoticeTone::Danger notice_palette rgb(1) "End session" "Revoke" Button::new("x", "y")
+    let k = gpui_ui_kit::Input::new("y");
+    // Role::X DANGER NoticeTone::Danger notice_palette rgb(1) "End session" "Revoke" Button::new("x", "y") Input::new("y")
 }
 fn typed() -> gpui::Rgba { x }
 #[cfg(test)]
-mod tests { fn t() { let _ = Role::X; rgb(1); let _ = Button::new("a", "b"); } }
+mod tests { fn t() { let _ = Role::X; rgb(1); let _ = Button::new("a", "b"); let _ = Input::new("a"); } }
 "##;
     let mut code = code_only(sample);
     blank_test_mods(&mut code);
@@ -605,4 +634,5 @@ mod tests { fn t() { let _ = Role::X; rgb(1); let _ = Button::new("a", "b"); } }
         names(raw_toolkit_button(sample, &code)),
         ["Button::new(..)"]
     );
+    assert_eq!(names(raw_toolkit_input(sample, &code)), ["Input::new(..)"]);
 }
