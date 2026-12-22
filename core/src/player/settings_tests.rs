@@ -1009,7 +1009,7 @@ fn values_over_the_match_cap_are_left_to_the_server_and_matching_stays_bounded()
 
     // The seat's slowest patterns that still fit the compiled-size budget, at the cap.
     let mut compiled = 0;
-    for raw in ["(a|aa)+.{2000}", "(.*){200}", "((a|b)*a){100}"] {
+    for raw in ["(a|aa)+.{1300}", "(.*){200}", "((a|b)*a){100}"] {
         let Some(pat) = SettingsPattern::compile(raw) else {
             continue; // over the size budget: absent, nothing to match
         };
