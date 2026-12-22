@@ -1254,6 +1254,44 @@ fn play_time_after_rejoin_counts_from_session_start() {
     assert_eq!(summary.figures()[0].value, "3m 00s");
 }
 
+/// A Continue playing press is a resume (`Life::begin_resume`), so a session first seen in
+/// `Launching` with `progress.resumed` counts its play time from the server's `started_at`, not
+/// from the attach.
+#[test]
+fn play_time_after_a_continue_playing_press_counts_from_session_start() {
+    use crate::model::platform::Clock as _;
+    let store = Store::new();
+    let attach_at = FixedClock.unix_ms();
+    let started_at = attach_at - 150_000;
+    let mut state = home_state(&NAMES);
+    let mut record = live_record(3);
+    record.started_at_unix_ms = Some(started_at);
+    state.resumable_sessions = vec![record];
+    let (mut rig, runtime) = playing_home_rig(&store, state);
+    rig.model.activate(elements::HOME_HERO_LAUNCH).unwrap();
+    assert_eq!(count_dispatched(&runtime, "ReattachTo"), 1);
+    rig.model.tick();
+
+    let mut resuming = session_state(3, PlaybackPhase::Launching);
+    let session = resuming.session.as_mut().unwrap();
+    session.progress.resumed = true;
+    session.started_at_unix_ms = Some(started_at);
+    runtime.publish(resuming.clone());
+    rig.model.tick();
+    let session = resuming.session.as_mut().unwrap();
+    session.phase = PlaybackPhase::Playing;
+    runtime.publish(resuming);
+    rig.model.tick();
+    rig.clock.advance(Duration::from_secs(30));
+    rig.model.tick();
+    assert!(rig.model.end_session());
+    runtime.publish(session_state(3, PlaybackPhase::Stopped));
+    rig.model.tick();
+    let summary = rig.model.summary().expect("end summary recorded");
+    assert_eq!(summary.play_ms, 180_000);
+    assert_eq!(summary.figures()[0].value, "3m 00s");
+}
+
 /// The end summary reports presented fps (and presented/decoded ratio) next to decoded fps.
 #[test]
 fn end_summary_carries_presented_fps_next_to_decoded_fps() {

@@ -269,6 +269,34 @@ fn fresh_launch_play_time_uses_attach_duration_even_when_client_clock_is_ahead()
 }
 
 #[test]
+fn fresh_launch_first_seen_playing_uses_attach_duration_not_started_at() {
+    // `begin_launch`, then the first observation is already `Playing` with a server
+    // `started_at` an hour behind the client's clock: without the fresh-launch gate the tracker
+    // would take it for a rejoin and count the hour.
+    let mut life = Life::default();
+    life.begin_launch();
+    let server_started_at: i64 = 1_800_000_000_000;
+    let mut session = active_session(Uuid::from_u128(7));
+    session.started_at_unix_ms = Some(server_started_at);
+    life.tracker
+        .observe(Some(&session), Some(60.0), Some(10.0), 1_000);
+
+    let end_monotonic = 1_000 + 300_000;
+    let client_end_unix = server_started_at + 3_600_000;
+    let summary = life
+        .tracker
+        .summary_at(
+            "Rally Forever".into(),
+            ENDED_BY_YOU,
+            end_monotonic,
+            Some(client_end_unix),
+        )
+        .expect("summary recorded");
+    assert_eq!(summary.play_ms, 300_000);
+    assert_eq!(summary.figures()[0].value, "5m 00s");
+}
+
+#[test]
 fn rejoin_play_time_caps_ahead_client_clock_at_24_hours() {
     let mut tracker = Tracker::default();
     let server_started_at: i64 = 1_800_000_000_000;
