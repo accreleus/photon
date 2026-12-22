@@ -149,3 +149,62 @@ test("a takeover stops without falling back and reports its close code", async (
   assert.deepEqual(fallBacks, []);
   assert.ok(events.some((e) => e[0] === "close" && e[1] === 4410));
 });
+
+test("sample emits decoded, presented and presentedRatio alongside frames and intervalMs", async (t) => {
+  let wtStats = { bytes: 0, nacks: 0, datagrams: 0, rttMs: 12 };
+  const g = {
+    ...glue(),
+    photon_wt_stats: () => JSON.stringify(wtStats),
+  };
+  const { s, events } = session(t, g);
+  connections.at(-1).up();
+  await settle();
+  globalThis.photonWt.configured(
+    7,
+    JSON.stringify({
+      config_id: 0,
+      video: { codec: "h264", description_b64: "AWQAKv/hAAA=", width: 64, height: 64, fps: 60 },
+      audio: null,
+    }),
+  );
+
+  let counters = { framesDecoded: 0, presented: 0, decodeMsTotal: 0 };
+  s.media.counters = () => counters;
+
+  let nowMs = 1_000;
+  const origNow = performance.now.bind(performance);
+  performance.now = () => nowMs;
+  t.after(() => { performance.now = origNow; });
+
+  // Baseline sample.
+  s.sample();
+  events.length = 0;
+
+  // 2 s later: 100 decoded, 50 presented -> presentedRatio 0.5.
+  nowMs = 3_000;
+  counters = { framesDecoded: 100, presented: 50, decodeMsTotal: 400 };
+  wtStats = { bytes: 250_000, nacks: 2, datagrams: 200, rttMs: 12 };
+  s.sample();
+
+  const statsEvents = events.filter((e) => e[0] === "stats");
+  assert.equal(statsEvents.length, 1);
+  const stats = statsEvents[0][1];
+  assert.equal(stats.seconds, 2);
+  assert.equal(stats.frames, 100);
+  assert.equal(stats.decoded, 100);
+  assert.equal(stats.presented, 50);
+  assert.equal(stats.presentedRatio, 0.5);
+  assert.equal(stats.intervalMs, 40);
+  assert.equal(stats.decodeMs, 4);
+  assert.equal(stats.lost, 2);
+
+  // Zero decoded frames -> presentedRatio is null, not NaN/Infinity.
+  events.length = 0;
+  nowMs = 4_000;
+  s.sample();
+  const quietEvents = events.filter((e) => e[0] === "stats");
+  assert.equal(quietEvents.length, 1);
+  assert.equal(quietEvents[0][1].decoded, 0);
+  assert.equal(quietEvents[0][1].presented, 0);
+  assert.equal(quietEvents[0][1].presentedRatio, null);
+});
