@@ -1388,7 +1388,7 @@ pub fn alerts(
     let dismissable = form != crate::device::Form::Tv;
     let mut out = Vec::new();
     match session.phase {
-        PlaybackPhase::HostLost | PlaybackPhase::Failover => out.push(Alert {
+        PlaybackPhase::HostLost => out.push(Alert {
             kind: AlertKind::Server,
             tone: Tone::Critical,
             title: "The host stopped responding".into(),

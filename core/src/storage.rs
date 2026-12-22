@@ -51,15 +51,12 @@
 //!   server *rejects* is deleted, but only if the vault still holds that very record; one that
 //!   could not be tried (no network, server down) is kept.
 //! - **Writes are ordered** ([`Storage::begin_sign_out`]): every vault write or delete for a
-//!   server happens under one writer lock, with a re-check. A sign-in is kept only if no sign-out,
-//!   removal or change of origin was asked for since it began, and no attempt that began after it
+//!   server happens under one writer lock, with a re-check. A sign-in is kept only if no sign-out
+//!   or removal was asked for since it began, and no attempt that began after it
 //!   has stored a sign-in or is a typed sign-in the person completed (newest begun wins: a typed
 //!   sign-in is the person's newest intent even when nothing could be stored for it); a keep
 //!   counts only when something was stored; a sign-out removes only what was stored when the
 //!   person asked, never a sign-in kept after that.
-//! - **Address change** ([`Storage::change_address`]): a different origin (scheme, host, port)
-//!   loses the token, saved password, pin and acknowledgement before the address moves; the same
-//!   origin keeps them (`ServerAddressChange.swift`).
 //! - **Remove** ([`Storage::remove`]): every vault item of the server goes with it.
 //! - **Sign out** ([`Storage::sign_out`]): the token and the saved password go
 //!   (`AppState.swift` `logout`, lines 911-913). Durably, in this order: the server's token in the
@@ -728,14 +725,6 @@ impl std::fmt::Display for SignOutError {
 }
 
 impl std::error::Error for SignOutError {}
-
-/// What [`Storage::change_address`] did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AddressChanged {
-    pub url: String,
-    /// The origin changed, so the token, saved password, pin and acknowledgement were deleted.
-    pub secrets_cleared: bool,
-}
 
 /// What [`Storage::keep_sign_in`] did: whether anything was stored (a keep was counted), and
 /// what the person should be told.
@@ -2144,59 +2133,6 @@ impl<V: SecretVault, S: ListStore> Storage<V, S> {
         written?;
         vault.map_err(Into::into)
     }
-
-    // --- rule c: address change ----------------------------------------------------------------
-
-    /// Move a saved server to `new_address`.
-    ///
-    /// Everything stored for a server was issued for, or granted to, one origin. When the origin
-    /// changes the token, saved password, pin and acknowledgement are deleted first, and the
-    /// address moves only if every delete succeeded (`ServerAddressChange.swift`); a sign-in in
-    /// flight for the old origin is not kept. All of it under the writer lock, which every vault
-    /// write for a server takes, so no sign-in can be filed between the deletes and the move.
-    /// The same origin, spelt differently, keeps them. One entry per origin: an origin another
-    /// listed entry already has is refused with [`StorageError::AlreadySaved`] (that entry's id)
-    /// before anything is deleted.
-    pub fn change_address(
-        &self,
-        id: ServerId,
-        new_address: &str,
-    ) -> Result<AddressChanged, StorageError> {
-        let writing = self.writing();
-        let old = self.server(id).ok_or(StorageError::UnknownServer)?;
-        // Normalise only: whether an `http://` address may be used is the acknowledgement's
-        // question, asked separately.
-        let url = crate::server_url::connect_candidates(new_address, true)
-            .map_err(|error| StorageError::InvalidAddress(error.to_string()))?
-            .into_iter()
-            .next()
-            .ok_or_else(|| StorageError::InvalidAddress("no address".into()))?;
-        let taken = self
-            .list()
-            .iter()
-            .find(|server| {
-                server.id != id && normalised_origin(&server.url).as_deref() == Some(url.as_str())
-            })
-            .map(|server| server.id);
-        if let Some(other) = taken {
-            return Err(StorageError::AlreadySaved(other));
-        }
-        let secrets_cleared = changes_origin(&old.url, &url);
-        if secrets_cleared {
-            self.bump_forgets(id);
-            self.delete_all(id)?;
-        }
-        let ((), written) = self.edit_list(&writing, |servers| {
-            if let Some(server) = servers.iter_mut().find(|server| server.id == id) {
-                server.url.clone_from(&url);
-            }
-        });
-        written?;
-        Ok(AddressChanged {
-            url,
-            secrets_cleared,
-        })
-    }
 }
 
 /// The servers in a stored list and the entries set aside (one entry per origin: a later entry
@@ -2260,18 +2196,6 @@ fn describe_set_aside(set_aside: &[SavedServer]) -> Option<String> {
             "that entry"
         },
     ))
-}
-
-/// Whether two base URLs name different origins (scheme, host, port; default ports filled in).
-/// Anything that does not parse counts as different, so an unreadable address keeps no secrets.
-pub fn changes_origin(old: &str, new: &str) -> bool {
-    match (url::Url::parse(old), url::Url::parse(new)) {
-        (Ok(a), Ok(b)) => {
-            let (a, b) = (a.origin(), b.origin());
-            !(a.is_tuple() && a == b)
-        }
-        _ => true,
-    }
 }
 
 #[cfg(test)]

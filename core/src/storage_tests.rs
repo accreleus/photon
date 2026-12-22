@@ -702,83 +702,6 @@ fn rule_b_only_an_authentication_problem_counts_as_a_rejection() {
     }
 }
 
-// --- rule c: address change --------------------------------------------------------------------
-
-#[test]
-fn rule_c_a_new_origin_wipes_the_token_password_pin_and_acknowledgement() {
-    let rig = rig();
-    let trust = StoredTrust {
-        leaf_sha256: Some(PIN),
-        lan_http_acknowledged: true,
-    };
-    let id = rig.saved("https://quasar.example:8443", trust, true);
-    for kind in ServerSecret::ALL {
-        assert!(rig.item(id, kind), "{kind:?} stored before the change");
-    }
-    let changed = rig
-        .storage
-        .change_address(id, "https://other.example:8443")
-        .unwrap();
-    assert!(changed.secrets_cleared);
-    for kind in ServerSecret::ALL {
-        assert!(!rig.item(id, kind), "{kind:?} survived a new origin");
-    }
-    assert_eq!(
-        rig.storage.server(id).unwrap().url,
-        "https://other.example:8443"
-    );
-}
-
-#[test]
-fn rule_c_a_new_port_or_scheme_is_a_new_origin() {
-    assert!(changes_origin(
-        "https://quasar.example:8443",
-        "https://quasar.example:9443"
-    ));
-    assert!(changes_origin(
-        "https://quasar.example",
-        "http://quasar.example"
-    ));
-    assert!(changes_origin("https://quasar.example", "not a url"));
-    assert!(!changes_origin(
-        "https://quasar.example",
-        "https://QUASAR.example:443"
-    ));
-}
-
-#[test]
-fn rule_c_the_same_origin_spelt_differently_keeps_everything() {
-    let rig = rig();
-    let id = rig.saved("https://quasar.example:8443", pinned(), true);
-    let changed = rig
-        .storage
-        .change_address(id, "HTTPS://Quasar.Example:8443/")
-        .unwrap();
-    assert!(!changed.secrets_cleared);
-    for kind in [
-        ServerSecret::SessionToken,
-        ServerSecret::SavedPassword,
-        ServerSecret::CertificatePin,
-    ] {
-        assert!(rig.item(id, kind), "{kind:?}");
-    }
-}
-
-#[test]
-fn rule_c_a_failed_wipe_leaves_the_address_unchanged() {
-    let rig = rig();
-    let id = rig.saved("https://quasar.example:8443", pinned(), true);
-    rig.vault.refuse_delete("pin");
-    assert!(rig
-        .storage
-        .change_address(id, "https://other.example")
-        .is_err());
-    assert_eq!(
-        rig.storage.server(id).unwrap().url,
-        "https://quasar.example:8443"
-    );
-}
-
 // --- rule d: remove ----------------------------------------------------------------------------
 
 #[test]
@@ -3217,29 +3140,4 @@ fn cap_an_add_at_the_cap_is_refused_before_the_password_is_posted() {
     let reopened = Storage::open(Arc::clone(&rig.vault), Arc::clone(&rig.store));
     assert_eq!(reopened.load_problem(), None);
     assert_eq!(reopened.servers().len(), MAX_SERVERS);
-}
-
-/// #337 (8): moving a server onto an origin another entry has is refused, whatever the spelling,
-/// and nothing of either server is deleted or moved. Its own origin, respelt, is still fine.
-#[test]
-fn same_origin_an_address_change_onto_another_entrys_origin_is_refused() {
-    let rig = rig();
-    let a = rig.saved("https://quasar.example:8443", pinned(), true);
-    let b = rig.saved("https://media.example", everything(), true);
-    assert_eq!(
-        rig.storage
-            .change_address(b, "HTTPS://Quasar.example:8443/"),
-        Err(StorageError::AlreadySaved(a))
-    );
-    assert_eq!(rig.storage.server(b).unwrap().url, "https://media.example");
-    for kind in ServerSecret::ALL {
-        assert!(rig.item(b, kind), "{kind:?} of the moved server deleted");
-        if kind != ServerSecret::LanHttpAcknowledgement {
-            assert!(rig.item(a, kind), "{kind:?} of the other server deleted");
-        }
-    }
-    assert!(rig
-        .storage
-        .change_address(a, "quasar.example:8443")
-        .is_ok_and(|changed| !changed.secrets_cleared));
 }

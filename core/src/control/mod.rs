@@ -41,7 +41,7 @@
 //! rejected the login fields with `400 "malformed JSON body"`. That is a *strictly older* server
 //! than the pinned contract, and both fields are declared optional in `protocol/openapi.yaml` at
 //! the pin, so the handshake is safe against every server this build claims to support.
-//! [`ClientConfig::with_version_handshake`] still exists to turn it off for such a legacy server.
+//! [`ClientConfig::send_version_handshake`] can still be set to `false` for such a legacy server.
 //!
 //! Version skew in the other direction is `426 client_too_old`, mapped to
 //! [`ApiError::ClientTooOld`] with the server-supplied `min_client_version` /
@@ -412,19 +412,6 @@ impl ClientConfig {
     pub fn new() -> Self {
         ClientConfig::default()
     }
-
-    /// Set whether the P9-01 login handshake fields and the `X-Quasar-Client-Version` header are
-    /// sent.
-    pub fn with_version_handshake(mut self, on: bool) -> Self {
-        self.send_version_handshake = on;
-        self
-    }
-
-    /// Set the device key sent as `device_key` at login.
-    pub fn with_device_key(mut self, device_key: impl Into<String>) -> Self {
-        self.device_key = Some(device_key.into());
-        self
-    }
 }
 
 /// The control-plane client. Generic over the [`HttpTransport`] so production code injects a
@@ -441,19 +428,9 @@ pub struct Client<T: HttpTransport> {
     /// Whether the base URL may carry a password ([`CredentialTransport`]). Required at
     /// construction, so there is no client that has not been told.
     credential_transport: CredentialTransport,
-    /// Stats samples this client dropped before sending (over the request byte bound, or not
-    /// serializable); a diagnostics counter, read with [`Client::stats_samples_dropped`].
-    stats_samples_dropped: std::sync::atomic::AtomicU64,
 }
 
 impl<T: HttpTransport> Client<T> {
-    /// How many stats samples were dropped client-side so far (see
-    /// [`StatsRequest::into_bounded`]). Monotonic for the life of the client.
-    pub fn stats_samples_dropped(&self) -> u64 {
-        self.stats_samples_dropped
-            .load(std::sync::atomic::Ordering::Relaxed)
-    }
-
     /// Build a client over `transport` with `config`.
     ///
     /// `credential_transport` is required: it is what [`CredentialTransport::from_base_url`] made
@@ -472,24 +449,12 @@ impl<T: HttpTransport> Client<T> {
             access_token: None,
             token_expires_at: None,
             credential_transport,
-            stats_samples_dropped: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
     /// [`HttpTransport::set_request_limit`] on this client's transport.
     pub fn set_request_limit(&self, limit: Option<crate::timing::Duration>) {
         self.transport.set_request_limit(limit);
-    }
-
-    /// Replace the credential decision, when the shell's stored server address changes under a
-    /// live client.
-    pub fn set_credential_transport(&mut self, credential_transport: CredentialTransport) {
-        self.credential_transport = credential_transport;
-    }
-
-    /// Whether this client will send a credential route at all.
-    pub fn credential_transport(&self) -> CredentialTransport {
-        self.credential_transport
     }
 
     /// Adopt a bearer token that was minted elsewhere.
@@ -937,8 +902,6 @@ impl<T: HttpTransport> Client<T> {
         let path = format!("/v1/sessions/{session_id}/stats");
         let bounded = batch.clone().into_bounded();
         if bounded.dropped > 0 {
-            self.stats_samples_dropped
-                .fetch_add(bounded.dropped as u64, std::sync::atomic::Ordering::Relaxed);
             crate::log_line!(
                 "photon: dropped {} stats sample(s) over the {} byte request bound",
                 bounded.dropped,
@@ -1369,7 +1332,10 @@ mod tests {
         // POL-21 groundwork: native profile lift needs the token bound to a device whose
         // capability probe the server can find.
         let mock = MockTransport::new(vec![login_resp()]);
-        let cfg = ClientConfig::new().with_device_key("photon-macos-abc123");
+        let cfg = ClientConfig {
+            device_key: Some("photon-macos-abc123".into()),
+            ..ClientConfig::new()
+        };
         let mut client = Client::new(mock, cfg, https());
         client.login("a@b.com", "pw").unwrap();
 
@@ -1381,7 +1347,10 @@ mod tests {
     fn login_with_handshake_disabled_omits_the_version_fields() {
         // The escape hatch for a pre-P9-01 server, which rejects the fields with a 400.
         let mock = MockTransport::new(vec![login_resp()]);
-        let cfg = ClientConfig::new().with_version_handshake(false);
+        let cfg = ClientConfig {
+            send_version_handshake: false,
+            ..ClientConfig::new()
+        };
         let mut client = Client::new(mock, cfg, https());
         client.login("a@b.com", "pw").unwrap();
 
@@ -1430,7 +1399,10 @@ mod tests {
         ]);
         let mut client = Client::new(
             mock,
-            ClientConfig::new().with_version_handshake(false),
+            ClientConfig {
+                send_version_handshake: false,
+                ..ClientConfig::new()
+            },
             https(),
         );
         client.login("a@b.com", "pw").unwrap();
@@ -2843,24 +2815,6 @@ mod tests {
     }
 
     #[test]
-    fn set_credential_transport_takes_effect_on_the_next_request() {
-        let mut client = plain_client();
-        assert!(client.login("a@b.com", "pw").is_err());
-        assert!(client.transport.requests.borrow().is_empty());
-
-        client.set_credential_transport(https());
-        client.login("a@b.com", "pw").unwrap();
-        assert_eq!(client.transport.requests.borrow().len(), 1);
-
-        client.set_credential_transport(CredentialTransport::from_base_url("http://nas.lan"));
-        assert!(matches!(
-            client.change_password("old", "new-strong-pw"),
-            Err(ApiError::HttpsRequired { .. })
-        ));
-        assert_eq!(client.transport.requests.borrow().len(), 1);
-    }
-
-    #[test]
     fn the_guard_matches_every_spelling_of_a_credential_route() {
         for spelling in [
             "/v1/auth/login",
@@ -2949,7 +2903,10 @@ mod tests {
     fn every_request_names_a_relative_path_so_only_the_configured_instance_is_reachable() {
         let mut client = Client::new(
             MockTransport::new(vec![login_resp()]),
-            ClientConfig::new().with_device_key("device-1"),
+            ClientConfig {
+                device_key: Some("device-1".into()),
+                ..ClientConfig::new()
+            },
             https(),
         );
         client.login("a@b.com", "pw").unwrap();
@@ -3027,7 +2984,10 @@ mod tests {
         responses.extend((0..32).map(|_| gate()));
         let mut client = Client::new(
             MockTransport::new(responses),
-            ClientConfig::new().with_device_key("device-1"),
+            ClientConfig {
+                device_key: Some("device-1".into()),
+                ..ClientConfig::new()
+            },
             https(),
         );
         client.login("a@b.com", "pw").unwrap();
@@ -3385,18 +3345,6 @@ mod tests {
             .filter(|r| r.path.ends_with("/stats"))
             .count();
         assert_eq!(posted, 1, "every later chunk would meet the same 404");
-    }
-
-    #[test]
-    fn dropped_stats_samples_are_counted_for_the_caller() {
-        let mock = MockTransport::new(vec![login_resp(), ok(202, Value::Null)]);
-        let mut client = Client::new(mock, ClientConfig::new(), https());
-        client.login("a@b.com", "pw").unwrap();
-        let mut huge = sample(1, 60.0);
-        huge.client_health_reason = Some("x".repeat(40_000));
-        let batch = StatsRequest::native(vec![huge, sample(2, 60.0)]);
-        client.post_session_stats(SESSION_ID, &batch).unwrap();
-        assert_eq!(client.stats_samples_dropped(), 1);
     }
 
     #[test]

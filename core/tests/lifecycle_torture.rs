@@ -101,7 +101,6 @@ enum Step {
     /// A monotonic clock reading, including ones that go backwards.
     Synchronize(u64),
     ReportHealth,
-    ObserveRoundTrip,
     AttachSurface(u32),
     ReconfigureSurface(u32),
     PresentTick,
@@ -144,7 +143,7 @@ const CLOCK_JUMPS: [i64; 8] = [1, 16, 250, 1_000, 30_000, 400_000, -5_000, 0];
 fn generate(rng: &mut Rng, steps: usize) -> Vec<Step> {
     let mut clock: i64 = 0;
     (0..steps)
-        .map(|_| match rng.below(32) {
+        .map(|_| match rng.below(31) {
             0 => Step::Launch,
             1 => Step::Cancel,
             2 => Step::Stop,
@@ -162,32 +161,31 @@ fn generate(rng: &mut Rng, steps: usize) -> Vec<Step> {
                 Step::Synchronize(clock as u64)
             }
             11 => Step::ReportHealth,
-            12 => Step::ObserveRoundTrip,
-            13 => Step::AttachSurface(rng.below(4) as u32),
-            14 => Step::ReconfigureSurface(rng.below(4) as u32),
-            15 => Step::PresentTick,
-            16 => Step::PeerConnected(rng.below(2) == 0),
-            27 => Step::SdpObserved(rng.below(2) == 0),
-            29 => Step::BothPeersReady,
-            17 => Step::TrackReady,
-            18 => Step::FirstFrame,
-            19 => Step::Interrupted,
-            20 => Step::Disconnected,
-            21 => Step::Recovered,
-            22 => Step::RecoveryAttempt(rng.below(4) as u32 + 1),
-            23 => Step::RecoveryExhausted,
-            24 => Step::CloseObserved(*rng.one_of(&CLOSE_CODES)),
-            25 => Step::EngineFailed,
-            26 => Step::DecodeUnsupported,
-            28 => {
+            12 => Step::AttachSurface(rng.below(4) as u32),
+            13 => Step::ReconfigureSurface(rng.below(4) as u32),
+            14 => Step::PresentTick,
+            15 => Step::PeerConnected(rng.below(2) == 0),
+            26 => Step::SdpObserved(rng.below(2) == 0),
+            28 => Step::BothPeersReady,
+            16 => Step::TrackReady,
+            17 => Step::FirstFrame,
+            18 => Step::Interrupted,
+            19 => Step::Disconnected,
+            20 => Step::Recovered,
+            21 => Step::RecoveryAttempt(rng.below(4) as u32 + 1),
+            22 => Step::RecoveryExhausted,
+            23 => Step::CloseObserved(*rng.one_of(&CLOSE_CODES)),
+            24 => Step::EngineFailed,
+            25 => Step::DecodeUnsupported,
+            27 => {
                 if rng.below(2) == 0 {
                     Step::Stopped
                 } else {
                     Step::SwapContinuous
                 }
             }
-            30 => Step::CaptureAndPress(rng.below(4) as u32),
-            31 => Step::InputFails(rng.below(2) == 0),
+            29 => Step::CaptureAndPress(rng.below(4) as u32),
+            30 => Step::InputFails(rng.below(2) == 0),
             _ => Step::PresentTick,
         })
         .collect()
@@ -407,13 +405,6 @@ impl ControlPlane for FakeControl {
         Ok(())
     }
 
-    fn set_credential_transport(
-        &mut self,
-        _transport: quasar_client_core::control::CredentialTransport,
-    ) {
-        // A scripted fake: there is no base URL and nothing reaches a wire.
-    }
-
     fn stop(&mut self, session_id: Uuid) -> Result<(), ControlFailure> {
         let mut log = self.log.lock().expect("log");
         log.stop_attempts.push(session_id);
@@ -595,7 +586,9 @@ impl Harness {
                 });
             }
             Step::FocusLost => {
-                self.player.dispatch(PlayerAction::FocusLost);
+                self.player
+                    .capture_sink()
+                    .handle(quasar_client_core::input_capture::CaptureEvent::FocusLost);
             }
             Step::PressKey(code) => {
                 let _ = self.player.send_input(&InputEvent::Key {
@@ -621,11 +614,6 @@ impl Harness {
                     observed_at_unix_ms: self.clock as i64,
                     inputs: Default::default(),
                     telemetry: StreamTelemetry::default(),
-                });
-            }
-            Step::ObserveRoundTrip => {
-                self.player.dispatch(PlayerAction::ObserveRoundTrip {
-                    round_trip_ms: (self.clock % 50) as f64,
                 });
             }
             Step::AttachSurface(generation) => {
@@ -1105,12 +1093,12 @@ fn the_generator_reaches_every_kind_of_step() {
         }
     }
     // Exact, not a floor: `>=` would keep passing if a new arm were added and never generated,
-    // which is the drift this test exists to catch. Thirty-three kinds from thirty-two generator
+    // which is the drift this test exists to catch. Thirty-two kinds from thirty-one generator
     // arms — one arm produces either `Stopped` or `SwapContinuous`.
     assert_eq!(
         seen.len(),
-        33,
-        "the generator reached {} step kinds, not the 33 it declares",
+        32,
+        "the generator reached {} step kinds, not the 32 it declares",
         seen.len()
     );
 }

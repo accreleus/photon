@@ -12,19 +12,6 @@
 //! selection (issue #219); the traits went with it; see `spike/libwebrtc-media-macos/media.rs`
 //! for the snapshot as it stood.
 
-/// The codec of a decodable stream. H.264 is the only launchable codec today
-/// (`native-client.md`: HEVC/AV1 are forward-data placeholders); declared as an enum so the
-/// decode seam is stable as later codecs land.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Codec {
-    /// H.264 / AVC — the only codec the server emits today.
-    H264,
-    /// H.265 / HEVC — placeholder (`native-client.md` `CodecFuture`).
-    Hevc,
-    /// AV1 — placeholder (the planned future rung).
-    Av1,
-}
-
 /// Errors a media engine may surface. Kept minimal and stringly at the seam — the concrete
 /// engines own their richer internal error types.
 #[derive(Debug, thiserror::Error)]
@@ -32,12 +19,6 @@ pub enum MediaError {
     /// The transport failed to set up or carry the WebRTC session.
     #[error("transport error: {0}")]
     Transport(String),
-    /// No decoder is available for the requested [`Codec`].
-    #[error("no decoder for {0:?}")]
-    UnsupportedCodec(Codec),
-    /// A decode step failed.
-    #[error("decode error: {0}")]
-    Decode(String),
     /// Presentation (surface acquire / submit) failed.
     #[error("present error: {0}")]
     Present(String),

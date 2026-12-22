@@ -221,13 +221,6 @@ impl ControlPlane for FakeControl {
         Ok(())
     }
 
-    fn set_credential_transport(
-        &mut self,
-        _transport: quasar_client_core::control::CredentialTransport,
-    ) {
-        // A scripted fake: there is no base URL and nothing reaches a wire.
-    }
-
     fn stop(&mut self, session_id: Uuid) -> Result<(), ControlFailure> {
         self.log.lock().expect("log").stops.push(session_id);
         Ok(())
@@ -417,7 +410,9 @@ fn a_fake_shell_drives_one_session_from_sign_in_to_stop() {
         "the key press should have reached the engine"
     );
 
-    player.dispatch(PlayerAction::FocusLost);
+    player
+        .capture_sink()
+        .handle(quasar_client_core::input_capture::CaptureEvent::FocusLost);
     sound(&player, "after focus loss");
     assert_eq!(
         phase(&player),

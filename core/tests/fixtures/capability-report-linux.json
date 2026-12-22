@@ -51,7 +51,7 @@
     },
     "max_decode_height": 2160,
     "metrics": {
-      "render_path": "gstreamer+nvcodec-or-va+gtk4paintablesink"
+      "render_path": "gstreamer+va+wl_subsurface-dmabuf"
     },
     "os": {
       "arch": "x86_64",

@@ -220,7 +220,6 @@ impl ControlPlane for Scripted {
         self.server().stops.push(session_id);
         Ok(())
     }
-    fn set_credential_transport(&mut self, _transport: CredentialTransport) {}
 
     fn load_account_profile(&mut self) -> Result<UserProfile, ControlFailure> {
         self.call("load_account_profile")?;

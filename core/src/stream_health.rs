@@ -135,18 +135,11 @@ impl PresentSeries {
 }
 
 /// Who measured the input round trip.
-///
-/// The two are not interchangeable: an engine measurement is the transport's own number, taken at
-/// the DataChannel between sending a ping and matching its pong. A shell measurement additionally
-/// contains however long the shell took to notice the reply and dispatch an action, so it reads
-/// high by an amount that has nothing to do with the network.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RttSource {
     /// The media engine's own `input.md` ping/pong over the input DataChannel.
     Engine,
-    /// A shell's `PlayerAction::ObserveRoundTrip`, for engines that cannot self-measure.
-    Shell,
 }
 
 impl RttSource {
@@ -154,7 +147,6 @@ impl RttSource {
     pub fn label(self) -> &'static str {
         match self {
             RttSource::Engine => "engine",
-            RttSource::Shell => "shell",
         }
     }
 }
@@ -601,10 +593,6 @@ pub struct StreamHealthAggregator {
     first_presented_ns: Option<u64>,
     /// Candidate-clock series: round trips the engine measured itself over the input channel.
     engine_rtt_ms: Series,
-    /// Policy-clock series: round trips observed through `PlayerAction::ObserveRoundTrip`, for
-    /// engines that cannot self-measure. Kept in its own ring because it is stamped on a
-    /// different clock — see the type docs.
-    shell_rtt_ms: Series,
     /// Running totals. A cumulative counter must not vanish when the 10 s window slides past its
     /// last sample -- the stats wire carries totals "since the session began", and a total that
     /// reads absent (or `0`) after a quiet stretch is a wrong total. Kept outside the rings.
@@ -614,8 +602,6 @@ pub struct StreamHealthAggregator {
     first_frame: Option<(f64, PresentSeries)>,
     /// Newest candidate-clock timestamp seen, for pruning the candidate series.
     newest_candidate_ns: u64,
-    /// Newest policy-clock timestamp seen, for pruning the round-trip series.
-    newest_policy_ns: u64,
 }
 
 /// Session-long counters and gauges, held outside the windowed rings.
@@ -776,14 +762,6 @@ impl StreamHealthAggregator {
         self.prune_candidate();
     }
 
-    /// Record one input-channel round trip, stamped on the policy heartbeat clock.
-    pub fn record_round_trip(&mut self, round_trip_ms: f64, now_monotonic_ms: u64) {
-        let at = now_monotonic_ms.saturating_mul(1_000_000);
-        self.newest_policy_ns = self.newest_policy_ns.max(at);
-        self.shell_rtt_ms.push(at, round_trip_ms);
-        self.shell_rtt_ms.prune(self.newest_policy_ns);
-    }
-
     /// Running totals are per session: a media re-attach within one session keeps them (it does
     /// not call this); a new launch resets them. `control-api.md` says "cumulative for the page
     /// view", for which the session is the native unit.
@@ -867,18 +845,10 @@ impl StreamHealthAggregator {
             (&self.present_scanout_ms, None)
         };
 
-        // The engine's own measurement wins: it is the transport's round trip, without the
-        // shell's dispatch latency folded in. The shell's is the fallback for engines that cannot
-        // self-measure, and the label says which was used.
         let rtt = self
             .engine_rtt_ms
             .percentiles()
-            .map(|p| (p.p50, RttSource::Engine))
-            .or_else(|| {
-                self.shell_rtt_ms
-                    .percentiles()
-                    .map(|p| (p.p50, RttSource::Shell))
-            });
+            .map(|p| (p.p50, RttSource::Engine));
 
         let present_interval_ms = present.percentiles();
         let present_sigma_ms = present.sigma();
@@ -1437,35 +1407,8 @@ mod tests {
     }
 
     #[test]
-    fn round_trips_are_windowed_on_the_policy_clock() {
-        // The candidate clock and the heartbeat clock are different origins; mixing them would
-        // put every round trip outside the candidate window (or inside it forever).
+    fn engine_measured_round_trips_land_in_the_summary() {
         let mut agg = StreamHealthAggregator::new();
-        agg.ingest(&[sample(MetricName::DecodeMs, 900_000, 5.0)]);
-        agg.record_round_trip(12.0, 1);
-        agg.record_round_trip(14.0, 2);
-
-        let health = agg.summarize(None);
-        assert_eq!(health.input_rtt_p50_ms, Some(13.0));
-        assert_eq!(health.input_rtt_source, Some(RttSource::Shell));
-        assert!(
-            health.decode_ms.is_some(),
-            "the candidate series is untouched"
-        );
-
-        // A round trip older than the window drops out on its own clock.
-        agg.record_round_trip(40.0, WINDOW_MS + 10);
-        assert_eq!(agg.summarize(None).input_rtt_p50_ms, Some(40.0));
-    }
-
-    #[test]
-    fn an_engine_measured_round_trip_wins_over_a_shell_measured_one() {
-        // They are not the same quantity: the shell's figure also contains however long the shell
-        // took to notice the reply and dispatch, so it reads high for reasons that have nothing to
-        // do with the network. When the engine can measure its own, that is the number to show —
-        // and the label says which one it is.
-        let mut agg = StreamHealthAggregator::new();
-        agg.record_round_trip(40.0, 1);
         agg.ingest(&[
             sourced(
                 MetricName::InputRttMs,
@@ -1488,18 +1431,7 @@ mod tests {
             health.input_rtt_source.map(RttSource::label),
             Some("engine")
         );
-    }
 
-    #[test]
-    fn a_shell_round_trip_is_the_fallback_not_the_default() {
-        // An engine that cannot self-measure still gets an Input row, labelled honestly.
-        let mut agg = StreamHealthAggregator::new();
-        agg.record_round_trip(22.0, 1);
-        let health = agg.summarize(None);
-        assert_eq!(health.input_rtt_p50_ms, Some(22.0));
-        assert_eq!(health.input_rtt_source, Some(RttSource::Shell));
-
-        // And with neither, the row is absent rather than zero.
         let empty = StreamHealthAggregator::new().summarize(None);
         assert!(empty.input_rtt_p50_ms.is_none());
         assert!(empty.input_rtt_source.is_none());
@@ -1566,8 +1498,15 @@ mod tests {
     #[test]
     fn a_reset_does_not_leak_the_previous_session() {
         let mut agg = StreamHealthAggregator::new();
-        agg.ingest(&[sample(MetricName::DecodeMs, 1, 99.0)]);
-        agg.record_round_trip(50.0, 1);
+        agg.ingest(&[
+            sample(MetricName::DecodeMs, 1, 99.0),
+            sourced(
+                MetricName::InputRttMs,
+                MeasurementSource::CandidateInternal,
+                1,
+                50.0,
+            ),
+        ]);
         agg.reset();
 
         let health = agg.summarize(None);
