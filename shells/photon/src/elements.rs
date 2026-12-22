@@ -997,11 +997,16 @@ fn bar_elements(frame: &Frame) -> Vec<Element> {
     for destination in Destination::STRIP {
         out.push(element(nav_item(destination), Button, destination.label()));
     }
-    out.push(element(FRAME_SEARCH, Button, "Search"));
+    out.push(element(FRAME_SEARCH, Button, Destination::Search.label()));
     out.push(element(
         FRAME_ACCOUNT,
         Button,
-        format!("Account: {} on {}", frame.account, frame.server),
+        format!(
+            "{}: {} on {}",
+            Destination::Account.label(),
+            frame.account,
+            frame.server
+        ),
     ));
     if frame.account_menu {
         out.push(element(FRAME_ACCOUNT_SETTINGS, Button, "Account settings"));
@@ -1041,7 +1046,7 @@ pub fn account_elements(account: &Account) -> Vec<Element> {
         out.push(element(
             crate::model::account::ACCOUNT_BACK,
             ElementKind::Button,
-            "Account",
+            Destination::Account.label(),
         ));
     }
     if !layout.shows_card() {
@@ -1337,7 +1342,11 @@ fn library_elements(library: &Library, scope: Scope) -> Vec<Element> {
     if library.search_page {
         out.push(element(LIBRARY_SEARCH, TextField, "Search your library"));
     } else {
-        out.push(element(LIBRARY_PAGE, ElementKind::Surface, "Library"));
+        out.push(element(
+            LIBRARY_PAGE,
+            ElementKind::Surface,
+            Destination::Library.label(),
+        ));
     }
     for choice in library
         .kinds

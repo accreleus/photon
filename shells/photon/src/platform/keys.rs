@@ -18,6 +18,8 @@
 
 use std::sync::OnceLock;
 
+use crate::model::nav::Destination;
+
 /// The platform a chord is mapped for. iOS and tvOS rows are for a hardware keyboard (an iPad's,
 /// or one paired with an Apple TV).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -181,13 +183,13 @@ impl Chord {
             Chord::Copy => "Copy (text field)",
             Chord::Paste => "Paste (text field)",
             Chord::SelectAll => "Select all (text field)",
-            Chord::Home => "Home",
-            Chord::Library => "Library",
+            Chord::Home => Destination::Home.label(),
+            Chord::Library => Destination::Library.label(),
             Chord::Search => "Focus search",
-            Chord::Account => "Account",
+            Chord::Account => Destination::Account.label(),
             Chord::Palette => "Open or close the palette",
             Chord::PalettePlay => "Palette: play the selected game",
-            Chord::FindGames => "Search",
+            Chord::FindGames => Destination::Search.label(),
             Chord::Back => "Back",
             Chord::Forward => "Forward",
             Chord::Settings => "Settings (Account)",
