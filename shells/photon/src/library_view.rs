@@ -1015,19 +1015,15 @@ pub fn palette(palette: &Palette, ui: &Ui, cx: &mut App) -> AnyElement {
                     .focused
                     .as_deref()
                     .is_some_and(|focused| elements::rings_for(&id, focused));
-            let body = div()
-                .px(len(tokens::S3))
-                .py(len(tokens::S2))
-                .rounded(len(tokens::R_CONTROL))
-                .flex()
-                .items_center()
-                .gap(len(tokens::S3))
-                .when(row.selected && !beamed, |row| {
-                    row.bg(color(tokens::SURF_CONTROL))
-                })
-                .hover_pointer(|style| style.bg(color(tokens::GLASS_CONTROL)))
-                // A game's 32 × 48 cover (§3.2): its art when loaded, else the placeholder.
-                .children(row.app_id.map(|app_id| {
+            let mut item = super::kit::row(row.label.clone())
+                .pressable(id)
+                .surface(super::kit::RowSurface::Glass)
+                .selected(row.selected)
+                .ring_on(beamed)
+                .truncate_title(true);
+            // A game's 32 × 48 cover (§3.2): its art when loaded, else the placeholder.
+            if let Some(app_id) = row.app_id {
+                item = item.leading(
                     div()
                         .relative()
                         .flex_none()
@@ -1044,50 +1040,45 @@ pub fn palette(palette: &Palette, ui: &Ui, cx: &mut App) -> AnyElement {
                             metrics::PALETTE_COVER_H,
                             metrics::PALETTE_COVER_GLYPH,
                             tokens::R_CONTROL,
-                        ))
-                }))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(text_len(tokens::T_BASE))
-                        .text_color(color(tokens::TEXT))
-                        .child(row.label.clone()),
-                )
-                .children(row.source.clone().map(|source| {
+                        )),
+                );
+            }
+            if let Some(source) = row.source.clone() {
+                item = item.trailing(
                     div()
                         .flex_none()
                         .text_size(text_len(tokens::T_SM))
                         .text_color(color(tokens::TEXT_3))
-                        .child(source)
-                }))
-                .children(row.meta.clone().map(|meta| {
+                        .child(source),
+                );
+            }
+            if let Some(meta) = row.meta.clone() {
+                item = item.trailing(
                     div()
                         .flex_none()
                         .text_size(text_len(tokens::T_SM))
                         .text_color(color(tokens::TEXT_3))
-                        .child(meta)
-                }))
-                // The selected game's hint key (§3.2 Palette): ⌘Return plays it.
-                .when(row.selected && row.app_id.is_some(), |body| {
-                    body.child(
-                        div()
-                            .flex_none()
-                            .text_size(len(tokens::T_XS))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(color(tokens::TEXT_2))
-                            .child(palette_play_hint()),
-                    )
-                });
-            let body = div().mx(len(tokens::S2)).flex().flex_col().child(ringed_on(
-                &id,
-                beamed,
-                tokens::R_CONTROL,
-                ui,
-                body,
-            ));
-            list = list.child(control(&id, &row.label, body, row.selected, true, ui, cx));
+                        .child(meta),
+                );
+            }
+            // The selected game's hint key (§3.2 Palette): ⌘Return plays it.
+            if row.selected && row.app_id.is_some() {
+                item = item.trailing(
+                    div()
+                        .flex_none()
+                        .text_size(len(tokens::T_XS))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(color(tokens::TEXT_2))
+                        .child(palette_play_hint()),
+                );
+            }
+            list = list.child(
+                div()
+                    .mx(len(tokens::S2))
+                    .flex()
+                    .flex_col()
+                    .child(item.build(ui, cx)),
+            );
             index += 1;
         }
     }

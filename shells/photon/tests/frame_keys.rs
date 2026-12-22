@@ -1439,6 +1439,388 @@ fn search_queries_flow_into_library_and_palette_filters() {
     );
 }
 
+fn fixture_screen(name: &str) -> Screen {
+    photon::fixtures::all()
+        .into_iter()
+        .find(|f| f.name == name)
+        .unwrap_or_else(|| panic!("missing fixture {name}"))
+        .screen
+}
+
+fn a11y_nodes(
+    cx: &mut HeadlessAppContext,
+    window: AnyWindowHandle,
+) -> Vec<gpui_ui_kit::AccessibilityNode> {
+    cx.update(|app| app.set_global(gpui_ui_kit::AccessibilityTree::new()));
+    cx.update_window(window, |_, w, app| {
+        w.refresh();
+        let _ = w.draw(app);
+    })
+    .unwrap();
+    cx.update(|app| {
+        app.global::<gpui_ui_kit::AccessibilityTree>()
+            .nodes_in_order()
+            .into_iter()
+            .cloned()
+            .collect()
+    })
+}
+
+fn assert_a11y_btn(
+    nodes: &[gpui_ui_kit::AccessibilityNode],
+    id: &str,
+    label: &str,
+    selected: bool,
+    disabled: bool,
+) {
+    use gpui_ui_kit::{AriaRole, AriaState};
+    let n = nodes
+        .iter()
+        .find(|n| matches!(&n.element_id, gpui::ElementId::Name(name) if name.as_ref() == id))
+        .unwrap_or_else(|| panic!("missing a11y node {id}"));
+    assert_eq!((n.props.role, n.label.as_ref()), (AriaRole::Button, label));
+    assert_eq!(
+        n.props.states.contains(&AriaState::Selected(true)),
+        selected
+    );
+    assert_eq!(n.props.states.contains(&AriaState::Disabled), disabled);
+}
+
+/// Site pin (`account_view::section_row` and `account_view::back_row`): element ids, a11y role/name
+/// and selected state across Split, compact List (drill), and compact Card (back row), Tab/Shift-Tab
+/// order, and Enter / Space / pointer activation (with modified Enter left unhandled).
+fn account_section_and_back_rows_pin() {
+    use photon::model::account::{AccountLayout, ACCOUNT_BACK};
+    fn layout_screen(layout: AccountLayout) -> Screen {
+        let mut s = fixture_screen("account-profile");
+        if let Screen::Frame(Frame {
+            page: Page::Account(acc),
+            ..
+        }) = &mut s
+        {
+            acc.layout = layout;
+        }
+        s
+    }
+    fn split() -> Screen {
+        fixture_screen("account-profile")
+    }
+    fn list() -> Screen {
+        layout_screen(AccountLayout::List)
+    }
+    fn card() -> Screen {
+        layout_screen(AccountLayout::Card)
+    }
+
+    // Split: section rows have button role, exact labels, selected only on Profile.
+    let mut rig = rig_on(split);
+    let nodes = a11y_nodes(&mut rig.cx, rig.window);
+    assert_a11y_btn(&nodes, "account.section.profile", "Profile", true, false);
+    assert_a11y_btn(
+        &nodes,
+        "account.section.streaming",
+        "Stream quality",
+        false,
+        false,
+    );
+    rig.focus("account.section.profile");
+    rig.press("tab");
+    assert_eq!(rig.focused().as_deref(), Some("account.section.streaming"));
+    rig.press("shift-tab");
+    assert_eq!(rig.focused().as_deref(), Some("account.section.profile"));
+    rig.focus("account.section.streaming");
+    rig.press("cmd-enter");
+    assert!(rig.seen.activated.borrow().is_empty());
+    rig.press("enter space");
+    rig.click("account.section.devices");
+    assert_eq!(
+        rig.seen.activated.borrow().as_slice(),
+        [
+            "account.section.streaming",
+            "account.section.streaming",
+            "account.section.devices"
+        ]
+    );
+
+    // Compact List (drill): no section reports Selected(true); Enter activates.
+    let mut rig = rig_on(list);
+    let nodes = a11y_nodes(&mut rig.cx, rig.window);
+    assert_a11y_btn(&nodes, "account.section.profile", "Profile", false, false);
+    rig.focus("account.section.audio");
+    rig.press("enter");
+    assert_eq!(
+        rig.seen.activated.borrow().as_slice(),
+        ["account.section.audio"]
+    );
+
+    // Compact Card: back_row carries ACCOUNT_BACK, "Back to Account", EnterPolicy::PlainOnly.
+    let mut rig = rig_on(card);
+    let nodes = a11y_nodes(&mut rig.cx, rig.window);
+    assert_a11y_btn(&nodes, ACCOUNT_BACK, "Back to Account", false, false);
+    rig.focus(ACCOUNT_BACK);
+    rig.press("cmd-enter");
+    assert!(rig.seen.activated.borrow().is_empty());
+    rig.press("enter space");
+    rig.click(ACCOUNT_BACK);
+    assert_eq!(rig.seen.activated.borrow().as_slice(), [ACCOUNT_BACK; 3]);
+    rig.focus(ACCOUNT_BACK);
+    rig.press("tab");
+    assert_ne!(rig.focused().as_deref(), Some(ACCOUNT_BACK));
+}
+
+/// Site pin (`account_view::dialog` picker list rows): a11y role/name/selected/disabled, modal
+/// Tab/Shift-Tab cycle wrapping through rows and footer button, and Enter/cmd-Enter/Space/click.
+fn account_picker_dialog_rows_pin() {
+    use photon::model::account::{Dialog, Opt, CONFIRM_CANCEL};
+    fn picker_screen() -> Screen {
+        let cancel_btn = match fixture_screen("account-signout-confirm") {
+            Screen::Frame(Frame {
+                page: Page::Account(acc),
+                ..
+            }) => acc.dialog.expect("confirm dialog").buttons[0].clone(),
+            _ => panic!("expected account-signout-confirm"),
+        };
+        let opt = |id: &str, label: &str, selected, enabled| Opt {
+            id: id.into(),
+            label: label.into(),
+            selected,
+            enabled,
+        };
+        let mut s = fixture_screen("account-region");
+        if let Screen::Frame(Frame {
+            page: Page::Account(acc),
+            ..
+        }) = &mut s
+        {
+            acc.dialog = Some(Dialog {
+                title: "Time zone".into(),
+                body: Vec::new(),
+                field: None,
+                list: vec![
+                    opt("account.pick.0", "Europe/London", true, true),
+                    opt("account.pick.1", "America/New_York", false, true),
+                    opt("account.pick.2", "Unavailable", false, false),
+                ],
+                buttons: vec![cancel_btn],
+                focus: "account.pick.0".into(),
+            });
+        }
+        s
+    }
+
+    let mut rig = rig_on(picker_screen);
+    let nodes = a11y_nodes(&mut rig.cx, rig.window);
+    assert_a11y_btn(&nodes, "account.pick.0", "Europe/London", true, false);
+    assert_a11y_btn(&nodes, "account.pick.1", "America/New_York", false, false);
+    assert_a11y_btn(&nodes, "account.pick.2", "Unavailable", false, true);
+
+    rig.focus("account.pick.0");
+    for expected in ["account.pick.1", CONFIRM_CANCEL, "account.pick.0"] {
+        rig.press("tab");
+        assert_eq!(rig.focused().as_deref(), Some(expected));
+    }
+    rig.press("shift-tab");
+    assert_eq!(rig.focused().as_deref(), Some(CONFIRM_CANCEL));
+
+    rig.focus("account.pick.1");
+    rig.press("enter cmd-enter space");
+    rig.click("account.pick.0");
+    assert_eq!(
+        rig.seen.activated.borrow().as_slice(),
+        [
+            "account.pick.1",
+            "account.pick.1",
+            "account.pick.1",
+            "account.pick.0"
+        ]
+    );
+}
+
+/// Site pin (`hud_view::info_row`): the Microphone info row is non-interactive, while its
+/// below-row `HUD_MIC_SETTINGS` button keeps its a11y role/name and activates on Enter and click.
+fn hud_info_row_pin() {
+    fn hud_mic_denied() -> Screen {
+        fixture_screen("hud-mic-denied")
+    }
+    let mut rig = rig_on(hud_mic_denied);
+    let nodes = a11y_nodes(&mut rig.cx, rig.window);
+    assert!(!nodes.iter().any(|n| n.label.as_ref() == "Microphone"));
+    assert_a11y_btn(
+        &nodes,
+        elements::HUD_MIC_SETTINGS,
+        photon::model::audio::OPEN_SETTINGS,
+        false,
+        false,
+    );
+    rig.focus(elements::HUD_MIC_SETTINGS);
+    rig.press("enter");
+    rig.click(elements::HUD_MIC_SETTINGS);
+    assert_eq!(
+        rig.seen.activated.borrow().as_slice(),
+        [elements::HUD_MIC_SETTINGS; 2]
+    );
+}
+
+/// Site pin (`library_view::palette` result rows): a11y role/name/selected, arrow navigation moves
+/// selection, Enter runs the selected row, click and Space activate exact item ids, and the beam
+/// ring follows `ring.visible && focused == PALETTE_SEARCH`.
+fn palette_result_rows_pin() {
+    use photon::model::library::PaletteCommand;
+    use photon::model::AppModel;
+    use photon::view::{self, ModelView};
+    struct LiveView {
+        model: AppModel,
+        focus: Focus,
+        ring: screens::Ring,
+    }
+    impl ModelView for LiveView {
+        fn model(&mut self) -> &mut AppModel {
+            &mut self.model
+        }
+        fn focus(&self) -> Option<&Focus> {
+            Some(&self.focus)
+        }
+    }
+    impl Render for LiveView {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            photon::theme::forget_placed();
+            let screen = Rc::new(self.model.screen());
+            let ui = Ui {
+                actions: view::actions(&self.model, &screen, cx),
+                focus: self.focus.clone(),
+                chrome: screens::Chrome::macos(),
+                form: self.model.form(),
+                ring: self.ring.clone(),
+                art: Default::default(),
+                keyboard: self.model.keyboard_view(),
+            };
+            screens::render(&screen, &ui, cx)
+        }
+    }
+
+    let mut model = palette_rig::signed_in_model();
+    model.palette_command(PaletteCommand::Open);
+    model.palette_query_changed("ra");
+    let mut cx = palette_rig::app();
+    let slot: Rc<RefCell<Option<gpui::Entity<LiveView>>>> = Default::default();
+    let s = Rc::clone(&slot);
+    let window: AnyWindowHandle = cx
+        .open_window(size(px(1120.0), px(700.0)), move |_, app: &mut App| {
+            let focus = Focus::new(app);
+            let ring = screens::Ring {
+                focused: Some(SharedString::from(elements::PALETTE_SEARCH)),
+                visible: true,
+                ..screens::Ring::none()
+            };
+            let v = app.new(|_| LiveView { model, focus, ring });
+            *s.borrow_mut() = Some(v.clone());
+            v
+        })
+        .unwrap()
+        .into();
+    let view = slot.borrow().clone().unwrap();
+    let focus_id = |cx: &mut HeadlessAppContext, id: &'static str| {
+        cx.update_window(window, |_, w, app| {
+            w.focus(&Button::focus_handle_for(SharedString::from(id), app), app);
+        })
+        .unwrap();
+        palette_rig::draw(cx, window);
+    };
+    let state = |cx: &mut HeadlessAppContext| {
+        cx.update(|app| {
+            (
+                view.read(app).model.palette_open(),
+                view.read(app).model.route(),
+            )
+        })
+    };
+
+    // 1. Initial a11y + beam ring on palette.item.0 while PALETTE_SEARCH is focused.
+    let _ = photon::theme::take_rings();
+    let nodes = a11y_nodes(&mut cx, window);
+    let rings = photon::theme::take_rings();
+    assert!(rings.contains("palette.item.0") && !rings.contains("palette.item.1"));
+    assert_a11y_btn(&nodes, "palette.item.0", "Rally Forever", true, false);
+    assert_a11y_btn(&nodes, "palette.item.1", "Go to Library", false, false);
+
+    // 2. Down moves selection & ring to palette.item.1; Enter runs it.
+    focus_id(&mut cx, elements::PALETTE_SEARCH);
+    palette_rig::press(&mut cx, window, "down");
+    let _ = photon::theme::take_rings();
+    let nodes = a11y_nodes(&mut cx, window);
+    let rings = photon::theme::take_rings();
+    assert_a11y_btn(&nodes, "palette.item.0", "Rally Forever", false, false);
+    assert_a11y_btn(&nodes, "palette.item.1", "Go to Library", true, false);
+    assert!(rings.contains("palette.item.1") && !rings.contains("palette.item.0"));
+    palette_rig::press(&mut cx, window, "enter");
+    assert_eq!(state(&mut cx), (false, Route::Library));
+
+    // 3. Re-open with "ra"; pointer click on palette.item.0 opens Rally Forever.
+    cx.update(|app| {
+        view.update(app, |v, cx| {
+            v.model.palette_command(PaletteCommand::Open);
+            v.model.palette_query_changed("ra");
+            cx.notify();
+        });
+    });
+    cx.update_window(window, |_, w, app| {
+        let _ = w.draw(app);
+    })
+    .unwrap();
+    let at = photon::theme::placed("palette.item.0")
+        .expect("placed")
+        .center();
+    let modifiers = gpui::Modifiers::default();
+    for event in [
+        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+            position: at,
+            pressed_button: None,
+            modifiers,
+        }),
+        gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position: at,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        }),
+        gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position: at,
+            modifiers,
+            click_count: 1,
+        }),
+    ] {
+        cx.update_window(window, |_, w, app| {
+            w.dispatch_event(event, app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, app| {
+            let _ = w.draw(app);
+        })
+        .unwrap();
+    }
+    let (open, route) = state(&mut cx);
+    assert!(!open && matches!(route, Route::Game(_)));
+
+    // 4. Re-open with ring.visible = false: no beam ring, Space on focused palette.item.1 runs it.
+    cx.update(|app| {
+        view.update(app, |v, cx| {
+            v.ring.visible = false;
+            v.model.palette_command(PaletteCommand::Open);
+            v.model.palette_query_changed("ra");
+            cx.notify();
+        });
+    });
+    let _ = photon::theme::take_rings();
+    palette_rig::draw(&mut cx, window);
+    assert!(!photon::theme::take_rings().contains("palette.item.0"));
+    focus_id(&mut cx, "palette.item.1");
+    palette_rig::press(&mut cx, window, "space");
+    assert_eq!(state(&mut cx), (false, Route::Library));
+}
+
 const CASES: &[(&str, fn())] = &[
     (
         "escape_with_nothing_focused_closes_visible_palette_and_consumes_key",
@@ -1504,6 +1886,16 @@ const CASES: &[(&str, fn())] = &[
         "search_queries_flow_into_library_and_palette_filters",
         search_queries_flow_into_library_and_palette_filters,
     ),
+    (
+        "account_section_and_back_rows_pin",
+        account_section_and_back_rows_pin,
+    ),
+    (
+        "account_picker_dialog_rows_pin",
+        account_picker_dialog_rows_pin,
+    ),
+    ("hud_info_row_pin", hud_info_row_pin),
+    ("palette_result_rows_pin", palette_result_rows_pin),
 ];
 
 fn main() {

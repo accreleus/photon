@@ -25,7 +25,7 @@ use gpui::{prelude::*, App, FontWeight, SharedString};
 use quasar_client_core::ui::{ActionId, LabelContext, Role, TargetKind, Tone};
 use uuid::Uuid;
 
-use super::library_view::ringed;
+use super::library_view::{ringed, ringed_on};
 use super::{Cb, Ui};
 use crate::elements;
 use crate::glyphs::Glyph;
@@ -2230,6 +2230,326 @@ impl Field {
                 }
             }
             None => build_wrap(input),
+        }
+    }
+}
+
+// --- row -----------------------------------------------------------------------------------------
+
+/// Visual density and width behaviour for a [`Row`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RowDensity {
+    /// Standard full-width list row (`T_BASE` title, `T_SM` subtitle, `S3` × `S2` padding).
+    #[default]
+    Standard,
+    /// Compact HUD row (`T_SM` title, `T_XS` subtitle, `S3` × `S2` padding).
+    Compact,
+    /// Inline navigation row (`T_BASE` title, `S2` horizontal padding, intrinsic width — e.g.
+    /// Account's compact-width "‹ Account" back row).
+    Inline,
+}
+
+/// Surface a [`Row`] sits on: governs unselected ink, hover highlight, and selected fill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RowSurface {
+    /// Page / panel surface (Account): `TEXT_2` when unselected brightening to `TEXT` on hover;
+    /// `TEXT` ink and `SURF_CONTROL` fill when selected.
+    #[default]
+    Page,
+    /// Glass / HUD surface (palette, HUD glass inset): full `TEXT` ink, `GLASS_CONTROL` hover
+    /// fill when pressable, and `SURF_CONTROL` fill when selected unless a beam ring marks it.
+    Glass,
+}
+
+/// The one list/settings row control across Photon: title with optional subtitle, leading/trailing
+/// accessories (chevron, disclosure, check, cover, metadata), optional below-row content (static
+/// info rows), design-token typography and spacing ([`RowDensity`], [`RowSurface`]), and optional
+/// press/focus/a11y/beam-ring wiring via [`pressable`].
+pub struct Row {
+    title: SharedString,
+    subtitle: Option<SharedString>,
+    density: RowDensity,
+    surface: RowSurface,
+    truncate_title: bool,
+    touch_target: bool,
+    leading: Option<gpui::AnyElement>,
+    trailing: Vec<gpui::AnyElement>,
+    below: Option<gpui::AnyElement>,
+    id: Option<SharedString>,
+    a11y_label: Option<SharedString>,
+    selected: bool,
+    semibold_selected: bool,
+    enabled: bool,
+    cycle: Option<Rc<Vec<String>>>,
+    ring_override: Option<bool>,
+}
+
+/// Construct a [`Row`] carrying `title`. Call [`Row::pressable`] to make it interactive (wired
+/// through [`pressable`] and the beam ring); without it, the row renders as a static info row.
+pub fn row(title: impl Into<SharedString>) -> Row {
+    Row {
+        title: title.into(),
+        subtitle: None,
+        density: RowDensity::Standard,
+        surface: RowSurface::Page,
+        truncate_title: false,
+        touch_target: false,
+        leading: None,
+        trailing: Vec::new(),
+        below: None,
+        id: None,
+        a11y_label: None,
+        selected: false,
+        semibold_selected: false,
+        enabled: true,
+        cycle: None,
+        ring_override: None,
+    }
+}
+
+impl Row {
+    pub fn subtitle(mut self, subtitle: impl Into<SharedString>) -> Self {
+        self.subtitle = Some(subtitle.into());
+        self
+    }
+
+    pub fn density(mut self, density: RowDensity) -> Self {
+        self.density = density;
+        self
+    }
+
+    pub fn surface(mut self, surface: RowSurface) -> Self {
+        self.surface = surface;
+        self
+    }
+
+    pub fn truncate_title(mut self, truncate: bool) -> Self {
+        self.truncate_title = truncate;
+        self
+    }
+
+    pub fn touch_target(mut self, touch: bool) -> Self {
+        self.touch_target = touch;
+        self
+    }
+
+    pub fn leading(mut self, element: impl IntoElement) -> Self {
+        self.leading = Some(element.into_any_element());
+        self
+    }
+
+    /// Standard back-navigation chevron (`‹`, `T_LG`, inheriting the row's ink and hover).
+    pub fn leading_chevron(self) -> Self {
+        self.leading(
+            gpui::div()
+                .text_size(text_len(tokens::T_LG))
+                .child("\u{2039}"),
+        )
+    }
+
+    pub fn trailing(mut self, element: impl IntoElement) -> Self {
+        self.trailing.push(element.into_any_element());
+        self
+    }
+
+    /// Standard drill-in disclosure chevron (`›`, `T_LG`, `TEXT_3`).
+    pub fn trailing_disclosure(self) -> Self {
+        self.trailing(
+            gpui::div()
+                .text_size(text_len(tokens::T_LG))
+                .text_color(color(tokens::TEXT_3))
+                .child("\u{203a}"),
+        )
+    }
+
+    /// Standard trailing selection check (`✓`, inheriting the row's ink).
+    pub fn trailing_check(self) -> Self {
+        self.trailing(gpui::div().flex_none().child("✓"))
+    }
+
+    /// Content stacked beneath a static info row's title and subtitle (e.g. a HUD action button).
+    pub fn below(mut self, element: impl IntoElement) -> Self {
+        self.below = Some(element.into_any_element());
+        self
+    }
+
+    /// Wire the row as an interactive control under `id` via [`pressable`] and the beam ring.
+    pub fn pressable(mut self, id: impl Into<SharedString>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    /// Override the accessible name for a pressable row (defaults to the visible title).
+    pub fn a11y_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.a11y_label = Some(label.into());
+        self
+    }
+
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    pub fn semibold_selected(mut self, semibold: bool) -> Self {
+        self.semibold_selected = semibold;
+        self
+    }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// Confine Tab / Shift-Tab to modal `cycle` (with `EnterPolicy::Any`, matching panel rows).
+    pub fn cycle(mut self, cycle: &Rc<Vec<String>>) -> Self {
+        self.cycle = Some(Rc::clone(cycle));
+        self
+    }
+
+    /// Override the beam ring for virtual-focus rows (palette, where GPUI focus stays in search).
+    pub fn ring_on(mut self, on: bool) -> Self {
+        self.ring_override = Some(on);
+        self
+    }
+
+    pub fn build(self, ui: &Ui, cx: &mut App) -> gpui::Div {
+        let (title_size, subtitle_size) = match self.density {
+            RowDensity::Compact => (tokens::T_SM, tokens::T_XS),
+            RowDensity::Standard | RowDensity::Inline => (tokens::T_BASE, tokens::T_SM),
+        };
+
+        let Some(id) = self.id else {
+            return gpui::div()
+                .px(len(tokens::S3))
+                .py(len(tokens::S2))
+                .flex()
+                .flex_col()
+                .gap(len(tokens::S1))
+                .child(
+                    gpui::div()
+                        .text_size(text_len(title_size))
+                        .text_color(color(tokens::TEXT))
+                        .when(self.truncate_title, |d| d.truncate())
+                        .child(self.title),
+                )
+                .children(self.subtitle.map(|sub| {
+                    gpui::div()
+                        .text_size(text_len(subtitle_size))
+                        .text_color(color(tokens::TEXT_2))
+                        .child(sub)
+                }))
+                .children(self.below);
+        };
+
+        let inline = self.density == RowDensity::Inline;
+        let ring_on = self
+            .ring_override
+            .unwrap_or_else(|| ui.ring.shows_on(id.as_ref()));
+        let text_ink = match self.surface {
+            RowSurface::Glass => tokens::TEXT,
+            RowSurface::Page if self.selected => tokens::TEXT,
+            RowSurface::Page => tokens::TEXT_2,
+        };
+        let weight = if self.selected && self.semibold_selected {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::NORMAL
+        };
+        let selected_bg = match self.surface {
+            RowSurface::Page => self.selected,
+            RowSurface::Glass => self.selected && !ring_on,
+        };
+        let a11y_label = self.a11y_label.unwrap_or_else(|| self.title.clone());
+
+        let mut body = gpui::div()
+            .when(!inline, |row| row.w_full())
+            .when(inline, |row| row.px(len(tokens::S2)))
+            .when(!inline, |row| row.px(len(tokens::S3)).py(len(tokens::S2)))
+            .when(self.touch_target, |row| {
+                row.when_some(theme::touch_target(ui.form), |row, target| {
+                    row.min_h(len(target))
+                })
+            })
+            .rounded(len(tokens::R_CONTROL))
+            .flex()
+            .items_center()
+            .when(inline, |row| row.gap(len(tokens::S2)))
+            .when(!inline && self.surface == RowSurface::Glass, |row| {
+                row.gap(len(tokens::S3))
+            })
+            .text_size(text_len(title_size))
+            .font_weight(weight)
+            .text_color(color(text_ink))
+            .when(selected_bg, |row| row.bg(color(tokens::SURF_CONTROL)))
+            .when(
+                self.enabled && self.surface == RowSurface::Page && !self.selected,
+                |row| row.hover_pointer(|style| style.text_color(color(tokens::TEXT))),
+            )
+            .when(self.enabled && self.surface == RowSurface::Glass, |row| {
+                row.hover_pointer(|style| style.bg(color(tokens::GLASS_CONTROL)))
+            })
+            .children(self.leading);
+
+        body = match self.subtitle {
+            None if inline => body.child(self.title),
+            None => body.child(
+                gpui::div()
+                    .flex_1()
+                    .min_w_0()
+                    .when(self.truncate_title, |d| d.truncate())
+                    .child(self.title),
+            ),
+            Some(sub) => body.child(
+                gpui::div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(len(tokens::S1))
+                    .child(
+                        gpui::div()
+                            .when(self.truncate_title, |d| d.truncate())
+                            .child(self.title),
+                    )
+                    .child(
+                        gpui::div()
+                            .text_size(text_len(subtitle_size))
+                            .text_color(color(tokens::TEXT_2))
+                            .child(sub),
+                    ),
+            ),
+        };
+        body = body.children(self.trailing);
+
+        let policy = match self.cycle {
+            Some(cycle) => PressPolicy::default().enabled(self.enabled).cycle(&cycle),
+            None => PressPolicy::default()
+                .enabled(self.enabled)
+                .enter(EnterPolicy::PlainOnly),
+        };
+        let pressed = pressable(
+            gpui::div().child(body),
+            id.clone(),
+            PressA11y::button(a11y_label).selected(self.selected),
+            Some(activate_cb(id.clone(), ui)),
+            policy,
+            cx,
+        );
+
+        if inline {
+            gpui::div()
+                .flex()
+                .child(ringed(id.as_ref(), tokens::R_CONTROL, ui, pressed))
+        } else if self.ring_override.is_some() {
+            ringed_on(
+                id.as_ref(),
+                ring_on,
+                tokens::R_CONTROL,
+                ui,
+                pressed.w_full(),
+            )
+        } else {
+            ringed(id.as_ref(), tokens::R_CONTROL, ui, pressed.w_full()).w_full()
         }
     }
 }
