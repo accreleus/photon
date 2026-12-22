@@ -1080,6 +1080,10 @@ pub struct ActiveSession {
     /// reads `Playing` again at the next status poll while the old app plays on, and a switcher
     /// reading only the phase took that for a switch that did not happen (#32).
     pub swap_target: Option<Uuid>,
+    /// When the session started running on the server (`Session.started_at`, UNIX ms). Carried
+    /// from every server record (launch, status poll, rejoin) so end-summary play time counts from
+    /// the session's start rather than from this page's attach.
+    pub started_at_unix_ms: Option<i64>,
 }
 
 /// What a launch has reached on its way to the first frame, from real signals only: the engine's
@@ -4611,6 +4615,7 @@ impl Player {
             decoded_codec: None,
             transport_fallback: None,
             swap_target: None,
+            started_at_unix_ms: record.started_at_unix_ms,
         });
         self.set_session_id(record.id);
         match self.control.mint_signaling(session_id) {
@@ -4886,6 +4891,7 @@ impl Player {
             decoded_codec: None,
             transport_fallback: None,
             swap_target: None,
+            started_at_unix_ms: None,
         });
         self.submit_launch(&intent);
     }
@@ -7747,6 +7753,9 @@ impl Player {
             session.stream = Some(record.stream);
             session.state_detail = record.state_detail;
             session.server_state = Some(record.state);
+            if let Some(started_at) = record.started_at_unix_ms {
+                session.started_at_unix_ms = Some(started_at);
+            }
         }
         // A record that has ended (`stopped`/`failed`) is final whatever its `state_detail` still
         // says: reading `host_lost` on it as a live host loss would schedule reattach mints for a
@@ -11104,6 +11113,7 @@ mod wire_projection_tests {
                 decoded_codec: None,
                 transport_fallback: None,
                 swap_target: None,
+                started_at_unix_ms: None,
             });
             player.watchdog.ever_played = ever_played;
             player

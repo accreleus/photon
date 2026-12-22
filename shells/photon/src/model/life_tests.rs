@@ -1231,3 +1231,25 @@ fn a_reloaded_page_rejoins_its_session_once_signed_in() {
     rig.model.tick();
     assert_eq!(reattached(&runtime), 1, "once");
 }
+
+/// A session started at T, rejoined (after a reload or Continue playing) at T+150 s, and ended at
+/// T+180 s must report 180 s (3m 00s) of play time, not the 30 s since this page attached.
+#[test]
+fn play_time_after_rejoin_counts_from_session_start() {
+    use crate::model::platform::Clock as _;
+    let store = Store::new();
+    let mut state = session_state(3, PlaybackPhase::Playing);
+    let attach_at = FixedClock.unix_ms();
+    let started_at = attach_at - 150_000;
+    state.session.as_mut().unwrap().started_at_unix_ms = Some(started_at);
+    let (mut rig, runtime) = playing_home_rig(&store, state);
+    rig.model.tick();
+    rig.clock.advance(Duration::from_secs(30));
+    rig.model.tick();
+    assert!(rig.model.end_session());
+    runtime.publish(session_state(3, PlaybackPhase::Stopped));
+    rig.model.tick();
+    let summary = rig.model.summary().expect("end summary recorded");
+    assert_eq!(summary.play_ms, 180_000);
+    assert_eq!(summary.figures()[0].value, "3m 00s");
+}

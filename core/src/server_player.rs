@@ -322,6 +322,7 @@ mod tests {
             decoded_codec: None,
             transport_fallback: None,
             swap_target: None,
+            started_at_unix_ms: None,
         });
         assert_eq!(in_session.heartbeat_interval(), SESSION_HEARTBEAT_INTERVAL);
         assert_eq!(

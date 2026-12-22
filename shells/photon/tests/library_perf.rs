@@ -354,6 +354,7 @@ fn catalogue_2000_state(with_held_session: bool) -> PlayerState {
             microphone_available: true,
             progress: Default::default(),
             swap_target: None,
+            started_at_unix_ms: None,
         });
     }
     state
