@@ -1,18 +1,68 @@
 #!/usr/bin/env python3
-"""Unit tests for scripts/web/serve-play.py proxy rewriting and production bundle stripping."""
+"""Unit tests for scripts/web/serve-play.py, play_tokens.py, and /play chrome colour hygiene."""
 import importlib.util
+import io
 import json
 import os
+import re
 import subprocess
+import tokenize
 import unittest
 import urllib.parse
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SERVE_PLAY_PATH = os.path.join(REPO_ROOT, "scripts", "web", "serve-play.py")
+PLAY_TOKENS_PATH = os.path.join(REPO_ROOT, "scripts", "web", "play_tokens.py")
+PLAY_HTML_PATH = os.path.join(REPO_ROOT, "shells", "photon-web", "web", "play.html")
 
 spec = importlib.util.spec_from_file_location("serve_play", SERVE_PLAY_PATH)
 serve_play = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(serve_play)
+
+tok_spec = importlib.util.spec_from_file_location("play_tokens", PLAY_TOKENS_PATH)
+play_tokens = importlib.util.module_from_spec(tok_spec)
+tok_spec.loader.exec_module(play_tokens)
+
+# Raw CSS colour literals forbidden in play.html and serve-play.py: hex (#rgb/#rgba/#rrggbb/#rrggbbaa)
+# and CSS colour functions (rgb/rgba/hsl/hsla/oklch). Negative lookbehind/lookahead avoid matching
+# identifiers/anchors such as `#classic-link` or `quasar#1766`.
+RAW_HEX_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})(?![A-Za-z0-9_-])"
+)
+RAW_COLOR_FN_RE = re.compile(r"\b(?:rgba?|hsla?|oklch)\s*\(", re.IGNORECASE)
+
+
+def find_raw_colors_in_text(text):
+    """Return every raw hex colour or CSS colour function literal found in `text`."""
+    found = []
+    for line_no, line in enumerate(text.splitlines(), 1):
+        for pattern in (RAW_HEX_RE, RAW_COLOR_FN_RE):
+            for match in pattern.finditer(line):
+                found.append((line_no, match.group(0)))
+    return found
+
+
+def strip_html_and_css_comments(text):
+    """Blank out <!-- ... --> and /* ... */ comments while keeping line numbers."""
+    def _blank(match):
+        return "".join("\n" if ch == "\n" else " " for ch in match.group(0))
+
+    text = re.sub(r"<!--.*?-->", _blank, text, flags=re.DOTALL)
+    text = re.sub(r"/\*.*?\*/", _blank, text, flags=re.DOTALL)
+    return text
+
+
+def find_raw_colors_in_python(source):
+    """Scan Python code and string literals (excluding # comments) for raw CSS colour literals."""
+    found = []
+    reader = io.StringIO(source).readline
+    for tok in tokenize.generate_tokens(reader):
+        if tok.type == tokenize.COMMENT:
+            continue
+        for pattern in (RAW_HEX_RE, RAW_COLOR_FN_RE):
+            for match in pattern.finditer(tok.string):
+                found.append((tok.start[0], match.group(0)))
+    return found
 
 
 class ServePlayTest(unittest.TestCase):
@@ -69,6 +119,74 @@ class ServePlayTest(unittest.TestCase):
             text=True,
         )
         self.assertIn("/__dev/report", fixtures)
+
+    def test_raw_color_scanner_catches_literals_and_ignores_selectors(self):
+        samples = [
+            ("background: #0b0d12;", ["#0b0d12"]),
+            ("background: #000;", ["#000"]),
+            ("outline: 2px solid #7aa7ff;", ["#7aa7ff"]),
+            ("color: #c9d1e3ff;", ["#c9d1e3ff"]),
+            ("background: rgba(11, 13, 18, 0.72);", ["rgba("]),
+            ("color: rgb(1, 2, 3);", ["rgb("]),
+            ("color: oklch(0.115 0.012 267);", ["oklch("]),
+            ("#classic-link { color: var(--text); }", []),
+            ("#play-status { color: var(--text-3); }", []),
+            ("see quasar#1766 and #23", []),
+        ]
+        for snippet, expected in samples:
+            got = [hit for _, hit in find_raw_colors_in_text(snippet)]
+            self.assertEqual(got, expected, snippet)
+
+    def test_play_html_and_serve_play_have_no_raw_color_literals(self):
+        with open(PLAY_HTML_PATH, encoding="utf-8") as fh:
+            play_html = fh.read()
+        html_hits = find_raw_colors_in_text(strip_html_and_css_comments(play_html))
+        self.assertEqual(
+            html_hits,
+            [],
+            f"raw colour literals in shells/photon-web/web/play.html (use design tokens): {html_hits}",
+        )
+
+        with open(SERVE_PLAY_PATH, encoding="utf-8") as fh:
+            serve_py = fh.read()
+        py_hits = find_raw_colors_in_python(serve_py)
+        self.assertEqual(
+            py_hits,
+            [],
+            f"raw colour literals in scripts/web/serve-play.py (use play_tokens): {py_hits}",
+        )
+
+    def test_play_tokens_cover_every_var_in_play_html_and_dev_page(self):
+        tokens = play_tokens.chrome_tokens()
+        self.assertEqual(tuple(tokens.keys()), play_tokens.PLAY_CHROME_TOKENS)
+
+        # Overlay resolution covers ref (beam-fallback -> accent-text), ref+alpha, and oklch.
+        all_dark = play_tokens.resolve_dark_colors()
+        self.assertEqual(all_dark["beam-fallback"], all_dark["accent-text"])
+        self.assertEqual(all_dark["stage-top-scrim"][:3], all_dark["surf-canvas"][:3])
+        self.assertAlmostEqual(all_dark["stage-top-scrim"][3], 0.72)
+        self.assertIn("line-contrast", all_dark)
+
+        with open(PLAY_HTML_PATH, encoding="utf-8") as fh:
+            play_html = fh.read()
+        self.assertIn("@PLAY_TOKENS@", play_html)
+        referenced = set(re.findall(r"var\(--([a-z0-9-]+)\)", play_html))
+        self.assertEqual(referenced, set(tokens.keys()))
+
+        decls = play_tokens.chrome_css_declarations()
+        rendered = subprocess.check_output(
+            ["sed", "-e", f"s|@PLAY_TOKENS@|{decls}|g", PLAY_HTML_PATH],
+            text=True,
+        )
+        self.assertNotIn("@PLAY_TOKENS@", rendered)
+        for name, value in tokens.items():
+            self.assertIn(f"--{name}: {value};", rendered)
+
+        dev_html = serve_play.render_dev_page("test reason")
+        self.assertIn("var(--surf-canvas)", dev_html)
+        self.assertIn("var(--text)", dev_html)
+        self.assertIn(f"--surf-canvas: {tokens['surf-canvas']};", dev_html)
+        self.assertIn(f"--text: {tokens['text']};", dev_html)
 
 
 if __name__ == "__main__":
