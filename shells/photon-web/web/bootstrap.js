@@ -115,8 +115,11 @@ document.addEventListener("photon:fail", (event) => fallBack(event.detail || "pl
 document.addEventListener("gpui:device-lost", (event) =>
   fallBack(`graphics device lost: ${event.detail}`, "build"));
 document.addEventListener("photon:signed-out", () => signIn(true));
+// The probe passed but the renderer cannot start graphics in this browser: it will fail the same
+// way on the next load, so hold the fallback for this build (a day at most) rather than download
+// the bundle again on every visit.
 document.addEventListener("gpui:graphics-unavailable", (event) =>
-  fallBack(`graphics unavailable: ${event.detail}`, false));
+  fallBack(`graphics unavailable: ${event.detail}`, "build"));
 document.addEventListener("gpui:graphics-ready", (event) => {
   document.documentElement.dataset.photonBackend = String(event.detail);
 });
