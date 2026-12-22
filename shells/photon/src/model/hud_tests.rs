@@ -308,6 +308,7 @@ fn measured(
             render_width: None,
             render_height: None,
             ui_scale: None,
+            playout0_ms: None,
         }),
         progress: LaunchProgress {
             first_frame: true,

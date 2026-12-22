@@ -99,7 +99,7 @@ if [ -z "${AR_wasm32_unknown_unknown:-}" ]; then
 fi
 
 # --- the bootstrap's own tests -----------------------------------------------------------------
-node --test "$CRATE/web/routes.test.mjs" "$CRATE/web/startup.test.mjs" "$CRATE/web/media.test.mjs" "$CRATE/web/wt-media.test.mjs" "$CRATE/web/wt.test.mjs" >/dev/null || die "the page scripts' tests failed (node --test shells/photon-web/web/*.test.mjs)"
+node --test "$CRATE/web/routes.test.mjs" "$CRATE/web/startup.test.mjs" "$CRATE/web/playout.test.mjs" "$CRATE/web/media.test.mjs" "$CRATE/web/wt-media.test.mjs" "$CRATE/web/wt.test.mjs" >/dev/null || die "the page scripts' tests failed (node --test shells/photon-web/web/*.test.mjs)"
 
 # --- compile -----------------------------------------------------------------------------------
 CARGO_FLAGS=(--locked --target wasm32-unknown-unknown --lib)
@@ -212,7 +212,9 @@ cp "$CRATE/web/wt-media.js" "$ASSETS/$WT_MEDIA_NAME"
 sed -e "s#@WT_MEDIA@#/play/assets/$WT_MEDIA_NAME#g" "$CRATE/web/wt.js" > "$STAGE/wt.js"
 WT_NAME="wt-$(hash_of "$STAGE/wt.js").js"
 cp "$STAGE/wt.js" "$ASSETS/$WT_NAME"
-sed -e "s#@WT@#/play/assets/$WT_NAME#g" "$CRATE/web/media.js" > "$STAGE/media.js"
+PLAYOUT_NAME="playout-$(hash_of "$CRATE/web/playout.js").js"
+cp "$CRATE/web/playout.js" "$ASSETS/$PLAYOUT_NAME"
+sed -e "s#@WT@#/play/assets/$WT_NAME#g" -e "s#@PLAYOUT@#/play/assets/$PLAYOUT_NAME#g" "$CRATE/web/media.js" > "$STAGE/media.js"
 MEDIA_NAME="media-$(hash_of "$STAGE/media.js").js"
 cp "$STAGE/media.js" "$ASSETS/$MEDIA_NAME"
 cp "$CRATE/web/routes.js" "$ASSETS/$ROUTES_NAME"

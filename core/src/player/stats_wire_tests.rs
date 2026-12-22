@@ -595,3 +595,62 @@ fn webrtc_play_stats_with_playback_and_rtp_drops_post_no_frames_dropped_key() {
         "WebRTC /play stats post must not carry frames_dropped, got {posted:?}"
     );
 }
+
+#[test]
+fn webrtc_play_stats_post_playout_target_ms_on_the_wire() {
+    use crate::media_candidate::{MeasurementSource, MetricName, MetricSample};
+    use crate::stream_health::{browser_stats_metrics, StreamHealthAggregator};
+
+    let mut agg = StreamHealthAggregator::new();
+    let sample_json = serde_json::json!({
+        "seconds": 0.5,
+        "frames": 30,
+        "decoded": 30,
+        "presented": 30,
+        "presentedRatio": 1.0,
+        "intervalMs": 16.67,
+        "kbps": 8_000.0,
+        "decodeMs": 4.0,
+        "lost": 0,
+        "playoutTargetMs": 75.0
+    });
+    let at_ns: u64 = 3_000_000_000;
+    let metrics: Vec<MetricSample> = browser_stats_metrics(&sample_json)
+        .into_iter()
+        .map(|(name, value, before)| MetricSample {
+            name,
+            source: MeasurementSource::CandidateInternal,
+            observed_at_ns: at_ns.saturating_sub(u64::try_from(before.as_nanos()).unwrap_or(0)),
+            value,
+        })
+        .collect();
+    agg.ingest(&metrics);
+    let summary = agg.summarize(Some(16.67));
+    assert_eq!(summary.jitter_target_ms, Some(75.0));
+
+    let (inputs, telemetry) = health_snapshot(&summary, Some(16.67), Some("video/H264"));
+    let item = project_health_sample(
+        &HealthSample {
+            observed_at_unix_ms: 1_735_689_600_000,
+            inputs,
+            telemetry,
+        },
+        Some("dev-key-1".into()),
+    );
+    let body = serde_json::to_value(StatsRequest::native(vec![item])).unwrap();
+    let posted = body["samples"][0]["metrics"].as_object().unwrap();
+    assert_eq!(
+        posted.get("playout_target_ms"),
+        Some(&serde_json::json!(75.0))
+    );
+
+    // `?playout=0` is valid and posts 0.0; negative/null is ignored.
+    let zero_metrics = browser_stats_metrics(&serde_json::json!({ "playoutTargetMs": 0.0 }));
+    assert!(zero_metrics
+        .iter()
+        .any(|(name, value, _)| *name == MetricName::JitterTargetMs && *value == 0.0));
+    let neg_metrics = browser_stats_metrics(&serde_json::json!({ "playoutTargetMs": -10.0 }));
+    assert!(!neg_metrics
+        .iter()
+        .any(|(name, _, _)| *name == MetricName::JitterTargetMs));
+}

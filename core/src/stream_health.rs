@@ -86,6 +86,9 @@ pub fn browser_stats_metrics(stats: &serde_json::Value) -> Vec<(MetricName, f64,
     if let Some(lost) = number("lost").filter(|lost| *lost > 0.0) {
         out.push((MetricName::PacketsLost, lost, Duration::ZERO));
     }
+    if let Some(target) = number("playoutTargetMs").filter(|ms| ms.is_finite() && *ms >= 0.0) {
+        out.push((MetricName::JitterTargetMs, target, Duration::ZERO));
+    }
     out
 }
 

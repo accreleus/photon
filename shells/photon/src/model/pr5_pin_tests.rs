@@ -89,6 +89,7 @@ fn live_record(id: u128, app: u128, started_at_unix_ms: Option<i64>) -> SessionR
             render_width: None,
             render_height: None,
             ui_scale: None,
+            playout0_ms: None,
         },
         started_at_unix_ms,
         host_id: None,

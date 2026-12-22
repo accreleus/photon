@@ -1003,6 +1003,9 @@ pub struct StreamDescription {
     pub render_height: Option<u32>,
     /// The session's current UI scale (amendment 84); `None` means unknown, not `1.0`.
     pub ui_scale: Option<UiScale>,
+    /// AS-02: tier-selected initial receiver playout target (ms) on `session.stream`;
+    /// `None` on an app's `display_stream` or when absent/negative.
+    pub playout0_ms: Option<u32>,
 }
 
 /// A UI scale, held to the thousandth so a [`StreamDescription`] stays `Eq`: the wire's scales
@@ -9890,6 +9893,7 @@ fn advertised_stream(item: &crate::api::AppListItem) -> StreamDescription {
             render_width: None,
             render_height: None,
             ui_scale: None,
+            playout0_ms: None,
         },
         None => StreamDescription {
             width: u32::try_from(item.default_width).unwrap_or_default(),
@@ -9906,6 +9910,7 @@ fn advertised_stream(item: &crate::api::AppListItem) -> StreamDescription {
             render_width: None,
             render_height: None,
             ui_scale: None,
+            playout0_ms: None,
         },
     }
 }
@@ -9992,6 +9997,10 @@ fn project_session(session: crate::control::Session) -> SessionRecord {
             render_width: render_size.map(|(width, _)| width),
             render_height: render_size.map(|(_, height)| height),
             ui_scale: session.stream.ui_scale.and_then(UiScale::from_f64),
+            playout0_ms: session
+                .stream
+                .playout0_ms
+                .and_then(|ms| u32::try_from(ms).ok()),
         },
         started_at_unix_ms: session.started_at.map(|at| at.timestamp_millis()),
         host_id: session.host_id,
@@ -10660,6 +10669,34 @@ mod wire_projection_tests {
     }
 
     #[test]
+    fn project_session_carries_playout0_ms_when_non_negative() {
+        let with_playout0 = |playout0: Option<i64>| {
+            let mut stream = session_stream_json();
+            if let Some(ms) = playout0 {
+                stream["playout0_ms"] = serde_json::json!(ms);
+            }
+            let session_json = serde_json::json!({
+                "id": "11111111-1111-1111-1111-111111111111",
+                "user_id": "22222222-2222-2222-2222-222222222222",
+                "app_id": "33333333-3333-3333-3333-333333333333",
+                "host_id": "44444444-4444-4444-4444-444444444444",
+                "state": "running", "state_detail": null, "error_message": null,
+                "kind": "play", "launch_progress": null, "shared_home_app_id": null,
+                "profile_id": "1080p60",
+                "stream": stream,
+                "created_at": "2026-06-01T00:00:00Z", "started_at": "2026-06-01T00:00:01Z",
+                "ended_at": null
+            });
+            let session: crate::control::Session = serde_json::from_value(session_json).unwrap();
+            project_session(session).stream.playout0_ms
+        };
+        assert_eq!(with_playout0(Some(50)), Some(50));
+        assert_eq!(with_playout0(Some(0)), Some(0));
+        assert_eq!(with_playout0(None), None);
+        assert_eq!(with_playout0(Some(-5)), None);
+    }
+
+    #[test]
     fn advertised_stream_never_carries_a_rung_table() {
         // An app's pre-launch advertisement has no running session behind it, so there is no
         // rung table or external-resize verdict to report — only a running session's own
@@ -11145,6 +11182,7 @@ mod wire_projection_tests {
                         render_width: None,
                         render_height: None,
                         ui_scale: None,
+                        playout0_ms: None,
                     },
                     stream_profile_id: None,
                     started_at_unix_ms: None,

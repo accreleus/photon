@@ -433,6 +433,7 @@ impl MediaCandidate for BrowserCandidate {
                     "gen": generation,
                     "url": url,
                     "iceServers": ice_servers(&session.signaling.ice_servers),
+                    "playout0Ms": session.stream.playout0_ms,
                     // Coordinates minted for a session already launched: ask for offers on open
                     // (CONNECT-SPEC step 8), as the web client does.
                     "offers": if session.reattach {

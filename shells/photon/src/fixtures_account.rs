@@ -146,6 +146,7 @@ pub fn fake_live_session() -> SessionRecord {
             render_width: None,
             render_height: None,
             ui_scale: None,
+            playout0_ms: None,
         },
         started_at_unix_ms: Some(NOW_MS - 24 * 60_000),
         host_id: Some(Uuid::from_u128(0x4057)),

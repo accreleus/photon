@@ -66,6 +66,7 @@ fn stream(external: Option<(u32, u32)>) -> StreamDescription {
         render_width: None,
         render_height: None,
         ui_scale: None,
+        playout0_ms: None,
     }
 }
 
