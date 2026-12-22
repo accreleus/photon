@@ -1015,9 +1015,18 @@ pub fn stat_rows(readout: &Readout) -> Vec<StatRow> {
         row("Stream", size),
         row("Codec", readout.codec.unwrap_or("–").to_owned()),
         row("Frame rate", format!("{} fps", figure(readout.fps, 0))),
+        // The share of decoded frames presented rides on this row: the Detailed view lays its
+        // rows out in fixed columns, and a row of its own would open a column of one.
         row(
             "Presented",
-            format!("{} fps", figure(readout.presented_fps, 0)),
+            match readout.presented_decoded_ratio {
+                Some(ratio) if ratio.is_finite() => format!(
+                    "{} fps ({:.0}%)",
+                    figure(readout.presented_fps, 0),
+                    ratio * 100.0
+                ),
+                _ => format!("{} fps", figure(readout.presented_fps, 0)),
+            },
         ),
         row(
             "Round trip",
@@ -1064,13 +1073,6 @@ pub fn stat_rows(readout: &Readout) -> Vec<StatRow> {
                 figure(readout.bitrate_mbps, 1),
                 figure(readout.target_bitrate_mbps, 1)
             ),
-        ),
-        row(
-            "Presented / decoded",
-            match readout.presented_decoded_ratio {
-                Some(ratio) if ratio.is_finite() => format!("{:.0}%", ratio * 100.0),
-                _ => "–".to_owned(),
-            },
         ),
     ]
 }
