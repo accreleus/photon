@@ -1497,6 +1497,35 @@ fn a_missing_device_key_skips_the_capability_report_without_a_problem() {
 }
 
 #[test]
+fn a_skipped_capability_report_still_records_the_decode_floor() {
+    // The floor lives on the player (`set_decoders`), whether or not the server heard the
+    // report: profile eligibility resolved from it is the same with and without a device key.
+    // A risky ladder is eligible only once a decoder is confirmed for one of its rungs (see
+    // `a_risky_ladder_is_resolved_against_capabilities_that_arrive_after_the_profiles`).
+    fn profiles_after_report(mut control: FakeControl, report: bool) -> ProfilesState {
+        control.profiles_reply = Some(Ok(vec![risky_av1_topped_ladder()]));
+        let mut rig = Rig::signed_in(control);
+        rig.player.dispatch(PlayerAction::LoadProfiles);
+        if report {
+            rig.player
+                .dispatch(PlayerAction::ReportCapabilities(Box::new(capabilities())));
+        }
+        rig.player.state().profiles.clone()
+    }
+    let reference = profiles_after_report(FakeControl::new(), true);
+    let keyless = profiles_after_report(FakeControl::new().without_device_key(), true);
+    let unreported = profiles_after_report(FakeControl::new().without_device_key(), false);
+    assert_eq!(
+        keyless, reference,
+        "the floor comes from what the device decodes, not from whether the server heard it"
+    );
+    assert_ne!(
+        keyless, unreported,
+        "the report changed eligibility, so the comparison above is not vacuous"
+    );
+}
+
+#[test]
 fn a_key_that_appears_later_is_reported_by_the_next_launch() {
     let control = FakeControl::new().without_device_key();
     let armed = control.armed.clone();

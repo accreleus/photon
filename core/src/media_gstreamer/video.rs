@@ -630,13 +630,13 @@ impl UpstreamDrops {
 /// something freezes. For a headless harness run that is correct: it presents nothing, and there
 /// is nothing better to be had.
 ///
-/// The Linux client used to be in that position for a different reason — its sink publishes a
-/// paintable rather than a presented-frame callback — and is not any more. #173 reads
-/// `GdkFrameTimings::presentation_time` off the frame clock of the widget the shell draws into
-/// and feeds it through `record_scanout_interval`, so a mapped window on a compositor that
-/// reports presentation times latches a real scanout series and adapts on σ exactly as macOS
-/// does. The fallback stays for the cases where that is genuinely absent: an unmapped window, a
-/// compositor that reports nothing, and every session before its first presented frame.
+/// The Linux client's Wayland tail is not in that position: it reads
+/// `wp_presentation_feedback.presented` for each frame committed to its own video subsurface
+/// (`media_gstreamer::linux`, `WaylandScanout`) and feeds the interval through
+/// `record_scanout_interval`, so a compositor that reports presentation times latches a real
+/// scanout series and adapts on σ exactly as macOS does. The fallback stays for the cases where
+/// that is genuinely absent: the paintable fallback tail, a compositor that reports nothing, and
+/// every session before its first presented frame.
 #[derive(Clone, Default)]
 pub(crate) struct PresentHealth {
     pub(super) inner: Arc<Mutex<PresentHealthInner>>,
@@ -711,11 +711,9 @@ impl PresentHealth {
     /// already in progress is discarded, because mixing two cadences into one sigma would make
     /// the controller adapt on an artefact of the switch.
     ///
-    /// Fed by `CAMetalDrawable.presentedTime` on Apple and, since #173, by
-    /// `GdkFrameTimings::presentation_time` on Linux — the compositor's own answer to the same
-    /// question, read off the widget's frame clock by the shell because `gtk4paintablesink`
-    /// publishes a paintable rather than a presented-frame callback. Both are "when the panel
-    /// showed it"; neither is "when we handed it on".
+    /// Fed by `CAMetalDrawable.presentedTime` on Apple and by `wp_presentation_feedback.presented`
+    /// on the Linux Wayland tail — the compositor's own answer to the same question. Both are
+    /// "when the panel showed it"; neither is "when we handed it on".
     pub(super) fn record_scanout_interval(&self, interval_ms: f64) {
         let Ok(mut inner) = self.inner.lock() else {
             return;
