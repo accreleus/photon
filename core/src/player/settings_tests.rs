@@ -726,3 +726,239 @@ fn pattern_is_compiled_once_at_parse_and_reused_across_edits() {
         "checking edits must reuse the compiled regex without recompiling"
     );
 }
+
+#[test]
+fn pathological_patterns_complete_in_bounded_time() {
+    use crate::timing::{Duration, Instant};
+
+    const N: usize = 10_000;
+    // Generous wall-clock bound for unoptimized debug builds (PikeVM on `(.*a){20}` at N=10_000
+    // is ~60 ms in debug on Apple Silicon and ~1 ms in release, vs. exponential hang under a
+    // backtracking engine).
+    const LIMIT: Duration = Duration::from_millis(500);
+
+    let cases: &[(&str, String, bool)] = &[
+        ("(a+)+b", format!("{}c", "a".repeat(N)), false),
+        ("(a+)+b", format!("{}b", "a".repeat(N)), true),
+        ("(a|aa)+$", format!("{}c", "a".repeat(N)), false),
+        ("(a|aa)+$", "a".repeat(N), true),
+        ("(.*a){20}", format!("{}c", "a".repeat(N)), false),
+        (
+            "(.*a){20}",
+            format!("{}{}", "a".repeat(19), "b".repeat(N)),
+            false,
+        ),
+        ("(.*a){20}", "a".repeat(N), true),
+    ];
+
+    for (raw, input, expected) in cases {
+        let pat = SettingsPattern::compile(raw)
+            .unwrap_or_else(|| panic!("pattern {raw:?} should compile"));
+        let start = Instant::now();
+        let matched = pat.is_match(input);
+        let elapsed = start.elapsed();
+        assert_eq!(
+            matched,
+            *expected,
+            "pattern {raw:?} returned wrong result for len={}",
+            input.len()
+        );
+        assert!(
+            elapsed < LIMIT,
+            "pattern {raw:?} took {elapsed:?} (>= {LIMIT:?}) on len={}",
+            input.len()
+        );
+    }
+
+    // Also verify end-to-end through SettingsField::edit on a text field without max_length.
+    let document = json!({
+        "revision": "redos",
+        "groups": [ {
+            "id": "region",
+            "title": "Region",
+            "fields": [ {
+                "id": "region.language",
+                "resource": "region_input",
+                "kind": "text",
+                "label": "Language",
+                "constraints": { "pattern": "(a+)+b" }
+            } ]
+        } ]
+    });
+    let descriptor = SettingsDescriptor::parse(&document).unwrap();
+    let field = &descriptor.groups[0].fields[0];
+    let adversarial = format!("{}c", "a".repeat(N));
+    let start = Instant::now();
+    assert_eq!(
+        field.edit(FieldUpdate::Set(SettingValue::Text(adversarial))),
+        Err(SettingsEditError::PatternMismatch)
+    );
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < LIMIT,
+        "field.edit took {elapsed:?} (>= {LIMIT:?}) on adversarial text input"
+    );
+}
+
+#[test]
+fn pattern_over_length_cap_or_disallowed_construct_is_treated_as_absent() {
+    // Exactly MAX_PATTERN_LEN (1024) Unicode code points (multi-byte: 2048 UTF-8 bytes) is accepted.
+    let at_cap = "é".repeat(MAX_PATTERN_LEN);
+    let compiled = SettingsPattern::compile(&at_cap)
+        .expect("MAX_PATTERN_LEN-code-point pattern must compile (count code points, not bytes)");
+    assert!(compiled.is_match(&at_cap));
+    assert!(!compiled.is_match(&"é".repeat(MAX_PATTERN_LEN - 1)));
+
+    // MAX_PATTERN_LEN + 1 code points (both ASCII and multi-byte) are treated as uncompilable (None).
+    assert_eq!(
+        SettingsPattern::compile(&"a".repeat(MAX_PATTERN_LEN + 1)),
+        None
+    );
+    assert_eq!(
+        SettingsPattern::compile(&"é".repeat(MAX_PATTERN_LEN + 1)),
+        None
+    );
+
+    // Short pattern with huge quantifier is rejected by compiled-size bound.
+    assert_eq!(SettingsPattern::compile("a{100000}"), None);
+
+    // Unbalanced parentheses cannot escape the whole-string wrapper.
+    assert_eq!(SettingsPattern::compile("a)|(?:b"), None);
+
+    // Alternation matches the whole value (not just a leftmost prefix), and inline `(?m)` cannot
+    // weaken the outer `\A...\z` whole-string anchors.
+    let alt = SettingsPattern::compile("a|ab").unwrap();
+    assert!(alt.is_match("a"));
+    assert!(alt.is_match("ab"));
+    assert!(!alt.is_match("abc"));
+    let multiline = SettingsPattern::compile("(?m)^foo$").unwrap();
+    assert!(multiline.is_match("foo"));
+    assert!(!multiline.is_match("foo\nbar"));
+
+    // Constructs outside the ECMAScript/RE2 common subset return None (server stays authority).
+    for unsupported in ["(?=a)a", "(a)\\1", "\\p{L}+"] {
+        assert_eq!(
+            SettingsPattern::compile(unsupported),
+            None,
+            "{unsupported:?} should be treated as uncompilable"
+        );
+    }
+
+    // In a descriptor, an over-cap pattern leaves the field usable with pattern: None.
+    let document = json!({
+        "revision": "over-cap",
+        "groups": [ {
+            "id": "region",
+            "title": "Region",
+            "fields": [ {
+                "id": "region.language",
+                "resource": "region_input",
+                "kind": "text",
+                "label": "Language",
+                "constraints": { "pattern": "a".repeat(MAX_PATTERN_LEN + 1) }
+            } ]
+        } ]
+    });
+    let descriptor = SettingsDescriptor::parse(&document).unwrap();
+    let field = &descriptor.groups[0].fields[0];
+    assert_eq!(
+        field.kind,
+        FieldKind::Text {
+            pattern: None,
+            max_length: None,
+        }
+    );
+    assert!(field
+        .edit(FieldUpdate::Set(SettingValue::Text("en-GB".into())))
+        .is_ok());
+}
+
+#[test]
+fn choice_without_options_is_capped_at_256_code_points_before_matching() {
+    let document = json!({
+        "revision": "choice-cap",
+        "groups": [ {
+            "id": "region",
+            "title": "Region",
+            "fields": [
+                {
+                    "id": "region.language",
+                    "resource": "region_input",
+                    "kind": "choice",
+                    "label": "Language",
+                    "constraints": { "pattern": "^[a-zé]+$" }
+                },
+                {
+                    "id": "region.region_format",
+                    "resource": "region_input",
+                    "kind": "choice",
+                    "label": "Format"
+                },
+                {
+                    "id": "region.timezone",
+                    "resource": "region_input",
+                    "kind": "choice",
+                    "label": "With options",
+                    "options": [
+                        { "value": "x".repeat(MAX_CHOICE_VALUE_LEN + 44), "label": "Long server option" }
+                    ]
+                }
+            ]
+        } ]
+    });
+    let descriptor = SettingsDescriptor::parse(&document).unwrap();
+    let fields = &descriptor.groups[0].fields;
+
+    let with_pattern = &fields[0];
+    // Exactly MAX_CHOICE_VALUE_LEN (256) multi-byte code points (512 UTF-8 bytes) is accepted.
+    assert!(with_pattern
+        .edit(FieldUpdate::Set(SettingValue::Text(
+            "é".repeat(MAX_CHOICE_VALUE_LEN)
+        )))
+        .is_ok());
+    // 257 multi-byte code points is rejected as TooLong.
+    assert_eq!(
+        with_pattern.edit(FieldUpdate::Set(SettingValue::Text(
+            "é".repeat(MAX_CHOICE_VALUE_LEN + 1)
+        ))),
+        Err(SettingsEditError::TooLong)
+    );
+    // 257 code points that ALSO fail the pattern still returns TooLong (length checked BEFORE matching).
+    assert_eq!(
+        with_pattern.edit(FieldUpdate::Set(SettingValue::Text(
+            "!".repeat(MAX_CHOICE_VALUE_LEN + 1)
+        ))),
+        Err(SettingsEditError::TooLong)
+    );
+    // Under the cap, pattern mismatch still returns PatternMismatch.
+    assert_eq!(
+        with_pattern.edit(FieldUpdate::Set(SettingValue::Text(
+            "!".repeat(MAX_CHOICE_VALUE_LEN)
+        ))),
+        Err(SettingsEditError::PatternMismatch)
+    );
+    // Clear still bypasses value constraints.
+    assert!(with_pattern.edit(FieldUpdate::Clear).is_ok());
+
+    // Choice without options AND without pattern is still capped at 256 code points.
+    let without_pattern = &fields[1];
+    assert!(without_pattern
+        .edit(FieldUpdate::Set(SettingValue::Text(
+            "é".repeat(MAX_CHOICE_VALUE_LEN)
+        )))
+        .is_ok());
+    assert_eq!(
+        without_pattern.edit(FieldUpdate::Set(SettingValue::Text(
+            "é".repeat(MAX_CHOICE_VALUE_LEN + 1)
+        ))),
+        Err(SettingsEditError::TooLong)
+    );
+
+    // Choice WITH server-supplied options is not restricted by the no-options cap.
+    let with_options = &fields[2];
+    assert!(with_options
+        .edit(FieldUpdate::Set(SettingValue::Text(
+            "x".repeat(MAX_CHOICE_VALUE_LEN + 44)
+        )))
+        .is_ok());
+}
