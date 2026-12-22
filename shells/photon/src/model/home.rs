@@ -386,10 +386,10 @@ fn highlights_rail(
     id: String,
     cards: &[RailCard],
     by_id: &HashMap<Uuid, &LibraryItem>,
-    items_len: usize,
+    show: bool,
     title: &str,
 ) -> Option<Rail> {
-    show_rail(cards, items_len).then(|| Rail {
+    (show && !cards.is_empty()).then(|| Rail {
         id,
         kind: RailKind::Highlights,
         title: title.to_owned(),
@@ -582,8 +582,18 @@ pub fn home_page(input: &HomeInput<'_>) -> Home {
                                     })
                                     .map_or(HeroPanel::Welcome, HeroPanel::Featured);
                             }
+                            // When highlights leads, the stage already features the first card, so
+                            // keep `show_rail`'s small-library suppression to match built-in Home.
+                            // When highlights does not lead, the stage is Welcome, so show the rail
+                            // whenever it has at least one card rather than dropping highlights on
+                            // small libraries.
+                            let show = if highlights_leads {
+                                show_rail(&cards, items.len())
+                            } else {
+                                !cards.is_empty()
+                            };
                             if let Some(rail) =
-                                highlights_rail(rail_id, &cards, &by_id, items.len(), title)
+                                highlights_rail(rail_id, &cards, &by_id, show, title)
                             {
                                 home.rails.push(rail);
                             }
@@ -634,7 +644,7 @@ pub fn home_page(input: &HomeInput<'_>) -> Home {
                         RailKind::Highlights.id_part().to_owned(),
                         &cards,
                         &by_id,
-                        items.len(),
+                        show_rail(&cards, items.len()),
                         RailKind::Highlights.title(),
                     ) {
                         home.rails.push(rail);
