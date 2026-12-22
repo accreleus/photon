@@ -1524,8 +1524,7 @@ fn allowed_sources(name: MetricName) -> &'static [MeasurementSource] {
         | MetricName::AudioQueueUnderruns
         | MetricName::AudioStalledMs => &[AudioAdapter],
         MetricName::RecoveryMs => &[CandidateInternal],
-        // The engine measures its own channel round trip; a shell-measured one arrives through
-        // `PlayerAction::ObserveRoundTrip` rather than through the candidate lane.
+        // The engine measures its own channel round trip.
         MetricName::InputRttMs => &[CandidateInternal],
         // The clock estimate rides the same pongs, so it has the same author.
         MetricName::ClockOffsetMs | MetricName::ClockOffsetUncertaintyMs => &[CandidateInternal],

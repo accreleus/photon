@@ -569,7 +569,7 @@ pub const SD_EXCELLENT_MS: f64 = 6.0;
 /// - `fps`: frames **decoded** over the newest second (`framesPerSecond`), the stream's own rate,
 ///   never the display's: core's `decoded_fps`. What the panel shows is `presented_fps`.
 /// - `latency_ms`: the transport round trip (`rttMs`): the input channel's ping/pong, core's
-///   `input_rtt_p50_ms` (a shell's own `ObserveRoundTrip` first, when it sends one).
+///   `input_rtt_p50_ms`, which the engine measures itself.
 /// - `bitrate_mbps`: the **received** bitrate over the last stats poll (`bitrateKbps`), core's
 ///   `bitrate_now_kbps`; never the launch target, which is `target_bitrate_mbps`.
 /// - `jitter_ms`: the receive (jitter) buffer held (`jbMs`).

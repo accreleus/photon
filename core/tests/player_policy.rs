@@ -8064,8 +8064,7 @@ fn a_new_session_posts_its_own_first_clock_estimate() {
 #[test]
 fn an_engine_measured_round_trip_needs_no_shell_action() {
     // The GStreamer engine runs `input.md`'s ping/pong itself and reports the round trip as a
-    // metric. A shell that never dispatches `ObserveRoundTrip` must still get a live Input row —
-    // that action stays for engines which cannot self-measure, not as a requirement.
+    // metric, so a shell gets a live Input row without dispatching anything.
     let mut rig = Rig::signed_in(running_control());
     rig.play();
     rig.media.emit_metrics(vec![

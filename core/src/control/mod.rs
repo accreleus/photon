@@ -343,8 +343,8 @@ impl CredentialTransport {
     /// disagreement between the two is logged; a plain `http://` server that both sides agree on
     /// is the ordinary refusal and says nothing extra.
     ///
-    /// The one binding every player construction uses (`update_trust` and
-    /// [`crate::server_player::build_player`]), so no shell decides it for itself.
+    /// The one binding every player construction uses ([`crate::server_player::build_player`]),
+    /// so no shell decides it for itself.
     pub fn bound(declared: &str, transport_base: &str) -> Self {
         if !crate::server_url::same_origin(declared, transport_base) {
             crate::log_line!("{}", origin_mismatch_message(declared, transport_base));
