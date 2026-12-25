@@ -11,6 +11,7 @@ import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.hardware.input.InputManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
@@ -22,6 +23,7 @@ import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
@@ -75,6 +77,7 @@ public class GpuiActivity extends NativeActivity {
     private static native boolean nativeHasTextField();
     private static native long nativeOpenConnection(int[] options);
     private static native void nativeSuspendTextInput();
+    private static native void nativeKeyboardShown(boolean shown);
     private static native boolean nativeCommitText(long connection, String text, int cursor);
     private static native boolean nativeSetComposingText(long connection, String text, int cursor);
     private static native boolean nativeSetComposingRegion(long connection, int start, int end);
@@ -129,6 +132,7 @@ public class GpuiActivity extends NativeActivity {
         // its surface is made once, in this format; onWindowAttributesChanged
         // keeps it.
         getWindow().setFormat(PixelFormat.TRANSLUCENT);
+        followKeyboard();
         inputView = new GpuiInputView(this);
         inputView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
@@ -146,6 +150,27 @@ public class GpuiActivity extends NativeActivity {
         if (!reopened) {
             dispatchDeepLink(getIntent());
         }
+    }
+
+    /**
+     * Reports whether the software keyboard shows. Its user may close it, and only
+     * the window's insets say so.
+     */
+    private void followKeyboard() {
+        // A view has one such listener.
+        getWindow().getDecorView().setOnApplyWindowInsetsListener((view, insets) -> {
+            nativeKeyboardShown(showsKeyboard(insets));
+            return view.onApplyWindowInsets(insets);
+        });
+    }
+
+    @SuppressWarnings("deprecation")
+    private static boolean showsKeyboard(WindowInsets insets) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return insets.isVisible(WindowInsets.Type.ime());
+        }
+        // One inset for the bars and the keyboard together, and one for the bars.
+        return insets.getSystemWindowInsetBottom() > insets.getStableInsetBottom();
     }
 
     /** Reports the input devices there are, then every one that comes, changes or goes. */

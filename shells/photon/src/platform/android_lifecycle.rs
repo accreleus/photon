@@ -41,13 +41,32 @@ fn quit_budget(left: Duration) -> QuitBudget {
     }
 }
 
+/// The software keyboard goes with the app, and Android may take it before it says that the app is
+/// leaving. One that went no longer than this before is taken to have gone so.
+const KEYBOARD_GOES_WITH_APP: Duration = Duration::from_secs(1);
+
+/// Whether the person had closed the software keyboard when the app `left` the front: it went after
+/// the app `asked` for it last, and not with the app. `gone` is when it last went: none while it is
+/// up, or where nothing ever showed that it was, and then it was not closed as far as is known.
+pub fn keyboard_was_closed(asked: Option<Instant>, gone: Option<Instant>, left: Instant) -> bool {
+    match (asked, gone) {
+        (Some(asked), Some(gone)) => {
+            gone > asked && left.saturating_duration_since(gone) >= KEYBOARD_GOES_WITH_APP
+        }
+        _ => false,
+    }
+}
+
 /// The host's view, as far as these rules reach into it.
 pub trait App {
     fn model(&mut self) -> &mut AppModel;
     /// Give the display's wake hold back. A frame that shows a stream takes it again.
     fn release_wake(&mut self);
+    /// The app left the front: see now whether the person had closed the software keyboard
+    /// ([`keyboard_was_closed`]), since from here on it goes with the app.
+    fn see_keyboard(&mut self);
     /// The software keyboard went with the window: ask for it again if a field has the focus when
-    /// the app is back.
+    /// the app is back, unless the person had closed it.
     fn forget_keyboard(&mut self);
 }
 
@@ -135,6 +154,7 @@ impl Foreground {
     pub fn deactivated(&self, app: Option<&mut impl App>) {
         self.active.set(false);
         if let Some(app) = app {
+            app.see_keyboard();
             app.model().window_key_changed(false);
         }
     }

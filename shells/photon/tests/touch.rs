@@ -764,6 +764,39 @@ fn only_a_tap_on_its_field_asks_android_for_the_keyboard() {
     }
 }
 
+/// Android: back from another app, a field that still has the focus gets the keyboard again if it had
+/// it as the app left. One the person had closed stays away, until a tap on the field.
+fn only_a_keyboard_left_open_comes_back_to_android() {
+    let mut rig = AndroidRig::new(fixture("library-search"));
+    let field = rig
+        .cx
+        .debug_bounds(rig.window, photon::elements::LIBRARY_SEARCH)
+        .unwrap()
+        .expect("the field is drawn");
+    let (x, y) = (f32::from(field.center().x), f32::from(field.center().y));
+    for closed in [false, true, false] {
+        assert_eq!(rig.tap(x, y), [Some(Keyboard::Text)]);
+        let before = rig.asked.borrow().len();
+        rig.cx
+            .update_window(rig.window, |view, _, app| {
+                let view = view.downcast::<AndroidKeyboard>().expect("the view");
+                view.update(app, |view, cx| {
+                    view.keyboards.left_front(|asked| {
+                        assert!(asked.is_some(), "it was asked for");
+                        closed
+                    });
+                    view.keyboards.forget();
+                    cx.notify();
+                });
+            })
+            .unwrap();
+        rig.draw();
+        rig.draw();
+        let again: &[Option<Keyboard>] = if closed { &[] } else { &[Some(Keyboard::Text)] };
+        assert_eq!(rig.asked.borrow()[before..], *again, "closed: {closed}");
+    }
+}
+
 /// Android: no tap in a session asks for the keyboard.
 fn no_tap_in_a_session_asks_android_for_the_keyboard() {
     let mut rig = AndroidRig::new(fixture("hud-bar"));
@@ -802,6 +835,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "a_session_keeps_the_input_method_out_and_has_no_field",
         a_session_keeps_the_input_method_out_and_has_no_field,
+    ),
+    (
+        "only_a_keyboard_left_open_comes_back_to_android",
+        only_a_keyboard_left_open_comes_back_to_android,
     ),
     (
         "only_a_tap_on_its_field_asks_android_for_the_keyboard",
