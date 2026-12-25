@@ -575,17 +575,23 @@ fn option_reveal(id: &str, ends: Option<(&str, &str)>, ui: &Ui) -> Option<impl I
             }
             *shown.borrow_mut() = Some(id);
             let mut offset = scroll.offset();
-            if first {
-                offset.y = px(0.0);
+            let wanted = if first {
+                px(0.0)
             } else if last {
-                offset.y = -scroll.max_offset().y;
-            } else if row.top() < view.top() {
-                offset.y += view.top() - row.top();
-            } else if row.bottom() > view.bottom() {
-                offset.y -= row.bottom() - view.bottom();
+                -scroll.max_offset().y
             } else {
+                offset.y
+            };
+            let to = offset_showing(
+                wanted,
+                offset.y,
+                (row.top(), row.bottom()),
+                (view.top(), view.bottom()),
+            );
+            if to == offset.y {
                 return;
             }
+            offset.y = to;
             scroll.set_offset(offset);
             // A jump, not a motion: the next frame is drawn there (as `view::reveal_hud`).
             window.on_next_frame(|window, _| window.refresh());
@@ -593,6 +599,19 @@ fn option_reveal(id: &str, ends: Option<(&str, &str)>, ui: &Ui) -> Option<impl I
         |_, (), _, _| {},
     );
     Some(place.absolute().top_0().left_0().size_full())
+}
+
+/// The scroll offset nearest `wanted` that shows a row laid out at `row` (its top and bottom, at
+/// the offset `now`) inside `view`: all of it, or its top where the view is lower than the row.
+fn offset_showing(
+    wanted: gpui::Pixels,
+    now: gpui::Pixels,
+    row: (gpui::Pixels, gpui::Pixels),
+    view: (gpui::Pixels, gpui::Pixels),
+) -> gpui::Pixels {
+    let top_in_view = now + view.0 - row.0;
+    let bottom_in_view = now + view.1 - row.1;
+    wanted.min(bottom_in_view).max(top_in_view)
 }
 
 /// The beam's leading-edge form (§1.1, design language §3.2 Launch-options panel): a stroke of
@@ -1245,5 +1264,44 @@ mod row_label_tests {
         );
         assert!(label.contains(row.sub.as_deref().unwrap()), "{label}");
         assert!(label.contains(row.title.as_deref().unwrap()), "{label}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `offset_showing` in points.
+    fn showing(wanted: f32, now: f32, row: (f32, f32), view: (f32, f32)) -> f32 {
+        let to = offset_showing(
+            px(wanted),
+            px(now),
+            (px(row.0), px(row.1)),
+            (px(view.0), px(view.1)),
+        );
+        f32::from(to)
+    }
+
+    #[test]
+    fn a_row_is_shown_with_the_least_move() {
+        let view = (100.0, 200.0);
+        assert_eq!(showing(-50.0, -50.0, (120.0, 160.0), view), -50.0);
+        assert_eq!(showing(-50.0, -50.0, (80.0, 120.0), view), -30.0, "above");
+        assert_eq!(showing(-50.0, -50.0, (180.0, 220.0), view), -70.0, "below");
+    }
+
+    /// The last row asks for the end of the list, where the figures and the verdict are, and gets
+    /// no further than its own top; the first asks for the start and keeps its bottom.
+    #[test]
+    fn an_end_row_never_leaves_the_view_for_what_is_beside_it() {
+        let view = (100.0, 200.0);
+        // Room for the row and what is under it: the very end.
+        assert_eq!(showing(-300.0, -250.0, (150.0, 190.0), view), -300.0);
+        // 90 points under the row and 100 of view: its top stays at the view's.
+        assert_eq!(showing(-330.0, -250.0, (160.0, 200.0), view), -310.0);
+        assert_eq!(showing(0.0, -40.0, (90.0, 130.0), view), 0.0);
+        assert_eq!(showing(0.0, -40.0, (190.0, 230.0), view), -70.0);
+        // A row higher than the view shows its top.
+        assert_eq!(showing(-330.0, -250.0, (160.0, 290.0), view), -310.0);
     }
 }
