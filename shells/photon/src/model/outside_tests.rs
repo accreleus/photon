@@ -262,6 +262,30 @@ fn a_held_request_runs_out() {
     assert!(launches(&runtime).is_empty());
 }
 
+/// The app is left while a link's launch waits for the library: it is dropped, or the library's
+/// arrival would start a stream from behind.
+#[test]
+fn a_held_request_is_dropped_when_the_app_is_left() {
+    let store = Store::new();
+    store.save(A, pinned(1));
+    let (mut rig, runtime) = ready(&store);
+    let mut loading = loaded();
+    loading.library = LibraryState::Loading;
+    runtime.publish(loading);
+    rig.model.tick();
+    rig.model.open_link(&link(RALLY));
+    assert!(rig.model.launch_held(), "it waits for the library");
+    let _ = rig.model.entered_background();
+    runtime.publish(loaded());
+    rig.model.tick();
+    assert!(launches(&runtime).is_empty(), "launched from behind");
+    rig.model.entering_foreground();
+    rig.model.tick();
+    assert!(launches(&runtime).is_empty(), "nor on the way back");
+    rig.model.open_link(&link(RALLY));
+    assert_eq!(launches(&runtime).len(), 1, "the next one goes");
+}
+
 fn named(server: uuid::Uuid) -> LaunchRequest {
     LaunchRequest {
         app_id: app(RALLY),
