@@ -27,8 +27,8 @@ use quasar_client_core::player::{
     LaunchFailure, LaunchIntent, LaunchPolicy, LaunchResult, LaunchStage, LibraryItem,
     LibraryItemKind, LibraryState, PlaybackEvent, PlaybackPhase, Player, PlayerAction, PlayerCodec,
     ProblemKind, ProfileOption, ProfilesState, ServerSessionState, SessionEndReason, SessionRecord,
-    SessionToken, SignInResult, SignalingCoordinates, StreamDescription, StreamTelemetry,
-    TokenExpiry,
+    SessionToken, SessionsList, SignInResult, SignalingCoordinates, StreamDescription,
+    StreamTelemetry, TokenExpiry,
 };
 use quasar_client_core::signaling::PeerConnectionId;
 use quasar_client_core::wire::{
@@ -187,6 +187,8 @@ struct FakeControl {
     mints: VecDeque<Result<SignalingCoordinates, ControlFailure>>,
     swap: Option<Result<(), ControlFailure>>,
     listed: Vec<SessionRecord>,
+    /// When set, `GET /v1/sessions` fails with this.
+    list_error: Option<ControlFailure>,
     stop_failures: usize,
     /// When set, every release attempt fails with this instead of succeeding.
     stop_reply: Option<ControlFailure>,
@@ -480,7 +482,10 @@ impl ControlPlane for FakeControl {
 
     fn list_sessions(&mut self) -> Result<Vec<SessionRecord>, ControlFailure> {
         self.log.lock().unwrap().list_sessions_calls += 1;
-        Ok(self.listed.clone())
+        match &self.list_error {
+            Some(error) => Err(error.clone()),
+            None => Ok(self.listed.clone()),
+        }
     }
 
     fn launch(
@@ -6327,6 +6332,30 @@ fn session_discovery_is_driven_by_the_policy_not_the_shell() {
         "a terminal session must not be offered as resumable"
     );
     assert_eq!(state.resumable_sessions[0].id, session_id());
+}
+
+/// An empty `resumable_sessions` means "none run" only once the list has been read: before the
+/// first answer, and after a failed one, a shell must not take it for that (#205).
+#[test]
+fn the_running_sessions_are_known_only_once_they_have_been_read() {
+    let state = |control: FakeControl| {
+        let mut rig = Rig::signed_in(control);
+        let before = rig.player.state().sessions_list;
+        let after = rig.player.dispatch(PlayerAction::DiscoverSessions);
+        let signed_out = rig.player.dispatch(PlayerAction::SignOut);
+        (before, after.sessions_list, signed_out.sessions_list)
+    };
+    assert_eq!(
+        state(FakeControl::new()),
+        (
+            SessionsList::Unread,
+            SessionsList::Read,
+            SessionsList::Unread
+        )
+    );
+    let mut failing = FakeControl::new();
+    failing.list_error = Some(agent_not_connected());
+    assert_eq!(state(failing).1, SessionsList::Failed);
 }
 
 #[test]
