@@ -48,8 +48,12 @@ CRATE = rb"([A-Za-z0-9_-]+?)-(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?)/"
 RUSTC_RE = re.compile(rb"/rustc/([0-9a-f]{40})/")
 STD_CRATE_RE = re.compile(rb"/(?:(?:cargo|rust)/deps|cargo/registry/[0-9a-f]{16})/" + CRATE)
 OWN_CRATE_RE = re.compile(rb"registry/src/[A-Za-z0-9._-]+/" + CRATE)
-# Any path to a crate, to find the forms that the lines above do not know.
+# To find the forms that the lines above do not know: any folder named like a crate with a version, when it
+# directly holds a crate's source, or is below a folder of crates. A source tree in such a folder is no crate:
+# photon-0.6.10/core/src/lib.rs, gstreamer-1.28.10/subprojects/gst-plugins-rs/net/rtp/src/lib.rs.
 ANY_CRATE_RE = re.compile(rb"(?<=/)" + CRATE)
+SOURCE_BELOW_RE = re.compile(rb"src/|build\.rs")
+CRATES_ABOVE_RE = re.compile(rb"/(?:vendor|deps|registry(?:/[^/\0]+){0,2})/$")
 # How a notices file names them.
 LISTED_RUST_RE = re.compile(r"^Rust standard library: (\S+) \(commit ([0-9a-f]{40})\)$", re.M)
 LISTED_CRATE_RE = re.compile(r"^  \* rust-std \S+: the crate (\S+) (\S+), inside the Rust standard library$", re.M)
@@ -99,7 +103,7 @@ def names_rustc(config: str) -> bool:
             table = re.sub(r"[\"'\s]", "", header[1])
         elif key:
             name = ".".join(filter(None, (table, re.sub(r"[\"'\s]", "", key[1]))))
-            if name == "build.rustc" or (name == "build" and re.search(r"[{,]\s*[\"']?rustc[\"']?\s*=", key[2])):
+            if name == "build.rustc" or (name == "build" and re.search(r"[{,]\s*([\"']?)rustc\1\s*=", key[2])):
                 return True
     return False
 
@@ -126,7 +130,14 @@ def inside(binary: bytes) -> set[tuple[str, str]]:
 def unknown_paths(binary: bytes) -> list[str]:
     """The paths to a crate that are in none of the known forms."""
     known = {m.end() for form in (STD_CRATE_RE, OWN_CRATE_RE) for m in form.finditer(binary)}
-    return sorted({path_at(binary, m) for m in ANY_CRATE_RE.finditer(binary) if m.end() not in known})
+    found = set()
+    for match in ANY_CRATE_RE.finditer(binary):
+        above = binary[max(0, match.start() - 200) : match.start()]
+        if match.end() not in known and (
+            SOURCE_BELOW_RE.match(binary, match.end()) or CRATES_ABOVE_RE.search(above)
+        ):
+            found.add(path_at(binary, match))
+    return sorted(found)
 
 
 def path_at(binary: bytes, match: re.Match[bytes]) -> str:
@@ -156,7 +167,11 @@ def problems(binary: bytes, notices: str, rows: list[Row]) -> tuple[list[str], s
     for crate, version in sorted(crates - set(LISTED_CRATE_RE.findall(notices))):
         found.append(f"the binary has {crate} {version} in its Rust standard library, which the notices lack")
     for path in unknown_paths(binary):
-        found.append(f"the binary has a path to a crate in a form that this check does not know: {path}")
+        found.append(
+            f"the binary has a path to a crate in a form that this check does not know: {path}\n"
+            "       If that is where the source of the build itself was: build in a folder without a version in its"
+            " name, and not below one called vendor, deps or registry. Else add the form to rust_std.py."
+        )
     for version, commit in sorted(listed):
         try:
             known = commit_of(version, rows)
