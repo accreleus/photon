@@ -36,22 +36,24 @@ y, right x, right y, with y down-positive.
 | 1.1 | Screenshot | every control inside the safe area, none under the HUD's pill |
 | 1.2 | Press `session.touch.a` | sends `gp` `i` 0 with button 0 at 1, then at 0 |
 | 1.3 | Drag up from the middle of `session.touch.left-stick` | `axes[1]` goes to -1, back to 0 on the lift |
-| 1.4 | Hold the left stick, press A with a second finger | both in one `gp`; lifting A leaves the stick held |
+| 1.4 | Two fingers at once, the first at the stick's top edge, the second on A: `agent-device gesture tap <stick x> <stick top y> <A x> <A y> --hold-ms 1500` (centres from the snapshot; it lifts the last one first) | a `gp` with `axes[1]` below 0 and button 0 at 1; then button 0 at 0 with the stick still held; then rest |
 | 1.5 | Drag across the picture, off the controls | sends `mm`; no `mb` |
 | 1.6 | Drag from the picture on to a control | `mm` all the way; the control is not pressed |
-| 1.7 | Drag from A on to the picture | A stays held until the lift; no `mm` |
+| 1.7 | Drag from A on to the picture | A is let go as the finger leaves it; no `mm` |
 | 1.8 | Tap the picture | sends `mb` 272 down and up |
-| 1.9 | Hold A, press Home (the system's) | a `gp` at rest. Come back: nothing is held |
+| 1.9 | Hold A for six seconds, `agent-device longpress <A x> <A y> 6000 &`, and meanwhile `adb shell input keyevent HOME` (the device tool is busy holding) | a `gp` at rest at once. Open the app again: nothing is held |
 | 1.10 | Press `session.touch.hud` | the HUD's bar opens; touches on the picture send nothing |
 
 ## 2. Back and Escape
+
+`adb shell input keyevent` has no scan code, which is fine here: Back and Escape go by their key code.
 
 | # | Do | Expect |
 |---|---|---|
 | 2.1 | Back, in the session | the HUD's bar opens, `capture SummonHud` in the trace, the session goes on |
 | 2.2 | Open a section, Back, Back | the section closes, then the bar; touch moves the pointer again at once |
-| 2.3 | `adb shell input keyevent 111` (Escape), twice | as 2.1, then closed. No `k` with code 1 is ever sent |
-| 2.4 | `adb shell input keyevent --longpress 111` | the bar opens and stays open |
+| 2.3 | `adb shell input keyevent 111` (Escape) while the game has the keyboard | sends `k` 1 down and up; the HUD stays closed. Then 4.2's chord, and Escape again: the HUD's bar opens and no `k` goes |
+| 2.4 | `adb shell input keyevent --longpress 4` (Back), and after the chord `--longpress 111` | each opens the bar once, and it stays open |
 | 2.5 | Start again with `photon.seed launch`, Back while the loader shows | the launch is cancelled, as before this change |
 | 2.6 | In the library: open a game, Back | the library, as before this change |
 
@@ -103,9 +105,11 @@ If `uinput` refuses the registration, read the image's own
 | 3.7 | hold `ev 1,315,1` for a second | the HUD opens (core's Start hold). `ev 3,17,1` then moves the focus, `ev 1,304,1` presses, `ev 1,305,1` closes |
 | 3.8 | hold A, `unplug` | a `gp` `i` 0 at rest; the on-screen pad comes back |
 | 3.9 | `plug pad` again | `i` 0, nothing held |
-| 3.10 | with no controller plugged in, `adb shell input gamepad keyevent 96` | no `gp`; the on-screen pad stays |
+| 3.10 | with no controller plugged in, `adb shell input gamepad keyevent 96` | no `gp`; the on-screen pad stays. Outside a session Android may turn it into the d-pad's centre |
 | 3.11 | a second shell with its own fifo and another product id, press A on it | `i` 1. Unplug the first: `i` 1 rests and the second goes on as `i` 0 (amendment 80) |
 | 3.12 | outside a session: d-pad, A, B | the focus moves with a ring, presses, goes back; each acts once, not twice |
+| 3.13 | hold a stick (`ev 3,0,32767`), press Home, come back, then `ev 1,304,1` | a `gp` at rest on leaving; coming back, button 0 goes out at once with the axes at 0 (Android's cancel does not leave the stick held) |
+| 3.14 | a TV remote: `plug` with keys `[103,108,105,106,353]`, no axes (drop type 103 and `abs_info`), its own vendor and product. `ev 1,103,1`, `ev 1,103,0`, then 353 | `dumpsys input` lists it, and the on-screen pad stays. Outside a session the arrows move the focus and 353 presses. In one, 103 sends `k` 103, 353 sends nothing, and neither presses anything on screen |
 
 The other axis convention: register with `"vid":6353,"pid":1` (no layout file of its own), replace
 codes 3 and 4 by 2 and 5 for the right stick, and use 10 and 9 (brake and gas) as the triggers. 3.4
@@ -121,12 +125,16 @@ and 3.5 hold with those codes.
 | 4.2 | `adb shell input keycombination 113 57 59 54` (Control+Alt+Shift+Z) | `capture DeliberateRelease`; the next key goes to the screens |
 | 4.3 | with the HUD open, the arrows and Enter | no `k`. They move and press once something in the HUD has the focus; if nothing has it when the HUD opens, say so (only a dialog takes the focus by itself on Android) |
 | 4.4 | `adb shell input keyevent 24`, in and out of a session | Android's volume panel; no `k` |
-| 4.5 | `adb shell input mouse tap 500 500` outside a session | presses what is there once |
-| 4.6 | `adb shell input mouse scroll 500 1000 --axis VSCROLL,-1`, over the library | it scrolls down |
+| 4.5 | `adb shell input mouse tap <x> <y>` on a control, outside a session | presses it once. It has no button, so it is a touch: a real click is 4.8's |
+| 4.6 | over the library, on an Android 15 image (`input` has no `scroll` before it): `adb shell input mouse scroll 500 1000 --axis VSCROLL,-1`. On an older one: 4.8's mouse, `ev 2,8,-1` | it scrolls down |
 | 4.7 | in the session, `adb shell dumpsys input` (`PointerCapture`) | the window has it; after 2.1 it does not; after Home it does not |
 | 4.8 | a mouse: `uinput` with relative axes (`{"type":102,"data":[0,1,8]}`, buttons 272 to 276), `ev 2,0,10` | sends `mm` with dx above 0; no cursor. 272 → `mb` 272, 273 → 273, 274 → 274; `ev 2,8,1` → `ms` with dy -120 |
 | 4.9 | its side button, `ev 1,275,1` | `mb` 275 and no HUD, though Android sends Back with it |
 | 4.10 | text fields: type in Search with a hardware keyboard | each letter once |
+| 4.11 | places, not letters: a keyboard through `uinput` (`{"type":100,"data":[1]}`, `{"type":101,"data":[1,16,17,28,30,31,32,42,44,57,86]}`), its layout set to French in Settings > System > Physical keyboard. In the session `ev 1,16,1`, `ev 1,16,0`, then 86 | sends `k` 16 (what a US keyboard calls Q, though it types A), and `k` 86. In Search the same key types `a` |
+| 4.12 | capture again: Home during a session, back, then a click of 4.8's mouse on the picture (`ev 1,272,1`, `ev 1,272,0`) | that click sends no `mb`, then `dumpsys input` shows the pointer capture and `ev 2,0,10` sends `mm`. The same after 4.2, and with the HUD open, which closes |
+| 4.13 | after Home and back, tap the picture with a finger | touch works as in 1.8 |
+| 4.14 | a key held through Home: with 4.11's keyboard `ev 1,17,1`, Home, `ev 1,17,0`, back | `k` 17 goes up on leaving; nothing is held on return, and the next `ev 1,17,1` after 4.12's click sends one press |
 
 ## 5. Say what happened
 
