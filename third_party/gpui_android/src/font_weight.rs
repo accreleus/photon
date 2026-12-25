@@ -6,11 +6,14 @@
 //! its default instance, so every weight looked regular. [`heavier_faces`] gives
 //! it the faces it looks for.
 //!
-//! What an instance is: every outline and advance moved by its `gvar` deltas at
-//! that weight (every other axis at its default), the weight class set, and the
-//! variation tables left out. Left out too are the hinting programs, which would
-//! need `cvar`. Kerning stays the regular weight's. Anything unexpected in the
-//! file answers `None`: the text is then regular, as it was.
+//! What an instance is: every outline moved by its `gvar` deltas at that weight
+//! (every other axis at its default), every advance by `HVAR`'s, or `gvar`'s in a
+//! font without one, the weight class set, and the variation tables left out. Left
+//! out too are the hinting programs, which would need `cvar`. Kerning stays the
+//! regular weight's.
+//!
+//! The file is not trusted. Whatever it says that is unexpected or cannot be
+//! followed answers `None`, never a panic: the text is then regular, as it was.
 //!
 //! Nothing of Android's is used, so the tests run on any host.
 
@@ -19,11 +22,18 @@ const HEAVIER: [u16; 3] = [500, 600, 700];
 
 /// The static faces to add beside the variable font `data`: none if it is not one
 /// with a weight axis, or cannot be read.
+///
+/// Each on a thread of its own: `gpui_wgpu` looks a family's faces up once, so they
+/// have to be there before the first text is laid out, and an unoptimised build takes
+/// some 80 ms for one.
 pub fn heavier_faces(data: &[u8]) -> Vec<Vec<u8>> {
-    HEAVIER
-        .into_iter()
-        .filter_map(|weight| static_instance(data, weight))
-        .collect()
+    std::thread::scope(|scope| {
+        HEAVIER
+            .map(|weight| scope.spawn(move || static_instance(data, weight)))
+            .into_iter()
+            .filter_map(|face| face.join().ok().flatten())
+            .collect()
+    })
 }
 
 /// The variable TrueType font `data` at `weight`, as a static font. `None` if it has
@@ -37,6 +47,10 @@ pub fn static_instance(data: &[u8], weight: u16) -> Option<Vec<u8>> {
     let long_offsets = u16_at(head, 50)? != 0;
     let metrics = Metrics::read(&tables)?;
     let variations = Variations::read(tables.get(b"gvar")?, &coordinates)?;
+    let advances = match tables.get(b"HVAR") {
+        Some(hvar) => Some(Advances::read(hvar, &coordinates)?),
+        None => None,
+    };
     let (loca, glyf) = (tables.get(b"loca")?, tables.get(b"glyf")?);
 
     let mut new_glyf = Vec::with_capacity(glyf.len());
@@ -46,26 +60,30 @@ pub fn static_instance(data: &[u8], weight: u16) -> Option<Vec<u8>> {
     for glyph in 0..glyph_count {
         let offset = |index: usize| {
             Some(if long_offsets {
-                u32_at(loca, index * 4)? as usize
+                u32_at(loca, nth(0, index, 4)?)? as usize
             } else {
-                usize::from(u16_at(loca, index * 2)?) * 2
+                usize::from(u16_at(loca, nth(0, index, 2)?)?) * 2
             })
         };
         let outline = glyf.get(offset(glyph)?..offset(glyph + 1)?)?;
-        push_u32(&mut new_loca, new_glyf.len() as u32);
-        let metric = vary_glyph(
+        push_u32(&mut new_loca, u32::try_from(new_glyf.len()).ok()?);
+        let mut metric = vary_glyph(
             outline,
             metrics.of(glyph)?,
             glyph,
             &variations,
             &mut new_glyf,
         )?;
+        if let Some(advances) = &advances {
+            let advance = f32::from(metrics.of(glyph)?.advance) + advances.delta(glyph)?;
+            metric.advance = whole(advance)?.max(0) as u16;
+        }
         new_glyf.resize(new_glyf.len().next_multiple_of(4), 0);
         widest = widest.max(metric.advance);
         push_u16(&mut new_hmtx, metric.advance);
         push_u16(&mut new_hmtx, metric.side_bearing as u16);
     }
-    push_u32(&mut new_loca, new_glyf.len() as u32);
+    push_u32(&mut new_loca, u32::try_from(new_glyf.len()).ok()?);
 
     let mut new_head = head.to_vec();
     put_u16(&mut new_head, 50, 1)?;
@@ -92,7 +110,7 @@ pub fn static_instance(data: &[u8], weight: u16) -> Option<Vec<u8>> {
             (tag, table)
         })
         .collect::<Vec<_>>();
-    Some(font_file(&kept))
+    font_file(&kept)
 }
 
 /// Tables that say how the font varies, and those that hint it.
@@ -102,6 +120,11 @@ const LEFT_OUT: [&[u8; 4]; 15] = [
 ];
 
 // --- bytes ---------------------------------------------------------------------
+
+/// Where item `index` of a list of `size`-byte items at `start` is.
+fn nth(start: usize, index: usize, size: usize) -> Option<usize> {
+    index.checked_mul(size)?.checked_add(start)
+}
 
 fn u16_at(data: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_be_bytes(*data.get(at..)?.first_chunk()?))
@@ -172,6 +195,9 @@ impl<'a> Cursor<'a> {
 
 type Tag = [u8; 4];
 
+/// More tables than any font has: the format names about fifty.
+const MOST_TABLES: usize = 256;
+
 struct Tables<'a>(Vec<(Tag, &'a [u8])>);
 
 impl<'a> Tables<'a> {
@@ -180,9 +206,13 @@ impl<'a> Tables<'a> {
         if u32_at(data, 0)? != 0x0001_0000 {
             return None;
         }
-        (0..usize::from(u16_at(data, 4)?))
+        let count = usize::from(u16_at(data, 4)?);
+        if count > MOST_TABLES {
+            return None;
+        }
+        (0..count)
             .map(|index| {
-                let record = data.get(12 + index * 16..)?;
+                let record = data.get(nth(12, index, 16)?..)?;
                 let start = u32_at(record, 8)? as usize;
                 let end = start.checked_add(u32_at(record, 12)? as usize)?;
                 Some((*record.first_chunk()?, data.get(start..end)?))
@@ -200,15 +230,18 @@ impl<'a> Tables<'a> {
 
 /// `tables`, in the order they have, as a font file. `head.checkSumAdjustment` stays
 /// what it was: nothing that reads the result looks at it.
-fn font_file(tables: &[(Tag, &[u8])]) -> Vec<u8> {
-    let count = tables.len() as u16;
+fn font_file(tables: &[(Tag, &[u8])]) -> Option<Vec<u8>> {
+    let count = u16::try_from(tables.len()).ok()?;
     let power = count.checked_ilog2().unwrap_or(0) as u16;
     let mut file = Vec::new();
     push_u32(&mut file, 0x0001_0000);
     push_u16(&mut file, count);
     push_u16(&mut file, 16 << power);
     push_u16(&mut file, power);
-    push_u16(&mut file, (count * 16).saturating_sub(16 << power));
+    push_u16(
+        &mut file,
+        count.checked_mul(16)?.saturating_sub(16 << power),
+    );
     let mut start = 12 + tables.len() * 16;
     for (tag, table) in tables {
         let sum = table.chunks(4).fold(0u32, |sum, chunk| {
@@ -218,18 +251,21 @@ fn font_file(tables: &[(Tag, &[u8])]) -> Vec<u8> {
         });
         file.extend_from_slice(tag);
         push_u32(&mut file, sum);
-        push_u32(&mut file, start as u32);
-        push_u32(&mut file, table.len() as u32);
-        start += table.len().next_multiple_of(4);
+        push_u32(&mut file, u32::try_from(start).ok()?);
+        push_u32(&mut file, u32::try_from(table.len()).ok()?);
+        start = start.checked_add(table.len().checked_next_multiple_of(4)?)?;
     }
     for (_, table) in tables {
         file.extend_from_slice(table);
         file.resize(file.len().next_multiple_of(4), 0);
     }
-    file
+    Some(file)
 }
 
 // --- where in the design space ---------------------------------------------------
+
+/// More axes than any font has.
+const MOST_AXES: usize = 64;
 
 /// Where `weight` is on every axis of the font, -1 to 1 with 0 the default.
 fn normalised(tables: &Tables, weight: u16) -> Option<Vec<f32>> {
@@ -237,16 +273,22 @@ fn normalised(tables: &Tables, weight: u16) -> Option<Vec<f32>> {
     let first = usize::from(u16_at(fvar, 4)?);
     let count = usize::from(u16_at(fvar, 8)?);
     let size = usize::from(u16_at(fvar, 10)?);
+    if count > MOST_AXES || size < 20 {
+        return None;
+    }
     let fixed = |at| u32_at(fvar, at).map(|value| value as i32 as f32 / 65536.0);
     let mut coordinates = vec![0.0; count];
     let mut found = None;
     for index in 0..count {
-        let axis = first + index * size;
+        let axis = nth(first, index, size)?;
         if fvar.get(axis..axis + 4)? != b"wght" {
             continue;
         }
         let (least, usual, most) = (fixed(axis + 4)?, fixed(axis + 8)?, fixed(axis + 12)?);
         let weight = f32::from(weight);
+        if !(least <= usual && usual <= most) {
+            return None;
+        }
         if !(least..=most).contains(&weight) || weight == usual {
             return None;
         }
@@ -259,7 +301,7 @@ fn normalised(tables: &Tables, weight: u16) -> Option<Vec<f32>> {
     }
     let index = found?;
     if let Some(avar) = tables.get(b"avar") {
-        coordinates[index] = remapped(avar, index, coordinates[index])?;
+        coordinates[index] = remapped(avar, index, count, coordinates[index])?;
     }
     // As the format stores it, so that a master is met exactly.
     coordinates[index] = (coordinates[index] * 16384.0).round() / 16384.0;
@@ -267,19 +309,19 @@ fn normalised(tables: &Tables, weight: u16) -> Option<Vec<f32>> {
 }
 
 /// `coordinate` through the `avar` segments of axis `axis`.
-fn remapped(avar: &[u8], axis: usize, coordinate: f32) -> Option<f32> {
+fn remapped(avar: &[u8], axis: usize, axes: usize, coordinate: f32) -> Option<f32> {
     // Version 2 maps one axis by another.
-    if u16_at(avar, 0)? != 1 {
+    if u16_at(avar, 0)? != 1 || usize::from(u16_at(avar, 6)?) != axes {
         return None;
     }
     let mut at = 8;
     for _ in 0..axis {
-        at += 2 + usize::from(u16_at(avar, at)?) * 4;
+        at = nth(at + 2, usize::from(u16_at(avar, at)?), 4)?;
     }
     let count = usize::from(u16_at(avar, at)?);
     let pairs = (0..count)
         .map(|index| {
-            let pair = at + 2 + index * 4;
+            let pair = nth(at + 2, index, 4)?;
             Some((fraction_at(avar, pair)?, fraction_at(avar, pair + 2)?))
         })
         .collect::<Option<Vec<_>>>()?;
@@ -318,18 +360,138 @@ impl<'a> Metrics<'a> {
     fn of(&self, glyph: usize) -> Option<Metric> {
         let last = glyph.min(self.long - 1);
         let side_bearing = if glyph < self.long {
-            glyph * 4 + 2
+            nth(2, glyph, 4)?
         } else {
-            self.long * 4 + (glyph - self.long) * 2
+            nth(nth(0, self.long, 4)?, glyph - self.long, 2)?
         };
         Some(Metric {
-            advance: u16_at(self.hmtx, last * 4)?,
+            advance: u16_at(self.hmtx, nth(0, last, 4)?)?,
             side_bearing: i16_at(self.hmtx, side_bearing)?,
         })
     }
 }
 
+/// How the advances change: `HVAR`, for text laid out without the outlines. A font may keep
+/// the changes here alone, with none in `gvar`.
+struct Advances<'a> {
+    /// The deltas and where they apply (`ItemVariationStore`).
+    store: &'a [u8],
+    /// Which deltas are a glyph's; without one, the first list's, by glyph.
+    map: Option<&'a [u8]>,
+    coordinates: &'a [f32],
+}
+
+impl<'a> Advances<'a> {
+    fn read(hvar: &'a [u8], coordinates: &'a [f32]) -> Option<Self> {
+        let map = u32_at(hvar, 8)? as usize;
+        let store = hvar.get(u32_at(hvar, 4)? as usize..)?;
+        (u16_at(hvar, 0)? == 1 && u16_at(store, 0)? == 1).then_some(())?;
+        Some(Advances {
+            store,
+            map: match map {
+                0 => None,
+                map => Some(hvar.get(map..)?),
+            },
+            coordinates,
+        })
+    }
+
+    /// The list a glyph's deltas are in, and its row there.
+    fn row_of(&self, glyph: usize) -> Option<(usize, usize)> {
+        let Some(map) = self.map else {
+            return Some((0, glyph));
+        };
+        let entry = *map.get(1)?;
+        let (count, first) = match map.first()? {
+            0 => (usize::from(u16_at(map, 2)?), 4),
+            1 => (u32_at(map, 2)? as usize, 6),
+            _ => return None,
+        };
+        let size = usize::from(entry >> 4 & 0x03) + 1;
+        // Glyphs past the end have the last one's.
+        let at = nth(first, glyph.min(count.checked_sub(1)?), size)?;
+        let packed = map
+            .get(at..at.checked_add(size)?)?
+            .iter()
+            .fold(0u32, |packed, byte| packed << 8 | u32::from(*byte));
+        let row_bits = u32::from(entry & 0x0f) + 1;
+        let row = packed & ((1 << row_bits) - 1);
+        Some(((packed >> row_bits) as usize, row as usize))
+    }
+
+    /// What is added to `glyph`'s advance.
+    fn delta(&self, glyph: usize) -> Option<f32> {
+        const LONG: u16 = 0x8000;
+        let (list, row) = self.row_of(glyph)?;
+        if (list, row) == (0xffff, 0xffff) {
+            return Some(0.0);
+        }
+        if list >= usize::from(u16_at(self.store, 6)?) {
+            return None;
+        }
+        let list = u32_at(self.store, nth(8, list, 4)?)? as usize;
+        let list = self.store.get(list..)?;
+        if row >= usize::from(u16_at(list, 0)?) {
+            return None;
+        }
+        let wide = u16_at(list, 2)?;
+        let regions = usize::from(u16_at(list, 4)?);
+        let wide_count = usize::from(wide & !LONG);
+        if wide_count > regions {
+            return None;
+        }
+        // A row has its wide deltas first; the others take half the room.
+        let half = if wide & LONG != 0 { 2 } else { 1 };
+        let row_size = nth(0, regions + wide_count, half)?;
+        let mut deltas = Cursor {
+            data: list,
+            at: nth(nth(6, regions, 2)?, row, row_size)?,
+        };
+        let mut sum = 0.0;
+        for index in 0..regions {
+            let delta = match (index < wide_count, half) {
+                (true, 2) => u32_at(deltas.take(4)?, 0)? as i32 as f32,
+                (true, _) | (false, 2) => f32::from(deltas.i16()?),
+                (false, _) => f32::from(deltas.u8()? as i8),
+            };
+            sum += delta * self.share(usize::from(u16_at(list, nth(6, index, 2)?)?))?;
+        }
+        Some(sum)
+    }
+
+    /// How much of region `index`'s deltas apply at the coordinates, 0 to 1.
+    fn share(&self, index: usize) -> Option<f32> {
+        let regions = self.store.get(u32_at(self.store, 2)? as usize..)?;
+        let axes = self.coordinates.len();
+        if usize::from(u16_at(regions, 0)?) != axes || index >= usize::from(u16_at(regions, 2)?) {
+            return None;
+        }
+        let region = nth(4, index, axes * 6)?;
+        let mut share = 1.0;
+        for (axis, &at) in self.coordinates.iter().enumerate() {
+            let axis = nth(region, axis, 6)?;
+            let edge = |which: usize| fraction_at(regions, axis + which * 2);
+            share *= share_on_axis(at, edge(0)?, edge(1)?, edge(2)?);
+        }
+        Some(share)
+    }
+}
+
 // --- deltas ------------------------------------------------------------------------
+
+/// How much a delta counts at `at` on one axis: all at its peak, none from `start` or `end` on.
+fn share_on_axis(at: f32, start: f32, peak: f32, end: f32) -> f32 {
+    if peak == 0.0 || at == peak || start > peak || peak > end || (start < 0.0 && end > 0.0) {
+        // At the peak, or no region: then the axis does not count.
+        1.0
+    } else if at <= start || at >= end {
+        0.0
+    } else if at < peak {
+        (at - start) / (peak - start)
+    } else {
+        (end - at) / (end - peak)
+    }
+}
 
 type Point = (f32, f32);
 
@@ -341,6 +503,7 @@ struct Variations<'a> {
     gvar: &'a [u8],
     coordinates: &'a [f32],
     shared_tuples: usize,
+    shared_tuple_count: usize,
 }
 
 impl<'a> Variations<'a> {
@@ -350,6 +513,7 @@ impl<'a> Variations<'a> {
             gvar,
             coordinates,
             shared_tuples: u32_at(gvar, 8)? as usize,
+            shared_tuple_count: usize::from(u16_at(gvar, 6)?),
         })
     }
 
@@ -360,9 +524,9 @@ impl<'a> Variations<'a> {
         let long = u16_at(self.gvar, 14)? & 1 != 0;
         let offset = |index: usize| {
             Some(if long {
-                u32_at(self.gvar, 20 + index * 4)? as usize
+                u32_at(self.gvar, nth(20, index, 4)?)? as usize
             } else {
-                usize::from(u16_at(self.gvar, 20 + index * 2)?) * 2
+                usize::from(u16_at(self.gvar, nth(20, index, 2)?)?) * 2
             })
         };
         let data = self.gvar.get(u32_at(self.gvar, 16)? as usize..)?;
@@ -401,8 +565,12 @@ impl<'a> Variations<'a> {
             let peak = if index & OWN_PEAK != 0 {
                 headers.take(axes * 2)?
             } else {
-                let at = self.shared_tuples + usize::from(index & NUMBER) * axes * 2;
-                self.gvar.get(at..at + axes * 2)?
+                let index = usize::from(index & NUMBER);
+                if index >= self.shared_tuple_count {
+                    return None;
+                }
+                let at = nth(self.shared_tuples, index, axes * 2)?;
+                self.gvar.get(at..at.checked_add(axes * 2)?)?
             };
             let between = if index & BETWEEN != 0 {
                 Some((headers.take(axes * 2)?, headers.take(axes * 2)?))
@@ -449,25 +617,11 @@ impl<'a> Variations<'a> {
         let mut share = 1.0;
         for (axis, &at) in self.coordinates.iter().enumerate() {
             let peak = fraction_at(peak, axis * 2)?;
-            if peak == 0.0 || at == peak {
-                continue;
-            }
             let (start, end) = match between {
                 Some((start, end)) => (fraction_at(start, axis * 2)?, fraction_at(end, axis * 2)?),
                 None => (peak.min(0.0), peak.max(0.0)),
             };
-            if start > peak || peak > end || (start < 0.0 && end > 0.0) {
-                // Not a region: the axis does not count.
-                continue;
-            }
-            if at <= start || at >= end {
-                return Some(0.0);
-            }
-            share *= if at < peak {
-                (at - start) / (peak - start)
-            } else {
-                (end - at) / (end - peak)
-            };
+            share *= share_on_axis(at, start, peak, end);
         }
         Some(share)
     }
@@ -508,7 +662,9 @@ fn packed_deltas(data: &mut Cursor, count: usize) -> Option<Vec<f32>> {
             deltas.push(match run & 0xc0 {
                 0x00 => f32::from(data.u8()? as i8),
                 0x40 => f32::from(data.i16()?),
-                _ => 0.0,
+                0x80 => 0.0,
+                // 32-bit deltas, which `gvar` does not have.
+                _ => return None,
             });
         }
     }
@@ -850,6 +1006,11 @@ mod tests {
     /// Three glyphs, each 500 wide: an empty one; a square of side 100 with a fifth point in
     /// the middle of its foot; and that square, 10 to the right.
     fn font(avar: Option<Vec<u8>>) -> Vec<u8> {
+        font_with(avar, None, true)
+    }
+
+    /// [`font`], with an `HVAR`, and with or without the advances' deltas in `gvar`.
+    fn font_with(avar: Option<Vec<u8>>, hvar: Option<Vec<u8>>, edges_in_gvar: bool) -> Vec<u8> {
         let mut square = words(&[1, 0, 0, 100, 100, 4, 0]);
         square.extend([0x01; 5]);
         square.extend(words(&[0, 50, 50, 0, -100]));
@@ -861,11 +1022,15 @@ mod tests {
 
         // The empty glyph's right edge (its point 1) moves by 40. The square's corners 0 and 2
         // move by 0 and 20, its right edge (5 + 1) by 20. The composite's part moves by 30.
-        let moves = [
+        let mut moves = [
             variation(&[1, 0, 1, 0, 40, 0x80]),
             variation(&[3, 2, 0, 2, 4, 2, 0, 20, 20, 0x82]),
             variation(&[1, 0, 0, 0, 30, 0x80]),
         ];
+        if !edges_in_gvar {
+            moves[0].clear();
+            moves[1] = variation(&[2, 1, 0, 2, 1, 0, 20, 0x81]);
+        }
         let mut gvar = words(&[1, 0, 1, 1, 0, 28, 3, 0, 0, 30]);
         let mut at = 0;
         for length in moves.iter().map(Vec::len).chain([0]) {
@@ -901,7 +1066,50 @@ mod tests {
         if let Some(avar) = &avar {
             tables.push((*b"avar", avar));
         }
-        font_file(&tables)
+        if let Some(hvar) = &hvar {
+            tables.push((*b"HVAR", hvar));
+        }
+        font_file(&tables).unwrap()
+    }
+
+    /// Advances that grow by 40, 20 and 0 at the axis' far end, for the rows `map` gives the
+    /// glyphs.
+    fn hvar(map: Option<&[u8]>) -> Vec<u8> {
+        let store = {
+            let mut store = words(&[1, 0, 12, 1, 0, 22]);
+            store.extend(words(&[1, 1, 0, 0x4000, 0x4000]));
+            store.extend(words(&[3, 0, 1, 0]));
+            store.extend([40, 20, 0]);
+            store
+        };
+        let map_at = map.map_or(0, |_| 20 + store.len() as i32);
+        let mut table = words(&[1, 0, 0, 20, 0, map_at, 0, 0, 0, 0]);
+        table.extend(store);
+        table.extend(map.unwrap_or_default());
+        table
+    }
+
+    fn advances(file: &[u8]) -> [u16; 3] {
+        let metrics = Metrics::read(&Tables::read(file).unwrap()).unwrap();
+        [0, 1, 2].map(|glyph| metrics.of(glyph).unwrap().advance)
+    }
+
+    /// `font` with what `change` does to one of its tables.
+    fn changed(tag: &Tag, change: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+        let font = font(None);
+        let mut tables = Tables::read(&font)
+            .unwrap()
+            .0
+            .into_iter()
+            .map(|(tag, table)| (tag, table.to_vec()))
+            .collect::<Vec<_>>();
+        let table = tables.iter_mut().find(|(name, _)| name == tag).unwrap();
+        change(&mut table.1);
+        let tables = tables
+            .iter()
+            .map(|(tag, table)| (*tag, &table[..]))
+            .collect::<Vec<_>>();
+        font_file(&tables).unwrap()
     }
 
     fn glyph<'a>(tables: &Tables<'a>, glyph: usize) -> &'a [u8] {
@@ -932,9 +1140,84 @@ mod tests {
         let square = glyph(&tables, 1);
         assert_eq!(i16_at(square, 6), Some(112), "its box is the new one");
         assert_eq!(parts(glyph(&tables, 2)).unwrap()[0].across, 28);
-        let metrics = Metrics::read(&tables).unwrap();
-        let advances = [0, 1, 2].map(|glyph| metrics.of(glyph).unwrap().advance);
-        assert_eq!(advances, [524, 512, 500]);
+        assert_eq!(advances(&file), [524, 512, 500]);
+    }
+
+    /// The outlines grow by `gvar` and the advances by `HVAR`, which is all some fonts say of
+    /// them: bold letters on regular advances would run into each other.
+    #[test]
+    fn advances_kept_in_hvar_alone_are_followed() {
+        let at_700 = |hvar| static_instance(&font_with(None, hvar, false), 700).unwrap();
+        let file = at_700(Some(hvar(None)));
+        assert_eq!(advances(&file), [524, 512, 500]);
+        assert_eq!(corners(&Tables::read(&file).unwrap())[2], (112.0, 0.0));
+
+        // Four bits of row in one byte: the first glyph has the second row, the second the
+        // first, and so has every glyph after it.
+        let mapped = hvar(Some(&[0, 0x03, 0, 2, 1, 0]));
+        assert_eq!(advances(&at_700(Some(mapped))), [512, 524, 524]);
+
+        // No deltas at all for the first glyph.
+        let none = hvar(Some(&[0, 0x3f, 0, 2, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 1]));
+        assert_eq!(advances(&at_700(Some(none))), [500, 512, 512]);
+    }
+
+    /// Bold outlines whose advances cannot be told are not used.
+    #[test]
+    fn an_hvar_that_cannot_be_followed_is_no_face() {
+        for (what, hvar) in [
+            ("no such row", hvar(Some(&[0, 0x03, 0, 1, 3]))),
+            ("no such list", hvar(Some(&[0, 0x03, 0, 1, 0x10]))),
+            ("another map format", hvar(Some(&[7, 0x03, 0, 1, 0]))),
+            ("an empty map", hvar(Some(&[0, 0x03, 0, 0]))),
+            ("cut short", hvar(None)[..40].to_vec()),
+            ("nothing in it", Vec::new()),
+        ] {
+            let font = font_with(None, Some(hvar), true);
+            assert!(static_instance(&font, 700).is_none(), "{what}");
+        }
+    }
+
+    #[test]
+    fn an_axis_that_makes_no_sense_is_no_face() {
+        assert!(static_instance(&changed(b"fvar", |_| ()), 700).is_some());
+        for (what, at, value) in [
+            ("a record too short for an axis", 10, 12),
+            ("more axes than a font has", 8, 65),
+            ("a default past the end", 24, 950),
+            ("a default before the start", 24, 50),
+        ] {
+            let font = changed(b"fvar", |fvar| put_u16(fvar, at, value).unwrap());
+            assert!(static_instance(&font, 700).is_none(), "{what}");
+        }
+    }
+
+    /// Tuple 0 is used, and the table says that it has none.
+    #[test]
+    fn a_shared_tuple_the_table_does_not_have_is_no_face() {
+        let font = changed(b"gvar", |gvar| put_u16(gvar, 6, 0).unwrap());
+        assert!(static_instance(&font, 700).is_none());
+    }
+
+    /// 4096 tables are more than the directory's own arithmetic holds.
+    #[test]
+    fn a_font_of_thousands_of_tables_is_no_face() {
+        let small = font(None);
+        let few = usize::from(u16_at(&small, 4).unwrap());
+        let more = 4096 - few;
+        let mut many = small[..12].to_vec();
+        put_u16(&mut many, 4, 4096).unwrap();
+        for record in small[12..12 + few * 16].chunks(16) {
+            let at = u32_at(record, 8).unwrap() + more as u32 * 16;
+            many.extend(&record[..8]);
+            push_u32(&mut many, at);
+            many.extend(&record[12..]);
+        }
+        many.resize(many.len() + more * 16, 0);
+        many.extend(&small[12 + few * 16..]);
+        assert!(static_instance(&many, 700).is_none());
+        let tables = vec![(*b"none", &[][..]); 4096];
+        assert!(font_file(&tables).is_none());
     }
 
     /// `gpui_wgpu` picks a face by its weight class, and draws a variable one at its default.
@@ -976,6 +1259,7 @@ mod tests {
                 gvar: &[],
                 coordinates: at,
                 shared_tuples: 0,
+                shared_tuple_count: 0,
             }
             .share(
                 &words(peak),
@@ -1004,19 +1288,44 @@ mod tests {
         assert!(Simple::read(&outline([5, 2]), 2).is_none());
     }
 
-    /// The system's file is read, not trusted.
+    /// The system's file is read, not trusted: every length, every byte, and many bytes at once.
     #[test]
     fn a_damaged_file_is_no_face_and_no_panic() {
-        let whole = font(None);
-        for length in 0..whole.len() {
-            assert!(static_instance(&whole[..length], 700).is_none() || length + 4 > whole.len());
+        let map = [0, 0x03, 0, 2, 1, 0];
+        let whole = font_with(None, Some(hvar(Some(&map))), true);
+        assert!(static_instance(&whole, 700).is_some());
+        // The last bytes only fill the last table up.
+        for length in 0..whole.len() - 3 {
+            assert!(static_instance(&whole[..length], 700).is_none(), "{length}");
         }
         for at in 0..whole.len() {
-            for value in [0x00, 0x7f, 0xff] {
+            for value in [0x00, 0x01, 0x7f, 0x80, 0xff] {
                 let mut damaged = whole.clone();
                 damaged[at] = value;
                 let _ = static_instance(&damaged, 700);
             }
+        }
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as usize
+        };
+        let tables = 12 + 16 * usize::from(u16_at(&whole, 4).unwrap());
+        for round in 0..20_000 {
+            let mut damaged = whole.clone();
+            // The directory stays, so that what it leads to is read.
+            for _ in 0..1 + round % 8 {
+                let at = tables + random() % (whole.len() - tables);
+                damaged[at] = random() as u8;
+            }
+            let _ = static_instance(&damaged, 700);
+        }
+        for _ in 0..2_000 {
+            let mut noise = vec![0, 1, 0, 0, 0, random() as u8 % 32];
+            noise.extend((0..random() % 600).map(|_| random() as u8));
+            assert!(static_instance(&noise, 700).is_none());
         }
     }
 }

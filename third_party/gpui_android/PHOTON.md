@@ -235,9 +235,12 @@ Type-checked, and their rules tested on a host; no Android has run them yet.
    static medium, semibold or bold beside it. `cosmic-text` shapes any weight, but `gpui_wgpu` chooses
    among faces by their weight class and rasterises a face at its default instance, so every weight was
    drawn regular. Static faces at 500, 600 and 700 are now made from the file at start-up and added to the
-   family. Checked against `skrifa` on Android 15's own file: every point and advance of its 3,362 glyphs
-   within one unit; about 4 ms (a release build on a Mac) and 450 KB for each weight. Kerning stays the
-   regular weight's, and hinting is left out. The right place is `gpui_wgpu`, which would do it for every
+   family. The advances are `HVAR`'s, or `gvar`'s in a font without one. The file is not trusted: anything
+   in it that cannot be followed means no such face, and regular text. Checked against `skrifa` on Android
+   15's own file: every point and advance of its 3,362 glyphs within one unit, and 450 KB for each weight.
+   The three are made at the same time, before the first frame, since `gpui_wgpu` looks a family's faces up
+   once: 7 to 15 ms on a Mac, and some 80 ms in a build without optimisation. Kerning stays the regular
+   weight's, and hinting is left out. The right place is `gpui_wgpu`, which would do it for every
    platform; drop this then.
 38. **Edge to edge, with the real insets** (`src/insets.rs`, new, tested on any host; `src/lib.rs`;
    `android/src/main/java/dev/gpui/mobile/GpuiActivity.java`: `drawEdgeToEdge`,
