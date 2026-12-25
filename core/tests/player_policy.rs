@@ -250,6 +250,9 @@ struct FakeControl {
 
 #[derive(Default)]
 struct Armed {
+    /// Run at the start of every session read, signaling mint and stats post: a request that takes time
+    /// moves the test's clock on here.
+    on_request: Option<Box<dyn FnMut() + Send>>,
     library: Option<ControlFailure>,
     app_profiles: Option<ControlFailure>,
     session: Option<ControlFailure>,
@@ -261,6 +264,14 @@ struct Armed {
     no_device_key: bool,
     /// Session reads answered, in order, before anything else the fake would answer.
     session_reads: VecDeque<Result<SessionRecord, ControlFailure>>,
+}
+
+impl Armed {
+    fn request_made(&mut self) {
+        if let Some(run) = self.on_request.as_mut() {
+            run();
+        }
+    }
 }
 
 impl FakeControl {
@@ -512,6 +523,7 @@ impl ControlPlane for FakeControl {
 
     fn session(&mut self, session_id: Uuid) -> Result<SessionRecord, ControlFailure> {
         self.log.lock().unwrap().session_reads += 1;
+        self.armed.lock().unwrap().request_made();
         let read = match self.released_with {
             Some(reason) => Ok(released_record(reason)),
             None => {
@@ -545,6 +557,7 @@ impl ControlPlane for FakeControl {
         _session_id: Uuid,
     ) -> Result<SignalingCoordinates, ControlFailure> {
         self.log.lock().unwrap().mints += 1;
+        self.armed.lock().unwrap().request_made();
         if let Some(failure) = self.armed.lock().unwrap().mint.take() {
             return Err(failure);
         }
@@ -557,6 +570,7 @@ impl ControlPlane for FakeControl {
         samples: &[HealthSample],
     ) -> Result<(), ControlFailure> {
         self.log.lock().unwrap().health_batches.push(samples.len());
+        self.armed.lock().unwrap().request_made();
         if let Some(failure) = self.armed.lock().unwrap().stats.take() {
             return Err(failure);
         }
@@ -11339,21 +11353,34 @@ fn a_transport_error_during_initial_attach_retries_with_fresh_coordinates_then_s
 /// A generic "recovery exhausted its budget" said nothing about why the transport kept dropping.
 #[test]
 fn exhausted_recovery_names_the_last_close_code_in_the_failure() {
-    let mut rig = Rig::signed_in(running_control());
+    // Ten seconds between heartbeats because each one takes ten: the control plane does not
+    // answer, and the session read runs into its connect timeout. That is policy's own time and
+    // is charged. (Ten seconds in which policy did nothing would be a suspend, and are not.)
+    struct Clock(std::sync::atomic::AtomicU64);
+    impl MeasurementClock for Clock {
+        fn now_ns(&self) -> u64 {
+            self.0.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+    let clock = Arc::new(Clock(std::sync::atomic::AtomicU64::new(0)));
+    let control = running_control();
+    let armed = control.armed.clone();
+    let mut rig = Rig::signed_in_on(control, clock.clone());
     rig.play();
+    armed.lock().unwrap().on_request = Some(Box::new(move || {
+        clock
+            .0
+            .fetch_add(10_000_000_000, std::sync::atomic::Ordering::SeqCst);
+    }));
 
-    // Heartbeats a second apart: time policy observes. (A ten-second jump between two is a
-    // suspend, and is charged to no budget.)
     let mut now = 2_000u64;
-    'closes: for _ in 0..200 {
+    for _ in 0..200 {
         rig.media
             .emit([CandidateEvent::CloseObserved { code: 1006 }]);
-        for _ in 0..10 {
-            now += 1_000;
-            rig.tick(now);
-            if rig.phase().is_terminal() {
-                break 'closes;
-            }
+        now += 10_000;
+        rig.tick(now);
+        if rig.phase().is_terminal() {
+            break;
         }
     }
     assert_eq!(rig.phase(), PlaybackPhase::Failed);
@@ -21257,6 +21284,265 @@ mod stall_clocks {
         assert!(engine_first
             .iter()
             .all(|case| case.contains("drop before true")));
+    }
+
+    // --- #213 gate 6: heartbeats that block in their requests ---------------------------
+
+    fn clock_ms() -> u64 {
+        CLOCK.with(|clock| clock.now_ns() / 1_000_000)
+    }
+
+    /// Every session read and mint takes `takes_ms` from here on.
+    fn slow_requests(armed: &Arc<Mutex<Armed>>, takes_ms: u64) {
+        let clock = CLOCK.with(|clock| clock.clone());
+        armed.lock().unwrap().on_request = Some(Box::new(move || {
+            clock
+                .0
+                .fetch_add(takes_ms * 1_000_000, std::sync::atomic::Ordering::SeqCst);
+        }));
+    }
+
+    /// The next heartbeat after the one at `at`, as the shell's loop runs them: 500 ms after
+    /// it started, or as soon as it is over if it took longer.
+    fn after_slow(at: u64) -> u64 {
+        (at + BEAT_MS).max(clock_ms())
+    }
+
+    /// One heartbeat at `at` against a server that answers nothing.
+    fn unreachable_beat(rig: &mut Rig, armed: &Arc<Mutex<Armed>>, at: u64, what: Feed) {
+        {
+            let mut armed = armed.lock().unwrap();
+            armed.session = Some(network_error());
+            armed.mint = Some(network_error());
+        }
+        raw_tick(rig, at, what);
+    }
+
+    /// **#213 gate 6, H1.** The server is unreachable and every request blocks for 2, 4, 10 or
+    /// 30 s before it fails. That time is policy's own and is charged. (At 54ac5efa it was
+    /// taken for a suspend: from 4 s up no budget ended, in hours.)
+    ///
+    /// Three outages: a 1006 on a playing session whose engine says nothing without its
+    /// socket; a 1006 after both rungs; and a rung whose own re-attach must park. The first is
+    /// held against `integration/0.6.9` at 36844267, measured with this loop: never later.
+    #[test]
+    fn a_budget_ends_on_time_when_every_request_blocks() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Outage {
+            Playing,
+            AfterBothRungs,
+            RungPending,
+        }
+        for outage in [Outage::Playing, Outage::AfterBothRungs, Outage::RungPending] {
+            for (takes, base) in [
+                (0u64, 128_000u64),
+                (2_000, 130_500),
+                (4_000, 132_500),
+                (10_000, 150_500),
+                (30_000, 210_500),
+            ] {
+                for telemetry in [false, true] {
+                    let case = format!("{outage:?}, requests of {takes} ms, stats {telemetry}");
+                    let (mut rig, armed, from) = match outage {
+                        Outage::Playing => {
+                            let control = running_control();
+                            let armed = control.armed.clone();
+                            let mut rig = rig_on(control);
+                            rig.play();
+                            beat(&mut rig, 1_500, Feed::Heard);
+                            rig.media.emit([DROPPED]);
+                            (rig, armed, 1_500)
+                        }
+                        Outage::AfterBothRungs => {
+                            let (rig, armed, at) = both_rungs_spent();
+                            rig.media.emit([DROPPED]);
+                            (rig, armed, at)
+                        }
+                        Outage::RungPending => {
+                            let (rig, armed, _, at) = entered(Entry::RungPending, true);
+                            (rig, armed, at)
+                        }
+                    };
+                    slow_requests(&armed, takes);
+                    let mut at = from;
+                    loop {
+                        at = after_slow(at);
+                        assert!(at < from + 600_000, "{case}: not ended by {at}");
+                        if telemetry {
+                            // A stats post that fails too, in the same heartbeats.
+                            armed.lock().unwrap().stats = Some(network_error());
+                            rig.player.dispatch(PlayerAction::ReportHealth {
+                                observed_at_unix_ms: i64::try_from(at).unwrap(),
+                                inputs: HealthInputs::default(),
+                                telemetry: StreamTelemetry::default(),
+                            });
+                        }
+                        unreachable_beat(&mut rig, &armed, at, Feed::Silent);
+                        if !rig.phase().is_live() || stand(&rig) == RecoveryStand::Parked {
+                            break;
+                        }
+                    }
+                    let took = clock_ms().max(at) - from;
+                    eprintln!("ENDS {case}: {took}");
+                    // One back-off, and the requests of the heartbeat it is noticed in.
+                    let requests = if telemetry { 3 } else { 2 };
+                    assert!(
+                        (120_000..=120_000 + 9_000 + requests * takes).contains(&took),
+                        "{case}: ended after {took}"
+                    );
+                    if outage == Outage::Playing && !telemetry {
+                        assert!(took <= base, "{case}: {took}, the base {base}");
+                    }
+                    let parks = outage == Outage::RungPending;
+                    assert_eq!(stand(&rig) == RecoveryStand::Parked, parks, "{case}");
+                    assert_eq!(stops(&rig) > 0, !parks, "{case}");
+                }
+            }
+        }
+    }
+
+    /// The same requests, and an attach. A mint that took 30 s did not hold for them: a path
+    /// that drops the moment it is re-attached is one outage however slow the requests are,
+    /// and still ends.
+    #[test]
+    fn a_slow_mint_is_not_a_held_attach() {
+        for takes in [2_000u64, 10_000, 30_000] {
+            let (mut rig, armed, from) = both_rungs_spent();
+            slow_requests(&armed, takes);
+            rig.media.emit([DROPPED]);
+            let mut at = from;
+            let mut attached = modes(&rig).len();
+            while rig.phase().is_live() {
+                at = after_slow(at);
+                assert!(
+                    at < from + 900_000,
+                    "requests of {takes}: not ended by {at}"
+                );
+                raw_tick(&mut rig, at, Feed::Silent);
+                if modes(&rig).len() > attached {
+                    attached = modes(&rig).len();
+                    rig.media.emit([DROPPED]);
+                }
+            }
+            assert_eq!(rig.phase(), PlaybackPhase::Failed, "requests of {takes}");
+        }
+    }
+
+    /// A ten-minute sleep is charged to no budget wherever it falls: between two heartbeats, or
+    /// inside a request of one (the read, or the mint), on requests that are fast or slow. A
+    /// sleep inside a request cannot be told from a slow one, so the request is charged what it
+    /// can take by its own timeout, 30 s, and no more; the session is still there, not parked,
+    /// and the next mint brings it back.
+    #[test]
+    fn a_sleep_between_heartbeats_or_inside_a_request_ends_nothing() {
+        const ASLEEP: u64 = 600_000;
+        for entry in [
+            Entry::InPlace,
+            Entry::InPlaceNoStall,
+            Entry::FullDrop,
+            Entry::RungPending,
+            Entry::Unpark,
+        ] {
+            for takes in [0u64, 4_000, 10_000] {
+                // The request of the waking heartbeat it sleeps in; `None`: before it.
+                for inside in [None, Some(0), Some(1)] {
+                    let case = format!("{entry:?}, requests of {takes}, asleep in {inside:?}");
+                    let (mut rig, armed, _, at) = entered(entry, true);
+                    slow_requests(&armed, takes);
+                    let mut at = after_slow(at);
+                    unreachable_beat(&mut rig, &armed, at, Feed::Silent);
+                    at = after_slow(at);
+                    match inside {
+                        None => at += ASLEEP,
+                        Some(request) => {
+                            let clock = CLOCK.with(|clock| clock.clone());
+                            let mut made = 0;
+                            armed.lock().unwrap().on_request = Some(Box::new(move || {
+                                let slept = if made == request { ASLEEP } else { takes };
+                                made += 1;
+                                clock.0.fetch_add(
+                                    slept * 1_000_000,
+                                    std::sync::atomic::Ordering::SeqCst,
+                                );
+                            }));
+                        }
+                    }
+                    // Beats until the mint has been made, so that it is the one slept in.
+                    let asked = mints(&rig);
+                    let sent = modes(&rig).len();
+                    unreachable_beat(&mut rig, &armed, at, Feed::Silent);
+                    slow_requests(&armed, takes);
+                    for _ in 0..4 {
+                        if mints(&rig) > asked {
+                            break;
+                        }
+                        at = after_slow(at);
+                        unreachable_beat(&mut rig, &armed, at, Feed::Silent);
+                    }
+                    assert!(rig.phase().is_live(), "{case}: {:?}", rig.phase());
+                    assert_eq!(stand(&rig), RecoveryStand::Retrying, "{case}");
+                    assert_eq!(stops(&rig), 0, "{case}");
+                    // The server is back.
+                    {
+                        let mut armed = armed.lock().unwrap();
+                        armed.on_request = None;
+                        armed.session = None;
+                        armed.mint = None;
+                    }
+                    let mut beats = 0;
+                    while modes(&rig).len() == sent {
+                        beats += 1;
+                        assert!(beats < 40, "{case}: not re-attached");
+                        at = after_slow(at);
+                        raw_tick(&mut rig, at, Feed::Silent);
+                    }
+                    assert_eq!(stops(&rig), 0, "{case}");
+                }
+            }
+        }
+    }
+
+    /// The stall clocks charge the same time. `Playing` on a server that answers nothing: with
+    /// the peer heard the session plays on, for ten minutes, whatever its requests take (what
+    /// the engine said during a blocked read is drained after it); with the peer silent it
+    /// leaves `Playing` at the bound, where from 5 s a request the clock restarted at every
+    /// heartbeat and never got there.
+    #[test]
+    fn the_playing_clock_runs_through_blocked_requests() {
+        for takes in [2_000u64, 4_000, 10_000, 30_000] {
+            let control = running_control();
+            let armed = control.armed.clone();
+            let mut rig = rig_on(control);
+            rig.play();
+            beat(&mut rig, 1_500, Feed::Heard);
+            slow_requests(&armed, takes);
+            let mut at = 1_500;
+            while at < 600_000 {
+                at = after_slow(at);
+                unreachable_beat(&mut rig, &armed, at, Feed::Heard);
+                assert_eq!(rig.phase(), PlaybackPhase::Playing, "{takes}: t={at}");
+            }
+            // The server answers again: a quick heartbeat right after a slow one, in which the
+            // peer has not been heard yet, is not a silence of the slow one's length.
+            armed.lock().unwrap().on_request = None;
+            armed.lock().unwrap().session = None;
+            at = after_slow(at);
+            raw_tick(&mut rig, at, Feed::Silent);
+            assert_eq!(rig.phase(), PlaybackPhase::Playing, "{takes}: a quick beat");
+
+            slow_requests(&armed, takes);
+            let silent = at;
+            while rig.phase() == PlaybackPhase::Playing {
+                at = after_slow(at);
+                assert!(at < silent + 90_000, "{takes}: still playing at {at}");
+                unreachable_beat(&mut rig, &armed, at, Feed::Silent);
+            }
+            let took = clock_ms() - silent;
+            assert!(
+                (STALL_MS..=STALL_MS + takes + 2 * BEAT_MS).contains(&took),
+                "{takes}: left Playing after {took}"
+            );
+        }
     }
 
     /// The picture that starts a parked re-attach again is on the peers it was to replace: it
