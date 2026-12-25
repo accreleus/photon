@@ -4,7 +4,8 @@
      (its key does not leave this device's Keystore), and the lists go with the secrets. The vault's
      own directory (no_backup) is never included in either, whatever is written here. A section left
      out would mean "everything": cross-platform-transfer (to an iPhone) is read from Android 16 QPR2
-     (API 36.1), and iOS is the only platform it can name. -->
+     (API 36.1), and iOS is the only platform it can name. The device_ domains are the same places in
+     device-protected storage, which Photon does not use. -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="root" path="." />
@@ -12,6 +13,10 @@
         <exclude domain="database" path="." />
         <exclude domain="sharedpref" path="." />
         <exclude domain="external" path="." />
+        <exclude domain="device_root" path="." />
+        <exclude domain="device_file" path="." />
+        <exclude domain="device_database" path="." />
+        <exclude domain="device_sharedpref" path="." />
     </cloud-backup>
     <device-transfer>
         <exclude domain="root" path="." />
@@ -19,6 +24,10 @@
         <exclude domain="database" path="." />
         <exclude domain="sharedpref" path="." />
         <exclude domain="external" path="." />
+        <exclude domain="device_root" path="." />
+        <exclude domain="device_file" path="." />
+        <exclude domain="device_database" path="." />
+        <exclude domain="device_sharedpref" path="." />
     </device-transfer>
     <cross-platform-transfer platform="ios">
         <exclude domain="root" path="." />
@@ -26,5 +35,9 @@
         <exclude domain="database" path="." />
         <exclude domain="sharedpref" path="." />
         <exclude domain="external" path="." />
+        <exclude domain="device_root" path="." />
+        <exclude domain="device_file" path="." />
+        <exclude domain="device_database" path="." />
+        <exclude domain="device_sharedpref" path="." />
     </cross-platform-transfer>
 </data-extraction-rules>
