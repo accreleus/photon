@@ -1064,12 +1064,26 @@ impl AndroidWindow {
 
     // ── input event delivery ──────────────────────────────────────────────────
 
+    /// Hand on what the input method typed, before an event: it may act on the
+    /// field, or take its focus. Draws a frame for that, if anything waits.
+    pub fn deliver_text(&self) {
+        text_input::before_event(
+            || crate::TEXT_INPUT.lock().waiting(),
+            || {
+                crate::TEXT_INPUT_DIRTY.store(true, std::sync::atomic::Ordering::Release);
+                self.request_frame();
+            },
+        );
+    }
+
     /// Deliver a touch point to the registered touch callback.
     ///
     /// The callback is taken out of the lock before invocation (same pattern
     /// as `request_frame`) to avoid potential deadlocks if the callback
     /// re-enters any window method that needs the lock.
     pub fn handle_touch(&self, point: TouchPoint) {
+        // A tap may move the cursor, or take the field's focus.
+        self.deliver_text();
         let cb = {
             let mut state = self.state.lock();
             state.touch_callback.take()
@@ -1102,6 +1116,7 @@ impl AndroidWindow {
 
     /// Deliver a key event to the registered key callback.
     pub fn handle_key_event(&self, event: AndroidKeyEvent) {
+        self.deliver_text();
         let cb = {
             let mut state = self.state.lock();
             state.key_callback.take()
@@ -1434,6 +1449,8 @@ pub struct AndroidPlatformWindow {
     window: Arc<AndroidWindow>,
     display: Option<Rc<dyn PlatformDisplay>>,
     input_handler: Arc<Mutex<MainThreadInputHandler>>,
+    /// GPUI took the input handler back, which is how it begins to draw.
+    drawn: Arc<std::sync::atomic::AtomicBool>,
     title: String,
     /// Shared momentum scrolling state — used by both the touch callback
     /// (to start/cancel flings) and the frame callback (to pump inertia).
@@ -1462,7 +1479,7 @@ unsafe impl Send for MainThreadInputHandler {}
 
 type HandlerSlot = Arc<Mutex<MainThreadInputHandler>>;
 
-/// The window as `text_input::deliver` needs it. Only on GPUI's thread.
+/// The window as `text_input::frame` needs it. Only on GPUI's thread.
 struct TextTarget<'a> {
     slot: &'a HandlerSlot,
     dispatch: &'a mut dyn FnMut(gpui::PlatformInput),
@@ -1493,18 +1510,24 @@ impl Target for TextTarget<'_> {
         self.with_handler(|handler| (handler.focus_id(), field_state(handler)))
     }
 
-    fn edit(&mut self, event: ImeEvent) {
+    fn edit(
+        &mut self,
+        event: ImeEvent,
+        composing: Option<std::ops::Range<usize>>,
+    ) -> Option<std::ops::Range<usize>> {
         self.with_handler(|handler| {
-            let marked = handler.marked_text_range();
             let selection = handler
                 .selected_text_range(true)
                 .map(|selection| selection.range);
             let mut text_at =
                 |range: std::ops::Range<usize>| handler.text_for_range(range, &mut None);
-            for edit in field_edits(event, marked, selection, &mut text_at) {
+            let (edits, composing) = field_edits(event, composing, selection, &mut text_at);
+            for edit in edits {
                 apply_field_edit(handler, edit);
             }
-        });
+            composing
+        })
+        .flatten()
     }
 
     fn key(&mut self, key: Key) {
@@ -1700,6 +1723,7 @@ impl AndroidPlatformWindow {
             window,
             display,
             input_handler: Arc::new(Mutex::new(MainThreadInputHandler(None))),
+            drawn: Arc::default(),
             title: String::new(),
             momentum,
             momentum_input_cb: Arc::new(Mutex::new(noop_input_cb)),
@@ -1811,6 +1835,7 @@ impl PlatformWindow for AndroidPlatformWindow {
     }
 
     fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {
+        self.drawn.store(true, std::sync::atomic::Ordering::Relaxed);
         self.input_handler.lock().0.take()
     }
 
@@ -1901,18 +1926,10 @@ impl PlatformWindow for AndroidPlatformWindow {
         // on the struct so on_request_frame can capture it.
         let input_cb = Arc::clone(&self.momentum_input_cb);
         let input_handler = Arc::clone(&self.input_handler);
+        let drawn = Arc::clone(&self.drawn);
         let render_all = Arc::clone(&self.window.render_all);
 
         self.window.on_request_frame(move || {
-            let mut dispatch = |input| {
-                let _ = (*input_cb.lock())(input);
-            };
-            let mut text = TextTarget {
-                slot: &input_handler,
-                dispatch: &mut dispatch,
-            };
-            text_input::deliver(&mut text);
-
             // ── Drain coalesced touch-scroll deltas ──────────────────
             // The touch callback accumulates scroll deltas into
             // MomentumState rather than emitting ScrollWheel events
@@ -2022,21 +2039,24 @@ impl PlatformWindow for AndroidPlatformWindow {
 
             let render_all = render_all.swap(false, std::sync::atomic::Ordering::Relaxed);
 
-            let mut cb = send_callback.lock();
-            cb(RequestFrameOptions {
-                require_presentation: true,
-                force_render: text_dirty || render_all,
-                signal_at: None,
-                signal_source: gpui::FrameRequestSource::LocalSchedule,
-            });
-            drop(cb);
-
-            let mut dispatch = |_| {};
+            let mut dispatch = |input| {
+                let _ = (*input_cb.lock())(input);
+            };
             let mut text = TextTarget {
                 slot: &input_handler,
                 dispatch: &mut dispatch,
             };
-            let after = text_input::frame_drawn(&mut text);
+            let after = text_input::frame(&mut text, |_| {
+                drawn.store(false, std::sync::atomic::Ordering::Relaxed);
+                let mut cb = send_callback.lock();
+                cb(RequestFrameOptions {
+                    require_presentation: true,
+                    force_render: text_dirty || render_all,
+                    signal_at: None,
+                    signal_source: gpui::FrameRequestSource::LocalSchedule,
+                });
+                drawn.load(std::sync::atomic::Ordering::Relaxed)
+            });
             if after.restart {
                 crate::android::jni::restart_text_input();
             }
@@ -2079,19 +2099,7 @@ impl PlatformWindow for AndroidPlatformWindow {
             let touch_state = Mutex::new(AndroidTouchState::default());
             let claimed_contacts = Arc::clone(&self.window.direct_contact_claims);
 
-            let input_handler = Arc::clone(&self.input_handler);
             self.window.on_touch(move |touch| {
-                // A tap may move the cursor, or take the field's focus.
-                if crate::TEXT_INPUT.lock().is_waiting() {
-                    let mut dispatch = |input| {
-                        let _ = (*cb.lock())(input);
-                    };
-                    let mut text = TextTarget {
-                        slot: &input_handler,
-                        dispatch: &mut dispatch,
-                    };
-                    text_input::deliver(&mut text);
-                }
                 let logical_x = touch.x / scale_factor;
                 let logical_y = touch.y / scale_factor;
                 let modifiers = gpui::Modifiers::default();
@@ -2392,7 +2400,6 @@ impl PlatformWindow for AndroidPlatformWindow {
         // ── Key events → PlatformInput ───────────────────────────────────
         {
             let cb = Arc::clone(&input_cb);
-            let input_handler = Arc::clone(&self.input_handler);
             self.window.on_key_event(move |key_event| {
                 use crate::android::keyboard::{AKEY_EVENT_ACTION_DOWN, AKEY_EVENT_ACTION_UP};
 
@@ -2401,20 +2408,15 @@ impl PlatformWindow for AndroidPlatformWindow {
                     AKEY_EVENT_ACTION_UP => false,
                     _ => return, // ACTION_MULTIPLE or unknown
                 };
-                let mut dispatch = |input| {
-                    let _ = (*cb.lock())(input);
-                };
-                let mut text = TextTarget {
-                    slot: &input_handler,
-                    dispatch: &mut dispatch,
-                };
                 let key = Key {
                     code: key_event.key_code,
                     down,
                     meta: key_event.meta_state,
                     unicode: key_event.unicode_char,
                 };
-                text_input::deliver_key(&mut text, key);
+                dispatch_key(key, &mut |input| {
+                    let _ = (*cb.lock())(input);
+                });
             });
         }
     }

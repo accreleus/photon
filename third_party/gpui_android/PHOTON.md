@@ -68,7 +68,7 @@ written against the pinned `gpui`, not taken from a later toolkit commit.
    that cannot pass are ignored, each with its reason: the clipboard and credential tests of
    `android::platform` need an activity, and five of `android::display` expect a size that
    `AndroidDisplay::headless` ignores.
-14. **The text input bridge** (`src/text_input.rs`: `TextInput`, `deliver`, `field_edits`, tested on
+14. **The text input bridge** (`src/text_input.rs`: `TextInput`, `frame`, `field_edits`, tested on
    any host; `jni.rs`, `window.rs`, `lib.rs`, `GpuiActivity.java`). The input method's view of the
    field is kept in Rust: the Java `InputConnection` holds a number and passes every call and query
    on, and the shadow buffer and `InputShadowBufferPolicy.java` are gone.
@@ -80,15 +80,17 @@ written against the pinned `gpui`, not taken from a later toolkit commit.
      with its ranges, and a new connection with its own field's `EditorInfo`. An ended connection is
      answered null.
    - *Order.* Every key sent through the connection is queued with the edits. The queue is delivered
-     before each key, each touch and each frame, so Enter and a tap find the text typed before them.
-     What follows a key waits for the frame that shows what the key did.
+     after a frame is drawn, to the field in that frame, and up to the first key that is pressed. A
+     key, a touch or an accessibility action has such a frame drawn first when anything waits, so
+     Enter and a tap find the text typed before them.
    - *Fields.* Edits are queued with the number of their connection and delivered to the field, by
      GPUI's `focus_id`, that the connection was opened for, or not at all. An ended connection is
      refused. A tap in the same field and a pause lose nothing. Call `show_keyboard_with_type` with
      every change of field.
-   - *Other changes.* When the text or the selection is not as the input method's edits left it, it is
-     given another connection; until that is open, what it types goes to the cursor and nothing goes
-     by position.
+   - *Other changes.* When the selection is not as the input method's edits left it, it is given
+     another connection; until that is open, a composition goes on where it is, anything else goes to
+     the cursor, and nothing goes by position. When the text is not, the connection ends at once,
+     with what is queued: what is typed until the next one is open is refused.
    - *No field.* The activity's view was a text editor at all times, so Android gave it the focus when the
      window opened, or at the first hardware key, and showed the keyboard over a page with no field; the
      key could be lost. It is one, and can have the focus, only while a text field has GPUI's, and the

@@ -1682,6 +1682,21 @@ fn request_text(connection: i64, request: Request) -> u8 {
     u8::from(outcome != Outcome::Refused)
 }
 
+/// Hand on what the input method typed, on GPUI's thread and in turn with the
+/// tasks queued there.
+pub(crate) fn deliver_text_soon() {
+    if let Some(platform) = PLATFORM.get() {
+        platform.foreground_executor().dispatch_on_main_thread(|| {
+            if let Some(window) = PLATFORM
+                .get()
+                .and_then(|platform| platform.primary_window())
+            {
+                window.deliver_text();
+            }
+        });
+    }
+}
+
 /// Ask for a frame, which delivers what is queued.
 pub(crate) fn wake_for_text() {
     crate::TEXT_INPUT_DIRTY.store(true, Ordering::Release);

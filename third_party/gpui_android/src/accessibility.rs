@@ -135,6 +135,10 @@ pub(crate) fn perform_action(node_id: u64, action_code: i32) -> bool {
     let Some(callbacks) = callbacks else {
         return false;
     };
+    // GPUI queues the action for its own thread. What was typed before it goes
+    // first there too.
+    #[cfg(target_os = "android")]
+    crate::android::jni::deliver_text_soon();
     (callbacks.action)(ActionRequest {
         action,
         target_tree: TreeId::ROOT,

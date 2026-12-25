@@ -5,8 +5,8 @@
 //!
 //! An edit goes: `InputConnection` (Java, UI thread) → [`Request`] →
 //! [`TextInput`], which keeps the input method's view of the text and queues an
-//! [`ImeEvent`] → [`deliver`], on GPUI's thread, before anything else reaches
-//! the window → [`field_edits`] → the field. All positions are UTF-16.
+//! [`ImeEvent`] → [`frame`], on GPUI's thread, which draws and only then hands it
+//! on → [`field_edits`] → the field. All positions are UTF-16.
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -292,12 +292,9 @@ fn distance(from: usize, to: usize) -> i64 {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Place {
     Selection,
-    /// Over the composing text; the range is for a field that has none marked.
-    Composing(Near),
+    /// Over the composing text, wherever the cursor is now.
+    Composition,
     Near(Near),
-    /// Over the field's composing text, or over its selection when it has none:
-    /// from an input method whose positions no longer hold.
-    Loose,
 }
 
 /// How far a deletion goes: so many units, and then so many code points that the
@@ -363,6 +360,13 @@ pub enum ImeEvent {
         composing: bool,
     },
     FinishComposing,
+    /// Text that is there becomes the composing text.
+    Region(Near),
+    /// The same, by its place in the field.
+    RegionAt {
+        start: usize,
+        end: usize,
+    },
     /// Delete `before`, which ends `left` units before the selection, and
     /// `after`, which starts `right` units after it. What lies between, the
     /// selection included, stays.
@@ -435,8 +439,10 @@ pub struct Opened {
 /// field its connection was opened for, or not at all.
 ///
 /// The view is only good for as long as nothing else changes the field. When
-/// something does, the open connection goes on *blind*, without a view and with
-/// no edit by position, until the input method has opened another.
+/// something moves its selection, the open connection goes on *blind*, without a
+/// view and with no edit by position, until the input method has opened another.
+/// When something changes its text, the connection ends there, and what is queued
+/// with it. The input method starts over with the text as it is.
 pub struct TextInput<F> {
     keyboard: Option<KeyboardType>,
     opened: i64,
@@ -447,13 +453,13 @@ pub struct TextInput<F> {
     composing: Option<Range<usize>>,
     /// The field may hold composing text of a view that is gone.
     unfinished: bool,
+    /// Where in the field the composing text is, as of the last edit delivered.
+    placed: Option<Range<usize>>,
     queue: VecDeque<(i64, ImeEvent)>,
     /// The field being edited and how it was left, once it has been drawn.
     field: Option<F>,
     state: Option<FieldState>,
     changing: Option<Changing>,
-    /// A key was pressed: what follows waits for what the key does to be drawn.
-    held: bool,
     restart: bool,
 }
 
@@ -483,11 +489,11 @@ impl<F> TextInput<F> {
             selection: 0..0,
             composing: None,
             unfinished: false,
+            placed: None,
             queue: VecDeque::new(),
             field: None,
             state: None,
             changing: None,
-            held: false,
             restart: false,
         }
     }
@@ -507,7 +513,7 @@ impl<F: Copy + PartialEq> TextInput<F> {
             self.field = None;
             self.state = None;
             self.changing = None;
-            self.held = false;
+            self.placed = None;
             self.restart = false;
             return;
         }
@@ -561,9 +567,15 @@ impl<F: Copy + PartialEq> TextInput<F> {
         self.queue.push_back((self.opened, event));
     }
 
-    /// Whether anything is queued.
-    pub fn is_waiting(&self) -> bool {
-        !self.queue.is_empty()
+    /// How much is queued.
+    pub fn waiting(&self) -> usize {
+        self.queue.len()
+    }
+
+    /// Whether there is anything to take. Asked before the field is read, which
+    /// is not without effect: a field takes up its text for it.
+    fn is_ready(&self) -> bool {
+        !self.queue.is_empty() && self.changing.is_none()
     }
 
     /// Whether a text field has focus.
@@ -574,7 +586,7 @@ impl<F: Copy + PartialEq> TextInput<F> {
     /// The edits for `field`, which is as `state` says, oldest first and up to
     /// the first key.
     pub fn take(&mut self, field: F, state: FieldState) -> Vec<ImeEvent> {
-        if self.changing.is_some() || self.held {
+        if !self.is_ready() {
             return Vec::new();
         }
         if self.field != Some(field) {
@@ -584,13 +596,9 @@ impl<F: Copy + PartialEq> TextInput<F> {
         self.notice(state);
         let mut events = Vec::new();
         while let Some((_, event)) = self.queue.pop_front() {
-            let key = match &event {
-                ImeEvent::Key(key) => Some(*key),
-                _ => None,
-            };
+            let key = matches!(event, ImeEvent::Key(_));
             events.push(event);
-            if let Some(key) = key {
-                self.held = key.down;
+            if key {
                 break;
             }
         }
@@ -605,15 +613,21 @@ impl<F: Copy + PartialEq> TextInput<F> {
     /// A frame was drawn, with this field in it. Returns whether the input
     /// method has to open another connection.
     pub fn drawn(&mut self, field: Option<(F, FieldState)>) -> bool {
-        self.held = false;
         if let Some((field, state)) = field
             && self.keyboard.is_some()
         {
+            let same = self.field == Some(field);
             if let Some(changing) = self.changing.take() {
-                self.changed(changing, self.field == Some(field));
+                let same_text = self.has_text_of(&state);
+                let known = self.state.replace(state);
                 self.field = Some(field);
-                self.state = Some(state);
-            } else if self.field == Some(field) {
+                if same && !same_text {
+                    self.end();
+                } else {
+                    self.changed(changing, same);
+                    self.go_by_the_field(changing.drawn, known);
+                }
+            } else if same {
                 self.notice(state);
             }
         }
@@ -625,10 +639,19 @@ impl<F: Copy + PartialEq> TextInput<F> {
         let Changing { drawn, passed } = changing;
         self.queue
             .retain(|(connection, _)| *connection > passed || (same && *connection <= drawn));
+        if !same {
+            self.placed = None;
+        }
         if self.opened == passed && !(same && passed == drawn) {
             // The open connection is to a field that has lost focus.
             self.live = false;
         }
+    }
+
+    fn has_text_of(&self, state: &FieldState) -> bool {
+        self.state
+            .as_ref()
+            .is_some_and(|known| known.text == state.text)
     }
 
     /// The field is as `state` says. When the input method's edits did not leave
@@ -637,26 +660,62 @@ impl<F: Copy + PartialEq> TextInput<F> {
         if self.state.as_ref() == Some(&state) {
             return;
         }
-        self.state = Some(state);
-        self.queue.retain_mut(|(_, event)| match event {
-            ImeEvent::Select(_)
-            | ImeEvent::Insert {
-                place: Place::Near(_),
-                ..
-            } => false,
-            ImeEvent::Insert {
-                place: place @ Place::Composing(_),
-                ..
-            } => {
-                *place = Place::Loose;
-                true
-            }
-            _ => true,
-        });
+        let same_text = self.has_text_of(&state);
+        let known = self.state.replace(state);
+        if !same_text {
+            self.end();
+            return;
+        }
+        self.go_by_the_field(self.opened, known);
         if self.live && !self.blind {
             self.go_blind();
             self.restart = true;
         }
+    }
+
+    /// The selection may not be where the connections up to `connection` have it:
+    /// it was as `known` says. Drop what goes by it.
+    fn go_by_the_field(&mut self, connection: i64, known: Option<FieldState>) {
+        if known == self.state {
+            return;
+        }
+        // A region is measured from the selection before. Text put in leaves the
+        // selection where the input method has it, and after that it is right.
+        let mut from = known.and_then(|known| known.selection);
+        let mut right = false;
+        self.queue.retain_mut(|(of, event)| {
+            if *of > connection {
+                return true;
+            }
+            match event {
+                ImeEvent::Select(_)
+                | ImeEvent::Insert {
+                    place: Place::Near(_),
+                    ..
+                } => return false,
+                ImeEvent::Insert { .. } => right = true,
+                ImeEvent::DeleteAround { .. } | ImeEvent::DeleteKey { .. } => from = None,
+                ImeEvent::Region(near) if !right => {
+                    let Some(selection) = &from else {
+                        return false;
+                    };
+                    let Range { start, end } = near.on(selection);
+                    *event = ImeEvent::RegionAt { start, end };
+                }
+                _ => {}
+            }
+            true
+        });
+    }
+
+    /// Something else changed the field's text. The connection ends, and the
+    /// input method starts over with the text as it is.
+    fn end(&mut self) {
+        self.queue.clear();
+        self.placed = None;
+        self.go_blind();
+        self.live = false;
+        self.restart = true;
     }
 
     /// Whether requests from `connection` are taken.
@@ -748,11 +807,21 @@ impl<F: Copy + PartialEq> TextInput<F> {
     /// A request from an input method whose positions no longer hold: what it
     /// types and deletes is for where the cursor is.
     fn request_blind(&mut self, request: Request) {
+        let place = if self.unfinished {
+            Place::Composition
+        } else {
+            Place::Selection
+        };
         let event = match request {
+            Request::Commit { text, .. } | Request::Compose { text, .. }
+                if text.is_empty() && !self.unfinished =>
+            {
+                return;
+            }
             Request::Commit { text, .. } => {
                 self.unfinished = false;
                 ImeEvent::Insert {
-                    place: Place::Loose,
+                    place,
                     text,
                     composing: false,
                 }
@@ -761,7 +830,7 @@ impl<F: Copy + PartialEq> TextInput<F> {
                 let composing = !text.is_empty();
                 self.unfinished = composing;
                 ImeEvent::Insert {
-                    place: Place::Loose,
+                    place,
                     text,
                     composing,
                 }
@@ -824,7 +893,10 @@ impl<F: Copy + PartialEq> TextInput<F> {
                 if self.composing.take().is_some() {
                     self.push(ImeEvent::FinishComposing);
                 }
-                self.composing = (!region.is_empty()).then_some(region);
+                if !region.is_empty() {
+                    self.push(ImeEvent::Region(self.near(&region)));
+                    self.composing = Some(region);
+                }
             }
             Request::FinishComposing => {
                 self.composing = None;
@@ -918,7 +990,7 @@ impl<F: Copy + PartialEq> TextInput<F> {
     /// only without one that of the selection.
     fn composing_place(&self) -> (Place, Range<usize>) {
         match &self.composing {
-            Some(composing) => (Place::Composing(self.near(composing)), composing.clone()),
+            Some(composing) => (Place::Composition, composing.clone()),
             None => (Place::Selection, self.selection.clone()),
         }
     }
@@ -1075,9 +1147,68 @@ pub enum FieldEdit {
     Select(Range<usize>),
 }
 
-/// What `event` does to a field whose composing text is `marked` and whose
-/// selection is `selection`, one after the other.
+/// What `event` does to a field whose composing text is at `composing` and whose
+/// selection is `selection`, one after the other; and where the composing text is
+/// after that. The bridge keeps that place itself: the field's own mark goes with
+/// a moved cursor, and may be wider.
 pub fn field_edits(
+    event: ImeEvent,
+    composing: Option<Range<usize>>,
+    selection: Option<Range<usize>>,
+    text_at: Text,
+) -> (Vec<FieldEdit>, Option<Range<usize>>) {
+    match &event {
+        ImeEvent::FinishComposing => return (vec![FieldEdit::Unmark], None),
+        ImeEvent::Region(near) => {
+            let region = selection.map(|selection| near.on(&selection));
+            return (Vec::new(), region);
+        }
+        ImeEvent::RegionAt { start, end } => return (Vec::new(), Some(*start..*end)),
+        _ => {}
+    }
+    let inserts = match &event {
+        ImeEvent::Insert { composing, .. } => Some(*composing),
+        _ => None,
+    };
+    let edits = edits_of(event, composing.clone(), selection.clone(), text_at);
+    let after = match (inserts, edits.first()) {
+        (Some(false), _) | (Some(true), None) => None,
+        (Some(true), Some(edit)) => edit.puts(selection),
+        (None, _) => edits
+            .iter()
+            .fold(composing, |composing, edit| edit.moves(composing?)),
+    };
+    (edits, after)
+}
+
+impl FieldEdit {
+    /// Where the text it puts in is.
+    fn puts(&self, selection: Option<Range<usize>>) -> Option<Range<usize>> {
+        let (FieldEdit::Replace(range, text) | FieldEdit::Compose(range, text)) = self else {
+            return None;
+        };
+        let start = range.clone().or(selection)?.start;
+        Some(start..start + text.encode_utf16().count())
+    }
+
+    /// Where text is that was at `place`, when this deletes what may be beside it
+    /// or some of it.
+    fn moves(&self, place: Range<usize>) -> Option<Range<usize>> {
+        let FieldEdit::Replace(Some(gone), _) = self else {
+            return Some(place);
+        };
+        let moved = |position: usize| {
+            if position >= gone.end {
+                position - gone.len()
+            } else {
+                position.min(gone.start)
+            }
+        };
+        Some(moved(place.start)..moved(place.end)).filter(|place| !place.is_empty())
+    }
+}
+
+fn edits_of(
     event: ImeEvent,
     marked: Option<Range<usize>>,
     selection: Option<Range<usize>>,
@@ -1086,10 +1217,7 @@ pub fn field_edits(
     let nothing = String::new;
     let Some(selection) = selection else {
         // Nothing to be relative to: a field that takes no text.
-        return match event {
-            ImeEvent::FinishComposing => vec![FieldEdit::Unmark],
-            _ => Vec::new(),
-        };
+        return Vec::new();
     };
     match event {
         ImeEvent::Insert {
@@ -1099,10 +1227,9 @@ pub fn field_edits(
         } => {
             let range = match place {
                 Place::Selection => None,
-                Place::Composing(near) => Some(marked.unwrap_or_else(|| near.on(&selection))),
+                Place::Composition if marked.is_none() => return Vec::new(),
+                Place::Composition => marked,
                 Place::Near(near) => Some(near.on(&selection)),
-                Place::Loose if marked.is_none() && text.is_empty() => return Vec::new(),
-                Place::Loose => marked,
             };
             vec![if composing {
                 FieldEdit::Compose(range, text)
@@ -1110,7 +1237,6 @@ pub fn field_edits(
                 FieldEdit::Replace(range, text)
             }]
         }
-        ImeEvent::FinishComposing => vec![FieldEdit::Unmark],
         ImeEvent::DeleteAround {
             before,
             left,
@@ -1139,8 +1265,11 @@ pub fn field_edits(
             edits
         }
         ImeEvent::Select(near) => vec![FieldEdit::Select(near.on(&selection))],
-        // Not the field's: `deliver` hands it on.
-        ImeEvent::Key(_) => Vec::new(),
+        // `field_edits` has done those, and a key is the window's.
+        ImeEvent::FinishComposing
+        | ImeEvent::Region(_)
+        | ImeEvent::RegionAt { .. }
+        | ImeEvent::Key(_) => Vec::new(),
         ImeEvent::DeleteKey { forward, reach } => {
             let range = if !selection.is_empty() {
                 selection
@@ -1157,7 +1286,7 @@ pub fn field_edits(
     }
 }
 
-/// A window, to [`deliver`].
+/// A window, to [`frame`].
 pub trait Target {
     type Field: Copy + PartialEq;
 
@@ -1167,38 +1296,47 @@ pub trait Target {
     /// The field that takes text now, and how it is.
     fn field(&mut self) -> Option<(Self::Field, FieldState)>;
 
-    /// Do to that field what [`field_edits`] says of `event`.
-    fn edit(&mut self, event: ImeEvent);
+    /// Do to that field, whose composing text is at `composing`, what
+    /// [`field_edits`] says of `event`. Returns where the composing text is then.
+    fn edit(&mut self, event: ImeEvent, composing: Option<Range<usize>>) -> Option<Range<usize>>;
 
     /// Give the window a key.
     fn key(&mut self, key: Key);
 }
 
-/// Hand on what the input method asked for, in its order. This comes before
-/// anything else that reaches the window, so that a key or a tap finds the text
-/// that was typed before it.
-pub fn deliver(target: &mut impl Target) {
-    while target.input(|input| input.is_waiting()) {
+/// Hand on what the input method asked for, in its order, up to a key that is
+/// pressed: what that does has to be drawn first. Returns whether there was
+/// anything. The field must be as it was just drawn: see [`frame`].
+fn deliver(target: &mut impl Target) -> bool {
+    let mut delivered = false;
+    while target.input(|input| input.is_ready()) {
         let Some((field, state)) = target.field() else {
-            return;
+            break;
         };
         let events = target.input(|input| input.take(field, state));
         if events.is_empty() {
-            return;
+            break;
         }
+        delivered = true;
         let mut edited = false;
         for event in events {
             if let ImeEvent::Key(key) = event {
                 // What the key does to the field is not the input method's.
                 record(target, std::mem::take(&mut edited));
                 target.key(key);
+                if key.down {
+                    return true;
+                }
             } else {
-                target.edit(event);
+                let composing = target.input(|input| input.placed.clone());
+                let composing = target.edit(event, composing);
+                target.input(|input| input.placed = composing);
                 edited = true;
             }
         }
         record(target, edited);
     }
+    delivered
 }
 
 fn record(target: &mut impl Target, edited: bool) {
@@ -1207,23 +1345,26 @@ fn record(target: &mut impl Target, edited: bool) {
     }
 }
 
-/// A key from a keyboard of the device's own, after what was typed before it.
-pub fn deliver_key(target: &mut impl Target, key: Key) {
-    deliver(target);
-    target.key(key);
-}
-
 /// What a window does after a frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AfterFrame {
     /// Have the input method open another connection.
     pub restart: bool,
-    /// Draw another frame: edits that waited for this one can go to the field.
+    /// Draw another frame: this one does not show everything yet.
     pub again: bool,
 }
 
-/// A frame was drawn.
-pub fn frame_drawn(target: &mut impl Target) -> AfterFrame {
+/// A frame: `draw` it, then hand on what the input method asked for.
+///
+/// After the drawing, for the new frame says which field has the focus and how it
+/// is. `draw` returns whether it drew: what waits goes on waiting when it did not.
+pub fn frame<T: Target>(target: &mut T, draw: impl FnOnce(&mut T) -> bool) -> AfterFrame {
+    if !draw(target) {
+        return AfterFrame {
+            restart: false,
+            again: target.input(|input| input.waiting() > 0),
+        };
+    }
     if !target.input(|input| input.has_field()) {
         return AfterFrame {
             restart: false,
@@ -1231,11 +1372,28 @@ pub fn frame_drawn(target: &mut impl Target) -> AfterFrame {
         };
     }
     let field = target.field();
-    let drawn = field.is_some();
-    target.input(|input| AfterFrame {
-        restart: input.drawn(field),
-        again: drawn && input.is_waiting(),
-    })
+    let shown = field.is_some();
+    let restart = target.input(|input| input.drawn(field));
+    let delivered = deliver(target);
+    AfterFrame {
+        restart,
+        again: delivered || (shown && target.input(|input| input.waiting() > 0)),
+    }
+}
+
+/// Before the window gets an event: what was typed before it goes first. That
+/// takes a frame ([`frame`]), and one more after every key among the text.
+/// `waiting` says how much is left.
+pub fn before_event(waiting: impl Fn() -> usize, mut frame: impl FnMut()) {
+    let mut left = waiting();
+    while left > 0 {
+        frame();
+        let now = waiting();
+        if now >= left {
+            return;
+        }
+        left = now;
+    }
 }
 
 #[cfg(test)]
@@ -1329,7 +1487,11 @@ mod tests {
             start..end
         }
 
-        fn receive(&mut self, event: ImeEvent) {
+        fn receive(
+            &mut self,
+            event: ImeEvent,
+            composing: Option<Range<usize>>,
+        ) -> Option<Range<usize>> {
             let text = self.text.clone();
             let mut text_at = |range: Range<usize>| {
                 let end = range.end.min(text.len());
@@ -1339,7 +1501,8 @@ mod tests {
                 Some(String::from_utf16_lossy(&text[start.min(end)..end]))
             };
             let selection = Some(self.selection.clone());
-            for edit in field_edits(event, self.marked.clone(), selection, &mut text_at) {
+            let (edits, composing) = field_edits(event, composing, selection, &mut text_at);
+            for edit in edits {
                 match edit {
                     FieldEdit::Replace(range, text) => {
                         self.replace(range, &text);
@@ -1351,9 +1514,12 @@ mod tests {
                     FieldEdit::Select(range) => {
                         assert!(range.end <= self.text.len(), "{range:?}");
                         self.selection = range;
+                        // As GPUI's inputs, which have no other way to do it.
+                        self.marked = None;
                     }
                 }
             }
+            composing
         }
     }
 
@@ -1367,6 +1533,8 @@ mod tests {
         others: Vec<(u32, Field)>,
         /// What the field held when a key other than an edit reached the window.
         keys: Vec<(i32, String)>,
+        /// How often the field was read, and how often before the last key.
+        reads: (usize, usize),
     }
 
     impl Target for Session {
@@ -1377,6 +1545,7 @@ mod tests {
         }
 
         fn field(&mut self) -> Option<(u32, FieldState)> {
+            self.reads.0 += 1;
             let text = self.field.text.iter().fold(7u64, |hash, unit| {
                 hash.wrapping_mul(0x100_0000_01b3) ^ u64::from(*unit)
             });
@@ -1384,11 +1553,16 @@ mod tests {
             Some((self.id, FieldState { text, selection }))
         }
 
-        fn edit(&mut self, event: ImeEvent) {
-            self.field.receive(event);
+        fn edit(
+            &mut self,
+            event: ImeEvent,
+            composing: Option<Range<usize>>,
+        ) -> Option<Range<usize>> {
+            self.field.receive(event, composing)
         }
 
         fn key(&mut self, key: Key) {
+            self.reads.1 = self.reads.0;
             if key.down {
                 self.keys.push((key.code, self.field.text()));
             }
@@ -1411,6 +1585,7 @@ mod tests {
                 id: 1,
                 others: Vec::new(),
                 keys: Vec::new(),
+                reads: (0, 0),
             };
             session.input.focus(Some(keyboard));
             session.draw();
@@ -1444,7 +1619,15 @@ mod tests {
         }
 
         fn draw(&mut self) -> AfterFrame {
-            frame_drawn(self)
+            frame(self, |_| true)
+        }
+
+        /// A frame that shows what `change` does.
+        fn draw_with(&mut self, change: impl FnOnce(&mut Self)) -> AfterFrame {
+            frame(self, |session| {
+                change(session);
+                true
+            })
         }
 
         /// A request that waits for the next frame.
@@ -1455,7 +1638,6 @@ mod tests {
         /// A request, and the frame after it.
         fn ask(&mut self, request: Request) {
             assert_ne!(self.send(request), Outcome::Refused);
-            deliver(self);
             assert!(
                 !self.draw().restart,
                 "only the input method changed the field"
@@ -1491,6 +1673,7 @@ mod tests {
         fn agrees(&self) {
             assert_eq!(self.all(), self.field.text());
             assert_eq!(self.input.selection, self.field.selection);
+            assert_eq!(self.input.composing, self.input.placed);
         }
     }
 
@@ -1653,7 +1836,7 @@ mod tests {
         let _ = session.send(typed("a"));
         session.input.focus(None);
         assert_eq!(session.send(typed("b")), Outcome::Refused);
-        assert!(!session.input.is_waiting());
+        assert!(session.input.waiting() == 0);
         session.go_to(1, KeyboardType::Default);
         deliver(&mut session);
         assert_eq!(session.field.text(), "");
@@ -1728,25 +1911,88 @@ mod tests {
     // --- keys, and what else changes a field ------------------------------
 
     #[test]
+    fn an_edit_goes_to_the_field_as_it_was_just_drawn() {
+        // The next frame may show no field, another field, or this one emptied.
+        for (change, left) in [
+            (
+                (|session| session.input.focus(None)) as fn(&mut Session),
+                "rally",
+            ),
+            (
+                |session| {
+                    session.input.focus(Some(KeyboardType::Default));
+                    session.show(2);
+                },
+                "",
+            ),
+            (|session| session.field = Field::default(), ""),
+        ] {
+            let mut session = Session::new();
+            session.compose("rally");
+            let _ = session.send(typed("rally car"));
+            let _ = session.send(Request::Key(ENTER));
+            let _ = session.draw_with(change);
+            assert_eq!(session.field.text(), left);
+            assert!(
+                session
+                    .others
+                    .iter()
+                    .all(|(_, field)| field.text() == "rally")
+            );
+            assert_eq!(session.keys, []);
+            assert_eq!(session.input.waiting(), 0);
+        }
+    }
+
+    #[test]
+    fn a_frame_that_was_not_drawn_delivers_nothing() {
+        let mut session = Session::new();
+        let _ = session.send(typed("a"));
+        for _ in 0..2 {
+            let after = frame(&mut session, |_| false);
+            assert!(after.again && !after.restart);
+            assert_eq!(session.field.text(), "");
+        }
+        assert!(session.draw().again, "what it typed is to be drawn");
+        assert_eq!(session.field.text(), "a");
+        let before = session.reads.0;
+        assert!(!session.draw().again);
+        assert_eq!(session.reads.0, before + 1, "for the frame, and no more");
+    }
+
+    #[test]
+    fn an_event_finds_the_text_typed_before_it() {
+        let session = std::cell::RefCell::new(Session::new());
+        for request in [typed("a"), Request::Key(ENTER), typed("b")] {
+            let _ = session.borrow_mut().send(request);
+        }
+        let waiting = || session.borrow().input.waiting();
+        before_event(waiting, || {
+            let _ = session.borrow_mut().draw();
+        });
+        assert_eq!(session.borrow().field.text(), "ab");
+        // No frame for nothing, and no end of them when none can be drawn.
+        before_event(waiting, || panic!("nothing is waiting"));
+        let _ = session.borrow_mut().send(typed("c"));
+        let mut asked = 0;
+        before_event(waiting, || asked += 1);
+        assert_eq!(asked, 1);
+    }
+
+    #[test]
     fn enter_finds_the_text_typed_before_it_and_not_what_comes_after() {
         let mut session = Session::new();
-        let _ = session.send(typed("hunter2"));
+        let _ = session.send(typed("rally"));
         let _ = session.send(Request::Key(ENTER));
         let _ = session.send(typed("x"));
-        deliver(&mut session);
-        assert_eq!(session.keys, [(66, "hunter2".to_owned())]);
-        assert_eq!(
-            session.field.text(),
-            "hunter2",
-            "the key's frame comes first"
-        );
-        assert!(session.draw().again, "there is more for it");
-        deliver(&mut session);
-        assert_eq!(session.field.text(), "hunter2x");
-        // A key of the device's own.
-        let _ = session.send(typed("y"));
-        deliver_key(&mut session, ENTER);
-        assert_eq!(session.keys[1], (66, "hunter2xy".to_owned()));
+        let after = session.draw();
+        assert_eq!(session.keys, [(66, "rally".to_owned())]);
+        assert_eq!(session.field.text(), "rally", "the key's frame comes first");
+        // The field is not read after a key that may end its edit.
+        assert_eq!(session.reads.0, session.reads.1);
+        assert!(after.again, "there is more for it");
+        let _ = session.draw();
+        assert_eq!(session.field.text(), "rallyx");
     }
 
     #[test]
@@ -1779,39 +2025,165 @@ mod tests {
     }
 
     #[test]
-    fn a_change_by_anything_else_starts_a_new_connection() {
-        for (change, after) in [
-            // The app clears the field, a key deletes, an arrow moves.
-            ((|field| *field = Field::default()) as fn(&mut Field), "x"),
-            (|field| *field = Field::holding("nigh", 4..4), "nighx"),
-            (|field| field.selection = 0..0, "xnight"),
+    fn a_cursor_moved_by_anything_else_starts_a_new_connection() {
+        let mut session = Session::new();
+        session.commit("night");
+        session.field.selection = 0..0;
+        assert!(session.draw().restart, "the view is out of date");
+        assert!(!session.draw().restart, "asked for once");
+        // Until then positions are refused, and typing goes on.
+        for query in QUERIES {
+            assert_eq!(session.query(query), "");
+        }
+        for request in [
+            Request::Replace {
+                start: 0,
+                end: 5,
+                text: "might".to_owned(),
+                cursor: 1,
+            },
+            Request::Select { start: 0, end: 5 },
+            Request::ComposeRegion { start: 0, end: 5 },
         ] {
-            let mut session = Session::new();
-            session.commit("night");
-            change(&mut session.field);
-            assert!(session.draw().restart, "the view is out of date");
-            assert!(!session.draw().restart, "asked for once");
-            // Until then positions are refused, and typing goes on.
-            for query in QUERIES {
-                assert_eq!(session.query(query), "");
+            assert_eq!(session.send(request), Outcome::Unchanged);
+        }
+        session.compose("x");
+        session.compose("xy");
+        session.commit("xyz");
+        assert_eq!(session.field.text(), "xyznight");
+        // Composing nothing leaves what was selected meanwhile.
+        session.field.selection = 3..8;
+        let _ = session.draw();
+        session.compose("");
+        assert_eq!(session.field.text(), "xyznight");
+        session.field.selection = 3..3;
+        let _ = session.draw();
+        session.reopen();
+        session.commit("a");
+        assert_eq!(session.field.text(), "xyzanight");
+        assert_eq!(session.all(), "a");
+    }
+
+    #[test]
+    fn a_text_changed_by_anything_else_ends_the_connection() {
+        let compose = |text: &str| Request::Compose {
+            text: text.to_owned(),
+            cursor: 1,
+        };
+        let whole = || Request::ComposeRegion { start: 0, end: 5 };
+        // An ended connection takes none of these.
+        let late = [
+            vec![typed("rally")],
+            vec![compose("rally car")],
+            vec![Request::FinishComposing, typed("rally")],
+            vec![compose(""), typed("rally")],
+            vec![whole(), typed("rally")],
+        ];
+        for (late, (blind, queued)) in late.iter().flat_map(|late| {
+            [(false, false), (false, true), (true, false), (true, true)].map(|how| (late, how))
+        }) {
+            for composing in [false, true] {
+                let mut session = Session::new();
+                if composing {
+                    session.compose("rally");
+                } else {
+                    session.commit("rally");
+                }
+                if blind {
+                    session.field.selection = 0..0;
+                    assert!(session.draw().restart);
+                }
+                if queued {
+                    for request in late.clone() {
+                        let _ = session.send(request);
+                    }
+                }
+                let after = session.draw_with(|session| session.field = Field::default());
+                assert!(after.restart, "the input method starts over");
+                assert_eq!(session.field.text(), "");
+                for request in late.clone() {
+                    assert_eq!(session.send(request), Outcome::Refused);
+                    let _ = session.draw();
+                    assert_eq!(session.field.text(), "");
+                }
+                // An ended connection answers nothing, and a new one starts empty.
+                assert_eq!(session.input.surrounding(session.connection, 9, 9), None);
+                session.reopen();
+                assert_eq!(session.all(), "");
+                session.compose("n");
+                session.commit("new");
+                assert_eq!(session.field.text(), "new");
+                assert_eq!(session.all(), "new");
             }
-            for request in [
-                Request::Replace {
-                    start: 0,
-                    end: 5,
-                    text: "might".to_owned(),
-                    cursor: 1,
-                },
-                Request::Select { start: 0, end: 5 },
-                Request::ComposeRegion { start: 0, end: 5 },
-            ] {
-                assert_eq!(session.send(request), Outcome::Unchanged);
+        }
+    }
+
+    #[test]
+    fn a_text_changed_as_its_field_gets_focus_again_ends_the_connection() {
+        let mut session = Session::new();
+        session.compose("rally");
+        let after = session.draw_with(|session| {
+            session.field = Field::default();
+            session.input.focus(Some(KeyboardType::Default));
+        });
+        assert!(after.restart);
+        assert_eq!(session.send(typed("rally")), Outcome::Refused);
+        session.reopen();
+        session.commit("n");
+        assert_eq!(session.field.text(), "n");
+    }
+
+    #[test]
+    fn a_composition_goes_on_after_a_tap_in_its_field() {
+        const WORD: &str = "\u{306b}\u{307b}\u{3093}";
+        const LONGER: &str = "\u{306b}\u{307b}\u{3093}\u{3054}";
+        const PICKED: &str = "\u{65e5}\u{672c}\u{8a9e}";
+        let compose = |text: &str, cursor| Request::Compose {
+            text: text.to_owned(),
+            cursor,
+        };
+        // As it was composed: plainly, with the cursor before it, from text that
+        // was there, and that one not delivered before the tap shows.
+        for how in 0..4 {
+            // Where the tap puts the cursor, and whether the app tells of it.
+            for (at, told) in (0..=5).flat_map(|at| [(at, false), (at, true)]) {
+                let mut session = Session::on(KeyboardType::Default, Field::default());
+                session.commit("ab");
+                session.ask(Request::Select { start: 1, end: 1 });
+                let region = Request::ComposeRegion { start: 1, end: 4 };
+                match how {
+                    0 => session.ask(compose(WORD, 1)),
+                    1 => session.ask(compose(WORD, 0)),
+                    2 => {
+                        session.commit(WORD);
+                        session.ask(region);
+                    }
+                    _ => {
+                        session.commit(WORD);
+                        let _ = session.send(region);
+                    }
+                }
+                let mut tap = |session: &mut Session| {
+                    session.field.selection = at..at;
+                    if told {
+                        session.input.focus(Some(KeyboardType::Default));
+                    }
+                };
+                let _ = session.draw_with(&mut tap);
+                assert_eq!(session.field.text(), format!("a{WORD}b"));
+                let _ = session.send(compose(LONGER, 1));
+                let _ = session.draw();
+                assert_eq!(session.field.text(), format!("a{LONGER}b"), "{how} {at}");
+                let _ = session.draw_with(&mut tap);
+                let _ = session.send(typed(PICKED));
+                let _ = session.draw();
+                assert_eq!(session.field.text(), format!("a{PICKED}b"), "{how} {at}");
+                // Then a new connection, and a new word at the cursor.
+                session.reopen();
+                session.compose("c");
+                session.commit("cd");
+                assert_eq!(session.field.text(), format!("a{PICKED}cdb"));
             }
-            session.commit("x");
-            assert_eq!(session.field.text(), after);
-            session.reopen();
-            session.commit("y");
-            assert_eq!(session.all(), "y");
         }
     }
 
@@ -1829,26 +2201,9 @@ mod tests {
             before: 1,
             after: 0,
         });
-        session.field = Field::holding("rally", 5..5);
-        deliver(&mut session);
-        assert_eq!(session.field.text(), "rall", "nothing by position");
+        session.field.selection = 3..3;
         assert!(session.draw().restart);
-    }
-
-    #[test]
-    fn composing_goes_on_over_such_a_change() {
-        let mut session = Session::new();
-        session.compose("nig");
-        session.field.text.insert(0, u16::from(b'a'));
-        session.field.selection = 4..4;
-        session.field.marked = Some(1..4);
-        assert!(session.draw().restart);
-        session.compose("nigh");
-        assert_eq!(session.field.text(), "anigh");
-        session.compose("");
-        assert_eq!(session.field.text(), "a");
-        session.compose("");
-        assert_eq!(session.field.text(), "a");
+        assert_eq!(session.field.text(), "niht", "nothing by position");
     }
 
     #[test]
@@ -2329,9 +2684,10 @@ mod tests {
                     let field = Field::holding(text, at..at);
                     let mut session = Session::on(KeyboardType::Default, field);
                     if blind {
-                        session.field.text.push(u16::from(b' '));
+                        let away = units - at;
+                        session.field.selection = away..away;
                         assert!(session.draw().restart);
-                        session.field.text.pop();
+                        session.field.selection = at..at;
                         let _ = session.draw();
                     }
                     session.ask(Request::DeleteCodePoints { before, after });
