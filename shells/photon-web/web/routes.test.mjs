@@ -704,6 +704,8 @@ test("a sign-out is told at the press, before the server is asked, and once", ()
   assert.ok(live.includes(`        if self.sign_out_pressed.take() {
             self.followed.signing_out();
         }`));
+  // And the page's form starts empty after a sign-out, the address included.
+  assert.equal(live.split("        model.forget_email_at_sign_out();\n").length, 2);
   // The sign-out the bootstrap hears later, when the server has answered, changes nothing: the
   // same account may have signed in again by then, and no later note may stand over that.
   const shared = account("t1", "u1");
