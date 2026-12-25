@@ -43,6 +43,10 @@
 //!   is `Unauthorized`.
 //! - `Unanswered` says which request got no status line, the session read or a mint: only a
 //!   mint's silence lets `M` ask for the next mint.
+//! - Amendment 120: [`Press::key_honoured`] is true only when `GET /v1/me` advertised
+//!   `launch_idempotency_v1` before the launch. The driver makes one key a Press, sends it and
+//!   the same body with every repeat, and sets `Found::exact` when a listed session's
+//!   `idempotency_key` equals it. A `200` to a repeat is `LaunchCreated` with no tokens.
 //! - It maps a mint answer as C3 says. The machine then decides what is retried (`M.2`): a
 //!   mint is retried on a `5xx`, a `429`, an answer it could not read and no answer at all.
 //!   Any other `4xx` ends that mint at once: the launch, for the signaling token; WebTransport,
@@ -116,6 +120,9 @@ pub const WAKE_PUSH_CAP_MS: Ms = 30_000;
 
 /// Admission deadline: from the Press (D4, P1.1, P2.4).
 pub const ADMISSION_MS: Ms = 150_000;
+/// The code of the `409` a `POST` gets when its idempotency key names a different launch
+/// (amendment 120).
+pub const KEY_REUSED: &str = "idempotency_key_reused";
 /// The most a server's `Retry-After` adds to the admission deadline.
 pub const ADMISSION_GRACE_CAP_MS: Ms = 600_000;
 /// An unanswered `POST` goes again this many times a launch when discovery finds nothing, unless
@@ -1610,6 +1617,8 @@ pub struct Launch {
     /// The one repeat of a launch whose answer was lost was refused, and the server does not
     /// honour the key: a refused repeat buys no other, so P1.1 ends the launch unconfirmed.
     repeat_refused: bool,
+    /// WebTransport was left for good (A.15, M.2, M.5, M.16): no record brings it back.
+    left_webtransport: bool,
     /// Armed by the first `running` record; never re-armed. A video hold pauses it.
     media_deadline: Option<Deadline>,
     /// Pending, assigned, starting, unknown: when each was first read.
@@ -1681,7 +1690,8 @@ pub fn start_reconcile(press: Press, repost: bool, clock: Clock) -> (Launch, Vec
     (launch, vec![Action::Discover])
 }
 
-/// One step. In order: the contact update and the `Stale` mapping; the global rule for this event
+/// One step. In order: the `Stale` mapping (and a guessed match under an honoured key read as
+/// `NotFound`) and the contact update; the global rule for this event
 /// in this state, if any; else the state's rule; else the state's default; then `StopEngine` if
 /// the launch has just entered C, or E other than Playing.
 pub fn step(launch: &mut Launch, event: Event, clock: Clock) -> Actions {
@@ -1698,6 +1708,13 @@ pub fn step(launch: &mut Launch, event: Event, clock: Clock) -> Actions {
     }
     // 1. What is not this launch's becomes `Stale`: an engine event from a closed epoch, and a
     // control answer about another session. Then contact.
+    // Amendment 120: where the server honours the key, this Press's session carries it. A
+    // listed session of the same game without it may be another device's, so a guessed match
+    // is no match.
+    let event = match event {
+        Event::Found { exact: false, .. } if launch.key_is_honoured() => Event::NotFound,
+        event => event,
+    };
     let mut stale_epoch = None;
     let foreign = match (event.about(), &launch.id) {
         (Some(about), Some(own)) => about != own,
@@ -1810,6 +1827,7 @@ impl Launch {
             post_unanswered: false,
             reposts: 0,
             repeat_refused: false,
+            left_webtransport: false,
             media_deadline: None,
             seen: [None; 4],
             assign_bound: AssignBound::Unserved,
@@ -2059,6 +2077,19 @@ impl Launch {
                 .press
                 .as_ref()
                 .is_some_and(|press| press.list.is_some())
+    }
+
+    /// Amendment 120: the `200` to a repeated `POST` may carry a provisional `transport`, so
+    /// until the first attach each record says which one is wanted. Never for a rejoin, which
+    /// attaches the WebRTC tail (D7), and never once WebTransport was left for good.
+    fn follow_transport(&mut self, record: &Record) {
+        if self.origin == Origin::Rejoin || self.attaches > 0 || self.left_webtransport {
+            return;
+        }
+        self.want = match record.transport {
+            Served::WebTransport => Transport::WebTransport,
+            Served::WebRtc | Served::Unplayable => Transport::WebRtc,
+        };
     }
 
     /// K.5, and K.2 to K.4 after an unanswered `POST`: the `POST` in flight is resolved, and K
@@ -2342,6 +2373,7 @@ impl Launch {
     /// A launch token that is still usable is used (R); else the mint becomes a signaling mint.
     fn leave_webtransport_minting(&mut self, clock: Clock) {
         self.want = Transport::WebRtc;
+        self.left_webtransport = true;
         // A WebTransport connection the launch kept through a lost socket is left with it.
         self.peers = Peers::Dead;
         let not_before = self.not_before;
@@ -2515,6 +2547,7 @@ impl Launch {
     fn fall_back(&mut self, reason: FallbackReason, clock: Clock, out: &mut Vec<Action>) {
         out.push(Action::ReportFallback { reason });
         self.want = Transport::WebRtc;
+        self.left_webtransport = true;
         self.peers = Peers::Dead;
         self.ready_or_mint(clock);
     }
@@ -2769,6 +2802,11 @@ impl Launch {
             Rule::P0_3 => {
                 let mut ending = Ending::new(Outcome::Rejected, Cause::Rejected);
                 if let Event::LaunchFinal { refusal } = event {
+                    // Amendment 120: the key names another launch. It is burned, so the Press
+                    // is not kept: a Play that carried it again would meet the same `409`.
+                    if refusal.code.as_deref() == Some(KEY_REUSED) {
+                        self.post_unanswered = false;
+                    }
                     ending.answer = Some(refusal);
                 }
                 self.finish(rule, ending, out);
@@ -2897,12 +2935,16 @@ impl Launch {
             // deadline is kept.
             Rule::H1 | Rule::M6 | Rule::R4 => {
                 if let Event::RecordWaiting { record } = event {
+                    self.follow_transport(&record);
                     self.hold(&record, now);
                 }
             }
             // H.2: arm the media deadline if it is not armed (D5). Token for the wanted transport
             // unused and usable (D2): R. Else M.
             Rule::H2 => {
+                if let Event::RecordRunning { record } = &event {
+                    self.follow_transport(record);
+                }
                 self.arm_media(now);
                 self.ready_or_mint(clock);
             }
@@ -3496,7 +3538,8 @@ impl Launch {
             Rule::K1 => {
                 let mut ending = Ending::new(Outcome::UserCancel, Cause::UserCancel);
                 if let Event::LaunchCreated { record, .. } = event {
-                    ending.release = true;
+                    self.post_unanswered = false;
+                    ending.release = !record.state.is_ended();
                     ending.session = Some(record.id);
                 }
                 self.finish(rule, ending, out);
@@ -3504,6 +3547,11 @@ impl Launch {
             // K.2, K.3, K.4: no session, no release. Unless an earlier `POST` of this launch
             // went unanswered: its session may be running, so K looks for it, as after K.5.
             Rule::K2 | Rule::K3 | Rule::K4 => {
+                if let Event::LaunchFinal { refusal } = &event {
+                    if refusal.code.as_deref() == Some(KEY_REUSED) {
+                        self.post_unanswered = false;
+                    }
+                }
                 if self.post_unanswered {
                     self.reconcile_closing(now, out);
                 } else {
@@ -3529,7 +3577,7 @@ impl Launch {
                     self.post_unanswered = false;
                     let mut ending = if exact && keyed {
                         let mut ending = Ending::new(Outcome::UserCancel, Cause::UserCancel);
-                        ending.release = true;
+                        ending.release = !record.state.is_ended();
                         ending
                     } else {
                         Ending::gave_up(Cause::UnconfirmedGuess)

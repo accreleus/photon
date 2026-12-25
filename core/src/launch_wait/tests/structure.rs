@@ -171,10 +171,14 @@ fn declared(rule: Rule) -> Declared {
             ],
         ),
 
-        K1 => d(false, &[], &[RELEASED]),
+        K1 => d(false, &[], &[RELEASED, CANCELLED]),
         K2 | K3 | K4 => d(true, &[], &[CANCELLED]),
         K5 | K7 | K8 => d(true, &[], &[]),
-        K6 => d(false, &[], &[RELEASED, gave_up(Cause::UnconfirmedGuess)]),
+        K6 => d(
+            false,
+            &[],
+            &[RELEASED, CANCELLED, gave_up(Cause::UnconfirmedGuess)],
+        ),
         K9 => d(false, &[], &[(Outcome::UserCancel, Cause::SignIn, false)]),
         K10 => d(
             false,
