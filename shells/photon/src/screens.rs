@@ -1684,9 +1684,6 @@ pub struct Actions {
     pub password_changed: TextCb,
     pub remember_changed: BoolCb,
     pub sign_in: Cb,
-    /// To the saved servers (or to adding one, when none is saved).
-    pub change_server: Cb,
-    pub sign_out: Cb,
     pub cancel_remove: Cb,
     /// Escape on the add-server and sign-in forms, as a controller's B: the form's Back (not
     /// while a sign-in is in flight; the view skips it while a field has focus).
@@ -1772,8 +1769,6 @@ impl Actions {
             password_changed: text,
             remember_changed: Rc::new(|_, _, _| {}),
             sign_in: Rc::clone(&cb),
-            change_server: Rc::clone(&cb),
-            sign_out: Rc::clone(&cb),
             cancel_remove: Rc::clone(&cb),
             launch: id,
             end_session: Rc::clone(&cb),
@@ -3260,6 +3255,9 @@ enum ItemLook {
 /// avatar, a menu item. Built here rather than from the kit's `Button` because the strip needs
 /// what that cannot give: the lit destination's beam underline, a shortcut hint inside it, and an
 /// accessibility identifier equal to its element id (`AXIdentifier`, README "Element ids").
+///
+/// A press goes through the model's `activate`, which refuses an id behind a modal: a screen
+/// reader can still press what the modal covers for the pointer (#274).
 #[allow(clippy::too_many_arguments)]
 fn bar_item(
     id: &'static str,
@@ -3267,7 +3265,6 @@ fn bar_item(
     content: impl IntoElement,
     selected: bool,
     enabled: bool,
-    on_click: Cb,
     ui: &Ui,
     cx: &mut App,
 ) -> gpui::Div {
@@ -3278,7 +3275,6 @@ fn bar_item(
         selected,
         enabled,
         ItemLook::Plain,
-        on_click,
         ui,
         cx,
     )
@@ -3292,7 +3288,6 @@ fn strip_item(
     selected: bool,
     enabled: bool,
     look: ItemLook,
-    on_click: Cb,
     ui: &Ui,
     cx: &mut App,
 ) -> gpui::Div {
@@ -3339,7 +3334,7 @@ fn strip_item(
         item,
         id,
         kit::PressA11y::button(label).selected(selected),
-        Some(on_click),
+        Some(kit::activate_cb(SharedString::from(id), ui)),
         policy,
         cx,
     );
@@ -3457,7 +3452,6 @@ pub fn strip_surface(frame: &Frame, ui: &Ui) -> StripSurface {
 /// below `strip-compact-below` (720 pt) the destinations are glyphs and the wordmark, hints and
 /// the search label go.
 fn bar(frame: &Frame, ui: &Ui, cx: &mut App) -> gpui::Div {
-    let actions = &ui.actions;
     let safe = ui.chrome.safe_area;
     let compact = theme::compact(cx);
     let lit = frame.route.destination();
@@ -3469,7 +3463,6 @@ fn bar(frame: &Frame, ui: &Ui, cx: &mut App) -> gpui::Div {
             div().text_size(text_len(tokens::T_LG)).child("‹"),
             false,
             true,
-            Rc::clone(&actions.go_back),
             ui,
             cx,
         )
@@ -3482,8 +3475,6 @@ fn bar(frame: &Frame, ui: &Ui, cx: &mut App) -> gpui::Div {
         .items_center()
         .gap(len(tokens::S2));
     for destination in Destination::STRIP {
-        let navigate = Rc::clone(&actions.navigate);
-        let route = destination.route();
         let content = if compact {
             row().child(destination_glyph(destination))
         } else {
@@ -3495,15 +3486,10 @@ fn bar(frame: &Frame, ui: &Ui, cx: &mut App) -> gpui::Div {
             content,
             destination == lit,
             true,
-            Rc::new(move |window, cx| navigate(route, window, cx)),
             ui,
             cx,
         ));
     }
-    let activate = |id: &'static str| -> Cb {
-        let activate = Rc::clone(&actions.activate);
-        Rc::new(move |window, cx| activate(id, window, cx))
-    };
     // The field is the Search entry (⌘3 and ⌘K); compact, it is the magnifier glyph alone, as
     // the destinations are glyphs.
     let search_content = if compact {
@@ -3551,7 +3537,6 @@ fn bar(frame: &Frame, ui: &Ui, cx: &mut App) -> gpui::Div {
         } else {
             ItemLook::Field
         },
-        activate(elements::FRAME_SEARCH),
         ui,
         cx,
     );
@@ -3561,7 +3546,6 @@ fn bar(frame: &Frame, ui: &Ui, cx: &mut App) -> gpui::Div {
         avatar(&frame.account, tokens::S6, tokens::T_XS),
         frame.route == Route::Account,
         true,
-        activate(elements::FRAME_ACCOUNT),
         ui,
         cx,
     );
@@ -3672,11 +3656,6 @@ fn bar(frame: &Frame, ui: &Ui, cx: &mut App) -> gpui::Div {
 /// server and Sign out. Escape, B and the avatar close it.
 fn account_menu(frame: &Frame, ui: &Ui, cx: &mut App) -> gpui::Div {
     use gpui::FontWeight;
-    let actions = &ui.actions;
-    let activate_item = |id: &'static str| -> Cb {
-        let activate = Rc::clone(&actions.activate);
-        Rc::new(move |window, cx| activate(id, window, cx))
-    };
     let identity = div()
         .id("identity")
         .px(len(tokens::S3))
@@ -3745,7 +3724,6 @@ fn account_menu(frame: &Frame, ui: &Ui, cx: &mut App) -> gpui::Div {
                 .child(hint(keys::shown(Chord::Settings))),
             frame.route == Route::Account,
             true,
-            activate_item(elements::FRAME_ACCOUNT_SETTINGS),
             ui,
             cx,
         ))
@@ -3755,14 +3733,12 @@ fn account_menu(frame: &Frame, ui: &Ui, cx: &mut App) -> gpui::Div {
             "Change server",
             false,
             true,
-            Rc::clone(&actions.change_server),
             ui,
             cx,
         ))
         .child(kit::action_menu_item(
             ActionId::AccountSignOut,
             kit::At::new(elements::FRAME_SIGN_OUT),
-            Rc::clone(&actions.sign_out),
             ui,
             cx,
         ))

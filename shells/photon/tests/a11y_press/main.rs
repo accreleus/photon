@@ -1,7 +1,8 @@
 //! A press asked for through accessibility (VoiceOver's, a switch's, UI automation's) acts on the
 //! control it names (#274): once, whatever is drawn over that control's middle. gpui answers a
 //! press no element handles with a mouse click at the node's centre, and a game tile has its Play
-//! there, so a press on the tile launched the game.
+//! there, so a press on the tile launched the game. Nor does a press reach past a modal: a screen
+//! reader can still name what a dialog covers for the pointer.
 //!
 //! The request goes in where every platform's adapter puts it (`platform.rs`), through gpui's own
 //! handling, to the real library screen and to `kit::pressable`.
@@ -13,6 +14,7 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 #![cfg(all(photon_macos, feature = "snapshots"))]
 
+mod live;
 mod platform;
 
 use std::cell::{Cell, RefCell};
@@ -20,15 +22,22 @@ use std::rc::Rc;
 
 use gpui::{
     div, point, prelude::*, px, size, AnyElement, AnyWindowHandle, App, Application,
-    ApplicationHandle, Bounds, Context, IntoElement, Modifiers, MouseButton, MouseDownEvent,
-    MouseUpEvent, Platform as _, PlatformHeadlessRenderer as _, PlatformInput, Render,
-    SharedString, TestDispatcher, Window, WindowBounds, WindowOptions,
+    ApplicationHandle, Bounds, Context, Entity, IntoElement, Modifiers, MouseButton,
+    MouseDownEvent, MouseUpEvent, Platform as _, PlatformHeadlessRenderer as _, PlatformInput,
+    Render, SharedString, TestDispatcher, Window, WindowBounds, WindowOptions,
 };
 use gpui_macos::metal_renderer::MetalHeadlessRenderer;
 use gpui_ui_kit::Button;
 use photon::elements;
+use photon::model::account::INPUT_LAYOUT;
+use photon::model::library::PaletteCommand;
+use photon::model::nav::Route;
+use photon::model::AppModel;
 use photon::screens::kit::{self, PointerPolicy, PressA11y, PressPolicy, TabPolicy};
 use photon::screens::{self, Actions, Cb, Chrome, Focus, Screen, Ui};
+use uuid::Uuid;
+
+use live::LiveView;
 use platform::{Accessibility, OffscreenPlatform};
 
 type Build = Box<dyn Fn(&mut Window, &mut App) -> AnyElement>;
@@ -52,6 +61,11 @@ struct Rig {
 }
 
 fn rig(build: impl FnOnce(&mut App) -> Build + 'static) -> Rig {
+    rig_of(|app| View { build: build(app) }).0
+}
+
+/// [`rig`] over any view, and the view.
+fn rig_of<V: Render>(view: impl FnOnce(&mut App) -> V + 'static) -> (Rig, Entity<V>) {
     gpui_ui_kit::input::clear_all_input_states();
     let text = gpui_macos::MacPlatform::new(true).text_system();
     let atlas = MetalHeadlessRenderer::try_new()
@@ -64,16 +78,19 @@ fn rig(build: impl FnOnce(&mut App) -> Build + 'static) -> Rig {
         photon::theme::install(app);
         screens::bind_keys(app);
     });
-    let window = app.update(|app| {
-        let build = build(app);
+    let (window, view) = app.update(|app| {
+        let view = view(app);
+        let view = app.new(|_| view);
+        let root = view.clone();
         let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(1120.0), px(700.0)));
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             ..Default::default()
         };
-        app.open_window(options, move |_, app| app.new(|_| View { build }))
-            .expect("open the window")
-            .into()
+        let window = app
+            .open_window(options, move |_, _| root)
+            .expect("open the window");
+        (AnyWindowHandle::from(window), view)
     });
     accessibility.connect();
     let rig = Rig {
@@ -83,7 +100,7 @@ fn rig(build: impl FnOnce(&mut App) -> Build + 'static) -> Rig {
         accessibility,
     };
     rig.settle();
-    rig
+    (rig, view)
 }
 
 impl Rig {
@@ -233,7 +250,7 @@ fn one_press_is_one_press_whatever_the_pointer_does() {
         assert_eq!(count.get(), 1, "{pointer:?}");
         assert!(
             rig.has_focus("one"),
-            "as a click on it leaves it: {pointer:?}"
+            "a tab stop takes the focus: {pointer:?}"
         );
     }
 }
@@ -270,7 +287,125 @@ fn a_control_with_no_tab_stop_leaves_the_focus_where_it_is() {
     assert!(rig.has_focus("held"));
 }
 
+/// The app signed in to the fixture server.
+struct Live {
+    rig: Rig,
+    view: Entity<LiveView>,
+}
+
+impl Live {
+    fn new() -> Live {
+        let model = live::signed_in();
+        let (rig, view) = rig_of(move |app| LiveView {
+            model,
+            focus: Focus::new(app),
+        });
+        Live { rig, view }
+    }
+
+    fn model<R>(&self, f: impl FnOnce(&mut AppModel) -> R) -> R {
+        let answer = self.rig.app.update(|app| {
+            self.view.update(app, |view, cx| {
+                cx.notify();
+                f(&mut view.model)
+            })
+        });
+        self.rig.settle();
+        answer
+    }
+
+    fn route(&self) -> Route {
+        self.model(|model| model.route())
+    }
+
+    /// One of the fixture server's apps.
+    fn game() -> Uuid {
+        photon::model::fixture::APPS[0].0.parse().expect("an id")
+    }
+}
+
+/// What can be used now: a modal's own controls while one is open.
+fn usable(live: &Live) -> Vec<String> {
+    let screen = live.model(|model| model.screen());
+    elements::elements(&screen)
+        .into_iter()
+        .map(|element| element.id)
+        .collect()
+}
+
+/// With what `open` opens over `route`, presses on the strip behind it leave both as they were.
+/// One modal a process: the kit keeps its focus handles across apps.
+fn presses_behind(route: Route, open: impl FnOnce(&mut AppModel)) {
+    let live = Live::new();
+    live.model(|model| model.navigate(route));
+    live.model(open);
+    let before = usable(&live);
+    assert!(
+        !before.iter().any(|id| id == elements::NAV_HOME),
+        "it is modal"
+    );
+    let back = matches!(route, Route::Game(_)).then_some(elements::NAV_BACK);
+    for id in [elements::NAV_HOME, elements::NAV_LIBRARY]
+        .into_iter()
+        .chain(back)
+    {
+        live.rig.press(id);
+        assert_eq!(live.route(), route, "the route, after a press on {id}");
+        assert_eq!(usable(&live), before, "the modal, after a press on {id}");
+    }
+}
+
+fn a_press_behind_the_palette_changes_nothing() {
+    presses_behind(Route::Library, |model| {
+        model.palette_command(PaletteCommand::Open);
+    });
+}
+
+fn a_press_behind_the_launch_options_changes_nothing() {
+    presses_behind(Route::Game(Live::game()), |model| {
+        live::wait(model, |model| model.open_launch_options(Live::game()).ok());
+    });
+}
+
+fn a_press_behind_an_account_dialog_changes_nothing() {
+    presses_behind(Route::Account, |model| {
+        model
+            .activate("account.section.input")
+            .expect("the section");
+        live::wait(model, |model| model.activate(INPUT_LAYOUT).ok());
+    });
+}
+
+fn with_nothing_modal_the_strip_goes_where_it_says() {
+    let live = Live::new();
+    for by in [Rig::press as fn(&Rig, &str), Rig::click] {
+        by(&live.rig, elements::NAV_LIBRARY);
+        assert_eq!(live.route(), Route::Library);
+        live.model(|model| model.navigate(Route::Game(Live::game())));
+        by(&live.rig, elements::NAV_BACK);
+        assert_eq!(live.route(), Route::Library, "Back");
+        by(&live.rig, elements::NAV_HOME);
+        assert_eq!(live.route(), Route::Home);
+    }
+}
+
 const CASES: &[(&str, fn())] = &[
+    (
+        "a_press_behind_the_palette_changes_nothing",
+        a_press_behind_the_palette_changes_nothing,
+    ),
+    (
+        "a_press_behind_the_launch_options_changes_nothing",
+        a_press_behind_the_launch_options_changes_nothing,
+    ),
+    (
+        "a_press_behind_an_account_dialog_changes_nothing",
+        a_press_behind_an_account_dialog_changes_nothing,
+    ),
+    (
+        "with_nothing_modal_the_strip_goes_where_it_says",
+        with_nothing_modal_the_strip_goes_where_it_says,
+    ),
     (
         "a_press_on_a_tile_opens_its_page_and_does_not_play",
         a_press_on_a_tile_opens_its_page_and_does_not_play,

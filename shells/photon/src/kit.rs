@@ -366,8 +366,9 @@ pub fn pressable(
             .then(|| Button::focus_handle_for(id.clone(), cx).tab_stop(true));
         // A press asked for by a screen reader is this control's own, whatever its pointer policy.
         // Unanswered, gpui clicks the mouse at the control's middle instead, where another control
-        // may be drawn: a tile's Play, so a press on the tile launched the game (#274). As a click
-        // does, it takes the focus first. A disabled control offers no press.
+        // may be drawn: a tile's Play, so a press on the tile launched the game (#274). It moves the
+        // focus to a control that is a tab stop, as `PointerPolicy::Click` does; one that is not
+        // leaves the focus alone. A disabled control offers no press.
         if let Some(press) = press.as_ref().map(Rc::clone) {
             let handle = handle.clone();
             item = item.on_a11y_action(gpui::AccessibleAction::Click, move |_, window, cx| {
@@ -937,12 +938,11 @@ pub fn action_glyph<T: Target>(
 }
 
 /// Draw registry action `id` as a strip/account-menu item (e.g. `account.sign_out` in the account
-/// menu). Colour, hover fill, words and action recording are owned by the kit; the caller gets an
-/// opaque [`ActionButton`].
+/// menu). Colour, hover fill, words, the press and action recording are owned by the kit; the
+/// caller gets an opaque [`ActionButton`].
 pub fn action_menu_item<T: Target>(
     id: ActionId,
     target: T,
-    on_click: Cb,
     ui: &Ui,
     cx: &mut App,
 ) -> ActionButton {
@@ -986,7 +986,7 @@ pub fn action_menu_item<T: Target>(
         item,
         element.clone(),
         PressA11y::button(label),
-        Some(on_click),
+        Some(activate_cb(element.clone(), ui)),
         PressPolicy::default()
             .enabled(enabled)
             .hover(move |style| style.bg(color(bg)).text_color(color(hover_ink))),
