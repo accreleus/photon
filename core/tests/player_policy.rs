@@ -9,6 +9,7 @@
 use quasar_client_core::capability::{Capabilities, Measurements, OsInfo};
 use quasar_client_core::control::{ApiError, ErrorDetails};
 use quasar_client_core::health::HealthInputs;
+use quasar_client_core::ice_recovery::{IceRecoveryAction, IceRecoveryLadder};
 use quasar_client_core::input::{
     InputEvent, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, STANDARD_GAMEPAD_AXES, STANDARD_GAMEPAD_BUTTONS,
 };
@@ -21,14 +22,15 @@ use quasar_client_core::media_candidate::{
     NoMediaEngine, PeerConnection, ReattachMode, SdpRole, SystemMeasurementClock, TrackKind,
     TrustPolicy, NATIVE_SURFACE_ABI_VERSION,
 };
+use quasar_client_core::media_silence::StallRecovery;
 use quasar_client_core::player::{
     microphone_still_present, next_playback_phase, AuthenticationState, ControlFailure,
     ControlPlane, HealthSample, HighlightItem, HighlightReason, HighlightsState, HostHold,
     LaunchFailure, LaunchIntent, LaunchPolicy, LaunchResult, LaunchStage, LibraryItem,
     LibraryItemKind, LibraryState, PlaybackEvent, PlaybackPhase, Player, PlayerAction, PlayerCodec,
-    ProblemKind, ProfileOption, ProfilesState, ServerSessionState, SessionEndReason, SessionRecord,
-    SessionToken, SessionsList, SignInResult, SignalingCoordinates, StreamDescription,
-    StreamTelemetry, TokenExpiry,
+    ProblemKind, ProfileOption, ProfilesState, RecoveryStand, ServerSessionState, SessionEndReason,
+    SessionRecord, SessionToken, SessionsList, SignInResult, SignalingCoordinates,
+    StreamDescription, StreamTelemetry, TokenExpiry,
 };
 use quasar_client_core::signaling::PeerConnectionId;
 use quasar_client_core::wire::{
@@ -16837,6 +16839,7 @@ mod reattach_backoff_frame_debt {
 /// a deliberate change to these tests.
 mod stall_clocks {
     use super::*;
+    use quasar_client_core::session_view::lifecycle::Life;
 
     /// `PLAYING_STALL_AFTER_MS`.
     const STALL_MS: u64 = 20_000;
@@ -19121,12 +19124,87 @@ mod stall_clocks {
     //   nothing more until policy sends a `Reattach`, which starts a new run
     //   (`RecoveryExhaustedStop`);
     // - the browser reports `Reattached` only when video stayed in place, and `FirstFrame`
-    //   (with no `Reattached`) when the video was asked for again.
+    //   (with no `Reattached`) when the video was asked for again; its silence watch and ICE
+    //   ladder are the real ones ([`Page`]).
 
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum EngineKind {
         Gstreamer,
         Browser,
+    }
+
+    /// The browser candidate's own recovery: the **real** silence watch and ICE ladder
+    /// (`media_silence::StallRecovery`, `ice_recovery::IceRecoveryLadder`), wired as
+    /// `shells/photon-web/src/media.rs` wires them, behind a page this double plays. So what
+    /// the browser double reports during an outage is what those two machines report, at
+    /// their own times: the watch is armed when the video peer connects, a peer that stays
+    /// quiet for 6 s is reported (`RecoveryAttempt`, and `Recovered` once the host answers
+    /// the restart), and an ICE that reads `failed` is `RecoveryExhausted` at once.
+    struct Page {
+        base: Instant,
+        ladder: IceRecoveryLadder,
+        stall: StallRecovery,
+        /// The page's cumulative media count for the video peer.
+        count: u64,
+        /// New peer connections were made: the video peer connects on the next report.
+        connect_due: bool,
+        /// The ladder sent a `restart_ice` for video: the host answers it by the next report.
+        restart_due: bool,
+    }
+
+    impl Page {
+        /// A page whose video peer went quiet five seconds before the rig's clock started,
+        /// and has said so once at 1 s (the `RecoveryAttempt` and `Recovered` that
+        /// [`stalled_on`] reports for it).
+        fn quiet() -> Self {
+            let base = Instant::now();
+            let mut page = Page {
+                base,
+                ladder: IceRecoveryLadder::default(),
+                stall: StallRecovery::default(),
+                count: 1,
+                connect_due: false,
+                restart_due: false,
+            };
+            let _ = page.ladder.on_signaling_opened(base);
+            page.stall.connected(base);
+            let _ = page.ladder.on_ice_connected(PeerConnection::Video);
+            let _ = page.stall.media(&mut page.ladder, page.count, base);
+            let said = page.at(1_000);
+            let _ = page.stall.tick(&mut page.ladder, Vec::new(), said, true);
+            page.stall.connected(said);
+            let _ = page.ladder.on_ice_recovered(PeerConnection::Video, said);
+            page
+        }
+
+        fn at(&self, at_ms: u64) -> Instant {
+            self.base + Duration::from_millis(5_000 + at_ms)
+        }
+
+        /// Perform the ladder's actions as the candidate does. Returns whether the video
+        /// peer's recovery was reported exhausted.
+        fn apply(&mut self, rig: &Rig, actions: Vec<IceRecoveryAction>) -> bool {
+            let mut exhausted = false;
+            for action in self.stall.filter(actions) {
+                match action {
+                    IceRecoveryAction::SendRestartIce(PeerConnection::Video) => {
+                        self.restart_due = true;
+                    }
+                    IceRecoveryAction::SendRestartIce(PeerConnection::Audio) => {}
+                    IceRecoveryAction::Event(event) => {
+                        exhausted |= matches!(
+                            event,
+                            CandidateEvent::RecoveryExhausted {
+                                peer: PeerConnection::Video,
+                                ..
+                            }
+                        );
+                        rig.media.emit([event]);
+                    }
+                }
+            }
+            exhausted
+        }
     }
 
     /// A test engine that reports what the real one would, driven by the commands policy
@@ -19143,6 +19221,21 @@ mod stall_clocks {
         waiting_since: Option<u64>,
         /// The run shows video: frames are reported on every heartbeat.
         showing: bool,
+        /// GStreamer: the first-frame timers that have fired in this wait. They fire when
+        /// their time is crossed, so a suspend fires all that came due at the wake.
+        steps: u32,
+        /// GStreamer: how long the first-frame timers are deferred after a re-attach. The
+        /// real engine defers each up to 12 s while its answer is outstanding (up to 36 s).
+        defer_ms: u64,
+        /// A broken engine: it reports `RecoveryExhausted` this long after every re-attach
+        /// that waits for video.
+        exhausts_after: Option<u64>,
+        /// Browser: the video peer's ICE reads `failed` at this time.
+        ice_fails_at: Option<u64>,
+        /// Browser: the page behind it.
+        page: Option<Page>,
+        /// `RecoveryExhausted` reports made.
+        exhaustions: u32,
     }
 
     impl Engine {
@@ -19156,6 +19249,12 @@ mod stall_clocks {
                 alive: true,
                 waiting_since: None,
                 showing: false,
+                steps: 0,
+                defer_ms: 0,
+                exhausts_after: None,
+                ice_fails_at: None,
+                page: (kind == EngineKind::Browser).then(Page::quiet),
+                exhaustions: 0,
             }
         }
 
@@ -19163,19 +19262,51 @@ mod stall_clocks {
             !self.alive
         }
 
+        fn exhaust(&mut self) {
+            self.alive = false;
+            self.waiting_since = None;
+            self.exhaustions += 1;
+        }
+
+        /// The signaling socket closed with a 1006, as the engine reports it.
+        fn dropped(&mut self, rig: &Rig) {
+            if let Some(page) = self.page.as_mut() {
+                page.ladder.on_signaling_closed();
+            }
+            rig.media.emit([DROPPED]);
+        }
+
         /// Answer a `Reattach` policy sent, as the engine would.
         fn reattach(&mut self, rig: &Rig, at: u64, mode: ReattachMode) {
-            // A run that ended is replaced whatever the mode; so is one told to rebuild.
-            let new_run = !self.alive || mode == ReattachMode::Rebuild;
+            let video = mode.requests(PeerConnection::Video);
+            // GStreamer: a run that ended is replaced whatever the mode; so is one told to
+            // rebuild. The page replaces its peer connections only when told to.
+            let new_run = match self.kind {
+                EngineKind::Gstreamer => !self.alive || mode == ReattachMode::Rebuild,
+                EngineKind::Browser => mode == ReattachMode::Rebuild,
+            };
             self.alive = true;
             self.showing = false;
+            self.steps = 0;
             rig.media.emit([
                 CandidateEvent::AttachServed {
                     new_peer_connections: new_run,
                 },
                 CandidateEvent::SignalingOpened,
             ]);
-            if new_run || mode.requests(PeerConnection::Video) {
+            if let Some(page) = self.page.as_mut() {
+                let now = page.at(at);
+                page.ladder
+                    .on_reattach_started(new_run, [video, mode.requests(PeerConnection::Audio)]);
+                page.stall.reattach_started(new_run, video, now);
+                page.restart_due = false;
+                page.connect_due = new_run;
+                let opened = page.ladder.on_signaling_opened(now);
+                if page.apply(rig, opened) {
+                    self.exhaust();
+                }
+            }
+            if new_run || video {
                 // The video was asked for: nothing more until a frame, and the timers run.
                 self.waiting_since = Some(at);
             } else {
@@ -19187,11 +19318,32 @@ mod stall_clocks {
 
         /// What the engine reports at `at`, before policy's heartbeat there.
         fn report(&mut self, rig: &Rig, at: u64) -> Feed {
+            // What the page learned since its last report, before the commands of this one.
+            let mut exhausted = false;
+            if let Some(page) = self.page.as_mut().filter(|_| self.alive) {
+                let now = page.at(at);
+                if std::mem::take(&mut page.connect_due) {
+                    page.stall.connected(now);
+                    for peer in [PeerConnection::Video, PeerConnection::Audio] {
+                        let connected = page.ladder.on_ice_connected(peer);
+                        exhausted |= page.apply(rig, connected);
+                    }
+                }
+                if std::mem::take(&mut page.restart_due) {
+                    page.stall.connected(now);
+                    let recovered = page.ladder.on_ice_recovered(PeerConnection::Video, now);
+                    exhausted |= page.apply(rig, recovered);
+                }
+            }
             let sent = modes(rig);
             while self.answered < sent.len() {
                 let mode = sent[self.answered];
                 self.answered += 1;
+                exhausted = false;
                 self.reattach(rig, at, mode);
+            }
+            if exhausted {
+                self.exhaust();
             }
             if !self.alive {
                 return Feed::Silent;
@@ -19210,27 +19362,57 @@ mod stall_clocks {
                             .emit([CandidateEvent::Reattached, CandidateEvent::FirstFrame]),
                         EngineKind::Browser => rig.media.emit([CandidateEvent::FirstFrame]),
                     }
-                } else if self.kind == EngineKind::Gstreamer {
-                    match at - since {
-                        12_000 | 24_000 | 36_000 => {
-                            rig.media.emit([CandidateEvent::RecoveryAttempt {
-                                peer: PeerConnection::Video,
-                                attempt: u32::try_from((at - since) / 12_000).unwrap(),
-                            }])
-                        }
-                        37_000 => {
-                            rig.media.emit([CandidateEvent::RecoveryExhausted {
-                                peer: PeerConnection::Video,
-                                attempts: 3,
-                            }]);
-                            self.alive = false;
-                            self.waiting_since = None;
-                        }
-                        _ => {}
+                } else if self
+                    .exhausts_after
+                    .is_some_and(|after| at.saturating_sub(since) >= after)
+                {
+                    rig.media.emit([CandidateEvent::RecoveryExhausted {
+                        peer: PeerConnection::Video,
+                        attempts: 3,
+                    }]);
+                    self.exhaust();
+                } else if self.kind == EngineKind::Gstreamer
+                    && self.exhausts_after.is_none()
+                    && at >= since + self.defer_ms
+                {
+                    let waited = at - since - self.defer_ms;
+                    while self.steps < 3 && waited >= 12_000 * u64::from(self.steps + 1) {
+                        self.steps += 1;
+                        rig.media.emit([CandidateEvent::RecoveryAttempt {
+                            peer: PeerConnection::Video,
+                            attempt: self.steps,
+                        }]);
+                    }
+                    if self.steps == 3 && waited >= 37_000 {
+                        rig.media.emit([CandidateEvent::RecoveryExhausted {
+                            peer: PeerConnection::Video,
+                            attempts: 3,
+                        }]);
+                        self.exhaust();
                     }
                 }
             }
-            if self.showing {
+            if let Some(page) = self.page.as_mut().filter(|_| self.alive) {
+                let now = page.at(at);
+                let mut exhausted = false;
+                if self.ice_fails_at.is_some_and(|fails| at >= fails) {
+                    self.ice_fails_at = None;
+                    let failed = page.stall.ice_failed(&mut page.ladder);
+                    exhausted |= page.apply(rig, failed);
+                }
+                if self.showing {
+                    page.count += 1;
+                    let heard = page.stall.media(&mut page.ladder, page.count, now);
+                    exhausted |= page.apply(rig, heard);
+                }
+                let ticked = page.ladder.tick(now);
+                let ticked = page.stall.tick(&mut page.ladder, ticked, now, true);
+                exhausted |= page.apply(rig, ticked);
+                if exhausted {
+                    self.exhaust();
+                }
+            }
+            if self.showing && self.alive {
                 Feed::Frames
             } else {
                 Feed::Silent
@@ -19365,9 +19547,10 @@ mod stall_clocks {
             match kind {
                 // Its run ended: detached, the re-attach parked.
                 EngineKind::Gstreamer => assert_eq!(rig.phase(), PlaybackPhase::Reattaching),
-                // It reports nothing more after the rebuild: attached, waiting for a frame.
+                // Six seconds after the rebuild its silence watch restarted ICE, and it reports
+                // nothing more: attached, waiting for a frame, `Reconnecting`.
                 EngineKind::Browser => {
-                    assert_eq!(rig.phase(), PlaybackPhase::Connecting);
+                    assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
                     assert_eq!(
                         modes(&rig),
                         vec![ReattachMode::REQUEST_ALL, ReattachMode::Rebuild]
@@ -20381,5 +20564,690 @@ mod stall_clocks {
         );
         beat(&mut rig, at + 2 * BEAT_MS, Feed::Frames);
         assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    }
+
+    // --- #213 gate 3: the two forgiveness rules, at policy level ----------------------
+    //
+    // The rules are properties of `RecoveryBudget` and are pinned there for every clock. These
+    // pin that every way into a budget reaches them.
+
+    fn stand(rig: &Rig) -> RecoveryStand {
+        rig.player.state().session.as_ref().unwrap().recovery
+    }
+
+    const EXHAUSTED: CandidateEvent = CandidateEvent::RecoveryExhausted {
+        peer: PeerConnection::Video,
+        attempts: 3,
+    };
+
+    fn network_error() -> ControlFailure {
+        ControlFailure::from_signaling_mint(ApiError::Transport("the network is not up".into()))
+    }
+
+    /// The ways into a timed budget. Each has one clock of its own.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Entry {
+        /// In place, both rungs spent: the engine restarted without a frame, then a 1006.
+        InPlace,
+        /// In place with no stall recovery at all: the picture is hidden, so no stall clock
+        /// runs, and the re-attach waits for its frame for as long as it is.
+        InPlaceNoStall,
+        /// A full drop after both rungs.
+        FullDrop,
+        /// The engine's exhaustion after both rungs: bounded from the ladder's start.
+        Exhaustion,
+        /// A rung's own re-attach, its mints refused.
+        RungPending,
+        /// A parked re-attach that a picture started again.
+        Unpark,
+    }
+
+    /// Bring a session into `entry`'s budget with its first mint refused if `refused`: the
+    /// rig, the time its clock started, and the time now.
+    fn entered(entry: Entry, refused: bool) -> (Rig, Arc<Mutex<Armed>>, u64, u64) {
+        let refuse = |armed: &Arc<Mutex<Armed>>| {
+            armed.lock().unwrap().mint = refused.then(agent_not_connected);
+        };
+        match entry {
+            Entry::InPlace => {
+                let (mut rig, armed, at) = both_rungs_spent();
+                run(&mut rig, at, at + 2_000, Feed::Heard);
+                rig.media.emit([video(attempt), video(recovered)]);
+                beat(&mut rig, at + 2_500, Feed::Heard);
+                assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+                refuse(&armed);
+                rig.media.emit([DROPPED]);
+                beat(&mut rig, at + 3_000, Feed::Heard);
+                (rig, armed, at + 3_000, at + 3_000)
+            }
+            Entry::InPlaceNoStall => {
+                use quasar_client_core::player::PresentationContext;
+                let control = running_control();
+                let armed = control.armed.clone();
+                let mut rig = rig_on(control);
+                rig.play();
+                beat(&mut rig, 1_500, Feed::Heard);
+                rig.player
+                    .dispatch(PlayerAction::SetPresentationContext(PresentationContext {
+                        hidden: true,
+                        display_refresh_hz: None,
+                    }));
+                rig.media.emit([video(attempt), video(recovered)]);
+                beat(&mut rig, 2_000, Feed::Heard);
+                refuse(&armed);
+                rig.media.emit([DROPPED]);
+                beat(&mut rig, 2_500, Feed::Heard);
+                (rig, armed, 2_500, 2_500)
+            }
+            Entry::FullDrop => {
+                let (mut rig, armed, at) = both_rungs_spent();
+                refuse(&armed);
+                rig.media.emit([DROPPED]);
+                beat(&mut rig, at + 500, Feed::Heard);
+                (rig, armed, at + 500, at + 500)
+            }
+            Entry::Exhaustion => {
+                let (_, _, rung) = after_rung_one();
+                let (mut rig, armed, at) = both_rungs_spent();
+                refuse(&armed);
+                rig.media.emit([EXHAUSTED]);
+                beat(&mut rig, at + 500, Feed::Heard);
+                (rig, armed, rung, at + 500)
+            }
+            Entry::RungPending => {
+                let control = running_control();
+                let armed = control.armed.clone();
+                let mut rig = rig_on(control);
+                rig.play();
+                rig.media.emit([video(attempt), video(recovered)]);
+                let at = run_until(&mut rig, 1_000, 60_000, Feed::Heard, |rig| {
+                    rig.phase() == PlaybackPhase::Reattaching
+                });
+                refuse(&armed);
+                (rig, armed, at, at)
+            }
+            Entry::Unpark => {
+                let (mut rig, armed, _, at) = entered(Entry::RungPending, true);
+                run_refused(&mut rig, &armed, at, at + 140_000, Feed::Heard);
+                assert_eq!(stand(&rig), RecoveryStand::Parked);
+                let at = run_until(&mut rig, at + 140_000, at + 150_000, Feed::Frames, |rig| {
+                    stand(rig) != RecoveryStand::Parked
+                });
+                refuse(&armed);
+                (rig, armed, at, at)
+            }
+        }
+    }
+
+    /// Every mint refused from `from`: when the budget ends (the stream failed, or the
+    /// re-attach parked), and how many mints it took.
+    fn budget_ends(rig: &mut Rig, armed: &Arc<Mutex<Armed>>, from: u64) -> (u64, usize) {
+        let before = mints(rig);
+        let mut at = from;
+        while at < from + 400_000 {
+            at += BEAT_MS;
+            armed.lock().unwrap().mint = Some(agent_not_connected());
+            raw_tick(rig, at, Feed::Silent);
+            if !rig.phase().is_live() || stand(rig) == RecoveryStand::Parked {
+                return (at, mints(rig) - before);
+            }
+        }
+        panic!("the budget did not end by {at}: {:?}", rig.phase());
+    }
+
+    /// The bound of every timed budget, and how late it can be noticed: it is read when an
+    /// attempt is scheduled, so up to one back-off (8 s) and a beat after it.
+    fn assert_ends(end: u64, clock: u64, case: &str) {
+        let due = clock + 120_000;
+        assert!(
+            (due - 1_000..=due + 9_000).contains(&end),
+            "{case}: ended at {end}, the clock started at {clock} is due at {due}"
+        );
+    }
+
+    /// **R1 at policy level** (H1′ and M-B). For every budget an attach can hold inside: the
+    /// failure after an attach that held 59.9 s is the same outage and the budget still ends
+    /// where it would have; after 60.1, 121 or 600 s it is a new one and the budget is whole.
+    /// Either way it is retried, with a mint. (At 339d2ae8 the in-place rows at 121 and 600 s
+    /// failed the session on that beat, with its `DELETE` and no mint; the exhaustion rows
+    /// parked it with none.)
+    #[test]
+    fn a_failure_after_a_held_attach_is_retried_and_its_budget_is_whole_on_every_entry() {
+        for entry in [
+            Entry::InPlace,
+            Entry::InPlaceNoStall,
+            Entry::FullDrop,
+            Entry::Exhaustion,
+        ] {
+            for (held, new_outage) in [
+                (59_900u64, false),
+                (60_100, true),
+                (121_000, true),
+                (600_000, true),
+            ] {
+                let case = format!("{entry:?}, held {held}");
+                // The attach the first entry was answered with. An exhaustion's clock has run
+                // since the first rung, so it needs no first one: the rebuild's attach holds.
+                let (mut rig, armed, clock, attached) = if entry == Entry::Exhaustion {
+                    let (_, _, rung) = after_rung_one();
+                    let (rig, armed, at) = both_rungs_spent();
+                    (rig, armed, rung, at)
+                } else {
+                    let (mut rig, armed, clock, at) = entered(entry, false);
+                    let sent = modes(&rig).len();
+                    let at = run_until(&mut rig, at, at + 10_000, Feed::Heard, |rig| {
+                        modes(rig).len() == sent + 1
+                    });
+                    (rig, armed, clock, at)
+                };
+                let failed = attached + held;
+                run_up_to(&mut rig, attached, failed, Feed::Heard);
+                rig.media.emit([if entry == Entry::Exhaustion {
+                    EXHAUSTED
+                } else {
+                    DROPPED
+                }]);
+                raw_tick(&mut rig, failed, Feed::Heard);
+                assert_eq!(rig.phase(), PlaybackPhase::Reattaching, "{case}");
+                assert_eq!(stand(&rig), RecoveryStand::Retrying, "{case}");
+                assert_eq!(stops(&rig), 0, "{case}");
+                let (end, asked) = budget_ends(&mut rig, &armed, failed);
+                assert!(asked > 0, "{case}: retried with a mint");
+                assert_ends(end, if new_outage { failed } else { clock }, &case);
+                // Only a transport budget ends the stream; a rung's parks.
+                let parks = entry == Entry::Exhaustion;
+                assert_eq!(stand(&rig) == RecoveryStand::Parked, parks, "{case}");
+                assert_eq!(stops(&rig), usize::from(!parks), "{case}");
+            }
+        }
+    }
+
+    /// **R2 at policy level** (M-A). For every timed budget: two seconds of refused mints, ten
+    /// minutes asleep, one network error on the waking mint. The gap ends nothing and parks
+    /// nothing: the next mint is made and the stream re-attached. And the budget goes on where
+    /// it was: with every mint refused after the wake it ends 120 observed seconds from its
+    /// start. (At 339d2ae8 both in-place rows failed the session on the waking beat.)
+    #[test]
+    fn a_sleep_is_charged_to_no_budget_on_any_entry() {
+        const ASLEEP: u64 = 600_000;
+        for entry in [
+            Entry::InPlace,
+            Entry::InPlaceNoStall,
+            Entry::FullDrop,
+            Entry::Exhaustion,
+            Entry::RungPending,
+            Entry::Unpark,
+        ] {
+            for heals in [true, false] {
+                let case = format!("{entry:?}, heals {heals}");
+                let (mut rig, armed, clock, at) = entered(entry, true);
+                run_refused(&mut rig, &armed, at, at + 2_000, Feed::Silent);
+                let sent = modes(&rig).len();
+                let asked = mints(&rig);
+                let wake = at + 2_000 + ASLEEP;
+                armed.lock().unwrap().mint = Some(network_error());
+                raw_tick(&mut rig, wake, Feed::Silent);
+                assert_eq!(mints(&rig), asked + 1, "{case}: the waking mint");
+                assert_eq!(rig.phase(), PlaybackPhase::Reattaching, "{case}");
+                assert_eq!(stand(&rig), RecoveryStand::Retrying, "{case}");
+                assert_eq!(stops(&rig), 0, "{case}");
+                if heals {
+                    armed.lock().unwrap().mint = None;
+                    run_until(&mut rig, wake, wake + 10_000, Feed::Silent, |rig| {
+                        modes(rig).len() == sent + 1
+                    });
+                } else {
+                    let (end, _) = budget_ends(&mut rig, &armed, wake);
+                    assert_ends(end, clock + ASLEEP, &case);
+                }
+            }
+        }
+    }
+
+    // --- gate 3's sequences on the engine doubles --------------------------------------
+
+    /// Both rungs of a stall spent on `kind`'s double, on a host that shows no frame.
+    fn rungs_spent_on(
+        kind: EngineKind,
+        host_back_ms: u64,
+    ) -> (Rig, Arc<Mutex<Armed>>, Engine, u64) {
+        let (mut rig, armed, mut engine) = stalled_on(kind, host_back_ms);
+        let at = engine.run(&mut rig, 1_500, 120_000, |rig| modes(rig).len() == 2);
+        assert_eq!(modes(&rig).len(), 2, "{kind:?}: both rungs by {at}");
+        (rig, armed, engine, at)
+    }
+
+    /// H1′ on the browser as it is. Both rungs spent; the page's silence watch restarts ICE six
+    /// seconds after each attach with no frame behind it, so every later 1006 is an in-place
+    /// episode that never closes. A 1006 every 61, 65, 68, 100 and 130 s for an hour: each is
+    /// re-attached, and the session is never ended. (At 339d2ae8: `Failed` and a `DELETE` at
+    /// 226 to 343 s.)
+    ///
+    /// And gate finding L3: what the player reads meanwhile. While core re-attaches a path that
+    /// drops every 61 s, the words say so, but for the beat or two a minute the attach has
+    /// held; they were "it isn't coming back on its own" on 6,986 of 7,044 beats.
+    #[test]
+    fn a_1006_on_any_rhythm_over_a_minute_is_reattached_for_the_hour_and_the_words_say_so() {
+        for every in [61_000u64, 65_000, 68_000, 100_000, 130_000] {
+            let (mut rig, _armed, mut engine, spent) =
+                rungs_spent_on(EngineKind::Browser, u64::MAX);
+            let mut words = Words::default();
+            words.see_playing(&rig);
+            let mut drops = 0;
+            let mut at = spent;
+            let mut in_place = 0;
+            while at < spent + 3_600_000 {
+                at += BEAT_MS;
+                if (at - spent).is_multiple_of(every) {
+                    in_place += usize::from(rig.phase() == PlaybackPhase::Reconnecting);
+                    engine.dropped(&rig);
+                    drops += 1;
+                }
+                engine.tick(&mut rig, at);
+                invariants(&rig, at);
+                words.see(&rig, at);
+            }
+            assert_eq!(
+                in_place, drops,
+                "every {every}: the in-place path is the one taken"
+            );
+            assert!(
+                modes(&rig).len() > drops,
+                "every {every}: {} re-attaches for {drops} drops",
+                modes(&rig).len() - 2
+            );
+            // Past the grace the words split at the stable minute of each attach.
+            let held = (every - 60_000) as f64 / every as f64;
+            let share = words.stopped as f64 / (words.stopped + words.trying) as f64;
+            assert!(
+                (share - held).abs() < 0.03,
+                "every {every}: {} beats stalled, {} still trying",
+                words.stopped,
+                words.trying
+            );
+        }
+    }
+
+    /// What the session model says over the picture, beat by beat.
+    #[derive(Default)]
+    struct Words {
+        life: Life,
+        trying: u32,
+        stopped: u32,
+    }
+
+    impl Words {
+        /// The model has seen this session play (its state, one second in).
+        fn see_playing(&mut self, rig: &Rig) {
+            let mut state = rig.player.state().clone();
+            if let Some(session) = state.session.as_mut() {
+                session.phase = PlaybackPhase::Playing;
+            }
+            self.life.observe(&state, None, None, false, false, 1_000);
+        }
+
+        fn see(&mut self, rig: &Rig, at: u64) {
+            let state = rig.player.state().clone();
+            self.life.observe(&state, None, None, false, false, at);
+            match self.life.rejoin_alert(at).map(|(_, _, figure)| figure) {
+                Some(figure) if figure == "stalled" => self.stopped += 1,
+                Some(figure) if figure == "still trying" => self.trying += 1,
+                _ => {}
+            }
+        }
+    }
+
+    /// M-B on the browser: both rungs spent, attached and waiting, the video peer's ICE reads
+    /// `failed` at 100 s or 300 s, and the host is back at 400 s. Either way one rebuild goes
+    /// out at once and the session plays at the frame. (At 339d2ae8 the exhaustion at 300 s
+    /// was already past the ladder's bound: parked with no mint, and it never played.)
+    #[test]
+    fn an_exhaustion_long_after_the_rungs_is_rebuilt_and_plays_when_the_host_is_back() {
+        for fails in [100_000u64, 300_000] {
+            let (mut rig, _armed, mut engine, at) = rungs_spent_on(EngineKind::Browser, 400_000);
+            engine.ice_fails_at = Some(fails);
+            let at = engine.run(&mut rig, at, fails + 5_000, |_| false);
+            assert_eq!(engine.exhaustions, 1);
+            assert_eq!(modes(&rig).len(), 3, "failed at {fails}: one rebuild");
+            assert_eq!(modes(&rig)[2], ReattachMode::Rebuild);
+            let played = engine.run(&mut rig, at, 3_600_000, |rig| {
+                rig.phase() == PlaybackPhase::Playing
+            });
+            assert_eq!(played, 400_000, "failed at {fails}");
+            assert_eq!(modes(&rig).len(), 3, "failed at {fails}");
+        }
+    }
+
+    /// Gate finding L1. An engine that exhausts moments after every attach is rebuilt with a
+    /// back-off that grows (0.5, 1, 2, 4, then 8 s) until the ladder's bound, and then parked.
+    /// The count was cleared at every exhaustion: 80, 40 and 10 rebuilds, each with a mint, for
+    /// one that exhausted 0.5, 2 and 12 s after its attach.
+    #[test]
+    fn an_engine_that_keeps_exhausting_is_rebuilt_with_a_growing_back_off() {
+        for (after, most) in [(500u64, 17), (2_000, 15), (12_000, 9)] {
+            let (mut rig, _armed, mut engine) = stalled_on(EngineKind::Gstreamer, u64::MAX);
+            engine.exhausts_after = Some(after);
+            let mut sent = Vec::new();
+            let mut at = 1_500;
+            while at < 600_000 {
+                at += BEAT_MS;
+                engine.tick(&mut rig, at);
+                invariants(&rig, at);
+                if modes(&rig).len() > sent.len() {
+                    sent.push(at);
+                }
+            }
+            assert_eq!(stand(&rig), RecoveryStand::Parked, "after {after}");
+            assert!(
+                (5..=most).contains(&sent.len()),
+                "after {after}: {} re-attaches at {sent:?}",
+                sent.len()
+            );
+            assert_eq!(mints(&rig), sent.len());
+            let gaps: Vec<u64> = sent[1..].windows(2).map(|w| w[1] - w[0]).collect();
+            assert!(
+                gaps.windows(2).all(|w| w[1] >= w[0]),
+                "after {after}: the back-off never shortens: {gaps:?}"
+            );
+            assert!(*gaps.last().unwrap() >= after + 8_000, "{gaps:?}");
+        }
+    }
+
+    /// Gate finding L2. Parked, then an hour of everything a detached or ended engine can
+    /// still say. Nothing is asked of it, nothing is minted, and the attempts are not counted:
+    /// they were 212 after the hour, with 48 `RestartIce` commands sent to an engine that had
+    /// no run.
+    #[test]
+    fn late_events_on_a_parked_session_ask_nothing_and_count_nothing() {
+        let (mut rig, _armed, mut engine) = stalled_on(EngineKind::Gstreamer, u64::MAX);
+        let parked = engine.run(&mut rig, 1_500, 400_000, |rig| {
+            stand(rig) == RecoveryStand::Parked
+        });
+        assert_eq!(stand(&rig), RecoveryStand::Parked);
+        let before = (
+            attempts(&rig),
+            restarts(&rig),
+            mints(&rig),
+            modes(&rig).len(),
+        );
+        let late = [
+            DROPPED,
+            CandidateEvent::Disconnected,
+            EXHAUSTED,
+            CandidateEvent::FirstFrame,
+            REPLACED,
+            KEPT,
+            CandidateEvent::Reattached,
+            video(recovered),
+            video(connected),
+            CandidateEvent::SignalingOpened,
+            video(attempt),
+            video(interrupted),
+        ];
+        for step in 1..=7_200u64 {
+            let at = parked + step * BEAT_MS;
+            if step % 10 == 0 {
+                rig.media
+                    .emit([late[(step as usize / 10) % late.len()].clone()]);
+            }
+            beat(&mut rig, at, Feed::Heard);
+            assert_eq!(stand(&rig), RecoveryStand::Parked, "t={at}");
+        }
+        assert_eq!(
+            (
+                attempts(&rig),
+                restarts(&rig),
+                mints(&rig),
+                modes(&rig).len()
+            ),
+            before,
+            "attempts, RestartIce, mints, re-attaches"
+        );
+    }
+
+    /// T2. A run ends with its exhaustion, on either arm of it. Everything a run can still be
+    /// said to report after that changes nothing: the session is detached, stays in
+    /// `Reattaching`, and its rebuild goes out at its back-off and starts from nothing.
+    #[test]
+    fn nothing_reported_of_a_run_that_ended_attaches_or_plays_the_session() {
+        let connected_both = [
+            video(connected),
+            CandidateEvent::PeerConnected {
+                peer: PeerConnection::Audio,
+            },
+        ];
+        let track = CandidateEvent::TrackReady {
+            track: TrackKind::Video,
+        };
+        let late = [
+            vec![CandidateEvent::FirstFrame],
+            vec![video(recovered)],
+            vec![CandidateEvent::Reattached],
+            connected_both.to_vec(),
+            vec![track.clone()],
+            vec![KEPT],
+            vec![REPLACED],
+        ];
+        for stalled in [true, false] {
+            for events in late.iter().cloned().chain([late.concat()]) {
+                let case = format!("stalled {stalled}, {events:?}");
+                let (mut rig, at) = if stalled {
+                    let (rig, _armed, at) = both_rungs_spent();
+                    (rig, at)
+                } else {
+                    (playing(), 1_500)
+                };
+                let sent = modes(&rig).len();
+                rig.media.emit([EXHAUSTED]);
+                beat(&mut rig, at + 500, Feed::Silent);
+                rig.media.emit(events);
+                beat(&mut rig, at + 600, Feed::Silent);
+                assert_eq!(rig.phase(), PlaybackPhase::Reattaching, "{case}");
+                let at = run_until(&mut rig, at + 600, at + 5_000, Feed::Silent, |rig| {
+                    modes(rig).len() == sent + 1
+                });
+                assert_eq!(modes(&rig)[sent], ReattachMode::Rebuild, "{case}");
+                rig.media.emit([track.clone()]);
+                beat(&mut rig, at + 500, Feed::Silent);
+                assert_eq!(rig.phase(), PlaybackPhase::Connecting, "{case}");
+            }
+        }
+    }
+
+    /// T2. What starts a parked re-attach again is a picture that flows for two seconds, not a
+    /// frame: 1.5 s of frames, then none, asks for nothing; 2.5 s asks once.
+    #[test]
+    fn a_parked_reattach_is_started_again_by_two_seconds_of_frames_not_by_one() {
+        for (flow, asked) in [(0u64, 0), (1_500, 0), (2_500, 1)] {
+            let (mut rig, armed, _, at) = entered(Entry::RungPending, true);
+            run_refused(&mut rig, &armed, at, at + 140_000, Feed::Heard);
+            assert_eq!(stand(&rig), RecoveryStand::Parked);
+            let from = at + 140_000;
+            let before = mints(&rig);
+            run_every(&mut rig, 100, from, from + 100 + flow, Feed::Frames);
+            run_every(&mut rig, 100, from + 100 + flow, from + 15_000, Feed::Heard);
+            assert_eq!(mints(&rig) - before, asked, "frames for {flow} ms");
+        }
+    }
+
+    /// T1. The real GStreamer engine defers its first-frame timers by up to 3 × 12 s while the
+    /// answer is outstanding. The H2 sweep with each deferral: the host that is back is played
+    /// at once whatever the deferral, and one that never is ends nothing.
+    ///
+    /// What the deferral changes is parking. With 23 s of it or more a run lives over a minute
+    /// before it exhausts, so each exhaustion is a new outage (the hold rule) and the bound
+    /// never fills: the session is rebuilt, with a mint, about every 62 to 74 s until the
+    /// player ends it. One deadline over the whole outage is #232's.
+    #[test]
+    fn a_stall_plays_when_the_host_is_back_however_long_gstreamer_defers_its_timers() {
+        for defer in [0u64, 12_000, 24_000, 36_000] {
+            for back in [10_000u64, 30_000, 70_000, 130_000, 400_000] {
+                let (mut rig, _armed, mut engine) = stalled_on(EngineKind::Gstreamer, back);
+                engine.defer_ms = defer;
+                let played = engine.run(&mut rig, 1_500, 1_200_000, |rig| {
+                    rig.phase() == PlaybackPhase::Playing
+                });
+                if back == 400_000 && defer < 24_000 {
+                    // Parked before the host was back, detached: nothing is there to play.
+                    assert_eq!(stand(&rig), RecoveryStand::Parked, "defer {defer}");
+                    continue;
+                }
+                assert!(
+                    (back..=back + 1_000).contains(&played),
+                    "defer {defer}, host back at {back}: played at {played}"
+                );
+            }
+            let (mut rig, _armed, mut engine) = stalled_on(EngineKind::Gstreamer, u64::MAX);
+            engine.defer_ms = defer;
+            engine.run(&mut rig, 1_500, 3_600_000, |_| false);
+            let asked = mints(&rig) as u64;
+            if defer < 24_000 {
+                assert_eq!(stand(&rig), RecoveryStand::Parked, "defer {defer}");
+                assert!(asked <= 4, "defer {defer}: {asked} mints");
+            } else {
+                assert_ne!(stand(&rig), RecoveryStand::Parked, "defer {defer}");
+                let runs = 3_600_000 / (37_000 + defer);
+                assert!(asked <= runs + 2, "defer {defer}: {asked} mints");
+            }
+        }
+    }
+
+    /// How the engine woke to its control plane in the suspend matrix.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Wake {
+        Works,
+        OneNetworkError,
+        RefusedForThirtySeconds,
+    }
+
+    /// One case of the suspend matrix: how it ended, twenty minutes after the wake at most.
+    #[derive(Debug, PartialEq)]
+    enum Outcome {
+        Played,
+        /// Live to the end; whether the re-attach was parked.
+        Live {
+            parked: bool,
+        },
+        /// Ended with a `DELETE`: the problem shown, and the exhaustions the engine reported.
+        Ended {
+            why: String,
+            exhaustions: u32,
+        },
+    }
+
+    fn suspend_case(
+        kind: EngineKind,
+        point: u64,
+        drop_before: bool,
+        asleep: u64,
+        wake_mint: Wake,
+        back_after_wake: u64,
+    ) -> Outcome {
+        let (mut rig, armed, mut engine) = stalled_on(kind, u64::MAX);
+        let mut at = engine.run(&mut rig, 1_500, point, |_| false);
+        if drop_before {
+            engine.dropped(&rig);
+            for _ in 0..4 {
+                at += BEAT_MS;
+                armed.lock().unwrap().mint = Some(agent_not_connected());
+                engine.tick(&mut rig, at);
+            }
+        }
+        let wake = at + BEAT_MS + asleep;
+        engine.host_back_ms = wake.saturating_add(back_after_wake);
+        for beat in 0..2_400u64 {
+            armed.lock().unwrap().mint = match wake_mint {
+                Wake::Works => None,
+                Wake::OneNetworkError => (beat == 0).then(network_error),
+                Wake::RefusedForThirtySeconds => (beat < 60).then(agent_not_connected),
+            };
+            engine.tick(&mut rig, wake + beat * BEAT_MS);
+            if stops(&rig) > 0 || !rig.phase().is_live() {
+                return Outcome::Ended {
+                    why: problem_message(&rig),
+                    exhaustions: engine.exhaustions,
+                };
+            }
+            if rig.phase() == PlaybackPhase::Playing {
+                return Outcome::Played;
+            }
+        }
+        Outcome::Live {
+            parked: stand(&rig) == RecoveryStand::Parked,
+        }
+    }
+
+    /// The gate seat's suspend matrix (264 cases): a stalled session put to sleep for ten
+    /// minutes at eleven points of its recovery, in the back-off of a 1006 or not, on either
+    /// engine, waking to a mint that works, that fails once with a network error, or that
+    /// answers 503 for 30 s; the host back a minute after the wake, or never.
+    ///
+    /// **No `DELETE` whose only cause is a stall or a sleep.** One cause is neither, and is not
+    /// this PR's (#232): the GStreamer engine giving up first, before any rung of policy's has
+    /// fired, goes to the ordinary attempt budget, which ends the stream after five rebuilds
+    /// that each exhausted. Those cases are told apart by what they are, not listed: the
+    /// engine reported six exhaustions, the budget named is that one, and **the same case with
+    /// no sleep in it ends the same way**.
+    #[test]
+    fn a_stall_and_a_sleep_end_no_session_at_any_point_of_the_recovery() {
+        let mut cases = 0;
+        let mut engine_first = Vec::new();
+        let mut wrong = Vec::new();
+        for kind in [EngineKind::Gstreamer, EngineKind::Browser] {
+            for back in [u64::MAX, 60_000] {
+                for wake_mint in [
+                    Wake::Works,
+                    Wake::OneNetworkError,
+                    Wake::RefusedForThirtySeconds,
+                ] {
+                    for drop_before in [false, true] {
+                        for point in [
+                            5_000u64, 15_000, 21_000, 22_500, 30_000, 43_500, 60_000, 100_000,
+                            130_000, 145_000, 200_000,
+                        ] {
+                            cases += 1;
+                            let case = format!(
+                                "{kind:?} asleep at {point}, drop before {drop_before}, \
+                                 {wake_mint:?}, host back {back} after the wake"
+                            );
+                            let outcome =
+                                suspend_case(kind, point, drop_before, 600_000, wake_mint, back);
+                            match &outcome {
+                                Outcome::Played => {}
+                                Outcome::Live { parked } => {
+                                    // A host that is back is played, unless the re-attach was
+                                    // parked before it was.
+                                    if back != u64::MAX && !parked {
+                                        wrong.push(format!("{case}: never played"));
+                                    }
+                                }
+                                Outcome::Ended { why, exhaustions } => {
+                                    let awake =
+                                        suspend_case(kind, point, drop_before, 0, wake_mint, back);
+                                    let same = awake == outcome;
+                                    if kind == EngineKind::Gstreamer
+                                        && *exhaustions == 6
+                                        && why.contains("exhausted its bounded retry budget")
+                                        && same
+                                    {
+                                        engine_first.push(case);
+                                    } else {
+                                        wrong.push(format!("{case}: {outcome:?}; awake {awake:?}"));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 264);
+        assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+        // A 1006 before the first rung (which is due at about 21 s), and a host that never comes
+        // back: three points, by each of the three mints.
+        assert_eq!(engine_first.len(), 9, "{engine_first:#?}");
+        assert!(engine_first
+            .iter()
+            .all(|case| case.contains("drop before true")));
     }
 }
