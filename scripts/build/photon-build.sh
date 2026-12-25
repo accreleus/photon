@@ -290,8 +290,8 @@ build_android() {
         echo "  and PHOTON_ANDROID_SEED" >&2
         exit 2
     fi
-    if [[ "$fake" == 1 && ! "$port" =~ ^[0-9]+$ ]]; then
-        echo "photon-build.sh: PHOTON_FAKE_QUASAR_PORT is not a port: $port" >&2
+    if [[ "$fake" == 1 && ! ( "$port" =~ ^[1-9][0-9]{0,4}$ && "$port" -le 65535 ) ]]; then
+        echo "photon-build.sh: PHOTON_FAKE_QUASAR_PORT is not a port (1 to 65535): $port" >&2
         exit 2
     fi
     [[ -d "${ANDROID_HOME:-}/ndk/$ANDROID_NDK" ]] || {
