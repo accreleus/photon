@@ -99,6 +99,16 @@ elif [ ! -f "$gst/libGStreamer.a" ]; then
   echo "    The app is built without an engine and cannot start sessions."
 else
   features+=(media)
+  # The framework is fetched once and then kept, so one left from an earlier pin has to be caught
+  # here: the descriptors below would otherwise call it $gst_version whatever it is.
+  gst_version=1.28.10 # the pin in scripts/build/fetch-tvos-gstreamer.sh
+  framework_version="$(awk '/^#define GST_VERSION_(MAJOR|MINOR|MICRO) / { gsub(/[()]/, "", $3); v = v (v == "" ? "" : ".") $3 }
+    END { print v }' "$gst/Headers/gst/gstversion.h" 2>/dev/null || true)"
+  if [ "$framework_version" != "$gst_version" ]; then
+    echo "build.sh: $gst is GStreamer ${framework_version:-of unknown version}, the pin is $gst_version." >&2
+    echo "  Run scripts/build/fetch-tvos-gstreamer.sh, then for tvOS scripts/build/build-gstreamer-patched-tvos.sh." >&2
+    exit 1
+  fi
   # The official distribution is one monolithic archive, not separate Unix libraries. These
   # pkg-config descriptors describe that archive to the GStreamer and GLib sys crates, without
   # Homebrew (as the retired Swift tvOS build did). The staticlib does not bundle it: the app
@@ -107,7 +117,7 @@ else
   mkdir -p "$pc"
   for entry in glib-2.0 gobject-2.0 gio-2.0 gmodule-2.0 gstreamer-1.0 gstreamer-base-1.0 \
     gstreamer-app-1.0 gstreamer-sdp-1.0 gstreamer-video-1.0 gstreamer-webrtc-1.0 gstreamer-rtp-1.0; do
-    version=1.28.6
+    version="$gst_version"
     case "$entry" in glib*|gobject*|gio*|gmodule*) version=2.86.3;; esac
     cat > "$pc/$entry.pc" <<PCFILE
 Name: $entry
@@ -122,6 +132,11 @@ PCFILE
   if [ -n "$applemedia_slice" ] && [ "${PHOTON_STOCK_APPLEMEDIA:-0}" != 1 ]; then
     candidate="$root/build/tvos-deps/photon-applemedia/$applemedia_slice/libphotonapplemedia.a"
     [ -f "$candidate" ] && patched="$candidate"
+    if [ -n "$patched" ] && ! grep -q "^gst-plugins-bad $gst_version " "$root/build/tvos-deps/photon-applemedia/recipe"; then
+      echo "build.sh: $patched was not built from GStreamer $gst_version sources." >&2
+      echo "  Run scripts/build/build-gstreamer-patched-tvos.sh (or set PHOTON_STOCK_APPLEMEDIA=1)." >&2
+      exit 1
+    fi
   fi
   # What libGStreamer.a's objects need from the SDK (the list the retired Swift tvOS shell linked, plus
   # OpenGLES for the archive's GL plugin, which the stock plugin registry pulls in).
