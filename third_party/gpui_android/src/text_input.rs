@@ -295,9 +295,10 @@ impl Key {
         Key { code, ..self }
     }
 
-    /// Whether the window gets this press. A held key types on in the text field
-    /// it was pressed in, and deletes and moves on anywhere. Any other acts once, however long it is
-    /// held: Enter, Space on a button, Escape, a shortcut. Nothing behind this
+    /// Whether the window gets this press. A held key types on in a text field,
+    /// the next one too if the focus moves there, and only if its press typed
+    /// ([`TextInput::lets_through`]). It deletes and moves on anywhere. Any other
+    /// acts once, however long it is held: Enter, Space on a button, Escape, a shortcut. Nothing behind this
     /// tells a repeat from a press, so one that acts must not get there.
     fn passes(self, in_text_field: bool) -> bool {
         if !self.down || !self.repeat {
@@ -731,6 +732,8 @@ impl<F: Copy + PartialEq> TextInput<F> {
             self.changing = None;
             self.held = false;
             self.restart = false;
+            // Whatever has the keys now, a game say, may keep the release.
+            self.typing = None;
             return;
         }
         let drawn = self.changing.map_or(self.opened, |changing| changing.drawn);
@@ -1025,15 +1028,20 @@ impl<F: Copy + PartialEq> TextInput<F> {
     /// Whether the window gets `key` ([`Key::passes`]). A repeat types only if the
     /// press did, in whatever field: Space held on a button that opens a field
     /// presses the button and leaves the field empty, and what is still held when
-    /// the activity is back types nothing.
+    /// the activity is back types nothing. A press that types nothing ends what
+    /// its own keyboard typed, not another's: the on-screen Backspace leaves a
+    /// letter held on a hardware keyboard alone.
     fn lets_through(&mut self, key: Key, in_text_field: bool) -> bool {
         let held = (key.device, key.code);
         if key.down && key.repeat {
             return key.passes(in_text_field && self.typing == Some(held));
         }
         if key.down {
-            let types = in_text_field && key.character().is_some();
-            self.typing = types.then_some(held);
+            if in_text_field && key.character().is_some() {
+                self.typing = Some(held);
+            } else if self.typing.is_some_and(|(of, _)| of == key.device) {
+                self.typing = None;
+            }
         } else if self.typing == Some(held) {
             self.typing = None;
         }
@@ -3246,6 +3254,28 @@ mod tests {
         };
         assert_eq!(typed(other), "aa");
         assert_eq!(typed(|session| deliver_key(session, SPACE)), "a ");
+        assert_eq!(typed(|session| deliver_key(session, ENTER)), "a");
+        // The on-screen keyboard's Backspace, through the connection.
+        let backspace = |session: &mut Session| {
+            let key = Key {
+                device: VIRTUAL_KEYBOARD,
+                ..press(67, 0, '\0')
+            };
+            for key in [key, Key { down: false, ..key }] {
+                let taken = session.input.request_key(session.connection, key, None);
+                assert_ne!(taken, Outcome::Refused);
+            }
+            deliver(session);
+            assert_eq!(session.field.text(), "");
+        };
+        assert_eq!(typed(backspace), "a", "and the held letter goes on");
+        // A click gave the keys to a game, which kept the release; then a field
+        // got the focus without a key.
+        let game = |session: &mut Session| {
+            session.input.focus(None);
+            session.go_to(2, KeyboardType::Default);
+        };
+        assert_eq!(typed(game), "");
         // Control let go before the letter: a shortcut types nothing later.
         let mut session = Session::new();
         deliver_key(&mut session, press(50, CTRL, '\0'));
