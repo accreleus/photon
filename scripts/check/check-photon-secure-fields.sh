@@ -69,7 +69,8 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
     "$backend" secure_input::
     # The window's code asks these rules where it decides: a call removed there would still
     # pass the tests of the rules themselves.
-    for rule in input_method_gets_key_first answers_text input_source_to_restore; do
+    for rule in input_method_gets_key_first answers_text input_source_to_restore \
+        forced_source_is_settled modifiers_before_key; do
         grep -q "secure_input::$rule(" "$REPO_ROOT/third_party/gpui_macos/src/window.rs" || {
             echo "check-photon-secure-fields: window.rs does not ask secure_input::$rule" >&2
             exit 1

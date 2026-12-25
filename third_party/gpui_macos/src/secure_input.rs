@@ -29,7 +29,7 @@
 //! application crashes, secure event input will automatically be disabled if no other
 //! application has enabled it").
 
-use gpui::WindowId;
+use gpui::{Modifiers, WindowId};
 use objc::runtime::{BOOL, YES};
 use objc::{class, msg_send, sel, sel_impl};
 use std::cell::Cell;
@@ -345,6 +345,30 @@ pub(crate) fn input_source_to_restore<'a>(
     (forced.is_some() && forced == now && now != Some(before)).then_some(before)
 }
 
+/// Whether the keyboard input source read again is taken as the one the system selected for
+/// a secure text field. At a key in the field it is: whatever is selected then, the person
+/// typed with. Before any key (the turn of the run loop after the field took focus) only when
+/// it is another one than `before`: the system has switched by then, and a source chosen
+/// later is the person's. If it has not switched yet, the first key settles it.
+pub(crate) fn forced_source_is_settled(
+    before: Option<&str>,
+    now: Option<&str>,
+    at_key: bool,
+) -> bool {
+    at_key || (now.is_some() && now != before)
+}
+
+/// The modifiers GPUI is told of in the event that only has it draw before a key
+/// (`window.rs`): the event's own, so that nothing changes for GPUI. Except `function`: the
+/// system sets that flag for arrow and function keys too, and the keystroke leaves it out for
+/// them, so the keystroke's is the one that says the fn key is down.
+pub(crate) fn modifiers_before_key(event: Modifiers, keystroke: Modifiers) -> Modifiers {
+    Modifiers {
+        function: keystroke.function,
+        ..event
+    }
+}
+
 /// Whether a printable key is offered to an input method before GPUI's own key handling, when
 /// an input method is selected and the field asks for it. A secure text field has none.
 pub(crate) fn input_method_gets_key_first(secure_field_focused: bool) -> bool {
@@ -388,10 +412,10 @@ pub(crate) fn secure_input_owner() -> Option<i32> {
 mod tests {
     use super::{
         NoSource, SecureInput, SecureInputHold, SecureTextInputSource, SystemSecureInput,
-        answers_text, input_method_gets_key_first, input_source_to_restore, is_held,
-        secure_input_owner, sync, wanted,
+        answers_text, forced_source_is_settled, input_method_gets_key_first,
+        input_source_to_restore, is_held, modifiers_before_key, secure_input_owner, sync, wanted,
     };
-    use gpui::WindowId;
+    use gpui::{Modifiers, WindowId};
     use std::cell::Cell;
 
     /// Counts the system calls, and checks on every one that they alternate.
@@ -690,6 +714,51 @@ mod tests {
             input_source_to_restore(Some("jp"), Some("jp"), true, Some("jp")),
             None
         );
+    }
+
+    #[test]
+    fn a_source_chosen_before_the_first_key_is_the_persons() {
+        // Japanese before. A turn of the run loop later the system has switched to ABC: that
+        // is the forced one. The person then picks Dvorak and leaves without typing.
+        assert!(forced_source_is_settled(Some("jp"), Some("abc"), false));
+        assert_eq!(
+            input_source_to_restore(Some("jp"), Some("abc"), false, Some("dvorak")),
+            None
+        );
+        // The system has not switched by then: it stays open, for the first key or the leave.
+        assert!(!forced_source_is_settled(Some("jp"), Some("jp"), false));
+        assert!(!forced_source_is_settled(Some("jp"), None, false));
+        // A key settles it, whatever is selected.
+        assert!(forced_source_is_settled(Some("jp"), Some("jp"), true));
+        assert!(forced_source_is_settled(Some("jp"), Some("abc"), true));
+    }
+
+    #[test]
+    fn an_arrow_key_does_not_tell_gpui_that_fn_is_down() {
+        // The system's flags for an arrow key with Shift: Shift and the function flag. The
+        // keystroke has no `function` for an arrow.
+        let event = Modifiers {
+            shift: true,
+            function: true,
+            ..Modifiers::default()
+        };
+        let arrow = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        assert_eq!(modifiers_before_key(event, arrow), arrow);
+        // With the fn key really down (fn+a), the keystroke says so.
+        let fn_down = Modifiers {
+            function: true,
+            ..Modifiers::default()
+        };
+        assert_eq!(modifiers_before_key(fn_down, fn_down), fn_down);
+        // The rest is the event's: a keystroke leaves Shift out where the character says it.
+        let shifted = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        assert_eq!(modifiers_before_key(shifted, Modifiers::default()), shifted);
     }
 
     #[test]

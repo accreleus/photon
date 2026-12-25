@@ -757,7 +757,7 @@ struct InputContextState {
     source_before: Option<String>,
     source_forced: Option<String>,
     /// The system had not yet selected a Roman source when `source_forced` was read: it is read
-    /// again at the first key (`settle_forced_input_source`).
+    /// again a turn of the run loop later and at the first key (`settle_forced_input_source`).
     forced_unsettled: bool,
 }
 
@@ -2899,11 +2899,15 @@ extern "C" fn handle_key_event(this: &Object, native_event: id, key_equivalent: 
                 || unsafe { is_ime_input_source_active() }
             {
                 // The modifiers are the event's own (a keystroke leaves Shift out where the
-                // character already says it), so GPUI is told of no change.
+                // character already says it), so GPUI is told of no change; `function` is the
+                // keystroke's (`modifiers_before_key`).
                 let (modifiers, capslock) = unsafe {
                     let flags: NSEventModifierFlags = msg_send![native_event, modifierFlags];
                     (
-                        crate::events::read_modifiers(native_event),
+                        crate::secure_input::modifiers_before_key(
+                            crate::events::read_modifiers(native_event),
+                            key_down_event.keystroke.modifiers,
+                        ),
                         Capslock {
                             on: flags.contains(NSEventModifierFlags::NSAlphaShiftKeyMask),
                         },
@@ -2923,7 +2927,7 @@ extern "C" fn handle_key_event(this: &Object, native_event: id, key_equivalent: 
                 lock.secure_field_focused
             };
             if secure_field_focused {
-                settle_forced_input_source(&window_state);
+                settle_forced_input_source(&window_state, true);
             }
 
             let is_composing =
@@ -4225,6 +4229,7 @@ fn apply_secure_input_context(window_state: &Arc<Mutex<MacWindowState>>, closing
     let composing = !closing && lock.composition.is_discarding();
     let mut discarded = false;
     let (window, view) = (lock.native_window, lock.native_view.as_ptr());
+    let executor = lock.foreground_executor.clone();
     drop(lock);
 
     // SAFETY: the window is not closed (or is only now closing), so it and its view are
@@ -4254,6 +4259,14 @@ fn apply_secure_input_context(window_state: &Arc<Mutex<MacWindowState>>, closing
                 let _: () = msg_send![context, setAllowedInputSourceLocales: roman];
                 told.source_forced = selected_input_source(context);
                 told.forced_unsettled = !ascii_before && told.source_forced == told.source_before;
+                if told.forced_unsettled {
+                    // Read it again a turn of the run loop later, before the person can
+                    // have chosen another one.
+                    let window_state = window_state.clone();
+                    executor
+                        .spawn(async move { settle_forced_input_source(&window_state, false) })
+                        .detach();
+                }
             } else if !secure && told.restricted {
                 let _: () = msg_send![context, setAllowedInputSourceLocales: nil];
                 let now = selected_input_source(context);
@@ -4283,15 +4296,18 @@ fn apply_secure_input_context(window_state: &Arc<Mutex<MacWindowState>>, closing
 }
 
 /// Photon delta 6: the system may select a Roman source only after the context was told to
-/// allow no other. At the first key in the secure text field, read which one it selected.
-fn settle_forced_input_source(window_state: &Arc<Mutex<MacWindowState>>) {
+/// allow no other. Read which one it selected: a turn of the run loop later, and at the first
+/// key in the secure text field (`at_key`) if it had not switched by then
+/// (`secure_input::forced_source_is_settled`).
+fn settle_forced_input_source(window_state: &Arc<Mutex<MacWindowState>>, at_key: bool) {
     let lock = window_state.lock();
-    if !lock.input_context.forced_unsettled {
+    if !lock.input_context.forced_unsettled || lock.closed.load(Ordering::Acquire) {
         return;
     }
     let view = lock.native_view.as_ptr();
     drop(lock);
-    // SAFETY: a key event is being handled for this view on the main thread.
+    // SAFETY: the window is not closed, so its view is alive, and this runs on the main
+    // thread (a key event for this view, or a task of the main thread's executor).
     let forced = unsafe {
         let context: id = msg_send![view, inputContext];
         if context == nil {
@@ -4300,8 +4316,17 @@ fn settle_forced_input_source(window_state: &Arc<Mutex<MacWindowState>>) {
         selected_input_source(context)
     };
     let mut lock = window_state.lock();
-    lock.input_context.source_forced = forced;
-    lock.input_context.forced_unsettled = false;
+    let context = &mut lock.input_context;
+    if context.forced_unsettled
+        && crate::secure_input::forced_source_is_settled(
+            context.source_before.as_deref(),
+            forced.as_deref(),
+            at_key,
+        )
+    {
+        context.source_forced = forced;
+        context.forced_unsettled = false;
+    }
 }
 
 fn with_input_handler<F, R>(window: &Object, f: F) -> Option<R>
