@@ -250,17 +250,13 @@ impl ModelView for PhotonView {
 }
 
 impl PhotonView {
-    /// Launch what the command line asked for, then every `photon://` link as it arrives.
+    /// Open every `photon://` link as it arrives.
     pub fn follow_links(
         &mut self,
-        request: Option<photon::launch_link::LaunchRequest>,
         links: Rc<photon::launch_link::Inbox>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(request) = request {
-            self.model.request_launch(request);
-        }
         self._links = cx.spawn_in(window, async move |this, cx| loop {
             links.arrived().await;
             let Some(link) = links.take() else {
@@ -279,12 +275,14 @@ impl PhotonView {
 
     /// `started`: the `Instant` `main` took, where the automation driver's clock starts.
     /// `automation`: the socket `--automation` named (used only with the `automation` feature).
+    /// `request`: the launch the app was started for.
     pub fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
         started: Instant,
         automation: Option<PathBuf>,
         placement: photon::model::window::Placement,
+        request: Option<photon::launch_link::LaunchRequest>,
     ) -> Result<Self, String> {
         let video = VideoHost::attach(window)?;
         // A present that gave the video view a new size asks for a layout, whose placement answers
@@ -471,7 +469,7 @@ impl PhotonView {
         );
 
         let host = Rc::new(GpuiHost::in_window(window, cx));
-        let model = AppModel::new(
+        let model = AppModel::new_launching(
             Platform {
                 host,
                 clock: Arc::new(SystemClock),
@@ -487,6 +485,7 @@ impl PhotonView {
                 present: quasar_client_core::player::PresentPacing::from_env(),
             },
             photon::storage::open(),
+            request,
         );
 
         // Re-render when the worker publishes: at once (its wake), and every refresh for what

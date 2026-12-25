@@ -870,6 +870,16 @@ impl AppModel {
     /// Build the model over `platform` and the storage it opened, and start: the debug sign-in
     /// when configured, else the server used last, else the saved servers, else adding one.
     pub fn new(platform: Platform, storage: Result<AppStorage, StoreError>) -> Self {
+        Self::new_launching(platform, storage, None)
+    }
+
+    /// [`Self::new`], started for `request` (the command line's, or the link that started the
+    /// app): the saved server it names is opened in place of the one used last.
+    pub fn new_launching(
+        platform: Platform,
+        storage: Result<AppStorage, StoreError>,
+        request: Option<crate::launch_link::LaunchRequest>,
+    ) -> Self {
         platform.video.set_visible(false);
         let storage = match storage {
             Ok(storage) => {
@@ -1069,7 +1079,10 @@ impl AppModel {
             art_watched: Cell::new(false),
         };
         if !model.start_dev_login() {
-            model.start_from_storage();
+            match model.server_to_start(request) {
+                Some(server) => model.open_saved(server),
+                None => model.start_from_storage(),
+            }
         }
         // An unreadable list was set aside (or left alone): say so once, on the first screen.
         let problem = model
@@ -1082,6 +1095,9 @@ impl AppModel {
             } else if matches!(model.setup, Setup::Entry { .. }) {
                 model.setup = Setup::entry(Some(problem));
             }
+        }
+        if let Some(request) = request {
+            model.request_launch(request);
         }
         model
     }
@@ -2175,6 +2191,7 @@ impl AppModel {
     }
 
     pub fn submit_address(&mut self) {
+        self.drop_held_launch("the server was changed");
         let input = self.fields.address.trim().to_owned();
         self.reopen = None;
         // One entry per origin: an address already saved, however it is spelt, opens that entry
@@ -2412,6 +2429,7 @@ impl AppModel {
     /// Back to the saved servers, or to adding one when none is saved. The old runtime ends its
     /// session on its own thread.
     pub fn change_server(&mut self) {
+        self.drop_held_launch("the server was changed");
         self.account_menu = false;
         self.drop_runtime();
         self.current = None;
@@ -2444,6 +2462,7 @@ impl AppModel {
 
     /// From the saved servers to the add-server form.
     pub fn add_server(&mut self) {
+        self.drop_held_launch("the server was changed");
         self.showing_servers = false;
         self.notes.clear_notice();
         self.fields.add_flow_left();
@@ -2453,6 +2472,7 @@ impl AppModel {
     }
 
     pub fn open_server(&mut self, id: ServerId) {
+        self.drop_held_launch("the server was changed");
         self.notes.clear_notice();
         self.open_saved(id);
     }
@@ -2529,6 +2549,8 @@ impl AppModel {
         if email.is_empty() || self.password.is_empty() {
             return;
         }
+        // A launch held for the stored sign-in is not this one's: it may be another account.
+        self.drop_held_launch("the person signed in");
         // A new sign-in starts its Account page afresh.
         self.reset_account();
         // The model lets go of the password as soon as it is handed over, and wipes its copy.
@@ -2573,6 +2595,7 @@ impl AppModel {
     /// the player. Core's player holds no token afterwards whether or not the revoke reached the
     /// server.
     pub fn sign_out(&mut self) {
+        self.drop_held_launch("signed out");
         self.account_menu = false;
         // Couch mode's keyboard and prompt belong to the sign-in's screens.
         self.keyboard_drop();

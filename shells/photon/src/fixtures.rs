@@ -1096,6 +1096,19 @@ fn base_fixtures() -> Vec<Fixture> {
                 address: String::new(),
                 step: AddStep::Checking {
                     base: SERVER.to_owned(),
+                    held_launch: false,
+                },
+                has_saved_servers: false,
+            }),
+            Focused::Nothing,
+        ),
+        fixture(
+            "launch-restoring-held",
+            Screen::AddServer(AddServer {
+                address: String::new(),
+                step: AddStep::Checking {
+                    base: SERVER.to_owned(),
+                    held_launch: true,
                 },
                 has_saved_servers: false,
             }),
@@ -2126,6 +2139,11 @@ fn base_fixtures() -> Vec<Fixture> {
                 toast_frame(ToastCase::Quota),
                 Focused::Nothing,
             )
+        },
+        // A launch asked for by a link, held until the library loads (#205).
+        Fixture {
+            art: FixtureArt::Loaded,
+            ..fixture("frame-toast-held", held_launch_frame(), Focused::Nothing)
         },
         // Council round 3: the saves host offline, a warning that stays.
         Fixture {
@@ -3180,6 +3198,27 @@ fn audio_toast_frame() -> Screen {
             detail: None,
         },
         details_open: false,
+        held_launch: false,
+    });
+    Screen::Frame(frame)
+}
+
+/// The library with the notice of a held launch over it (`model::outside`).
+fn held_launch_frame() -> Screen {
+    use crate::model::loader::{Toast, ToastVariant};
+    let Screen::Frame(mut frame) = frame(Route::Library, library(fake_library())) else {
+        unreachable!("a frame");
+    };
+    frame.toast = Some(crate::screens::ToastPanel {
+        toast: Toast {
+            variant: ToastVariant::Info,
+            title: "Starting Rally Forever when your library loads".to_owned(),
+            body: "A link or another launcher asked for it.".to_owned(),
+            action: None,
+            detail: None,
+        },
+        details_open: false,
+        held_launch: true,
     });
     Screen::Frame(frame)
 }
@@ -3226,6 +3265,7 @@ fn toast_frame(case: ToastCase) -> Screen {
     frame.toast = Some(crate::screens::ToastPanel {
         toast: crate::model::loader::launch_toast(&problem, "Rally Forever"),
         details_open,
+        held_launch: false,
     });
     Screen::Frame(frame)
 }

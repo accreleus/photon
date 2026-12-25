@@ -31,6 +31,8 @@ pub const ADD_SERVER_ADDRESS: &str = "add-server.address";
 pub const ADD_SERVER_SUBMIT: &str = "add-server.submit";
 /// "Details" / "Hide details" under a refusal: the raw socket or TLS error.
 pub const ADD_SERVER_DETAILS: &str = "add-server.details";
+/// "Checking the server": cancels the launch asked for from outside that waits for it.
+pub const ADD_SERVER_CANCEL_LAUNCH: &str = "add-server.cancel-launch";
 /// "Saved servers" (only when servers are saved).
 pub const ADD_SERVER_SAVED_SERVERS: &str = "add-server.saved-servers";
 /// The certificate dialog's "Trust this certificate".
@@ -488,6 +490,7 @@ pub const ALL_FIXED: &[&str] = &[
     ADD_SERVER_ADDRESS,
     ADD_SERVER_SUBMIT,
     ADD_SERVER_DETAILS,
+    ADD_SERVER_CANCEL_LAUNCH,
     ADD_SERVER_SAVED_SERVERS,
     CERTIFICATE_TRUST,
     CERTIFICATE_BACK,
@@ -749,7 +752,15 @@ fn elements_in(screen: &Screen, scope: Scope) -> Vec<Element> {
                     out.push(element(ADD_SERVER_SAVED_SERVERS, Button, "Saved servers"));
                 }
             }
-            AddStep::Checking { .. } => {}
+            AddStep::Checking { held_launch, .. } => {
+                if *held_launch {
+                    out.push(element(
+                        ADD_SERVER_CANCEL_LAUNCH,
+                        Button,
+                        ActionId::LaunchCancel.spec().label(),
+                    ));
+                }
+            }
             AddStep::Review(_) => {
                 out.push(element(CERTIFICATE_TRUST, Button, "Trust this certificate"));
                 out.push(element(CERTIFICATE_BACK, Button, "Back"));
@@ -936,7 +947,13 @@ fn toast_elements(frame: &Frame) -> Vec<Element> {
         return Vec::new();
     };
     let mut out = Vec::new();
-    if let Some(action) = toast.toast.action {
+    if toast.held_launch {
+        out.push(element(
+            TOAST_ACTION,
+            Button,
+            ActionId::LaunchCancel.spec().label(),
+        ));
+    } else if let Some(action) = toast.toast.action {
         out.push(element(TOAST_ACTION, Button, action.label()));
     }
     if toast.toast.detail.is_some() {
@@ -1463,10 +1480,10 @@ impl LibraryFocusKey {
             shows_back: frame.shows_back(),
             account_menu: frame.account_menu,
             not_remembered: frame.not_remembered.is_some(),
-            toast: frame
-                .toast
-                .as_ref()
-                .map(|t| (t.toast.action.is_some(), t.toast.detail.is_some())),
+            toast: frame.toast.as_ref().map(|t| {
+                let action = t.held_launch || t.toast.action.is_some();
+                (action, t.toast.detail.is_some())
+            }),
             has_summary: frame.summary.is_some(),
         })
     }
@@ -2130,10 +2147,12 @@ mod tests {
                 };
                 assert_eq!(again, element.id, "{}", fixture.name);
             }
-            // Every screen but the one checking an address has something to act on.
+            // Every screen but the one checking an address, with no launch waiting for it, has
+            // something to act on.
             let checking = matches!(
                 &fixture.screen,
-                Screen::AddServer(add) if matches!(add.step, AddStep::Checking { .. })
+                Screen::AddServer(add)
+                    if matches!(add.step, AddStep::Checking { held_launch: false, .. })
             );
             assert_eq!(listed.is_empty(), checking, "{}", fixture.name);
         }

@@ -1082,16 +1082,19 @@ impl AppModel {
     pub(super) fn tile_play(&mut self, app_id: Uuid) -> Result<(), String> {
         let result = match self.live_session_of(app_id) {
             Some(session_id) => self.resume_session(session_id, app_id),
-            None => {
-                let choice = tile_choice(self.game.remembered.get(&app_id));
-                self.launch_choice(app_id, choice, Remember::Unchanged)
-            }
+            None => self.tile_launch(app_id),
         };
         match &result {
             Ok(()) => self.loading.launches.clear_refused(),
             Err(refused) => self.say_play_refused(app_id, refused),
         }
         result
+    }
+
+    /// A new session of `app_id` as a tile's Play asks for it: never a live one's resume.
+    pub(super) fn tile_launch(&mut self, app_id: Uuid) -> Result<(), String> {
+        let choice = tile_choice(self.game.remembered.get(&app_id));
+        self.launch_choice(app_id, choice, Remember::Unchanged)
     }
 
     /// Launch `app_id` with `choice` through the launch guard, and keep or forget this game's own

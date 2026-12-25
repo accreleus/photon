@@ -19,7 +19,10 @@ One request, whatever brings it (`shells/photon/src/launch_link.rs`):
 | Link | `photon://launch/<app-id>` or `photon://launch/<app-id>?server=<saved-server-id>` |
 
 `--server` exists because several servers can be saved, while Photon opens only the one used last.
-Without it the request goes to the server that is open or being opened.
+Without it the request goes to the server that is open or being opened. A request never switches
+servers: one naming another saved server is refused with that server's name. The exception is the
+request Photon was started for, on the command line or as the link that opened it: the server it
+names opens in place of the one used last (and, once signed in, is then the one used last).
 
 ## Security rules
 
@@ -32,33 +35,33 @@ Any web page or program can open a link, so a link may do only what a click on a
    over 256 bytes are refused.
 3. It acts only on a server that is already saved and signed in. It never adds a server, accepts a
    certificate, or signs in with anything but the stored sign-in.
-4. It launches through `AppModel::tile_play`, the path of a tile's Play: the launch guard (one
-   launch out at a time, none over a session), then core's `Press`. The loader shows at once and
-   Cancel works.
-5. Refusals (malformed, unknown app or server, signed out, launch out, session on screen) show a
-   message and change nothing.
+4. It launches as a tile's Play does (`AppModel::tile_launch`): the launch guard, then core's
+   `Press`. The loader shows at once and Cancel works.
+5. It is weaker than a press. It is refused while a launch is out, a session is on screen, a
+   session is still closing, or the person's own Play is waiting. It never joins or takes over a
+   running session, here or on another device: Photon goes to that game's page and says it is
+   already running, and Continue playing is the person's to press.
+   Refusals show a message and change nothing.
 6. `launch` is the only verb. Signing out, settings and ending a session are not reachable.
-7. Only validated ids are logged, never the link, the file's path or its contents.
-
-A request naming another saved server switches to it, as picking it in the list does. Server ids
-are random and local, so a web page cannot guess one.
-If that server's stored sign-in no longer works, its sign-in screen shows with the message.
+7. Only validated ids are logged, never the link, the file's path or its contents, and at most
+   three lines a second.
 
 ## Signed out, or still starting
 
-- **Opening or restoring a saved sign-in, or loading the library:** the request is held, since this
-  is every cold start from a frontend. It is dropped with a message after 60 seconds, so a game
-  never starts long after it was asked for.
-- **Signed out:** refused, with a message on the sign-in, server list or add-server screen. It is
-  not kept for after the sign-in: the person may sign in much later, or as someone else.
+- **Held:** while the server opens, its sign-in is restored, its library loads and the account's
+  running sessions are read for the first time (core's `PlayerState::sessions_list`). Launching
+  before that list could start a game that already runs a second time; if it cannot be read, the
+  request is refused. A request is held for at most 30 seconds.
+- **While held** a notice says "Starting <game> when your library loads" with Cancel; before the
+  sign-in it names no game. Anything the person does instead drops the request: going to a page
+  other than Home or the library, any Play, a sign-in, a sign-out, a change of server.
+- **Signed out:** refused, with a message on the sign-in, server list or add-server screen that
+  names no game. It is not kept for after the sign-in.
 - **Another request already held:** the first one wins, as with the launch guard.
 
-The message is a toast on the signed-in pages, a line on the sign-in and server screens, and a
-timed banner over a playing stream. While the launch loader covers the window it waits, and shows
-once the loader goes.
-
-A bad command line prints to standard error and exits with code 2 without opening a window, so the
-frontend sees a failed command.
+The message is a toast on the signed-in pages, a line on the screens before them, and a timed
+banner over a playing stream; under the launch loader it waits until the loader goes. A bad command
+line prints to standard error and exits with code 2 without opening a window.
 
 ## Photon already running
 
@@ -74,9 +77,10 @@ Otherwise it starts normally and holds the request. Limits:
 
 ## Registration
 
-- **macOS:** `CFBundleURLTypes` in `shells/photon/macos/Info.plist`, which
-  `scripts/build/photon-macos-app.sh` copies into the bundle. GPUI's `on_open_urls` receives the
-  links; it is set before the app runs, because a link that starts Photon arrives during start-up.
+- **macOS, release bundles only:** `CFBundleURLTypes` in `shells/photon/macos/Info.plist`.
+  `scripts/build/photon-macos-app.sh` takes it out of a dev bundle, so that one cannot compete with
+  the installed Photon for links. GPUI's `on_open_urls` receives the links; it is set before the
+  app runs, because a link that starts Photon arrives during start-up.
 - **Linux and Windows:** later. Parsing, holding and refusing are portable. Linux still needs the
   arguments read in its `main`, a `.desktop` file with `x-scheme-handler/photon`, and its own
   hand-over to a running Photon.
@@ -112,7 +116,3 @@ Pegasus  extension: photon
 Deferred: removing files of games that left the library, artwork, a Pegasus metadata file, Linux
 `.desktop` entries, opening a `.photon` file from Finder (a document type), Linux and Windows
 registration, iOS and tvOS. Android intents are out of scope: there is no Android client.
-
-Known gap: right after a cold start the list of running sessions may arrive after the library. A
-request for a game already running elsewhere is then sent as a new launch, as a quick click would
-be, and the server's answer is shown.

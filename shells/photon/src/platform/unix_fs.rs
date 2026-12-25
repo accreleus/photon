@@ -252,4 +252,29 @@ mod tests {
         );
         fs::remove_dir_all(dir).unwrap();
     }
+
+    /// `launch_link::read_launcher_file`: a named pipe, a device and a directory are refused at
+    /// once (opening the pipe would wait for a writer), and the refusal repeats nothing.
+    #[test]
+    fn a_launcher_file_that_is_no_file_is_refused_without_waiting() {
+        use crate::launch_link::{read_launcher_file, LinkError};
+
+        let root = scratch();
+        let fifo = root.join("Doom.photon");
+        let name = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        for path in [fifo, PathBuf::from("/dev/zero"), root.clone()] {
+            let (sent, answer) = std::sync::mpsc::channel();
+            let asked = path.clone();
+            std::thread::spawn(move || sent.send(read_launcher_file(&asked)));
+            let error = answer
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap_or_else(|_| panic!("{} was waited on", path.display()))
+                .unwrap_err();
+            assert_eq!(error, LinkError::UnreadableFile);
+            assert!(!error.to_string().contains(path.to_str().unwrap()));
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
 }
