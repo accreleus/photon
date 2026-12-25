@@ -2031,7 +2031,7 @@ mod tests {
     fn off_thread_drop_defers_callback_registry_cleanup_to_owner() {
         let platform = Arc::new(headless());
         let callback_id = platform.callback_id;
-        let dispatcher = platform.foreground_dispatcher();
+        let dispatcher = platform.dispatcher();
         assert!(PLATFORM_CALLBACKS.with(|callbacks| callbacks.borrow().contains_key(&callback_id)));
 
         std::thread::spawn(move || drop(platform)).join().unwrap();
