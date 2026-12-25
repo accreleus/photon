@@ -291,7 +291,8 @@ pub fn key_bindings(os: Os) -> Vec<KeyBinding> {
         bound(key("down"), FocusDown, Some(FRAME_CONTEXT)),
         bound(key("left"), FocusLeft, Some("PhotonFrame && !PhotonText")),
         bound(key("right"), FocusRight, Some("PhotonFrame && !PhotonText")),
-        // The search field: Escape clears it (rather than going back).
+        // A text field: Escape clears it (rather than going back); a dialog's, once empty, passes
+        // it on to the frame's back (`kit::Field::escape_leaves_when_empty`).
         bound(key("escape"), ClearSearch, Some(TEXT_CONTEXT)),
         // The palette, over the frame: its own arrows, Return, Escape and ⌘K.
         bound(key("up"), PaletteUp, Some(PALETTE_CONTEXT)),

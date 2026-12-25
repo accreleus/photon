@@ -626,6 +626,7 @@ fn field_view(field: &Field, cycle: Option<&Rc<Vec<String>>>, ui: &Ui, cx: &mut 
     .password(field.secret.is_some())
     .enabled(field.enabled)
     .clear_on_escape(true)
+    .escape_leaves_when_empty(cycle.is_some())
     .tab(tab);
     if let Some(submit_id) = &field.submit {
         spec = spec.on_submit(kit::activate_cb(SharedString::from(submit_id.clone()), ui));

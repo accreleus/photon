@@ -2205,6 +2205,7 @@ pub struct Field {
     password: bool,
     enabled: bool,
     clear_on_escape: bool,
+    escape_leaves_when_empty: bool,
     tab: FieldTab,
     on_change: super::TextCb,
     on_submit: Option<Cb>,
@@ -2228,6 +2229,7 @@ pub fn field(
         password: false,
         enabled: true,
         clear_on_escape: false,
+        escape_leaves_when_empty: false,
         tab: FieldTab::PassThrough,
         on_change,
         on_submit: None,
@@ -2273,6 +2275,14 @@ impl Field {
         self
     }
 
+    /// With [`Field::clear_on_escape`], pass Escape on when the field is already empty, so the
+    /// dialog around the field closes as it does from its buttons (#224). Off, an empty field
+    /// keeps Escape (a search field on a page, where Escape would leave the page).
+    pub fn escape_leaves_when_empty(mut self, leaves: bool) -> Self {
+        self.escape_leaves_when_empty = leaves;
+        self
+    }
+
     /// Control whether Tab / Shift-Tab advances focus from this field ([`FieldTab`]).
     pub fn tab(mut self, tab: FieldTab) -> Self {
         self.tab = tab;
@@ -2297,6 +2307,7 @@ impl Field {
             .label
             .clone()
             .unwrap_or_else(|| self.placeholder.clone());
+        let escape_leaves = self.escape_leaves_when_empty && self.value.is_empty();
         let changed = Rc::clone(&self.on_change);
         let input = Input::new(self.id.clone())
             .focus_handle(handle)
@@ -2322,9 +2333,16 @@ impl Field {
             let mut wrap = gpui::div();
             if self.clear_on_escape {
                 let clear = Rc::clone(&self.on_change);
-                wrap = wrap
-                    .key_context(super::TEXT_CONTEXT)
-                    .on_action(move |_: &super::ClearSearch, window, cx| clear("", window, cx));
+                wrap = wrap.key_context(super::TEXT_CONTEXT).on_action(
+                    move |_: &super::ClearSearch, window, cx| {
+                        if escape_leaves {
+                            // On to Escape's next binding: the frame's `GoBack`.
+                            cx.propagate();
+                        } else {
+                            clear("", window, cx);
+                        }
+                    },
+                );
             }
             if !matches!(self.tab, FieldTab::PassThrough) {
                 let tab_id = self.id.clone();
