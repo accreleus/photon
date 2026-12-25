@@ -583,10 +583,23 @@ impl ServerEnd {
     }
 }
 
-/// CN-9, when a server sends it: whether a device is attached, and whether it is this one.
+/// CN-9, when a server sends it (amendment 121): whether a client is attached, and whether it is
+/// this device. `None` in either is "the server cannot tell". For display only: a client that
+/// streams can read `false` for a moment, so nothing stops or reaps a session on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AttachedTo {
-    pub this_device: bool,
+pub struct Attachment {
+    pub attached: Option<bool>,
+    pub this_device: Option<bool>,
+}
+
+impl Attachment {
+    /// The session is on another device. `None` when nobody is attached or nothing says who.
+    pub fn elsewhere(self) -> Option<bool> {
+        match self.attached {
+            Some(true) => self.this_device.map(|this| !this),
+            Some(false) | None => None,
+        }
+    }
 }
 
 /// The fields of a session record the machine reads.
@@ -602,8 +615,8 @@ pub struct Record {
     pub assign_timeout_s: Option<u64>,
     /// The end's reason, on an ended record.
     pub end: Option<ServerEnd>,
-    /// CN-9, once a server sends it.
-    pub attached: Option<AttachedTo>,
+    /// CN-9. `None` when the record does not carry it.
+    pub attached: Option<Attachment>,
 }
 
 /// A control answer the card may quote: a refusal, a `Stateless` read, a mint error.
