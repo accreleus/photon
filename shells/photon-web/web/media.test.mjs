@@ -524,6 +524,8 @@ test("connected pads are reported, standard or not, with button values and axes"
   // A button reported pressed with no value counts as 1.
   assert.equal(gamepadReport([pad({ buttons: [{ pressed: true }] })])[0].buttons[0], 1);
   assert.deepEqual(gamepadReport(undefined), []);
+  // A pad left alone in the browser's second slot keeps its slot here; core numbers it 0 (#207).
+  assert.deepEqual(gamepadReport([null, pad({ index: 1 }), null, null]).map((p) => p.index), [1]);
 });
 
 test("a pad with no standard layout is named once per pad id, not on every poll", async () => {

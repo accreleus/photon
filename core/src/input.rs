@@ -521,10 +521,68 @@ impl GamepadSnapshot {
     }
 }
 
+/// The browser's connected pads (the Gamepad API, as the browser build's page reports them:
+/// `[{ index, id, buttons, axes }]`), read in the W3C standard order. Empty for a report that is
+/// not a list.
+///
+/// `Gamepad.index` is a sparse slot, not the controller's number on the wire: it only goes into
+/// the snapshot's id, and [`crate::input_capture::InputRouter`] numbers the pads densely
+/// (amendment 80). The id is the slot **and** the name, both stable while a pad stays connected,
+/// so either one changing is another controller: a different pad in the same slot, or the same
+/// model in a different slot (a second one of a kind, or one plugged in again). Neither inherits
+/// the old one's number or its held buttons.
+pub fn browser_gamepads(report: &str) -> Vec<GamepadSnapshot> {
+    let Ok(serde_json::Value::Array(pads)) = serde_json::from_str(report) else {
+        return Vec::new();
+    };
+    let numbers = |value: &serde_json::Value| -> Vec<f64> {
+        value
+            .as_array()
+            .map(|items| items.iter().map(|v| v.as_f64().unwrap_or(0.0)).collect())
+            .unwrap_or_default()
+    };
+    pads.iter()
+        .map(|pad| {
+            let index = pad["index"].as_u64().unwrap_or(0) as u32;
+            let name = pad["id"].as_str().unwrap_or_default();
+            GamepadSnapshot::from_w3c_standard(
+                browser_pad_id(index, name),
+                &numbers(&pad["buttons"]),
+                &numbers(&pad["axes"]),
+            )
+        })
+        .collect()
+}
+
+/// FNV-1a over the pad's name, with its slot in the low byte.
+fn browser_pad_id(index: u32, name: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in name.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    (hash << 8) | u64::from(index & 0xff)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+
+    #[test]
+    fn a_browser_pad_is_known_by_its_slot_and_its_name() {
+        let id = browser_pad_id(1, "Pad A");
+        assert_eq!(id, browser_pad_id(1, "Pad A"), "stable while connected");
+        assert_ne!(id, browser_pad_id(1, "Pad B"), "another pad in its slot");
+        assert_ne!(id, browser_pad_id(0, "Pad A"), "the same model elsewhere");
+    }
+
+    #[test]
+    fn a_browser_report_that_is_not_a_list_has_no_pads() {
+        for report in ["", "null", "{}", "[", "[]"] {
+            assert!(browser_gamepads(report).is_empty(), "{report:?}");
+        }
+    }
 
     /// The browser build's pads: the W3C standard mapping is this type's button order, and its
     /// down-positive y comes back down-positive on the wire (the host reads W3C axes).
