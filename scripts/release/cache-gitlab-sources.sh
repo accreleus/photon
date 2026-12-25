@@ -35,7 +35,7 @@ while IFS=$'\t' read -r url want; do
     [[ -n "$url" ]] || continue
     # The name under which Homebrew looks for a download.
     cached="$downloads/$(printf '%s' "$url" | sha256)--$(basename "$url")"
-    curl -fsSL --retry 3 "$url" -o "$tmp/answer"
+    curl -fsSL --retry 3 --connect-timeout 30 --max-time 600 "$url" -o "$tmp/answer"
     if [[ "$(sha256 <"$tmp/answer")" == "$want" ]]; then
         echo "==> $(basename "$url"): as the formula names it"
     elif gzip -t "$tmp/answer" 2>/dev/null; then

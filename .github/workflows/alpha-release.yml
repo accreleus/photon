@@ -173,8 +173,34 @@ jobs:
           for package in "${packages[@]}"; do
             cp "$(brew formula "$package")" "$SRC/homebrew-formulae/"
           done
+          # Patches that homebrew/core carries itself (`file "Patches/..."`): `brew fetch` downloads
+          # only those with an address of their own.
+          patches="$(sed -n 's/^[[:space:]]*file "\([^"]*\)".*/\1/p' "$SRC"/homebrew-formulae/*.rb | sort -u)"
+          while IFS= read -r patch; do
+            [[ -n "$patch" ]] || continue
+            mkdir -p "$SRC/homebrew-formulae/$(dirname "$patch")"
+            cp "$(brew --repository homebrew/core)/$patch" "$SRC/homebrew-formulae/$patch"
+            echo "==> $patch"
+          done <<<"$patches"
           scripts/release/cache-gitlab-sources.sh "$SRC/homebrew-cache" "$SRC"/homebrew-formulae/*.rb
           HOMEBREW_CACHE="$SRC/homebrew-cache" brew fetch --build-from-source --retry "${packages[@]}"
+          # Everything those formulae build from is there: the archives that the runtime table names,
+          # and each archive, resource and patch with a checksum in a formula. A patch is embedded in
+          # its formula (`:DATA`), one of homebrew/core's files, or has an address and a checksum;
+          # another kind would need a rule of its own.
+          have="$(find "$SRC/homebrew-cache/downloads" -type f -exec shasum -a 256 {} + | cut -d' ' -f1)"
+          want="$(awk -F'\t' '!/^#/ && NF { print $5, $1 }' docs/licenses/gstreamer-macos-runtime.tsv
+            awk -F'"' '/^[[:space:]]*sha256 "/ { n = split(FILENAME, f, "/"); print $2, f[n] }' \
+              "$SRC"/homebrew-formulae/*.rb)"
+          while read -r sha from; do
+            grep -qx "$sha" <<<"$have" || { echo "ERROR: source $sha of $from is missing" >&2; exit 1; }
+          done <<<"$want"
+          if grep -nE '^[[:space:]]*patch\b' "$SRC"/homebrew-formulae/*.rb \
+            | grep -vE ':[[:space:]]*patch( :p[0-9]+)?( do|,? :DATA)$'; then
+            echo "ERROR: the patches above are of a kind that this step does not know" >&2
+            exit 1
+          fi
+          echo "==> $(wc -l <<<"$want" | tr -d ' ') checksums of the table and the formulae are all there"
           # The modified plugin: upstream gst-plugins-bad, Photon's patches and the build script.
           LOCK=docs/licenses/gstreamer-macos-release-lock.json
           url="$(jq -r '.patched_plugins.applemedia.source.url' "$LOCK")"
@@ -188,7 +214,8 @@ jobs:
           Corresponding source for the GStreamer runtime bundled in Photon $VERSION for macOS.
 
           homebrew-formulae/   the Homebrew formulae (homebrew/core $(jq -r '.homebrew_core_commit' "$LOCK"))
-                               that built each bundled library: their build scripts
+                               that built each bundled library: their build scripts, and the
+                               patches that homebrew/core itself carries for them
           homebrew-cache/      every source archive, resource and patch those formulae use
           photon-applemedia/   gst-plugins-bad source, Photon's patches and the script that builds
                                the modified libgstapplemedia.dylib
