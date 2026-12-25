@@ -41,8 +41,10 @@ on the same device could send the extra to such a build.
 | Play, launched any other way | no Play button, "Streams cannot be played here yet" | seen |
 | Artwork cache | files under the app's `cache/` directory | seen |
 | Password field input type and accessibility | those of the platform's password field, with Gboard | seen |
+| Search, typing with Gboard: letters, delete, glide, and a suggestion picked for the word being typed | each edit lands once, and the pick replaces the word | seen |
+| The same with a keyboard that composes (Gboard commits each letter here) | as above | not run; the rule has host tests |
 | Stop the app and start it again | sign-in for the last server; signing in is refused (below) | seen |
-| The toolkit's unit tests (below) | 120 pass, 10 known failures | seen |
+| The toolkit's unit tests (below) | 131 pass, 10 ignored | seen |
 | Tablet, rotation, a catalogue of thousands, slow or failing artwork | as on iOS | not run |
 | Failure scenarios (`POST /__fake/scenario`) | as in the macOS `failures-offline` plan | not run |
 
@@ -59,6 +61,8 @@ certificate only asks for the password.
 
 ## The vendored toolkit's unit tests
 
+The two files that need nothing of Android's run on any host
+([`PHOTON.md`](../../third_party/gpui_android/PHOTON.md), "Checking it"). The rest of
 `third_party/gpui_android`'s tests build only for Android. From `shells/photon`, with an emulator
 running and `ANDROID_HOME` set:
 
@@ -73,7 +77,11 @@ adb push <the executable it names> /data/local/tmp/gpui_t
 adb shell /data/local/tmp/gpui_t
 ```
 
-The ten failures are listed in [`PHOTON.md`](../../third_party/gpui_android/PHOTON.md), "Checking it".
+Ten are ignored, each with its reason in the output: `clipboard_overwrite`, `clipboard_round_trip`,
+`credentials_delete`, `credentials_missing_returns_none` and `credentials_round_trip` need an
+activity; `bounds_origin_is_zero`, `debug_format_contains_dimensions`, `display_list_primary`,
+`headless_display_geometry` and `logical_size_divides_by_scale` expect a size that the toolkit's
+headless display ignores.
 
 ## Needs a real Quasar server
 
