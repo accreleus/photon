@@ -387,7 +387,7 @@ pub(super) fn cover(
 /// The heart in a tile's corner (`.tile-heart`): out of the Tab order (`F` on the focused tile is
 /// its key), a press that does not open the tile. A favourited heart always shows; an empty one
 /// is cover chrome (§3.2 Tile): hidden at rest, shown while the tile is hovered or `lit` (it has
-/// the focus ring).
+/// the focus ring). Hidden it still takes presses, so `tile` builds it only where it can be seen.
 fn heart(item: &AppRow, lit: bool, ui: &Ui, cx: &mut App) -> gpui::Stateful<gpui::Div> {
     let id = SharedString::from(elements::app_favourite(item.id));
     let label = if item.favourite {
@@ -590,9 +590,9 @@ pub(super) fn tile_keys(
     }
 }
 
-/// Whether a pointer can hover the tiles (macOS's desktop form): only then is a tile's Play drawn
-/// at rest, invisible until hovered. A touch or TV form (iOS, iPadOS, tvOS, Couch mode) draws it
-/// only on the focused tile, so a tap on a bare cover never lands on an unseen Play.
+/// Whether a pointer can hover the tiles (macOS's desktop form): only then are a tile's Play and
+/// empty heart drawn at rest, invisible until hovered. A touch or TV form (iOS, iPadOS, tvOS, Couch
+/// mode) draws them only on the focused tile, so a tap on a bare cover never lands on one unseen.
 pub(super) fn hover_capable(ui: &Ui) -> bool {
     ui.form.is_desktop()
 }
@@ -635,8 +635,10 @@ fn tile(item: &AppRow, layout: &Layout, can_launch: bool, ui: &Ui, cx: &mut App)
         .overflow_hidden()
         .child(art(item, shown, width))
         .child(hairline)
-        .child(caption)
-        .child(heart(item, focused, ui, cx));
+        .child(caption);
+    if item.favourite || focused || hover_capable(ui) {
+        body = body.child(heart(item, focused, ui, cx));
+    }
     if can_launch && (focused || hover_capable(ui)) {
         body = body.child(cover_play(
             elements::app_launch(item.id),
