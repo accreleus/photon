@@ -2334,6 +2334,8 @@ impl Field {
             .clone()
             .unwrap_or_else(|| self.placeholder.clone());
         let changed = Rc::clone(&self.on_change);
+        // kit::field is where the toolkit Input is built
+        #[allow(clippy::disallowed_methods)]
         let input = Input::new(self.id.clone())
             .focus_handle(handle)
             .value(self.value)
