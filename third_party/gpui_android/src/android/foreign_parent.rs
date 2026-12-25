@@ -371,6 +371,8 @@ pub fn android_foreign_key(
         return;
     };
     editor.window.handle_key_event(AndroidKeyEvent {
+        // The host does not say.
+        device: -1,
         key_code,
         action,
         repeat: false,

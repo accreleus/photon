@@ -1606,6 +1606,10 @@ impl Target for TextTarget<'_> {
         f(&mut crate::TEXT_INPUT.lock())
     }
 
+    fn shows_field(&mut self) -> bool {
+        self.slot.lock().0.is_some()
+    }
+
     fn field(&mut self) -> Option<(Self::Field, FieldState)> {
         self.with_handler(|handler| (handler.focus_id(), field_state(handler)))
     }
@@ -2527,6 +2531,7 @@ impl PlatformWindow for AndroidPlatformWindow {
                     _ => return, // ACTION_MULTIPLE or unknown
                 };
                 let key = Key {
+                    device: key_event.device,
                     code: key_event.key_code,
                     down,
                     repeat: key_event.repeat,
@@ -2969,6 +2974,7 @@ mod tests {
         });
 
         w.handle_key_event(AndroidKeyEvent {
+            device: -1,
             key_code: 29, // KEYCODE_A
             action: 0,
             repeat: false,

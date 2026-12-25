@@ -160,6 +160,8 @@ pub enum Request {
 /// A key pressed or let go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Key {
+    /// The keyboard it is on (`KeyEvent.getDeviceId()`).
+    pub device: i32,
     pub code: i32,
     pub down: bool,
     /// Pressed again only because it is held.
@@ -177,6 +179,9 @@ pub struct Key {
     /// layout; 0 where that is not known.
     pub plain: u32,
 }
+
+/// `KeyCharacterMap.VIRTUAL_KEYBOARD`: a key of no keyboard there is.
+const VIRTUAL_KEYBOARD: i32 = -1;
 
 // `android.view.KeyEvent`.
 const KEYCODE_UNKNOWN: i32 = 0;
@@ -291,11 +296,11 @@ impl Key {
         Key { code, ..self }
     }
 
-    /// Whether the window gets this press. A held key types on in a text field,
-    /// and deletes and moves on anywhere. Any other acts once, however long it is
+    /// Whether the window gets this press. A held key types on in the text field
+    /// it was pressed in, and deletes and moves on anywhere. Any other acts once, however long it is
     /// held: Enter, Space on a button, Escape, a shortcut. Nothing behind this
     /// tells a repeat from a press, so one that acts must not get there.
-    pub fn passes(self, in_text_field: bool) -> bool {
+    fn passes(self, in_text_field: bool) -> bool {
         if !self.down || !self.repeat {
             return true;
         }
@@ -681,6 +686,8 @@ pub struct TextInput<F> {
     absent: bool,
     /// The accent of a dead key, which waits for the next character; or 0.
     accent: u32,
+    /// The key that typed last, by keyboard and code, as long as it is held.
+    typing: Option<(i32, i32)>,
     restart: bool,
 }
 
@@ -717,6 +724,7 @@ impl<F> TextInput<F> {
             stale: false,
             absent: false,
             accent: 0,
+            typing: None,
             restart: false,
         }
     }
@@ -755,8 +763,16 @@ impl<F: Copy + PartialEq> TextInput<F> {
     /// when the activity is back.
     pub fn suspend(&mut self) {
         self.accent = 0;
+        self.typing = None;
         self.go_blind();
         self.live = false;
+    }
+
+    /// Keyboard `device` was unplugged or switched off: no key of it is held.
+    pub fn device_gone(&mut self, device: i32) {
+        if self.typing.is_some_and(|(of, _)| of == device) {
+            self.typing = None;
+        }
     }
 
     fn go_blind(&mut self) {
@@ -1162,7 +1178,7 @@ impl<F: Copy + PartialEq> TextInput<F> {
             return Outcome::Refused;
         }
         let key = key.on_the_keypad();
-        if !key.passes(true) {
+        if !self.lets_through(key, true) {
             return Outcome::Unchanged;
         }
         let Pressed { first, key } = self.press(key, joined);
@@ -1180,6 +1196,24 @@ impl<F: Copy + PartialEq> TextInput<F> {
         }
         self.accent = accent;
         outcome
+    }
+
+    /// Whether the window gets `key` ([`Key::passes`]). A repeat types only if the
+    /// press did, in whatever field: Space held on a button that opens a field
+    /// presses the button and leaves the field empty, and what is still held when
+    /// the activity is back types nothing.
+    fn lets_through(&mut self, key: Key, in_text_field: bool) -> bool {
+        let held = (key.device, key.code);
+        if key.down && key.repeat {
+            return key.passes(in_text_field && self.typing == Some(held));
+        }
+        if key.down {
+            let types = in_text_field && key.character().is_some();
+            self.typing = types.then_some(held);
+        } else if self.typing == Some(held) {
+            self.typing = None;
+        }
+        true
     }
 
     /// Count the accent of a dead key in. As on macOS and Linux: it joins the
@@ -1227,6 +1261,7 @@ impl<F: Copy + PartialEq> TextInput<F> {
         self.finish();
         for down in [true, false] {
             self.push(ImeEvent::Key(Key {
+                device: VIRTUAL_KEYBOARD,
                 code: KEYCODE_ENTER,
                 down,
                 repeat: false,
@@ -1745,6 +1780,10 @@ pub trait Target {
     /// Locked for no longer than `f` takes.
     fn input<R>(&mut self, f: impl FnOnce(&mut TextInput<Self::Field>) -> R) -> R;
 
+    /// Whether the last frame has a field that takes text. The field is not read
+    /// for it: a field that is read begins an edit.
+    fn shows_field(&mut self) -> bool;
+
     /// The field that takes text now, and how it is.
     fn field(&mut self) -> Option<(Self::Field, FieldState)>;
 
@@ -1859,10 +1898,12 @@ fn record(target: &mut impl Target, edited: bool) {
 pub fn deliver_key(target: &mut impl Target, key: Key) {
     let key = key.on_the_keypad();
     let waiting = target.input(|input| input.accent());
-    let depends = key.down && (key.repeat || key.accent != 0 || waiting != 0);
-    // Not read from the field: a field that is read begins an edit.
-    let in_field = depends && target.input(|input| input.has_field());
-    if !key.passes(in_field) {
+    let types = key.character().is_some();
+    let depends = key.down && (types || key.repeat || key.accent != 0 || waiting != 0);
+    // By the field on the screen, and not by the input method's connection, which
+    // may be there without one.
+    let in_field = depends && target.shows_field();
+    if !target.input(|input| input.lets_through(key, in_field)) {
         return;
     }
     if !in_field {
@@ -1884,6 +1925,7 @@ pub fn deliver_key(target: &mut impl Target, key: Key) {
             hand_on(
                 target,
                 Key {
+                    device: VIRTUAL_KEYBOARD,
                     code: KEYCODE_UNKNOWN,
                     down,
                     repeat: false,
@@ -2172,6 +2214,10 @@ mod tests {
             f(&mut self.input)
         }
 
+        fn shows_field(&mut self) -> bool {
+            !self.fieldless && !self.nowhere
+        }
+
         fn field(&mut self) -> Option<(u32, FieldState)> {
             if self.fieldless {
                 return None;
@@ -2198,7 +2244,7 @@ mod tests {
                 self.keys.push((key.code, self.field.text()));
                 (self.acts)(&mut self.field, key);
                 // As GPUI does with a character it prefers to the bindings.
-                if let Some(character) = key.character().filter(|_| !self.fieldless) {
+                if let Some(character) = key.character().filter(|_| self.shows_field()) {
                     self.field.replace(None, &character.to_string());
                 }
             }
@@ -2218,6 +2264,7 @@ mod tests {
     }
 
     const ENTER: Key = Key {
+        device: 0,
         code: 66,
         down: true,
         repeat: false,
@@ -2905,11 +2952,12 @@ mod tests {
     /// A key of the device's own.
     fn device_key(code: i32, meta: i32, unicode: char) -> Key {
         Key {
+            device: 0,
             code,
             down: true,
-            repeat: false,
             meta,
             unicode: u32::from(unicode),
+            repeat: false,
             accent: 0,
             plain: 0,
         }
@@ -4154,6 +4202,7 @@ mod tests {
 
     fn press(code: i32, meta: i32, unicode: char) -> Key {
         Key {
+            device: 0,
             code,
             down: true,
             repeat: false,
@@ -4395,6 +4444,7 @@ mod tests {
             _ => 0,
         };
         Key {
+            device: 0,
             code,
             down: true,
             repeat: false,
@@ -4406,6 +4456,7 @@ mod tests {
     }
 
     const SPACE: Key = Key {
+        device: 0,
         code: 62,
         down: true,
         repeat: false,
@@ -4592,13 +4643,19 @@ mod tests {
                     let _ = session.input.request_key(session.connection, key, 0);
                 }
             }
-            type_key(&mut session, native, on(Layout::German, 33, 0));
             // And the letter, held, is itself again.
-            let e = Key {
-                repeat: true,
-                ..on(Layout::German, 33, 0)
-            };
-            type_key(&mut session, native, e);
+            let e = on(Layout::German, 33, 0);
+            for (repeat, waiting) in [(false, CIRCUMFLEX), (true, '\0')] {
+                let key = Key { repeat, ..e };
+                if native {
+                    deliver_key(&mut session, key);
+                } else {
+                    let joined = u32::from(if repeat { '\0' } else { '\u{ea}' });
+                    assert_eq!(session.input.accent(), u32::from(waiting));
+                    let _ = session.input.request_key(session.connection, key, joined);
+                }
+            }
+            deliver(&mut session);
             assert_eq!(session.field.text(), "\u{ea}e");
         }
     }
@@ -4734,6 +4791,116 @@ mod tests {
             assert_eq!(session.field.text(), "1,5");
             assert_eq!(session.keys.last().unwrap().0, 123);
         }
+    }
+
+    #[test]
+    fn a_held_key_does_not_follow_the_focus_into_a_field() {
+        let again = Key {
+            repeat: true,
+            ..SPACE
+        };
+        let release = Key {
+            down: false,
+            ..SPACE
+        };
+        // Space on a button, which opens a field and gives it the focus.
+        let opened = || {
+            let mut session = Session::new();
+            session.fieldless = true;
+            deliver_key(&mut session, SPACE);
+            session.fieldless = false;
+            session.go_to(2, KeyboardType::Default);
+            session.reopen();
+            session
+        };
+        for native in [true, false] {
+            let mut session = opened();
+            let mut give = |key| {
+                if native {
+                    deliver_key(&mut session, key);
+                } else {
+                    let taken = session.input.request_key(session.connection, key, 0);
+                    assert_ne!(taken, Outcome::Refused, "taken, and nothing done");
+                    deliver(&mut session);
+                }
+                session.field.text()
+            };
+            assert_eq!([again, again].map(&mut give), ["", ""], "{native}");
+            // Pressed anew it types, and goes on.
+            assert_eq!(give(release), "");
+            assert_eq!([SPACE, again].map(&mut give), [" ", "  "]);
+        }
+        // From one field to the next it goes on; an arrow does from anywhere.
+        let mut session = Session::new();
+        deliver_key(&mut session, SPACE);
+        session.go_to(2, KeyboardType::Default);
+        deliver_key(&mut session, again);
+        assert_eq!(session.field.text(), " ");
+        let mut session = opened();
+        let down = press(20, 0, '\0');
+        session.fieldless = true;
+        deliver_key(&mut session, down);
+        session.fieldless = false;
+        deliver_key(
+            &mut session,
+            Key {
+                repeat: true,
+                ..down
+            },
+        );
+        assert_eq!(session.keys.len(), 3);
+    }
+
+    #[test]
+    fn only_the_key_that_types_goes_on_typing() {
+        let a = press(29, 0, 'a');
+        let held = |key| Key {
+            repeat: true,
+            ..key
+        };
+        let typed = |between: fn(&mut Session)| {
+            let mut session = Session::new();
+            deliver_key(&mut session, a);
+            between(&mut session);
+            deliver_key(&mut session, held(a));
+            session.field.text()
+        };
+        assert_eq!(typed(|_| ()), "aa");
+        // Let go, which nothing told of; the activity left; the keyboard gone.
+        let release = |session: &mut Session| {
+            let a = press(29, 0, 'a');
+            deliver_key(session, Key { down: false, ..a });
+        };
+        assert_eq!(typed(release), "a");
+        assert_eq!(typed(|session| session.input.suspend()), "a");
+        assert_eq!(typed(|session| session.input.device_gone(0)), "a");
+        // What another key or another keyboard does.
+        assert_eq!(typed(|session| session.input.device_gone(1)), "aa");
+        let other = |session: &mut Session| {
+            let a = press(29, 0, 'a');
+            deliver_key(
+                session,
+                Key {
+                    device: 1,
+                    down: false,
+                    ..a
+                },
+            );
+        };
+        assert_eq!(typed(other), "aa");
+        assert_eq!(typed(|session| deliver_key(session, SPACE)), "a ");
+        // Control let go before the letter: a shortcut types nothing later.
+        let mut session = Session::new();
+        deliver_key(&mut session, press(50, CTRL, '\0'));
+        deliver_key(&mut session, held(press(50, 0, 'v')));
+        assert_eq!(session.field.text(), "");
+        for key in [press(50, CTRL, '\0'), held(press(50, 0, 'v'))] {
+            let _ = session.input.request_key(session.connection, key, 0);
+        }
+        deliver(&mut session);
+        session.draw();
+        deliver(&mut session);
+        assert_eq!(session.field.text(), "");
     }
 
     #[test]
