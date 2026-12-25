@@ -22,6 +22,7 @@ import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.ExtractedText;
@@ -125,7 +126,8 @@ public class GpuiActivity extends NativeActivity {
         // NativeActivity asks for RGB_565, an opaque window: the system would
         // ignore the alpha GPUI draws, and a video surface behind the window
         // (GpuiVideoLayer) would never show. Before the window is attached, so
-        // its surface is made once, in this format.
+        // its surface is made once, in this format; onWindowAttributesChanged
+        // keeps it.
         getWindow().setFormat(PixelFormat.TRANSLUCENT);
         inputView = new GpuiInputView(this);
         inputView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
@@ -369,6 +371,32 @@ public class GpuiActivity extends NativeActivity {
     }
 
     // --- Video surfaces (GpuiVideoLayer, video_surface.rs) -------------------
+
+    /**
+     * Keeps the window's format one with alpha, whoever changes the window.
+     *
+     * <p>Asking once in {@code onCreate} is not enough. When a window whose
+     * surface the app takes is attached, ViewRootImpl sets the format back to the
+     * window's default, which is opaque under an opaque window background. Its
+     * own copy of the attributes is older, so nothing shows until the next time
+     * anything pushes the window's: any flag, or a resume on Android 9 and 10.
+     * Every change the framework makes to a window's attributes comes through
+     * here with the attributes themselves, before they are pushed.</p>
+     */
+    @Override
+    public void onWindowAttributesChanged(WindowManager.LayoutParams params) {
+        if (!PixelFormat.formatHasAlpha(params.format)) {
+            params.format = PixelFormat.TRANSLUCENT;
+        }
+        super.onWindowAttributesChanged(params);
+    }
+
+    /** The reset above also makes the window forget that a format was asked for: ask again. */
+    @Override
+    public void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        getWindow().setFormat(PixelFormat.TRANSLUCENT);
+    }
 
     /** Holds the video surface behind the window. UI thread only; made on first use. */
     private GpuiVideoLayer videoLayer;

@@ -154,17 +154,23 @@ written against the pinned `gpui`, not taken from a later toolkit commit.
 For video composed behind GPUI's window (`shells/photon/android/README.md`, "The video surface"). Not
 proven on a device yet.
 
-26. **The window format has alpha** (`GpuiActivity.onCreate`). `NativeActivity` asks for RGB_565, and
-   the system then composes the window as opaque. `TRANSLUCENT` is asked for before the window has a
-   surface, for every host: changing it later would make the surface again. An opaque GPUI window looks
-   as before, since its frames start from opaque black; the system blends one more layer.
+26. **The window format has alpha, and keeps it** (`GpuiActivity.{onCreate, onAttachedToWindow,
+   onWindowAttributesChanged}`). `NativeActivity` asks for RGB_565, and the system then composes the
+   window as opaque. `TRANSLUCENT` is asked for before the window has a surface, for every host:
+   changing it later would make the surface again. `ViewRootImpl` undoes that when it attaches a window
+   whose surface is taken (`setFormat(UNKNOWN)`, the window's default, opaque here), which shows at the
+   next push of the window's attributes: any window flag, or a resume on Android 9 and 10. Every such
+   change goes through `onWindowAttributesChanged`, which puts the alpha back first. An opaque GPUI
+   window looks as before, since its frames start from opaque black; the system blends one more layer.
 27. **`WindowBackgroundAppearance` is honoured** (`src/android/window.rs`). `set_background_appearance`
    did nothing and `background_appearance` always said opaque. Anything but `Opaque` now starts each
    frame from transparent; there is no blur. A renderer recovered on a new surface is told again, since
-   the setting does not reach a parked one. `gpui_wgpu` needs no change: of the alpha modes it prefers
-   for a transparent window, Android's Vulkan offers `Inherit`, and its blending leaves premultiplied
-   colour in the buffer in that mode, which is what the system expects. As on every platform, GPUI draws
-   text in a transparent window without subpixel antialiasing.
+   the setting does not reach a parked one. A host may change it with any frame.
+   Only the clear colour changes then: Android's Vulkan offers one alpha mode, `Inherit`, which
+   `gpui_wgpu` picks for both, and its GLES backend reports only `Opaque`, so nothing is configured
+   again. `gpui_wgpu` needs no change: in `Inherit` its blending leaves premultiplied colour in the
+   buffer, which is what the system expects. As on every platform, GPUI draws text in a transparent
+   window without subpixel antialiasing.
 28. **An empty scene is drawn in a transparent window** (`event_stages::skips_scene`, tested;
    `AndroidWindow::draw`). Skipping it would leave the last UI on the video.
 29. **Video views** (`GpuiVideoLayer.java`, `GpuiActivity.gpuiVideo{Place,Hide,Remove}`,
