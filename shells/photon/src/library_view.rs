@@ -590,9 +590,10 @@ pub(super) fn tile_keys(
     }
 }
 
-/// Whether a pointer can hover the tiles (macOS's desktop form): only then are a tile's Play and
-/// empty heart drawn at rest, invisible until hovered. A touch or TV form (iOS, iPadOS, tvOS, Couch
-/// mode) draws them only on the focused tile, so a tap on a bare cover never lands on one unseen.
+/// Whether a pointer can hover the tiles (the desktop forms, Couch mode in a window too): only then
+/// are a tile's Play and empty heart drawn at rest, invisible until hovered. A touch or TV form
+/// (iOS, iPadOS, tvOS, Android) draws them only on the focused tile, so a tap on a bare cover never
+/// lands on one unseen.
 pub(super) fn hover_capable(ui: &Ui) -> bool {
     ui.form.is_desktop()
 }
