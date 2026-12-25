@@ -16,13 +16,16 @@ any depth, count too. A header that is found by name only may be one too many, n
 `check` fails when the committed file is not what these sources give. Without a log it takes the files
 that the committed file names; with one it also fails when a compiled file is missing there.
 
-Not found this way: code that was copied without any comment.
+Not found this way: code that was copied without any comment, or with one that has neither the holder nor
+the terms. COPIED has the known ones of the second kind.
 
 The Rust plugin has its own list, THIRD-PARTY-NOTICES-gst-plugin-rtp.txt: its crates, from cargo-about,
 and the standard library of the compiler that built it, RUST-STD-NOTICES.txt beside the file above. `rust`
 compares that list with the built library. Its strings (panic messages keep the paths of the sources) name
-the compiler's commit, crates of the plugin and crates inside the standard library, and it fails when the
-list is for another commit or lacks one of them. A library that names none of one kind fails too.
+the compiler's commit, crates of the plugin, from crates.io and from git, and crates inside the standard
+library. It fails when the list is for another commit, lacks one of them or does not have the whole of
+RUST-STD-NOTICES.txt, when the library names none of one kind, and on a path to a crate in a form it does
+not know.
 
 Standard library only, no network access.
 """
@@ -41,6 +44,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 TABLE = REPO_ROOT / "docs" / "licenses" / "gstreamer-linux-runtime.tsv"
 TEXTS = REPO_ROOT / "packaging" / "licenses" / "gstreamer-linux"
 NOTICES = TEXTS / "SOURCE-NOTICES.txt"
+RUST_STD_NOTICES = TEXTS / "RUST-STD-NOTICES.txt"
 
 # Files that look like they carry a notice, or are only found by name, and why they do not count.
 LEFT_OUT = {
@@ -72,6 +76,26 @@ POINTED_TO = [
         " https://github.com/xtensor-stack/xsimd/blob/c8d69510cce459ab5d55b950d3a6d4f997d3c70f/LICENSE",
         None,
         "xsimd-LICENSE",
+    ),
+]
+# Code whose comment only says where it was taken from: the file, those words, the title of the notice, and
+# the file with the text. The other comments of this kind name LGPL code, a specification, or constants.
+COPIED = [
+    (
+        "gst-plugins-base",
+        "ext/opus/gstopuscommon.c",
+        "Taken from opus_multistream_encoder.c",
+        "The channel map in gstopuscommon.c is from opus_multistream_encoder.c of Opus. From:"
+        " https://github.com/xiph/opus/blob/v1.6.1/src/opus_multistream_encoder.c",
+        "opus-BSD-2-Clause",
+    ),
+    (
+        "gst-plugins-bad",
+        "sys/va/gstvajpegdec.c",
+        "taken from MediaSDK",
+        "The formats in gstvajpegdec.c, 'taken from MediaSDK', are from the Intel Media SDK. From:"
+        " https://github.com/Intel-Media-SDK/MediaSDK/blob/intel-mediasdk-23.2.2/LICENSE",
+        "mediasdk-LICENSE",
     ),
 ]
 SOURCE_SUFFIXES = (".c", ".cpp", ".h", ".hpp", ".inc", ".orc", ".y", ".l", ".y.in", ".LICENSE")
@@ -218,8 +242,9 @@ def compose(files: set[tuple[str, str]], sources: Files) -> str:
         "",
         "These notices are in source files that are compiled into the libraries and plugins of this package,",
         "or included by them, and in none of the licence files beside this one. They are copied from the",
-        "files named, without comment marks. Each package's own licence is in <package>-COPYING, and that of",
-        "the usrsctp code in the sctp plugin also in usrsctp-LICENSE.md.",
+        "files named, without comment marks, or, where a file has only a pointer, from the place named. Each",
+        "package's own licence is in <package>-COPYING, and that of the usrsctp code in the sctp plugin also",
+        "in usrsctp-LICENSE.md.",
         "",
         "Written by scripts/release/gstreamer_linux_notices.py from:",
     ]
@@ -240,6 +265,13 @@ def compose(files: set[tuple[str, str]], sources: Files) -> str:
         for whose, names in holders.items():
             out += ([whose] if whose else []) + ["  Files:"] + [f"    {name}" for name in names] + [""]
         out += ["-" * 40, terms]
+    for package, path, words, title, name in COPIED:
+        if (package, path) not in files:
+            continue
+        if words not in sources[package][path]:
+            raise SystemExit(f"ERROR: {package}/{path} no longer says '{words}': see COPIED")
+        text = (TEXTS / name).read_text(encoding="utf-8")
+        out += ["", RULE, title, "  Files:", f"    {package}/{path}", "", "-" * 40, text.strip("\n")]
     for title, package, name in POINTED_TO:
         text = sources[package][name] if package else (TEXTS / name).read_text(encoding="utf-8")
         out += ["", RULE, title + (f". From: {package}/{name}" if package else ""), "", text.strip("\n")]
@@ -263,10 +295,27 @@ RUSTC_RE = re.compile(rb"/rustc/([0-9a-f]{40})/")
 STD_CRATE_RE = re.compile(rb"/(?:(?:cargo|rust)/deps|cargo/registry/[0-9a-f]{16})/" + CRATE)
 OWN_CRATE_RE = re.compile(rb"registry/src/[A-Za-z0-9._-]+/" + CRATE)
 GIT_CRATE_RE = re.compile(rb"git/checkouts/[A-Za-z0-9._-]+/[0-9a-f]+/((?:[A-Za-z0-9_-]+/)+?)src/")
+# Any path to a crate, to find the forms that the lines above do not know.
+ANY_CRATE_RE = re.compile(rb"(?<=/)" + CRATE)
+ANY_GIT_RE = re.compile(rb"git/checkouts/")
 # How the list names them.
 LISTED_RUST_RE = re.compile(r"^Rust standard library: \S+ \(commit ([0-9a-f]{40})\)$", re.M)
 LISTED_STD_RE = re.compile(r"^  \* rust-std-deps \S+: the crate (\S+) (\S+), inside the Rust standard library$", re.M)
 LISTED_CRATE_RE = re.compile(r"^  - (\S+) (\S+)(?: <[^>]+>)?$", re.M)
+
+
+def unknown_paths(library: bytes) -> list[str]:
+    """The paths to a crate that are in none of the known forms."""
+    ends = {m.end() for known in (STD_CRATE_RE, OWN_CRATE_RE) for m in known.finditer(library)}
+    starts = {m.start() for m in GIT_CRATE_RE.finditer(library)}
+    unknown = [m for m in ANY_CRATE_RE.finditer(library) if m.end() not in ends]
+    unknown += [m for m in ANY_GIT_RE.finditer(library) if m.start() not in starts]
+    paths = set()
+    for match in unknown:
+        before = re.search(rb"[!-~]*$", library[max(0, match.start() - 60) : match.start()])[0]
+        after = re.match(rb"[!-~]*", library[match.end() : match.end() + 60])[0]
+        paths.add((before + match[0] + after).decode())
+    return sorted(paths)
 
 
 def rust_problems(library: bytes, listed: str) -> tuple[list[str], str]:
@@ -295,6 +344,10 @@ def rust_problems(library: bytes, listed: str) -> tuple[list[str], str]:
     if not inside:
         # It has the backtrace code at least. More likely the paths have a new form.
         problems.append("the library names no crate inside its standard library, so those cannot be compared")
+    if not from_git:
+        problems.append("the library names no crate from git, so those cannot be compared")
+    for path in unknown_paths(library):
+        problems.append(f"the library has a path to a crate in a form that this script does not know: {path}")
     for crate, version in sorted(inside - set(LISTED_STD_RE.findall(listed))):
         problems.append(f"the library has {crate} {version} in its Rust standard library, which the list lacks")
     for crate, version in sorted(own - listed_crates):
@@ -309,7 +362,10 @@ def rust_problems(library: bytes, listed: str) -> tuple[list[str], str]:
 
 
 def check_rust(library: Path, listed: Path) -> int:
-    problems, compared = rust_problems(library.read_bytes(), listed.read_text(encoding="utf-8"))
+    text = listed.read_text(encoding="utf-8")
+    problems, compared = rust_problems(library.read_bytes(), text)
+    if RUST_STD_NOTICES.read_text(encoding="utf-8") not in text:
+        problems.append(f"it does not have the whole of {RUST_STD_NOTICES.name}")
     print(f"    {library.name}: {compared}")
     for problem in problems:
         print(f"ERROR: {listed.name}: {problem}", file=sys.stderr)

@@ -1,10 +1,10 @@
 ================================================================================
-The Rust standard library inside the plugin
+The Rust standard library inside the app and the plugin
 
-The compiler that builds the plugin links its standard library in, with the crates that are inside that.
-They are in no list of the plugin's own crates. Some of what is named here may not be in the library:
-the linker leaves out what is not used. All of it is used under the MIT licence where there is a choice,
-adler2 under 0BSD.
+The compiler that builds the app and the plugin links its standard library into both, with the crates that
+are inside that. They are in no list of the app's or the plugin's own crates. Some of what is named here may
+not be in them: the linker leaves out what is not used. All of it is used under the MIT licence where there
+is a choice, adler2 under 0BSD.
 
 Rust standard library: 1.100.1 (commit 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf)
 
@@ -690,6 +690,7 @@ Holders named only in a source file, or by the project the code is from. The MIT
 
   * rust-std 1.100.1 (MIT or Apache-2.0): library/core/src/slice/memchr.rs, from rust-memchr: Copyright 2015 Andrew Gallant, bluss and Nicolas Koch
   * rust-std 1.100.1 (MIT or Apache-2.0): library/std/src/sync/mpmc/, from crossbeam-channel: Copyright (c) 2019 The Crossbeam Project Developers
+  * rust-std 1.100.1 (MIT or Apache-2.0): library/backtrace/, from backtrace-rs: 2014 Alex Crichton, as the repository's REUSE.toml says
   * rust-std 1.100.1 (MIT): libm's cbrt.rs, from CORE-MATH: Copyright (c) 2021-2022 Alexei Sibidanov.
   * rust-std 1.100.1 (MIT): libm's generic/ceil.rs, floor.rs, fma.rs, fma_wide.rs, rint.rs, sqrt.rs and trunc.rs, from musl: Copyright © 2005-2020 Rich Felker, et al.
   * rust-std-deps 1.100.1 (MIT or Apache-2.0): gimli-0.34.0/src/constants.rs: Copyright 2016 The rust-dwarf Developers
