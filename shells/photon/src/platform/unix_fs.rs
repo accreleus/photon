@@ -204,8 +204,10 @@ pub fn rename_reserving(from: &Path, to: &Path) -> io::Result<()> {
 /// modes). The portable ones stay with `storage`'s own tests.
 #[cfg(test)]
 mod tests {
+    #[cfg(not(target_os = "android"))]
     use std::ffi::CString;
     use std::fs;
+    #[cfg(not(target_os = "android"))]
     use std::os::unix::ffi::OsStrExt as _;
     use std::path::{Path, PathBuf};
 
@@ -321,6 +323,8 @@ mod tests {
     }
 
     /// A FIFO at the list's name does not block the launch: the read returns an error at once.
+    /// Not on Android, whose policy (SELinux) lets neither an app nor `adb shell` make a FIFO.
+    #[cfg(not(target_os = "android"))]
     #[test]
     fn a_fifo_at_the_list_does_not_block() {
         let dir = scratch();
@@ -365,7 +369,9 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    /// Another user's directory is refused, and its mode left alone.
+    /// Another user's directory is refused, and its mode left alone. Not on Android, which has no
+    /// `/usr/share`.
+    #[cfg(not(target_os = "android"))]
     #[test]
     fn another_users_directory_is_refused() {
         // SAFETY: `geteuid` has no preconditions.
@@ -398,6 +404,8 @@ mod tests {
     /// `launch_link::read_launcher_file`: a named pipe, a device and a directory are refused at
     /// once (opening the pipe would wait for a writer), by their own names or through a link, and
     /// so is a link to nothing. All with the one error.
+    /// Not on Android, where no FIFO can be made.
+    #[cfg(not(target_os = "android"))]
     #[test]
     fn a_launcher_file_that_is_no_file_is_refused_without_waiting() {
         use crate::launch_link::{read_launcher_file, LinkError};
@@ -430,7 +438,9 @@ mod tests {
     }
 
     /// What decides is the file that was opened, whatever its name leads to a moment later: with a
-    /// launcher file and a named pipe taking turns at one name, every read is answered at once.
+    /// launcher file and a named pipe taking turns at one name, every read is answered at once. Not
+    /// on Android, where no FIFO can be made.
+    #[cfg(not(target_os = "android"))]
     #[test]
     fn a_launcher_file_is_judged_once_it_is_open() {
         use crate::launch_link::{read_launcher_file, LaunchRequest, LinkError};
