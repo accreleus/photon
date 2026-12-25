@@ -221,7 +221,7 @@ pub fn connected_gamepads() -> usize {
 
 // --- secure storage -----------------------------------------------------------------------------
 
-pub use super::android_vault::{Keystore, KeystoreVault as SecureVault};
+pub use super::android_vault::{Keystore, KeystoreVault as SecureVault, Look};
 /// What [`Keystore::open`] answers in, for the host that implements it.
 pub use zeroize::Zeroizing;
 
