@@ -212,6 +212,19 @@ impl Startup {
     }
 }
 
+/// How many events one [`drain`] reads at most, so that a flood of them cannot
+/// hold the event loop.
+pub const DRAIN_AT_MOST: usize = 64;
+
+/// Calls `poll` until it answers that nothing came.
+pub fn drain(mut poll: impl FnMut() -> bool) {
+    for _ in 0..DRAIN_AT_MOST {
+        if !poll() {
+            return;
+        }
+    }
+}
+
 /// Records a main-thread wake before its pipe notification is sent.
 pub(crate) fn mark_main_thread_wake_pending(pending: &AtomicBool) {
     pending.store(true, Ordering::Release);
@@ -241,7 +254,7 @@ mod tests {
     use super::{Activity, ActivityEvent, ActivityQueue, Startup};
 
     use super::SoftwareKeyboard;
-    use super::{active_state_changed, mark_main_thread_wake_pending, restore_taken_value};
+    use super::{active_state_changed, drain, mark_main_thread_wake_pending, restore_taken_value};
 
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Instant;
@@ -260,6 +273,26 @@ mod tests {
         assert_eq!(keyboard.gone(), Some(at(2)));
         keyboard.reported(true, at(10));
         assert_eq!(keyboard.gone(), None, "up again");
+    }
+
+    #[test]
+    fn a_drain_ends_when_nothing_came_and_is_bounded() {
+        let mut waiting = 3;
+        let mut polls = 0;
+        drain(|| {
+            polls += 1;
+            let came = waiting > 0;
+            waiting -= i32::from(came);
+            came
+        });
+        assert_eq!((waiting, polls), (0, 4));
+
+        let mut polls = 0;
+        drain(|| {
+            polls += 1;
+            true
+        });
+        assert_eq!(polls, super::DRAIN_AT_MOST);
     }
 
     #[test]
