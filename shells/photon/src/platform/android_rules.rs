@@ -87,7 +87,8 @@ mod tests {
 
     #[test]
     fn test_hooks_are_not_read_from_a_link_or_the_recent_apps() {
-        // What `am start -n` sends: MAIN, and FLAG_ACTIVITY_NEW_TASK.
+        // What `am start -a android.intent.action.MAIN` sends, with FLAG_ACTIVITY_NEW_TASK. Without
+        // `-a` there is no action, and the hooks are not read.
         let script = LaunchIntent {
             action: Some(ACTION_MAIN.to_owned()),
             flags: 0x1000_0000,

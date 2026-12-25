@@ -184,6 +184,7 @@ three sections on Android 9 too.
 | Home or lock for 10 s in a session (walk 1.1, 2.1) | the loader and then the session, one rejoin, nothing ended |
 | The same for 130 s (walk 1.3, 2.2) | the could-not-rejoin card |
 | Home while a launch is on its way (walk 1.5) | the launch is ended |
+| Home or lock before the first frame of a launch (walk 1.9) | the app is there on the return, never a blank window |
 | The notification shade, a dialog (walk 2.3 to 2.5) | the session goes on and is drawn; what is held is let go |
 | A minute off screen (walk 1.8) | near no CPU; the display sleeps as usual |
 | Rotation, lost surfaces, the video probe (walk 3.1 to 3.3) | the picture and the text come back |
