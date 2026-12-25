@@ -1,6 +1,6 @@
 # /play browser parity run: 2026-12-17 (lab slot, UTC 2026-12-16 19:44–19:52)
 
-> **Note:** this run predates #176, #193 and #195. Where each finding below went: 1, WebGL2: #185 (the sticky classic fallback part is fixed in #193); 2, frame rate: #184, where the host sends below the launched fps and React matches /play, with the gate re-run pending; 3, play time: fixed in #193; 4, game page: #186; 5, pointer lock: #197, still open (#176 only routes a lock the browser has already dropped); 6, `webgpu` flag: fixed in #193; 7, full screen on launch: #189; 8, visual: #187. Adaptive playout (#195) was not in this build.
+> **Note:** this run predates #176, #193 and #195. Where each finding below went: 1, WebGL2: #185 (the sticky classic fallback part is fixed in #193); 2, frame rate: #184, where the host sends below the launched fps and React matches /play, with the gate re-run pending; 3, play time: fixed in #193; 4, game page: #186; 5, pointer lock: fixed for #197, not re-run in a browser yet (#176 only routes a lock the browser has already dropped); 6, `webgpu` flag: fixed in #193; 7, full screen on launch: a reload rejoin no longer asks (#189); 8, visual: fixed for #187, visual check pending. Adaptive playout (#195) was not in this build.
 
 Photon /play unit 2. Run against the lab server, signed in with the temp account, in a headed
 Chrome driven over Chrome DevTools MCP on the Mac. One app was launched: Quasar Benchapp, pinned to
