@@ -101,10 +101,11 @@ fn overwrite(env: &mut Env<'_>, array: &JByteArray<'_>) {
     }
 }
 
-/// `error` for a message: the pending exception's class when there is one, which is cleared.
-fn failed(env: &mut Env<'_>, error: jni::errors::Error) -> String {
+/// What a failed call says: the pending exception's class when there is one, which is cleared. The
+/// `jni` crate's own error is not repeated, since it can carry an exception's message.
+fn failed(env: &mut Env<'_>, _: jni::errors::Error) -> String {
     let Some(thrown) = env.exception_occurred() else {
-        return format!("the call into Java failed: {error}");
+        return "the call into Java failed".to_owned();
     };
     env.exception_clear();
     let name = env
