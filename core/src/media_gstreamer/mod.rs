@@ -2426,6 +2426,10 @@ impl MediaCandidate for GstreamerCandidate {
                     .send_input_json(json)
                     .map_err(|error| CandidateFailure::Media(error.to_string()))
             }
+            // Over WebTransport the audio has no connection of its own to restart: what is wrong with
+            // it (its codec) a restart would not change.
+            #[cfg(all(target_os = "macos", feature = "webtransport"))]
+            CandidateCommand::RestartIce(PeerConnection::Audio) if self.wt.is_some() => Ok(()),
             CandidateCommand::RestartIce(peer) => {
                 let peer_id = match peer {
                     PeerConnection::Video => PeerConnectionId::Video,
