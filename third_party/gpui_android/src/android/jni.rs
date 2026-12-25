@@ -1882,8 +1882,10 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSendKey(
         code: key_code,
         down: down != 0,
         meta,
+        // Negative: a dead key's accent.
+        unicode: unicode.max(0).unsigned_abs(),
     };
-    match key_request(key, unicode) {
+    match key_request(key) {
         Some(request) => request_text(connection, request),
         None => u8::from(crate::TEXT_INPUT.lock().is_open(connection)),
     }
