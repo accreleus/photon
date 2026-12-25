@@ -2403,6 +2403,11 @@ impl AppModel {
     fn install(&mut self, runtime: Rc<dyn Runtime>) {
         self.drop_runtime();
         self.edits += 1;
+        // Asked again for every server: a device may claim different decoders for this one.
+        self.can_play = quasar_client_core::player::can_start_sessions(
+            self.runtimes.media_engine(),
+            self.device.decoders().known_codecs(),
+        );
         if let Some(wake) = &self.wake {
             runtime.set_wake(wake.clone());
         }

@@ -2681,7 +2681,6 @@ fn the_fixture_control_plane_signs_in_and_loads_the_library() {
 
 /// A library loaded with one app, on a rig built `playing_with` these.
 fn library_on(engine: bool, decoders: Decoders) -> (Rig, crate::screens::Library) {
-    use quasar_client_core::player::{LibraryItem, LibraryItemKind, LibraryState};
     let store = Store::new();
     let mut rig = Rig::playing_with(
         &store,
@@ -2690,6 +2689,12 @@ fn library_on(engine: bool, decoders: Decoders) -> (Rig, crate::screens::Library
         decoders,
     );
     rig.add(A);
+    library_in(rig)
+}
+
+/// `rig`, signed in to its first server, on a library of one game.
+fn library_in(mut rig: Rig) -> (Rig, crate::screens::Library) {
+    use quasar_client_core::player::{LibraryItem, LibraryItemKind, LibraryState};
     let runtime = rig.runtime(0);
     let mut state = signed_in();
     state.library = LibraryState::Ready {
@@ -2764,6 +2769,34 @@ fn launch_is_offered_only_by_a_build_that_can_play() {
         .borrow()
         .iter()
         .any(|action| action.starts_with("Launch")));
+}
+
+/// Whether Play is offered is asked for each server, not once at start: the device may claim
+/// different decoders for the server it then connects to.
+#[test]
+fn launch_follows_what_the_device_decodes_for_each_server() {
+    for (at_start, for_the_server) in [
+        (Decoders::VideoToolbox, Decoders::Nothing),
+        (Decoders::Nothing, Decoders::VideoToolbox),
+    ] {
+        let store = Store::new();
+        let reviewer = TableReviewer::default().offering(A, 1);
+        let mut rig = Rig::playing_with(&store, reviewer, true, at_start);
+        rig.device.decoders.set(for_the_server);
+        rig.add(A);
+        let (rig, library) = library_in(rig);
+        let can_play = for_the_server == Decoders::VideoToolbox;
+        assert_eq!(library.can_launch, can_play);
+        let actions = rig.model.runtime_actions().expect("a runtime");
+        (actions.launch)(uuid::Uuid::from_u128(7));
+        let launched = rig
+            .runtime(0)
+            .dispatched
+            .borrow()
+            .iter()
+            .any(|action| action.starts_with("Launch"));
+        assert_eq!(launched, can_play);
+    }
 }
 
 // --- the signed-in frame -------------------------------------------------------------------------
