@@ -363,18 +363,29 @@ pub fn pressable(
         }
         if let Some(click) = press.as_ref().map(Rc::clone) {
             item = match policy.pointer {
-                PointerPolicy::Click => item.on_click(move |_, window, cx| click(window, cx)),
-                PointerPolicy::ClickStopPropagation => item.on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    click(window, cx);
+                // GPUI also makes a click of Enter or Space being released on the focused element:
+                // not a pointer's, and the key's press has already been taken below.
+                PointerPolicy::Click => item.on_click(move |event, window, cx| {
+                    if !event.is_keyboard() {
+                        click(window, cx);
+                    }
                 }),
-                PointerPolicy::HoverClickStopPropagation => item.on_click(move |_, window, cx| {
-                    if FINGER.get() {
+                PointerPolicy::ClickStopPropagation => item.on_click(move |event, window, cx| {
+                    if event.is_keyboard() {
                         return;
                     }
                     cx.stop_propagation();
                     click(window, cx);
                 }),
+                PointerPolicy::HoverClickStopPropagation => {
+                    item.on_click(move |event, window, cx| {
+                        if event.is_keyboard() || FINGER.get() {
+                            return;
+                        }
+                        cx.stop_propagation();
+                        click(window, cx);
+                    })
+                }
                 PointerPolicy::MouseDownStopPropagation => {
                     item.on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
                         click(window, cx);
@@ -394,6 +405,9 @@ pub fn pressable(
             item = item.track_focus_element(&handle).on_key_down(
                 move |event: &gpui::KeyDownEvent, window, cx| {
                     let modifiers = &event.keystroke.modifiers;
+                    // A press is the key going down, not its repeats: focus can move under a key
+                    // still held (a tile's Enter opens the game's page with focus on Play, #186).
+                    let press = key_press.as_ref().filter(|_| !event.is_held);
                     match event.keystroke.key.as_str() {
                         "enter"
                             if enter == EnterPolicy::PlainOnly
@@ -402,12 +416,12 @@ pub fn pressable(
                             return;
                         }
                         "enter" => {
-                            if let Some(press) = &key_press {
+                            if let Some(press) = press {
                                 press(window, cx);
                             }
                         }
                         "space" if space_activates => {
-                            if let Some(press) = &key_press {
+                            if let Some(press) = press {
                                 press(window, cx);
                             }
                         }

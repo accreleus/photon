@@ -96,6 +96,38 @@ fn press_key(cx: &mut HeadlessAppContext, w: AnyWindowHandle, keys: &str) -> boo
     consumed
 }
 
+/// `key` repeated by the system: held since before the focused control had the focus.
+fn repeat_key(cx: &mut HeadlessAppContext, w: AnyWindowHandle, key: &str) {
+    dispatch(
+        cx,
+        w,
+        PlatformInput::KeyDown(KeyDownEvent {
+            keystroke: Keystroke::parse(key).expect("keystroke"),
+            is_held: true,
+            prefer_character_input: false,
+        }),
+    );
+}
+
+fn release_key(cx: &mut HeadlessAppContext, w: AnyWindowHandle, key: &str) {
+    dispatch(
+        cx,
+        w,
+        PlatformInput::KeyUp(gpui::KeyUpEvent {
+            keystroke: Keystroke::parse(key).expect("keystroke"),
+        }),
+    );
+}
+
+fn dispatch(cx: &mut HeadlessAppContext, w: AnyWindowHandle, event: PlatformInput) {
+    cx.update_window(w, |_, window, app| {
+        window.dispatch_event(event, app);
+    })
+    .expect("dispatch event");
+    cx.run_until_parked();
+    draw(cx, w);
+}
+
 fn mouse_down(cx: &mut HeadlessAppContext, w: AnyWindowHandle, x: f32, y: f32) {
     cx.update_window(w, |_, window, app| {
         window.dispatch_event(
@@ -195,6 +227,19 @@ fn enter_any_vs_plain_only() {
     assert_eq!(any_hits.get(), 2, "EnterPolicy::Any fires on cmd-enter");
     press_key(&mut cx, win, "ctrl-enter");
     assert_eq!(any_hits.get(), 3, "EnterPolicy::Any fires on ctrl-enter");
+
+    // Only the key going down is a press: neither its release nor the repeats of one still held.
+    for key in ["enter", "space"] {
+        any_hits.set(2);
+        press_key(&mut cx, win, key);
+        release_key(&mut cx, win, key);
+        assert_eq!(any_hits.get(), 3, "{key} down and up is one press");
+        for _ in 0..3 {
+            repeat_key(&mut cx, win, key);
+        }
+        release_key(&mut cx, win, key);
+        assert_eq!(any_hits.get(), 3, "a held {key} is no press");
+    }
 
     focus_id(&mut cx, win, "btn.plain");
     press_key(&mut cx, win, "enter");
