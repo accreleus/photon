@@ -6,9 +6,7 @@
 # GPUI needs no GTK, so the plain freedesktop runtime is enough: 26.08 carries GStreamer 1.28
 # with webrtcbin, nice, dtls, srtp, sctp, opus, pulse, pipewire and va (vah264dec, vah265dec).
 # The app bundles no GStreamer, so its version is the runtime's, not the macOS release lock's, and
-# `flatpak update` moves it with no new Photon build. The freedesktop-sdk 26.08.6 tag pins GStreamer
-# 1.28.6 and libnice 0.1.23 (elements/include/gstreamer-source.yml and elements/components/
-# libnice.bst there, read 2026-12-25). `photon-flatpak.sh preflight` prints what is installed.
+# `flatpak update` moves it with no new Photon build. `photon-flatpak.sh preflight` prints it.
 # Hardware decode comes from the runtime's GL and VAAPI extensions (Mesa and Intel's iHD, installed
 # automatically to match the host), and nvcodec from GL.nvidia-* when the host has the NVIDIA
 # driver. The GPUI shell's Wayland present tail takes only VA, on the compositor's GPU (core's
