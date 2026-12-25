@@ -90,7 +90,7 @@ mod tests {
     use gst::glib;
     use gst::subclass::prelude::*;
     use std::sync::atomic::AtomicUsize;
-    use std::time::{Duration, Instant};
+    use std::time::{Duration, Instant}; // std-clock: native-only tests of the GStreamer device watch
 
     /// A device provider whose `start` returns once the test sets `RELEASED`, or after `$most` ms,
     /// and then succeeds or fails. It counts its starts and stops.
