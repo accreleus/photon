@@ -530,8 +530,9 @@ impl Render for AndroidView {
             .take_focus()
             .filter(|target| view::touch_takes_focus(target, window))
         {
+            // Now, so that the frame that shows the target has its focus.
             let handle = view::focus_handle(&self.focus, target, cx);
-            window.defer(cx, move |window, cx| window.focus(&handle, cx));
+            window.focus(&handle, cx);
         }
         self.keyboards.follow(
             &screen,

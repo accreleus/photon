@@ -10,6 +10,7 @@
 
 use std::collections::VecDeque;
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The software keyboard a text field asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -168,7 +169,11 @@ pub struct Key {
 }
 
 // `android.view.KeyEvent`.
+const KEYCODE_BACK: i32 = 4;
 const KEYCODE_ENTER: i32 = 66;
+const KEYCODE_ESCAPE: i32 = 111;
+const KEYCODE_NUMPAD_ENTER: i32 = 160;
+const KEYCODE_TAB: i32 = 61;
 const KEYCODE_DEL: i32 = 67;
 const KEYCODE_FORWARD_DEL: i32 = 112;
 const META_ALT_ON: i32 = 0x02;
@@ -292,7 +297,8 @@ fn distance(from: usize, to: usize) -> i64 {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Place {
     Selection,
-    /// Over the composing text, wherever the cursor is now.
+    /// Over the composing text, wherever the cursor is now; without one, over the
+    /// selection.
     Composition,
     Near(Near),
 }
@@ -367,6 +373,8 @@ pub enum ImeEvent {
         start: usize,
         end: usize,
     },
+    /// The same, and where that is, is not known.
+    RegionSomewhere,
     /// Delete `before`, which ends `left` units before the selection, and
     /// `after`, which starts `right` units after it. What lies between, the
     /// selection included, stays.
@@ -383,6 +391,20 @@ pub enum ImeEvent {
         reach: Reach,
     },
     Key(Key),
+}
+
+/// The composing text, in the field as it is now. Every edit says what it is after
+/// that ([`field_edits`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Word {
+    /// There is none.
+    #[default]
+    None,
+    /// It is there.
+    At(Range<usize>),
+    /// There is one by the input method's account, and its place is not known. What
+    /// is composed or committed for it goes nowhere.
+    Somewhere,
 }
 
 /// What of a field shows that something other than the input method changed it.
@@ -441,8 +463,9 @@ pub struct Opened {
 /// The view is only good for as long as nothing else changes the field. When
 /// something moves its selection, the open connection goes on *blind*, without a
 /// view and with no edit by position, until the input method has opened another.
-/// When something changes its text, the connection ends there, and what is queued
-/// with it. The input method starts over with the text as it is.
+/// When something changes its text, the input method's view is out of date: the
+/// connection ends there, and what is queued with it. A key the window was given
+/// is no such thing ([`hand_on`]).
 pub struct TextInput<F> {
     keyboard: Option<KeyboardType>,
     opened: i64,
@@ -451,15 +474,17 @@ pub struct TextInput<F> {
     view: Vec<u16>,
     selection: Range<usize>,
     composing: Option<Range<usize>>,
-    /// The field may hold composing text of a view that is gone.
-    unfinished: bool,
-    /// Where in the field the composing text is, as of the last edit delivered.
-    placed: Option<Range<usize>>,
+    /// As of the last edit delivered.
+    word: Word,
     queue: VecDeque<(i64, ImeEvent)>,
     /// The field being edited and how it was left, once it has been drawn.
     field: Option<F>,
     state: Option<FieldState>,
     changing: Option<Changing>,
+    /// A key changed the field, and the input method was composing nothing. It is
+    /// given another connection with the next frame, or after the word that it has
+    /// begun by then.
+    stale: bool,
     restart: bool,
 }
 
@@ -488,12 +513,12 @@ impl<F> TextInput<F> {
             view: Vec::new(),
             selection: 0..0,
             composing: None,
-            unfinished: false,
-            placed: None,
+            word: Word::None,
             queue: VecDeque::new(),
             field: None,
             state: None,
             changing: None,
+            stale: false,
             restart: false,
         }
     }
@@ -505,15 +530,15 @@ impl<F: Copy + PartialEq> TextInput<F> {
     /// ([`TextInput::drawn`]); no edit is delivered before that.
     pub fn focus(&mut self, keyboard: Option<KeyboardType>) {
         self.keyboard = keyboard;
+        self.stale = false;
         self.go_blind();
         if keyboard.is_none() {
             self.live = false;
-            self.unfinished = false;
             self.queue.clear();
             self.field = None;
             self.state = None;
             self.changing = None;
-            self.placed = None;
+            self.word = Word::None;
             self.restart = false;
             return;
         }
@@ -541,7 +566,7 @@ impl<F: Copy + PartialEq> TextInput<F> {
     fn clear_view(&mut self) {
         self.view.clear();
         self.selection = 0..0;
-        self.unfinished |= self.composing.take().is_some();
+        self.composing = None;
     }
 
     /// Open a connection to the focused field, in place of the one before.
@@ -550,17 +575,50 @@ impl<F: Copy + PartialEq> TextInput<F> {
         let options = editor_options(self.keyboard?);
         self.clear_view();
         // The same field, for all this knows: what was typed stays typed.
-        if std::mem::take(&mut self.unfinished) {
-            self.push(ImeEvent::FinishComposing);
-        }
+        self.finish();
         self.opened += 1;
         self.live = true;
         self.blind = false;
+        self.stale = false;
         self.restart = false;
         Some(Opened {
             connection: self.opened,
             options,
         })
+    }
+
+    /// The word once all that waits is delivered. Of one that is somewhere in the
+    /// field then, only that counts and not where.
+    fn word_at_last(&self) -> Word {
+        let after = |word, (_, event): &(i64, ImeEvent)| match event {
+            ImeEvent::Insert {
+                place: Place::Composition,
+                composing: true,
+                ..
+            } if word == Word::Somewhere => word,
+            ImeEvent::Insert {
+                composing: true, ..
+            }
+            | ImeEvent::Region(_)
+            | ImeEvent::RegionAt { .. } => Word::At(0..0),
+            ImeEvent::RegionSomewhere => Word::Somewhere,
+            ImeEvent::Insert { .. } | ImeEvent::FinishComposing => Word::None,
+            // A deletion may leave none. That shows when it is delivered.
+            _ => word,
+        };
+        self.queue.iter().fold(self.word.clone(), after)
+    }
+
+    /// Whether a word is under way, which is finished before another connection opens.
+    fn is_writing(&self) -> bool {
+        matches!(self.word_at_last(), Word::At(_))
+    }
+
+    /// What is being composed stays, and is no longer composed.
+    fn finish(&mut self) {
+        if self.word_at_last() != Word::None {
+            self.push(ImeEvent::FinishComposing);
+        }
     }
 
     fn push(&mut self, event: ImeEvent) {
@@ -631,6 +689,10 @@ impl<F: Copy + PartialEq> TextInput<F> {
                 self.notice(state);
             }
         }
+        if self.stale && self.live && !self.is_writing() {
+            self.stale = false;
+            self.restart = true;
+        }
         std::mem::take(&mut self.restart)
     }
 
@@ -640,7 +702,7 @@ impl<F: Copy + PartialEq> TextInput<F> {
         self.queue
             .retain(|(connection, _)| *connection > passed || (same && *connection <= drawn));
         if !same {
-            self.placed = None;
+            self.word = Word::None;
         }
         if self.opened == passed && !(same && passed == drawn) {
             // The open connection is to a field that has lost focus.
@@ -667,8 +729,9 @@ impl<F: Copy + PartialEq> TextInput<F> {
             return;
         }
         self.go_by_the_field(self.opened, known);
-        if self.live && !self.blind {
+        if self.live && (!self.blind || self.stale) {
             self.go_blind();
+            self.stale = false;
             self.restart = true;
         }
     }
@@ -679,43 +742,115 @@ impl<F: Copy + PartialEq> TextInput<F> {
         if known == self.state {
             return;
         }
-        // A region is measured from the selection before. Text put in leaves the
-        // selection where the input method has it, and after that it is right.
+        // Where a region is counts from the selection before, as long as nothing
+        // comes between. After anything else that is not known; and text is put
+        // only in a place that is known.
         let mut from = known.and_then(|known| known.selection);
-        let mut right = false;
         self.queue.retain_mut(|(of, event)| {
             if *of > connection {
                 return true;
             }
+            let from = match event {
+                ImeEvent::FinishComposing => return true,
+                _ => from.take(),
+            };
             match event {
-                ImeEvent::Select(_)
-                | ImeEvent::Insert {
+                ImeEvent::Select(_) => return false,
+                // It ends the word all the same.
+                ImeEvent::Insert {
                     place: Place::Near(_),
                     ..
-                } => return false,
-                ImeEvent::Insert { .. } => right = true,
-                ImeEvent::DeleteAround { .. } | ImeEvent::DeleteKey { .. } => from = None,
-                ImeEvent::Region(near) if !right => {
-                    let Some(selection) = &from else {
-                        return false;
-                    };
-                    let Range { start, end } = near.on(selection);
-                    *event = ImeEvent::RegionAt { start, end };
+                } => *event = ImeEvent::FinishComposing,
+                ImeEvent::Region(near) => {
+                    *event = from.map_or(ImeEvent::RegionSomewhere, |selection| {
+                        let Range { start, end } = near.on(&selection);
+                        ImeEvent::RegionAt { start, end }
+                    });
                 }
+                // Counted from the cursor itself.
+                ImeEvent::DeleteAround { left, right, .. } => (*left, *right) = (0, 0),
                 _ => {}
             }
             true
         });
     }
 
-    /// Something else changed the field's text. The connection ends, and the
-    /// input method starts over with the text as it is.
-    fn end(&mut self) {
+    /// The field is like this before the window is given a key.
+    fn seen(&mut self, field: F, state: FieldState) {
+        if self.changing.is_none() && self.field == Some(field) {
+            self.notice(state);
+        }
+    }
+
+    /// The window was given `key`, which left the field like this. It is not the
+    /// input method's doing, but its composition and what it types go on.
+    fn keyed(&mut self, field: F, key: Key, state: FieldState) {
+        if self.changing.is_some()
+            || self.field != Some(field)
+            || self.state.as_ref() == Some(&state)
+        {
+            return;
+        }
+        let same_text = self.has_text_of(&state);
+        let known = self.state.replace(state);
+        // A character typed behind the composing text does not move it. Of
+        // anything else (a deletion, a paste, an undo) that is not known.
+        let behind = |place: &Range<usize>| {
+            let selection = known.as_ref().and_then(|known| known.selection.as_ref());
+            selection.is_some_and(|selection| selection.start >= place.end)
+        };
+        let stays =
+            |place: &Range<usize>| same_text || (key.character().is_some() && behind(place));
+        if matches!(&self.word, Word::At(place) if !stays(place)) {
+            self.word = Word::Somewhere;
+        }
+        if !same_text {
+            // Nor is it of a region that waits.
+            for (_, event) in &mut self.queue {
+                if matches!(event, ImeEvent::Region(_) | ImeEvent::RegionAt { .. }) {
+                    *event = ImeEvent::RegionSomewhere;
+                }
+            }
+        }
+        self.go_by_the_field(self.opened, known);
+        // An input method that has typed nothing into its connection has nothing
+        // that could be out of date: one connection does for many keys.
+        let out_of_date = if self.blind {
+            self.stale
+        } else {
+            !self.view.is_empty()
+        };
+        if self.live && out_of_date {
+            let writing = self.is_writing();
+            self.go_blind();
+            self.restart |= writing;
+            self.stale = !writing;
+        }
+    }
+
+    /// Nothing that waits is for the field as it is now, and where a word is in it is
+    /// not known.
+    fn lose(&mut self) {
+        if self.word_at_last() != Word::None {
+            self.word = Word::Somewhere;
+        }
         self.queue.clear();
-        self.placed = None;
+    }
+
+    /// The input method's view is out of date: something else changed the text.
+    /// The connection ends, and the input method starts over with the text as it is.
+    fn end(&mut self) {
+        self.lose();
         self.go_blind();
+        self.stale = false;
+        // Without a connection there is nothing to start over, or it is on its way.
+        self.restart |= self.live;
         self.live = false;
-        self.restart = true;
+    }
+
+    /// The field was not in the frame: nothing that waits is for anything.
+    fn gone(&mut self) {
+        self.lose();
     }
 
     /// Whether requests from `connection` are taken.
@@ -791,9 +926,8 @@ impl<F: Copy + PartialEq> TextInput<F> {
 
     /// Enter pressed and let go. What was being composed stays.
     fn enter(&mut self) {
-        if self.composing.take().is_some() || std::mem::take(&mut self.unfinished) {
-            self.push(ImeEvent::FinishComposing);
-        }
+        self.composing = None;
+        self.finish();
         for down in [true, false] {
             self.push(ImeEvent::Key(Key {
                 code: KEYCODE_ENTER,
@@ -807,38 +941,18 @@ impl<F: Copy + PartialEq> TextInput<F> {
     /// A request from an input method whose positions no longer hold: what it
     /// types and deletes is for where the cursor is.
     fn request_blind(&mut self, request: Request) {
-        let place = if self.unfinished {
-            Place::Composition
-        } else {
-            Place::Selection
-        };
         let event = match request {
-            Request::Commit { text, .. } | Request::Compose { text, .. }
-                if text.is_empty() && !self.unfinished =>
-            {
-                return;
-            }
-            Request::Commit { text, .. } => {
-                self.unfinished = false;
-                ImeEvent::Insert {
-                    place,
-                    text,
-                    composing: false,
-                }
-            }
-            Request::Compose { text, .. } => {
-                let composing = !text.is_empty();
-                self.unfinished = composing;
-                ImeEvent::Insert {
-                    place,
-                    text,
-                    composing,
-                }
-            }
-            Request::FinishComposing => {
-                self.unfinished = false;
-                ImeEvent::FinishComposing
-            }
+            Request::Commit { text, .. } => ImeEvent::Insert {
+                place: Place::Composition,
+                text,
+                composing: false,
+            },
+            Request::Compose { text, .. } => ImeEvent::Insert {
+                place: Place::Composition,
+                composing: !text.is_empty(),
+                text,
+            },
+            Request::FinishComposing => ImeEvent::FinishComposing,
             Request::Delete { before, after } => {
                 self.push_delete(
                     Reach::units(count(before)),
@@ -863,9 +977,11 @@ impl<F: Copy + PartialEq> TextInput<F> {
                 },
             },
             Request::Key(key) => ImeEvent::Key(key),
-            Request::ComposeRegion { .. } | Request::Replace { .. } | Request::Select { .. } => {
-                return;
-            }
+            // Only text whose place is known is replaced. An empty region is how a
+            // word is ended.
+            Request::ComposeRegion { start, end } if start != end => ImeEvent::RegionSomewhere,
+            Request::ComposeRegion { .. } | Request::Replace { .. } => ImeEvent::FinishComposing,
+            Request::Select { .. } => return,
         };
         self.push(event);
     }
@@ -956,8 +1072,13 @@ impl<F: Copy + PartialEq> TextInput<F> {
                     // The field may hold text that was there before the view.
                     code_points: usize::from(range.is_empty()),
                 };
+                let composed = self.composing.is_some();
                 self.remove(range);
                 self.push(ImeEvent::DeleteKey { forward, reach });
+                if composed && self.composing.is_none() {
+                    // That was the last of the word.
+                    self.push(ImeEvent::FinishComposing);
+                }
             }
             Request::Key(key) => self.push(ImeEvent::Key(key)),
         }
@@ -1147,36 +1268,53 @@ pub enum FieldEdit {
     Select(Range<usize>),
 }
 
-/// What `event` does to a field whose composing text is at `composing` and whose
-/// selection is `selection`, one after the other; and where the composing text is
-/// after that. The bridge keeps that place itself: the field's own mark goes with
-/// a moved cursor, and may be wider.
+/// What `event` does to a field whose composing text is `word` and whose selection
+/// is `selection`, one after the other; and what the composing text is after that.
+/// The bridge keeps that itself: the field's own mark goes with a moved cursor, and
+/// may be wider.
 pub fn field_edits(
     event: ImeEvent,
-    composing: Option<Range<usize>>,
+    word: Word,
     selection: Option<Range<usize>>,
     text_at: Text,
-) -> (Vec<FieldEdit>, Option<Range<usize>>) {
-    match &event {
-        ImeEvent::FinishComposing => return (vec![FieldEdit::Unmark], None),
+) -> (Vec<FieldEdit>, Word) {
+    let place = match &word {
+        Word::At(place) => Some(place.clone()),
+        Word::None | Word::Somewhere => None,
+    };
+    let inserts = match &event {
+        ImeEvent::FinishComposing => return (vec![FieldEdit::Unmark], Word::None),
         ImeEvent::Region(near) => {
             let region = selection.map(|selection| near.on(&selection));
-            return (Vec::new(), region);
+            return (Vec::new(), region.map_or(Word::Somewhere, Word::At));
         }
-        ImeEvent::RegionAt { start, end } => return (Vec::new(), Some(*start..*end)),
-        _ => {}
-    }
-    let inserts = match &event {
+        ImeEvent::RegionAt { start, end } => return (Vec::new(), Word::At(*start..*end)),
+        ImeEvent::RegionSomewhere => return (vec![FieldEdit::Unmark], Word::Somewhere),
+        ImeEvent::Insert {
+            place: Place::Composition,
+            text,
+            composing,
+        } => {
+            match word {
+                Word::Somewhere if *composing => return (Vec::new(), word),
+                Word::Somewhere => return (Vec::new(), Word::None),
+                // It takes no selection's place.
+                Word::None if text.is_empty() => return (Vec::new(), word),
+                _ => {}
+            }
+            Some(*composing)
+        }
         ImeEvent::Insert { composing, .. } => Some(*composing),
         _ => None,
     };
-    let edits = edits_of(event, composing.clone(), selection.clone(), text_at);
-    let after = match (inserts, edits.first()) {
-        (Some(false), _) | (Some(true), None) => None,
-        (Some(true), Some(edit)) => edit.puts(selection),
-        (None, _) => edits
-            .iter()
-            .fold(composing, |composing, edit| edit.moves(composing?)),
+    let edits = edits_of(event, place, selection.clone(), text_at);
+    let after = match inserts {
+        Some(false) => Word::None,
+        Some(true) => edits
+            .first()
+            .and_then(|edit| edit.puts(selection))
+            .map_or(Word::None, Word::At),
+        None => edits.iter().fold(word, |word, edit| edit.moves(word)),
     };
     (edits, after)
 }
@@ -1191,11 +1329,10 @@ impl FieldEdit {
         Some(start..start + text.encode_utf16().count())
     }
 
-    /// Where text is that was at `place`, when this deletes what may be beside it
-    /// or some of it.
-    fn moves(&self, place: Range<usize>) -> Option<Range<usize>> {
-        let FieldEdit::Replace(Some(gone), _) = self else {
-            return Some(place);
+    /// What `word` is after this, which deletes what may be beside it or some of it.
+    fn moves(&self, word: Word) -> Word {
+        let (FieldEdit::Replace(Some(gone), _), Word::At(place)) = (self, &word) else {
+            return word;
         };
         let moved = |position: usize| {
             if position >= gone.end {
@@ -1204,7 +1341,12 @@ impl FieldEdit {
                 position.min(gone.start)
             }
         };
-        Some(moved(place.start)..moved(place.end)).filter(|place| !place.is_empty())
+        let place = moved(place.start)..moved(place.end);
+        if place.is_empty() {
+            Word::None
+        } else {
+            Word::At(place)
+        }
     }
 }
 
@@ -1227,7 +1369,6 @@ fn edits_of(
         } => {
             let range = match place {
                 Place::Selection => None,
-                Place::Composition if marked.is_none() => return Vec::new(),
                 Place::Composition => marked,
                 Place::Near(near) => Some(near.on(&selection)),
             };
@@ -1269,6 +1410,7 @@ fn edits_of(
         ImeEvent::FinishComposing
         | ImeEvent::Region(_)
         | ImeEvent::RegionAt { .. }
+        | ImeEvent::RegionSomewhere
         | ImeEvent::Key(_) => Vec::new(),
         ImeEvent::DeleteKey { forward, reach } => {
             let range = if !selection.is_empty() {
@@ -1296,9 +1438,9 @@ pub trait Target {
     /// The field that takes text now, and how it is.
     fn field(&mut self) -> Option<(Self::Field, FieldState)>;
 
-    /// Do to that field, whose composing text is at `composing`, what
-    /// [`field_edits`] says of `event`. Returns where the composing text is then.
-    fn edit(&mut self, event: ImeEvent, composing: Option<Range<usize>>) -> Option<Range<usize>>;
+    /// Do to that field, whose composing text is `word`, what [`field_edits`] says
+    /// of `event`. Returns what the composing text is then.
+    fn edit(&mut self, event: ImeEvent, word: Word) -> Word;
 
     /// Give the window a key.
     fn key(&mut self, key: Key);
@@ -1323,14 +1465,14 @@ fn deliver(target: &mut impl Target) -> bool {
             if let ImeEvent::Key(key) = event {
                 // What the key does to the field is not the input method's.
                 record(target, std::mem::take(&mut edited));
-                target.key(key);
+                hand_on(target, key);
                 if key.down {
                     return true;
                 }
             } else {
-                let composing = target.input(|input| input.placed.clone());
-                let composing = target.edit(event, composing);
-                target.input(|input| input.placed = composing);
+                let word = target.input(|input| input.word.clone());
+                let word = target.edit(event, word);
+                target.input(|input| input.word = word);
                 edited = true;
             }
         }
@@ -1345,54 +1487,111 @@ fn record(target: &mut impl Target, edited: bool) {
     }
 }
 
+/// Give the window a key. What it does to the field there and then, as it types,
+/// deletes, pastes or undoes, is not taken for a change by something else.
+pub fn hand_on(target: &mut impl Target, key: Key) {
+    // What came before a key that types is not the key's doing. It is asked for
+    // while a word is followed, which stays where it is when the key types behind it.
+    if key.down
+        && key.character().is_some()
+        && target.input(|input| input.has_field() && matches!(input.word, Word::At(_)))
+        && let Some((field, state)) = target.field()
+    {
+        target.input(|input| input.seen(field, state));
+    }
+    target.key(key);
+    // The field is not read after a key that may end its edit, or leave it: a
+    // field that is read begins one.
+    let leaves = matches!(
+        key.code,
+        KEYCODE_BACK | KEYCODE_TAB | KEYCODE_ENTER | KEYCODE_ESCAPE | KEYCODE_NUMPAD_ENTER
+    );
+    if key.down
+        && !leaves
+        && target.input(|input| input.has_field())
+        && let Some((field, state)) = target.field()
+    {
+        target.input(|input| input.keyed(field, key, state));
+    }
+}
+
 /// What a window does after a frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AfterFrame {
+    /// Whether it was drawn at all.
+    pub drawn: bool,
     /// Have the input method open another connection.
     pub restart: bool,
     /// Draw another frame: this one does not show everything yet.
     pub again: bool,
 }
 
-/// A frame: `draw` it, then hand on what the input method asked for.
+/// Whether GPUI drew: it does not in every frame it is asked for.
+#[derive(Debug, Default)]
+pub struct Drawing(AtomicBool);
+
+impl Drawing {
+    /// GPUI begins to draw.
+    pub fn begins(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// A frame: have GPUI `draw` it, then hand on what the input method asked for.
 ///
 /// After the drawing, for the new frame says which field has the focus and how it
-/// is. `draw` returns whether it drew: what waits goes on waiting when it did not.
-pub fn frame<T: Target>(target: &mut T, draw: impl FnOnce(&mut T) -> bool) -> AfterFrame {
-    if !draw(target) {
+/// is. While GPUI does not draw (`drawing`), what waits goes on waiting.
+pub fn frame<T: Target>(
+    target: &mut T,
+    drawing: &Drawing,
+    draw: impl FnOnce(&mut T),
+) -> AfterFrame {
+    drawing.0.store(false, Ordering::Relaxed);
+    draw(target);
+    let drawn = drawing.0.load(Ordering::Relaxed);
+    if !drawn {
         return AfterFrame {
+            drawn,
             restart: false,
             again: target.input(|input| input.waiting() > 0),
         };
     }
     if !target.input(|input| input.has_field()) {
         return AfterFrame {
+            drawn,
             restart: false,
             again: false,
         };
     }
     let field = target.field();
-    let shown = field.is_some();
+    if field.is_none() {
+        target.input(TextInput::gone);
+    }
     let restart = target.input(|input| input.drawn(field));
     let delivered = deliver(target);
     AfterFrame {
+        drawn,
         restart,
-        again: delivered || (shown && target.input(|input| input.waiting() > 0)),
+        again: delivered || target.input(|input| input.waiting() > 0),
     }
 }
 
+/// How many frames an event waits for at most.
+const FRAMES_BEFORE_AN_EVENT: usize = 8;
+
 /// Before the window gets an event: what was typed before it goes first. That
-/// takes a frame ([`frame`]), and one more after every key among the text.
-/// `waiting` says how much is left.
-pub fn before_event(waiting: impl Fn() -> usize, mut frame: impl FnMut()) {
-    let mut left = waiting();
-    while left > 0 {
-        frame();
-        let now = waiting();
-        if now >= left {
+/// takes a frame ([`frame`]), one more after every key among the text, and one
+/// that shows what the text did, as a button that needs text is enabled by it.
+/// `waiting` says how much is left, and `frame` nothing when there is none now.
+/// Then the event goes before the text.
+pub fn before_event(waiting: usize, mut frame: impl FnMut() -> Option<AfterFrame>) {
+    if waiting == 0 {
+        return;
+    }
+    for _ in 0..FRAMES_BEFORE_AN_EVENT {
+        if !frame().is_some_and(|after| after.drawn && after.again) {
             return;
         }
-        left = now;
     }
 }
 
@@ -1487,11 +1686,7 @@ mod tests {
             start..end
         }
 
-        fn receive(
-            &mut self,
-            event: ImeEvent,
-            composing: Option<Range<usize>>,
-        ) -> Option<Range<usize>> {
+        fn receive(&mut self, event: ImeEvent, word: Word) -> Word {
             let text = self.text.clone();
             let mut text_at = |range: Range<usize>| {
                 let end = range.end.min(text.len());
@@ -1501,7 +1696,7 @@ mod tests {
                 Some(String::from_utf16_lossy(&text[start.min(end)..end]))
             };
             let selection = Some(self.selection.clone());
-            let (edits, composing) = field_edits(event, composing, selection, &mut text_at);
+            let (edits, word) = field_edits(event, word, selection, &mut text_at);
             for edit in edits {
                 match edit {
                     FieldEdit::Replace(range, text) => {
@@ -1519,7 +1714,7 @@ mod tests {
                     }
                 }
             }
-            composing
+            word
         }
     }
 
@@ -1535,6 +1730,10 @@ mod tests {
         keys: Vec<(i32, String)>,
         /// How often the field was read, and how often before the last key.
         reads: (usize, usize),
+        /// No field was drawn, and the app has not said so.
+        nowhere: bool,
+        /// What a key other than those of a text field does to the field.
+        acts: fn(&mut Field, Key),
     }
 
     impl Target for Session {
@@ -1546,6 +1745,9 @@ mod tests {
 
         fn field(&mut self) -> Option<(u32, FieldState)> {
             self.reads.0 += 1;
+            if self.nowhere {
+                return None;
+            }
             let text = self.field.text.iter().fold(7u64, |hash, unit| {
                 hash.wrapping_mul(0x100_0000_01b3) ^ u64::from(*unit)
             });
@@ -1553,18 +1755,18 @@ mod tests {
             Some((self.id, FieldState { text, selection }))
         }
 
-        fn edit(
-            &mut self,
-            event: ImeEvent,
-            composing: Option<Range<usize>>,
-        ) -> Option<Range<usize>> {
-            self.field.receive(event, composing)
+        fn edit(&mut self, event: ImeEvent, word: Word) -> Word {
+            self.field.receive(event, word)
         }
 
         fn key(&mut self, key: Key) {
             self.reads.1 = self.reads.0;
             if key.down {
                 self.keys.push((key.code, self.field.text()));
+                if let Some(character) = key.character() {
+                    self.field.replace(None, &character.to_string());
+                }
+                (self.acts)(&mut self.field, key);
             }
         }
     }
@@ -1586,6 +1788,8 @@ mod tests {
                 others: Vec::new(),
                 keys: Vec::new(),
                 reads: (0, 0),
+                nowhere: false,
+                acts: |_, _| (),
             };
             session.input.focus(Some(keyboard));
             session.draw();
@@ -1619,14 +1823,15 @@ mod tests {
         }
 
         fn draw(&mut self) -> AfterFrame {
-            frame(self, |_| true)
+            self.draw_with(|_| ())
         }
 
         /// A frame that shows what `change` does.
         fn draw_with(&mut self, change: impl FnOnce(&mut Self)) -> AfterFrame {
-            frame(self, |session| {
+            let drawing = Drawing::default();
+            frame(self, &drawing, |session| {
+                drawing.begins();
                 change(session);
-                true
             })
         }
 
@@ -1673,7 +1878,8 @@ mod tests {
         fn agrees(&self) {
             assert_eq!(self.all(), self.field.text());
             assert_eq!(self.input.selection, self.field.selection);
-            assert_eq!(self.input.composing, self.input.placed);
+            let word = self.input.composing.clone().map_or(Word::None, Word::At);
+            assert_eq!(word, self.input.word);
         }
     }
 
@@ -1949,8 +2155,11 @@ mod tests {
         let mut session = Session::new();
         let _ = session.send(typed("a"));
         for _ in 0..2 {
-            let after = frame(&mut session, |_| false);
-            assert!(after.again && !after.restart);
+            // Even right after one that was drawn.
+            let drawing = Drawing::default();
+            drawing.begins();
+            let after = frame(&mut session, &drawing, |_| ());
+            assert!(!after.drawn && after.again && !after.restart);
             assert_eq!(session.field.text(), "");
         }
         assert!(session.draw().again, "what it typed is to be drawn");
@@ -1961,22 +2170,49 @@ mod tests {
     }
 
     #[test]
-    fn an_event_finds_the_text_typed_before_it() {
-        let session = std::cell::RefCell::new(Session::new());
+    fn an_event_finds_the_text_typed_before_it_and_what_that_did() {
+        let mut session = Session::new();
         for request in [typed("a"), Request::Key(ENTER), typed("b")] {
-            let _ = session.borrow_mut().send(request);
+            let _ = session.send(request);
         }
-        let waiting = || session.borrow().input.waiting();
-        before_event(waiting, || {
-            let _ = session.borrow_mut().draw();
+        let mut shown = Vec::new();
+        before_event(session.input.waiting(), || {
+            shown.push(session.field.text());
+            Some(session.draw())
         });
-        assert_eq!(session.borrow().field.text(), "ab");
-        // No frame for nothing, and no end of them when none can be drawn.
-        before_event(waiting, || panic!("nothing is waiting"));
-        let _ = session.borrow_mut().send(typed("c"));
-        let mut asked = 0;
-        before_event(waiting, || asked += 1);
-        assert_eq!(asked, 1);
+        // The last frame is one that shows the text.
+        assert_eq!(shown, ["", "a", "ab"]);
+        before_event(session.input.waiting(), || panic!("nothing is waiting"));
+        // No end of them when there is no frame now, when it is not drawn, or
+        // when each asks for another.
+        let after = |drawn| AfterFrame {
+            drawn,
+            restart: false,
+            again: true,
+        };
+        for (result, most) in [
+            (None, 1),
+            (Some(after(false)), 1),
+            (Some(after(true)), FRAMES_BEFORE_AN_EVENT),
+        ] {
+            let mut asked = 0;
+            before_event(1, || {
+                asked += 1;
+                result
+            });
+            assert_eq!(asked, most);
+        }
+    }
+
+    #[test]
+    fn nothing_waits_for_a_field_that_is_gone() {
+        let mut session = Session::new();
+        let _ = session.send(typed("a"));
+        session.nowhere = true;
+        let after = session.draw();
+        assert!(after.drawn && !after.again);
+        assert_eq!(session.input.waiting(), 0);
+        assert_eq!(session.field.text(), "");
     }
 
     #[test]
@@ -2043,9 +2279,9 @@ mod tests {
                 cursor: 1,
             },
             Request::Select { start: 0, end: 5 },
-            Request::ComposeRegion { start: 0, end: 5 },
         ] {
-            assert_eq!(session.send(request), Outcome::Unchanged);
+            session.ask(request);
+            assert_eq!(session.field.text(), "night");
         }
         session.compose("x");
         session.compose("xy");
@@ -2071,7 +2307,7 @@ mod tests {
             cursor: 1,
         };
         let whole = || Request::ComposeRegion { start: 0, end: 5 };
-        // An ended connection takes none of these.
+        // Requests of an input method whose view is out of date.
         let late = [
             vec![typed("rally")],
             vec![compose("rally car")],
@@ -2102,6 +2338,7 @@ mod tests {
                 assert!(after.restart, "the input method starts over");
                 assert_eq!(session.field.text(), "");
                 for request in late.clone() {
+                    // A request on an ended connection.
                     assert_eq!(session.send(request), Outcome::Refused);
                     let _ = session.draw();
                     assert_eq!(session.field.text(), "");
@@ -2115,6 +2352,1082 @@ mod tests {
                 assert_eq!(session.field.text(), "new");
                 assert_eq!(session.all(), "new");
             }
+        }
+    }
+
+    /// A key of the device's own.
+    fn device_key(code: i32, meta: i32, unicode: char) -> Key {
+        Key {
+            code,
+            down: true,
+            meta,
+            unicode: u32::from(unicode),
+        }
+    }
+
+    #[test]
+    fn a_key_that_types_is_no_change_by_something_else() {
+        let mut session = Session::new();
+        session.commit("ab");
+        for (code, character) in [(31, 'c'), (62, ' '), (8, '1')] {
+            hand_on(&mut session, device_key(code, 0, character));
+            // What the input method asks for meanwhile arrives, and one new
+            // connection does for all the keys.
+            let _ = session.send(typed("x"));
+            let after = session.draw();
+            assert_eq!(after.restart, character == 'c', "once");
+        }
+        assert_eq!(session.field.text(), "abcx x1x");
+        session.reopen();
+        session.commit("y");
+        assert_eq!(session.all(), "y");
+        // Any number of keys, a held one say, need one connection.
+        for asked in [1, 0] {
+            let restarts = (0..20).filter(|_| {
+                hand_on(&mut session, device_key(31, 0, 'c'));
+                let restart = session.draw().restart;
+                if restart {
+                    session.reopen();
+                }
+                restart
+            });
+            assert_eq!(restarts.count(), asked);
+        }
+        session.input.suspend();
+        hand_on(&mut session, device_key(31, 0, 'c'));
+        session.field = Field::default();
+        assert!(!session.draw().restart, "there is none to start over");
+    }
+
+    /// An input method that composes a word and offers one for it. It has its own
+    /// idea of the word, until it is told of another connection.
+    struct Typist {
+        word: String,
+        told: usize,
+    }
+
+    impl Typist {
+        fn new() -> Self {
+            Typist {
+                word: String::new(),
+                told: 0,
+            }
+        }
+
+        /// A frame, and another connection when that asks for one.
+        fn frame(&mut self, session: &mut Session) {
+            if session.draw().restart {
+                session.reopen();
+                self.told += 1;
+                self.word = session
+                    .query(Query::BeforeCursor(64))
+                    .rsplit(' ')
+                    .next()
+                    .unwrap()
+                    .to_owned();
+            }
+        }
+
+        fn types(&mut self, session: &mut Session, letter: char) {
+            self.word.push(letter);
+            let taken = session.send(Request::Compose {
+                text: self.word.clone(),
+                cursor: 1,
+            });
+            assert_ne!(taken, Outcome::Refused);
+        }
+
+        /// It offers the word with a capital, and longer.
+        fn picks(&mut self, session: &mut Session) {
+            let mut letters = self.word.chars();
+            let first = letters.next().unwrap().to_uppercase();
+            let word = format!("{first}{}lo ", letters.as_str());
+            assert_ne!(session.send(typed(&word)), Outcome::Refused);
+            self.word.clear();
+        }
+    }
+
+    /// Text, and what Ctrl+A and Backspace on the device's own keyboard make of it.
+    fn emptied(session: &mut Session, typist: &mut Typist, composing: bool, frames: [bool; 2]) {
+        const CTRL: i32 = 0x1000;
+        for letter in "rally".chars() {
+            typist.types(session, letter);
+            typist.frame(session);
+        }
+        if !composing {
+            assert_ne!(session.send(typed("rally ")), Outcome::Refused);
+            typist.word.clear();
+            typist.frame(session);
+        }
+        session.acts = |field, key| match key.code {
+            29 => field.selection = 0..field.text.len(),
+            _ => {
+                field.replace(None, "");
+            }
+        };
+        for (key, frame) in [device_key(29, CTRL, '\0'), device_key(67, 0, '\0')]
+            .into_iter()
+            .zip(frames)
+        {
+            hand_on(session, key);
+            if frame {
+                typist.frame(session);
+            }
+        }
+        assert_eq!(session.field.text(), "");
+    }
+
+    #[test]
+    fn a_word_begun_after_a_key_is_whole() {
+        // Whether a frame comes between the two keys, and before the first letter.
+        for (composing, frames) in [
+            (false, [true, true]),
+            (false, [false, true]),
+            (false, [true, false]),
+            (false, [false, false]),
+            (true, [true, true]),
+            (true, [false, true]),
+            (true, [true, false]),
+        ] {
+            let (mut session, mut typist) = (Session::new(), Typist::new());
+            emptied(&mut session, &mut typist, composing, frames);
+            for letter in "hel".chars() {
+                typist.types(&mut session, letter);
+                typist.frame(&mut session);
+            }
+            let (word, field) = (typist.word.clone(), session.field.text());
+            typist.picks(&mut session);
+            typist.frame(&mut session);
+            let after = session.field.text();
+            assert_eq!(
+                (word.as_str(), field.as_str(), after.as_str()),
+                ("hel", "hel", "Hello "),
+                "the word, the field, and the field with a suggestion; \
+                 composing: {composing}, frames: {frames:?}"
+            );
+            // And it is up to date by the next word.
+            let _ = session.draw();
+            assert!(!session.input.blind && !session.input.stale);
+        }
+    }
+
+    #[test]
+    fn two_keyboards_by_turns_type_each_letter_once() {
+        let (mut session, mut typist) = (Session::new(), Typist::new());
+        for (at, letter) in "qwertyuiop".chars().enumerate() {
+            if at % 2 == 0 {
+                hand_on(&mut session, device_key(29, 0, letter));
+            } else {
+                typist.types(&mut session, letter);
+            }
+            typist.frame(&mut session);
+        }
+        assert_eq!(session.field.text(), "qwertyuiop");
+        // Once for every change from the screen to the device's own keyboard.
+        assert_eq!(typist.told, 4);
+    }
+
+    #[test]
+    fn a_word_begun_after_a_key_is_finished_first() {
+        let begun = || {
+            let mut session = Session::new();
+            session.commit("a");
+            hand_on(&mut session, device_key(62, 0, ' '));
+            for text in ["h", "he"] {
+                session.compose(text);
+            }
+            session
+        };
+        let compose = |text: &str| Request::Compose {
+            text: text.to_owned(),
+            cursor: 1,
+        };
+        for (last, text) in [
+            (typed("hello"), "a hello"),
+            (Request::FinishComposing, "a he"),
+            (compose(""), "a "),
+        ] {
+            let mut session = begun();
+            let _ = session.send(compose("he"));
+            assert!(!session.draw().restart);
+            let _ = session.send(last);
+            assert!(session.draw().restart);
+            assert_eq!(session.field.text(), text);
+        }
+        // Or something other than the input method goes on.
+        let mut session = begun();
+        session.field.selection = 1..1;
+        assert!(session.draw().restart);
+        let mut session = begun();
+        hand_on(&mut session, device_key(8, 0, '1'));
+        assert!(session.draw().restart);
+        assert_eq!(session.field.text(), "a he1");
+    }
+
+    #[test]
+    fn every_way_of_ending_a_word_ends_it() {
+        let compose = |text: &str| Request::Compose {
+            text: text.to_owned(),
+            cursor: 1,
+        };
+        let backspace = || Request::DeleteKey { forward: false };
+        let before = |before| Request::Delete { before, after: 0 };
+        let code_points = |before| Request::DeleteCodePoints { before, after: 0 };
+        for (ways, text) in [
+            (vec![Request::FinishComposing], "one helw"),
+            // An empty region.
+            (
+                vec![Request::ComposeRegion { start: 3, end: 3 }],
+                "one helw",
+            ),
+            (vec![typed("hel")], "one helw"),
+            // Enter.
+            (vec![typed("\n")], "one helw"),
+            (vec![compose("")], "one w"),
+            (vec![backspace(), backspace(), backspace()], "one w"),
+            (vec![Request::FinishComposing, before(3)], "one w"),
+            (vec![Request::FinishComposing, code_points(3)], "one w"),
+        ] {
+            for frames in [false, true] {
+                let mut session = Session::new();
+                session.commit("one");
+                hand_on(&mut session, device_key(62, 0, ' '));
+                let _ = session.send(compose("hel"));
+                assert!(!session.draw().restart, "a word is under way");
+                let mut restarts = 0;
+                for way in ways.clone() {
+                    let _ = session.send(way);
+                    if frames {
+                        restarts += usize::from(session.draw().restart);
+                    }
+                }
+                restarts += usize::from(session.draw().restart);
+                restarts += usize::from(session.draw().restart);
+                assert_eq!(restarts, 1, "{ways:?}");
+                let _ = session.send(compose("w"));
+                let _ = session.draw();
+                assert_eq!(session.field.text(), text, "{ways:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_region_elsewhere_ends_the_word_before_it() {
+        const CTRL: i32 = 0x1000;
+        let moves: [fn(&mut Session); 3] = [
+            |session| {
+                session.acts = |field, _| field.selection = 0..0;
+                hand_on(session, device_key(21, CTRL, '\0'));
+            },
+            |session| {
+                session.field.selection = 1..1;
+                assert!(session.draw().restart);
+            },
+            |session| hand_on(session, device_key(8, 0, '1')),
+        ];
+        for moves in moves {
+            for frame in [false, true] {
+                let mut session = Session::new();
+                session.commit("one ");
+                session.compose("two");
+                moves(&mut session);
+                if frame {
+                    let _ = session.draw();
+                }
+                let before = session.field.text();
+                let _ = session.send(Request::ComposeRegion { start: 0, end: 3 });
+                for composing in [true, false] {
+                    let text = "ones".to_owned();
+                    let _ = session.send(if composing {
+                        Request::Compose { text, cursor: 1 }
+                    } else {
+                        Request::Commit { text, cursor: 1 }
+                    });
+                    let _ = session.draw();
+                    assert_eq!(session.field.text(), before);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_word_whose_place_is_not_known_waits_for_nothing() {
+        let mut session = Session::new();
+        session.commit("one two");
+        hand_on(&mut session, device_key(62, 0, ' '));
+        let _ = session.send(Request::ComposeRegion { start: 4, end: 7 });
+        let mut restarts = Vec::new();
+        for text in ["twos", "twoso", "twosom"] {
+            let _ = session.send(Request::Compose {
+                text: text.to_owned(),
+                cursor: 1,
+            });
+            restarts.push(session.draw().restart);
+        }
+        assert_eq!(restarts, [true, false, false]);
+        assert_eq!(session.field.text(), "one two ");
+    }
+
+    #[test]
+    fn a_word_that_is_deleted_whole_is_over_wherever_the_deletion_goes() {
+        let mut session = Session::new();
+        session.compose("a");
+        let _ = session.send(Request::DeleteKey { forward: false });
+        // The cursor is elsewhere by the time.
+        assert!(
+            session
+                .draw_with(|session| session.field.selection = 0..0)
+                .restart
+        );
+        session.compose("b");
+        assert_eq!(session.field.text(), "ba");
+    }
+
+    #[test]
+    fn a_word_is_of_one_field() {
+        // The other field's connection is open before that field is drawn, or after.
+        for early in [false, true] {
+            let mut session = Session::new();
+            session.others.push((2, Field::holding("abcdef", 6..6)));
+            session.compose("two");
+            session.input.focus(Some(KeyboardType::Default));
+            if early {
+                session.reopen();
+            }
+            session.show(2);
+            let _ = session.draw();
+            if !early {
+                session.reopen();
+            }
+            session.field.selection = 0..0;
+            assert!(session.draw().restart);
+            session.compose("x");
+            assert_eq!(session.field.text(), "xabcdef");
+        }
+    }
+
+    #[test]
+    fn a_new_connection_leaves_no_mark_of_the_word_before_it() {
+        let mut session = Session::new();
+        session.compose("two");
+        session.field.text.push(u16::from(b'x'));
+        assert!(session.draw().restart);
+        session.reopen();
+        let _ = session.draw();
+        assert_eq!(session.field.marked, None);
+        assert_eq!(session.field.text(), "twox");
+    }
+
+    #[test]
+    fn a_word_keeps_its_place_only_for_what_a_key_did() {
+        // The cursor moves into the word, and then a key types there.
+        let mut session = Session::new();
+        session.compose("rally");
+        session.field.selection = 2..2;
+        hand_on(&mut session, device_key(62, 0, ' '));
+        let _ = session.send(Request::Compose {
+            text: "rallye".to_owned(),
+            cursor: 1,
+        });
+        assert!(session.draw().restart);
+        assert_eq!(session.field.text(), "ra lly");
+    }
+
+    #[test]
+    fn without_a_connection_none_is_given_in_its_place() {
+        let mut session = Session::new();
+        session.commit("a");
+        hand_on(&mut session, device_key(62, 0, ' '));
+        session.input.suspend();
+        assert!(!session.draw().restart);
+        session.reopen();
+        assert!(!session.draw().restart);
+    }
+
+    #[test]
+    fn a_region_whose_place_is_not_known_takes_no_text() {
+        // The key's frame, or the cursor moved by something else.
+        for (by_key, frame) in [(true, false), (true, true), (false, true)] {
+            for composed in [false, true] {
+                let mut session = Session::new();
+                session.commit("one twoo");
+                session.acts = |field, _| {
+                    field.replace(Some(7..8), "");
+                };
+                if by_key {
+                    hand_on(&mut session, device_key(67, 0, '\0'));
+                } else {
+                    session.field.selection = 3..3;
+                }
+                let mut restarts = frame && session.draw().restart;
+                let before = session.field.text();
+                let region = Request::ComposeRegion { start: 4, end: 7 };
+                assert_eq!(session.send(region), Outcome::Queued);
+                if composed {
+                    let _ = session.send(Request::Compose {
+                        text: "twos".to_owned(),
+                        cursor: 1,
+                    });
+                }
+                let _ = session.send(typed("twos"));
+                for _ in 0..2 {
+                    let again = session.draw().restart;
+                    assert!(!(restarts && again), "once");
+                    restarts |= again;
+                }
+                assert!(restarts);
+                assert_eq!(session.field.text(), before, "{by_key} {frame}");
+                session.reopen();
+                session.commit("s");
+                assert_eq!(session.field.text().len(), before.len() + 1);
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_typed_behind_a_composition_leaves_it() {
+        for (code, character) in [(62, ' '), (8, '1')] {
+            let mut session = Session::new();
+            session.commit("a");
+            session.compose("nig");
+            hand_on(&mut session, device_key(code, 0, character));
+            let _ = session.send(Request::Compose {
+                text: "nigh".to_owned(),
+                cursor: 1,
+            });
+            assert!(session.draw().restart);
+            let _ = session.send(typed("night"));
+            assert!(!session.draw().restart, "once");
+            assert_eq!(session.field.text(), format!("anight{character}"));
+        }
+    }
+
+    #[test]
+    fn a_paste_or_an_undo_ends_the_composition_and_not_the_connection() {
+        const CTRL: i32 = 0x1000;
+        let paste = |field: &mut Field, _: Key| {
+            field.replace(None, "pasted");
+        };
+        let undo = |field: &mut Field, _: Key| *field = Field::holding("b", 1..1);
+        for (code, acts, left) in [
+            (50, paste as fn(&mut Field, Key), "bnigpasted"),
+            (54, undo as fn(&mut Field, Key), "b"),
+        ] {
+            for composing in [false, true] {
+                let mut session = Session::new();
+                session.commit("b");
+                if composing {
+                    session.compose("nig");
+                } else {
+                    session.commit("nig");
+                }
+                session.acts = acts;
+                hand_on(&mut session, device_key(code, CTRL, '\0'));
+                assert_eq!(session.field.text(), left);
+                let _ = session.send(if composing {
+                    typed("night")
+                } else {
+                    typed("x")
+                });
+                assert!(session.draw().restart);
+                let after = if composing { "" } else { "x" };
+                assert_eq!(session.field.text(), format!("{left}{after}"));
+                let _ = session.send(typed("y"));
+                assert!(!session.draw().restart, "once");
+                assert_eq!(session.field.text(), format!("{left}{after}y"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_that_changes_the_text_drops_a_waiting_region() {
+        const CTRL: i32 = 0x1000;
+        // Ctrl and Backspace, behind "two".
+        let erase = device_key(67, CTRL, '\0');
+        for through_connection in [true, false] {
+            for same_frame in [true, false] {
+                let mut session = Session::new();
+                session.commit("one two three four");
+                session.ask(Request::Select { start: 7, end: 7 });
+                session.acts = |field, _| {
+                    field.replace(Some(4..7), "");
+                };
+                let compose = Request::Compose {
+                    text: "rally".to_owned(),
+                    cursor: 1,
+                };
+                if through_connection {
+                    let _ = session.send(Request::Key(erase));
+                }
+                // "three"
+                let _ = session.send(Request::ComposeRegion { start: 8, end: 13 });
+                if !through_connection {
+                    hand_on(&mut session, erase);
+                }
+                if same_frame {
+                    let _ = session.send(compose.clone());
+                }
+                let restarts = [session.draw().restart, session.draw().restart];
+                assert!(restarts.contains(&true), "the view is out of date");
+                if !same_frame {
+                    let _ = session.send(compose);
+                    let _ = session.draw();
+                }
+                assert_eq!(
+                    session.field.text(),
+                    "one  three four",
+                    "{through_connection} {same_frame}"
+                );
+                session.reopen();
+                session.commit("x");
+                assert_eq!(session.field.text(), "one x three four");
+            }
+        }
+    }
+
+    #[test]
+    fn a_change_that_a_key_brings_about_later_is_one_by_something_else() {
+        let mut session = Session::new();
+        session.commit("rally");
+        hand_on(&mut session, ENTER);
+        let after = session.draw_with(|session| session.field = Field::default());
+        assert!(after.restart);
+        assert_eq!(session.send(typed("rally")), Outcome::Refused);
+    }
+
+    #[test]
+    fn a_region_takes_text_only_while_its_place_is_known() {
+        let compose = |text: &str| Request::Compose {
+            text: text.to_owned(),
+            cursor: 1,
+        };
+        for (at, first, region, text, tap, left) in [
+            (
+                2,
+                Request::Select { start: 5, end: 5 },
+                (3, 5),
+                "XX",
+                4,
+                "abcde",
+            ),
+            (5, typed("X"), (3, 6), "Y", 2, "abXcde"),
+        ] {
+            let mut session = Session::new();
+            session.commit("abcde");
+            session.ask(Request::Select { start: at, end: at });
+            for request in [
+                first,
+                Request::ComposeRegion {
+                    start: region.0,
+                    end: region.1,
+                },
+                compose(text),
+            ] {
+                let _ = session.send(request);
+            }
+            let _ = session.draw_with(|session| session.field.selection = tap..tap);
+            assert_eq!(session.field.text(), left);
+        }
+    }
+
+    /// Whatever is asked in the frame in which something else moves the cursor,
+    /// only text that was composed or taken into the composition goes.
+    #[test]
+    fn a_moved_cursor_leaves_other_text_alone() {
+        const TEXT: &str = "abcdefgh";
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = |below: i32| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            i32::try_from(state % u64::try_from(below).unwrap()).unwrap()
+        };
+        for _ in 0..20_000 {
+            let mut session = Session::new();
+            session.commit(TEXT);
+            // Every character is there once, which tells them apart.
+            let mut fresh = 0x4e00;
+            let mut new = |length: i32| -> String {
+                (0..length)
+                    .map(|_| {
+                        fresh += 1;
+                        char::from_u32(fresh).unwrap()
+                    })
+                    .collect()
+            };
+            let mut mine = String::new();
+            for step in 0..next(3) + next(6) {
+                let (start, end) = (next(10), next(10));
+                let cursor = next(4) - 1;
+                let request = match next(6) {
+                    0 | 1 => Request::Compose {
+                        text: new(next(3)),
+                        cursor,
+                    },
+                    2 => {
+                        let view = session.input.view.clone();
+                        let at = |position: i32| usize::try_from(position).unwrap().min(view.len());
+                        let taken = &view[at(start.min(end))..at(start.max(end))];
+                        mine.push_str(&String::from_utf16(taken).unwrap());
+                        Request::ComposeRegion { start, end }
+                    }
+                    3 => Request::Select { start, end: start },
+                    4 => Request::FinishComposing,
+                    _ => Request::Commit {
+                        text: new(1),
+                        cursor,
+                    },
+                };
+                if step < 2 {
+                    session.ask(request);
+                } else {
+                    let _ = session.send(request);
+                }
+            }
+            if let Word::At(place) = session.input.word.clone() {
+                mine.push_str(&String::from_utf16(&session.field.text[place]).unwrap());
+            }
+            let before = session.field.text();
+            let at = usize::try_from(next(12))
+                .unwrap()
+                .min(session.field.text.len());
+            let told = next(2) == 0;
+            let _ = session.draw_with(|session| {
+                session.field.selection = at..at;
+                if told {
+                    session.input.focus(Some(KeyboardType::Default));
+                }
+            });
+            let after = session.field.text();
+            let others = |text: &str, of: &str| -> String {
+                let kept = |character: &char| of.contains(*character) && !mine.contains(*character);
+                text.chars().filter(kept).collect()
+            };
+            assert_eq!(
+                others(&after, &before),
+                others(&before, &before),
+                "{before} {after}"
+            );
+        }
+    }
+
+    /// Numbers that look random, the same in every run.
+    struct Dice(u64);
+
+    impl Dice {
+        fn below(&mut self, limit: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            usize::try_from(self.0 % u64::try_from(limit).unwrap()).unwrap()
+        }
+
+        fn one_in(&mut self, times: usize) -> bool {
+            self.below(times) == 0
+        }
+
+        fn position(&mut self) -> i32 {
+            i32::try_from(self.below(8)).unwrap()
+        }
+    }
+
+    /// An input method as Android's documents have it, and the user of both
+    /// keyboards. Every character it types is there once, which tells them apart.
+    struct Writer {
+        session: Session,
+        fresh: u32,
+        /// The composing text, by its own account; it may be of text it has marked.
+        word: String,
+        /// Whether it has one, by what it has asked for.
+        composes: bool,
+        /// What was composing text at any time since the last frame.
+        own: String,
+        /// More than the composing text may go with the next frame.
+        deletes: bool,
+        /// It is to be given another connection, and nothing has happened since
+        /// that would want one more.
+        owed: Option<bool>,
+        log: Vec<String>,
+    }
+
+    impl Writer {
+        fn new(dice: &mut Dice) -> Self {
+            let text = &"ABCDEFGH"[..dice.below(9)];
+            let at = dice.below(text.len() + 1);
+            Writer {
+                session: Session::on(KeyboardType::Default, Field::holding(text, at..at)),
+                fresh: 0x4e00,
+                word: String::new(),
+                composes: false,
+                own: String::new(),
+                deletes: false,
+                owed: None,
+                log: vec![format!("{text} {at}")],
+            }
+        }
+
+        fn new_text(&mut self, length: usize) -> String {
+            let first = self.fresh + 1;
+            self.fresh += u32::try_from(length).unwrap();
+            (first..=self.fresh).filter_map(char::from_u32).collect()
+        }
+
+        fn asks(&mut self, request: Request) {
+            self.log.push(format!("{request:?}"));
+            let _ = self.session.send(request);
+        }
+
+        fn composes(&mut self, text: String, cursor: i32) {
+            self.composes = !text.is_empty();
+            self.word.clone_from(&text);
+            self.own.push_str(&text);
+            self.asks(Request::Compose { text, cursor });
+        }
+
+        fn ends_its_word(&mut self) {
+            self.composes = false;
+            self.word.clear();
+        }
+
+        fn marks(&mut self, start: i32, end: i32) {
+            let view = &self.session.input.view;
+            let at = |position: i32| usize::try_from(position).unwrap().min(view.len());
+            let (from, to) = (at(start.min(end)), at(start.max(end)));
+            self.word = String::from_utf16(&view[from..to]).unwrap();
+            self.own.push_str(&self.word);
+            self.composes = start != end;
+            self.asks(Request::ComposeRegion { start, end });
+        }
+
+        fn presses(&mut self, code: i32, meta: i32, character: char) {
+            self.log.push(format!("key {code} {meta} {character:?}"));
+            self.owed = self.owed.map(|_| true);
+            self.deletes = true;
+            self.session.acts = |field, key| {
+                let (at, end) = (field.selection.clone(), field.text.len());
+                match (key.code, key.meta) {
+                    (29, 0x1000) => field.selection = 0..end,
+                    (50, 0x1000) => {
+                        field.replace(None, "+-");
+                    }
+                    (54, 0x1000) => *field = Field::holding("WXYZ", 2..2),
+                    (67, _) if at.is_empty() => {
+                        field.replace(Some(at.start.saturating_sub(1)..at.start), "");
+                    }
+                    (112, _) if at.is_empty() => {
+                        field.replace(Some(at.start..end.min(at.start + 1)), "");
+                    }
+                    (67 | 112, _) => {
+                        field.replace(None, "");
+                    }
+                    (21, _) => field.selection = at.start.saturating_sub(1)..at.start,
+                    (22, _) => field.selection = at.end..end.min(at.end + 1),
+                    _ => {}
+                }
+                if matches!(key.code, 21 | 22) {
+                    let at = if key.code == 21 {
+                        field.selection.start
+                    } else {
+                        field.selection.end
+                    };
+                    field.selection = at..at;
+                }
+            };
+            hand_on(&mut self.session, device_key(code, meta, character));
+        }
+
+        /// Any key of the device's own keyboard.
+        fn presses_any(&mut self, dice: &mut Dice) {
+            match dice.below(10) {
+                0 | 1 => {
+                    let letter = self.new_text(1).chars().next().unwrap();
+                    self.presses(30, 0, letter);
+                }
+                2 => self.presses(62, 0, ' '),
+                key => {
+                    let (code, meta) = [
+                        (67, 0),
+                        (112, 0),
+                        (21, 0),
+                        (22, 0),
+                        (29, 0x1000),
+                        (50, 0x1000),
+                        (54, 0x1000),
+                    ][key - 3];
+                    self.presses(code, meta, '\0');
+                }
+            }
+        }
+
+        fn is_told(&mut self) {
+            self.log.push("another connection".to_owned());
+            self.session.reopen();
+            self.owed = None;
+            self.ends_its_word();
+        }
+
+        fn frame(&mut self) {
+            self.log.push("frame".to_owned());
+            let before = self.session.field.text();
+            let selected = !self.session.field.selection.is_empty();
+            let restart = self.session.draw().restart;
+            assert!(!restart || self.owed != Some(false), "asked for once");
+            if restart {
+                self.owed = Some(false);
+            }
+            let after = self.session.field.text();
+            if !std::mem::take(&mut self.deletes) && !selected {
+                for character in before.chars().filter(|one| !self.own.contains(*one)) {
+                    assert!(after.contains(character), "{before} {after}");
+                }
+            }
+            self.own.clone_from(&self.word);
+            self.log
+                .push(format!("  {after} {:?}", self.session.field.selection));
+        }
+
+        /// Frames, and nothing else meanwhile: whatever waits has come.
+        fn rests(&mut self) {
+            for _ in 0..3 {
+                self.frame();
+            }
+            let input = &self.session.input;
+            assert_eq!(input.waiting(), 0);
+            if !self.composes {
+                assert!(!input.live || !input.stale, "no word is under way");
+            }
+            if input.blind && input.live && !input.stale {
+                assert!(self.owed.is_some(), "it is given another connection");
+            }
+        }
+
+        /// Anything an input method, a person or the app may do.
+        fn does_anything(&mut self, dice: &mut Dice) {
+            let cursor = dice.position() - 1;
+            let (start, end) = (dice.position(), dice.position());
+            match dice.below(24) {
+                0..=2 => {
+                    let mut text = self.word.clone();
+                    text.push_str(&self.new_text(1));
+                    self.composes(text, cursor);
+                }
+                3 => {
+                    let text = self.new_text(3);
+                    self.composes(text, 1);
+                }
+                4 => self.composes(String::new(), 1),
+                5 | 6 => {
+                    let text = self.word.clone() + &self.new_text(1);
+                    self.ends_its_word();
+                    self.asks(Request::Commit { text, cursor });
+                }
+                7 => {
+                    self.ends_its_word();
+                    self.asks(typed(""));
+                }
+                8 => {
+                    self.ends_its_word();
+                    self.asks(Request::FinishComposing);
+                }
+                9 | 10 => self.marks(start, end),
+                11 => self.marks(start, start),
+                12 => self.asks(Request::Select { start, end: start }),
+                13 => {
+                    self.deletes = true;
+                    self.asks(Request::DeleteKey {
+                        forward: dice.one_in(3),
+                    });
+                }
+                14 => {
+                    self.deletes = true;
+                    self.asks(Request::Delete {
+                        before: start / 3,
+                        after: end / 5,
+                    });
+                }
+                15 => {
+                    self.deletes = true;
+                    self.asks(Request::DeleteCodePoints {
+                        before: start / 3,
+                        after: end / 5,
+                    });
+                }
+                16 => {
+                    self.ends_its_word();
+                    self.deletes = true;
+                    let text = self.new_text(1);
+                    self.asks(Request::Replace {
+                        start,
+                        end,
+                        text,
+                        cursor,
+                    });
+                }
+                17 | 18 => self.presses_any(dice),
+                19 => {
+                    let at = dice.below(9).min(self.session.field.text.len());
+                    self.log.push(format!("tap {at}"));
+                    self.owed = self.owed.map(|_| true);
+                    self.session.field.selection = at..at;
+                    if dice.one_in(2) {
+                        // As the app does, which opens another connection for it.
+                        self.session.input.focus(Some(KeyboardType::Default));
+                        self.owed = Some(true);
+                    }
+                }
+                20 => {
+                    self.log.push("the app changes the text".to_owned());
+                    self.owed = self.owed.map(|_| true);
+                    self.deletes = true;
+                    self.session.field = Field::holding("QRST", 2..2);
+                }
+                21 => self.is_told(),
+                22 => {
+                    self.log.push("left".to_owned());
+                    self.session.input.suspend();
+                    let owed = self.session.input.restart;
+                    assert!(!self.session.draw().restart || owed, "there is none");
+                    self.deletes = true;
+                    self.is_told();
+                }
+                _ => self.frame(),
+            }
+            if dice.one_in(2) {
+                self.frame();
+            }
+            if self.owed.is_some() && dice.one_in(3) {
+                self.is_told();
+            }
+        }
+
+        /// A letter typed on the screen; by a slip another one first, taken back in
+        /// one of the ways there are.
+        fn types(&mut self, dice: &mut Dice, letter: char, composing: bool) {
+            for (character, slip) in [('x', true), (letter, false)] {
+                if slip && !dice.one_in(4) {
+                    continue;
+                }
+                if composing {
+                    let text = self.word.clone() + &character.to_string();
+                    self.composes(text, 1);
+                } else {
+                    self.asks(typed(&character.to_string()));
+                }
+                self.may_draw(dice);
+                if !slip {
+                    continue;
+                }
+                match dice.below(4) {
+                    0 if !self.word.is_empty() => {
+                        self.word.pop();
+                        self.composes(self.word.clone(), 1);
+                    }
+                    1 | 2 => {
+                        self.ends_its_word();
+                        self.asks(Request::FinishComposing);
+                        self.may_draw(dice);
+                        self.asks(if dice.one_in(2) {
+                            Request::Delete {
+                                before: 1,
+                                after: 0,
+                            }
+                        } else {
+                            Request::DeleteCodePoints {
+                                before: 1,
+                                after: 0,
+                            }
+                        });
+                    }
+                    _ => {
+                        self.word.pop();
+                        self.composes = !self.word.is_empty();
+                        self.asks(Request::DeleteKey { forward: false });
+                    }
+                }
+                self.may_draw(dice);
+            }
+        }
+
+        fn may_draw(&mut self, dice: &mut Dice) {
+            if dice.one_in(3) {
+                return;
+            }
+            self.deletes = true;
+            self.frame();
+            if self.owed.is_some() && dice.one_in(2) {
+                self.is_told();
+            }
+        }
+
+        /// The last key of the device's own keyboard, and then a word on the screen.
+        fn writes_a_word(&mut self, dice: &mut Dice) {
+            self.rests();
+            if self.owed.is_some() || !self.session.input.live {
+                self.is_told();
+            }
+            if dice.one_in(2) {
+                let text = self.new_text(2);
+                self.composes(text, 1);
+                self.rests();
+            }
+            self.presses_any(dice);
+            // One that was composing is told before it goes on. Another need not be.
+            if self.composes || dice.one_in(2) {
+                self.frame();
+                if self.owed.is_some() && (self.composes || dice.one_in(2)) {
+                    self.is_told();
+                }
+            }
+            if self.composes {
+                self.ends_its_word();
+                self.asks(Request::FinishComposing);
+                self.frame();
+            }
+            let field = &self.session.field;
+            let (front, behind) = (
+                String::from_utf16(&field.text[..field.selection.start]).unwrap(),
+                String::from_utf16(&field.text[field.selection.end..]).unwrap(),
+            );
+            self.log.push("-- the word".to_owned());
+            let composing = !dice.one_in(4);
+            for letter in "hello".chars() {
+                self.types(dice, letter, composing);
+                if composing && dice.one_in(8) {
+                    // It ends the word, and begins another right behind it.
+                    self.ends_its_word();
+                    self.asks(if dice.one_in(2) {
+                        Request::ComposeRegion { start: 3, end: 3 }
+                    } else {
+                        Request::FinishComposing
+                    });
+                    self.may_draw(dice);
+                }
+            }
+            let text = std::mem::take(&mut self.word) + " ";
+            self.ends_its_word();
+            self.asks(typed(&text));
+            self.deletes = true;
+            self.rests();
+            assert_eq!(self.session.field.text(), format!("{front}hello {behind}"));
+        }
+    }
+
+    /// Whatever went before, and whenever frames and connections come: a word that
+    /// is typed after the last key of the device's own keyboard is whole; it leaves
+    /// other text alone; and another connection comes when no word is under way.
+    #[test]
+    fn a_word_is_whole_whatever_went_before() {
+        let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
+        for round in 0..100_000 {
+            let mut writer = Writer::new(&mut dice);
+            let steps = dice.below(12);
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                for _ in 0..steps {
+                    writer.does_anything(&mut dice);
+                }
+                writer.writes_a_word(&mut dice);
+            }));
+            assert!(done.is_ok(), "round {round}:\n{}", writer.log.join("\n"));
         }
     }
 
