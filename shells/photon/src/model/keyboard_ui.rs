@@ -175,7 +175,10 @@ impl AppModel {
             elements::SIGN_IN_PASSWORD => FocusTarget::Password,
             other => FocusTarget::Element(other.to_owned()),
         };
-        self.want_focus = Some(back);
+        // On a phone or a tablet the palette's field takes the focus only where a key opened the
+        // palette (`view::touch_takes_focus`). Asked for here, it would raise the system's keyboard.
+        let palette = id == elements::PALETTE_SEARCH && super::touch::touch_form(self.form());
+        self.want_focus = (!palette).then_some(back);
         if !done {
             if let Some(super::account::described::Press::Main(_)) =
                 super::account::described::parse_press(id)
