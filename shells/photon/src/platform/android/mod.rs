@@ -16,8 +16,8 @@
 //! slice that brings it (ADR-0008's A2 to A6) replaces it in this file:
 //!
 //! - video: no surface ([`Video`]), and no media engine, so nothing decodes
-//!   ([`DeviceInfo::decoders`]) and the library offers no Launch outside a seeded `fake-engine`
-//!   run;
+//!   ([`DeviceInfo::decoders`]) and the library offers no Launch outside a `fake-engine`
+//!   run that is seeded or was launched to use the fake engine;
 //! - game input: none ([`Input`]), so the on-screen pad and touch on the picture reach no game;
 //! - gamepads: none ([`Gamepads`], [`connected_gamepads`]);
 //! - secure storage: tokens, passwords and the device key are refused ([`secure_vault`]), so no
@@ -140,6 +140,7 @@ pub struct DeviceInfo {
     facts: DeviceFacts,
     form: Form,
     seeded: bool,
+    synthetic_decoders: bool,
 }
 
 impl DeviceInfo {
@@ -148,6 +149,7 @@ impl DeviceInfo {
             facts,
             form,
             seeded: false,
+            synthetic_decoders: false,
         }
     }
 
@@ -156,6 +158,16 @@ impl DeviceInfo {
     pub fn seeded(self, seeded: bool) -> Self {
         DeviceInfo { seeded, ..self }
     }
+
+    /// Claim decoders for the fake engine without a seed: a debug run against `fake-quasar`, which
+    /// the host asks for only when the launch did (`photon.fake_engine`). Without the `fake-engine`
+    /// feature it changes nothing.
+    pub fn synthetic_decoders(self, synthetic_decoders: bool) -> Self {
+        DeviceInfo {
+            synthetic_decoders,
+            ..self
+        }
+    }
 }
 
 impl Device for DeviceInfo {
@@ -163,11 +175,15 @@ impl Device for DeviceInfo {
         Some(self.facts.clone())
     }
 
-    /// Nothing, but in a seeded run of a fake-engine build (`android_rules::decoders` says why).
+    /// Nothing, but in a seeded run of a fake-engine build (`android_rules::decoders` says why), or
+    /// one launched to be tested against `fake-quasar` ([`DeviceInfo::synthetic_decoders`]).
     ///
     /// TODO(Android, A5): MediaCodec through core's GStreamer engine (`gstreamer-android`).
     fn decoders(&self) -> Decoders {
-        super::android_rules::decoders(cfg!(feature = "fake-engine"), self.seeded)
+        super::android_rules::decoders(
+            cfg!(feature = "fake-engine"),
+            self.seeded || self.synthetic_decoders,
+        )
     }
 
     fn pyrowave_decoder(&self) -> PyroWaveDecoder {
