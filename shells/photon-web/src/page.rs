@@ -219,7 +219,8 @@ pub fn write_entry(write: Write, bar: &AddressBar) {
 }
 
 /// Tell the kit whose press each one is, before the canvas hears it: gpui hands the views a
-/// finger's tap as a mouse click, and a tile's Play disc shows only under a hovering pointer (#186).
+/// finger's (or a pen's) tap as a mouse click, and a tile's Play disc shows only under a mouse's
+/// pointer (#186).
 pub fn tell_presses() {
     use wasm_bindgen::closure::Closure;
     use wasm_bindgen::JsCast;
@@ -227,7 +228,7 @@ pub fn tell_presses() {
         return;
     };
     let down = Closure::<dyn Fn(web_sys::PointerEvent)>::new(|event: web_sys::PointerEvent| {
-        photon::screens::kit::press_by_finger(event.pointer_type() == "touch");
+        photon::screens::kit::press_by_finger(event.pointer_type() != "mouse");
     });
     let _ = window.add_event_listener_with_callback_and_bool(
         "pointerdown",

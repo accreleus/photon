@@ -174,8 +174,8 @@ std::thread_local! {
     static FINGER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// The press now beginning is a finger's on a touch screen, or not. For a host whose toolkit turns
-/// a finger's tap into a mouse click before the views see it (the browser's), said as each press
+/// The press now beginning is a finger's or a pen's on a touch screen, or not. For a host whose
+/// toolkit turns such a tap into a mouse click before the views see it (the browser's), said as each press
 /// begins; never said elsewhere, where every press is a pointer's.
 pub fn press_by_finger(finger: bool) {
     FINGER.set(finger);
