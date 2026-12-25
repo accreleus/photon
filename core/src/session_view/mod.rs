@@ -12,6 +12,7 @@
 
 use crate::ui::{ActionId, LabelContext};
 
+pub mod connection;
 pub mod launch;
 pub mod lifecycle;
 pub mod loader;

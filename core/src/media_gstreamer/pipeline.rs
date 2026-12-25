@@ -40,6 +40,8 @@ pub(super) struct PeerPipeline {
     pub(super) stats_dumped: Arc<AtomicBool>,
     /// Debug-only ICE candidate-pair logging state (`QUASAR_MEDIA_DEBUG`).
     pub(super) ice_pair_log: Arc<Mutex<IcePairLogState>>,
+    /// The kind of path last reported to policy, so only a change is reported.
+    pub(super) ice_path: Arc<Mutex<Option<crate::relay::IcePath>>>,
     /// The microphone send branch, once a host offer has asked for one (MED-06).
     pub(super) microphone: Arc<Mutex<Option<MicrophoneBranch>>>,
     /// A `SetMicrophone` that arrived before the audio offer did.
@@ -128,6 +130,15 @@ pub(super) fn plan_ice_servers(
     )
 }
 
+/// Tell policy which relays the session was given, for its connection details.
+pub(super) fn report_relays(telemetry: Option<&CandidateTelemetry>, plan: &crate::relay::IcePlan) {
+    if let Some(telemetry) = telemetry {
+        telemetry.event(CandidateEvent::RelaysConfigured {
+            relays: plan.summary,
+        });
+    }
+}
+
 /// Log what was decided for each served URL: its class, never its host or its credentials.
 pub(super) fn log_ice_plan(plan: &crate::relay::IcePlan) {
     for line in &plan.log {
@@ -160,6 +171,7 @@ impl PeerPipeline {
         let plan = plan_ice_servers(&terms.ice_servers);
         if peer == PeerConnectionId::Video {
             log_ice_plan(&plan);
+            report_relays(telemetry.as_ref(), &plan);
         }
         configure_ice_servers(&webrtc, &plan);
 
@@ -368,7 +380,7 @@ impl PeerPipeline {
             }
         });
 
-        let ice_pair_log = Arc::new(Mutex::new(IcePairLogState::default()));
+        let ice_pair_log = Arc::new(Mutex::new(IcePairLogState::for_relays(plan.summary)));
         let notify_ice_pair_log = ice_pair_log.clone();
         webrtc.connect_notify(Some("ice-connection-state"), move |element, _| {
             let state =
@@ -428,6 +440,7 @@ impl PeerPipeline {
             stats: Arc::new(Mutex::new(PeerStats::default())),
             stats_dumped: Arc::new(AtomicBool::new(false)),
             ice_pair_log,
+            ice_path: Arc::new(Mutex::new(None)),
             microphone: Arc::new(Mutex::new(None)),
             microphone_pending: Arc::new(Mutex::new(None)),
             microphone_negotiated: Arc::new(AtomicBool::new(false)),
@@ -1236,12 +1249,28 @@ impl PeerPipeline {
         let peer = self.peer;
         let dumped = self.stats_dumped.clone();
         let ice_pair_log = self.ice_pair_log.clone();
+        let ice_path = self.ice_path.clone();
+        let telemetry = self.telemetry.clone();
         let promise = gst::Promise::with_change_func(move |reply| {
             let _ = run_gstreamer_callback(|| {
                 let Ok(Some(stats)) = reply else {
                     return Ok(());
                 };
                 let parsed = PeerStats::from_structure(stats);
+                if let (Some(telemetry), Some(path)) = (
+                    telemetry.as_ref(),
+                    selected_ice_path(&parse_selected_ice_pair(stats)),
+                ) {
+                    let changed = ice_path
+                        .lock()
+                        .is_ok_and(|mut last| last.replace(path) != Some(path));
+                    if changed {
+                        telemetry.event(CandidateEvent::IcePathObserved {
+                            peer: candidate_peer(peer),
+                            path,
+                        });
+                    }
+                }
                 if std::env::var_os("QUASAR_MEDIA_DEBUG").is_some() {
                     crate::log_line!("photon-gstreamer: {} stats {parsed:?}", peer.as_str());
                     log_ice_candidate_pair(
@@ -1264,8 +1293,9 @@ impl PeerPipeline {
                         && !dumped.swap(true, Ordering::SeqCst)
                     {
                         crate::log_line!(
-                            "photon-gstreamer: {} raw get-stats structure (no field parsed): {stats}",
-                            peer.as_str()
+                            "photon-gstreamer: {} get-stats sections (no field parsed): {}",
+                            peer.as_str(),
+                            stats_shape(stats)
                         );
                     }
                 }
@@ -1277,6 +1307,19 @@ impl PeerPipeline {
         });
         self.webrtc
             .emit_by_name::<()>("get-stats", &[&None::<gst::Pad>, &promise]);
+    }
+
+    /// Take in relays added to a running peer connection; what it holds now, all told.
+    pub(super) fn note_relays(
+        &self,
+        added: crate::relay::RelaySummary,
+    ) -> crate::relay::RelaySummary {
+        let mut tracker = self
+            .ice_pair_log
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        tracker.relays = tracker.relays.with(added);
+        tracker.relays
     }
 
     /// The video branch's counts, once it has attached (#42).

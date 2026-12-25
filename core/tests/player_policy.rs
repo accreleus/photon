@@ -10749,6 +10749,80 @@ fn an_attach_carries_the_codecs_the_report_claimed() {
     assert_eq!(attached(None), AdvertisedCodecs::protocol_floor());
 }
 
+/// The state's connection details follow the engine for the video peer, note a session that
+/// ended for want of a connection, and start afresh with the next launch.
+#[test]
+fn the_connection_details_follow_the_engine() {
+    use quasar_client_core::relay::{ConnectionDetails, IcePath, RelaySummary, TcpRelaysOff};
+    let relays = RelaySummary {
+        udp: 1,
+        tcp: 0,
+        skipped: Some(TcpRelaysOff::Runtime),
+    };
+    let mut rig = Rig::signed_in(running_control());
+    rig.launch();
+    assert_eq!(rig.player.state().connection, ConnectionDetails::default());
+    rig.media.emit([
+        CandidateEvent::RelaysConfigured { relays },
+        CandidateEvent::IcePathObserved {
+            peer: PeerConnection::Audio,
+            path: IcePath::Relay,
+        },
+    ]);
+    rig.tick(1_000);
+    assert_eq!(rig.player.state().connection.relays, relays);
+    assert_eq!(rig.player.state().connection.path, None, "audio's path");
+    for path in [IcePath::Relay, IcePath::Direct] {
+        rig.media.emit([CandidateEvent::IcePathObserved {
+            peer: PeerConnection::Video,
+            path,
+        }]);
+        rig.tick(1_100);
+        assert_eq!(rig.player.state().connection.path, Some(path));
+    }
+    // Ended before the video peer connected.
+    rig.media.emit([CandidateEvent::Failed {
+        message: "ICE failed".into(),
+        kind: FailureKind::Transport,
+    }]);
+    rig.tick(1_200);
+    assert!(rig.phase().is_terminal());
+    assert!(rig.player.state().connection.failed);
+    assert_eq!(rig.player.state().connection.relays, relays);
+    rig.launch();
+    assert_eq!(rig.player.state().connection, ConnectionDetails::default());
+
+    // A refused offer is not a failed connection, nor is a fault once the video is connected.
+    for (events, what) in [
+        (
+            vec![CandidateEvent::Failed {
+                message: "refused".into(),
+                kind: FailureKind::OfferRefused,
+            }],
+            "a refused offer",
+        ),
+        (
+            vec![
+                CandidateEvent::PeerConnected {
+                    peer: PeerConnection::Video,
+                },
+                CandidateEvent::Failed {
+                    message: "fault".into(),
+                    kind: FailureKind::Transport,
+                },
+            ],
+            "a fault after connecting",
+        ),
+    ] {
+        let mut rig = Rig::signed_in(running_control());
+        rig.launch();
+        rig.media.emit(events);
+        rig.tick(1_000);
+        assert!(rig.phase().is_terminal(), "{what}");
+        assert!(!rig.player.state().connection.failed, "{what}");
+    }
+}
+
 /// What the person reads on the card a failed launch or rejoin leaves.
 fn failure_card_of(rig: &Rig, rejoin: bool) -> quasar_client_core::session_view::loader::Failure {
     use quasar_client_core::session_view::launch::{ending, Ending};

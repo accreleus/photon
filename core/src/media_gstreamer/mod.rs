@@ -1082,8 +1082,11 @@ where
                     // typically) for any later gather. `add-turn-server` adds; the running ICE
                     // session keeps the pair it already has.
                     if let Some(servers) = ice_servers {
-                        let plan = plan_ice_servers(&servers);
+                        let mut plan = plan_ice_servers(&servers);
                         log_ice_plan(&plan);
+                        // Servers are only ever added, so the ones already there still count.
+                        plan.summary = video.note_relays(plan.summary);
+                        report_relays(telemetry.as_ref(), &plan);
                         configure_ice_servers(&video.webrtc, &plan);
                         configure_ice_servers(&audio.webrtc, &plan);
                     }

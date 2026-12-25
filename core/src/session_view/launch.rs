@@ -234,6 +234,9 @@ pub fn ending(
             failure.message = format!("{cause} {}", failure.message);
         }
     }
+    if let Some(note) = super::connection::failure_note(state) {
+        failure.message = format!("{} {note}", failure.message);
+    }
     // The Details (code, detail, log tail, Copy) start closed, however short the log.
     Some(Ending::Card(HeldCard {
         app_id,

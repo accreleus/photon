@@ -508,6 +508,7 @@ pub fn hud_view() -> super::hud::HudView {
         stats_details_open: false,
         cards: super::hud::stat_cards(&readout, &super::hud::StatsHistory::default()),
         rows: super::hud::stat_rows(&readout),
+        connection: Vec::new(),
         verdict: None,
         stream_choices: Vec::new(),
         render_choices: Vec::new(),
