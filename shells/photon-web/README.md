@@ -20,6 +20,11 @@ Also needs `wasm-bindgen-cli` at the lock's `wasm-bindgen` version, binaryen's `
 `play/THIRD-PARTY-NOTICES.txt` and the four font OFL texts beside `play/assets/`, and enforces a
 2.5 MiB (2,621,440 bytes) brotli budget on the `.wasm` module.
 
+The host must serve `play.html` for `/play` and for **every** `/play/*` path that is not a file under
+`/play/assets/` (`/play/library`, `/play/game/<id>`, …): the address is the route on screen, so a
+reload or a link asks the server for it. A host that answers 404 there breaks both, so
+check the Quasar version it is deployed to; `serve-play.py` does it locally.
+
 Deploy: copy `target/play-web/`'s contents (or extract `photon-play-<version>.tar.gz` from
 `.github/workflows/play-web.yml`) into the server's web root, beside the React app's
 `index.html`. Locally:

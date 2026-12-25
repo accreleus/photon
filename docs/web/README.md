@@ -39,7 +39,9 @@ player, the XHR transport, the artwork decoders) adds 1.7 MB raw, 0.4 MB brotli.
 `scripts/web/build-play.sh` writes a web-root fragment to `target/play-web/` (override with
 `--out DIR`):
 
-- `play.html` — the entry document (served with `Cache-Control: no-cache`, no inline scripts);
+- `play.html` — the entry document (served with `Cache-Control: no-cache`, no inline scripts). The
+  host serves it for `/play` and for every `/play/*` path that is not a file (`/play/library`,
+  `/play/game/:id`): the address is the route on screen, and a reload or a link asks for it (#186);
 - `play/assets/<name>-<hash>.{wasm,js,ttf}` — content-hashed immutable assets with precompressed
   `.br` and `.gz` siblings;
 - `play/THIRD-PARTY-NOTICES.txt` — copyright notices and licence texts for every Rust crate in the
