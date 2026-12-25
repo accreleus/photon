@@ -50,6 +50,33 @@ pins), used through `[patch."https://github.com/pierreaubert/gpui-toolkit"]` in 
    offered as the primary selection (never a password field's). Other platforms are unchanged.
    Photon also turns on the existing `select_all_on_ctrl` where Ctrl is the primary modifier.
 
+6. **`Input`: a text field no longer keeps its content after it closes (2026-12-25).** A
+   field's edit is kept by element id so that it outlives the frames it is drawn in; it did
+   not end when the field went away while it had focus, so the field drawn next under the
+   same id showed it. Now (`src/input/close.rs`, new, with the rule in its header):
+   - any field's edit ends when focus leaves it, whether or not it is still drawn. The
+     focus-out handler finds the entity that draws the field now by its id (it held the
+     first entity only, so a field drawn again never committed on focus-out); a field that
+     is gone has nobody to commit to, and its edit ends;
+   - a secure field's edit ends as soon as no frame draws it (`Drop for InputEntity`), with
+     or without focus, in an active window or not;
+   - a field that comes back continues an edit only if it is an ordinary field that kept
+     focus all the while and whose owner still gives the value it gave when last drawn (a
+     field scrolled out of a list and back in, as before). What is remembered between the
+     two is whether the field is secure and a fingerprint of the owner's value, no text;
+   - an owner may end a field's edit itself (`input::close_input_edit`, new and public): a
+     form that took its field's value and gave none back within one frame has not been seen
+     to change it. Photon's view calls it for a form's secure fields when the form ends;
+   - ending an edit this way overwrites its text and its history where they are
+     (`EditState::close`, with `wipe`).
+
+   Files: `src/input/close.rs` (new), `src/input/close_tests.rs` (new: the rule, and a form
+   in a window of gpui's test platform that goes away and comes back), `src/input.rs` (the
+   module; `Input::render` notes each draw and whether the entity is new; the focus-out
+   handler), `src/input/edit_state.rs` (`wipe`, `EditState::close`). The tests need
+   `gpui/test-support`: `cargo test -p photon -p gpui-ui-kit --features photon/snapshots
+   --lib input::close` from `shells/photon`.
+
 ## Dropping it
 
 When the toolkit carries both changes, delete the `[patch]` entry and this directory, move the
