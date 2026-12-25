@@ -211,7 +211,7 @@ pub use file_input::{FileInput, FileInputSize, FileInputTheme};
 pub use input::{
     Input, InputKind, InputSize, InputTheme, InputValidator, InputVariant, cleanup_input_state,
     cleanup_stale_input_states, clear_all_input_states, input_state_count, is_input_editing,
-    secure_text_input,
+    new_password_input, secure_text_input,
 };
 pub use number_input::{
     NumberInput, NumberInputSize, NumberInputTheme, cleanup_number_input_state,

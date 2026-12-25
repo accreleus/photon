@@ -20,6 +20,7 @@ use std::rc::Rc;
 use gpui::{Autocapitalize, TextInputAction, TextInputConfiguration};
 use wasm_bindgen::JsCast;
 
+use crate::secure_mirror::{ElementKind, PASSWORD_ATTRIBUTES, autocomplete, stand_in};
 use crate::window::WebWindowInner;
 
 /// UTF-16 code units of document text mirrored on each side of the
@@ -55,6 +56,14 @@ const MIN_EDGE_CHARS: usize = 64;
 /// virtual-keyboard control, and [`ImeMirror::schedule_sync`].
 pub(crate) struct ImeMirror {
     element: web_sys::HtmlTextAreaElement,
+    /// PHOTON (W7): the two elements' parent, which hears their events, and the document that
+    /// makes the second one.
+    container: web_sys::HtmlElement,
+    document: web_sys::Document,
+    /// PHOTON (W7): the `<input type="password">` the browser's text input works on while a
+    /// secure text field has focus (`secure_mirror.rs`). It is made when one takes focus and
+    /// removed when it leaves, so the page has no password field at any other time.
+    password: RefCell<Option<web_sys::HtmlInputElement>>,
     /// The mirror text most recently synced to (or observed in) the hidden
     /// element. `input` events diff the element's new value against this to
     /// recover what edit the IME performed.
@@ -97,18 +106,24 @@ impl ImeMirror {
             .map_err(|e| anyhow::anyhow!("Failed to create textarea element: {e:?}"))?
             .dyn_into()
             .map_err(|e| anyhow::anyhow!("Created element is not a textarea: {e:?}"))?;
-        let style = element.style();
+        Self::hide(&element);
+        // PHOTON (W7): the elements share a parent, which is where their events are heard
+        // (they all bubble), whichever of the two has focus.
+        let container: web_sys::HtmlElement = document
+            .create_element("div")
+            .map_err(|e| anyhow::anyhow!("Failed to create the input container: {e:?}"))?
+            .dyn_into()
+            .map_err(|e| anyhow::anyhow!("Created container is not an element: {e:?}"))?;
+        let style = container.style();
         style.set_property("position", "fixed").ok();
         style.set_property("top", "0").ok();
         style.set_property("left", "0").ok();
-        style.set_property("width", "1px").ok();
-        style.set_property("height", "1px").ok();
-        style.set_property("opacity", "0").ok();
-        // Android Chrome zooms the visual viewport onto a focused text input
-        // whose font is smaller than 16px; with page zoom disabled the user
-        // can never zoom back out, so keep the hidden IME input at 16px.
-        style.set_property("font-size", "16px").ok();
-        body.append_child(&element)
+        style.set_property("width", "0").ok();
+        style.set_property("height", "0").ok();
+        container
+            .append_child(&element)
+            .map_err(|e| anyhow::anyhow!("Failed to append input to its container: {e:?}"))?;
+        body.append_child(&container)
             .map_err(|e| anyhow::anyhow!("Failed to append input to body: {e:?}"))?;
         Self::focus_element(&element);
         // The element must stay focused to receive hardware-key and IME
@@ -124,6 +139,9 @@ impl ImeMirror {
 
         let this = Self {
             element,
+            container,
+            document: document.clone(),
+            password: RefCell::new(None),
             text: RefCell::new(String::new()),
             selection: Cell::new((0, 0)),
             window_hint: Cell::new(0),
@@ -179,14 +197,116 @@ impl ImeMirror {
     }
 
     pub(crate) fn event_target(&self) -> &web_sys::EventTarget {
-        self.element.as_ref()
+        self.container.as_ref()
+    }
+
+    /// PHOTON (W7): the hidden style both elements have.
+    fn hide(element: &web_sys::HtmlElement) {
+        let style = element.style();
+        style.set_property("position", "fixed").ok();
+        style.set_property("top", "0").ok();
+        style.set_property("left", "0").ok();
+        style.set_property("width", "1px").ok();
+        style.set_property("height", "1px").ok();
+        style.set_property("opacity", "0").ok();
+        // Android Chrome zooms the visual viewport onto a focused text input
+        // whose font is smaller than 16px; with page zoom disabled the user
+        // can never zoom back out, so keep the hidden IME input at 16px.
+        style.set_property("font-size", "16px").ok();
+    }
+
+    /// PHOTON (W7): the element the browser's text input works on now.
+    fn field(&self) -> Field {
+        match self.password.borrow().as_ref() {
+            Some(password) => Field::Password(password.clone()),
+            None => Field::Text(self.element.clone()),
+        }
+    }
+
+    /// PHOTON (W7): whether the element stands for a secure text field.
+    pub(crate) fn is_secure(&self) -> bool {
+        self.password.borrow().is_some()
+    }
+
+    /// PHOTON (W7): have the browser's text input work on the right kind of element for the
+    /// focused text input: the `<textarea>` for an ordinary field, and for a secure text field
+    /// an `<input type="password">`, which the browser masks, keeps its suggestions and its
+    /// learning away from, and lets a password manager recognise. The password element is
+    /// emptied and removed when the secure field is left. Focus stays with whichever element
+    /// is in use.
+    pub(crate) fn set_kind(&self, kind: ElementKind) {
+        let had_focus = self.is_focused();
+        match kind {
+            ElementKind::Password { new } => {
+                let existing = self.password.borrow().clone();
+                let password = match existing {
+                    Some(password) => password,
+                    None => {
+                        let Some(password) =
+                            self.document
+                                .create_element("input")
+                                .ok()
+                                .and_then(|element| {
+                                    element.dyn_into::<web_sys::HtmlInputElement>().ok()
+                                })
+                        else {
+                            log::error!("failed to create the password input");
+                            return;
+                        };
+                        for (name, value) in PASSWORD_ATTRIBUTES {
+                            password.set_attribute(name, value).ok();
+                        }
+                        // The software keyboard and editability are as the other element's.
+                        if let Some(mode) = self.element.get_attribute("inputmode") {
+                            password.set_attribute("inputmode", &mode).ok();
+                        }
+                        password.set_read_only(self.element.read_only());
+                        Self::hide(&password);
+                        if self.container.append_child(&password).is_err() {
+                            log::error!("failed to add the password input to the page");
+                            return;
+                        }
+                        *self.password.borrow_mut() = Some(password.clone());
+                        password
+                    }
+                };
+                password
+                    .set_attribute("autocomplete", autocomplete(new))
+                    .ok();
+                if had_focus {
+                    Self::focus_element(&password);
+                }
+            }
+            ElementKind::Text => {
+                let Some(password) = self.password.borrow_mut().take() else {
+                    return;
+                };
+                password.set_value("");
+                if had_focus {
+                    Self::focus_element(&self.element);
+                }
+                password.remove();
+            }
+        }
+    }
+
+    /// PHOTON (W7): empty the element in use and what is remembered of it: what it held
+    /// belonged to another field.
+    pub(crate) fn clear(&self) {
+        let field = self.field();
+        if !field.value().is_empty() {
+            field.set_value("");
+        }
+        self.text.borrow_mut().clear();
+        self.selection.set((0, 0));
+        self.selection_import_rejected.set(false);
     }
 
     pub(crate) fn focus(&self) {
-        Self::focus_element(&self.element);
+        Self::focus_element(self.field().html());
     }
 
-    fn focus_element(element: &web_sys::HtmlTextAreaElement) {
+    fn focus_element(element: &web_sys::HtmlElement) {
         // The hidden mirror is not a scroll target: revealing its caret can
         // pan Android Chrome's visual viewport when the keyboard opens.
         let options = web_sys::FocusOptions::new();
@@ -197,7 +317,8 @@ impl ImeMirror {
     }
 
     pub(crate) fn is_focused(&self) -> bool {
-        let element: &web_sys::Element = self.element.as_ref();
+        let field = self.field();
+        let element: &web_sys::Element = field.html().as_ref();
         web_sys::window()
             .and_then(|window| window.document())
             .and_then(|document| document.active_element())
@@ -205,7 +326,7 @@ impl ImeMirror {
     }
 
     pub(crate) fn blur(&self) {
-        self.element.blur().ok();
+        self.field().html().blur().ok();
     }
 
     pub(crate) fn virtual_keyboard_enabled(&self) -> bool {
@@ -214,6 +335,9 @@ impl ImeMirror {
 
     pub(crate) fn set_read_only(&self, read_only: bool) {
         self.element.set_read_only(read_only);
+        if let Some(password) = self.password.borrow().as_ref() {
+            password.set_read_only(read_only);
+        }
     }
 
     pub(crate) fn set_virtual_keyboard_enabled(&self, enabled: bool) {
@@ -223,33 +347,29 @@ impl ImeMirror {
         {
             log::warn!("Failed to configure input mode: {error:?}");
         }
+        if let Some(password) = self.password.borrow().as_ref() {
+            password
+                .set_attribute("inputmode", if enabled { "text" } else { "none" })
+                .ok();
+        }
     }
 
     pub(crate) fn remove(&self) {
-        let element: &web_sys::Element = self.element.as_ref();
-        element.remove();
+        // PHOTON (W7): a password element is emptied before it goes with the rest.
+        self.set_kind(ElementKind::Text);
+        self.container.remove();
     }
 
     pub(crate) fn value(&self) -> String {
-        self.element.value()
-    }
-
-    /// PHOTON (W6): empty the element and what is remembered of it: what it holds was being
-    /// composed for a text input that no longer has focus.
-    pub(crate) fn clear(&self) {
-        if !self.element.value().is_empty() {
-            self.element.set_value("");
-        }
-        self.text.borrow_mut().clear();
-        self.selection.set((0, 0));
+        self.field().value()
     }
 
     pub(crate) fn selection_start(&self) -> Option<u32> {
-        self.element.selection_start().ok().flatten()
+        self.field().selection_start().ok().flatten()
     }
 
     pub(crate) fn element_selection_end(&self) -> Option<u32> {
-        self.element.selection_end().ok().flatten()
+        self.field().selection_end().ok().flatten()
     }
 
     pub(crate) fn stored_text(&self) -> String {
@@ -266,10 +386,10 @@ impl ImeMirror {
     /// the element is already what the IME expects, and echoing a write
     /// back would restart the IME mid-gesture.
     pub(crate) fn adopt_element_state(&self) {
-        *self.text.borrow_mut() = self.element.value();
+        *self.text.borrow_mut() = self.field().value();
         let selection_start = self.selection_start().unwrap_or(0);
         let selection_end = self
-            .element
+            .field()
             .selection_end()
             .ok()
             .flatten()
@@ -353,7 +473,7 @@ impl ImeMirror {
             // growing its selection. The import reconciles the two sides and
             // schedules a fresh sync when it cannot adopt the move.
             if !mirror.selection_import_rejected.replace(false)
-                && *mirror.text.borrow() == mirror.element.value()
+                && *mirror.text.borrow() == mirror.field().value()
             {
                 let live_start = mirror.selection_start().unwrap_or(0);
                 let live_end = mirror.element_selection_end().unwrap_or(live_start);
@@ -366,7 +486,7 @@ impl ImeMirror {
                 .flatten();
             let Some(selection) = selection else {
                 if !mirror.text.borrow().is_empty() {
-                    mirror.element.set_value("");
+                    mirror.field().set_value("");
                     mirror.text.borrow_mut().clear();
                 }
                 mirror.selection.set((0, 0));
@@ -414,27 +534,22 @@ impl ImeMirror {
                     .max(window_range.start);
             }
             let mut adjusted = None;
-            let text = window
-                .with_input_handler(|handler| {
-                    handler.text_for_range(window_range.clone(), &mut adjusted)
-                })
-                .flatten()
-                .unwrap_or_default();
+            let text = document_text(window, window_range.clone(), &mut adjusted);
             let window_start = adjusted.unwrap_or(window_range).start;
 
-            if *mirror.text.borrow() != text || mirror.element.value() != text {
-                mirror.element.set_value(&text);
+            if *mirror.text.borrow() != text || mirror.field().value() != text {
+                mirror.field().set_value(&text);
                 *mirror.text.borrow_mut() = text;
             }
 
             mirror.window_hint.set(window_start);
             let selection_start = selection.range.start.saturating_sub(window_start) as u32;
             let selection_end = selection.range.end.saturating_sub(window_start) as u32;
-            if mirror.element.selection_start().ok().flatten() != Some(selection_start)
-                || mirror.element.selection_end().ok().flatten() != Some(selection_end)
+            if mirror.field().selection_start().ok().flatten() != Some(selection_start)
+                || mirror.field().selection_end().ok().flatten() != Some(selection_end)
             {
                 mirror
-                    .element
+                    .field()
                     .set_selection_range(selection_start, selection_end)
                     .ok();
             }
@@ -442,14 +557,87 @@ impl ImeMirror {
             // values: the browser clamps out-of-bounds positions, and a
             // stored selection the element doesn't actually have would
             // corrupt the next diff.
-            let actual_start = mirror.element.selection_start().ok().flatten();
-            let actual_end = mirror.element.selection_end().ok().flatten();
+            let actual_start = mirror.field().selection_start().ok().flatten();
+            let actual_end = mirror.field().selection_end().ok().flatten();
             mirror.selection.set((
                 actual_start.unwrap_or(selection_start),
                 actual_end.unwrap_or(selection_end),
             ));
         }
     }
+}
+
+/// PHOTON (W7): the element the browser's text input works on: the `<textarea>`, or while a
+/// secure text field has focus an `<input type="password">`. The same few calls on either.
+enum Field {
+    Text(web_sys::HtmlTextAreaElement),
+    Password(web_sys::HtmlInputElement),
+}
+
+impl Field {
+    fn html(&self) -> &web_sys::HtmlElement {
+        match self {
+            Self::Text(element) => element.as_ref(),
+            Self::Password(element) => element.as_ref(),
+        }
+    }
+
+    fn value(&self) -> String {
+        match self {
+            Self::Text(element) => element.value(),
+            Self::Password(element) => element.value(),
+        }
+    }
+
+    fn set_value(&self, value: &str) {
+        match self {
+            Self::Text(element) => element.set_value(value),
+            Self::Password(element) => element.set_value(value),
+        }
+    }
+
+    fn selection_start(&self) -> Result<Option<u32>, wasm_bindgen::JsValue> {
+        match self {
+            Self::Text(element) => element.selection_start(),
+            Self::Password(element) => element.selection_start(),
+        }
+    }
+
+    fn selection_end(&self) -> Result<Option<u32>, wasm_bindgen::JsValue> {
+        match self {
+            Self::Text(element) => element.selection_end(),
+            Self::Password(element) => element.selection_end(),
+        }
+    }
+
+    fn set_selection_range(&self, start: u32, end: u32) -> Result<(), wasm_bindgen::JsValue> {
+        match self {
+            Self::Text(element) => element.set_selection_range(start, end),
+            Self::Password(element) => element.set_selection_range(start, end),
+        }
+    }
+}
+
+/// PHOTON (W7): the document's text in `range`, as the mirror compares it with the element.
+/// An ordinary field's own text. A secure text field gives none, so it is stood in for
+/// (`secure_mirror::stand_in`): what matters to the browser's text input there is how long the
+/// text is and where the caret is, and the field's handler says both.
+fn document_text(
+    window: &WebWindowInner,
+    range: std::ops::Range<usize>,
+    adjusted: &mut Option<std::ops::Range<usize>>,
+) -> String {
+    if !window.ime_mirror.is_secure() {
+        return window
+            .with_input_handler(|handler| handler.text_for_range(range, adjusted))
+            .flatten()
+            .unwrap_or_default();
+    }
+    let length = window
+        .with_input_handler(|handler| handler.text_length_utf16())
+        .flatten()
+        .unwrap_or(0);
+    stand_in(&window.ime_mirror.text.borrow(), length, range)
 }
 
 /// Attempts to represent a changed app selection as a pure element
@@ -468,7 +656,7 @@ fn move_selection_within_window(
     let mirror = &window.ime_mirror;
     let stored_text = mirror.text.borrow().clone();
     let stored_length = stored_text.encode_utf16().count();
-    if stored_length == 0 || mirror.element.value() != stored_text {
+    if stored_length == 0 || mirror.field().value() != stored_text {
         return false;
     }
     let window_start = mirror.window_hint.get();
@@ -504,15 +692,11 @@ fn move_selection_within_window(
     // excuses a missing right margin, as does reaching the editable
     // range's end.
     let mut adjusted = None;
-    let document_text = window
-        .with_input_handler(|handler| {
-            handler.text_for_range(
-                window_start..window_start + stored_length + 1,
-                &mut adjusted,
-            )
-        })
-        .flatten()
-        .unwrap_or_default();
+    let document_text = document_text(
+        window,
+        window_start..window_start + stored_length + 1,
+        &mut adjusted,
+    );
     let document_text_length = document_text.encode_utf16().count();
     let window_at_right_boundary = document_text_length == stored_length
         || editable_range.is_some_and(|range| window_start + stored_length >= range.end);
@@ -525,11 +709,11 @@ fn move_selection_within_window(
     }
 
     mirror
-        .element
+        .field()
         .set_selection_range(selection_start as u32, selection_end as u32)
         .ok();
-    let actual_start = mirror.element.selection_start().ok().flatten();
-    let actual_end = mirror.element.selection_end().ok().flatten();
+    let actual_start = mirror.field().selection_start().ok().flatten();
+    let actual_end = mirror.field().selection_end().ok().flatten();
     if actual_start != Some(selection_start as u32) || actual_end != Some(selection_end as u32) {
         return false;
     }
@@ -560,8 +744,8 @@ fn is_consistent(
         return false;
     }
     // The element's real selection must match what we believe it is.
-    if mirror.element.selection_start().ok().flatten() != Some(element_selection_start as u32)
-        || mirror.element.selection_end().ok().flatten() != Some(element_selection_end as u32)
+    if mirror.field().selection_start().ok().flatten() != Some(element_selection_start as u32)
+        || mirror.field().selection_end().ok().flatten() != Some(element_selection_end as u32)
     {
         return false;
     }
@@ -592,13 +776,7 @@ fn is_consistent(
             // Verify the window genuinely reaches the end of the document
             // by asking for one unit past the stored window.
             let mut adjusted = None;
-            window
-                .with_input_handler(|handler| {
-                    handler.text_for_range(window_end..window_end + 1, &mut adjusted)
-                })
-                .flatten()
-                .unwrap_or_default()
-                .is_empty()
+            document_text(window, window_end..window_end + 1, &mut adjusted).is_empty()
         };
         if !has_left_context || !at_right_boundary {
             return false;
@@ -608,19 +786,15 @@ fn is_consistent(
     // (a remote edit inside the window invalidates it), and the element
     // must still hold exactly the stored text.
     let mut adjusted = None;
-    let document_text = window
-        .with_input_handler(|handler| {
-            handler.text_for_range(
-                app_window_start..app_window_start + stored_length,
-                &mut adjusted,
-            )
-        })
-        .flatten()
-        .unwrap_or_default();
+    let document_text = document_text(
+        window,
+        app_window_start..app_window_start + stored_length,
+        &mut adjusted,
+    );
     if document_text != stored_text {
         return false;
     }
-    if mirror.element.value() != stored_text {
+    if mirror.field().value() != stored_text {
         return false;
     }
     // The element selection corresponds to the app selection end too?

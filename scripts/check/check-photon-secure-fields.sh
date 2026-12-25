@@ -13,7 +13,9 @@
 #      every enable is given back; and its rule for a composition and what the input context
 #      is told (`composition::`). macOS only. One more test makes the real system calls and is
 #      ignored here: `<the gpui_macos test binary> secure_input --ignored`
-#   3. the macOS shell tells its backend how to learn that a secure text field has focus
+#   3. the web backend's rules for its hidden text element (`third_party/gpui_web`,
+#      `src/secure_mirror.rs`): plain `std`, compiled and run on the host with `rustc`
+#   4. each shell tells its backend how to learn that a secure text field has focus
 #      (`set_secure_text_input_source`): a backend that is never told treats every field as an
 #      ordinary one
 #
@@ -114,7 +116,14 @@ else
     echo "==> [secure fields 2] skipped: the macOS backend is built on macOS only"
 fi
 
-echo "==> [secure fields 3] the macOS shell sets its backend's source"
+echo "==> [secure fields 3] the web backend's rules for its hidden text element"
+out="$REPO_ROOT/shells/photon-web/target/secure-mirror"
+mkdir -p "$out"
+rustc +"$TOOLCHAIN" --edition 2024 --test -A dead_code \
+    "$REPO_ROOT/third_party/gpui_web/src/secure_mirror.rs" -o "$out/secure_mirror_tests"
+"$out/secure_mirror_tests"
+
+echo "==> [secure fields 4] each shell sets its backend's source"
 wired() {
     grep -Eq "^[[:space:]]*$2::set_secure_text_input_source\(" "$REPO_ROOT/$1" || {
         echo "check-photon-secure-fields: $1 does not call $2::set_secure_text_input_source" >&2
@@ -122,5 +131,6 @@ wired() {
     }
 }
 wired shells/photon/src/main.rs gpui_macos
+wired shells/photon-web/src/lib.rs gpui_web
 
 echo "photon secure fields: ok"

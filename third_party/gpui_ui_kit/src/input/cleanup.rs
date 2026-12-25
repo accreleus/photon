@@ -122,7 +122,13 @@ mod tests {
     #[test]
     fn removing_a_secure_field_overwrites_its_text() {
         let (state, start, capacity) = register_secure("cleanup-password", "correct horse");
-        secure::note_painted(WindowId::from(7), &id("cleanup-password"), true, true);
+        secure::note_painted(
+            WindowId::from(7),
+            &id("cleanup-password"),
+            true,
+            true,
+            false,
+        );
 
         cleanup_input_state(&id("cleanup-password"));
 

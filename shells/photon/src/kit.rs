@@ -2239,6 +2239,7 @@ pub struct Field {
     focus_handle: Option<gpui::FocusHandle>,
     kind: FieldKind,
     password: bool,
+    new_password: bool,
     enabled: bool,
     clear_on_escape: bool,
     tab: FieldTab,
@@ -2262,6 +2263,7 @@ pub fn field(
         focus_handle: None,
         kind: FieldKind::Text,
         password: false,
+        new_password: false,
         enabled: true,
         clear_on_escape: false,
         tab: FieldTab::PassThrough,
@@ -2293,6 +2295,13 @@ impl Field {
     /// Mask the field as a secure password input (`AXSecureTextField` / `PasswordInput`).
     pub fn password(mut self, password: bool) -> Self {
         self.password = password;
+        self
+    }
+
+    /// A [`Self::password`] field for a password being chosen (a new one, or its confirmation)
+    /// and not one there already is: where the system tells the two apart, it is told.
+    pub fn new_password(mut self, new_password: bool) -> Self {
+        self.new_password = new_password;
         self
     }
 
@@ -2343,6 +2352,7 @@ impl Field {
             .aria_label(aria_label)
             .kind(self.kind)
             .password(self.password)
+            .new_password(self.new_password)
             .disabled(!self.enabled)
             .bg_color(color(tokens::SURF_CANVAS))
             .text_color(color(tokens::TEXT))

@@ -5,20 +5,69 @@ use crate::events::{
 };
 use crate::ime_mirror::ImeMirror;
 use crate::platform::WebWindowLifecycle;
+use crate::secure_mirror::{MirrorOwner, owner_change};
 use crate::viewport::WebViewport;
 use std::sync::Arc;
 use std::{cell::Cell, cell::RefCell, rc::Rc};
 
 use gpui::{
-    AnyWindowHandle, Bounds, Capslock, Decorations, DevicePixels, DispatchEventResult,
+    AnyWindowHandle, Bounds, Capslock, Decorations, DevicePixels, DispatchEventResult, FocusId,
     FrameRequestSource, GpuSpecs, Modifiers, MouseButton, Pixels, PlatformAtlas, PlatformDisplay,
     PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel,
     RequestFrameOptions, ResizeEdge, Scene, Size, TextInputConfiguration, TextInputStateChange,
     WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowControls,
-    WindowDecorations, WindowInsets, WindowParams, WindowVisibility, px,
+    WindowDecorations, WindowId, WindowInsets, WindowParams, WindowVisibility, px,
 };
 use gpui_wgpu::{WgpuContext, WgpuRenderer, WgpuSurfaceConfig, wgpu};
 use wasm_bindgen::prelude::*;
+
+/// PHOTON (W7): what the app says about the text input with keyboard focus in a window.
+#[derive(Clone, Copy)]
+struct SecureTextInputSource {
+    /// Whether it is a secure text field.
+    secure: fn(WindowId) -> bool,
+    /// Whether that field takes a password being chosen, and not one there already is.
+    new_password: fn(WindowId) -> bool,
+}
+
+thread_local! {
+    static SECURE_TEXT_INPUT_SOURCE: Cell<Option<SecureTextInputSource>> = const { Cell::new(None) };
+    static NO_SOURCE_SAID: Cell<bool> = const { Cell::new(false) };
+}
+
+/// PHOTON (W7): say how this backend learns that the text input with keyboard focus in a window
+/// is a secure text field, and whether it takes a new password: the app passes the toolkit's
+/// `secure_text_input` and `new_password_input` before it opens a window. An app that installs
+/// an input handler without having set a source is at fault: it is logged as an error once, and
+/// is a debug assertion.
+pub fn set_secure_text_input_source(
+    secure: fn(WindowId) -> bool,
+    new_password: fn(WindowId) -> bool,
+) {
+    SECURE_TEXT_INPUT_SOURCE.with(|source| {
+        source.set(Some(SecureTextInputSource {
+            secure,
+            new_password,
+        }));
+    });
+}
+
+/// Whether the text input with keyboard focus in `window` is a secure text field, and whether
+/// it takes a new password.
+fn secure_text_input(window: WindowId) -> (bool, bool) {
+    let Some(source) = SECURE_TEXT_INPUT_SOURCE.with(Cell::get) else {
+        if !NO_SOURCE_SAID.with(|said| said.replace(true)) {
+            log::error!(
+                "no secure text input source is set (set_secure_text_input_source): every \
+                 text field is treated as an ordinary one"
+            );
+        }
+        debug_assert!(false, "no secure text input source is set");
+        return (false, false);
+    };
+    let secure = (source.secure)(window);
+    (secure, secure && (source.new_password)(window))
+}
 
 #[derive(Default)]
 pub(crate) struct WebWindowCallbacks {
@@ -73,8 +122,6 @@ pub(crate) struct WebWindowInner {
     /// PHOTON (W6): the browser's composition and the text input it began in
     /// (`composition.rs`). `is_composing` is true only while it is applied.
     pub(crate) composition: Cell<Composition<gpui::FocusId>>,
-    /// PHOTON (W6): the text input that has focus, as GPUI said last.
-    pub(crate) text_input: Cell<Option<gpui::FocusId>>,
     /// PHOTON (W6): the composition's last update put text into its text input.
     pub(crate) composed_text: Cell<bool>,
     /// PHOTON (W6): set while the hidden element gives up focus and takes it again to end a
@@ -83,6 +130,10 @@ pub(crate) struct WebWindowInner {
     /// PHOTON (W6): a look at the composition's text input is due once the frame is done
     /// (`schedule_in_place_check`).
     pub(crate) in_place_check_scheduled: Cell<bool>,
+    /// PHOTON (W7): this window's id, and the text input the hidden element stands for (which
+    /// field, and what kind): `note_input_owner`.
+    pub(crate) window_id: WindowId,
+    pub(crate) input_owner: Cell<Option<MirrorOwner<Option<FocusId>>>>,
     /// Set while `show_virtual_keyboard` blur/focus-cycles the hidden input.
     /// The cycle is a keyboard-visibility hint, not a real activity change;
     /// letting the focus/blur listeners report it would re-enter GPUI
@@ -159,7 +210,7 @@ impl WebWindow {
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
-        _handle: AnyWindowHandle,
+        handle: AnyWindowHandle,
         _params: WindowParams,
         context: &WgpuContext,
         canvas: web_sys::HtmlCanvasElement,
@@ -239,10 +290,11 @@ impl WebWindow {
             notify_scale: Cell::new(false),
             is_composing: Cell::new(false),
             composition: Cell::new(Composition::Idle),
-            text_input: Cell::new(None),
             composed_text: Cell::new(false),
             restarting_input: Cell::new(false),
             in_place_check_scheduled: Cell::new(false),
+            window_id: handle.window_id(),
+            input_owner: Cell::new(None),
             suppress_focus_status_events: Cell::new(false),
             gesture_start_visual_viewport_height: Cell::new(0.0),
             touch_tap_candidate: Cell::new(None),
@@ -429,6 +481,58 @@ impl WebWindow {
 }
 
 impl WebWindowInner {
+    /// PHOTON (W7): the focused text input is `focus` (`None`: there is none). When it is
+    /// another field than before, or has become or stopped being a secure text field, the
+    /// hidden element is emptied, so that it only ever holds what belongs to the field it
+    /// stands for and an edit is applied only to the field it was made for; and the browser's
+    /// text input is moved to the kind of element that field needs (`secure_mirror.rs`).
+    /// Returns whether it changed. A composition that is still running then is dropped first,
+    /// in the element it is composed in (`drop_composition`): it does not go on in another
+    /// field or in another kind of element.
+    pub(crate) fn note_input_owner(self: &Rc<Self>, focus: Option<Option<FocusId>>) -> bool {
+        let current = focus.map(|focus| {
+            let (secure, new_password) = secure_text_input(self.window_id);
+            MirrorOwner {
+                focus,
+                secure,
+                new_password,
+            }
+        });
+        let previous = self.input_owner.replace(current);
+        let change = owner_change(previous.as_ref(), current.as_ref());
+        if change.reset {
+            if matches!(self.composition.get(), Composition::Running(_)) {
+                self.drop_composition();
+            }
+            self.is_composing.set(false);
+            self.ime_mirror.clear();
+        }
+        if let Some(kind) = change.element {
+            // Moving DOM focus between the two elements is not a change of activity.
+            let suppressed = self.suppress_focus_status_events.replace(true);
+            self.ime_mirror.set_kind(kind);
+            self.suppress_focus_status_events.set(suppressed);
+        }
+        if change.reset {
+            ImeMirror::schedule_sync(self);
+        }
+        change.reset
+    }
+
+    /// PHOTON (W7): read again what the installed input handler's field is, before an event
+    /// is applied to it.
+    pub(crate) fn refresh_input_owner(self: &Rc<Self>) {
+        let focus = self
+            .state
+            .borrow()
+            .input_handler
+            .as_ref()
+            .map(PlatformInputHandler::focus_id);
+        if let Some(focus) = focus {
+            self.note_input_owner(Some(focus));
+        }
+    }
+
     fn sample_viewport(&self) -> bool {
         match self
             .viewport
@@ -598,19 +702,24 @@ impl WebWindowInner {
         ))
     }
 
-    /// PHOTON (W6): the text input with focus is `focused` (`None`: there is none), said
-    /// after every frame. A composition that began in another one is dropped
-    /// (`composition.rs`); one that goes on is looked at once the frame is done, in case its
-    /// text input ended its edit where it stands. The element is put in step with the text
-    /// input that has focus: when that changes (with none, that empties it), and after every
-    /// frame for the one that has it, whose text its owner may have replaced. So the element
-    /// never holds the text of another text input or of a form that has ended.
-    pub(crate) fn text_input_is(self: &Rc<Self>, focused: Option<gpui::FocusId>) {
-        let moved = self.text_input.replace(focused) != focused;
+    /// PHOTON (W6): the text input with focus is the one of this handler (`None`: there is
+    /// none; the inner `None`: one that names no focus), said after every frame. A composition
+    /// that began in another one is dropped (`composition.rs`), in the element it is composed
+    /// in, before that element may change; one that goes on is looked at once the frame is
+    /// done, in case its text input ended its edit where it stands. Then the one tracker of
+    /// the focused text input is told (`note_input_owner`), and the element is put in step
+    /// with the text input that has focus: when that changes (with none, that empties it), and
+    /// after every frame for the one that has it, whose text its owner may have replaced. So
+    /// the element never holds the text of another text input or of a form that has ended.
+    pub(crate) fn text_input_is(self: &Rc<Self>, focus: Option<Option<FocusId>>) {
+        let focused = focus.flatten();
         let (composition, dropped) = self.composition.get().with_focus_on(focused);
         self.composition.set(composition);
         if dropped {
             self.drop_composition();
+        }
+        let moved = self.note_input_owner(focus);
+        if dropped {
             return;
         }
         if matches!(composition, Composition::Running(_)) && self.composed_text.get() {
@@ -683,9 +792,9 @@ impl WebWindowInner {
         ImeMirror::schedule_sync(self);
     }
 
-    /// PHOTON (W6): the text input that has focus.
+    /// PHOTON (W6): the text input that has focus (`note_input_owner` keeps it).
     pub(crate) fn focused_text_input(&self) -> Option<gpui::FocusId> {
-        self.text_input.get()
+        self.input_owner.get().and_then(|owner| owner.focus)
     }
 
     pub(crate) fn with_input_handler<R>(
@@ -892,10 +1001,10 @@ impl PlatformWindow for WebWindow {
     }
 
     fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
-        let focused = input_handler.focus_id();
+        let focus = input_handler.focus_id();
         self.inner.state.borrow_mut().input_handler = Some(input_handler);
-        // PHOTON (W6): GPUI installs the focused text input's handler after each frame.
-        self.inner.text_input_is(focused);
+        // PHOTON (W6, W7): GPUI installs the focused text input's handler after each frame.
+        self.inner.text_input_is(Some(focus));
     }
 
     fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {

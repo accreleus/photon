@@ -137,10 +137,15 @@ pins), used through `[patch."https://github.com/pierreaubert/gpui-toolkit"]` in 
    - new `secure_text_input(window)` (exported from the crate root) says whether the text input
      with keyboard focus in a window is a secure text field that accepts input. A backend takes
      it as its `set_secure_text_input_source`, so that it can tell the system the input is a
-     password.
+     password;
+   - new `Input::new_password(true)` and `new_password_input(window)`: whether that field takes
+     a password being chosen and not one there already is, for a backend whose system tells the
+     two apart;
+   - the handler answers `text_length_utf16` (for every field): a position, which a backend
+     needs to keep a native password control of the same length in step.
 
    Ordinary fields are unchanged. Tests: `input::secure::tests`,
-   `input::edit_state::secure_state_tests`, `input::cleanup::tests` and the last six of
+   `input::edit_state::secure_state_tests`, `input::cleanup::tests` and the last eight of
    `input::tests` (one pins the masked accessibility value; the last
    draws a password field and an ordinary one in a test window and checks the flag and each
    one's installed handler); `scripts/check/check-photon-secure-fields.sh` runs them.

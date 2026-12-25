@@ -695,6 +695,10 @@ fn field_view(field: &Field, cycle: Option<&Rc<Vec<String>>>, ui: &Ui, cx: &mut 
     )
     .label(field.label.clone())
     .password(field.secret.is_some())
+    .new_password(matches!(
+        field.id.as_str(),
+        crate::model::account::PASSWORD_NEW | crate::model::account::PASSWORD_CONFIRM
+    ))
     .enabled(field.enabled)
     .clear_on_escape(true)
     .tab(tab);
