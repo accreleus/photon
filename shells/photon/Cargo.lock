@@ -4559,6 +4559,7 @@ dependencies = [
  "core-foundation 0.10.1",
  "dispatch2",
  "fake-quasar",
+ "futures",
  "futures-lite",
  "gilrs",
  "gpui-ui-kit",

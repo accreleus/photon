@@ -2438,7 +2438,8 @@ those, and the create, frame, background and foreground entry points go through 
 `tests/video_layer.rs`. Only `--features snapshots` runs `tests/keyboard.rs`, `tests/frame_keys.rs` (the frame's
 shortcuts, arrows, Return and Tab), `tests/touch.rs`
 (taps on the phone's form with the keyboard up and down), `tests/library_launch.rs` (Launch drawn
-and focused only when the build can play), `tests/capture.rs`, `tests/element_ids.rs` (the
+and focused only when the build can play), `tests/a11y_press` (a press asked for by a screen reader
+acts on the control it names, once, #274), `tests/capture.rs`, `tests/element_ids.rs` (the
 element ids drawn are the ids `elements()` lists) and `tests/a11y_tree.rs` (VoiceOver evidence, below).
 
 **VoiceOver evidence** (`tests/a11y_tree.rs`, council round 1; design language §6): the key screens

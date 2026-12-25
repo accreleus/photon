@@ -306,10 +306,10 @@ fn advance_tab_focus(
 }
 
 /// The one press, focus, key and accessibility wiring path for every control in the shell: attaches
-/// `id`, registers accessibility metadata per `a11y`, wires pointer activation, focus handle,
-/// hover hook, and keyboard handling (Enter, Space / remote Play-Pause, Tab / modal focus cycle)
-/// per `policy`, and returns the `Stateful<Div>` ready for callers to ring, tooltip, or chain
-/// extra keys onto.
+/// `id`, registers accessibility metadata per `a11y`, wires pointer and screen reader activation,
+/// focus handle, hover hook, and keyboard handling (Enter, Space / remote Play-Pause, Tab / modal
+/// focus cycle) per `policy`, and returns the `Stateful<Div>` ready for callers to ring, tooltip,
+/// or chain extra keys onto.
 pub fn pressable(
     body: gpui::Div,
     id: impl Into<SharedString>,
@@ -362,8 +362,22 @@ pub fn pressable(
                 PointerPolicy::None => item,
             };
         }
-        if !matches!(policy.tab, TabPolicy::None) {
-            let handle = Button::focus_handle_for(id.clone(), cx).tab_stop(true);
+        let handle = (!matches!(policy.tab, TabPolicy::None))
+            .then(|| Button::focus_handle_for(id.clone(), cx).tab_stop(true));
+        // A press asked for by a screen reader is this control's own, whatever its pointer policy.
+        // Unanswered, gpui clicks the mouse at the control's middle instead, where another control
+        // may be drawn: a tile's Play, so a press on the tile launched the game (#274). As a click
+        // does, it takes the focus first. A disabled control offers no press.
+        if let Some(press) = press.as_ref().map(Rc::clone) {
+            let handle = handle.clone();
+            item = item.on_a11y_action(gpui::AccessibleAction::Click, move |_, window, cx| {
+                if let Some(handle) = &handle {
+                    window.focus(handle, cx);
+                }
+                press(window, cx);
+            });
+        }
+        if let Some(handle) = handle {
             let key_id = id.clone();
             let key_press = press;
             let tab = policy.tab;

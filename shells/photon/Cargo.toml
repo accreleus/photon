@@ -74,6 +74,13 @@ path = "tests/pressable.rs"
 harness = false
 required-features = ["snapshots"]
 
+# A screen reader's press acts on the control it names (#274).
+[[test]]
+name = "a11y_press"
+path = "tests/a11y_press/main.rs"
+harness = false
+required-features = ["snapshots"]
+
 [[test]]
 name = "library_launch"
 path = "tests/library_launch.rs"
@@ -268,6 +275,9 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 [dev-dependencies]
 # The fake control plane `tests/offline_stack.rs` starts in-process (a member of this workspace).
 fake-quasar = { path = "fake-quasar" }
+# `tests/a11y_press/platform.rs`: gpui's `Platform` trait names its `oneshot::Receiver`. Already in
+# the graph (gpui's).
+futures = "0.3"
 # `tests/a11y_tree.rs` reads the native accessibility tree gpui hands VoiceOver, which gpui gives
 # as JSON (`Window::debug_a11y_tree_json`). Already in the graph (core's).
 serde_json = "1"
