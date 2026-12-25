@@ -936,6 +936,20 @@ pub fn failure_card(problem: &PlayerProblem) -> Option<Failure> {
             Some(server_failure_card(problem))
         }
         ProblemKind::Control if problem.launch_refusal.is_some() => None,
+        _ if codec_cause(problem).is_some() => {
+            let cause = codec_cause(problem).unwrap_or_default();
+            let retry = if problem.retryable {
+                " Try again: the host may choose another codec."
+            } else {
+                ""
+            };
+            Some(card(
+                CANNOT_PLAY_TITLE,
+                &format!("{cause}{retry}"),
+                Some(problem.message.clone()).filter(|m| !m.trim().is_empty()),
+                problem.retryable,
+            ))
+        }
         // The device's own guess: the transport never came up, or the engine gave out.
         _ => Some(card(
             "Could not reach the stream",
@@ -945,6 +959,31 @@ pub fn failure_card(problem: &PlayerProblem) -> Option<Failure> {
             problem.retryable,
         )),
     }
+}
+
+const CANNOT_PLAY_TITLE: &str = "This device cannot play the stream";
+
+/// The sentence that names the codec, when that is why `problem` ended the session: the host's
+/// offer named none this device offered, or this device cannot decode the one it sent.
+pub fn codec_cause(problem: &PlayerProblem) -> Option<String> {
+    if let Some(crate::media_candidate::FailureKind::DecodeUnsupported { codec }) = problem
+        .launch_failure
+        .as_ref()
+        .and_then(|failure| failure.failure_kind.as_ref())
+    {
+        return Some(format!(
+            "The host sent video as {}, which this device cannot decode.",
+            codec.to_ascii_uppercase()
+        ));
+    }
+    if problem.kind != ProblemKind::Media {
+        return None;
+    }
+    // `OfferRefused`'s own words, wherever the problem quotes them: a launch, a rejoin, or a
+    // session that had played. A note about the release may follow in brackets.
+    let refusal = &problem.message[problem.message.find("the host offered video ")?..];
+    let refusal = refusal.split(" (").next().unwrap_or(refusal);
+    Some(format!("T{}.", &refusal[1..]))
 }
 
 /// The refusal code of a launch no host can run for want of its compatibility tool.
@@ -1023,7 +1062,7 @@ fn server_failure_card(problem: &PlayerProblem) -> Failure {
     let answer_rejected = server.failure_code.as_deref() == Some(ANSWER_REJECTED_CODE);
     if answer_rejected || message.is_some_and(|m| m.contains(VIDEO_REFUSED_MARKER)) {
         return Failure {
-            title: "This device cannot play the stream".to_owned(),
+            title: CANNOT_PLAY_TITLE.to_owned(),
             message: "This device refused the host's video, most likely because it cannot decode \
                       it."
             .to_owned(),
