@@ -95,6 +95,13 @@ path = "tests/list_scroll.rs"
 harness = false
 required-features = ["snapshots"]
 
+# The connection line of the detailed statistics: no room of its own, never cut, at every text size.
+[[test]]
+name = "stats_depth"
+path = "tests/stats_depth.rs"
+harness = false
+required-features = ["snapshots"]
+
 # Every fixture screen drawn offscreen: the element ids drawn are the ids `elements()` lists.
 [[test]]
 name = "element_ids"
