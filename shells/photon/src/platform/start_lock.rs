@@ -28,6 +28,14 @@ impl StartLock {
             crate::log_line!("photon: the start-up lock names no process: {error}");
         }
     }
+
+    /// This process is quitting and takes no more requests. It keeps the lock until it is gone, so
+    /// one started meanwhile waits for that and then starts itself.
+    pub fn closing(&self) {
+        if let Err(error) = self.0.set_len(0) {
+            crate::log_line!("photon: the start-up lock still names this process: {error}");
+        }
+    }
 }
 
 /// Who has the lock.
@@ -35,7 +43,8 @@ impl StartLock {
 pub enum Held {
     /// This process, now.
     Here(StartLock),
-    /// Another, by its process id once it is ready ([`StartLock::ready`]).
+    /// Another, by its process id while it takes requests ([`StartLock::ready`],
+    /// [`StartLock::closing`]).
     There(Option<u32>),
 }
 
@@ -141,10 +150,18 @@ mod tests {
             }
         }
         drop(first);
-        let next = take(&dir.0).unwrap();
-        assert!(matches!(next, Held::Here(_)));
+        // Not always at once: a program another test is starting has a copy of every open file
+        // until it runs.
+        let since = std::time::Instant::now();
+        let next = loop {
+            match take(&dir.0).unwrap() {
+                Held::Here(lock) => break lock,
+                Held::There(_) => assert!(since.elapsed().as_secs() < 5, "still held"),
+            }
+        };
         // Not the last one's id.
         assert!(matches!(take(&dir.0).unwrap(), Held::There(None)));
+        drop(next);
     }
 
     /// The case of the review: started at the same moment, one starts and the rest hand over.
@@ -191,9 +208,9 @@ mod tests {
     }
 
     /// The other one is still starting: it is waited for, and given the request once it can take
-    /// it; not for ever; and should it go first, this one starts.
+    /// it; not for ever; and once it is quitting it is given nothing, and this one starts after it.
     #[test]
-    fn the_holder_is_waited_for_while_it_starts() {
+    fn the_holder_is_waited_for_while_it_starts_and_while_it_quits() {
         let dir = Scratch::new();
         let Held::Here(first) = take(&dir.0).unwrap() else {
             panic!("free at first");
@@ -217,13 +234,17 @@ mod tests {
             take_turn(&dir.0, |_| Some(false), || true),
             Turn::Failed
         ));
+        // It is quitting: nothing more is given to it, and once it is gone this one starts.
+        first.closing();
+        let nobody = |_| panic!("it is quitting");
+        assert!(matches!(take_turn(&dir.0, nobody, || false), Turn::Failed));
         let mut first = Some(first);
         let it_ends = || {
             first = None;
             true
         };
         assert!(matches!(
-            take_turn(&dir.0, |_| None, it_ends),
+            take_turn(&dir.0, nobody, it_ends),
             Turn::Start(Some(_))
         ));
     }
