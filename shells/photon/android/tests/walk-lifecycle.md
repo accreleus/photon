@@ -1,9 +1,23 @@
 # Walk: leaving, coming back and losing the network, on the Android emulator
 
-For whoever next has the emulator (ADR-0008, slice A6). **Written without a device: nothing below has
-been run**, and the APK has not been built with this code. The rules are tested on a host against the
-real model (`../../src/platform/android_lifecycle/tests.rs`); what is open is whether Android sends what
-they expect, and whether the surfaces come back.
+For whoever next has the emulator (ADR-0008, slice A6). The rules are tested on a host against the real
+model (`../../src/platform/android_lifecycle/tests.rs`); the walk is for whether Android sends what they
+expect, and whether the surfaces come back.
+
+**What has run**, on 2026-12-26 on the Android 15 phone emulator with the fake server, each time on the
+build of that moment:
+
+| Steps | Outcome |
+|---|---|
+| 1.1 (once Home showed for about 0.1 s before the loader), 1.3 to 1.5, 2.1, 2.3, 3.4, 3.5, 4.1 to 4.3 | as expected. 4.3 twenty times, after one crash at the process's end that was then fixed |
+| 3.1 | as expected, three times in the session; not in the library |
+| 1.11 | failed: the pad stood under the pill. Repaired, then as expected |
+| 3.8 | failed with Home: the closed keyboard came back. Repaired, then 5 of 5 |
+| 3.9, 3.10 | as expected; the last time 5 of 5, with no `Stopped` in three of each five |
+| 3.11, 3.12 | as expected, twice each |
+| 5.1 | says nothing: the open connection outlived the cut |
+
+Everything else has not run, and nothing on Android 9 or with a real server.
 
 Use the T3 device tools for everything a person does with the screen: `device_list`, `device_open`, then
 the bound `agent-device` command, called `ad` below (`help` lists what it has for Home, lock, rotation,
@@ -92,7 +106,8 @@ adb shell am start -S -W -a android.intent.action.MAIN -c android.intent.categor
 | 3.7 | A change nobody can list: another system font or icon shape (Settings, or `adb shell cmd overlay enable-exclusive --category <package>` with one of `adb shell cmd overlay list`) in the session | the activity may be made again, which ends the process (`the activity is gone`). Then as 4.1: `asked` has **no** `DELETE` | log, `asked` |
 
 In 3.8 to 3.13 the search field has the focus and the log is kept: the time between `activity: the keyboard
-shows: false` and `activity: Paused` says whether a second is enough (`KEYBOARD_GOES_WITH_APP`).
+shows: false` and `activity: Paused` says whether a second is enough (`KEYBOARD_GOES_WITH_APP`). So far a
+keyboard that was up went 40 to 683 ms after `Paused`, or was not reported at all, and never before it.
 
 | # | Do | Expect | Record |
 |---|---|---|---|
@@ -101,7 +116,7 @@ shows: false` and `activity: Paused` says whether a second is enough (`KEYBOARD_
 | 3.10 | Keyboard up, Home, and the icon as fast as it goes, five times (no `Stopped` in the log in some of them); the same with the keyboard closed 2 s before | up: it is back each time. Closed: it stays away, and `adb logcat -s ImeTracker` has no `SHOW_AUTO_EDITOR_FORWARD_NAV` (from Android 14 on; before it there are no such lines, and what is seen has to do) | log |
 | 3.11 | From the home screen's own search with its keyboard up, open Photon: on Home, and in a session left running | no keyboard over Photon | screenshot |
 | 3.12 | Keyboard up in the search, the notification shade down, `adb shell am start -a android.intent.action.VIEW -d photon://launch/<app-id>`, the shade up. Then: close the keyboard with Back and pull the shade down within a second, and up | the first: the game's screen or its loader, and no keyboard. The second: it stays away | recording |
-| 3.13 | 3.8 and 3.9 with a floating keyboard | 3.9 as there. If Android does not report it as shown, 3.8 brings it back, as before | recording, log |
+| 3.13 | 3.8 and 3.9 with a floating keyboard | as there from Android 11 on. On Android 9 and 10 it is not reported, so in 3.8 it comes back: known | recording, log |
 
 ## 4. The process goes
 
