@@ -1763,27 +1763,24 @@ impl PlatformWindow for AndroidPlatformWindow {
                     && let Some(handler) = input_handler.lock().0.as_mut()
                 {
                     for event in events {
-                        match event {
-                            crate::ImeEvent::Commit(text) => {
-                                handler.replace_text_in_range(None, &text);
+                        use crate::text_input::{FieldEdit, field_edit};
+                        let marked = handler.marked_text_range();
+                        let selection = handler
+                            .selected_text_range(true)
+                            .map(|selection| selection.range);
+                        match field_edit(event, marked, selection) {
+                            Some(FieldEdit::Replace(range, text)) => {
+                                handler.replace_text_in_range(range, &text);
                                 handler.unmark_text();
                             }
-                            crate::ImeEvent::SetComposing(text) => {
-                                let selected = text.encode_utf16().count();
-                                handler.replace_and_mark_text_in_range(
-                                    None,
-                                    &text,
-                                    Some(selected..selected),
-                                );
+                            // No selection of its own: the field leaves the
+                            // cursor after the new text, and fields differ in
+                            // what such a selection is relative to.
+                            Some(FieldEdit::Compose(range, text)) => {
+                                handler.replace_and_mark_text_in_range(range, &text, None);
                             }
-                            crate::ImeEvent::FinishComposing => handler.unmark_text(),
-                            crate::ImeEvent::DeleteSurrounding { before, after } => {
-                                if let Some(selection) = handler.selected_text_range(true) {
-                                    let start = selection.range.start.saturating_sub(before);
-                                    let end = selection.range.end.saturating_add(after);
-                                    handler.replace_text_in_range(Some(start..end), "");
-                                }
-                            }
+                            Some(FieldEdit::Unmark) => handler.unmark_text(),
+                            None => {}
                         }
                     }
                 }

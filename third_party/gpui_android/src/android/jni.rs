@@ -645,16 +645,6 @@ fn process_input_events(app: &AndroidApp) {
                                 meta_state as i32,
                             );
 
-                            if unicode_char != 0 {
-                                log::trace!(
-                                    "dispatch_key_event: code={} action={} meta={:#x} → unicode=U+{:04X}",
-                                    key_code,
-                                    action,
-                                    meta_state,
-                                    unicode_char
-                                );
-                            }
-
                             let key_event = crate::android::AndroidKeyEvent {
                                 key_code: key_code as i32,
                                 action,
@@ -1539,23 +1529,17 @@ pub fn set_system_chrome(style: &crate::SystemChromeStyle) {
 ///
 /// The activity owns a real editor view and dispatches the UI-thread work.
 pub fn show_keyboard_android(keyboard_type: crate::KeyboardType) {
-    let input_type = match keyboard_type {
-        crate::KeyboardType::Default => 1,
-        crate::KeyboardType::EmailAddress => 33,
-        crate::KeyboardType::Phone => 3,
-        crate::KeyboardType::NumberPad => 2,
-        crate::KeyboardType::URL => 17,
-        crate::KeyboardType::Decimal => 8194,
-        // TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_PASSWORD | TYPE_TEXT_FLAG_NO_SUGGESTIONS
-        crate::KeyboardType::Password => 0x1 | 0x80 | 0x8_0000,
-    };
+    let options = crate::text_input::editor_options(keyboard_type);
     let result = with_env(|env| {
         let activity = activity(env)?;
         env.call_method(
             &activity,
             jni::jni_str!("gpuiShowKeyboard"),
-            jni::jni_sig!("(I)V"),
-            &[JValue::Int(input_type)],
+            jni::jni_sig!("(II)V"),
+            &[
+                JValue::Int(options.input_type),
+                JValue::Int(options.ime_options),
+            ],
         )
         .e()?;
         Ok(())
@@ -1683,7 +1667,7 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeOnDeepLink(
 
 fn enqueue_string_ime_event(
     value: *mut std::ffi::c_void,
-    make_event: impl FnOnce(String) -> crate::ImeEvent,
+    make_event: impl FnOnce(String) -> crate::text_input::ImeEvent,
 ) {
     let value_raw = value as jni::sys::jobject;
     let queued = with_env(|env| {
@@ -1708,7 +1692,7 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeCommitText(
     _class: *mut std::ffi::c_void,
     text: *mut std::ffi::c_void,
 ) {
-    enqueue_string_ime_event(text, crate::ImeEvent::Commit);
+    enqueue_string_ime_event(text, crate::text_input::ImeEvent::Commit);
 }
 
 /// Update the active marked/composing text.
@@ -1718,7 +1702,7 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSetComposingTex
     _class: *mut std::ffi::c_void,
     text: *mut std::ffi::c_void,
 ) {
-    enqueue_string_ime_event(text, crate::ImeEvent::SetComposing);
+    enqueue_string_ime_event(text, crate::text_input::ImeEvent::SetComposing);
 }
 
 /// Finish the active marked-text session.
@@ -1727,7 +1711,7 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeFinishComposing
     _env: *mut std::ffi::c_void,
     _class: *mut std::ffi::c_void,
 ) {
-    crate::enqueue_ime_event(crate::ImeEvent::FinishComposing);
+    crate::enqueue_ime_event(crate::text_input::ImeEvent::FinishComposing);
 }
 
 /// Delete UTF-16 code units around the current selection.
@@ -1738,9 +1722,25 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeDeleteSurroundi
     before: i32,
     after: i32,
 ) {
-    crate::enqueue_ime_event(crate::ImeEvent::DeleteSurrounding {
+    crate::enqueue_ime_event(crate::text_input::ImeEvent::DeleteSurrounding {
         before: before.max(0) as usize,
         after: after.max(0) as usize,
+    });
+}
+
+/// Replace UTF-16 code units from `start` to `end`, relative to the cursor.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeReplaceNear(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    start: i32,
+    end: i32,
+    text: *mut std::ffi::c_void,
+) {
+    enqueue_string_ime_event(text, |text| crate::text_input::ImeEvent::ReplaceNear {
+        start,
+        end,
+        text,
     });
 }
 
