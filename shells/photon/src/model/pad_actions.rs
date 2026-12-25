@@ -175,7 +175,7 @@ impl AppModel {
             Screen::AddServer(add) => match add.step {
                 AddStep::Review(_) | AddStep::LanWarning { .. } => self.back(),
                 AddStep::Entry { .. } if add.has_saved_servers => self.change_server(),
-                AddStep::Checking { .. } => {
+                AddStep::Checking { .. } | AddStep::OtherServer { .. } => {
                     self.cancel_held_launch();
                 }
                 AddStep::Entry { .. } => {}
@@ -211,6 +211,7 @@ impl AppModel {
             elements::ADD_SERVER_CANCEL_LAUNCH => {
                 self.cancel_held_launch();
             }
+            elements::ADD_SERVER_SWITCH => self.switch_for_launch(),
             elements::ADD_SERVER_DETAILS => {
                 self.toggle_entry_details();
             }

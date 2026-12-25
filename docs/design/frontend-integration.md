@@ -20,9 +20,12 @@ One request, whatever brings it (`shells/photon/src/launch_link.rs`):
 
 `--server` exists because several servers can be saved, while Photon opens only the one used last.
 Without it the request goes to the server that is open or being opened. A request never switches
-servers: one naming another saved server is refused with that server's name. The exception is the
-request Photon was started for, on the command line or as the link that opened it: the server it
-names opens in place of the one used last (and, once signed in, is then the one used last).
+servers by itself: while Photon runs, one naming another saved server is refused with that server's
+name. When Photon was started for the request, on the command line or by the link that opened it,
+and it names a saved server other than the one used last, Photon opens neither and asks: "Switch
+server" opens the one it names, launches, and makes it the one used last (as opening any server
+does); Cancel, which has the focus, drops the launch and opens the one used last. A server's id in a
+link is an identifier, not consent.
 
 ## Security rules
 

@@ -1255,6 +1255,13 @@ pub enum AddStep {
         /// A launch asked for from outside waits for this server (`model::outside`).
         held_launch: bool,
     },
+    /// Photon was started for a game on a saved server other than the one used last: which of the
+    /// two opens is the person's to say (`model::outside`).
+    OtherServer {
+        name: String,
+        /// The server used last, when there is one.
+        last: Option<String>,
+    },
     /// The certificate review, as a modal dialog over the (inert) entry screen.
     Review(Offer),
     LanWarning {
@@ -1624,6 +1631,9 @@ impl ToastPanel {
 /// Said while the server is checked and a launch asked for from outside waits for it: before the
 /// sign-in no game is named.
 pub const HELD_LAUNCH: &str = "Starting a game when your library loads.";
+
+/// The button that opens the server a launch names in place of the one used last.
+pub const SWITCH_SERVER: &str = "Switch server";
 
 /// The title of the alert shown when a sign-in is not being kept (no device key).
 pub const NOT_REMEMBERED_TITLE: &str = "This sign-in will not be remembered";
@@ -2315,6 +2325,14 @@ pub fn initial_focus(screen: &Screen, ui: &Ui, cx: &mut App) -> Option<FocusHand
             step: AddStep::LanWarning { .. },
             ..
         }) => Some(Button::focus_handle_for(elements::LAN_ACCEPT, cx)),
+        // The answer that changes nothing.
+        Screen::AddServer(AddServer {
+            step: AddStep::OtherServer { .. },
+            ..
+        }) => Some(Button::focus_handle_for(
+            elements::ADD_SERVER_CANCEL_LAUNCH,
+            cx,
+        )),
         Screen::AddServer(_) => None,
         Screen::SignIn(_) => Some(ui.focus.email.clone()),
         // The library's first Launch, as before the frame; otherwise the lit nav item. A remote's
@@ -2605,6 +2623,7 @@ fn add_server(screen: &AddServer, ui: &Ui, cx: &mut App) -> AnyElement {
             ),
         )
         .into_any_element(),
+        AddStep::OtherServer { name, last } => other_server(name, last.as_deref(), ui, cx),
         AddStep::Review(offer) => div()
             .size_full()
             .relative()
@@ -2655,6 +2674,48 @@ fn add_server(screen: &AddServer, ui: &Ui, cx: &mut App) -> AnyElement {
         )
         .into_any_element(),
     }
+}
+
+/// Which server opens for a launch asked for from outside: the one it names, or the one used last.
+fn other_server(name: &str, last: Option<&str>, ui: &Ui, cx: &mut App) -> AnyElement {
+    let asked = match last {
+        Some(last) => {
+            format!("A link or another launcher asked for a game on {name}. You last used {last}.")
+        }
+        None => format!("A link or another launcher asked for a game on {name}."),
+    };
+    let targets = vec![
+        Button::focus_handle_for(elements::ADD_SERVER_SWITCH, cx),
+        Button::focus_handle_for(elements::ADD_SERVER_CANCEL_LAUNCH, cx),
+    ];
+    let body = panel(
+        stack()
+            .child(theme::type_role(
+                theme::TypeRole::PanelHeading,
+                "Switch server?",
+            ))
+            .child(text(asked))
+            .child(small(format!(
+                "If you switch, Photon opens {name} now and the next time it starts."
+            )))
+            .child(
+                row()
+                    .child(kit::button(
+                        kit::Plain::new(elements::ADD_SERVER_SWITCH),
+                        SWITCH_SERVER,
+                        Tone::Primary,
+                        ui,
+                        cx,
+                    ))
+                    .child(kit::action_button(
+                        ActionId::LaunchCancel,
+                        kit::At::new(elements::ADD_SERVER_CANCEL_LAUNCH),
+                        ui,
+                        cx,
+                    )),
+            ),
+    );
+    centered(ui, arrow_cycle(ui, targets, body, false)).into_any_element()
 }
 
 /// The ADR-0003 acknowledgement wording, core's string.

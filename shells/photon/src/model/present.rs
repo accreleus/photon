@@ -280,6 +280,10 @@ pub(super) fn mask_identity(screen: Screen, mut identities: Identities) -> Scree
             match &add.step {
                 AddStep::Checking { base, .. } => learn(base),
                 AddStep::LanWarning { input } => learn(input),
+                AddStep::OtherServer { name, last } => {
+                    learn(name);
+                    last.iter().for_each(|last| learn(last));
+                }
                 AddStep::Review(offer) => {
                     learn(&offer.base_url);
                     learn(&offer.subject);
@@ -340,6 +344,10 @@ pub(super) fn mask_identity(screen: Screen, mut identities: Identities) -> Scree
                 },
                 AddStep::LanWarning { .. } => AddStep::LanWarning {
                     input: HIDDEN_SERVER.to_owned(),
+                },
+                AddStep::OtherServer { last, .. } => AddStep::OtherServer {
+                    name: HIDDEN_SERVER.to_owned(),
+                    last: last.map(|_| HIDDEN_SERVER.to_owned()),
                 },
                 AddStep::Review(mut offer) => {
                     offer.base_url = HIDDEN_SERVER.to_owned();
@@ -449,6 +457,10 @@ fn add_server_screen(model: &AppModel) -> AddServer {
             base: base.clone(),
             held_launch: model.launch_held(),
         },
+        Setup::OtherServer { server, .. } => {
+            let (name, last) = model.server_choice(*server);
+            AddStep::OtherServer { name, last }
+        }
         Setup::Review { review } => match review.offer.as_ref() {
             Some(offer) => AddStep::Review(offer_view(&review.base_url, offer)),
             None => AddStep::Entry {

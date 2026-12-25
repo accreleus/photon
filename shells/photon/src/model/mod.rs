@@ -514,6 +514,12 @@ enum Setup {
     Checking {
         base: String,
     },
+    /// Started for `request`, on a saved server other than the one used last: nothing opens until
+    /// the person says which (`outside`).
+    OtherServer {
+        server: ServerId,
+        request: crate::launch_link::LaunchRequest,
+    },
     Review {
         review: Box<CertificateReview>,
     },
@@ -904,7 +910,7 @@ impl AppModel {
     }
 
     /// [`Self::new`], started for `request` (the command line's, or the link that started the
-    /// app): the saved server it names is opened in place of the one used last.
+    /// app). When it names a saved server other than the one used last, the person is asked first.
     pub fn new_launching(
         platform: Platform,
         storage: Result<AppStorage, StoreError>,
@@ -1109,10 +1115,14 @@ impl AppModel {
             #[cfg(feature = "automation")]
             art_watched: Cell::new(false),
         };
+        let mut request = request;
         if !model.start_dev_login() {
-            match model.server_to_start(request) {
-                Some(server) => model.open_saved(server),
-                None => model.start_from_storage(),
+            let other = request.and_then(|asked| Some((model.other_server(asked)?, asked)));
+            if let Some((server, asked)) = other {
+                model.ask_which_server(server, asked);
+                request = None;
+            } else {
+                model.start_from_storage();
             }
         }
         // An unreadable list was set aside (or left alone): say so once, on the first screen.
