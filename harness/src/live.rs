@@ -34,6 +34,7 @@ use quasar_client_core::player::{
 use serde::Serialize;
 use uuid::Uuid;
 
+use quasar_client_core::advertised_codecs::AdvertisedCodecs;
 use quasar_client_core::capability::{Capabilities, Measurements, OsInfo};
 
 use crate::evidence::{DiscoveryRecord, EffectiveEncoder};
@@ -490,6 +491,8 @@ pub struct LiveControl {
     launch_signaling: Option<SignalingCoordinates>,
     /// Resolved at `create_session`, reported in the evidence identity.
     pub launched_app: Option<(Uuid, String)>,
+    /// The video codecs the capability report this run posted claims.
+    advertised_codecs: AdvertisedCodecs,
     pub server_name: String,
     /// Set by the signal handler. Polled inside the session-ready wait, which is the longest
     /// blocking stretch of a run and the one an operator is most likely to abandon.
@@ -536,6 +539,8 @@ impl LiveControl {
             Vec::new(),
         )
         .with_render_path("gstreamer+videotoolbox+headless-null-sink");
+        // What this run offered to decode: the engine holds the session's offers to it.
+        let advertised_codecs = AdvertisedCodecs::from_report(Some(report.codecs()));
         match client.post_device_capabilities(&report.into_device_report("photon-harness-live")) {
             Ok(()) => eprintln!("harness-live: device capability report posted"),
             Err(error) => eprintln!(
@@ -548,6 +553,7 @@ impl LiveControl {
             config,
             launch_signaling: None,
             launched_app: None,
+            advertised_codecs,
             server_name: format!("{} (live rig)", user.username),
             interrupt: None,
         })
@@ -842,6 +848,7 @@ impl ScenarioControl for LiveControl {
                         // coordinates, never a mint_signaling replacement.
                         reattach: false,
                         webtransport: None,
+                        advertised_codecs: self.advertised_codecs,
                     });
                 }
                 "failed" | "stopped" | "expired" => {

@@ -806,6 +806,8 @@ pub enum FailureKind {
         /// The codec as negotiated, e.g. `av1` — named so a shell can say which one.
         codec: String,
     },
+    /// The host's offer named no codec this client offered to decode, so it was not answered.
+    OfferRefused,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -984,6 +986,7 @@ mod tests {
                 },
                 reattach: false,
                 webtransport: None,
+                advertised_codecs: Default::default(),
             }))
             .expect_err("an absent engine must refuse to attach");
         assert!(matches!(failure, CandidateFailure::Unavailable(_)));

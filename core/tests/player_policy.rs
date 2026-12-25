@@ -10539,6 +10539,78 @@ fn building_a_bundle_does_not_put_it_in_the_state_snapshot() {
         .contains("a distinctive marker line"));
 }
 
+/// Every attach carries the video codecs this device's capability report claimed, and H.264, the
+/// protocol's floor, when this run has reported nothing.
+#[test]
+fn an_attach_carries_the_codecs_the_report_claimed() {
+    use quasar_client_core::advertised_codecs::AdvertisedCodecs;
+    let attached = |report: Option<Capabilities>| {
+        let mut rig = Rig::signed_in(running_control());
+        if let Some(report) = report {
+            rig.player
+                .dispatch(PlayerAction::ReportCapabilities(Box::new(report)));
+        }
+        rig.launch();
+        rig.tick(100);
+        let log = rig.media.log.lock().unwrap();
+        log.commands
+            .iter()
+            .find_map(|command| match command {
+                CandidateCommand::Attach(session) => Some(session.advertised_codecs),
+                _ => None,
+            })
+            .expect("the launch attaches")
+    };
+    let report = capabilities();
+    assert_eq!(
+        attached(Some(report.clone())),
+        AdvertisedCodecs::from_report(Some(report.codecs()))
+    );
+    assert!(attached(Some(report.clone())).hevc);
+    assert!(!attached(Some(report.clone().with_hevc(false))).hevc);
+    assert_eq!(
+        attached(Some(report.without_decoders())),
+        AdvertisedCodecs::none()
+    );
+    assert_eq!(attached(None), AdvertisedCodecs::protocol_floor());
+}
+
+/// An offer the engine refused ends a launch at signaling, as policy's own check of the offer
+/// does, and ends a session that has played like any other loss of its media.
+#[test]
+fn a_refused_offer_ends_the_launch_at_signaling_and_a_playing_session() {
+    let refused = || {
+        [CandidateEvent::Failed {
+            message: "the host offered video as H265, which this device did not offer to play"
+                .into(),
+            kind: FailureKind::OfferRefused,
+        }]
+    };
+    let mut rig = Rig::signed_in(running_control());
+    rig.launch();
+    rig.media.emit(refused());
+    rig.tick(1_000);
+    let failure = launch_failure(&rig).expect("a refused first offer is a launch failure");
+    assert_eq!(failure.stage, LaunchStage::Signaling);
+    assert_eq!(failure.failure_kind, Some(FailureKind::OfferRefused));
+    assert!(failure.detail.contains("H265"), "{}", failure.detail);
+    let (json, _) = bundle(&mut rig);
+    assert!(json["problems"]["items"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .any(|problem| problem["failure_kind"] == "offer_refused"));
+
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+    rig.media.emit(refused());
+    rig.tick(1_000);
+    assert!(rig.phase().is_terminal(), "{:?}", rig.phase());
+    assert!(launch_failure(&rig).is_none(), "it had already played");
+    let problem = rig.player.state().problem.clone().expect("a problem");
+    assert!(problem.message.contains("H265"), "{}", problem.message);
+}
+
 /// The engine's typed verdict survives all the way into the bundle, codec and all.
 ///
 /// #119 typed `CandidateEvent::Failed` so policy would not have to read prose. This carries it one

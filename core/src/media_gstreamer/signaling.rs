@@ -207,6 +207,9 @@ pub(super) struct OfferApplier {
     pub(super) signal_tx: mpsc::UnboundedSender<OutgoingSignal>,
     pub(super) driver: Arc<Mutex<SignalingDriver>>,
     pub(super) fatal_tx: mpsc::UnboundedSender<FatalReason>,
+    /// The video codecs this client offered to decode for the session: every offer is cut down
+    /// to them before it is applied, or refused.
+    pub(super) advertised: crate::advertised_codecs::AdvertisedCodecs,
     pub(super) telemetry: Option<CandidateTelemetry>,
     pub(super) abs_capture_time_ext_id: Arc<AtomicU32>,
     pub(super) remote_description_set: Arc<AtomicBool>,
@@ -373,8 +376,40 @@ impl OfferApplier {
 
     /// Start one offer/answer exchange. The caller has already claimed `offer_in_flight`.
     pub(super) fn apply(&self, sdp: &str, epoch: u64) -> anyhow::Result<()> {
-        let parsed = gst_sdp::SDPMessage::parse_buffer(sdp.as_bytes())
+        let mut parsed = gst_sdp::SDPMessage::parse_buffer(sdp.as_bytes())
             .map_err(|_| anyhow::anyhow!("invalid {} SDP offer", self.peer.as_str()))?;
+        // Before the peer connection sees the offer, and so for the first offer and every later
+        // one alike: it is cut down to the codecs this client offered to decode, so the answer
+        // names no other and no payload type of another codec is ever mapped. An offer that
+        // names none of them is not applied at all. The text examined is the parsed offer's own,
+        // so it is the offer the peer connection would act on.
+        let offered = parsed.as_text()?;
+        let restricted = match crate::advertised_codecs::restrict_offer(&offered, self.advertised) {
+            Ok(restricted) => restricted,
+            Err(refused) => {
+                crate::log_line!(
+                    "photon-gstreamer: {} offer refused (epoch {epoch}): {refused}",
+                    self.peer.as_str()
+                );
+                let _ = self
+                    .fatal_tx
+                    .send(FatalReason::OfferRefused(refused.to_string()));
+                // No exchange started, so nothing will release the claim on its completion.
+                self.finish();
+                return Ok(());
+            }
+        };
+        if !restricted.withheld.is_empty() {
+            crate::log_line!(
+                "photon-gstreamer: {} offer: not answering {} (not offered by this client)",
+                self.peer.as_str(),
+                restricted.withheld.join(", ")
+            );
+        }
+        if let std::borrow::Cow::Owned(kept) = &restricted.sdp {
+            parsed = gst_sdp::SDPMessage::parse_buffer(kept.as_bytes())
+                .map_err(|_| anyhow::anyhow!("invalid {} SDP offer", self.peer.as_str()))?;
+        }
         if self.peer == PeerConnectionId::Video {
             let negotiated = abs_capture_time_ext_id(sdp).unwrap_or(ABS_CAPTURE_TIME_EXT_ABSENT);
             self.abs_capture_time_ext_id
@@ -2031,7 +2066,7 @@ mod tests {
                 Arc::new(SilentObserver),
                 Some(telemetry),
                 config,
-                &[],
+                &SessionTerms::default(),
             )
             .unwrap(),
             PeerConnectionId::Audio => PeerPipeline::audio(
@@ -2040,7 +2075,7 @@ mod tests {
                 Arc::new(SilentObserver),
                 Some(telemetry),
                 config,
-                &[],
+                &SessionTerms::default(),
             )
             .unwrap(),
         };
