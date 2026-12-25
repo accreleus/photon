@@ -18,8 +18,8 @@
 #
 # With `--gst-plugin-rtp` it does the same for the GStreamer plugin the Flatpak builds from that source
 # tree (its AV1 RTP depayloader), whose library contains the crates it depends on, and adds the notices of
-# the Rust standard library in it (packaging/licenses/gstreamer-linux/RUST-STD-NOTICES.txt). They are for
-# one compiler: scripts/release/check-flatpak-runtime.sh compares them with the built library.
+# the Rust standard library, which is in the app too (packaging/licenses/gstreamer-linux/RUST-STD-NOTICES.txt).
+# They are for one compiler: scripts/release/check-flatpak-runtime.sh compares them with the built library.
 #
 # Native components are not Rust crates and have their own records: the macOS GStreamer runtime
 # (docs/licenses/gstreamer-macos.md, and the SBOM and licence texts staged beside it) and the
@@ -103,9 +103,9 @@ version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$REPO_ROOT/core/Cargo.toml" | he
     elif [[ "$MODE" == gst-plugin-rtp ]]; then
         echo "The Flatpak bundles gst-plugin-rtp (MPL-2.0), the GStreamer plugin with the AV1 RTP"
         echo "depayloader. This file carries the copyright notices and licence texts of the Rust crates"
-        echo "compiled into its library, and then those of the Rust standard library in it. Where its"
-        echo "source is: gstreamer-linux-runtime.tsv beside this file. Photon itself is MIT licensed (its"
-        echo "text follows those of the crates)."
+        echo "compiled into its library, and then those of the Rust standard library, which is in the"
+        echo "plugin and in the app. Where the plugin's source is: gstreamer-linux-runtime.tsv beside"
+        echo "this file. Photon itself is MIT licensed (its text follows those of the crates)."
     else
         echo "Photon's own source is MIT licensed (its text is at the end of this file). This file"
         echo "carries the copyright notices and licence texts of the Rust crates compiled into this"

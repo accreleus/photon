@@ -2,8 +2,9 @@ Notices that stand only in source files of the bundled GStreamer and libnice
 
 These notices are in source files that are compiled into the libraries and plugins of this package,
 or included by them, and in none of the licence files beside this one. They are copied from the
-files named, without comment marks. Each package's own licence is in <package>-COPYING, and that of
-the usrsctp code in the sctp plugin also in usrsctp-LICENSE.md.
+files named, without comment marks, or, where a file has only a pointer, from the place named. Each
+package's own licence is in <package>-COPYING, and that of the usrsctp code in the sctp plugin also
+in usrsctp-LICENSE.md.
 
 Written by scripts/release/gstreamer_linux_notices.py from:
   gstreamer 1.28.10
@@ -987,6 +988,64 @@ code or tables extracted from it, as desired without restriction.
 
 Extracted from FreeBSD CVS (src/sys/libkern/crc32.c)
 and adapted by Rémi Denis-Courmont, 2007.
+
+================================================================================
+The channel map in gstopuscommon.c is from opus_multistream_encoder.c of Opus. From: https://github.com/xiph/opus/blob/v1.6.1/src/opus_multistream_encoder.c
+  Files:
+    gst-plugins-base/ext/opus/gstopuscommon.c
+
+----------------------------------------
+Copyright (c) 2011 Xiph.Org Foundation
+Written by Jean-Marc Valin
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+- Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+
+- Redistributions in binary form must reproduce the above copyright
+notice, this list of conditions and the following disclaimer in the
+documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER
+OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+================================================================================
+The formats in gstvajpegdec.c, 'taken from MediaSDK', are from the Intel Media SDK. From: https://github.com/Intel-Media-SDK/MediaSDK/blob/intel-mediasdk-23.2.2/LICENSE
+  Files:
+    gst-plugins-bad/sys/va/gstvajpegdec.c
+
+----------------------------------------
+Copyright (c) 2017 Intel Corporation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ================================================================================
 The licence that dboolhuff.c, dboolhuff.h, vp8utils.c and gstvp8rangedecoder.c point to. From: gst-plugins-bad/gst-libs/gst/codecparsers/dboolhuff.LICENSE
