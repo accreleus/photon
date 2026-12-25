@@ -141,7 +141,7 @@ jobs:
         env:
           # The branch, not the event's base sha: the checkout is the merge commit, which can be
           # newer than that sha. Empty outside a pull request: the script takes the nearest branch.
-          THIRD_PARTY_BASE: ${{ github.base_ref }}
+          THIRD_PARTY_BASE: ${{ github.base_ref && format('origin/{0}', github.base_ref) || '' }}
           PHOTON_RUST_TOOLCHAIN: ${{ env.RUST_TOOLCHAIN }}
         run: scripts/check/check-photon-web.sh
 
