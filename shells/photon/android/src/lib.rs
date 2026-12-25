@@ -19,6 +19,7 @@
 //!   content rectangle;
 //! - the software keyboard: raised for the focused text field, of the kind it asks for, and
 //!   dismissed when none has focus;
+//! - the video views behind the window (`video.rs`);
 //! - `photon://` links, the one that starts the app and any that comes later ([`links`]);
 //! - the system's Back: Escape to the screens; one step back in the app from a text field
 //!   (`photon::view::install_system_back`) and where no control used it ([`step_on_back`]); and
@@ -57,6 +58,7 @@ mod back;
 mod keystore;
 mod links;
 mod taps;
+mod video;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -68,7 +70,7 @@ use std::sync::Arc;
 use android_activity::{AndroidApp, WindowManagerFlags};
 use gpui::{
     prelude::*, px, App, Application, Context, Edges, InputPreference, Pixels, Subscription, Task,
-    Window, WindowOptions,
+    Window, WindowBackgroundAppearance, WindowOptions,
 };
 use gpui_android::android::jni as host;
 use gpui_android::raw_input::{self as raw, MouseStep, RawInput};
@@ -154,7 +156,13 @@ fn android_main(app: AndroidApp) {
         load_faces(cx);
         photon::theme::install(cx);
         screens::bind_keys(cx);
-        let opened = cx.open_window(WindowOptions::default(), |window, cx| {
+        // Transparent: where a screen paints nothing (the session's picture), the video surface
+        // behind the window shows (`platform::android::Video`).
+        let options = WindowOptions {
+            window_background: WindowBackgroundAppearance::Transparent,
+            ..WindowOptions::default()
+        };
+        let opened = cx.open_window(options, |window, cx| {
             cx.new(|cx| AndroidView::new(window, cx))
         });
         match opened {
@@ -481,7 +489,7 @@ impl AndroidView {
             clock: Arc::new(SystemClock),
             runtimes: Rc::new(PlayerRuntimes),
             reviewer: Arc::new(CoreReviewer),
-            video: Rc::new(platform::Video::new(cx)),
+            video: Rc::new(platform::Video::new(cx, video::views())),
             input: Rc::clone(&input) as Rc<dyn photon::model::GameInput>,
             device: Rc::new(device),
             lifecycle: Lifecycle::MOBILE,
