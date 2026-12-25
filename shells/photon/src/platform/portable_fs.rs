@@ -117,3 +117,25 @@ pub fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
     }
     fs::rename(from, to)
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    /// The lock file is a regular file at its own name.
+    #[test]
+    fn a_lock_file_is_not_opened_through_a_link() {
+        let root = std::env::temp_dir().join(format!("photon-fs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let (real, link) = (root.join("real"), root.join("start.lock"));
+        std::fs::write(&real, "kept").unwrap();
+        symlink(&real, &link).unwrap();
+        assert!(super::open_lock(&link).is_err());
+        assert!(super::open_lock(&root).is_err());
+        assert!(crate::platform::start_lock::take(&root).is_err());
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "kept");
+        std::fs::remove_file(&link).unwrap();
+        assert!(super::open_lock(&link).is_ok());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}
