@@ -1233,9 +1233,10 @@ fn a_rejoin_past_its_grace_is_stalled_and_says_what_the_player_can_do() {
         assert_eq!(view.session_id, session.id);
         let (title, message, figure) = life.rejoin_alert(at).expect("the stalled alert");
         assert_eq!(title, "The stream hasn't come back");
-        assert!(
-            message.contains("rejoin") && message.contains("end"),
-            "{message}"
+        // What the player can do today, and nothing a shell has no control for.
+        assert_eq!(
+            message,
+            "It isn't coming back on its own. End the session and start it again."
         );
         assert_eq!(figure, "still trying");
     }
