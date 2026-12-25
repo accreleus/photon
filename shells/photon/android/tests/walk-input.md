@@ -150,8 +150,8 @@ The mouse is 4.8's. Android's own cursor and keyboard are in a screenshot, so a 
 | # | Do | Expect |
 |---|---|---|
 | 4.1 | in the session, `adb shell input keyevent 51` | sends `k` 17 down and up |
-| 4.2 | `adb shell input keycombination 113 57 59 54` (Control+Alt+Shift+Z) | `capture DeliberateRelease`; the next key goes to the screens |
-| 4.3 | with the HUD open, the arrows and Enter | no `k`. They move and press once something in the HUD has the focus; if nothing has it when the HUD opens, say so (only a dialog takes the focus by itself on Android) |
+| 4.2 | `adb shell input keycombination 113 57 59 54` (Control+Alt+Shift+Z) | `capture DeliberateRelease`; the next key goes to the screens. The chord again: the next key is the game's. Then open the menu, a section too, and the chord: the menu closes, and the next key is the game's |
+| 4.3 | with the HUD open, the arrows and Enter | no `k`, whether Back, Start held or a tap on the menu's own button opened it; closed again, the next key is a `k`. They move and press once something in the HUD has the focus; if nothing has it when the HUD opens, say so (only a dialog takes the focus by itself on Android) |
 | 4.4 | `adb shell input keyevent 24`, in and out of a session | Android's volume panel; no `k` |
 | 4.5 | `adb shell input mouse tap <x> <y>` on a control, outside a session | presses it once. It has no button, so it is a touch: a real click is 4.8's |
 | 4.6 | over the library, on an Android 15 image (`input` has no `scroll` before it): `adb shell input mouse scroll 500 1000 --axis VSCROLL,-1`. On an older one: 4.8's mouse, `ev 2,8,-1` | it scrolls down |

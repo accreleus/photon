@@ -17,8 +17,11 @@
 //!   the mouse sends relative motion and no cursor shows. A click on the picture captures again
 //!   after a release ([`Feed::engage_for_click`]).
 //! - **A return to the app** gives the session its input back if it had it ([`Feed::returning`]).
-//! - [`GameInput::captured`] stays false, as on iOS: a phone or a tablet shows its HUD over a
-//!   captured picture, and no hint of a chord to release it.
+//! - **The session's menu** has all of it while it is open, whichever way it was opened, and gives it
+//!   back as it closes ([`Feed::pads_to_ui`]).
+//! - [`GameInput::captured`] is false, as on iOS: a phone or a tablet shows its HUD over a captured
+//!   picture, and no hint of a chord to release it. Only from behind an open menu does it say what is
+//!   so: the model then closes the menu, as on a desktop.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
@@ -184,9 +187,10 @@ pub struct Feed<T: InputTarget> {
     returning: Cell<Option<Uuid>>,
     /// The person released the input and has not taken it back since: a return does not either.
     let_go: Cell<bool>,
-    /// The menu was asked for, and the model has not opened it yet.
+    /// The menu was asked for, and the model has not taken that up yet, which it does with a frame
+    /// ([`Feed::hud_request`]). Leaving the app does not change it: the menu opens after the return.
     summoned: Cell<bool>,
-    /// The session's menu is open, and has the controllers.
+    /// The session's menu is open, and has the input.
     menu_open: Cell<bool>,
     /// Redraw the view (the capture state changed, the HUD was asked for, a controller came).
     notify: RefCell<Option<Rc<dyn Fn()>>>,
@@ -230,7 +234,7 @@ impl<T: InputTarget> Feed<T> {
         self.slot.with_input(f)
     }
 
-    fn install_target(&self, target: T) {
+    pub(super) fn install_target(&self, target: T) {
         self.slot.await_window(target);
         self.attach();
     }
@@ -253,7 +257,7 @@ impl<T: InputTarget> Feed<T> {
     }
 
     /// Whether the keyboard and the mouse are the game's now.
-    fn game_has_input(&self) -> bool {
+    pub(super) fn game_has_input(&self) -> bool {
         self.with_input(|input| input.capture_state() != CaptureState::Released)
             .unwrap_or(false)
     }
@@ -419,7 +423,7 @@ impl<T: InputTarget> Feed<T> {
         pads
     }
 
-    fn poll_at(&self, now: Instant) -> Option<Duration> {
+    pub(super) fn poll_at(&self, now: Instant) -> Option<Duration> {
         self.noting_a_summons(|| {
             self.with_input(|input| {
                 input.poll_interval()?;
@@ -457,8 +461,7 @@ impl<T: InputTarget> Feed<T> {
     /// closing the menu gives it back, and a stop closes it. One the person had released before the menu
     /// stays released ([`Feed::let_go`]).
     fn note_leaving(&self) {
-        let menu = self.menu_open.get() || self.summoned.take();
-        if self.game_has_input() || menu {
+        if self.game_has_input() || self.menu_open.get() || self.summoned.get() {
             let playing = self.with_input(|input| input.router().target().flow().session);
             self.returning.set(playing.flatten());
         }
@@ -499,28 +502,73 @@ impl<T: InputTarget> Feed<T> {
         self.give_back();
     }
 
+    /// Whether the menu was asked for since the last call. The model opens it now, or never.
+    fn hud_request(&self) -> bool {
+        let asked = self
+            .with_input(|input| input.take_hud_request())
+            .unwrap_or(false);
+        if asked {
+            self.summoned.set(false);
+        }
+        asked
+    }
+
+    /// The model is told only while its menu is open that the game has the input, which it took from
+    /// behind it: by the chord, or by a click on the picture.
+    fn took_it_from_the_menu(&self) -> bool {
+        self.menu_open.get() && self.game_has_input()
+    }
+
+    /// The runtime goes, and what the person did in its sessions means nothing to the next one's.
+    fn forget_runtime(&self) {
+        self.slot.detach();
+        self.returning.set(None);
+        for flag in [
+            &self.let_go,
+            &self.summoned,
+            &self.menu_open,
+            &self.clicking,
+        ] {
+            flag.set(false);
+        }
+    }
+
     /// The session's menu opened, or closed. In front of a session that plays the model gives the input
     /// back itself where a closing menu is to, and does not where the session was ended from it.
+    ///
+    /// The menu's own button opens it with no summons, so the keyboard and the mouse are still the
+    /// game's then. Taking them is not the person's release ([`Feed::let_go`]).
     fn pads_to_ui(&self, on: bool) {
         self.summoned.set(false);
         if self.menu_open.replace(on) && !on && self.window_key.get() && self.gate_open() {
             self.returning.set(None);
         }
-        self.with_input(|input| input.set_pads_to_ui(on));
+        self.with_input(|input| {
+            if on && input.capture_state() != CaptureState::Released {
+                input.release();
+            }
+            input.set_pads_to_ui(on);
+        });
     }
 }
 
-impl GameInput for Input {
+impl From<InputSink> for Traced<InputSink> {
+    fn from(sink: InputSink) -> Self {
+        Traced::new(sink)
+    }
+}
+
+impl<T: InputTarget + From<InputSink>> GameInput for Feed<T> {
     fn on_attached(&self, attached: Rc<dyn Fn()>) {
         *self.attached.borrow_mut() = Some(attached);
     }
 
     fn install(&self, sink: InputSink) {
-        self.install_target(Traced::new(sink));
+        self.install_target(sink.into());
     }
 
     fn detach(&self) {
-        self.slot.detach();
+        self.forget_runtime();
     }
 
     fn video_placed(&self, rect: Rect, scale: f64) {
@@ -555,7 +603,7 @@ impl GameInput for Input {
     }
 
     fn captured(&self) -> bool {
-        false
+        self.took_it_from_the_menu()
     }
 
     fn poll_interval(&self) -> Option<Duration> {
@@ -588,8 +636,7 @@ impl GameInput for Input {
     }
 
     fn take_hud_request(&self) -> bool {
-        self.with_input(|input| input.take_hud_request())
-            .unwrap_or(false)
+        self.hud_request()
     }
 
     fn reads_ui_pads(&self) -> bool {
@@ -1210,12 +1257,47 @@ mod tests {
         }
         rig.feed.follow(None);
         assert!(!rig.feed.game_has_input());
-        // Left before it opened, it is the session's again: no menu is there after a stop.
+        // A dialog before it opened changes nothing.
+        rig.feed.window_key(false);
+        rig.feed.window_key(true);
+        rig.feed.follow(None);
+        assert!(!rig.feed.game_has_input(), "the menu is still to open");
+        // After a stop the first frame finds no session to open it over, and the input is due.
         rig.feed.window_key(false);
         rig.core(false, None);
         rig.feed.window_key(true);
+        assert!(rig.feed.hud_request());
         rig.core(true, Some(SESSION));
         assert!(rig.feed.game_has_input());
+    }
+
+    /// Another server: nothing of the last one's sessions is left.
+    #[test]
+    fn a_detached_runtime_leaves_nothing_behind() {
+        let rig = Rig::playing();
+        rig.feed.window_key(false);
+        rig.feed.window_key(true);
+        rig.release_chord();
+        rig.feed.raw(Raw::PointerButton {
+            button: PRIMARY_BUTTON,
+            pressed: true,
+        });
+        rig.feed.pads_to_ui(true);
+        rig.feed.summon();
+        let left = || {
+            let feed = &rig.feed;
+            [
+                feed.returning.get().is_some(),
+                feed.let_go.get(),
+                feed.clicking.get(),
+                feed.menu_open.get(),
+                feed.summoned.get(),
+            ]
+        };
+        assert_eq!(left(), [true; 5]);
+        rig.feed.forget_runtime();
+        assert_eq!(left(), [false; 5]);
+        assert!(!rig.feed.slot.is_attached());
     }
 
     /// Ended from its menu, after a dialog over it: the menu goes before core has heard of the stop, and
