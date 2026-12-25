@@ -49,6 +49,7 @@ precompressed siblings) and proxies `/v1` and `/health`; `/login` and `/app` are
 | The web app's token → in-memory storage, signed in | `src/seed.rs` |
 | Core's `HttpTransport` over synchronous XHR on the player's worker | `src/transport.rs` |
 | The app model and photon's screens | `src/live.rs` |
+| The strip under the screens for the classic link (none in a session) | `src/foot.rs`, `web/play.html` |
 | The media engine: core's `MediaCandidate` proxied to the page's WebRTC | `src/media.rs`, `web/media.js` |
 | The picture's placement (`VideoSurface`) | `src/video.rs` |
 | Game input through core's router, pointer lock | `src/input.rs`, `web/media.js` |

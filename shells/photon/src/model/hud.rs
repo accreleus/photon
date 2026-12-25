@@ -1489,6 +1489,11 @@ pub const HEALTH_RAISE_MS: u64 = 3_000;
 /// sitting on a threshold would otherwise take the banner up and down every second.
 pub const HEALTH_CLEAR_MS: u64 = 5_000;
 
+/// How long the banner stays before it goes by itself, for the rest of its episode as a dismissal
+/// does (#187): a struggle can last the whole session, and captured input leaves no pointer to
+/// dismiss it with. As long as the switcher's problem: long enough to read twice.
+pub const HEALTH_SHOWN_MS: u64 = SWITCH_PROBLEM_MS;
+
 /// The share of the stream's frame rate the decoder must deliver for a slow decode to count as
 /// keeping up ([`device_health`]).
 pub const DECODE_KEEPS_UP: f64 = 0.9;
@@ -1527,8 +1532,8 @@ fn decoder_keeps_up(session: &ActiveSession) -> bool {
 }
 
 /// The device-health banner over time: raised once the device has struggled for
-/// [`HEALTH_RAISE_MS`], lowered once it has kept up for [`HEALTH_CLEAR_MS`], and put away by the
-/// player for the rest of that episode. An episode runs from the raise to the clear; the next one
+/// [`HEALTH_RAISE_MS`], lowered once it has kept up for [`HEALTH_CLEAR_MS`], and put away for the
+/// rest of that episode by the player, or by itself after [`HEALTH_SHOWN_MS`]. An episode runs from the raise to the clear; the next one
 /// shows again. The model holds one per session and feeds it every refresh
 /// (`AppModel::follow_hud`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1539,7 +1544,9 @@ pub struct HealthBanner {
     episode: Option<ClientHealth>,
     /// Since when the device has kept up, while an episode is up.
     healthy_since: Option<u64>,
-    /// The player put this episode's banner away.
+    /// When the episode's banner went up.
+    raised_at: u64,
+    /// The player put this episode's banner away, or its time was up.
     dismissed: bool,
 }
 
@@ -1561,6 +1568,7 @@ impl HealthBanner {
                 if now.saturating_sub(since) >= HEALTH_RAISE_MS {
                     *self = HealthBanner {
                         episode: Some(class),
+                        raised_at: now,
                         ..HealthBanner::default()
                     };
                 }
@@ -1590,6 +1598,13 @@ impl HealthBanner {
         let showing = self.shown().is_some();
         self.dismissed |= showing;
         showing
+    }
+
+    /// The banner's time is up at `now` (model clock, ms): gone until this episode ends, as if
+    /// tapped. Called on every refresh, playing or not: the banner is on screen either way.
+    /// Whether it was showing until now.
+    pub fn expire(&mut self, now: u64) -> bool {
+        now.saturating_sub(self.raised_at) >= HEALTH_SHOWN_MS && self.dismiss()
     }
 
     /// Playback stopped (reconnecting, reattaching, swapping, backgrounded): the readings pause,

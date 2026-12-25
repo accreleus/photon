@@ -878,6 +878,58 @@ test("an external full-screen exit while captured releases capture through the p
   assert.equal(pointerExits, 2);
 });
 
+// #187: a notice over the picture could not be clicked away while the capture had no pointer lock.
+test("a captured press reaches the canvas too while the pointer is not locked, with its release", (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const winListeners = {};
+  const doc = globalThis.document;
+  const inputs = [];
+  let asked = 0;
+  let taken = true;
+  const canvas = { requestPointerLock() { asked += 1; return Promise.resolve(); } };
+  const saved = { addEventListener: globalThis.addEventListener, docAdd: doc.addEventListener, querySelector: doc.querySelector };
+  globalThis.addEventListener = (type, fn) => { winListeners[type] = fn; };
+  doc.addEventListener = () => {};
+  doc.querySelector = () => canvas;
+  t.after(() => {
+    delete doc.pointerLockElement;
+    media.unlockPointer();
+    globalThis.addEventListener = saved.addEventListener;
+    doc.addEventListener = saved.docAdd;
+    doc.querySelector = saved.querySelector;
+  });
+  engine.start({ photon_input: (kind, a, b) => { inputs.push([kind, a, b]); return taken; }, photon_media_pump() {} });
+  /** Whether the canvas sees the event. */
+  const fire = (type) => {
+    let stopped = false;
+    winListeners[type]({ type, pointerType: "mouse", button: 0, preventDefault() {}, stopImmediatePropagation() { stopped = true; } });
+    return !stopped;
+  };
+
+  // Captured, the lock refused: the game and the canvas both get the press, and the lock is asked
+  // again; its release reaches the canvas though the lock has landed meanwhile.
+  media.lockPointer();
+  asked = 0;
+  assert.equal(fire("pointerdown"), true);
+  assert.equal(asked, 1);
+  doc.pointerLockElement = canvas;
+  assert.equal(fire("pointerup"), true);
+  assert.deepEqual(inputs, [["button", 0x110, 1], ["button", 0x110, 0]]);
+
+  // Locked: the game's alone, press and release.
+  assert.equal(fire("pointerdown"), false);
+  assert.equal(fire("pointerup"), false);
+  assert.equal(asked, 1);
+
+  // Released: the canvas's, and the press that captures ends there too.
+  delete doc.pointerLockElement;
+  media.unlockPointer();
+  taken = false;
+  assert.equal(fire("pointerdown"), true);
+  taken = true;
+  assert.equal(fire("pointerup"), true);
+});
+
 test("an offer queued behind slow work before a rebuild never reaches the rebuilt peer", async (t) => {
   const { g, ws } = session(t);
   const Orig = globalThis.RTCPeerConnection;

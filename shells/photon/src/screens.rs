@@ -3488,7 +3488,17 @@ fn bar(frame: &Frame, ui: &Ui, cx: &mut App) -> gpui::Div {
             .gap(len(tokens::S2))
             .items_center()
             .w(len(theme::search_width(cx)))
-            .child(div().text_color(color(tokens::TEXT_3)).child("⌕"))
+            // The vector magnifier, not a "⌕" character: no face a browser is given has one, and it
+            // drew as an empty box there (#187).
+            .child(
+                theme::glyph(
+                    crate::glyphs::Glyph::Search,
+                    tokens::S4,
+                    theme::hud::ICON_STROKE,
+                    tokens::TEXT_3,
+                )
+                .flex_none(),
+            )
             .child(
                 div()
                     .flex_1()
