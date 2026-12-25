@@ -1,10 +1,12 @@
 //! The live player: photon's app model over this origin's control plane, signed in with the web
 //! app's token (`seed`), drawn by photon's own screens, as the macOS and mobile hosts do.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{Context, IntoElement, Render, Task, Window};
+use photon::model::address::AddressBar;
 use photon::model::platform::{Reviewer, RuntimeFactory, SystemClock};
 use photon::model::{AppModel, Lifecycle, Platform};
 use photon::runtime::{PlayerRuntime, Runtime};
@@ -112,6 +114,10 @@ pub struct LiveView {
     /// The session recorded for a reload ([`page::note_playing`]), and when it was last looked at.
     kept: Option<(uuid::Uuid, uuid::Uuid)>,
     kept_checked: Option<quasar_client_core::timing::Instant>,
+    /// The page's address, followed from the route on screen (#186).
+    address: AddressBar,
+    /// The browser's Back or Forward, heard and not yet followed, oldest first.
+    moved: Rc<RefCell<Vec<page::Moved>>>,
     _refresh: Task<()>,
     _follow: Task<()>,
 }
@@ -147,6 +153,18 @@ impl LiveView {
         let mut model = AppModel::new(platform, Ok(storage));
         let wake = photon::wake::Wake::default();
         model.set_wake(wake.clone());
+        // The address names the page to open on; it never launches anything.
+        let here = page::entry();
+        let address = AddressBar::new(&here.address, here.state.as_deref());
+        model.start_at(address.place().clone());
+        let moved = Rc::new(RefCell::new(Vec::new()));
+        {
+            let (moved, wake) = (Rc::clone(&moved), wake.clone());
+            page::on_moved(move |to| {
+                moved.borrow_mut().push(to);
+                wake.raise();
+            });
+        }
         // A reload in a session: rejoin it at once, inside the server's short grace.
         if let Some((session, app, left)) = page::take_rejoin() {
             photon::log_line!("photon-web: rejoining the session this tab played before reloading");
@@ -161,6 +179,8 @@ impl LiveView {
             session_drawn: false,
             kept: None,
             kept_checked: None,
+            address,
+            moved,
             _refresh: view::refresh(cx),
             _follow: follow(wake, cx),
         }
@@ -202,7 +222,8 @@ fn follow(wake: photon::wake::Wake, cx: &mut Context<LiveView>) -> Task<()> {
                 continue;
             }
             let alive = this.update(cx, |view, cx| {
-                if view.model.tick() {
+                let moved = view.follow_browser();
+                if view.model.tick() || moved {
                     cx.notify();
                 }
             });
@@ -214,6 +235,28 @@ fn follow(wake: photon::wake::Wake, cx: &mut Context<LiveView>) -> Task<()> {
 }
 
 impl LiveView {
+    /// Go where the browser's Back or Forward went. The next frame writes the address again when
+    /// the model stayed (a panel closed instead, or a session is on screen).
+    fn follow_browser(&mut self) -> bool {
+        let heard = std::mem::take(&mut *self.moved.borrow_mut());
+        for to in &heard {
+            if let Some(place) = self.address.moved(&to.address, to.state.as_deref()) {
+                self.model.go_to_place(&place);
+            }
+        }
+        !heard.is_empty()
+    }
+
+    /// The page's address is the route on screen.
+    fn follow_address(&mut self) {
+        let Some(place) = self.model.place() else {
+            return;
+        };
+        if let Some(write) = self.address.follow(&place) {
+            page::write_entry(write, &self.address);
+        }
+    }
+
     /// Keep the tab's record of the session it plays current, for a reload. Looked at no more
     /// than twice a second while a session is on screen, and once as it leaves.
     fn note_kept(&mut self, session: bool) {
@@ -268,6 +311,7 @@ impl Render for LiveView {
         };
         fit(&mut self.model, self.session_drawn);
         let screen = Rc::new(self.model.screen());
+        self.follow_address();
         if !self.library_seen && library_has_titles(&screen) {
             self.library_seen = true;
             window.on_next_frame(|_, _| page::library_ready());

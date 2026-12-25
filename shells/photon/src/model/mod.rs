@@ -21,6 +21,7 @@
 
 pub mod account;
 mod account_ui;
+pub mod address;
 mod art;
 pub mod audio;
 mod audio_ui;
@@ -632,6 +633,8 @@ pub struct AppModel {
     window_key: bool,
     /// The signed-in frame's route and its back/forward history (`model::nav`).
     history: nav::History,
+    /// Where the app was started at, until its first library is loaded (`model::address`).
+    start_place: Option<address::Place>,
     /// A controller driving the UI while no session is on screen (`model::ui_input`).
     ui_pad: ui_input::UiPad,
     ui_pad_poll: frame::UiPadPoll,
@@ -1077,6 +1080,7 @@ impl AppModel {
             pad_poll: PadPoll::default(),
             window_key: true,
             history: nav::History::new(START_ROUTE),
+            start_place: None,
             ui_pad: ui_input::UiPad::new(),
             ui_pad_poll: frame::UiPadPoll::default(),
             ui_commands: Vec::new(),
@@ -1995,6 +1999,7 @@ impl AppModel {
         self.follow_game(published.publishes);
         self.follow_account(published.publishes);
         self.follow_frame();
+        self.follow_start(&state.library);
         redraw
     }
 

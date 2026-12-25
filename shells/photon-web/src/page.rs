@@ -7,9 +7,12 @@
 //! - `photon:ready` (`detail`: what drew) once the first frame is on screen;
 //! - `photon:fail` (`detail`: why) when the renderer cannot run (a panic, no adapter): the
 //!   bootstrap sets the sticky classic flag and goes to the matching `/app` route;
+//! - `photon:moved` when the route on screen changed the page's address (its history entries are
+//!   written here, `write_entry`: the document stays), so the classic link follows it;
 //! - `photon:signed-out` when the server refuses the web token (401): the bootstrap goes to
 //!   `/login?next=`.
 
+use photon::model::address::{AddressBar, Write};
 use wasm_bindgen::JsValue;
 
 pub fn now_ms() -> f64 {
@@ -147,6 +150,72 @@ pub fn watch() {
 /// The server refused the token: the bootstrap goes to sign-in.
 pub fn signed_out() {
     emit("photon:signed-out", "");
+}
+
+/// Where /play is served: what a route's address ([`photon::model::nav::Route::address`]) is
+/// after.
+const ROOT: &str = "/play";
+
+/// The browser moved to another of this page's history entries: its address after [`ROOT`], and
+/// what this page kept in it.
+pub struct Moved {
+    pub address: String,
+    pub state: Option<String>,
+}
+
+/// The entry on screen now.
+pub fn entry() -> Moved {
+    let window = web_sys::window();
+    let path = window
+        .as_ref()
+        .and_then(|w| w.location().pathname().ok())
+        .unwrap_or_default();
+    let state = window
+        .and_then(|w| w.history().ok())
+        .and_then(|history| history.state().ok())
+        .and_then(|state| state.as_string());
+    Moved {
+        address: path.strip_prefix(ROOT).unwrap_or_default().to_owned(),
+        state,
+    }
+}
+
+/// Hear the browser's Back and Forward between this page's entries.
+pub fn on_moved(heard: impl Fn(Moved) + 'static) {
+    use wasm_bindgen::closure::Closure;
+    use wasm_bindgen::JsCast;
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let moved = Closure::<dyn Fn()>::new(move || {
+        heard(entry());
+        emit("photon:moved", "");
+    });
+    let _ = window.add_event_listener_with_callback("popstate", moved.as_ref().unchecked_ref());
+    moved.forget();
+}
+
+/// Write the bar's entry as `write` says, keeping the address's query. No navigation: the
+/// document stays.
+pub fn write_entry(write: Write, bar: &AddressBar) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Ok(history) = window.history() else {
+        return;
+    };
+    let search = window.location().search().unwrap_or_default();
+    let url = format!("{ROOT}{}{search}", bar.address());
+    let state = JsValue::from_str(&bar.state());
+    let written = match write {
+        Write::Push => history.push_state_with_url(&state, "", Some(&url)),
+        Write::Replace => history.replace_state_with_url(&state, "", Some(&url)),
+        Write::Back(entries) => history.go_with_delta(-(entries as i32)),
+    };
+    if written.is_err() {
+        photon::log_line!("photon-web: the browser refused a history entry");
+    }
+    emit("photon:moved", "");
 }
 
 /// The session this tab plays (`sessionStorage`, this tab only), and the one it played when it
