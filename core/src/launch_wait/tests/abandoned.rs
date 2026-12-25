@@ -126,9 +126,113 @@ fn end_and_replace_asks_first() {
     assert_eq!(abandoned.end_and_replace(2_000), None, "one release");
     assert!(!abandoned.replacement_due(1_000 + REPLACEMENT_WAIT_MS - 1));
     assert!(abandoned.replacement_due(1_000 + REPLACEMENT_WAIT_MS));
+    // Its release is out: a late `running` read offers no Rejoin, and no Press rejoins it or
+    // asks about it again. Every Play queues behind it.
+    abandoned.read(FollowRead::Record(&read(RecordState::Running)));
+    assert_eq!(abandoned.primary(), None);
+    for press in [
+        NextPress::Play { app: APP },
+        NextPress::Play { app: "another" },
+        NextPress::LaunchAgain,
+    ] {
+        assert_eq!(
+            abandoned.press(press),
+            PressPlan::Queue { id: ID.to_owned() }
+        );
+    }
+    abandoned.read(FollowRead::Failed);
+    assert_eq!(
+        abandoned.press(NextPress::Play { app: APP }),
+        PressPlan::Queue { id: ID.to_owned() }
+    );
     abandoned.read(FollowRead::Gone);
     assert!(
         abandoned.replacement_due(1_500),
         "the server ended it first"
     );
+    assert_eq!(
+        abandoned.press(NextPress::Play { app: APP }),
+        PressPlan::Launch
+    );
+}
+
+#[test]
+fn a_rejoin_learns_its_game_from_the_record() {
+    // A rejoin starts with an id and no app. Without the record's app, Play on the same game
+    // after a give-up would ask "End G and play G?", and a yes would delete the player's own
+    // session.
+    let mut run = Run::rejoin();
+    assert_eq!(run.launch.app(), None);
+    run.waiting(RecordState::Assigned);
+    assert_eq!(run.launch.app(), Some(APP), "H.1");
+    while run.kind() == StateKind::H {
+        run.tick_after(1_000);
+        if run.kind() == StateKind::H {
+            run.waiting(RecordState::Assigned);
+        }
+    }
+    let abandoned = run.ended().abandoned.clone().expect("followed");
+    assert_eq!(abandoned.app.as_deref(), Some(APP));
+    assert_eq!(
+        abandoned.press(NextPress::Play { app: APP }),
+        PressPlan::Rejoin { id: ID.to_owned() }
+    );
+    // H.2 teaches it too.
+    let mut run = Run::rejoin();
+    run.running();
+    assert_eq!(run.launch.app(), Some(APP), "H.2");
+    // A give-up before any record has no app; the follow's first record supplies it.
+    let mut run = Run::rejoin();
+    run.tick_until_moved(1_000, 60_000);
+    let mut abandoned = run.ended().abandoned.clone().expect("followed");
+    assert_eq!(
+        (abandoned.app.as_deref(), abandoned.followed),
+        (None, Followed::Unknown)
+    );
+    abandoned.read(FollowRead::Record(&read(RecordState::Running)));
+    assert_eq!(
+        abandoned.press(NextPress::Play { app: APP }),
+        PressPlan::Rejoin { id: ID.to_owned() }
+    );
+}
+
+#[test]
+fn a_401_or_a_426_keeps_the_session_to_follow_after_sign_in() {
+    // Nothing a launch read is trusted once the server asks for a sign-in or an update, but the
+    // session may well be live. It is kept as unknown, so the Play after the sign-in rejoins it
+    // instead of making a second session.
+    let update = Event::UpdateRequired {
+        versions: Versions::default(),
+    };
+    for (event, cause) in [
+        (Event::Unauthorized, Cause::SignIn),
+        (update, Cause::UpdateRequired),
+    ] {
+        for kind in [
+            StateKind::H,
+            StateKind::M,
+            StateKind::R,
+            StateKind::W,
+            StateKind::A,
+        ] {
+            let mut run = Run::reach(kind);
+            run.ev(event.clone());
+            let ended = run.ended();
+            assert_eq!((ended.outcome, ended.cause), (Outcome::GaveUp, cause));
+            let abandoned = ended.abandoned.as_ref().expect("kept");
+            assert_eq!(abandoned.followed, Followed::Unknown, "{}", kind.name());
+            assert_eq!(
+                abandoned.press(NextPress::Play { app: APP }),
+                PressPlan::Rejoin { id: ID.to_owned() }
+            );
+            assert_eq!(run.count(|a| *a == Action::Follow { id: ID.to_owned() }), 1);
+            // The card is still the sign-in or the update: those come before any Rejoin.
+            assert_eq!(run.card().actions.len(), 1);
+            assert!(run.releases().is_empty());
+        }
+        // No session yet: nothing to keep.
+        let mut run = Run::reach(StateKind::P0);
+        run.ev(event);
+        assert!(run.ended().abandoned.is_none());
+    }
 }

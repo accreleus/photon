@@ -92,7 +92,8 @@ fn declared(rule: Rule) -> Declared {
         ),
 
         M1 => d(false, &[S::R], &[]),
-        M2 | M3 | M5 | M7 | M9 | M10 | M11 => d(true, &[], &[]),
+        M2 | M3 | M7 | M9 | M10 | M11 => d(true, &[], &[]),
+        M5 => d(true, &[S::R], &[]),
         M4 | M12 | R11 | W7 | W8 | A9 | A13 => d(false, &[S::C], &[]),
         M6 | R4 => d(false, &[S::H], &[]),
         M13 | R12 | A10 => d(true, &[], &[REFUSED]),
@@ -100,7 +101,7 @@ fn declared(rule: Rule) -> Declared {
         M15 | R3 | W9 | A12 => d(false, &[], &[UNPLAYABLE]),
         M16 => d(
             true,
-            &[],
+            &[S::R],
             &[
                 TRUST,
                 LOST_CONTACT,
@@ -140,9 +141,16 @@ fn declared(rule: Rule) -> Declared {
             ],
         ),
 
-        C1 | C2 => d(true, &[], &[STILL_LIVE]),
-        C3 | C4 => d(true, &[], &[]),
-        C5 => d(true, &[], &[gave_up(Cause::HostClosed(Read::Unknown))]),
+        C1 | C2 | C3 | C4 => d(true, &[], &[]),
+        C5 => d(
+            true,
+            &[],
+            &[
+                STILL_LIVE,
+                gave_up(Cause::HostClosed(Read::Unknown)),
+                gave_up(Cause::ReconnectRefused),
+            ],
+        ),
 
         K1 => d(false, &[], &[RELEASED]),
         K2 | K3 | K4 => d(false, &[], &[CANCELLED]),
@@ -521,6 +529,7 @@ fn every_terminal_outcome_names_what_is_shown_and_whether_it_releases() {
             &[B::CheckAgain],
             Claim::Unknown,
         ),
+        (Cause::ReconnectRefused, &[B::TryAgain], Claim::Ended),
         (Cause::AccessRefused, &[B::Back], Claim::NoClaim),
         (
             Cause::Unconfirmed,
@@ -599,7 +608,10 @@ fn every_terminal_outcome_names_what_is_shown_and_whether_it_releases() {
                 releasing.insert(rule.id());
             }
             // A session that is followed is one a give-up left behind, unreleased.
-            assert!(!cause.followed() || (outcome == Outcome::GaveUp && !release));
+            // K.9 and K.10 show the sign-in or the update on the player's own end: no session.
+            let own_end = outcome == Outcome::UserCancel
+                && matches!(cause, Cause::SignIn | Cause::UpdateRequired);
+            assert!(!cause.followed() || own_end || (outcome == Outcome::GaveUp && !release));
         }
     }
     assert_eq!(releasing, BTreeSet::from(["K.1", "K.6", "X10", "X11"]));

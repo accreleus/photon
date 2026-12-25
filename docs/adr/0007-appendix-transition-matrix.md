@@ -29,7 +29,7 @@ Kept across states:
 | `origin` | `Launch` (this Press created it), `Rejoin`, or `Adopted` (a guessed discovery match, G2) |
 | `id`, `app` | the session, once known |
 | `want` | `WebTransport` or `WebRTC`. Becomes `WebRTC` for good at A.15, M.5 or M.16's 10 s |
-| `tokens` | signaling and transport, each `{ value, received_wall_ms, used }`. Usable: unused and under 55 s old |
+| `tokens` | signaling and transport, each `{ value, received_wall_ms, used }`. Usable: unused and under 55 s old. A transport token must also have 5 s of that left (D6) |
 | `wt_fresh_token_used` | set by A.14, once per launch |
 | `attaches`, `closes_4409`, `refusals` | counters with limits 5, 3 and 5 retries (the sixth refusal ends) |
 | `not_before` | awake time before which no attach goes out: the later of the attach backoff and a video hold |
@@ -39,15 +39,19 @@ Kept across states:
 | `media_deadline` | armed at the first `running` record; paused while a video hold waits; never re-armed |
 | `epoch`, `peers_alive` | the peer generation (Q7) and whether its video peer is connected and not reported lost |
 | `contact` | `{ unanswered, first_sent_awake_ms, last_cause, certificate_failures }` for C6 |
-| `last_answer` | the latest `Stateless` or mint error, for the card |
+| `last_answer` | the latest `Stateless` read, for the card, until an applied record withdraws it (C7) |
+| `mint_error` | the latest mint error, for the mint card, until a mint answers with a token |
+| `last_refusal` | the latest retryable refusal of the `POST`, for P1.1. An unsent `POST` after it does not lose it |
+| `assign_bound` | `budgets.assign_timeout_s`: when the first read that served an integer was received (awake) and that integer. Set once: a later null or a later different integer changes nothing (D4) |
+| `start_bound` | the first `start_timeout_s` a `starting` read served. Set once |
 | `press_list` | whether the Press saw a good session list, with its ids and its `Date` header |
 
-Per state: P1 `{ due, last_refusal }`. P2 `{ since, lists, next_list_at }`. H `{ record_state,
-ceiling_at, fresh_owed }`. M `{ kind, since, next_at, tries }`, where `next_at` starts at
+Per state: P1 `{ due }`. P2 `{ since, lists, next_list_at }`. H `{ record_state, ceiling_at,
+fresh_owed }`. M `{ kind, since, next_at, tries }`, where `next_at` starts at
 `max(now, not_before)` and `tries` drives the doubling. R `{ token }`. W `{ attached_at,
 opened_at }`, with the milestones W.11 and W.12 keep. A `{ transport, connected_at, decoded_at,
-rung_elapsed, hold_until }`. C `{ why, since, reads }`. K `{ post_in_flight, since, lists,
-next_list_at }`.
+rung_elapsed, hold_until }`. C `{ why, since, reads, last_read }`. K `{ post_in_flight, since,
+lists, next_list_at }`.
 
 ## Events
 
@@ -59,7 +63,7 @@ in awake time (Q4); one from a closed epoch becomes `Stale` before any rule is t
 | launch | `LaunchCreated`, `LaunchRetryable`, `LaunchFinal`, `LaunchUnknown`, `LaunchNotSent` | record and both tokens; `Retry-After`; the refusal; none; the cause | `POST /v1/sessions` (C3) |
 | any route | `Unauthorized` (`401`), `UpdateRequired` (`426`) | versions, for `426` | every control answer |
 | session read | `RecordWaiting` (`pending`, `assigned`, `starting`, or a state this build does not know), `RecordRunning`, `RecordEnded` (`stopping`, `stopped`, `failed`), `Gone`, `PollForbidden`, `Stateless`, `Unanswered` | the record; `Retry-After` on `Stateless`; `Unanswered` carries when the request was sent (awake) and the cause (certificate, unreachable, timeout) | `GET /v1/sessions/{id}`; `Unanswered` also from a mint |
-| mint | `MintToken`, `MintRetry`, `MintNotReconnectable`, `MintTransportUnavailable` | the token and its kind; the error and `Retry-After` | the two token routes |
+| mint | `MintToken`, `MintRetry`, `MintNotReconnectable`, `MintTransportUnavailable` | the token and its kind; the error and `Retry-After`. `MintNotReconnectable` is any `409` from the signaling-token route, whatever its code, and `409 session_not_reconnectable` from the transport-token route | the two token routes |
 | discovery | `Found`, `NotFound`, `DiscoveryFailed` | `Found`: the record and `exact` (matched by key). A guess that fails G2's test is `NotFound`. `DiscoveryFailed`: when no status came, when the request was sent and the cause, as `Unanswered`; nothing when the server answered | `GET /v1/sessions`, in P2 and K only |
 | driver | `Attached`, `AttachFailed` | whether a live video peer was kept, and whether a live audio peer was (D8 asks each `pc` that has none) | the engine accepted or refused the attach command |
 | media | `SocketOpen`, `OfferSeen` (the first host video offer of an epoch), `VideoConnected` (video peer connected, or `hello_ack`), `Decoded`, `FirstFrame`, `PeersLost` (recovery spent, disconnected), `Unplayable` | epoch, queue time | the engine |
@@ -76,8 +80,8 @@ in awake time (Q4); one from a closed epoch becomes `Stale` before any rule is t
 |---|---|---|---|---|
 | X1 | `Stale` | every live state | same | ignore; log the epoch |
 | X2 | `Minor` | every live state | same | none. Audio never gates a launch (Q8) |
-| X3 | `UpdateRequired` | live except K | E gave up | update required; no release (the same gate would refuse it) |
-| X4 | `Unauthorized` | live except K | E gave up | sign in; no release |
+| X3 | `UpdateRequired` | live except K | E gave up | update required; no release (the same gate would refuse it). A session the launch has is kept as unknown and followed (G6) |
+| X4 | `Unauthorized` | live except K | E gave up | sign in; no release. A session the launch has is kept as unknown and followed, so the Play after the sign-in rejoins it (G6) |
 | X5 | `RecordEnded` | H, M, R, W, A, C | E server end | the server's `end_reason`, `failure_code`, message |
 | X6 | `Gone` | H, M, R, W, A, C | E server end | "no longer exists on the server" |
 | X7 | `TakenOver` | H, M, R, W, A, C | E taken over | no reconnect, no release (as today) |
@@ -104,14 +108,14 @@ in awake time (Q4); one from a closed epoch becomes `Stale` before any rule is t
 
 | Rule | Event | Next | Action |
 |---|---|---|---|
-| P1.1 | `Tick` | P1, P0, E rejected or E gave up | in order: trust, silence guard (C6), admission deadline (E with the last refusal, or lost contact if there was none), wait over (P0, send the `POST`) |
+| P1.1 | `Tick` | P1, P0, E rejected or E gave up | in order: trust, silence guard (C6), admission deadline (E with the launch's last refusal, or lost contact if it had none), wait over (P0, send the `POST`) |
 
 **P2.** Default: ignore, log.
 
 | Rule | Event | Next | Action |
 |---|---|---|---|
 | P2.1 | `Found` | H, M or E server end | exact match by key: origin `Launch`. Match by app and time (G2): origin `Adopted`. Waiting: H. `running`: arm the media deadline, M, there is no token. Ended: E |
-| P2.2 | `NotFound` | P2 or P0 | after 10 s and 3 lists with no match, P0 and send the `POST` again |
+| P2.2 | `NotFound` | P2 or P0 | after 10 s and 3 lists with no match, P0 and send the `POST` again. Not past the admission deadline: then P2, and P2.4 ends it |
 | P2.3 | `DiscoveryFailed` | P2 | an answer or a silence, counted as either (C1, C2) |
 | P2.4 | `Tick` | P2 or E gave up | in order: trust, silence guard, admission deadline (E, unconfirmed); else list every 2 s |
 
@@ -119,7 +123,7 @@ in awake time (Q4); one from a closed epoch becomes `Stale` before any rule is t
 
 | Rule | Event | Next | Action |
 |---|---|---|---|
-| H.1 | `RecordWaiting` | H | the first record ends the no-record ceiling. A new state starts that state's ceiling (D4); a state this build does not know gets the `assigned` ceiling. A fresh record is now held |
+| H.1 | `RecordWaiting` | H | the first record ends the no-record ceiling. A new state starts that state's ceiling (D4); a state this build does not know gets the `assigned` ceiling. The first integer `assign_timeout_s` an `assigned` or unknown read serves, and the first `start_timeout_s` a `starting` read serves, are kept and never replaced. A fresh record is now held |
 | H.2 | `RecordRunning` | R or M | arm the media deadline if it is not armed (D5). Token for the wanted transport unused and usable (D2): R. Else M |
 | H.3 | `Unanswered` | H | silence run (C6) |
 | H.4 | `LegacyHostLost` | H | copy only; no attach goes out and the record decides |
@@ -134,8 +138,8 @@ in awake time (Q4); one from a closed epoch becomes `Stale` before any rule is t
 | M.1 | `MintToken` | R |  |
 | M.2 | `MintRetry` | M | keep the error; next try after 0.5 s doubling to 8 s, or `Retry-After` |
 | M.3 | `Unanswered` | M | as M.2, and the silence run |
-| M.4 | `MintNotReconnectable` | C | read the record (C says which end) |
-| M.5 | `MintTransportUnavailable` | M | at `running` this means use WebRTC: mint signaling (CN-1). M is never entered earlier, where the same `409` can be temporary |
+| M.4 | `MintNotReconnectable` | C | the session has ended; read the record (C says which end) |
+| M.5 | `MintTransportUnavailable` | M or R | at `running` this means use WebRTC (CN-1): report the fallback (`connect_failed`), want WebRTC; signaling token usable: R, else mint signaling. M is never entered earlier, where the same `409` can be temporary. When WebRTC is already wanted: ignored |
 | M.6 | `RecordWaiting` | H | D1: no attach while the server is not `running`; the media deadline is kept |
 | M.7 | `RecordRunning` | M |  |
 | M.8 | `FirstFrame` | M or Playing | Playing if kept peers are alive; else ignored |
@@ -146,13 +150,13 @@ in awake time (Q4); one from a closed epoch becomes `Stale` before any rule is t
 | M.13 | `VideoRefused` | M or E gave up | as A.10; no attach before the hold is due |
 | M.14 | `VideoAbandoned` | E gave up | as A.11 |
 | M.15 | `Unplayable` | E gave up | unplayable here |
-| M.16 | `Tick` | M or E gave up | in order: trust, silence guard, attach count is 5 (ladder spent), mint wait of 150 s (E with the last mint error), media deadline; a transport mint 10 s old (want WebRTC, report `connect_timeout`, mint signaling); due (mint); else poll on the other beat |
+| M.16 | `Tick` | M, R or E gave up | in order: trust, silence guard, attach count is 5 (ladder spent), mint wait of 150 s (E with the last mint error), media deadline; a transport mint 10 s old (want WebRTC, report `connect_timeout`; signaling token usable: R, else mint signaling); due (mint); else poll on the other beat |
 
 **R.** Default: ignore, log.
 
 | Rule | Event | Next | Action |
 |---|---|---|---|
-| R.1 | `Attached` | W or A | attach count + 1. A kept video peer that is connected and alive: A, same epoch, rung Decode (Q8), nothing asked (D8). WebTransport: a new epoch (Q7: it builds a new connection), rung Signaling, A. Otherwise a new epoch, rung Signaling, ask for offers for each `pc` with no live peer, W |
+| R.1 | `Attached` | W or A | attach count + 1. A kept video peer that is connected and alive: A, same epoch, rung Decode (Q8); video is not asked, and audio is asked if no live audio peer was kept (D8). WebTransport: a new epoch (Q7: it builds a new connection), rung Signaling, A. Otherwise a new epoch, rung Signaling, ask for offers for each `pc` with no live peer, W |
 | R.2 | `AttachFailed` | M | attach count + 1; backoff before the next attach (D5) |
 | R.3 | `Unplayable` | E gave up | no engine, or it refused the attach for good |
 | R.4 | `RecordWaiting` | H | D1 |
@@ -217,11 +221,11 @@ in awake time (Q4); one from a closed epoch becomes `Stale` before any rule is t
 
 | Rule | Event | Next | Action |
 |---|---|---|---|
-| C.1 | `RecordRunning` | C or E gave up | after a host `bye`, keep reading until the 2 s are up; any other reason ends now: E, session live |
-| C.2 | `RecordWaiting` | C or E gave up | as C.1 |
+| C.1 | `RecordRunning` | C | a live read: kept as the last read, and C keeps reading. A lagging record is not "live" on its first read |
+| C.2 | `RecordWaiting` | C | as C.1 |
 | C.3 | `Stateless` | C | a failed read |
 | C.4 | `Unanswered` | C | a failed read |
-| C.5 | `Tick` | C or E gave up | 2 s or 4 reads spent: E, session state unknown; else poll |
+| C.5 | `Tick` | C or E gave up | 2 s or 4 reads spent: E. After a signaling-token `409`: ended, Try again, whatever a lagging read said. Otherwise as the last read said (G5): live, or unknown when no read returned a record; else poll |
 
 **K.** Default: ignore, log.
 
@@ -274,7 +278,7 @@ admission deadline for P0, P1 and P2, the media deadline for H, M and R.
 | H to M | H.2 | time: a poll |
 | H to R | H.2 | time: a poll |
 | M to H | M.6 | time: a poll |
-| M to R | M.1 | time: a mint request |
+| M to R | M.1, M.5, M.16 | time: a mint request; once: WebTransport is left once per launch |
 | R to H | X12, R.4 | time: a fresh record needs a poll; the floor is capped; time: a poll |
 | R to M | R.2, R.14 | count: attach; time: 55 s, the token aged out |
 | R to W | R.1 | count: attach |
@@ -309,8 +313,9 @@ admission deadline for P0, P1 and P2, the media deadline for H, M and R.
 Stated in the ADR and the rules above, and kept beside these in code: the admission deadline
 (150 s, grace 10 min at most), the rungs (30 s, 20 s, 5 s), 5 attaches, 5 retried refusals, the
 60 s video hold, the 0.5 s to 8 s backoff, the 60 s cap on one `Retry-After`, C's 2 s and 4 reads,
-2 certificate failures, a list every 2 s, the 30 s `POST` limit, `start_timeout_s` (90 s when
-absent, clamped to 30 s through 900 s) and the follow's 5 s and 30 s.
+2 certificate failures, a list every 2 s, the 30 s `POST` limit, the clamp on a served clock
+(`start_timeout_s`, 90 s when absent, and `assign_timeout_s`: 30 s through 900 s), the 5 s a
+transport token must have left, and the follow's 5 s and 30 s.
 
 ## Readings
 
@@ -323,11 +328,13 @@ Points the tables above left open, as slice 1 implements them.
 | step order 5 | `StopEngine` closes the epoch (Q7) |
 | X12 | M's mint goes out from the `Resumed` step itself. The certificate count is not part of the silence run and is kept |
 | P0.2, P0.5 | "the retry backoff" is 0.5 s doubling to 8 s, per retry of this launch. A `Retry-After` waits 0.5 s at least and 60 s at most; the grace it adds to the admission deadline is the hint itself, 10 min at most |
-| H.1, D4 | a ceiling runs from the first record that read its state and is not re-armed when a later record returns to it. `pending` is under the admission deadline when the launch has one; a rejoin has none and gets 150 s from its first `pending` record. A served `assign_timeout_s` is clamped like `start_timeout_s`, 30 s through 900 s |
+| H.1, D4 | a ceiling runs from the first record that read its state and is not re-armed when a later record returns to it. `assigned` and an unknown state share one served bound: its clock starts when the client receives the first read that serves an integer, and from then on the ceiling is that time plus the integer plus the margin, in either state. `starting` keeps the first `start_timeout_s` it was served and runs from its first `starting` read. An `assign_timeout_s` on a `pending` or `starting` read is not read. Decided: `pending` is under the admission deadline when the launch has one, and a rejoin, which has none, gets 150 s from its first `pending` record; a served `assign_timeout_s` is clamped like `start_timeout_s`, 30 s through 900 s |
 | H.7 | the no-record ceiling ends as G5's lost-contact row (Check again, Back; state unknown) with the last answer, since G5 has no row for it |
 | M.1 | the token is kept under its own kind and R reads the wanted one, so a token for a transport no longer wanted leaves R for M at R.14 |
 | M.3 | every `Unanswered` in M, a poll's included |
-| M.5, M.16 | after either, the signaling mint goes out even when a launch token is still usable (the rows name no R) |
+| M.4 | `MintNotReconnectable` has no rule outside M. A late answer of a mint the launch has left is ignored by the state's default; the next read, or the attach's own close, says the same |
+| C.1 to C.5 | every reason reads for the whole window. A read that fails after a live one does not undo it: "the last read" is the last that returned a record. X5 still ends C at once with the server's reason |
+| D6, R.14 | a transport token with under 5 s of its 55 s left is not usable: a fresh one is minted, so no attach goes out with less than 5 s to connect |
 | W.17 | the Signaling rung in W runs from the attach, whatever milestones W.11 and W.12 kept. W.1 enters A on the rung those milestones name |
 | K.11 | K's 30 s run from K.5, or from the Cancel when it arrived in P2 |
 | G6 | a give-up that leaves a session behind emits a fourteenth action, `Follow` with its id, after the card |
@@ -388,8 +395,8 @@ Each cell names the one rule that matches the pair. A dot is the state's default
 
 ## Mechanical check
 
-Run on this revision by the script that generated the tables above, which is not in the repo.
-Slice 1's matrix test takes over these checks.
+Checked on every test run since slice 1, by the matrix and structure tests in
+`core/src/launch_wait/tests/`, which parse this file. They read the first bullet's numbers.
 
 - 11 states by 47 events is 517 pairs. 197 explicit, 320 default, 0 double.
   12 global rules, 100 state rules. 18 cycle edges, 0 unpaced.

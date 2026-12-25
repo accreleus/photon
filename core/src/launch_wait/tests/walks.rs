@@ -46,6 +46,7 @@ pub(super) fn cost(rule: Rule, from: StateKind, to: StateKind) -> Option<Cost> {
         (S::H, S::M | S::R, Rule::H2) => Cost::Time,
         (S::M, S::H, Rule::M6) => Cost::Time,
         (S::M, S::R, Rule::M1) => Cost::Time,
+        (S::M, S::R, Rule::M5 | Rule::M16) => Cost::Once,
         (S::R, S::H, Rule::X12 | Rule::R4) => Cost::Time,
         (S::R, S::M, Rule::R2) => Cost::Attach,
         (S::R, S::M, Rule::R14) => Cost::Time,
@@ -263,10 +264,32 @@ impl Watch {
         if has(list, |a| matches!(a, Action::Mint { .. })) > 0 {
             check!(from == StateKind::M, "only M mints");
         }
-        if has(list, |a| matches!(a, Action::AskForOffer { .. })) > 0 {
+        // D8: offers are asked on attach, for a `pc` with no live peer. A kept video peer that
+        // is alive is never asked; its dead audio peer is.
+        let video = has(list, |a| *a == Action::AskForOffer { pc: Pc::Video });
+        let audio = has(list, |a| *a == Action::AskForOffer { pc: Pc::Audio });
+        if video + audio > 0 {
+            check!(done.rule == Rule::R1, "offers are asked on attach");
+        }
+        if let (Rule::R1, Event::Attached { kept }) = (done.rule, event) {
+            let webrtc = matches!(
+                before.state(),
+                State::R {
+                    kind: TokenKind::Signaling
+                }
+            );
+            let kept_video = kept.video && before.peers_alive();
             check!(
-                done.rule == Rule::R1 && to == StateKind::W,
-                "offers are asked on attach"
+                video == usize::from(webrtc && !kept_video),
+                "video is asked unless its live peer was kept"
+            );
+            check!(
+                audio == usize::from(webrtc && !kept.audio),
+                "audio is asked unless its live peer was kept"
+            );
+            check!(
+                (to == StateKind::W) == (video == 1),
+                "W waits for the video offer it asked for"
             );
         }
 
