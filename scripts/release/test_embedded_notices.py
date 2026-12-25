@@ -131,7 +131,23 @@ class EmbeddedNoticesTest(unittest.TestCase):
     def test_every_embedded_row_is_required_and_has_its_own_line(self) -> None:
         with_rows = {r.crate for r in self.rows if r.kind != "licence"}
         # gpui-windows is in no output Photon ships.
-        self.assertEqual(with_rows | {"sotf-gpui-toolkit-gpui-windows"}, set(mod.EMBEDDED_LINES))
+        required = {key.split()[0] for key in mod.EMBEDDED_LINES}
+        self.assertEqual(with_rows | {"sotf-gpui-toolkit-gpui-windows"}, required)
+
+    def test_a_requirement_can_be_for_one_version(self) -> None:
+        crates = ["rustc-hash 1.1.0", "rustc-hash 2.1.3"]
+        doc = document(section("MIT License (MIT)", crates, "Copyright (c) 2020 Someone\n"))
+        errors = mod.find_missing(doc)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("rustc-hash 1.1.0", errors[0])
+        self.assertEqual(mod.find_missing(mod.apply_rows(doc, self.rows)), [])
+
+    def test_a_holder_line_can_say_where_its_code_is_from(self) -> None:
+        crates = ["accesskit_unix 0.24.1"]
+        doc = document(section("MIT License (MIT)", crates, "Copyright (c) 2020 Someone\n"))
+        new = mod.apply_rows(doc, self.rows)
+        self.assertIn("(MIT): src/executor.rs, derived from zbus: Copyright 2024 Zeeshan Ali Khan.", new)
+        self.assertEqual(mod.find_missing(new), [])
 
     def test_standard_library_needs_the_notices_of_the_linked_version(self) -> None:
         doc = document(section("MIT License (MIT)", ["exr 1.0.0"], "Copyright (c) 2020 Someone\n"))
