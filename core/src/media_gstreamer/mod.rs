@@ -3514,6 +3514,48 @@ pub(crate) mod tests {
         assert_eq!(progress_in(&output), progress_events());
     }
 
+    /// #172 review: `VideoPeerHeard` says the peer connection policy holds was heard. A run
+    /// that a rebuild replaces shares its queue with the replacement, so what it queued before
+    /// and what its worker reports during teardown are both kept from policy: either would
+    /// tell the stall clocks the replacement's peer answers before it has.
+    #[test]
+    fn a_replaced_run_never_reports_its_video_peer_heard() {
+        let (old, output) = observer_fixture();
+        let heard = || {
+            old.telemetry.metric(
+                MetricName::VideoPeerHeard,
+                crate::media_candidate::MeasurementSource::CandidateInternal,
+                1.0,
+            )
+        };
+        let heard_queued = |output: &Arc<Mutex<CandidateOutput>>| {
+            output
+                .lock()
+                .unwrap()
+                .metrics
+                .iter()
+                .filter(|sample| sample.name == MetricName::VideoPeerHeard)
+                .count()
+        };
+        heard();
+        assert_eq!(heard_queued(&output), 1, "a live run reports it");
+        old.telemetry.retire();
+        assert_eq!(
+            heard_queued(&output),
+            0,
+            "queued before the rebuild: dropped"
+        );
+        heard();
+        assert_eq!(heard_queued(&output), 0, "reported after it: not queued");
+        // Its other samples stay in the evidence.
+        old.telemetry.metric(
+            MetricName::FramesDecoded,
+            crate::media_candidate::MeasurementSource::CandidateInternal,
+            1.0,
+        );
+        assert_eq!(output.lock().unwrap().metrics.len(), 1);
+    }
+
     /// A rebuild replaces the run while its worker can still report, into the queue the new run
     /// shares. The old run's progress, queued since policy's last drain or reported during
     /// teardown, must not reach policy once it has marked the replacement attached: a stale

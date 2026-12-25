@@ -189,6 +189,11 @@ impl CandidateTelemetry {
             self.retired.store(true, Ordering::SeqCst);
             self.replaced.store(true, Ordering::SeqCst);
             output.events.retain(|event| !is_run_progress(event));
+            // `VideoPeerHeard` is a claim about the peer connection policy holds now: the
+            // replaced run's, still queued, would say the replacement was heard before it was.
+            output
+                .metrics
+                .retain(|sample| sample.name != MetricName::VideoPeerHeard);
             for event in output.events.iter_mut() {
                 if self.fenced(event) {
                     *event = replaced_run_diagnostic(event);
@@ -270,6 +275,13 @@ impl CandidateTelemetry {
         source: crate::media_candidate::MeasurementSource,
         value: f64,
     ) {
+        // A finished run's peer is not the one policy holds: it is never reported heard. (Its
+        // other samples stay in the evidence; policy takes none of them as proof about the
+        // replacement before the replacement's `FirstFrame`.) Checked under the output lock,
+        // which `retire` holds as it sets the flag.
+        if name == MetricName::VideoPeerHeard && self.retired.load(Ordering::SeqCst) {
+            return;
+        }
         // The product shell does not consume bake-off output. Keep its long-running session
         // bounded while retaining ample raw samples for a harness run between drains.
         if output.metrics.len() == CANDIDATE_METRIC_BUFFER_CAPACITY {
