@@ -4363,6 +4363,20 @@ fn framed(frame: &Frame, ui: &Ui, cx: &mut App) -> AnyElement {
                 .as_ref()
                 .map(|toast| loader_view::toast(toast, ui, cx)),
         )
+        // Over everything, so asked first. GPUI gives what a finger touches the focus at once, and the
+        // finger's click comes only when it lifts: with the ring showing, a tile would draw its Play
+        // under the finger, for the click to land on (#363). The click moves the focus.
+        .when(ui.ring.visible, |root| {
+            root.child(
+                div()
+                    .id("frame.touch")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .on_pointer_down(|_, window, _| window.prevent_default()),
+            )
+        })
         .into_any_element()
 }
 
