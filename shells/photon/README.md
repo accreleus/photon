@@ -46,8 +46,8 @@ threads, windows and the video layer.
      Highlights, Jump back in and Favourites; a tile opens its game's page.
    - **Library** (U4, The library, below): a grid of 2:3 tiles grouped by source, with a search
      field, the kind filter (All, Favourites, Games, Desktops, Launchers), the four sorts, the
-     genre filter, letter sections and the A–Z index, a heart and Play on each tile, and an empty
-     state for each filter. A tile opens its game's page; its Play (on the cover, on hover or
+     genre filter, letter sections and the A–Z index, a heart and Play on each tile (on touch and
+     a TV, on the focused tile, and the heart on a favourite), and an empty state for each filter. A tile opens its game's page; its Play (on the cover, on hover or
      focus) goes straight into the game with the person's default for it, whether or not its page
      was ever opened: that game's own last settings when it has some (kept for the sign-in), else
      no profile (the server starts its own pick, the account's default launch profile when one is

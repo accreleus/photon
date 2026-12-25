@@ -395,9 +395,12 @@ fn an_empty_heart_is_pressed_only_where_it_shows() {
         assert_eq!(item.map(|item| item.favourite), Some(favourite), "game {n}");
     }
     let ring = || Ring::on(app_open(fake_id(plain)));
+    let elsewhere = || Ring::on(app_open(fake_id(liked)));
     for (form, ring, shown) in [
         (Form::Phone, Ring::none(), false),
         (Form::Pad, Ring::none(), false),
+        (Form::Phone, elsewhere(), false),
+        (Form::Pad, elsewhere(), false),
         (Form::Phone, ring(), true),
         (Form::Pad, ring(), true),
         (Form::Mac, Ring::none(), true),
@@ -421,7 +424,7 @@ fn an_empty_heart_is_pressed_only_where_it_shows() {
     }
 }
 
-/// `F` on the focused tile still toggles its favourite on touch, heart drawn or not.
+/// `F` on the focused tile toggles its favourite on touch too: the key does not need the heart.
 fn f_on_a_tile_toggles_its_favourite_on_touch() {
     let mut rig = rig(true);
     rig.focus(first_tile());
