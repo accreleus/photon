@@ -100,8 +100,8 @@ Android's and are tested on any host. **No Android has run any of it yet**: the 
 - A device is a controller when it has an A button and either sticks or a gamepad source on
   something other than a full keyboard; a TV remote is none, and its keys stay Android's. It keeps its
   identity when it is unplugged and comes back.
-- `--es photon.input_trace 1` on the launch intent (debug builds) logs every raw event and every
-  event sent to the game, under `photon-input:`.
+- `--es photon.input_trace 1` on the launch intent (debug builds, and with `-a android.intent.action.MAIN`:
+  `tests/walk-input.md` 0) logs every raw event and every event sent to the game, under `photon-input:`.
 
 ## The video surface
 

@@ -13,7 +13,9 @@ the bound `agent-device` command, called `ad` below. `adb` is only for what they
 logs, `run-as`, `am instrument`. Things to know about `ad`:
 
 - `ad open <package> --relaunch` stops the app and starts it. An intent extra needs the `=` form:
-  `--launch-args=--es --launch-args=photon.seed --launch-args=library`.
+  `--launch-args=--es --launch-args=photon.seed --launch-args=library`. The app reads its `photon.*`
+  extras only from a start whose action is MAIN: if the log says one was ignored, use `adb shell am start
+  -a android.intent.action.MAIN` as `photon-build.sh` does.
 - `ad press 'label="Sign in"' --settle` presses by the name a snapshot shows.
 - `ad record start --scope device <file>` may save into the current directory whatever path it is given:
   look at what `ad record stop` prints, and move the file.

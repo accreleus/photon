@@ -12,15 +12,20 @@ shows; the on-screen pad's are `session.touch.<control>` (`a`, `b`, `x`, `y`, `l
 
 ## 0. Build, install, start a session
 
+Against the offline server, which `walk-lifecycle.md` 0 starts and signs in to:
+
 ```sh
-PHOTON_ANDROID_SEED=launch scripts/build/photon-build.sh android
+scripts/build/photon-build.sh android --fake-quasar
 adb logcat -c
-adb shell am start -S -W -n dev.accreleus.photon.debug/dev.gpui.mobile.GpuiActivity \
-    --es photon.seed launch --es photon.input_trace 1
+adb shell am start -S -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER \
+    -n dev.accreleus.photon.debug/dev.gpui.mobile.GpuiActivity \
+    --es photon.fake_engine 1 --es photon.input_trace 1
 adb logcat -s RustStdoutStderr gpui-android AndroidRuntime        # leave it running
 ```
 
-Expect the loader, then a session with its HUD, no picture and the on-screen pad. No
+The app reads the `photon.*` extras only from a start with `-a android.intent.action.MAIN`; without it the
+log says that they were ignored. Sign in, open a title and Play. Expect the loader, then a session with
+its HUD, no picture and the on-screen pad. No
 `UnsatisfiedLinkError` or `NoSuchMethodError` for `nativeInputDevice`, `nativeInputDeviceGone`,
 `nativePointerCapture` or `gpuiSetPointerCapture`: those names meet only at run time.
 
@@ -61,7 +66,7 @@ contacts followed apart. Failing both, record 1.4 as not run and leave it for a 
 | 2.2 | Open a section, Back, Back | the section closes, then the bar; touch moves the pointer again at once |
 | 2.3 | `adb shell input keyevent 111` (Escape) while the game has the keyboard | sends `k` 1 down and up; the HUD stays closed. Then 4.2's chord, and Escape again: the HUD's bar opens and no `k` goes |
 | 2.4 | `adb shell input keyevent --longpress 4` (Back), and after the chord `--longpress 111` | each opens the bar once, and it stays open |
-| 2.5 | Start again with `photon.seed launch`, Back while the loader shows | the launch is cancelled, as before this change |
+| 2.5 | End the session, Play again, Back while the loader shows | the launch is cancelled, as before this change |
 | 2.6 | In the library: open a game, Back | the library, as before this change |
 | 2.7 | In a session: the menu, Switch game, another game, and Back twice while its scene stands; then once the new game plays | nothing during the switch, the session goes on, and no menu stands over the new game: touch and keys are its own at once. Then Back opens the menu |
 | 2.8 | Press Play, and Back in the moment in which the picture replaces the loader; and Back in the moment in which a session ends. Ten times each | the menu, or the launch is cancelled; after the end one page back, never a step that belongs to the screen before |
