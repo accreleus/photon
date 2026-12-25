@@ -89,7 +89,8 @@ pins), used through `[patch."https://github.com/pierreaubert/gpui-toolkit"]` in 
    to whole characters, so a marked accent took its letter with it), leaves no mark when
    that text is empty (a cancelled dead key), and counts the selection that comes with it
    from the start of that text. Tests: `src/input/composing_tests.rs`, the calls as a Mac
-   and a browser make them.
+   and a browser make them. Since item 10 the two calls are rules of their own in
+   `src/input/platform_edit.rs`.
 
 8. **`Input`: a click uses no outdated guess of the text's place, and no typed letter is lost
    to an empty selection (2026-12-26, issues #326 and #341).** A
@@ -142,6 +143,27 @@ pins), used through `[patch."https://github.com/pierreaubert/gpui-toolkit"]` in 
    draws a password field and an ordinary one in a test window and checks the flag and each
    one's installed handler); `scripts/check/check-photon-secure-fields.sh` runs them.
 
+10. **`Input`: what a platform's text input asks for (`src/input/platform_edit.rs`, new;
+   2026-12-25, issue #283).** GPUI's input handler protocol is AppKit's `NSTextInputClient`,
+   and every backend (macOS, web, iOS, Android) calls it the same way. The field now follows
+   it, a secure text field and an ordinary one alike:
+   - `replace_text_in_range` with no range replaces the text being composed when there is
+     some, and otherwise the selection (item 7);
+   - `replace_and_mark_text_in_range` replaces the same, marks the new text, and counts the
+     selection it is given from the start of that text (item 7); marking nothing ends the
+     composition;
+   - a range that ends inside a character covers that character;
+   - new `set_selected_text_range`: the platform may move the caret and the selection, on
+     grapheme boundaries.
+
+   When a platform marks a dead key, it and its letter give one character; a composition is
+   refined in place, and a
+   caret the platform moves is where the next character goes. Files:
+   `src/input/platform_edit.rs` (new: the rules and their tests), `src/input.rs` (the handler
+   calls them, and has `set_selected_text_range`) and `src/input/window_tests.rs` (new: a
+   window that is only deactivated keeps its focused field's flag). The check script runs the
+   tests.
+
 ## Dropping it
 
 When the toolkit carries both changes, delete the `[patch]` entry and this directory, move the
@@ -150,7 +172,7 @@ When the toolkit carries both changes, delete the `[patch]` entry and this direc
 
 ## Upstream report (not filed)
 
-Item 6 is meant for upstream as well (there the flag belongs on gpui's `InputHandler`, where a
+Items 9 and 10 are meant for upstream as well (there the flag belongs on gpui's `InputHandler`, where a
 backend can read it without the app's help). Nothing has been filed.
 
 > **gpui-ui-kit: `Input` is always `TextInput` and ignores `SetValue`**

@@ -108,6 +108,7 @@ mod edit_state;
 pub mod edit_state;
 mod input_size;
 mod misc;
+mod platform_edit;
 mod secure;
 mod types;
 
@@ -1438,18 +1439,9 @@ impl EntityInputHandler for InputEntity {
 
         self.ensure_editing_state();
         let mut state = self.edit_state.borrow_mut();
-        // A plain replace commits any composition in flight. Photon delta 7 (#283): with no
-        // range it replaces the text being composed, as the platforms mean it, and only
-        // without such text the selection; so a composition is refined where it stands.
-        let marked = state.marked_range.take();
-        let range = range.map_or_else(
-            || marked.map_or_else(|| Self::current_selected_char_range(&state), |(a, b)| a..b),
-            |range| {
-                Self::utf16_to_char(&state.text, range.start)
-                    ..Self::utf16_to_char(&state.text, range.end)
-            },
-        );
-        Self::replace_char_range(&mut state, range, text);
+        // Photon delta 10 (`platform_edit.rs`): with no range, the text being composed is
+        // what is replaced, and otherwise the selection.
+        Self::replace_platform_text(&mut state, range, text);
         let selection = Self::selection_from_state(&state);
         self.emit_text_change(&state.text, window, cx);
         drop(state);
@@ -1469,26 +1461,16 @@ impl EntityInputHandler for InputEntity {
             return;
         }
 
-        self.replace_text_in_range(range, new_text, window, cx);
-        // Retain the composition range: the text just inserted, ending
-        // at the cursor replace_text_in_range left behind. Photon delta 7 (#283): exactly
-        // that text (not rounded to whole characters: a marked accent after a letter is
-        // replaced alone), no mark at all once the composition is emptied, and the
-        // selection that comes with it counted from the start of that text.
+        self.ensure_editing_state();
         let mut state = self.edit_state.borrow_mut();
-        let marked_end = state.cursor;
-        let marked_start = marked_end.saturating_sub(new_text.chars().count());
-        state.marked_range = (marked_start != marked_end).then_some((marked_start, marked_end));
-        if let Some(selected_range) = new_selected_range {
-            let within = |utf16| marked_start + Self::utf16_to_char(new_text, utf16);
-            let start = state.snap_to_grapheme(within(selected_range.start));
-            let end = state.snap_to_grapheme(within(selected_range.end));
-            state.selection_anchor = (start != end).then_some(start);
-            state.cursor = end;
-            let selection = Self::selection_from_state(&state);
-            drop(state);
-            self.emit_selection_change(selection, window, cx);
-        }
+        // Photon delta 10 (`platform_edit.rs`): the new text takes the place of what was
+        // being composed, and its selection is counted from its own start.
+        Self::mark_platform_text(&mut state, range, new_text, new_selected_range);
+        let selection = Self::selection_from_state(&state);
+        self.emit_text_change(&state.text, window, cx);
+        drop(state);
+        self.emit_selection_change(selection, window, cx);
+        window.refresh();
     }
 
     fn bounds_for_range(
@@ -1548,6 +1530,25 @@ impl EntityInputHandler for InputEntity {
 
     fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
         !self.props.disabled && !self.props.readonly
+    }
+
+    /// Photon delta 10 (`platform_edit.rs`): the platform moved the caret or the selection.
+    fn set_selected_text_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.props.disabled || self.props.readonly {
+            return;
+        }
+        self.ensure_editing_state();
+        let mut state = self.edit_state.borrow_mut();
+        Self::select_platform_range(&mut state, range_utf16);
+        let selection = Self::selection_from_state(&state);
+        drop(state);
+        self.emit_selection_change(selection, window, cx);
+        window.refresh();
     }
 }
 
@@ -2128,3 +2129,6 @@ mod composing_tests;
 #[cfg(test)]
 #[path = "input/click_tests.rs"]
 mod click_tests;
+
+#[cfg(test)]
+mod window_tests;
