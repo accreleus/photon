@@ -561,6 +561,9 @@ impl AppModel {
     /// Cancel the launch on screen, from the press on: always-stop, then back where it was pressed,
     /// on the control that launched it. Returns whether there was one to cancel.
     pub fn cancel_launch(&mut self) -> bool {
+        // What the loader covered is not given back as it was typed (`hold_form_rule`): a
+        // Cancel can come before the model's next step.
+        self.hold_form_rule();
         let Some(runtime) = self.runtime() else {
             return false;
         };
