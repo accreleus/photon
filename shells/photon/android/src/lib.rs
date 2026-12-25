@@ -82,6 +82,26 @@ const _: () = assert!(FACES.len() == photon::design::tokens::FONT_FILES.len());
 /// The launch intent's string extra that names a seed (debug builds with the `seed` feature).
 const SEED_EXTRA: &str = "photon.seed";
 
+/// Whether this launch asked for the fake engine without a seed: the string extra
+/// `photon.fake_engine` = `1`, which only `photon-build.sh android --fake-quasar` sends. A test
+/// hook for a run against `fake-quasar`, never for a real server, which would plan a stream from
+/// decoders this app does not have. Only a debug build with the `fake-engine` feature reads it.
+#[cfg(all(feature = "fake-engine", debug_assertions))]
+fn fake_engine_opted_in() -> bool {
+    let asked = host::launch_intent_string_extra("photon.fake_engine").as_deref() == Some("1");
+    if asked {
+        photon::log_line!(
+            "photon-android: WARNING: fake engine opted in: decoder claims are synthetic"
+        );
+    }
+    asked
+}
+
+#[cfg(not(all(feature = "fake-engine", debug_assertions)))]
+fn fake_engine_opted_in() -> bool {
+    false
+}
+
 /// The activity's native entry point, called by android-activity on the thread that becomes GPUI's
 /// main thread. Returns only when the activity is destroyed.
 #[no_mangle]
@@ -262,7 +282,7 @@ impl AndroidView {
             cx.notify();
         });
 
-        // Which seed, before the device: only a seeded run claims decoders.
+        // Which seed, before the device: a seeded run claims decoders.
         let asked = if cfg!(debug_assertions) {
             host::launch_intent_string_extra(SEED_EXTRA)
         } else {
@@ -279,7 +299,9 @@ impl AndroidView {
             photon::log_line!("photon-android: seed {name} ignored: this build has no seeds");
         }
 
-        let device = device(window).seeded(seeded);
+        let device = device(window)
+            .seeded(seeded)
+            .synthetic_decoders(fake_engine_opted_in());
         photon::platform::keys::show_chords(photon::model::Device::form(&device).shows_chords());
         let platform = Platform {
             host: Rc::new(GpuiHost::in_window(window, cx)),
