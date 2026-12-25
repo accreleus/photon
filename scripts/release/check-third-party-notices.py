@@ -25,8 +25,9 @@ Post-process mode (`--vendor-manifest` and/or `--strip-audited`):
 - `--strip-audited <tsv>` handles crates audited to ship no upstream copyright notice at all,
   matched by exact `(crate, version, spdx_id)`: it removes the generic SPDX copyright placeholder
   line without inventing a copyright notice and inserts one clearly labelled line carrying the
-  authors from that version's Cargo.toml. Where the crate ships a licence text without any copyright
-  line, the labelled line goes above that text.
+  authors from that version's Cargo.toml. For `AUTHORS_ONLY_CRATES`, whose own licence text has no
+  copyright line, the labelled line goes above that text. The other rows for such crates only record
+  that they were checked (`notice_sweep.py` reads them).
 - Any vendored or no-notice TSV row that matches no locked crate in <notices-file> produces a
   warning on stderr without failing.
 """
@@ -36,7 +37,7 @@ import argparse
 import hashlib
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -132,6 +133,11 @@ def load_vendored_tsv(path: Path) -> dict[tuple[str, str, str], VendoredNotice]:
                 f"expected {expected_sha}, got {actual_sha}"
             )
         key = (crate, version, spdx_id)
+        if key in entries and entries[key].mode == "replace" and mode == "prepend":
+            # A second file of the same crate, above its licence text: its AUTHORS, for example.
+            above = raw_bytes.decode("utf-8").rstrip("\n")
+            entries[key] = replace(entries[key], text=f"{above}\n\n{entries[key].text}")
+            continue
         if key in entries:
             raise ValueError(f"{path}:{lineno}: duplicate entry for {key}")
         entries[key] = VendoredNotice(
@@ -300,7 +306,10 @@ def apply_post_process(
                     )
                 grouped_bodies.setdefault(new_body, []).append(raw_line)
                 section_modified = True
-            elif key in audited_map and (had_placeholder_line or not has_copyright_line(body)):
+            elif key in audited_map and (
+                had_placeholder_line
+                or (name in AUTHORS_ONLY_CRATES and not has_copyright_line(body))
+            ):
                 matched_audited.add(key)
                 label_line = f"{AUTHORS_LABEL}{audited_map[key]}"
                 if had_placeholder_line:
