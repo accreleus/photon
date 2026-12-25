@@ -58,6 +58,10 @@ else
 fi
 
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$REPO_ROOT/core/Cargo.toml" | head -1)"
+# Notices that a crate's own licence file leaves out: Zed's copyright line, and code of other projects
+# inside a crate (#63). Stops here when one is missing.
+python3 "$REPO_ROOT/scripts/release/embedded_notices.py" \
+    --apply "$CONFIG_DIR/embedded-notices.tsv" "$body"
 {
     echo "Photon $version: third-party notices"
     echo

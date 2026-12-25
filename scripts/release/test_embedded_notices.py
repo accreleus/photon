@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""Unit tests for scripts/release/embedded_notices.py."""
+from __future__ import annotations
+
+import hashlib
+import io
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "scripts" / "release"))
+
+import embedded_notices as mod  # noqa: E402
+
+LICENSES = REPO_ROOT / "packaging" / "licenses"
+TSV = LICENSES / "embedded-notices.tsv"
+SEP = "=" * 80
+FORK = "<https://github.com/pierreaubert/sotf-3rdparties>"
+KIT = "<https://github.com/pierreaubert/gpui-toolkit>"
+BARE_APACHE = (
+    "                                 Apache License\n"
+    "                           Version 2.0, January 2004\n\n"
+    "   2. Grant of Copyright License. Subject to the terms and conditions of\n\n"
+    "   END OF TERMS AND CONDITIONS\n\n"
+    "   Copyright [yyyy] [name of copyright owner]\n"
+)
+ISC = "Copyright 2025-2025 Pierre F. Aubert\n\nPermission to use, copy, modify...\n"
+
+
+def section(title: str, crates: list[str], body: str) -> str:
+    return f"{title}\n\nUsed by:\n" + "".join(f"  - {c}\n" for c in crates) + f"\n{body}"
+
+
+def document(*sections: str) -> str:
+    return "Licences in use:\n" + "".join(f"\n{SEP}\n{s}" for s in sections)
+
+
+def old_output(*, web: bool = False) -> str:
+    """The shape of the notices before this check, with the crates each build lists."""
+    zed = (LICENSES / "vendor/zed-1.25.2/LICENSE-APACHE").read_text(encoding="utf-8")
+    bare = [
+        "sotf-collections 0.1.0",
+        "sotf-derive_refineable 0.1.0",
+        "sotf-gpui-toolkit-gpui 0.2.4",
+        "sotf-gpui_shared_string 0.1.0",
+        "sotf-gpui_util 0.1.0",
+        "sotf-refineable 0.1.0",
+    ]
+    good = ["sotf-gpui-toolkit-gpui-macros 0.1.0", "sotf-gpui-toolkit-scheduler 0.1.0"]
+    # /play compiles the copy in third_party/gpui_wgpu, whose licence file is repaired.
+    (good if web else bare).append("sotf-gpui-toolkit-gpui-wgpu 0.1.3")
+    return document(
+        section("Apache License 2.0 (Apache-2.0)", ["ring 0.17.14 <https://x.invalid>"], BARE_APACHE),
+        section("Apache License 2.0 (Apache-2.0)", [f"{c} {FORK}" for c in bare], BARE_APACHE),
+        section("Apache License 2.0 (Apache-2.0)", [f"{c} {FORK}" for c in good], zed),
+        section("ISC License (ISC)", [f"gpui-ui-kit 0.11.1 {KIT}"], ISC),
+        section("MIT License (MIT)", ["exr 1.0.0"], "Copyright (c) 2020 Someone\r\n\r\nText\r\n"),
+    )
+
+
+class EmbeddedNoticesTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.rows = mod.load_rows(TSV)
+
+    def test_old_output_fails_for_each_missing_notice(self) -> None:
+        for web in (False, True):
+            with self.subTest(web=web):
+                errors = "\n".join(mod.find_missing(old_output(web=web)))
+                for crate in ("sotf-collections", "sotf-gpui-toolkit-gpui", "sotf-refineable"):
+                    self.assertIn(f"{crate} 0.", errors)
+                self.assertIn(mod.ZED_LINE, errors)
+                self.assertIn(mod.ORBS_LINE, errors)
+                self.assertIn(mod.MICROSOFT_LINE, errors)
+                self.assertNotIn("ring 0.17.14", errors)
+
+    def test_applied_output_passes_and_loses_nothing(self) -> None:
+        for web in (False, True):
+            with self.subTest(web=web):
+                old = old_output(web=web)
+                new = mod.apply_rows(old, self.rows)
+                self.assertEqual(mod.find_missing(new), [])
+                used_by = [line for line in old.split("\n") if line.startswith("  - ")]
+                self.assertEqual(
+                    sorted(used_by),
+                    sorted(line for line in new.split("\n") if line.startswith("  - ")),
+                )
+                self.assertIn("Copyright (c) 2020 Someone\r\n\r\nText\r\n", new)
+                self.assertIn("ring 0.17.14", new)
+                # All Zed crates share the one section that had the right text already.
+                self.assertEqual(new.count(mod.ZED_LINE), 1)
+                self.assertEqual(new.count(mod.MICROSOFT_LINE), 1)
+                self.assertEqual(new.count(mod.ORBS_LINE), 1)
+                self.assertEqual(mod.apply_rows(new, self.rows), new)
+
+    def test_removing_any_one_row_fails(self) -> None:
+        old = old_output()
+        for i, row in enumerate(self.rows):
+            with self.subTest(kind=row.kind, crate=row.crate):
+                new = mod.apply_rows(old, self.rows[:i] + self.rows[i + 1 :])
+                errors = mod.find_missing(new)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(f"{row.crate} {row.version}", errors[0])
+
+    def test_licence_row_makes_its_own_section_when_none_has_the_text(self) -> None:
+        doc = document(
+            section("Apache License 2.0 (Apache-2.0)", [f"sotf-gpui_util 0.1.0 {FORK}"], BARE_APACHE),
+            section("MIT License (MIT)", ["exr 1.0.0"], "Copyright (c) 2020 Someone\n"),
+        )
+        new = mod.apply_rows(doc, self.rows)
+        self.assertEqual(mod.find_missing(new), [])
+        self.assertEqual(new.count(SEP), 2)
+        self.assertNotIn("[yyyy]", new)
+        self.assertLess(new.index("sotf-gpui_util"), new.index("exr 1.0.0"))
+
+    def test_rows_for_absent_crates_are_skipped(self) -> None:
+        doc = document(section("MIT License (MIT)", ["exr 1.0.0"], "Copyright (c) 2020 Someone\n"))
+        self.assertEqual(mod.apply_rows(doc, self.rows), doc)
+        self.assertEqual(mod.find_missing(doc), [])
+
+    def test_a_version_without_a_row_fails_the_check(self) -> None:
+        old = old_output().replace("gpui-ui-kit 0.11.1", "gpui-ui-kit 0.12.0")
+        errors = mod.find_missing(mod.apply_rows(old, self.rows))
+        self.assertEqual(len(errors), 1)
+        self.assertIn("gpui-ui-kit 0.12.0", errors[0])
+
+    def test_unknown_gpui_crate_under_bare_apache_fails(self) -> None:
+        for crate in (f"sotf-gpui-new 0.1.0 {FORK}", "gpui-new 0.1.0", f"other 0.1.0 {FORK}"):
+            with self.subTest(crate=crate):
+                title = "Apache License 2.0 (Apache-2.0)"
+                errors = mod.find_missing(document(section(title, [crate], BARE_APACHE)))
+                self.assertEqual(len(errors), 1)
+                self.assertIn(crate.split()[0], errors[0])
+                fine = document(section(title, [crate], "Copyright 2024 Someone\n" + BARE_APACHE))
+                self.assertEqual(mod.find_missing(fine), [])
+
+    def test_a_notice_for_another_crate_does_not_count(self) -> None:
+        new = mod.apply_rows(old_output(), self.rows)
+        new = new.replace("  * sotf-gpui-toolkit-gpui-wgpu 0.1.3: ", "  * something-else 0.1.3: ")
+        errors = mod.find_missing(new)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("sotf-gpui-toolkit-gpui-wgpu 0.1.3", errors[0])
+
+    def test_unparsed_used_by_line_raises(self) -> None:
+        doc = document(section("MIT License (MIT)", ["not-a-crate-line"], "text\n"))
+        with self.assertRaises(ValueError):
+            mod.find_missing(doc)
+
+    def test_tsv_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "L").write_bytes(b"Copyright 2024 X\r\n")
+            sha = hashlib.sha256(b"Copyright 2024 X\r\n").hexdigest()
+            tsv = base / "rows.tsv"
+            good = f"embedded\ta\t1.0\tMIT\tL\t{sha}\tsrc/a.rs\tsource\n"
+            tsv.write_text(good, encoding="utf-8")
+            self.assertEqual(mod.load_rows(tsv)[0].text, "Copyright 2024 X\n")
+            for bad in (
+                good.replace(sha, "0" * 64),
+                good.replace("\tL\t", "\tmissing\t"),
+                good.replace("embedded", "other"),
+                good.replace("\tsource", ""),
+                good + good,
+            ):
+                with self.subTest(bad=bad):
+                    tsv.write_text(bad, encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        mod.load_rows(tsv)
+
+    def test_command_line(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            notices = Path(tmp) / "notices.txt"
+            notices.write_bytes(old_output().encode("utf-8"))
+            err = io.StringIO()
+            with redirect_stderr(err):
+                self.assertEqual(mod.main([str(notices)]), 1)
+            self.assertIn("ERROR: sotf-gpui_util 0.1.0", err.getvalue())
+            self.assertEqual(mod.main(["--apply", str(TSV), str(notices)]), 0)
+            self.assertEqual(mod.main([str(notices)]), 0)
+            self.assertIn(b"Someone\r\n\r\nText\r\n", notices.read_bytes())
+
+    def test_real_rows(self) -> None:
+        self.assertEqual(
+            {(r.kind, r.crate, r.version) for r in self.rows},
+            {
+                ("licence", "sotf-collections", "0.1.0"),
+                ("licence", "sotf-derive_refineable", "0.1.0"),
+                ("licence", "sotf-gpui-toolkit-gpui", "0.2.4"),
+                ("licence", "sotf-gpui-toolkit-gpui-wgpu", "0.1.3"),
+                ("licence", "sotf-gpui_shared_string", "0.1.0"),
+                ("licence", "sotf-gpui_util", "0.1.0"),
+                ("licence", "sotf-refineable", "0.1.0"),
+                ("embedded", "gpui-ui-kit", "0.11.1"),
+                ("embedded", "sotf-gpui-toolkit-gpui", "0.2.4"),
+                ("embedded", "sotf-gpui-toolkit-gpui-wgpu", "0.1.3"),
+            },
+        )
+        kit = (REPO_ROOT / "third_party/gpui_ui_kit/src/thinking_orb/LICENSE").read_bytes()
+        self.assertEqual((LICENSES / "vendor/thinking-orbs-0.3.1/LICENSE").read_bytes(), kit)
+
+
+if __name__ == "__main__":
+    unittest.main()

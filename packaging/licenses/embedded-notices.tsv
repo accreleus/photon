@@ -1,0 +1,35 @@
+# Notices that the licence file of a crate from git leaves out (#63).
+#
+# Format: <kind><TAB><crate><TAB><locked-version><TAB><spdx-id><TAB><vendor-path><TAB><sha256><TAB><covers><TAB><upstream-source>
+#
+# Kind:
+#   licence  - the crate's own licence file is broken upstream, so cargo-about falls back to a bare
+#              licence text without the copyright line. The verbatim vendored file replaces it.
+#              <covers> is the crate's directory in Zed.
+#   embedded - code of another project inside the crate, which the crate's own licence file does not
+#              mention. The verbatim vendored file is added in a section of its own.
+#              <covers> is the code it is for.
+#
+# scripts/release/embedded_notices.py applies the rows by exact (crate, version) and verifies each
+# file's SHA-256, without network access. A row for a crate or version that an output does not have
+# is skipped; a crate that needs one of these notices and has none fails the build.
+#
+# Sources:
+#   zed-1.25.2: gpui/UPSTREAM_ZED_LICENSE-APACHE in the fork, byte-identical to LICENSE-APACHE of
+#     zed-industries/zed at v1.25.2 (d25fa01ccd788d812f236810b71af4feff6b2e38). In the fork,
+#     gpui/LICENSE-APACHE is the log of a download, and gpui/crates/gpui/LICENSE-APACHE is a line
+#     of text naming a path; the seven crates below resolve to one of the two. In Zed each of them is
+#     Apache-2.0 and its LICENSE-APACHE is a symlink to that file.
+#   thinking-orbs-0.3.1: byte-identical to LICENSE in the npm package thinking-orbs 0.3.1.
+#   microsoft-terminal-1283c0f5: the commit the comments in gpui name. The file has CRLF line
+#     endings; the notices carry it with LF.
+licence	sotf-collections	0.1.0	Apache-2.0	vendor/zed-1.25.2/LICENSE-APACHE	752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a	crates/collections	https://github.com/pierreaubert/sotf-3rdparties@233ef4e2dccd42e50ed1d5d63c729cbfe8506722:gpui/UPSTREAM_ZED_LICENSE-APACHE
+licence	sotf-derive_refineable	0.1.0	Apache-2.0	vendor/zed-1.25.2/LICENSE-APACHE	752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a	crates/refineable/derive_refineable	https://github.com/pierreaubert/sotf-3rdparties@233ef4e2dccd42e50ed1d5d63c729cbfe8506722:gpui/UPSTREAM_ZED_LICENSE-APACHE
+licence	sotf-gpui-toolkit-gpui	0.2.4	Apache-2.0	vendor/zed-1.25.2/LICENSE-APACHE	752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a	crates/gpui	https://github.com/pierreaubert/sotf-3rdparties@233ef4e2dccd42e50ed1d5d63c729cbfe8506722:gpui/UPSTREAM_ZED_LICENSE-APACHE
+licence	sotf-gpui-toolkit-gpui-wgpu	0.1.3	Apache-2.0	vendor/zed-1.25.2/LICENSE-APACHE	752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a	crates/gpui_wgpu	https://github.com/pierreaubert/sotf-3rdparties@233ef4e2dccd42e50ed1d5d63c729cbfe8506722:gpui/UPSTREAM_ZED_LICENSE-APACHE
+licence	sotf-gpui_shared_string	0.1.0	Apache-2.0	vendor/zed-1.25.2/LICENSE-APACHE	752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a	crates/gpui_shared_string	https://github.com/pierreaubert/sotf-3rdparties@233ef4e2dccd42e50ed1d5d63c729cbfe8506722:gpui/UPSTREAM_ZED_LICENSE-APACHE
+licence	sotf-gpui_util	0.1.0	Apache-2.0	vendor/zed-1.25.2/LICENSE-APACHE	752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a	crates/gpui_util	https://github.com/pierreaubert/sotf-3rdparties@233ef4e2dccd42e50ed1d5d63c729cbfe8506722:gpui/UPSTREAM_ZED_LICENSE-APACHE
+licence	sotf-refineable	0.1.0	Apache-2.0	vendor/zed-1.25.2/LICENSE-APACHE	752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a	crates/refineable	https://github.com/pierreaubert/sotf-3rdparties@233ef4e2dccd42e50ed1d5d63c729cbfe8506722:gpui/UPSTREAM_ZED_LICENSE-APACHE
+embedded	gpui-ui-kit	0.11.1	MIT	vendor/thinking-orbs-0.3.1/LICENSE	915a283980628a0ca9e7b423ebafc6f3a0fa1e630ff17d34e59034808d92011c	src/thinking_orb/, a Rust port of thinking-orbs 0.3.1	https://github.com/pierreaubert/gpui-toolkit@eb292cf5b114b190cd0bd053203d8fa9b44e75c6:crates/gpui-ui-kit/src/thinking_orb/LICENSE
+embedded	sotf-gpui-toolkit-gpui	0.2.4	MIT	vendor/microsoft-terminal-1283c0f5/LICENSE	5d177f23ecfeb0ea8e050b6a5a16355e1ae9a0b286436ca8f83ed08b3795be6b	src/platform.rs, get_gamma_correction_ratios, adapted from src/renderer/atlas/dwrite.cpp	https://github.com/microsoft/terminal@1283c0f5b99a2961673249fa77c6b986efb5086c:LICENSE
+embedded	sotf-gpui-toolkit-gpui-wgpu	0.1.3	MIT	vendor/microsoft-terminal-1283c0f5/LICENSE	5d177f23ecfeb0ea8e050b6a5a16355e1ae9a0b286436ca8f83ed08b3795be6b	src/shaders.wgsl, contrast and gamma correction, adapted from src/renderer/atlas/dwrite.hlsl	https://github.com/microsoft/terminal@1283c0f5b99a2961673249fa77c6b986efb5086c:LICENSE
