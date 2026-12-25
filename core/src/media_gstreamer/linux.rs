@@ -706,23 +706,66 @@ fn decoder_sink_caps(decoder_name: &str) -> Option<gst::Caps> {
         .map(|template| template.caps())
 }
 
-/// Whether the GPU's driver itself lists `codec` for decoding: the answer when no encoder is
-/// installed, so nothing can be decoded to find out. A GPU that decodes and cannot encode is a real
-/// machine, and calling it unsupported would refuse it sessions it can play.
+/// The profile a decoder must list before a stream may be promised to it, as GStreamer's caps name it.
+///
+/// H.264 streams come as constrained baseline up to high, and the Linux capability report offers the
+/// server all of them at once, so only the highest will do: a high decoder takes the others too.
+/// H.265 is offered as `profile-id=1`, which is main. AV1 is offered without a profile, which means
+/// profile 0, and GStreamer calls that main.
+fn stream_profile(codec: VideoCodec) -> &'static str {
+    match codec {
+        VideoCodec::H264 => "high",
+        VideoCodec::H265 | VideoCodec::Av1 => "main",
+    }
+}
+
+/// Whether the GPU's driver itself lists what a `codec` stream needs, or why that cannot be said: the
+/// answer when no encoder is installed, so nothing can be decoded to find out. A GPU that decodes and
+/// cannot encode is a real machine, and calling it unsupported would refuse it sessions it can play.
 ///
 /// Only for the VA decoders. The `va` plugin asks the driver for its decode profiles when it
-/// registers, makes a decoder only for a codec with at least one, and writes those profiles' limits
-/// into the sink pad template. An nvcodec factory proves less ([`probe_decode`]), so it stays a no.
+/// registers, and writes them into the decoder's sink pad template, so the template must have
+/// [`stream_profile`]. That the decoder exists only says that there is some profile. Caps with no
+/// `profile` at all are not the driver's list, and nothing is assumed from them. An nvcodec factory
+/// proves less ([`probe_decode`]), so it stays a no.
 fn driver_declares_decode(
     codec: VideoCodec,
     decoder_name: &str,
     sink_caps: Option<&gst::Caps>,
-) -> bool {
-    decoder_name.starts_with("va")
-        && sink_caps.is_some_and(|caps| {
-            caps.iter()
-                .any(|structure| structure.name() == stream_media_type(codec))
-        })
+) -> Result<(), String> {
+    if !decoder_name.starts_with("va") {
+        return Err(format!(
+            "{decoder_name} is not a VA decoder, whose caps are the driver's own list"
+        ));
+    }
+    let (media_type, profile) = (stream_media_type(codec), stream_profile(codec));
+    let caps = sink_caps.ok_or_else(|| format!("{decoder_name} has no sink caps"))?;
+    let named: Vec<_> = caps
+        .iter()
+        .filter(|structure| structure.name() == media_type)
+        .collect();
+    let wanted = gst::Structure::builder(media_type)
+        .field("profile", profile)
+        .build();
+    if named
+        .iter()
+        .any(|structure| structure.has_field("profile") && structure.can_intersect(&wanted))
+    {
+        Ok(())
+    } else if named.is_empty() {
+        Err(format!("{decoder_name} does not take {media_type}: {caps}"))
+    } else if named
+        .iter()
+        .all(|structure| !structure.has_field("profile"))
+    {
+        Err(format!(
+            "the caps of {decoder_name} name no profile, and {profile} is not assumed: {caps}"
+        ))
+    } else {
+        Err(format!(
+            "the driver does not list the {profile} profile for {decoder_name}: {caps}"
+        ))
+    }
 }
 
 /// [`probe_decode`] through the named decoder factory.
@@ -733,27 +776,32 @@ fn probe_decode_through(codec: VideoCodec, decoder_name: &str) -> bool {
         .find(|factory| gst::ElementFactory::find(factory).is_some())
     else {
         let sink_caps = decoder_sink_caps(decoder_name);
-        if driver_declares_decode(codec, decoder_name, sink_caps.as_ref()) {
-            crate::log_line!(
-                "photon-gstreamer: {} hardware decode NOT PROBED — none of [{}] is installed to \
-                 produce a sample. Reporting {} supported on the driver's word: {decoder_name} \
-                 takes {}",
-                codec.label(),
-                probe_encoders(codec).join(", "),
-                codec.label(),
-                sink_caps.map(|caps| caps.to_string()).unwrap_or_default(),
-            );
-            return true;
-        }
-        crate::log_line!(
-            "photon-gstreamer: {} decode cannot be probed — {decoder_name} is registered but none \
-             of [{}] is installed to produce a sample. Reporting {} unsupported rather than \
-             advertising a path nothing has exercised.",
-            codec.label(),
-            probe_encoders(codec).join(", "),
-            codec.label(),
-        );
-        return false;
+        return match driver_declares_decode(codec, decoder_name, sink_caps.as_ref()) {
+            Ok(()) => {
+                crate::log_line!(
+                    "photon-gstreamer: {} hardware decode NOT PROBED — none of [{}] is installed \
+                     to produce a sample. Reporting {} supported on the driver's word: \
+                     {decoder_name} lists the {} profile, in {}",
+                    codec.label(),
+                    probe_encoders(codec).join(", "),
+                    codec.label(),
+                    stream_profile(codec),
+                    sink_caps.map(|caps| caps.to_string()).unwrap_or_default(),
+                );
+                true
+            }
+            Err(reason) => {
+                crate::log_line!(
+                    "photon-gstreamer: {} decode cannot be probed — {decoder_name} is registered \
+                     but none of [{}] is installed to produce a sample, and {reason}. Reporting {} \
+                     unsupported rather than advertising a path nothing has exercised.",
+                    codec.label(),
+                    probe_encoders(codec).join(", "),
+                    codec.label(),
+                );
+                false
+            }
+        };
     };
     match run_decode_probe(codec, encoder_name, decoder_name) {
         Ok(frames) if frames > 0 => {
@@ -2814,44 +2862,103 @@ mod tests {
         }
     }
 
-    /// With no encoder the VA driver's own word counts, and nothing weaker does: not nvcodec's
-    /// factory, not another codec's caps, not caps that say anything goes, not a missing factory.
+    /// Sink caps as the `va` plugin writes them: every profile the driver has for the codec in one
+    /// list. An empty list leaves the field out.
+    fn va_sink_caps(media: &str, profiles: &[&str]) -> gst::Caps {
+        let mut caps = gst::Structure::builder(media)
+            .field("width", gst::IntRange::new(1, 4096))
+            .field("height", gst::IntRange::new(1, 4096))
+            .field("alignment", "au")
+            .build();
+        if !profiles.is_empty() {
+            caps.set("profile", gst::List::new(profiles.iter().copied()));
+        }
+        gst::Caps::builder_full().structure(caps).build()
+    }
+
+    /// With no encoder the VA driver's own list counts, and only with the profile a stream has. A
+    /// decoder that is there for other profiles only is refused, and the reason names the profile.
+    #[test]
+    fn without_an_encoder_the_driver_must_list_the_streams_profile() {
+        crate::media_gstreamer::initialize_gstreamer().expect("GStreamer initializes");
+        for (codec, va, media, enough, lacking) in [
+            (
+                VideoCodec::H264,
+                "vah264dec",
+                "video/x-h264",
+                &["constrained-baseline", "baseline", "main", "high"][..],
+                &["constrained-baseline", "baseline", "main", "extended"][..],
+            ),
+            (
+                VideoCodec::H265,
+                "varenderD129h265dec",
+                "video/x-h265",
+                &["main", "main-intra", "main-still-picture", "main-10"][..],
+                &["main-10", "main-10-intra", "main-444"][..],
+            ),
+            (
+                VideoCodec::Av1,
+                "vaav1dec",
+                "video/x-av1",
+                &["main"][..],
+                &["high"][..],
+            ),
+        ] {
+            let declares = |profiles: &[&str]| {
+                driver_declares_decode(codec, va, Some(&va_sink_caps(media, profiles)))
+            };
+            assert_eq!(declares(enough), Ok(()), "{va}");
+            let reason = declares(lacking).expect_err("the profile is not in the list");
+            assert!(
+                reason.contains(&format!(
+                    "does not list the {} profile",
+                    stream_profile(codec)
+                )),
+                "{reason}"
+            );
+            let reason = declares(&[]).expect_err("no profile field at all");
+            assert!(reason.contains("is not assumed"), "{reason}");
+
+            // A single profile is a plain string in caps, not a list.
+            let single = gst::Caps::builder(media)
+                .field("profile", stream_profile(codec))
+                .build();
+            assert_eq!(driver_declares_decode(codec, va, Some(&single)), Ok(()));
+        }
+    }
+
+    /// Nothing weaker than the VA driver's list is believed: not nvcodec's factory, not another
+    /// codec's caps, not caps that say anything goes, not a missing factory.
     #[test]
     fn without_an_encoder_only_a_va_decoder_for_that_codec_is_believed() {
         crate::media_gstreamer::initialize_gstreamer().expect("GStreamer initializes");
-        // As the `va` plugin registers them, one structure for each stream format.
-        let declared = |media: &str| {
-            let sized = |format: &str| {
-                gst::Structure::builder(media)
-                    .field("stream-format", format)
-                    .field("width", gst::IntRange::new(1, 4096))
-                    .field("height", gst::IntRange::new(1, 4096))
-                    .build()
-            };
-            gst::Caps::builder_full()
-                .structure(sized("avc"))
-                .structure(sized("byte-stream"))
-                .build()
-        };
-        for (codec, media, va, nv) in [
-            (VideoCodec::H264, "video/x-h264", "vah264dec", "nvh264dec"),
-            (
-                VideoCodec::H265,
-                "video/x-h265",
-                "varenderD129h265dec",
-                "nvh265dec",
-            ),
-            (VideoCodec::Av1, "video/x-av1", "vaav1dec", "nvav1dec"),
-        ] {
-            let caps = declared(media);
-            assert!(driver_declares_decode(codec, va, Some(&caps)), "{va}");
-            assert!(!driver_declares_decode(codec, nv, Some(&caps)), "{nv}");
-            let other = declared("video/x-vp9");
-            assert!(!driver_declares_decode(codec, va, Some(&other)), "{va}");
-            let any = gst::Caps::new_any();
-            assert!(!driver_declares_decode(codec, va, Some(&any)), "{va}");
-            assert!(!driver_declares_decode(codec, va, None), "{va}");
-        }
+        let caps = va_sink_caps("video/x-h264", &["main", "high"]);
+        let codec = VideoCodec::H264;
+        assert!(driver_declares_decode(codec, "vah264dec", Some(&caps)).is_ok());
+        assert!(driver_declares_decode(codec, "nvh264dec", Some(&caps)).is_err());
+        let other = va_sink_caps("video/x-h265", &["main", "high"]);
+        assert!(driver_declares_decode(codec, "vah264dec", Some(&other)).is_err());
+        let any = gst::Caps::new_any();
+        assert!(driver_declares_decode(codec, "vah264dec", Some(&any)).is_err());
+        assert!(driver_declares_decode(codec, "vah264dec", None).is_err());
+    }
+
+    /// The H.264 profile asked of the driver is the highest the Linux report offers, so the report
+    /// never offers one the driver did not list.
+    #[test]
+    fn the_h264_profile_asked_for_is_the_highest_the_report_offers() {
+        let report: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/capability-report-linux.json"
+        ))
+        .expect("the golden report is JSON");
+        let offered = report["decode"]["h264"]["profiles"]
+            .as_array()
+            .expect("H.264 profiles");
+        // Lowest to highest, as the report lists them.
+        assert_eq!(
+            offered.last().and_then(|profile| profile.as_str()),
+            Some(stream_profile(VideoCodec::H264))
+        );
     }
 
     /// The caps are those of the factory's sink side, and an element that is not installed has none.
