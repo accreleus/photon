@@ -24,6 +24,12 @@
 //! `play`, so a pre-0.6 server's session still decodes. That rule is the only one of its kind: see
 //! `MISSING_FIELD_DEFAULTS` in `scripts/codegen/postprocess-api.py`.
 //!
+//! ## Budgets that are no bound (#240)
+//! Every `SessionBudgets` field decodes to `Some` only for a positive integer; anything else (a
+//! control plane before 0.6.9 serves `reveal_cap_s: 0` for a cap that is off) is `None` for that
+//! field, and the session still decodes. See `apply_lenient_budgets` in the same script. The reader
+//! picks the fallback: [`crate::player::lifecycle::Budgets`].
+//!
 //! ## Regeneration
 //! ```sh
 //! scripts/codegen/gen-api.sh            # regenerates core/src/api/generated.rs from protocol/openapi.yaml
@@ -61,6 +67,9 @@ pub use generated::{
     StatsRequestClient, StatsRequestSamplesItem, StatsRequestSamplesItemClientHealth, Stream,
     StreamExternalOwner, Transport, TransportOptions, TransportPreference, User,
 };
+
+#[cfg(test)]
+mod session_budgets_tests;
 
 #[cfg(test)]
 mod tests {

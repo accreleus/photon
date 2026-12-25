@@ -227,6 +227,51 @@ fn absent_budgets_and_reconnectable_fall_back_to_the_documented_defaults() {
     assert_eq!(read.reconnectable, Reconnectable::default());
 }
 
+/// #240: a budget that is no bound reads as if the record had not said it, field by field.
+#[test]
+fn a_budget_that_is_no_bound_falls_back_to_the_absent_default() {
+    let served = lifecycle(payload(NEW_SERVER)).budgets;
+    let none = Budgets::default();
+    for bad in [json!(0), json!(-1), json!(1.5), json!("30"), json!(null)] {
+        let read = |field: &str| {
+            let mut value = payload(NEW_SERVER);
+            value["budgets"][field] = bad.clone();
+            lifecycle(value).budgets
+        };
+        assert_eq!(
+            read("start_timeout_s"),
+            Budgets {
+                start_timeout_s: none.start_timeout_s,
+                ..served
+            }
+        );
+        assert_eq!(
+            read("swap_ready_timeout_s"),
+            Budgets {
+                swap_ready_timeout_s: none.swap_ready_timeout_s,
+                ..served
+            }
+        );
+        assert_eq!(
+            read("app_boot_timeout_s"),
+            Budgets {
+                app_boot_timeout_s: None,
+                ..served
+            }
+        );
+        assert_eq!(
+            read("reveal_cap_s"),
+            Budgets {
+                reveal_cap_s: None,
+                ..served
+            }
+        );
+    }
+    let mut value = payload(NEW_SERVER);
+    value["budgets"] = json!({ "start_timeout_s": 0, "swap_ready_timeout_s": 0 });
+    assert_eq!(lifecycle(value).budgets, none);
+}
+
 #[test]
 fn a_record_is_applied_only_if_its_revision_is_not_lower() {
     assert!(accepts(None, 1), "nothing held yet");

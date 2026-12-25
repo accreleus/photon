@@ -17,7 +17,7 @@ fallback. `#[serde(untagged)]` on a single variant (serde >= 1.0.181) makes it t
 fallback for values no named variant matches, and serializes it back as the bare string it came in
 as, so an unknown value round-trips instead of being lost.
 
-Two further rules run in the same pass:
+Three further rules run in the same pass:
 
 * **Unknown struct fields are ignored (ACC-35 / P06-009, #277).** typify emits
   `#[serde(deny_unknown_fields)]` on every object whose schema says `additionalProperties: false`.
@@ -26,6 +26,9 @@ Two further rules run in the same pass:
   is harmless: Photon only serializes them.
 * **Documented missing-field defaults (ACC-35 / R3a).** See `MISSING_FIELD_DEFAULTS`: the one
   place where a field the contract now requires is still decoded when a pre-0.6 server omits it.
+* **A malformed budget is "no bound" (#240).** See `apply_lenient_budgets`: every field of
+  `SessionBudgets` becomes an `Option`, `Some` only for a positive integer, so a budget can never
+  make a session undecodable.
 
 Two deliberate non-changes:
 
@@ -133,6 +136,97 @@ def apply_missing_field_defaults(source: str) -> str:
     return source
 
 
+# The struct whose every field is a server clock in whole seconds, and the types typify gives them.
+BUDGETS_STRUCT = "SessionBudgets"
+BUDGET_TYPE = "::std::num::NonZeroU64"
+OPTIONAL_BUDGET_TYPE = f"::std::option::Option<{BUDGET_TYPE}>"
+BUDGET_DECODER = "lenient_budget_s"
+SKIP_NONE = 'skip_serializing_if = "::std::option::Option::is_none"'
+BUDGET_FIELD_RE = re.compile(
+    r"(?P<attrs>(?:    #\[[^\n]*\]\n)*)    pub (?P<name>\w+): (?P<type>[^\n]+),\n"
+)
+BUDGET_DECODER_FN = f"""
+#[doc = r" Decodes one `{BUDGETS_STRUCT}` field: a positive integer, else `None` (no bound)."]
+#[doc = r" Added by `scripts/codegen/postprocess-api.py` (#240)."]
+fn {BUDGET_DECODER}<'de, D>(
+    deserializer: D,
+) -> ::std::result::Result<{OPTIONAL_BUDGET_TYPE}, D::Error>
+where
+    D: ::serde::Deserializer<'de>,
+{{
+    let value = <::serde_json::Value as ::serde::Deserialize>::deserialize(deserializer)?;
+    Ok(value.as_u64().and_then({BUDGET_TYPE}::new))
+}}
+"""
+
+
+def apply_lenient_budgets(source: str) -> str:
+    """Decode every `SessionBudgets` field as a positive integer or "no bound" (#240).
+
+    The contract says a budget is an integer >= 1 (or null), and typify renders that as
+    `NonZeroU64`. Control planes before 0.6.9 serve `reveal_cap_s: 0` when the host's Steam reveal
+    cap is off, and that one 0 made the whole session undecodable. A budget only times the client's
+    copy of a server clock, so a bad one is worth ignoring and never worth losing a session over.
+
+    For every field, so also for one a later contract adds:
+
+    * the type becomes `Option<NonZeroU64>` (in the builder too), required or not;
+    * it decodes through `lenient_budget_s`: a positive integer is `Some`; 0, a negative, a
+      fraction, a string, a boolean, an array, an object, null and an absent field are `None`.
+
+    What to use instead of a missing bound is the reader's decision, not made here. A field that is
+    not an integer budget stops the generator, so nobody adds one that is silently strict.
+    """
+    if f"fn {BUDGET_DECODER}<" in source:
+        return source  # Already processed output.
+    struct = re.search(
+        r"^pub struct " + BUDGETS_STRUCT + r" \{\n(?P<body>.*?)^\}\n", source, re.M | re.S
+    )
+    if struct is None:
+        raise SystemExit(f"error: struct {BUDGETS_STRUCT} not found for the lenient budgets")
+
+    required: list[str] = []
+
+    def rewrite_field(match: re.Match[str]) -> str:
+        name, field_type = match.group("name"), match.group("type")
+        if field_type not in (BUDGET_TYPE, OPTIONAL_BUDGET_TYPE):
+            raise SystemExit(f"error: {BUDGETS_STRUCT}.{name} is {field_type}, not a budget")
+        if field_type == BUDGET_TYPE:
+            required.append(name)
+        attrs = match.group("attrs")
+        optional = f"    #[serde(default, {SKIP_NONE})]\n"
+        options = f'default, deserialize_with = "{BUDGET_DECODER}"'
+        if optional in attrs:
+            attrs = attrs.replace(optional, "")
+            options += f", {SKIP_NONE}"
+        if "#[serde(" in attrs:
+            raise SystemExit(f"error: {BUDGETS_STRUCT}.{name} has an unexpected serde attribute")
+        return f"{attrs}    #[serde({options})]\n    pub {name}: {OPTIONAL_BUDGET_TYPE},\n"
+
+    body = struct.group("body")
+    patched, count = BUDGET_FIELD_RE.subn(rewrite_field, body)
+    if count == 0 or count != len(re.findall(r"^    pub ", body, re.M)):
+        raise SystemExit(f"error: {BUDGETS_STRUCT} has a field the lenient rule cannot read")
+    source = source[: struct.start("body")] + patched + source[struct.end("body"):]
+
+    # The builder mirrors the struct's field types.
+    start = source.find(f"    pub struct {BUDGETS_STRUCT} {{\n")
+    end = source.find(f"    impl ::std::convert::From<super::{BUDGETS_STRUCT}>", start)
+    if start < 0 or end < 0:
+        raise SystemExit(f"error: the {BUDGETS_STRUCT} builder was not found")
+    builder = source[start:end]
+    for name in required:
+        for shape in (
+            rf"(\b{name}: ::std::result::Result<\s*){BUDGET_TYPE}(,)",
+            rf"(pub fn {name}<T>\([^)]*\) -> Self\s+where\s+"
+            rf"T: ::std::convert::TryInto<){BUDGET_TYPE}(>)",
+        ):
+            builder, replaced = re.subn(shape, rf"\g<1>{OPTIONAL_BUDGET_TYPE}\g<2>", builder)
+            if replaced != 1:
+                raise SystemExit(f"error: {BUDGETS_STRUCT}.{name} not found once in the builder")
+    return source[:start] + builder + source[end:] + BUDGET_DECODER_FN
+
+
 def fallback_name(body: str) -> str:
     """`Unknown` unless the contract already spells a variant that way (e.g. `VerdictVerdict`)."""
     return "UnknownValue" if re.search(r"^    Unknown,$", body, re.M) else "Unknown"
@@ -205,6 +299,7 @@ def main() -> int:
         )
         return 1
     source = apply_missing_field_defaults(source)
+    source = apply_lenient_budgets(source)
 
     if enum_count == 0:
         print("error: no generated string enums matched; the generator output changed shape",
