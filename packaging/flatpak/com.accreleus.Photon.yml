@@ -58,9 +58,14 @@ build-options:
   append-path: /usr/lib/sdk/rust-stable/bin
 
 cleanup:
+  # libnice installs its STUN test server and client whatever its options say.
+  - /bin/stunbdc
+  - /bin/stund
   - /include
   - /lib/pkgconfig
+  - /libexec/gstreamer-1.0/gst-completion-helper
   - /share/aclocal
+  - /share/cmake
   - /share/gdb
   - /share/gstreamer-1.0
   - /share/man

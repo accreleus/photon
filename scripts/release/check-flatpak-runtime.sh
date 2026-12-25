@@ -11,7 +11,8 @@
 # 1. Every source in docs/licenses/gstreamer-linux-runtime.tsv is in the Flatpak manifest with the
 #    same URL and SHA-256 (or git tag and commit), and every one the manifest pins is in the table.
 # 2. The build holds exactly the plugins below: one more would ship without a record, one fewer
-#    would leave a codec or a sound path out.
+#    would leave a codec or a sound path out. Its only programs are the app, gst-inspect-1.0 and the
+#    plugin scanner.
 # 3. The licence texts and the records are in the build.
 #
 # Which plugins load in the sandbox is a different question: `photon-flatpak.sh runtime`.
@@ -72,6 +73,9 @@ if [[ $# -eq 1 ]]; then
         fail "lib/gstreamer-1.0 is not the recorded plugin set (< recorded, > built):"
         diff <(echo "$expected") <(echo "$found") >&2 || true
     fi
+    programs="$(cd "$files" && find bin libexec -type f | LC_ALL=C sort | tr '\n' ' ')"
+    [[ "$programs" == "bin/gst-inspect-1.0 bin/photon libexec/gstreamer-1.0/gst-plugin-scanner " ]] \
+        || fail "the build ships other programs than recorded: $programs"
     licences="$files/share/licenses/com.accreleus.Photon"
     for name in gstreamer-COPYING gst-plugins-base-COPYING gst-plugins-good-COPYING gst-plugins-bad-COPYING \
         usrsctp-LICENSE.md libnice-COPYING libnice-COPYING.LGPL libnice-COPYING.MPL \
