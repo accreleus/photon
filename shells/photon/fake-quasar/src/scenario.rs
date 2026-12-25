@@ -709,8 +709,8 @@ pub struct World {
     pub home_layout: HomeLayoutScenario,
     /// The account's password: [`crate::PASSWORD`] until `POST /v1/me/password` changes it.
     pub password: String,
-    /// Every token is revoked (a password change, or the current device revoked) until the next
-    /// sign-in.
+    /// Every token is revoked (a sign-out, a password change, or the current device revoked) until
+    /// the next sign-in.
     pub token_revoked: bool,
     /// A WebTransport launch scenario (`pyrowave`, `pyrowave_pin_mismatch`) was set in this run:
     /// the profiles keep offering Ultra-low latency from then on, as a real host's do, even once

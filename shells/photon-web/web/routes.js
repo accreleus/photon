@@ -65,6 +65,18 @@ export function webToken(stores, now) {
   return null;
 }
 
+/**
+ * Drop the web app's sign-in from every store: its token, the token's expiry and the stored user.
+ * For a token the server refused, so neither /play nor the web app starts from it again.
+ */
+export function dropWebToken(stores) {
+  for (const store of stores) {
+    try {
+      for (const key of [TOKEN_KEY, EXPIRES_KEY, USER_KEY]) store.removeItem(key);
+    } catch { /* storage refused */ }
+  }
+}
+
 // --- this browser as a device -------------------------------------------------------------------
 //
 // /play signs in with the web app's token, so the server binds what /play launches to the web

@@ -1,8 +1,9 @@
 // node --test shells/photon-web/web/routes.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
-  classicPath, playPath, loginPath, webToken, TOKEN_KEY, EXPIRES_KEY,
+  classicPath, playPath, loginPath, webToken, dropWebToken, TOKEN_KEY, EXPIRES_KEY, USER_KEY,
   webDeviceKey, clearProbeStamps, receiverCodecs, browserDecode, DEVICE_KEY,
 } from "./routes.js";
 
@@ -46,6 +47,33 @@ test("the token comes from whichever store holds it, unexpired", () => {
   const old = { [TOKEN_KEY]: "t0", [EXPIRES_KEY]: "2026-12-08T00:00:00Z" };
   assert.equal(webToken([store(old), store({})], now), null);
   assert.equal(webToken([store({ [TOKEN_KEY]: "t2" })], now), null);
+});
+
+// #188: signing out of /play signs the React page out. The server half (the token is revoked) is
+// `fake-quasar/tests/server.rs`; this is the storage half, as far as it goes without the React page.
+test("a sign-out leaves the shared keys with a dead token, and the refusal then clears them", () => {
+  // The React page's own keys.
+  assert.deepEqual([TOKEN_KEY, EXPIRES_KEY, USER_KEY],
+    ["quasar.auth.token", "quasar.auth.expires_at", "quasar.auth.user"]);
+  // The module only reads them: a sign-out in /play leaves the token where the React page's next
+  // load finds it, sends it and is refused.
+  const seed = readFileSync(new URL("../src/seed.rs", import.meta.url), "utf8");
+  assert.ok(seed.includes(`const TOKEN_KEY: &str = "${TOKEN_KEY}"`));
+  assert.ok(seed.includes(`const EXPIRES_KEY: &str = "${EXPIRES_KEY}"`));
+  assert.doesNotMatch(seed, /\.(set_item|remove_item|clear)\(/);
+  // A /play load that is refused first (`photon:signed-out`) drops all three from both stores, so
+  // the next load of either page is signed out, and keeps what is not the sign-in.
+  const now = Date.parse("2026-12-09T00:00:00Z");
+  const signedIn = () => {
+    const entries = new Map([[TOKEN_KEY, "t1"], [EXPIRES_KEY, "2026-12-10T00:00:00Z"],
+      [USER_KEY, "{}"], [DEVICE_KEY, "d1"]]);
+    return { entries, getItem: (k) => entries.get(k) ?? null, removeItem: (k) => { entries.delete(k); } };
+  };
+  const stores = [signedIn(), signedIn()];
+  assert.equal(webToken(stores, now), "t1");
+  dropWebToken([{ removeItem() { throw new Error("denied"); } }, ...stores]);
+  assert.equal(webToken(stores, now), null);
+  for (const { entries } of stores) assert.deepEqual([...entries.keys()], [DEVICE_KEY]);
 });
 
 test("a store that throws is skipped", () => {
