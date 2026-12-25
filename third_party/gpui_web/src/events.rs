@@ -11,7 +11,7 @@ use wasm_bindgen::prelude::*;
 
 use crate::composition::{self, Composition};
 use crate::ime_mirror::ImeMirror;
-use crate::secure_mirror::key_is_left_to_element;
+use crate::secure_mirror::{ElementEdit, element_edit, key_is_left_to_element};
 use crate::window::WebWindowInner;
 
 pub struct WebEventListeners {
@@ -534,6 +534,11 @@ impl WebWindowInner {
         }
         self.ime_mirror.focus();
         self.suppress_focus_status_events.set(false);
+        // PHOTON (W7): the window's own `focus` event is not heard for this call, so the
+        // password element is put in step from here.
+        if self.ime_mirror.is_secure() {
+            self.schedule_ime_mirror_sync();
+        }
 
         let callback = wasm_bindgen::closure::Closure::once_into_js({
             let this = Rc::clone(self);
@@ -897,72 +902,58 @@ impl WebWindowInner {
                 return;
             }
 
-            let old_units: Vec<u16> = old_value.encode_utf16().collect();
-            let new_units: Vec<u16> = new_value.encode_utf16().collect();
-
-            // A prefix/suffix diff is ambiguous when the inserted text
-            // shares characters with what follows it (inserting "pactor "
-            // before "pact" also reads as inserting "or pact" four units
-            // later). The edit's true position is not ambiguous: the browser
-            // leaves the caret at the end of an IME edit, so the suffix is
-            // anchored as "everything after the post-edit caret", and the
-            // prefix is capped to fit. Greedy matching is only a fallback
-            // for edits where the anchored suffix doesn't verify.
+            // PHOTON (W7): what the edit is, is decided apart from the DOM
+            // (`secure_mirror::element_edit`, where the diff this handler made now is): a
+            // difference at the selection for either kind of field; for the password element
+            // the whole field while the element is as the window's loss of focus left it;
+            // and nothing when it would bring stand-in characters back.
             let post_edit_caret = this
                 .ime_mirror
                 .selection_start()
                 .map(|caret| caret as usize);
-            let anchored_suffix_length = post_edit_caret
-                .map(|caret| new_units.len().saturating_sub(caret))
-                .filter(|&suffix_length| {
-                    suffix_length <= old_units.len()
-                        && old_units[old_units.len() - suffix_length..]
-                            == new_units[new_units.len() - suffix_length..]
-                });
-            let suffix_length = anchored_suffix_length.unwrap_or_else(|| {
-                old_units
-                    .iter()
-                    .rev()
-                    .zip(new_units.iter().rev())
-                    .take_while(|(old_unit, new_unit)| old_unit == new_unit)
-                    .count()
-            });
-            let prefix_length = old_units
-                .iter()
-                .zip(&new_units)
-                .take_while(|(old_unit, new_unit)| old_unit == new_unit)
-                .count()
-                .min(old_units.len() - suffix_length)
-                .min(new_units.len() - suffix_length);
-
-            let inserted_text = String::from_utf16_lossy(
-                &new_units[prefix_length..new_units.len() - suffix_length],
-            );
-            let replaced_old_end = old_units.len() - suffix_length;
-
-            // The edit's shape relative to the element's pre-edit selection.
-            // The element is private to the IME and these syncs, so the
-            // stored selection is exact.
             let (element_selection_start, element_selection_end) =
                 this.ime_mirror.stored_selection();
-            let removed_before_selection =
-                (element_selection_start as usize).saturating_sub(prefix_length);
-            let removed_after_selection =
-                replaced_old_end.saturating_sub(element_selection_end as usize);
+            let edit = element_edit(
+                this.ime_mirror.is_secure(),
+                this.ime_mirror.is_as_blur_left_it(event.is_trusted()),
+                &old_value,
+                &new_value,
+                post_edit_caret,
+                (
+                    element_selection_start as usize,
+                    element_selection_end as usize,
+                ),
+            );
 
-            let applied = this.with_input_handler(|handler| {
-                let Some(selection) = handler.selected_text_range(false) else {
-                    return false;
-                };
-                let range = selection
-                    .range
-                    .start
-                    .saturating_sub(removed_before_selection)
-                    ..selection.range.end + removed_after_selection;
-                handler.replace_text_in_range(Some(range), &inserted_text);
-                true
+            let applied = this.with_input_handler(|handler| match &edit {
+                ElementEdit::Whole(text) => {
+                    let Some(length) = handler.text_length_utf16() else {
+                        return false;
+                    };
+                    handler.replace_text_in_range(Some(0..length), text);
+                    true
+                }
+                ElementEdit::Difference {
+                    removed_before,
+                    removed_after,
+                    inserted,
+                } => {
+                    let Some(selection) = handler.selected_text_range(false) else {
+                        return false;
+                    };
+                    let range = selection.range.start.saturating_sub(*removed_before)
+                        ..selection.range.end + removed_after;
+                    handler.replace_text_in_range(Some(range), inserted);
+                    true
+                }
+                ElementEdit::Refused => false,
             });
             if applied != Some(true) {
+                if edit == ElementEdit::Refused {
+                    // The element is written again as the field is.
+                    this.ime_mirror.reject_selection_import();
+                    this.schedule_ime_mirror_sync();
+                }
                 return;
             }
 
@@ -1143,6 +1134,9 @@ impl WebWindowInner {
                     this.with_input_handler(|handler| {
                         handler.paste(ClipboardItem::new_string(text));
                     });
+                    // PHOTON (W7): the paste went to the field and not to the element, which
+                    // is put in step with it.
+                    this.schedule_ime_mirror_sync();
                 }
                 return;
             }
@@ -1172,6 +1166,7 @@ impl WebWindowInner {
                 this.with_input_handler(|handler| {
                     handler.paste(ClipboardItem { entries });
                 });
+                this.schedule_ime_mirror_sync();
             });
         })
     }
@@ -1281,9 +1276,7 @@ impl WebWindowInner {
                     return;
                 }
                 // PHOTON (W7): a window without focus keeps nothing in the password element.
-                if this.ime_mirror.is_secure() {
-                    this.ime_mirror.clear();
-                }
+                this.ime_mirror.empty_while_away();
                 this.refresh_active_status();
             },
         )

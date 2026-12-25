@@ -20,7 +20,10 @@ use std::rc::Rc;
 use gpui::{Autocapitalize, TextInputAction, TextInputConfiguration};
 use wasm_bindgen::JsCast;
 
-use crate::secure_mirror::{ElementKind, PASSWORD_ATTRIBUTES, autocomplete, stand_in};
+use crate::secure_mirror::{
+    ElementKind, PASSWORD_ATTRIBUTES, autocomplete, stand_in, still_as_blur_left_it,
+    sync_writes_element, window_is_here,
+};
 use crate::window::WebWindowInner;
 
 /// UTF-16 code units of document text mirrored on each side of the
@@ -90,6 +93,10 @@ pub(crate) struct ImeMirror {
     /// selection has moved; a rejected import means no import is coming,
     /// so the next sync must reassert the app's state instead of waiting.
     selection_import_rejected: Cell<bool>,
+    /// PHOTON (W7): the password element is still as the window's loss of focus left it:
+    /// emptied, and not written to since by a sync or an imported edit
+    /// (`secure_mirror::replaces_whole_field`).
+    as_blur_left_it: Cell<bool>,
 }
 
 impl ImeMirror {
@@ -147,6 +154,7 @@ impl ImeMirror {
             window_hint: Cell::new(0),
             sync_scheduled: Cell::new(false),
             selection_import_rejected: Cell::new(false),
+            as_blur_left_it: Cell::new(false),
         };
         // Until an input handler asks otherwise, the element is an IME
         // conduit, not a form field: browser-side text assistance would
@@ -194,6 +202,13 @@ impl ImeMirror {
             Some(hint) => element.set_attribute("enterkeyhint", hint).ok(),
             None => element.remove_attribute("enterkeyhint").ok(),
         };
+        // PHOTON (W7): the password element shows the same action key.
+        if let Some(password) = self.password.borrow().as_ref() {
+            match enter_key_hint {
+                Some(hint) => password.set_attribute("enterkeyhint", hint).ok(),
+                None => password.remove_attribute("enterkeyhint").ok(),
+            };
+        }
     }
 
     pub(crate) fn event_target(&self) -> &web_sys::EventTarget {
@@ -260,6 +275,9 @@ impl ImeMirror {
                         if let Some(mode) = self.element.get_attribute("inputmode") {
                             password.set_attribute("inputmode", &mode).ok();
                         }
+                        if let Some(hint) = self.element.get_attribute("enterkeyhint") {
+                            password.set_attribute("enterkeyhint", &hint).ok();
+                        }
                         password.set_read_only(self.element.read_only());
                         Self::hide(&password);
                         if self.container.append_child(&password).is_err() {
@@ -300,6 +318,37 @@ impl ImeMirror {
         self.text.borrow_mut().clear();
         self.selection.set((0, 0));
         self.selection_import_rejected.set(false);
+        // Emptied while the window is away, it stays so until the window is here again.
+        self.as_blur_left_it.set(self.window_is_away());
+    }
+
+    /// PHOTON (W7): the window lost focus or the page was hidden (the browser's `blur` and
+    /// `visibilitychange` said so): the app keeps nothing in the password element meanwhile.
+    /// The event empties it; the document is asked only whether it then counts as emptied
+    /// while away (`clear`).
+    pub(crate) fn empty_while_away(&self) {
+        if self.is_secure() {
+            self.clear();
+        }
+    }
+
+    /// PHOTON (W7): whether the window is away, asked of the document now and not kept
+    /// (`secure_mirror::window_is_here`): it is here only while the document has the focus,
+    /// the page is shown and the element in use is the active one.
+    pub(crate) fn window_is_away(&self) -> bool {
+        let document_has_focus = self.document.has_focus().unwrap_or(true);
+        let page_shown = js_sys::Reflect::get(&self.document, &"visibilityState".into())
+            .ok()
+            .and_then(|state| state.as_string())
+            .is_none_or(|state| state == "visible");
+        !window_is_here(document_has_focus, page_shown, self.is_focused())
+    }
+
+    /// PHOTON (W7): `secure_mirror::still_as_blur_left_it`, for an edit whose event is
+    /// `trusted` or not.
+    pub(crate) fn is_as_blur_left_it(&self, trusted: bool) -> bool {
+        let emptied = self.as_blur_left_it.get();
+        still_as_blur_left_it(emptied, emptied && self.window_is_away(), trusted)
     }
 
     pub(crate) fn focus(&self) {
@@ -386,6 +435,7 @@ impl ImeMirror {
     /// the element is already what the IME expects, and echoing a write
     /// back would restart the IME mid-gesture.
     pub(crate) fn adopt_element_state(&self) {
+        self.as_blur_left_it.set(false);
         *self.text.borrow_mut() = self.field().value();
         let selection_start = self.selection_start().unwrap_or(0);
         let selection_end = self
@@ -464,6 +514,14 @@ impl ImeMirror {
                 return;
             }
             let mirror = &window.ime_mirror;
+            // PHOTON (W7): the password element is empty while the window is away
+            // (`secure_mirror::sync_writes_element`). Once written here, it is not as the
+            // window's loss of focus left it.
+            let away = mirror.is_secure() && mirror.window_is_away();
+            if !sync_writes_element(mirror.is_secure(), away) {
+                return;
+            }
+            mirror.as_blur_left_it.set(false);
             // A live element selection that differs from the stored baseline
             // while the value still matches is an IME-driven selection move
             // whose `selectionchange` import hasn't dispatched yet (the event

@@ -122,6 +122,45 @@ mkdir -p "$out"
 rustc +"$TOOLCHAIN" --edition 2024 --test -A dead_code \
     "$REPO_ROOT/third_party/gpui_web/src/secure_mirror.rs" -o "$out/secure_mirror_tests"
 "$out/secure_mirror_tests"
+# The browser's code asks these rules where it decides: a call removed there would still pass
+# the tests of the rules themselves.
+asks() {
+    grep -Fq "$2" "$REPO_ROOT/third_party/gpui_web/src/$1" || {
+        echo "check-photon-secure-fields: gpui_web's $1 does not have $2" >&2
+        exit 1
+    }
+}
+asks events.rs "element_edit("
+asks events.rs "ime_mirror.empty_while_away()"
+asks window.rs "ime_mirror.empty_while_away()"
+asks window.rs "sync_writes_element("
+asks ime_mirror.rs "sync_writes_element("
+asks ime_mirror.rs "window_is_here("
+asks ime_mirror.rs "still_as_blur_left_it("
+asks ime_mirror.rs "self.as_blur_left_it.set(self.window_is_away())"
+asks ime_mirror.rs "!window_is_here(document_has_focus, page_shown, self.is_focused())"
+# The backend's own focus call puts the password element in step: no `focus` event of the
+# window is heard for it.
+grep -A12 -F "pub(crate) fn focus_ime_mirror" "$REPO_ROOT/third_party/gpui_web/src/events.rs" |
+    grep -Fq "self.schedule_ime_mirror_sync();" || {
+    echo "check-photon-secure-fields: gpui_web's focus_ime_mirror schedules no sync" >&2
+    exit 1
+}
+# An edit in the element is read with what the rule says of the element at that moment.
+grep -A3 -F "let edit = element_edit(" "$REPO_ROOT/third_party/gpui_web/src/events.rs" |
+    grep -Fq "this.ime_mirror.is_as_blur_left_it(event.is_trusted())" || {
+    echo "check-photon-secure-fields: gpui_web's events.rs does not ask is_as_blur_left_it" >&2
+    exit 1
+}
+asks ime_mirror.rs "stand_in("
+# The element in use is emptied before another one takes its place.
+web_window="$REPO_ROOT/third_party/gpui_web/src/window.rs"
+emptied="$(grep -n -m1 -F "self.ime_mirror.clear();" "$web_window" | cut -d: -f1)"
+changed="$(grep -n -m1 -F "self.ime_mirror.set_kind(kind);" "$web_window" | cut -d: -f1)"
+[[ -n "$emptied" && -n "$changed" && "$emptied" -lt "$changed" ]] || {
+    echo "check-photon-secure-fields: gpui_web's window.rs does not empty the element before it changes" >&2
+    exit 1
+}
 
 echo "==> [secure fields 4] each shell sets its backend's source"
 wired() {
