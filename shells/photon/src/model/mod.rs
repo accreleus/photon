@@ -3022,6 +3022,7 @@ struct LaunchOut {
     /// Core's number (`LaunchProgress::launch`) of the launch whose session was on record.
     launch: Option<u64>,
     problem: Option<PlayerProblem>,
+    problems_raised: u64,
 }
 
 impl LaunchOut {
@@ -3031,23 +3032,18 @@ impl LaunchOut {
             publishes: published.publishes,
             launch: launch_number(&published.state),
             problem: published.state.problem.clone(),
+            problems_raised: published.state.problems_raised,
         }
     }
 
-    /// Core has answered: a session of a newer launch, or a problem that was not there. With no
-    /// session on record any problem counts, as in core's `launch_answered`: a launch refused
-    /// before it had a session can say again exactly what the last one did.
+    /// Core has answered: a session of a newer launch, or a problem raised since, in the same
+    /// words as the last one or not (as core's `launch_answered`).
     fn answered(&self, state: &PlayerState, publishes: u64) -> bool {
         if publishes <= self.publishes {
             return false;
         }
-        match launch_number(state) {
-            None => state.problem.is_some(),
-            number if number == self.launch => {
-                state.problem.is_some() && state.problem != self.problem
-            }
-            Some(_) => true,
-        }
+        let newer = launch_number(state).is_some_and(|number| Some(number) != self.launch);
+        newer || state.problem_since(self.problem.as_ref(), self.problems_raised)
     }
 }
 

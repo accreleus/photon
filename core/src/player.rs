@@ -1559,6 +1559,9 @@ pub struct PlayerState {
     pub sessions_list: SessionsList,
     pub session: Option<ActiveSession>,
     pub problem: Option<PlayerProblem>,
+    /// How many problems have been raised so far: a problem raised again in the same words is a
+    /// new one, and one still on record, published again, is not ([`Self::problem_since`]).
+    pub problems_raised: u64,
     pub compatibility_warning: Option<String>,
     /// Most recent measured round-trip time over the input channel, for a latency HUD.
     pub round_trip_ms: Option<f64>,
@@ -1589,6 +1592,7 @@ impl Default for PlayerState {
             sessions_list: SessionsList::Unread,
             session: None,
             problem: None,
+            problems_raised: 0,
             compatibility_warning: None,
             round_trip_ms: None,
             session_end_reason: None,
@@ -1599,6 +1603,13 @@ impl Default for PlayerState {
 }
 
 impl PlayerState {
+    /// Whether the problem on record is newer than an earlier state's, which had `problem` on
+    /// record and `raised` of them raised ([`Self::problems_raised`]).
+    pub fn problem_since(&self, problem: Option<&PlayerProblem>, raised: u64) -> bool {
+        self.problem.is_some()
+            && (self.problems_raised != raised || self.problem.as_ref() != problem)
+    }
+
     /// How long a shell's runtime waits before the next [`PlayerAction::Synchronize`]:
     /// [`SESSION_HEARTBEAT_INTERVAL`] whenever a session exists, whatever its phase, otherwise
     /// [`IDLE_HEARTBEAT_INTERVAL`]. The cadence the shared Apple runtime used
@@ -8897,6 +8908,7 @@ impl Player {
 
     fn set_problem(&mut self, problem: PlayerProblem) {
         self.state.problem = Some(problem);
+        self.state.problems_raised += 1;
         self.problem_is_informational = false;
         // Any problem set from here on is not the failed poll's or a prior host-loss's: only
         // those branches remember it again, after this (#38, #136).
