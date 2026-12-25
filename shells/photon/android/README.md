@@ -66,7 +66,8 @@ scripts/build/photon-build.sh android --fake-quasar   # PHOTON_FAKE_QUASAR_PORT 
 It forwards the port to the emulator and prints the address to type and the test account; it starts
 no server. It also launches the app with the string extra `photon.fake_engine` = `1`, which lets the
 fake engine play without a seed. That is a debug-only test hook, **never for a real server**: the
-app then claims decoders it does not have, and logs a warning that it does. Without the extra (or a
+app then claims decoders it does not have, to a server on this machine only, and logs a warning
+that it does. Without the extra (or a
 seed) the app claims none and offers no Launch.
 
 [`docs/testing/android-test-plan.md`](../../../docs/testing/android-test-plan.md) lists what has been

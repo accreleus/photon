@@ -113,8 +113,8 @@ const SEED_EXTRA: &str = "photon.seed";
 
 /// Whether this launch asked for the fake engine without a seed: the string extra
 /// `photon.fake_engine` = `1`, which only `photon-build.sh android --fake-quasar` sends. A test
-/// hook for a run against `fake-quasar`, never for a real server, which would plan a stream from
-/// decoders this app does not have. Only a debug build with the `fake-engine` feature reads it.
+/// hook for a run against `fake-quasar`, never for a real server: decoders are claimed only to a
+/// server on this machine (`platform::Claims`). Only a debug build with the `fake-engine` feature reads it.
 #[cfg(all(feature = "fake-engine", debug_assertions))]
 fn fake_engine_opted_in() -> bool {
     let asked = activity::test_hook("photon.fake_engine").as_deref() == Some("1");
@@ -507,14 +507,15 @@ impl AndroidView {
             photon::log_line!("photon-android: seed {name} ignored: this build has no seeds");
         }
 
+        let synthetic = platform::Claims::new(fake_engine_opted_in());
         let device = device(window)
             .seeded(seeded)
-            .synthetic_decoders(fake_engine_opted_in());
+            .synthetic_decoders(synthetic.clone());
         photon::platform::keys::show_chords(photon::model::Device::form(&device).shows_chords());
         let platform = Platform {
             host: Rc::new(GpuiHost::in_window(window, cx)),
             clock: Arc::new(SystemClock),
-            runtimes: Rc::new(PlayerRuntimes),
+            runtimes: synthetic.following(Rc::new(PlayerRuntimes)),
             reviewer: Arc::new(CoreReviewer),
             video: Rc::new(platform::Video::new(cx, video::views())),
             input: Rc::clone(&input) as Rc<dyn photon::model::GameInput>,
