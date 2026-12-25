@@ -93,6 +93,16 @@ python3 "$CHECKER" \
     --vendor-manifest "$CONFIG_DIR/vendored-notices.tsv" \
     --strip-audited "$CONFIG_DIR/no-upstream-copyright.tsv" \
     "$assembled"
+# Holders that a crate of ours names in a file cargo-about did not take (#63). cargo-about has fetched
+# every source this reads.
+if [[ "$MODE" == native || "$MODE" == web ]]; then
+    crate_dir="$REPO_ROOT/shells/photon"
+    [[ "$MODE" == web ]] && crate_dir="$REPO_ROOT/shells/photon-web"
+    (cd "$crate_dir" && cargo metadata --locked --offline --format-version 1) \
+        | python3 "$REPO_ROOT/scripts/release/notice_sweep.py" --metadata - \
+            --audited "$CONFIG_DIR/no-upstream-copyright.tsv" \
+            --vendored "$CONFIG_DIR/vendored-notices.tsv" "$assembled"
+fi
 python3 "$CHECKER" "$assembled"
 
 chmod 644 "$assembled"
