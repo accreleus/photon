@@ -80,9 +80,10 @@ written against the pinned `gpui`, not taken from a later toolkit commit.
      with its ranges, and a new connection with its own field's `EditorInfo`. An ended connection is
      answered null.
    - *Order.* Every key sent through the connection is queued with the edits. The queue is delivered
-     after a frame is drawn, to the field in that frame, and up to the first key that is pressed. A
-     key, a touch or an accessibility action has such a frame drawn first when anything waits, so
-     Enter and a tap find the text typed before them.
+     after a frame is drawn, to the field in that frame, and up to the first key that is pressed. An
+     event of the native queue (`AndroidWindow::deliver_text`: a key, a touch, a mouse, a controller)
+     or an accessibility action has such a frame drawn first when anything waits, ahead of a host's
+     raw-input consumer (item 23) too, so Enter, a tap and a click find the text typed before them.
      Before such an event one more frame shows what the text did. When no frame can be drawn, as
      while the app is paused, an event may go before the text.
    - *Fields.* Edits are queued with the number of their connection and delivered to the field, by
