@@ -6424,7 +6424,7 @@ impl ::std::convert::TryFrom<::std::string::String> for ApplyRunState {
 #[doc = "      \"type\": \"integer\""]
 #[doc = "    },"]
 #[doc = "    \"wt_reorder_late_p99_ms\": {"]
-#[doc = "      \"description\": \"Amendment 113 (accreleus/quasar#1694, #1446, #1755), additive. WebTransport only: the 99th percentile, over the gap-filling datagrams of the client's last closed one-second reorder window, of how long after the gap-opening datagram each arrived, ms. Not limited by the NACK hold budget, but at most 150 ms; up to 5 ms under the true value. Absent when wt_reorder_late_samples is under 8, and with it when no window closed since the previous sample (control-api.md).\","]
+#[doc = "      \"description\": \"Amendment 113 (accreleus/quasar#1694, #1446, #1755), additive. WebTransport only: the 99th percentile, over the gap-filling datagrams of the client's last closed one-second reorder window, of how long after the gap-opening datagram each arrived, ms. Erratum (accreleus/quasar#1446): in a second with fewer than 100 fills it is the second-largest fill, so a single late datagram does not set it. Not limited by the NACK hold budget, but at most 150 ms; up to 5 ms under the true value. Absent when wt_reorder_late_samples is under 8, and with it when no window closed since the previous sample (control-api.md).\","]
 #[doc = "      \"type\": \"number\""]
 #[doc = "    },"]
 #[doc = "    \"wt_reorder_late_samples\": {"]
@@ -6574,7 +6574,7 @@ pub struct BrowserMetrics {
     #[doc = "Amendment 63 (accreleus/quasar#1035), additive. keyframe_request messages a WebTransport client put on the wire in the sample's window (transport-webtransport.md Loss recovery), whoever asked: the decoder, a frame given up as late, a tab shown again. Requests merged by the client's spacing window count once. A WebRTC session never posts it."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub wt_keyframe_requests: ::std::option::Option<i64>,
-    #[doc = "Amendment 113 (accreleus/quasar#1694, #1446, #1755), additive. WebTransport only: the 99th percentile, over the gap-filling datagrams of the client's last closed one-second reorder window, of how long after the gap-opening datagram each arrived, ms. Not limited by the NACK hold budget, but at most 150 ms; up to 5 ms under the true value. Absent when wt_reorder_late_samples is under 8, and with it when no window closed since the previous sample (control-api.md)."]
+    #[doc = "Amendment 113 (accreleus/quasar#1694, #1446, #1755), additive. WebTransport only: the 99th percentile, over the gap-filling datagrams of the client's last closed one-second reorder window, of how long after the gap-opening datagram each arrived, ms. Erratum (accreleus/quasar#1446): in a second with fewer than 100 fills it is the second-largest fill, so a single late datagram does not set it. Not limited by the NACK hold budget, but at most 150 ms; up to 5 ms under the true value. Absent when wt_reorder_late_samples is under 8, and with it when no window closed since the previous sample (control-api.md)."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub wt_reorder_late_p99_ms: ::std::option::Option<f64>,
     #[doc = "Amendment 113 (accreleus/quasar#1694, #1446, #1755), additive. WebTransport only: datagrams that filled a gap in the client's last closed one-second reorder window (the one wt_reorder_late_p99_ms describes); posted with it, at most once per window."]
@@ -26365,6 +26365,11 @@ impl LibraryScanPendingResponse {
 #[doc = "      \"description\": \"Failure text on ok:false. Omitted when empty; truncated server-side.\","]
 #[doc = "      \"type\": \"string\""]
 #[doc = "    },"]
+#[doc = "    \"incomplete\": {"]
+#[doc = "      \"description\": \"Amendment 115, omitted when false. true on an ok:true report says a libraryfolders.vdf or a mapped folder that exists could not be read or used, an admitted scan mount could not be read, or the deadline ended the added reads. An absent or symlink-refused vdf or folder, a path that maps to nothing, a refused mount or anything past a cap does not set it. Reconciled like a report at max_entries: what it lists is observed and granted; nothing it omits is marked missing, pruned or revoked, and no mark on a game it omits is confirmed or cleared; a game it lists clears its mark, as in any report.\","]
+#[doc = "      \"default\": false,"]
+#[doc = "      \"type\": \"boolean\""]
+#[doc = "    },"]
 #[doc = "    \"ok\": {"]
 #[doc = "      \"description\": \"false reports a failure - a refused path, no configured home root, a walk that could not complete. A FAILED SCAN CHANGES NOTHING BUT ITS OWN ROW: revocation is driven by ABSENCE, and absence is exactly what a transient error looks like, so \\\"reconcile whatever entries did arrive\\\" would make a partial walk indistinguishable from an uninstall.\","]
 #[doc = "      \"type\": \"boolean\""]
@@ -26385,6 +26390,9 @@ pub struct LibraryScanReport {
     #[doc = "Failure text on ok:false. Omitted when empty; truncated server-side."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub error: ::std::option::Option<::std::string::String>,
+    #[doc = "Amendment 115, omitted when false. true on an ok:true report says a libraryfolders.vdf or a mapped folder that exists could not be read or used, an admitted scan mount could not be read, or the deadline ended the added reads. An absent or symlink-refused vdf or folder, a path that maps to nothing, a refused mount or anything past a cap does not set it. Reconciled like a report at max_entries: what it lists is observed and granted; nothing it omits is marked missing, pruned or revoked, and no mark on a game it omits is confirmed or cleared; a game it lists clears its mark, as in any report."]
+    #[serde(default)]
+    pub incomplete: bool,
     #[doc = "false reports a failure - a refused path, no configured home root, a walk that could not complete. A FAILED SCAN CHANGES NOTHING BUT ITS OWN ROW: revocation is driven by ABSENCE, and absence is exactly what a transient error looks like, so \"reconcile whatever entries did arrive\" would make a partial walk indistinguishable from an uninstall."]
     pub ok: bool,
     pub scan_id: ::uuid::Uuid,
@@ -26526,13 +26534,13 @@ impl<'de> ::serde::Deserialize<'de> for LibraryScanReportEntryExternalId {
             })
     }
 }
-#[doc = "One scan job, exactly as it goes on the wire. NOTE WHAT IS ABSENT: no user id, no username, no user-derived field. root_path is an opaque home directory and which person it belongs to is resolved control-plane-side on receipt of the report and never leaves that process. This is agent-api.md's P2-01 verdict - per-user concerns never reach the agent - honoured literally, and it is a GUARANTEE OF THE INTERFACE rather than a property of the current implementation."]
+#[doc = "One scan job, exactly as it goes on the wire. NOTE WHAT IS ABSENT: no user id, no username, no user-derived field. root_path is an opaque home directory and which person it belongs to is resolved control-plane-side on receipt of the report and never leaves that process. (Amendment 115: whether scan_mounts is present reflects the scanned user's entitlement to the provider app, which still says nothing about who the user is.) This is agent-api.md's P2-01 verdict - per-user concerns never reach the agent - honoured literally, and it is a GUARANTEE OF THE INTERFACE rather than a property of the current implementation."]
 #[doc = r""]
 #[doc = r" <details><summary>JSON schema</summary>"]
 #[doc = r""]
 #[doc = r" ```json"]
 #[doc = "{"]
-#[doc = "  \"description\": \"One scan job, exactly as it goes on the wire. NOTE WHAT IS ABSENT: no user id, no username, no user-derived field. root_path is an opaque home directory and which person it belongs to is resolved control-plane-side on receipt of the report and never leaves that process. This is agent-api.md's P2-01 verdict - per-user concerns never reach the agent - honoured literally, and it is a GUARANTEE OF THE INTERFACE rather than a property of the current implementation.\","]
+#[doc = "  \"description\": \"One scan job, exactly as it goes on the wire. NOTE WHAT IS ABSENT: no user id, no username, no user-derived field. root_path is an opaque home directory and which person it belongs to is resolved control-plane-side on receipt of the report and never leaves that process. (Amendment 115: whether scan_mounts is present reflects the scanned user's entitlement to the provider app, which still says nothing about who the user is.) This is agent-api.md's P2-01 verdict - per-user concerns never reach the agent - honoured literally, and it is a GUARANTEE OF THE INTERFACE rather than a property of the current implementation.\","]
 #[doc = "  \"type\": \"object\","]
 #[doc = "  \"required\": ["]
 #[doc = "    \"max_entries\","]
@@ -26542,6 +26550,11 @@ impl<'de> ::serde::Deserialize<'de> for LibraryScanReportEntryExternalId {
 #[doc = "    \"scan_id\""]
 #[doc = "  ],"]
 #[doc = "  \"properties\": {"]
+#[doc = "    \"home_container_path\": {"]
+#[doc = "      \"description\": \"Amendment 115, optional. The absolute container path where the scanned home is mounted in the provider app's container (the app and runtime preset values merged as at launch). ABSENT MEANS THE SCAN IS EXACTLY AS BEFORE: no libraryfolders.vdf and no mount is read. A value that is not absolute is treated as absent, and so is one longer than 4096 bytes.\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"maxLength\": 4096"]
+#[doc = "    },"]
 #[doc = "    \"max_entries\": {"]
 #[doc = "      \"description\": \"Cap on manifests per scan (512 today).\","]
 #[doc = "      \"type\": \"integer\""]
@@ -26552,7 +26565,7 @@ impl<'de> ::serde::Deserialize<'de> for LibraryScanReportEntryExternalId {
 #[doc = "      \"format\": \"int64\""]
 #[doc = "    },"]
 #[doc = "    \"relative_roots\": {"]
-#[doc = "      \"description\": \"In-home paths to glob for appmanifest_*.acf, today the flatpak/deb (.local/share/Steam/steamapps) and classic (.steam/steam/steamapps) layouts, which are usually symlinks to each other and are de-duplicated by resolved path. libraryfolders.vdf is deliberately NOT consulted: it records CONTAINER-side paths, meaningless to a host-side scanner, so translating it would be guesswork - libraries on other disks are an accepted limitation instead.\","]
+#[doc = "      \"description\": \"In-home paths to glob for appmanifest_*.acf, today the flatpak/deb (.local/share/Steam/steamapps) and classic (.steam/steam/steamapps) layouts, which are usually symlinks to each other and are de-duplicated by resolved path. libraryfolders.vdf is read only when home_container_path is sent (amendment 115). Its container-side paths are mapped back through home_container_path and scan_mounts; a path that maps to neither is skipped and counted in the agent log.\","]
 #[doc = "      \"type\": \"array\","]
 #[doc = "      \"items\": {"]
 #[doc = "        \"type\": \"string\""]
@@ -26566,6 +26579,30 @@ impl<'de> ::serde::Deserialize<'de> for LibraryScanReportEntryExternalId {
 #[doc = "      \"description\": \"The only handle the agent ever holds.\","]
 #[doc = "      \"type\": \"string\","]
 #[doc = "      \"format\": \"uuid\""]
+#[doc = "    },"]
+#[doc = "    \"scan_mounts\": {"]
+#[doc = "      \"description\": \"Amendment 115, optional, omitted when empty. The provider app's declared mounts, runtime preset first, then the app's own, the first 16; never a mount added at dispatch (home, shared Steam library, compatibility tools). Sent only while the scanned user is entitled to the provider app, by the entitlement predicate (§6.3). The agent re-checks each source against its own mount policy, refuses a source equal to, under or containing its homes root or template root (as written and as resolved, compared on the resolved path; resolution only ever refuses), and reads an admitted one read-only, for that scan only, through an isolated helper running as the owner of root_path, never as root; inside it only mapped library folders are read, and a .. component, a symlink at any component of the remainder or an unmapped path is not read.\","]
+#[doc = "      \"type\": \"array\","]
+#[doc = "      \"items\": {"]
+#[doc = "        \"type\": \"object\","]
+#[doc = "        \"required\": ["]
+#[doc = "          \"destination\","]
+#[doc = "          \"source\""]
+#[doc = "        ],"]
+#[doc = "        \"properties\": {"]
+#[doc = "          \"destination\": {"]
+#[doc = "            \"description\": \"Absolute container path.\","]
+#[doc = "            \"type\": \"string\","]
+#[doc = "            \"maxLength\": 4096"]
+#[doc = "          },"]
+#[doc = "          \"source\": {"]
+#[doc = "            \"description\": \"Absolute host path.\","]
+#[doc = "            \"type\": \"string\","]
+#[doc = "            \"maxLength\": 4096"]
+#[doc = "          }"]
+#[doc = "        }"]
+#[doc = "      },"]
+#[doc = "      \"maxItems\": 16"]
 #[doc = "    }"]
 #[doc = "  }"]
 #[doc = "}"]
@@ -26573,20 +26610,271 @@ impl<'de> ::serde::Deserialize<'de> for LibraryScanReportEntryExternalId {
 #[doc = r" </details>"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct LibraryScanTask {
+    #[doc = "Amendment 115, optional. The absolute container path where the scanned home is mounted in the provider app's container (the app and runtime preset values merged as at launch). ABSENT MEANS THE SCAN IS EXACTLY AS BEFORE: no libraryfolders.vdf and no mount is read. A value that is not absolute is treated as absent, and so is one longer than 4096 bytes."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub home_container_path: ::std::option::Option<LibraryScanTaskHomeContainerPath>,
     #[doc = "Cap on manifests per scan (512 today)."]
     pub max_entries: i64,
     #[doc = "Per-file read cap (1 MiB today). Both bounds are CONTROL-PLANE-OWNED rather than agent constants, so they can be tightened without an agent release."]
     pub max_manifest_bytes: i64,
-    #[doc = "In-home paths to glob for appmanifest_*.acf, today the flatpak/deb (.local/share/Steam/steamapps) and classic (.steam/steam/steamapps) layouts, which are usually symlinks to each other and are de-duplicated by resolved path. libraryfolders.vdf is deliberately NOT consulted: it records CONTAINER-side paths, meaningless to a host-side scanner, so translating it would be guesswork - libraries on other disks are an accepted limitation instead."]
+    #[doc = "In-home paths to glob for appmanifest_*.acf, today the flatpak/deb (.local/share/Steam/steamapps) and classic (.steam/steam/steamapps) layouts, which are usually symlinks to each other and are de-duplicated by resolved path. libraryfolders.vdf is read only when home_container_path is sent (amendment 115). Its container-side paths are mapped back through home_container_path and scan_mounts; a path that maps to neither is skipped and counted in the agent log."]
     pub relative_roots: ::std::vec::Vec<::std::string::String>,
     #[doc = "The absolute host path of the user's managed home. Control-plane-supplied, so the agent VALIDATES CONTAINMENT against its own configured homes root before walking it: a path outside that root is refused and reported as an error, never walked. The agent does not trust the control plane with a filesystem path any more than it would trust a client."]
     pub root_path: ::std::string::String,
     #[doc = "The only handle the agent ever holds."]
     pub scan_id: ::uuid::Uuid,
+    #[doc = "Amendment 115, optional, omitted when empty. The provider app's declared mounts, runtime preset first, then the app's own, the first 16; never a mount added at dispatch (home, shared Steam library, compatibility tools). Sent only while the scanned user is entitled to the provider app, by the entitlement predicate (§6.3). The agent re-checks each source against its own mount policy, refuses a source equal to, under or containing its homes root or template root (as written and as resolved, compared on the resolved path; resolution only ever refuses), and reads an admitted one read-only, for that scan only, through an isolated helper running as the owner of root_path, never as root; inside it only mapped library folders are read, and a .. component, a symlink at any component of the remainder or an unmapped path is not read."]
+    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+    pub scan_mounts: ::std::vec::Vec<LibraryScanTaskScanMountsItem>,
 }
 impl LibraryScanTask {
     pub fn builder() -> builder::LibraryScanTask {
         Default::default()
+    }
+}
+#[doc = "Amendment 115, optional. The absolute container path where the scanned home is mounted in the provider app's container (the app and runtime preset values merged as at launch). ABSENT MEANS THE SCAN IS EXACTLY AS BEFORE: no libraryfolders.vdf and no mount is read. A value that is not absolute is treated as absent, and so is one longer than 4096 bytes."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"Amendment 115, optional. The absolute container path where the scanned home is mounted in the provider app's container (the app and runtime preset values merged as at launch). ABSENT MEANS THE SCAN IS EXACTLY AS BEFORE: no libraryfolders.vdf and no mount is read. A value that is not absolute is treated as absent, and so is one longer than 4096 bytes.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"maxLength\": 4096"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct LibraryScanTaskHomeContainerPath(::std::string::String);
+impl ::std::ops::Deref for LibraryScanTaskHomeContainerPath {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<LibraryScanTaskHomeContainerPath> for ::std::string::String {
+    fn from(value: LibraryScanTaskHomeContainerPath) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for LibraryScanTaskHomeContainerPath {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 4096usize {
+            return Err("longer than 4096 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for LibraryScanTaskHomeContainerPath {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for LibraryScanTaskHomeContainerPath {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for LibraryScanTaskHomeContainerPath {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for LibraryScanTaskHomeContainerPath {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "`LibraryScanTaskScanMountsItem`"]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"type\": \"object\","]
+#[doc = "  \"required\": ["]
+#[doc = "    \"destination\","]
+#[doc = "    \"source\""]
+#[doc = "  ],"]
+#[doc = "  \"properties\": {"]
+#[doc = "    \"destination\": {"]
+#[doc = "      \"description\": \"Absolute container path.\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"maxLength\": 4096"]
+#[doc = "    },"]
+#[doc = "    \"source\": {"]
+#[doc = "      \"description\": \"Absolute host path.\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"maxLength\": 4096"]
+#[doc = "    }"]
+#[doc = "  }"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct LibraryScanTaskScanMountsItem {
+    #[doc = "Absolute container path."]
+    pub destination: LibraryScanTaskScanMountsItemDestination,
+    #[doc = "Absolute host path."]
+    pub source: LibraryScanTaskScanMountsItemSource,
+}
+impl LibraryScanTaskScanMountsItem {
+    pub fn builder() -> builder::LibraryScanTaskScanMountsItem {
+        Default::default()
+    }
+}
+#[doc = "Absolute container path."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"Absolute container path.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"maxLength\": 4096"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct LibraryScanTaskScanMountsItemDestination(::std::string::String);
+impl ::std::ops::Deref for LibraryScanTaskScanMountsItemDestination {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<LibraryScanTaskScanMountsItemDestination> for ::std::string::String {
+    fn from(value: LibraryScanTaskScanMountsItemDestination) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for LibraryScanTaskScanMountsItemDestination {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 4096usize {
+            return Err("longer than 4096 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for LibraryScanTaskScanMountsItemDestination {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for LibraryScanTaskScanMountsItemDestination {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for LibraryScanTaskScanMountsItemDestination {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for LibraryScanTaskScanMountsItemDestination {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "Absolute host path."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"Absolute host path.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"maxLength\": 4096"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct LibraryScanTaskScanMountsItemSource(::std::string::String);
+impl ::std::ops::Deref for LibraryScanTaskScanMountsItemSource {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<LibraryScanTaskScanMountsItemSource> for ::std::string::String {
+    fn from(value: LibraryScanTaskScanMountsItemSource) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for LibraryScanTaskScanMountsItemSource {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 4096usize {
+            return Err("longer than 4096 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for LibraryScanTaskScanMountsItemSource {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for LibraryScanTaskScanMountsItemSource {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for LibraryScanTaskScanMountsItemSource {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for LibraryScanTaskScanMountsItemSource {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
     }
 }
 #[doc = "`LibraryStatus`"]
@@ -36129,6 +36417,14 @@ impl ::std::convert::TryFrom<::std::string::String> for SessionAppLaunchState {
 #[doc = "      ],"]
 #[doc = "      \"minimum\": 1.0"]
 #[doc = "    },"]
+#[doc = "    \"assign_timeout_s\": {"]
+#[doc = "      \"description\": \"Amendment 118, optional: absent on a control plane from before it. The sum of the control plane's waits on the way out of assigned (the session_assign ack, the session_start ack, the start watchdog), counted from the first read that serves it as an integer; null at every other time: before the assign is sent, once the session has left assigned, and after a control-plane restart (control-api.md, budgets).\","]
+#[doc = "      \"type\": ["]
+#[doc = "        \"integer\","]
+#[doc = "        \"null\""]
+#[doc = "      ],"]
+#[doc = "      \"minimum\": 1.0"]
+#[doc = "    },"]
 #[doc = "    \"reveal_cap_s\": {"]
 #[doc = "      \"description\": \"The agent's reveal cap for the current generation; null when unknown or off.\","]
 #[doc = "      \"type\": ["]
@@ -36138,7 +36434,7 @@ impl ::std::convert::TryFrom<::std::string::String> for SessionAppLaunchState {
 #[doc = "      \"minimum\": 1.0"]
 #[doc = "    },"]
 #[doc = "    \"start_timeout_s\": {"]
-#[doc = "      \"description\": \"The control plane's start watchdog (starting to running).\","]
+#[doc = "      \"description\": \"The control plane's start watchdog (the agent's session_start ack to running; amendment 117).\","]
 #[doc = "      \"type\": \"integer\","]
 #[doc = "      \"minimum\": 1.0"]
 #[doc = "    },"]
@@ -36156,9 +36452,12 @@ impl ::std::convert::TryFrom<::std::string::String> for SessionAppLaunchState {
 pub struct SessionBudgets {
     #[doc = "The agent's boot budget for the current generation; null when unknown or off."]
     pub app_boot_timeout_s: ::std::option::Option<::std::num::NonZeroU64>,
+    #[doc = "Amendment 118, optional: absent on a control plane from before it. The sum of the control plane's waits on the way out of assigned (the session_assign ack, the session_start ack, the start watchdog), counted from the first read that serves it as an integer; null at every other time: before the assign is sent, once the session has left assigned, and after a control-plane restart (control-api.md, budgets)."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub assign_timeout_s: ::std::option::Option<::std::num::NonZeroU64>,
     #[doc = "The agent's reveal cap for the current generation; null when unknown or off."]
     pub reveal_cap_s: ::std::option::Option<::std::num::NonZeroU64>,
-    #[doc = "The control plane's start watchdog (starting to running)."]
+    #[doc = "The control plane's start watchdog (the agent's session_start ack to running; amendment 117)."]
     pub start_timeout_s: ::std::num::NonZeroU64,
     #[doc = "How long an accepted swap may stay unresolved before the control plane ends the session."]
     pub swap_ready_timeout_s: ::std::num::NonZeroU64,
@@ -68001,6 +68300,7 @@ pub mod builder {
             ::std::option::Option<::std::string::String>,
             ::std::string::String,
         >,
+        incomplete: ::std::result::Result<bool, ::std::string::String>,
         ok: ::std::result::Result<bool, ::std::string::String>,
         scan_id: ::std::result::Result<::uuid::Uuid, ::std::string::String>,
     }
@@ -68009,6 +68309,7 @@ pub mod builder {
             Self {
                 entries: Ok(Default::default()),
                 error: Ok(Default::default()),
+                incomplete: Ok(Default::default()),
                 ok: Err("no value supplied for ok".to_string()),
                 scan_id: Err("no value supplied for scan_id".to_string()),
             }
@@ -68033,6 +68334,16 @@ pub mod builder {
             self.error = value
                 .try_into()
                 .map_err(|e| format!("error converting supplied value for error: {e}"));
+            self
+        }
+        pub fn incomplete<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<bool>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.incomplete = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for incomplete: {e}"));
             self
         }
         pub fn ok<T>(mut self, value: T) -> Self
@@ -68064,6 +68375,7 @@ pub mod builder {
             Ok(Self {
                 entries: value.entries?,
                 error: value.error?,
+                incomplete: value.incomplete?,
                 ok: value.ok?,
                 scan_id: value.scan_id?,
             })
@@ -68074,6 +68386,7 @@ pub mod builder {
             Self {
                 entries: Ok(value.entries),
                 error: Ok(value.error),
+                incomplete: Ok(value.incomplete),
                 ok: Ok(value.ok),
                 scan_id: Ok(value.scan_id),
             }
@@ -68181,25 +68494,47 @@ pub mod builder {
     }
     #[derive(Clone, Debug)]
     pub struct LibraryScanTask {
+        home_container_path: ::std::result::Result<
+            ::std::option::Option<super::LibraryScanTaskHomeContainerPath>,
+            ::std::string::String,
+        >,
         max_entries: ::std::result::Result<i64, ::std::string::String>,
         max_manifest_bytes: ::std::result::Result<i64, ::std::string::String>,
         relative_roots:
             ::std::result::Result<::std::vec::Vec<::std::string::String>, ::std::string::String>,
         root_path: ::std::result::Result<::std::string::String, ::std::string::String>,
         scan_id: ::std::result::Result<::uuid::Uuid, ::std::string::String>,
+        scan_mounts: ::std::result::Result<
+            ::std::vec::Vec<super::LibraryScanTaskScanMountsItem>,
+            ::std::string::String,
+        >,
     }
     impl ::std::default::Default for LibraryScanTask {
         fn default() -> Self {
             Self {
+                home_container_path: Ok(Default::default()),
                 max_entries: Err("no value supplied for max_entries".to_string()),
                 max_manifest_bytes: Err("no value supplied for max_manifest_bytes".to_string()),
                 relative_roots: Err("no value supplied for relative_roots".to_string()),
                 root_path: Err("no value supplied for root_path".to_string()),
                 scan_id: Err("no value supplied for scan_id".to_string()),
+                scan_mounts: Ok(Default::default()),
             }
         }
     }
     impl LibraryScanTask {
+        pub fn home_container_path<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<
+                ::std::option::Option<super::LibraryScanTaskHomeContainerPath>,
+            >,
+            T::Error: ::std::fmt::Display,
+        {
+            self.home_container_path = value.try_into().map_err(|e| {
+                format!("error converting supplied value for home_container_path: {e}")
+            });
+            self
+        }
         pub fn max_entries<T>(mut self, value: T) -> Self
         where
             T: ::std::convert::TryInto<i64>,
@@ -68250,6 +68585,16 @@ pub mod builder {
                 .map_err(|e| format!("error converting supplied value for scan_id: {e}"));
             self
         }
+        pub fn scan_mounts<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::vec::Vec<super::LibraryScanTaskScanMountsItem>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.scan_mounts = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for scan_mounts: {e}"));
+            self
+        }
     }
     impl ::std::convert::TryFrom<LibraryScanTask> for super::LibraryScanTask {
         type Error = super::error::ConversionError;
@@ -68257,22 +68602,88 @@ pub mod builder {
             value: LibraryScanTask,
         ) -> ::std::result::Result<Self, super::error::ConversionError> {
             Ok(Self {
+                home_container_path: value.home_container_path?,
                 max_entries: value.max_entries?,
                 max_manifest_bytes: value.max_manifest_bytes?,
                 relative_roots: value.relative_roots?,
                 root_path: value.root_path?,
                 scan_id: value.scan_id?,
+                scan_mounts: value.scan_mounts?,
             })
         }
     }
     impl ::std::convert::From<super::LibraryScanTask> for LibraryScanTask {
         fn from(value: super::LibraryScanTask) -> Self {
             Self {
+                home_container_path: Ok(value.home_container_path),
                 max_entries: Ok(value.max_entries),
                 max_manifest_bytes: Ok(value.max_manifest_bytes),
                 relative_roots: Ok(value.relative_roots),
                 root_path: Ok(value.root_path),
                 scan_id: Ok(value.scan_id),
+                scan_mounts: Ok(value.scan_mounts),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct LibraryScanTaskScanMountsItem {
+        destination: ::std::result::Result<
+            super::LibraryScanTaskScanMountsItemDestination,
+            ::std::string::String,
+        >,
+        source: ::std::result::Result<
+            super::LibraryScanTaskScanMountsItemSource,
+            ::std::string::String,
+        >,
+    }
+    impl ::std::default::Default for LibraryScanTaskScanMountsItem {
+        fn default() -> Self {
+            Self {
+                destination: Err("no value supplied for destination".to_string()),
+                source: Err("no value supplied for source".to_string()),
+            }
+        }
+    }
+    impl LibraryScanTaskScanMountsItem {
+        pub fn destination<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::LibraryScanTaskScanMountsItemDestination>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.destination = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for destination: {e}"));
+            self
+        }
+        pub fn source<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::LibraryScanTaskScanMountsItemSource>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.source = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for source: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<LibraryScanTaskScanMountsItem>
+        for super::LibraryScanTaskScanMountsItem
+    {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: LibraryScanTaskScanMountsItem,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                destination: value.destination?,
+                source: value.source?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::LibraryScanTaskScanMountsItem> for LibraryScanTaskScanMountsItem {
+        fn from(value: super::LibraryScanTaskScanMountsItem) -> Self {
+            Self {
+                destination: Ok(value.destination),
+                source: Ok(value.source),
             }
         }
     }
@@ -76962,6 +77373,10 @@ pub mod builder {
             ::std::option::Option<::std::num::NonZeroU64>,
             ::std::string::String,
         >,
+        assign_timeout_s: ::std::result::Result<
+            ::std::option::Option<::std::num::NonZeroU64>,
+            ::std::string::String,
+        >,
         reveal_cap_s: ::std::result::Result<
             ::std::option::Option<::std::num::NonZeroU64>,
             ::std::string::String,
@@ -76973,6 +77388,7 @@ pub mod builder {
         fn default() -> Self {
             Self {
                 app_boot_timeout_s: Err("no value supplied for app_boot_timeout_s".to_string()),
+                assign_timeout_s: Ok(Default::default()),
                 reveal_cap_s: Err("no value supplied for reveal_cap_s".to_string()),
                 start_timeout_s: Err("no value supplied for start_timeout_s".to_string()),
                 swap_ready_timeout_s: Err("no value supplied for swap_ready_timeout_s".to_string()),
@@ -76988,6 +77404,16 @@ pub mod builder {
             self.app_boot_timeout_s = value.try_into().map_err(|e| {
                 format!("error converting supplied value for app_boot_timeout_s: {e}")
             });
+            self
+        }
+        pub fn assign_timeout_s<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::num::NonZeroU64>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.assign_timeout_s = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for assign_timeout_s: {e}"));
             self
         }
         pub fn reveal_cap_s<T>(mut self, value: T) -> Self
@@ -77028,6 +77454,7 @@ pub mod builder {
         ) -> ::std::result::Result<Self, super::error::ConversionError> {
             Ok(Self {
                 app_boot_timeout_s: value.app_boot_timeout_s?,
+                assign_timeout_s: value.assign_timeout_s?,
                 reveal_cap_s: value.reveal_cap_s?,
                 start_timeout_s: value.start_timeout_s?,
                 swap_ready_timeout_s: value.swap_ready_timeout_s?,
@@ -77038,6 +77465,7 @@ pub mod builder {
         fn from(value: super::SessionBudgets) -> Self {
             Self {
                 app_boot_timeout_s: Ok(value.app_boot_timeout_s),
+                assign_timeout_s: Ok(value.assign_timeout_s),
                 reveal_cap_s: Ok(value.reveal_cap_s),
                 start_timeout_s: Ok(value.start_timeout_s),
                 swap_ready_timeout_s: Ok(value.swap_ready_timeout_s),
