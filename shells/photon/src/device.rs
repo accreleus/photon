@@ -99,8 +99,7 @@ impl Decoders {
                 measured,
                 Vec::new(),
                 (probe.0)(HardwareProbe::MAX_CLAIMED_HEIGHT),
-            )
-            .with_render_path("gstreamer+nvcodec-or-va+wl_subsurface-dmabuf");
+            );
         }
         // The browser page reports this on the device row its shared token is bound to, so the
         // server plans its launches from what this page plays: a web client's report, not the

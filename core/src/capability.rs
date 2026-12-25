@@ -49,7 +49,11 @@ pub const RENDER_PATH_MACOS: &str = if cfg!(feature = "gstreamer-macos") {
 };
 
 /// The receive/decode/present path the Linux client implements, reported in `metrics.render_path`.
-pub const RENDER_PATH_LINUX: &str = "gstreamer+nvcodec-or-va+gtk4paintablesink";
+///
+/// The Linux GPUI shell presents VA-API decoded dmabufs directly onto a Wayland subsurface
+/// (`zwp_linux_dmabuf_v1`; `nvcodec` cannot export dmabufs so the Wayland tail takes only VA).
+/// `gtk4paintablesink` remains in the GStreamer adapter solely as a headless/fallback tail.
+pub const RENDER_PATH_LINUX: &str = "gstreamer+va+wl_subsurface-dmabuf";
 
 /// Which codecs this machine can decode **in hardware**, as observed from the media engine's own
 /// element registry rather than assumed from the platform.
@@ -737,14 +741,14 @@ impl Capabilities {
         self
     }
 
-    /// Build the report for the Linux GStreamer + GTK4 client.
+    /// Build the report for the Linux GStreamer client (Wayland dmabuf subsurface + VA-API decode).
     ///
     /// Unlike the macOS constructor, the decode matrix is not a constant: on Linux "can this
     /// machine decode H.265?" is answered by which hardware decoder plugin registered, which
     /// depends on the GPU, the driver, and — inside a container — whether the driver volume was
     /// mounted. `hardware` carries that observation in from the engine
-    /// (`media_gstreamer::linux::hardware_decode_support`), so the report describes the process
-    /// that is running rather than the platform it was compiled for.
+    /// (`media_gstreamer::linux::wayland_hardware_decode_support`), so the report describes the
+    /// process that is running rather than the platform it was compiled for.
     ///
     /// A codec with no hardware decoder is reported as unsupported outright. There is no
     /// software entry, because the client will not build a software decode branch for a certified

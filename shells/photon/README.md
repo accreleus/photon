@@ -197,9 +197,8 @@ stable identity do not have any of this. The `PHOTON_DEV_*` sign-in touches no s
   redirect them, and cannot delete them either: editing the address back makes them usable
   again, until a sign-in the person types is kept at the new address, which deletes the old
   address's records.
-- **No address edit screen.** `Storage::change_address` (the Swift `ServerAddressChange` rule)
-  exists in core but this shell does not call it yet; the origin binding above covers an address
-  that changes underneath it.
+- **No address edit screen.** The Swift `ServerAddressChange` rule is not ported (its unused
+  core port was removed); the origin binding above covers an address that changes underneath it.
 - **No migration from the Swift app.** Its servers, sign-ins and device key are not read or moved;
   this app has its own services and registers as its own device. Migrating them is a later
   decision.
@@ -305,7 +304,7 @@ items the app created are refused to it (-25244), left and reported.
 - `game_input.rs`: one core `InputRouter` per player over its `InputSink`, plus the pointer
   lock and redraws the capture state calls for. Every path that replaces or retires a runtime
   (opening a saved server, connecting, Change server, quit) detaches it first, unlocking the
-  pointer and stopping the pad poll, before the runtime is taken (`retiring::retire_live`); the
+  pointer and stopping the pad poll, before the runtime is taken (`retiring::retire_with`); the
   next runtime gets a fresh one. Sign-out and removing a server retire no runtime.
 - `macos_input.rs`: an `NSEvent` local monitor (keys by `keyCode`, `flagsChanged`, `deltaX/Y`,
   `buttonNumber`, `scrollingDelta*`), because GPUI's events carry no hardware keycode, no

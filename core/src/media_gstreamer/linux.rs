@@ -18,26 +18,12 @@
 //!     through `zwp_linux_dmabuf_v1` on GStreamer's streaming thread
 //!     ([`super::wayland_present`]), with `wp_presentation` feedback as the scanout series. Zero
 //!     copies, and a decoder format the compositor does not take fails the session by name;
-//!   - otherwise (the GTK shell, or `Headless`) `gtk4paintablesink`, which imports
+//!   - otherwise (`Headless`, or a non-Wayland-target handle) `gtk4paintablesink`, which imports
 //!     `memory:DMABuf` or `memory:GLMemory` buffers straight into a `GdkPaintable`. A frame that
 //!     arrives in system memory instead is counted as a full-frame CPU copy, because that is
 //!     exactly what the sink then has to do with it. The element is required only by this tail.
 //! * **Audio.** PipeWire where it is present, PulseAudio otherwise, for both the host→client sink
 //!   and the client→host microphone source.
-//!
-//! ## How the GTK shell gets the picture
-//!
-//! (The GPUI shell's picture needs nothing of this: the engine presents into the surface it was
-//! given.) Photon's core does not depend on GTK. What it publishes is the **sink element**
-//! ([`set_video_sink_observer`], [`video_sink`]); the shell reads the sink's `paintable` property
-//! itself, on the GTK main thread, and hands the result to a `gtk::Picture`.
-//!
-//! The element rather than the paintable, because a `GdkPaintable` is a plain `GObject` and
-//! glib-rs correctly marks those `!Send`: handing one to a callback that runs on the GStreamer
-//! streaming thread would be asking the shell to move a GTK object between threads, which is the
-//! one thing GTK does not allow. `gst::Element` *is* `Send + Sync` — GStreamer objects are
-//! thread-safe by construction — so the element crosses safely and the paintable is only ever
-//! touched where it may be. Decoded frames never cross this boundary at all.
 
 use crate::timing::Instant;
 use std::sync::atomic::AtomicU64;
@@ -178,22 +164,15 @@ pub(crate) fn runtime_summary() -> String {
 
 /// Where the scanout cadence series is read from, for the playout-health diagnostic.
 ///
-/// `gtk4paintablesink` reports no presented-frame callback of its own, so the reading comes from
-/// the widget the shell draws the paintable into: `GdkFrameTimings::presentation_time` is the
-/// compositor's own answer to "when was this on the glass", which is what
-/// `CAMetalDrawable.presentedTime` is on Apple. See [`record_frame_presentation`].
-///
-/// A compositor that reports no presentation time leaves the series empty and the submit fallback
-/// live, and the diagnostic then says `submit-fallback` — this string names where the series would
-/// have come from, not a claim that one exists.
-///
 /// The Wayland tail reads it from `wp_presentation_feedback.presented` on its own subsurface,
-/// the compositor's answer for the commit that carried each frame.
+/// the compositor's answer for the commit that carried each frame. The `gtk4paintablesink`
+/// fallback reports no presented-frame callback of its own, so its cadence stays on the submit
+/// fallback.
 pub(crate) fn scanout_series_source() -> &'static str {
     if wayland_tail_active() {
         "wp_presentation_feedback.presented on the video subsurface; compositor-reported scanout"
     } else {
-        "GdkFrameTimings.presentation_time; compositor-reported scanout"
+        "gtk4paintablesink; submit fallback"
     }
 }
 
@@ -1159,11 +1138,8 @@ impl PresentPacer {
         );
     }
 
-    /// The pipeline's own state change is the teardown; the one thing left to do here is stop the
-    /// shell's frame clock feeding a finished session's playout health (#173). GTK's clock keeps
-    /// ticking as long as the window is mapped, and it has no idea a session ended.
+    /// Close the Wayland presenter (if active) when the pipeline stops.
     pub(crate) fn stop(&self) {
-        retire_present_health();
         if let Some(shared) = &self.shared {
             let presenter = shared
                 .presenter
@@ -1220,7 +1196,6 @@ where
     drop(sink);
     drop(fatal_tx);
     drop(telemetry);
-    publish_present_health(&present_health);
     Ok(PresentPath {
         pacer: PresentPacer {
             shared: Some(Arc::new(TailShared {
@@ -1238,157 +1213,6 @@ where
         native_surface_supported: true,
         worker: None,
     })
-}
-
-/// The shell's hook for the video sink a session renders through.
-///
-/// Called on a GStreamer thread, once per session. Read the `paintable` property from the element
-/// on the **GTK main thread** — that property is a `GdkPaintable`, and GTK objects may only be
-/// touched there. The usual shape is: forward the element to the main context, then read.
-type VideoSinkObserver = Box<dyn Fn(gst::Element) + Send + Sync>;
-
-static VIDEO_SINK_OBSERVER: Mutex<Option<VideoSinkObserver>> = Mutex::new(None);
-
-/// The current session's video sink, or `None` before a video branch has been attached.
-///
-/// A shell that missed the observer callback — it registered late, or its main loop was not
-/// running yet — can ask for the sink directly rather than wait for a notification that has
-/// already been delivered.
-static VIDEO_SINK: Mutex<Option<gst::Element>> = Mutex::new(None);
-
-/// Register the callback that is told when a session's video sink exists.
-pub fn set_video_sink_observer(observer: VideoSinkObserver) {
-    if let Ok(mut slot) = VIDEO_SINK_OBSERVER.lock() {
-        *slot = Some(observer);
-    }
-}
-
-/// Forget the registered callback. Call it before dropping whatever the callback captured.
-pub fn clear_video_sink_observer() {
-    if let Ok(mut slot) = VIDEO_SINK_OBSERVER.lock() {
-        *slot = None;
-    }
-}
-
-/// The video sink the current session renders through, if a video branch has been attached.
-pub fn video_sink() -> Option<gst::Element> {
-    VIDEO_SINK.lock().ok().and_then(|slot| slot.clone())
-}
-
-/// The current session's present-health sink, or `None` when no video branch is running.
-///
-/// A separate handle from the one the tail holds, because the two are written from different
-/// threads: the tail's lives on the GStreamer streaming thread, this one is read on the shell's
-/// GTK main thread. Cleared when the pipeline stops, so a frame clock that keeps ticking between
-/// sessions — GTK's does — cannot pour intervals into a finished session's window.
-static PRESENT_HEALTH: Mutex<Option<PresentHealth>> = Mutex::new(None);
-
-/// The last frame the shell reported a usable presentation time for: `(frame counter, µs)`.
-static LAST_PRESENTED_FRAME: Mutex<Option<(i64, i64)>> = Mutex::new(None);
-
-/// Take one completed GTK frame's presentation timing from the shell (#173).
-///
-/// `frame_counter` and `presentation_time_us` are `GdkFrameTimings::frame_counter` and
-/// `GdkFrameTimings::presentation_time` for a frame whose timings are **complete**. The shell
-/// reads them; every rule about what they mean is here, because the shell is not where policy
-/// lives and because these three rules are the whole difficulty:
-///
-/// **Zero is not a time.** `presentation_time` is 0 whenever the compositor reported none — the
-/// Wayland presentation-time protocol is optional and X11 backends generally have nothing. A zero
-/// does not merely get skipped, it *breaks the chain*: the next usable reading must not be
-/// differenced against a stale one across an unknown gap. This is the same guard the Apple
-/// observer applies to a skipped drawable, for the same reason.
-///
-/// **Only consecutive frames make an interval.** GDK keeps a short history and the shell sweeps
-/// it, so a shell that falls behind, or a frame whose timings never completed, leaves a hole.
-/// Differencing across a hole would manufacture an interval two or three frames wide, and the
-/// freeze rule would read it as a stall. A non-consecutive counter therefore re-anchors instead.
-///
-/// **Nothing is recorded until the shell reports.** No shell, no widget, or a window that is
-/// hidden or unmapped means no frame clock and no readings, and the submit fallback stays live —
-/// which is correct: an unmapped window presents nothing, and its cadence is not a presentation
-/// cadence.
-///
-/// The first usable interval latches the scanout series permanently, exactly as a first
-/// `CAMetalDrawable.presentedTime` does on Apple; see [`PresentHealth`].
-pub fn record_frame_presentation(frame_counter: i64, presentation_time_us: i64) {
-    let interval_ms = {
-        let Ok(mut last) = LAST_PRESENTED_FRAME.lock() else {
-            return;
-        };
-        presentation_interval_ms(&mut last, frame_counter, presentation_time_us)
-    };
-    let Some(interval_ms) = interval_ms else {
-        return;
-    };
-    // Taken after the chain lock is released: the two are independent, and holding both would put
-    // the GTK main thread behind whatever the streaming thread is doing to present health.
-    if let Ok(health) = PRESENT_HEALTH.lock() {
-        if let Some(health) = health.as_ref() {
-            health.record_scanout_interval(interval_ms);
-        }
-    }
-}
-
-/// The interval one reported frame contributes, and the chain update that goes with it.
-///
-/// Separated from the statics so the three rules in [`record_frame_presentation`]'s docs can be
-/// tested as rules rather than through a global the whole process shares. `last` is the chain
-/// state; the return is the interval to record, if this frame produced one.
-fn presentation_interval_ms(
-    last: &mut Option<(i64, i64)>,
-    frame_counter: i64,
-    presentation_time_us: i64,
-) -> Option<f64> {
-    if presentation_time_us <= 0 {
-        *last = None;
-        return None;
-    }
-    let interval_ms = last.and_then(|(previous_counter, previous_us)| {
-        (frame_counter == previous_counter.saturating_add(1))
-            .then(|| (presentation_time_us - previous_us) as f64 / 1000.0)
-            .filter(|interval| *interval > 0.0)
-    });
-    *last = Some((frame_counter, presentation_time_us));
-    interval_ms
-}
-
-/// Publish the session's present health for [`record_frame_presentation`] to feed.
-fn publish_present_health(health: &PresentHealth) {
-    if let Ok(mut slot) = PRESENT_HEALTH.lock() {
-        *slot = Some(health.clone());
-    }
-    if let Ok(mut last) = LAST_PRESENTED_FRAME.lock() {
-        // A new session starts a new chain: the previous session's last presentation time is not
-        // one end of an interval in this one.
-        *last = None;
-    }
-}
-
-/// Stop feeding present health. Called when the pipeline stops.
-fn retire_present_health() {
-    if let Ok(mut slot) = PRESENT_HEALTH.lock() {
-        *slot = None;
-    }
-    if let Ok(mut last) = LAST_PRESENTED_FRAME.lock() {
-        *last = None;
-    }
-}
-
-fn publish_video_sink(sink: &gst::Element) {
-    if let Ok(mut slot) = VIDEO_SINK.lock() {
-        *slot = Some(sink.clone());
-    }
-    match VIDEO_SINK_OBSERVER.lock() {
-        Ok(slot) => match slot.as_ref() {
-            Some(observer) => observer(sink.clone()),
-            None => crate::log_line!(
-                "photon-gstreamer: no video sink observer registered; the decoded video has \
-                 nowhere to be displayed"
-            ),
-        },
-        Err(_) => crate::log_line!("photon-gstreamer: video sink observer lock is poisoned"),
-    }
 }
 
 /// The per-frame books both tails close, from the same neutral counters: frames taken delivery
@@ -1716,7 +1540,6 @@ fn attach_paintable_tail(books: FrameBooks) -> anyhow::Result<Vec<gst::Element>>
         // the audio sink's latency. For interactive streaming the lower video latency wins.
         .property("sync", video_sink_sync())
         .build()?;
-    publish_video_sink(&sink);
 
     let sink_pad = sink
         .static_pad("sink")
@@ -2108,12 +1931,10 @@ pub(crate) fn observed_presentation_path(surface: NativeSurfaceKind) -> String {
 /// Attach the engine to a Linux presentation surface.
 ///
 /// A `Wayland` surface whose handle resolves to the GPUI shell's
-/// [`WaylandSurfaceTarget`] gets the Wayland tail. Any other `Wayland` handle (the GTK shell's
-/// `GdkSurface*`, which the engine never dereferences) and `Headless` get `gtk4paintablesink`,
-/// whose target is the `GdkPaintable` the engine publishes through [`set_video_sink_observer`];
-/// `Headless` is accepted for the same reason the Apple adapter accepts it — so the conformance
-/// harness can drive a full session with nothing on screen. That tail's element is checked here,
-/// not at init, so the GPUI shell needs no GTK plugin.
+/// [`WaylandSurfaceTarget`] gets the Wayland tail. Any other `Wayland` handle and `Headless` get
+/// `gtk4paintablesink` as a fallback; `Headless` is accepted for the same reason the Apple adapter
+/// accepts it — so the conformance harness can drive a full session with nothing on screen. That
+/// tail's element is checked here, not at init, so the GPUI shell needs no GTK plugin.
 pub(crate) fn start_session(
     connect_url: String,
     surface: crate::media_candidate::NativeSurface,
@@ -2796,124 +2617,5 @@ mod tests {
         );
         let empty = gst::Structure::builder("properties").build();
         assert_eq!(audio_device_uid(&empty), None);
-    }
-
-    // --- #173: the frame clock as a scanout series ---------------------------------------------
-
-    /// The ordinary case: consecutive frames with real presentation times make real intervals.
-    #[test]
-    fn consecutive_frames_make_an_interval_from_their_presentation_times() {
-        let mut last = None;
-        // The first frame has nothing to be differenced against.
-        assert_eq!(presentation_interval_ms(&mut last, 10, 1_000_000), None);
-        // 60 Hz: 16_667 µs later.
-        let interval = presentation_interval_ms(&mut last, 11, 1_016_667).expect("an interval");
-        assert!(
-            (interval - 16.667).abs() < 0.001,
-            "the interval is the difference of the two presentation times: {interval}"
-        );
-    }
-
-    /// A compositor that reports nothing must not have its zero read as a timestamp — and must not
-    /// leave a stale reading behind for the next real one to be differenced against.
-    ///
-    /// The second assertion is the one that matters. Skipping the zero alone would compute the
-    /// interval from frame 10 to frame 12 as though nothing had happened in between, and on a
-    /// backend that reports intermittently that difference is not an inter-frame interval at all.
-    #[test]
-    fn an_unreported_presentation_time_breaks_the_chain_rather_than_being_differenced() {
-        let mut last = None;
-        assert_eq!(presentation_interval_ms(&mut last, 10, 1_000_000), None);
-        assert_eq!(
-            presentation_interval_ms(&mut last, 11, 0),
-            None,
-            "zero is 'the compositor reported none', not a time"
-        );
-        assert_eq!(last, None, "and it must not leave an anchor behind");
-        assert_eq!(
-            presentation_interval_ms(&mut last, 12, 1_033_334),
-            None,
-            "the frame after a gap re-anchors; it does not span it"
-        );
-        // The chain is running again from frame 12.
-        assert!(presentation_interval_ms(&mut last, 13, 1_050_001).is_some());
-    }
-
-    /// A hole in the shell's sweep — a frame whose timings never completed, or a sweep that fell
-    /// behind GDK's short history — must not be differenced across.
-    ///
-    /// Without this the freeze rule would see a two- or three-frame span as a stall and re-inflate
-    /// the receive buffer on a link where nothing went wrong.
-    #[test]
-    fn a_skipped_frame_counter_re_anchors_instead_of_manufacturing_a_long_interval() {
-        let mut last = None;
-        assert_eq!(presentation_interval_ms(&mut last, 10, 1_000_000), None);
-        assert_eq!(
-            presentation_interval_ms(&mut last, 14, 1_066_668),
-            None,
-            "four counters on is not one interval"
-        );
-        assert_eq!(last, Some((14, 1_066_668)), "but it is the new anchor");
-    }
-
-    /// A real stall *is* an interval, and a long one. The frame clock idles when nothing repaints,
-    /// so the frame after a stall is still the next counter and its presentation time is the far
-    /// side of the gap — which is exactly what the freeze rule needs to see.
-    #[test]
-    fn a_stall_between_two_consecutive_frames_is_reported_at_its_full_length() {
-        let mut last = None;
-        presentation_interval_ms(&mut last, 10, 1_000_000);
-        let interval = presentation_interval_ms(&mut last, 11, 1_500_000).expect("an interval");
-        assert!(
-            (interval - 500.0).abs() < 0.001,
-            "a half-second gap must arrive as 500 ms, not be clamped or split: {interval}"
-        );
-    }
-
-    /// Time that does not move forward is not an interval. `presentation_time` is monotonic in
-    /// practice; a backend that repeats or rewinds one must not produce a zero or negative sample
-    /// for a standard deviation to be taken over.
-    #[test]
-    fn a_presentation_time_that_does_not_advance_yields_nothing() {
-        let mut last = None;
-        presentation_interval_ms(&mut last, 10, 1_000_000);
-        assert_eq!(presentation_interval_ms(&mut last, 11, 1_000_000), None);
-        let mut last = Some((10, 1_000_000));
-        assert_eq!(presentation_interval_ms(&mut last, 11, 999_000), None);
-    }
-
-    /// The wiring, end to end: a published present health latches the scanout series off frame
-    /// clock readings alone, and retiring it stops the readings landing anywhere.
-    ///
-    /// This is the assertion #173 is actually about — before it, `PresentSeries::Scanout` was
-    /// unreachable on Linux and the controller only ever saw the submit fallback.
-    #[test]
-    fn frame_clock_readings_latch_the_scanout_series_and_stop_at_teardown() {
-        let health = PresentHealth::default();
-        assert_eq!(health.series(), PresentSeries::None);
-
-        publish_present_health(&health);
-        record_frame_presentation(1, 1_000_000);
-        assert_eq!(
-            health.series(),
-            PresentSeries::None,
-            "one frame is an anchor, not an interval"
-        );
-        record_frame_presentation(2, 1_016_667);
-        assert_eq!(
-            health.series(),
-            PresentSeries::Scanout,
-            "the Linux client now has a presentation cadence (#173)"
-        );
-
-        retire_present_health();
-        // The clock keeps ticking after the session ends; nothing may reach the retired health.
-        record_frame_presentation(3, 1_033_334);
-        record_frame_presentation(4, 1_050_001);
-        let sample = health.drain();
-        assert_eq!(
-            sample.present_sigma_ms, None,
-            "two intervals is one sigma at most, and the post-teardown pair must not be in it"
-        );
     }
 }

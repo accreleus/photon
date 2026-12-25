@@ -6,30 +6,16 @@
 //! frame. So a retired runtime is reaped only when its worker has finished **and** nothing else
 //! holds it; only then may the layer go.
 //!
-//! Retiring starts with the runtime's game input ([`retire_live`]): it is detached, and the pointer
+//! Retiring starts with the runtime's game input ([`retire_with`]): it is detached, and the pointer
 //! unlocked, before the runtime is taken from the view.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use quasar_client_core::input_capture::InputTarget;
-
-use crate::game_input::InputSlot;
-
-/// Retire the live runtime, game input first: the slot is detached (the pointer unlocked, the
-/// input path to that runtime's engine dropped) before the runtime is taken, so the cursor is
-/// given back and no input reaches an engine being torn down or the runtime installed next. The
-/// input goes even when no runtime is live. Then `park` gets the runtime, if there was one.
-pub fn retire_live<R: ?Sized, T: InputTarget>(
-    input: &InputSlot<T>,
-    live: &RefCell<Option<Rc<R>>>,
-    park: impl FnOnce(Rc<R>),
-) {
-    retire_with(|| input.detach(), live, park);
-}
-
-/// [`retire_live`] for game input the caller reaches some other way (the app model's platform
-/// input): `detach` runs first, then the runtime is taken and parked.
+/// Retire the live runtime, game input first: `detach` runs first (unlocking the pointer and
+/// dropping the input path to that runtime's engine) before the runtime is taken and parked, so
+/// the cursor is given back and no input reaches an engine being torn down or the runtime
+/// installed next. `detach` runs even when no runtime is live.
 pub fn retire_with<R: ?Sized>(
     detach: impl FnOnce(),
     live: &RefCell<Option<Rc<R>>>,

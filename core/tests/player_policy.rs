@@ -587,13 +587,6 @@ impl ControlPlane for FakeControl {
         Ok(())
     }
 
-    fn set_credential_transport(
-        &mut self,
-        _transport: quasar_client_core::control::CredentialTransport,
-    ) {
-        // A scripted fake: there is no base URL and nothing reaches a wire.
-    }
-
     fn set_request_limit(&mut self, limit: Option<Duration>) {
         *self.request_limit.lock().unwrap() = limit;
         self.request_limits.lock().unwrap().push(limit);
@@ -1505,17 +1498,30 @@ fn a_missing_device_key_skips_the_capability_report_without_a_problem() {
 
 #[test]
 fn a_skipped_capability_report_still_records_the_decode_floor() {
-    let mut reference = Rig::signed_in(FakeControl::new());
-    reference
-        .player
-        .dispatch(PlayerAction::ReportCapabilities(Box::new(capabilities())));
-    let mut rig = Rig::signed_in(FakeControl::new().without_device_key());
-    rig.player
-        .dispatch(PlayerAction::ReportCapabilities(Box::new(capabilities())));
+    // The floor lives on the player (`set_decoders`), whether or not the server heard the
+    // report: profile eligibility resolved from it is the same with and without a device key.
+    // A risky ladder is eligible only once a decoder is confirmed for one of its rungs (see
+    // `a_risky_ladder_is_resolved_against_capabilities_that_arrive_after_the_profiles`).
+    fn profiles_after_report(mut control: FakeControl, report: bool) -> ProfilesState {
+        control.profiles_reply = Some(Ok(vec![risky_av1_topped_ladder()]));
+        let mut rig = Rig::signed_in(control);
+        rig.player.dispatch(PlayerAction::LoadProfiles);
+        if report {
+            rig.player
+                .dispatch(PlayerAction::ReportCapabilities(Box::new(capabilities())));
+        }
+        rig.player.state().profiles.clone()
+    }
+    let reference = profiles_after_report(FakeControl::new(), true);
+    let keyless = profiles_after_report(FakeControl::new().without_device_key(), true);
+    let unreported = profiles_after_report(FakeControl::new().without_device_key(), false);
     assert_eq!(
-        rig.player.supported_launch_height(None),
-        reference.player.supported_launch_height(None),
+        keyless, reference,
         "the floor comes from what the device decodes, not from whether the server heard it"
+    );
+    assert_ne!(
+        keyless, unreported,
+        "the report changed eligibility, so the comparison above is not vacuous"
     );
 }
 
@@ -1700,26 +1706,6 @@ fn a_report_that_did_not_store_is_posted_before_the_launch_options_load() {
     );
 }
 
-/// `UseCachedCapabilities` says an earlier run posted the report, perhaps an older build without
-/// the WebTransport claims. It is posted once (with its cached network figures, as the server
-/// replaces what it stores) before the launch options load, so they are answered from this
-/// build's claims.
-#[test]
-fn cached_capabilities_are_posted_once_before_the_launch_options_load() {
-    let mut rig = Rig::signed_in(FakeControl::new());
-    rig.player
-        .dispatch(PlayerAction::UseCachedCapabilities(Box::new(
-            measured_capabilities(),
-        )));
-    assert_eq!(rig.control.lock().unwrap().capability_reports, 0);
-    rig.player.dispatch(PlayerAction::LoadProfiles);
-    rig.player.dispatch(PlayerAction::LoadProfiles);
-    let log = rig.control.lock().unwrap();
-    assert_eq!(log.capability_reports, 1);
-    assert_eq!(log.profiles_answered_against, [1, 1]);
-    assert_eq!(log.last_capabilities.as_ref().unwrap()["rtt_ms"], 6);
-}
-
 /// The advisory report `POST` runs ahead of the profiles `GET`; against a server that never
 /// answers it must be bounded, so the options load is not held for the transport's whole timeout.
 #[test]
@@ -1729,13 +1715,17 @@ fn a_hung_report_post_does_not_hold_the_launch_options_past_its_bound() {
     let wait = Arc::clone(&control.report_wait);
     let limits = Arc::clone(&control.request_limits);
     let mut rig = Rig::signed_in(control);
+    rig.tick(1_000);
     rig.player
-        .dispatch(PlayerAction::UseCachedCapabilities(Box::new(
+        .dispatch(PlayerAction::ReportCapabilities(Box::new(
             measured_capabilities(),
         )));
+    *wait.lock().unwrap() = Duration::ZERO;
+    // Advance past the failed-report retry cool-down so `LoadProfiles` retries the unstored report.
+    rig.tick(120_000);
     rig.player.dispatch(PlayerAction::LoadProfiles);
     assert!(
-        *wait.lock().unwrap() <= Duration::from_secs(5),
+        *wait.lock().unwrap() > Duration::ZERO && *wait.lock().unwrap() <= Duration::from_secs(5),
         "the POST waited {:?}",
         wait.lock().unwrap()
     );
@@ -4469,7 +4459,7 @@ fn losing_focus_releases_every_held_key_button_and_pad() {
     }
 
     let before = rig.media.log.lock().unwrap().sent_input().len();
-    rig.player.dispatch(PlayerAction::FocusLost);
+    rig.player.capture_sink().handle(CaptureEvent::FocusLost);
     let sent = rig.media.log.lock().unwrap().sent_input();
     let burst = &sent[before..];
 
@@ -4501,7 +4491,7 @@ fn losing_focus_releases_every_held_key_button_and_pad() {
 
     // The burst is one-shot: a second focus loss with nothing held sends nothing.
     let after_burst = rig.media.log.lock().unwrap().sent_input().len();
-    rig.player.dispatch(PlayerAction::FocusLost);
+    rig.player.capture_sink().handle(CaptureEvent::FocusLost);
     assert_eq!(
         rig.media.log.lock().unwrap().sent_input().len(),
         after_burst
@@ -4549,7 +4539,7 @@ fn right_and_middle_mouse_buttons_round_trip_and_release_on_focus_lost() {
     );
 
     let before = rig.media.log.lock().unwrap().sent_input().len();
-    rig.player.dispatch(PlayerAction::FocusLost);
+    rig.player.capture_sink().handle(CaptureEvent::FocusLost);
     let sent = rig.media.log.lock().unwrap().sent_input();
     let burst = &sent[before..];
 
@@ -4990,7 +4980,6 @@ fn an_idle_pad_that_cannot_be_zeroed_raises_no_problem() {
         .expect("input send");
 
     *rig.media.fail_input.lock().unwrap() = true;
-    rig.player.dispatch(PlayerAction::FocusLost);
     rig.player.capture_sink().handle(CaptureEvent::FocusLost);
     rig.tick(10);
 
@@ -5273,7 +5262,7 @@ fn a_failed_exit_burst_then_sign_out_drops_the_record_and_focus_loss_sends_nothi
     // What the exit itself reported is cleared, so what follows is measured on its own.
     rig.player.dispatch(PlayerAction::DismissProblem);
     let attempts = input_attempts(&rig);
-    rig.player.dispatch(PlayerAction::FocusLost);
+    rig.player.capture_sink().handle(CaptureEvent::FocusLost);
     rig.tick(4_000);
 
     assert_eq!(input_attempts(&rig), attempts, "nothing is sent");
@@ -5316,7 +5305,7 @@ fn a_sign_out_whose_revoke_fails_leaves_no_token_no_held_record_and_sends_no_bur
 
     // A key-up the shell routes afterwards finds nothing held and the gate closed.
     let _ = rig.player.input_sink().send(&w(false));
-    rig.player.dispatch(PlayerAction::FocusLost);
+    rig.player.capture_sink().handle(CaptureEvent::FocusLost);
     rig.tick(4_000);
     assert_eq!(input_attempts(&rig), attempts, "nothing is sent afterwards");
     assert!(held_is_empty(&rig));
@@ -5336,7 +5325,7 @@ fn a_launch_refused_before_an_id_keeps_its_problem_through_focus_loss() {
         "the launch never learned a session, and no earlier one is attachable"
     );
     let attempts = input_attempts(&rig);
-    rig.player.dispatch(PlayerAction::FocusLost);
+    rig.player.capture_sink().handle(CaptureEvent::FocusLost);
     rig.tick(4_000);
 
     assert_eq!(input_attempts(&rig), attempts, "nothing is sent");
@@ -5354,7 +5343,7 @@ fn a_failed_exit_burst_raises_nothing_on_focus_loss_back_in_the_library() {
     rig.player.dispatch(PlayerAction::DismissProblem);
 
     let attempts = input_attempts(&rig);
-    rig.player.dispatch(PlayerAction::FocusLost);
+    rig.player.capture_sink().handle(CaptureEvent::FocusLost);
     rig.tick(4_000);
 
     assert_eq!(
@@ -5378,7 +5367,8 @@ fn focus_loss_while_playing_raises_the_held_keys_problem_when_the_burst_fails() 
     *rig.media.fail_input.lock().unwrap() = true;
     let attempts = input_attempts(&rig);
 
-    rig.player.dispatch(PlayerAction::FocusLost);
+    rig.player.capture_sink().handle(CaptureEvent::FocusLost);
+    rig.tick(10);
 
     assert_eq!(rig.phase(), PlaybackPhase::Playing);
     assert_eq!(
@@ -5405,7 +5395,8 @@ fn a_failed_focus_loss_burst_does_not_replace_a_problem_already_shown() {
     *rig.media.fail_input.lock().unwrap() = true;
     let attempts = input_attempts(&rig);
 
-    rig.player.dispatch(PlayerAction::FocusLost);
+    rig.player.capture_sink().handle(CaptureEvent::FocusLost);
+    rig.tick(10);
 
     assert_eq!(
         input_attempts(&rig),
@@ -5441,7 +5432,8 @@ fn an_unsupported_transport_launch_drops_what_an_earlier_session_left_held() {
     assert_eq!(rig.player.input_sink().flow().releases, releases + 1);
 
     let attempts = input_attempts(&rig);
-    rig.player.dispatch(PlayerAction::FocusLost);
+    rig.player.capture_sink().handle(CaptureEvent::FocusLost);
+    rig.tick(10);
     assert_eq!(input_attempts(&rig), attempts, "nothing is sent");
     assert_eq!(rig.player.state().problem, Some(problem));
     assert!(rig.player.check_invariants().is_empty());
@@ -5463,7 +5455,8 @@ fn a_cancelled_launch_the_server_committed_drops_what_an_earlier_session_left_he
     assert_eq!(held_session(&rig), Some(next_session_id()));
 
     let attempts = input_attempts(&rig);
-    rig.player.dispatch(PlayerAction::FocusLost);
+    rig.player.capture_sink().handle(CaptureEvent::FocusLost);
+    rig.tick(10);
     assert_eq!(input_attempts(&rig), attempts, "nothing is sent");
     assert!(!shows_held_keys_problem(&rig));
     assert!(rig.player.check_invariants().is_empty());
@@ -5632,16 +5625,6 @@ fn analog_trigger_values_reach_the_engine_intact() {
     }
 }
 
-/// A control plane that can serve two launches, so a test can observe what the *second* one
-/// configures the engine with.
-fn twice_launchable_control() -> FakeControl {
-    running_control().with_launch(Ok(LaunchResult {
-        session: record(ServerSessionState::Running),
-        signaling: signaling(),
-        webtransport: None,
-    }))
-}
-
 // --- decode failures (#119) ------------------------------------------------------------------
 
 /// A codec this device cannot decode is attributed to the decode stage and offered no retry.
@@ -5737,82 +5720,6 @@ fn an_engine_that_never_builds_a_session_fails_the_launch_and_releases_it() {
         vec![session_id()],
         "the session the server created for this launch is released, not left running server-side \
          behind a client that gave up on it"
-    );
-}
-
-// --- transport trust (#102) ----------------------------------------------------------------
-
-/// Revoking a server's LAN acknowledgement must reach the engine, not just the control-plane
-/// transport.
-///
-/// The trust policy used to be frozen at `Player` construction, which made a revocation cosmetic
-/// on the signaling half: the shell stopped trusting the server for HTTP while the engine went on
-/// opening `ws://` sockets to it for the life of the runtime. This asserts the direction that
-/// matters — taking permission away — and that the engine is reconfigured so the change is
-/// actually carried, rather than merely stored.
-#[test]
-fn revoking_the_acknowledgement_makes_the_next_attach_refuse_unencrypted_signaling() {
-    let mut rig = Rig::signed_in(twice_launchable_control());
-    rig.player.update_trust(TrustPolicy {
-        pin: quasar_client_core::media_candidate::ServerPin::None,
-        allow_insecure_http: true,
-    });
-    rig.play();
-
-    let acknowledged = rig
-        .media
-        .log
-        .lock()
-        .unwrap()
-        .configured_trust
-        .last()
-        .expect("the launch configures the engine")
-        .clone();
-    assert!(
-        acknowledged.permits_scheme("ws").is_ok(),
-        "the acknowledged server may use unencrypted signaling"
-    );
-
-    // The player clears the acknowledgement — in the shell, the toggle in the server's settings.
-    rig.player.update_trust(TrustPolicy::default());
-    rig.player.dispatch(PlayerAction::Stop);
-    rig.play();
-
-    let revoked = rig
-        .media
-        .log
-        .lock()
-        .unwrap()
-        .configured_trust
-        .last()
-        .expect("the next launch reconfigures the engine")
-        .clone();
-    let refusal = revoked
-        .permits_scheme("ws")
-        .expect_err("a revoked acknowledgement must refuse ws://");
-    assert!(refusal.contains("unencrypted"), "{refusal}");
-    assert!(
-        revoked.permits_scheme("wss").is_ok(),
-        "revocation narrows to wss://, it does not break the server"
-    );
-}
-
-/// A policy that did not change must not churn the engine: `update_trust` is called on every
-/// settings write, and reconfiguring on each one would drop the media engine's setup for nothing.
-#[test]
-fn re_applying_the_same_trust_policy_does_not_reconfigure_the_engine() {
-    let mut rig = Rig::signed_in(twice_launchable_control());
-    rig.play();
-    let before = rig.media.log.lock().unwrap().configures;
-
-    rig.player.update_trust(TrustPolicy::default());
-    rig.player.dispatch(PlayerAction::Stop);
-    rig.play();
-
-    assert_eq!(
-        rig.media.log.lock().unwrap().configures,
-        before,
-        "an unchanged policy leaves the configured engine alone"
     );
 }
 
@@ -6809,16 +6716,6 @@ fn health_without_a_session_is_refused_rather_than_queued_forever() {
     assert!(rig.control.lock().unwrap().health_batches.is_empty());
 }
 
-#[test]
-fn a_measured_round_trip_reaches_the_snapshot() {
-    let mut rig = Rig::signed_in(running_control());
-    rig.play();
-    let state = rig.player.dispatch(PlayerAction::ObserveRoundTrip {
-        round_trip_ms: 23.5,
-    });
-    assert_eq!(state.round_trip_ms, Some(23.5));
-}
-
 // --- additive decoding -------------------------------------------------------------------------
 
 #[test]
@@ -6863,8 +6760,7 @@ fn a_dispatch_that_changes_something_publishes_exactly_one_new_revision() {
     for action in [
         PlayerAction::LoadLibrary { now_unix_ms: 0 },
         PlayerAction::LoadProfiles,
-        PlayerAction::ObserveRoundTrip { round_trip_ms: 7.0 },
-        PlayerAction::ObserveRoundTrip { round_trip_ms: 9.0 },
+        PlayerAction::LoadHighlights { now_unix_ms: 0 },
     ] {
         let state = rig.player.dispatch(action);
         assert_eq!(
@@ -6881,24 +6777,13 @@ fn a_dispatch_that_changes_nothing_publishes_no_new_revision() {
     let mut rig = Rig::signed_in(running_control());
     rig.player
         .dispatch(PlayerAction::LoadLibrary { now_unix_ms: 0 });
-    // Establish the round trip first, so the repeat below is genuinely a no-op rather than the
-    // first measurement arriving.
-    rig.player.dispatch(PlayerAction::ObserveRoundTrip {
-        round_trip_ms: 11.0,
-    });
     let settled = rig.player.state().revision;
 
-    // Nothing to dismiss, nothing held to release, the same round trip again, and a heartbeat
-    // with no session to advance. Each is a real thing a shell or runtime sends constantly.
+    // Nothing to dismiss, holding audio off when already off, and a heartbeat with no session to
+    // advance. Each is a real thing a shell or runtime sends constantly.
     for action in [
         PlayerAction::DismissProblem,
-        PlayerAction::FocusLost,
-        PlayerAction::ObserveRoundTrip {
-            round_trip_ms: 11.0,
-        },
-        PlayerAction::ObserveRoundTrip {
-            round_trip_ms: 11.0,
-        },
+        PlayerAction::HoldStreamAudio { held: false },
     ] {
         let label = format!("{action:?}");
         let state = rig.player.dispatch(action);
@@ -6917,9 +6802,7 @@ fn a_dispatch_that_changes_nothing_publishes_no_new_revision() {
     );
 
     // And the gate is not simply stuck: something that does change still moves it.
-    let state = rig.player.dispatch(PlayerAction::ObserveRoundTrip {
-        round_trip_ms: 12.5,
-    });
+    let state = rig.player.dispatch(PlayerAction::LoadProfiles);
     assert_eq!(
         state.revision,
         settled.wrapping_add(1),
@@ -7658,7 +7541,8 @@ fn a_release_burst_that_cannot_be_sent_stays_held_and_is_reported() {
     // The engine refuses input from here on.
     *rig.media.fail_input.lock().unwrap() = true;
     let before = rig.media.log.lock().unwrap().sent_input().len();
-    rig.player.dispatch(PlayerAction::FocusLost);
+    rig.player.capture_sink().handle(CaptureEvent::FocusLost);
+    rig.tick(10);
 
     assert_eq!(
         rig.media.log.lock().unwrap().sent_input().len(),
@@ -7676,7 +7560,7 @@ fn a_release_burst_that_cannot_be_sent_stays_held_and_is_reported() {
 
     // The set was retained, so the next attempt releases everything.
     *rig.media.fail_input.lock().unwrap() = false;
-    rig.player.dispatch(PlayerAction::FocusLost);
+    rig.player.capture_sink().handle(CaptureEvent::FocusLost);
     let sent = rig.media.log.lock().unwrap().sent_input();
     assert_eq!(
         &sent[before..],
@@ -8101,20 +7985,6 @@ fn an_unmeasured_stream_reports_absence_rather_than_zero() {
 }
 
 #[test]
-fn observed_round_trips_land_in_the_summary() {
-    let mut rig = Rig::signed_in(running_control());
-    rig.play();
-    rig.player.dispatch(PlayerAction::ObserveRoundTrip {
-        round_trip_ms: 10.0,
-    });
-    rig.player.dispatch(PlayerAction::ObserveRoundTrip {
-        round_trip_ms: 20.0,
-    });
-
-    assert_eq!(rig.stream_health().input_rtt_p50_ms, Some(15.0));
-}
-
-#[test]
 fn a_new_session_does_not_inherit_the_previous_stream_summary() {
     // Cadence belongs to the stream that produced it. Carrying it across would make a fresh
     // launch open showing the last session's percentiles.
@@ -8223,8 +8093,7 @@ fn a_new_session_posts_its_own_first_clock_estimate() {
 #[test]
 fn an_engine_measured_round_trip_needs_no_shell_action() {
     // The GStreamer engine runs `input.md`'s ping/pong itself and reports the round trip as a
-    // metric. A shell that never dispatches `ObserveRoundTrip` must still get a live Input row —
-    // that action stays for engines which cannot self-measure, not as a requirement.
+    // metric, so a shell gets a live Input row without dispatching anything.
     let mut rig = Rig::signed_in(running_control());
     rig.play();
     rig.media.emit_metrics(vec![
@@ -8249,32 +8118,6 @@ fn an_engine_measured_round_trip_needs_no_shell_action() {
         health.input_rtt_source,
         Some(quasar_client_core::stream_health::RttSource::Engine),
         "the engine's own measurement must be labelled as such"
-    );
-}
-
-#[test]
-fn an_engine_round_trip_supersedes_a_shell_observed_one() {
-    // Both present: the engine's is the transport's own number, the shell's also carries its
-    // dispatch latency. Showing the shell's while the engine has a better one would overstate the
-    // network by however slow the shell happened to be.
-    let mut rig = Rig::signed_in(running_control());
-    rig.play();
-    rig.player.dispatch(PlayerAction::ObserveRoundTrip {
-        round_trip_ms: 55.0,
-    });
-    rig.media.emit_metrics(vec![metric(
-        MetricName::InputRttMs,
-        MeasurementSource::CandidateInternal,
-        1,
-        9.0,
-    )]);
-    rig.tick(2_000);
-
-    let health = rig.stream_health();
-    assert_eq!(health.input_rtt_p50_ms, Some(9.0));
-    assert_eq!(
-        health.input_rtt_source,
-        Some(quasar_client_core::stream_health::RttSource::Engine)
     );
 }
 
@@ -10627,20 +10470,6 @@ fn a_healthy_session_holds_every_invariant_at_every_stage() {
     );
 }
 
-/// A panic that left the player consistent must not raise a problem (P92-11).
-///
-/// Crying wolf on every recovered panic would train a user to ignore the one that matters.
-#[test]
-fn recovering_a_sound_player_says_nothing() {
-    let mut rig = Rig::signed_in(running_control());
-    rig.play();
-    rig.player.recover_from_poison();
-    assert!(
-        rig.player.state().problem.is_none(),
-        "a sound player must not be told it is broken"
-    );
-}
-
 /// Signing out spends the pending release rather than dropping it.
 ///
 /// Sign-out revokes the very token a `DELETE` needs, so a release still owed at that moment can
@@ -10748,42 +10577,6 @@ fn a_terminal_session_absorbs_engine_progress_reported_behind_it() {
     rig.media.emit_playing();
     rig.tick(3_000);
     assert_eq!(rig.phase(), PlaybackPhase::Playing);
-}
-
-/// A non-finite round trip is refused at the boundary, and cannot wedge the revision gate.
-///
-/// NaN is never equal to itself, so one stored in `PlayerState` would make the settled-state
-/// comparison report a change on *every* subsequent dispatch — `revision` would move and the FFI
-/// layer would rebuild the whole projection on every heartbeat, for the life of the session. That
-/// is precisely the cost P92-4 exists to remove, reintroduced by one bad measurement.
-#[test]
-fn a_non_finite_round_trip_is_refused_and_does_not_wedge_the_revision_gate() {
-    let mut rig = Rig::signed_in(running_control());
-    rig.player.dispatch(PlayerAction::ObserveRoundTrip {
-        round_trip_ms: 11.0,
-    });
-    let settled = rig.player.state().revision;
-
-    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        let state = rig
-            .player
-            .dispatch(PlayerAction::ObserveRoundTrip { round_trip_ms: bad });
-        assert_eq!(
-            state.round_trip_ms,
-            Some(11.0),
-            "{bad} must not replace the last good measurement"
-        );
-        assert_eq!(
-            state.revision, settled,
-            "{bad} changed nothing and must not publish a new revision"
-        );
-    }
-
-    // The gate is still closed a dispatch later — the failure mode is that it never closes again.
-    for tick in 1..10u64 {
-        rig.tick(tick * 1_000);
-    }
-    assert_eq!(rig.player.state().revision, settled);
 }
 
 // --- #103: the wire packs, dispatched through the policy -------------------------------
@@ -11244,23 +11037,6 @@ fn background_signaling_never_masks_a_stopped_engine_or_terminal_close() {
 }
 
 #[test]
-fn fresh_cached_capabilities_register_the_codec_guard_without_reposting() {
-    let mut rig = Rig::signed_in(FakeControl::new());
-    rig.player.dispatch(PlayerAction::UseCachedCapabilities(
-        Box::new(capabilities()),
-    ));
-    assert_eq!(rig.control.lock().unwrap().capability_reports, 0);
-    assert!(rig.player.state().problem.is_none());
-    let mut signed_out = Rig::new(FakeControl::new());
-    signed_out
-        .player
-        .dispatch(PlayerAction::UseCachedCapabilities(
-            Box::new(capabilities()),
-        ));
-    assert_eq!(signed_out.problem_kind(), Some(ProblemKind::InvalidAction));
-}
-
-#[test]
 fn actual_decoder_codec_and_rung_evidence_survive_to_the_next_probe() {
     let mut control = running_control();
     // The response says H264. Deliberately report a different actual decoder codec.
@@ -11289,9 +11065,8 @@ fn actual_decoder_codec_and_rung_evidence_survive_to_the_next_probe() {
         samples[1].telemetry.codec_mime_type.as_deref(),
         Some("video/H265")
     );
-    rig.player.dispatch(PlayerAction::UseCachedCapabilities(
-        Box::new(capabilities()),
-    ));
+    rig.player
+        .dispatch(PlayerAction::ReportCapabilities(Box::new(capabilities())));
     let value = rig
         .control
         .lock()
@@ -11636,10 +11411,10 @@ fn a_risky_ladder_is_resolved_against_capabilities_that_arrive_after_the_profile
     };
     assert!(!profiles[0].eligible, "no confirmed decoder yet");
 
-    // A cached report sets the decode floor without re-fetching the list.
-    let state = rig.player.dispatch(PlayerAction::UseCachedCapabilities(
-        Box::new(capabilities()),
-    ));
+    // A report sets the decode floor and resolves the loaded list.
+    let state = rig
+        .player
+        .dispatch(PlayerAction::ReportCapabilities(Box::new(capabilities())));
     let ProfilesState::Ready(profiles) = state.profiles else {
         panic!("expected loaded profiles");
     };
@@ -11853,23 +11628,6 @@ fn a_refresh_only_repost_carries_no_stale_network_figures() {
     let log = rig.control.lock().unwrap();
     let sent = log.last_capabilities.as_ref().unwrap();
     assert!(sent["rtt_ms"].is_null() && sent["bandwidth_kbps"].is_null());
-}
-
-#[test]
-fn a_cached_report_of_unknown_age_is_re_posted_once_not_on_every_launch() {
-    // `UseCachedCapabilities` means an earlier run posted it; how long ago is unknown.
-    let mut rig = Rig::signed_in(FakeControl::new());
-    rig.tick(1_000);
-    rig.player.dispatch(PlayerAction::UseCachedCapabilities(
-        Box::new(capabilities()),
-    ));
-    assert_eq!(rig.control.lock().unwrap().capability_reports, 0);
-    rig.launch();
-    assert_eq!(rig.control.lock().unwrap().capability_reports, 1);
-    rig.player.dispatch(PlayerAction::Stop);
-    rig.tick(2_000);
-    rig.launch();
-    assert_eq!(rig.control.lock().unwrap().capability_reports, 1);
 }
 
 #[test]
@@ -12402,10 +12160,6 @@ mod launch_vocabulary {
         run_until_terminal(&mut rig);
         assert_eq!(rig.phase(), PlaybackPhase::Stopped);
         assert!(rig.player.state().problem.is_none(), "no error card");
-        assert_eq!(
-            rig.player.last_session_end(),
-            Some(SessionEndReason::GameExited)
-        );
         // The snapshot carries it too, so a shell can return to the library on it (ACC-129).
         assert_eq!(
             rig.player.state().session_end_reason,
@@ -12485,10 +12239,6 @@ mod launch_vocabulary {
         rig.play();
         run_until_terminal(&mut rig);
         assert_eq!(rig.phase(), PlaybackPhase::Stopped);
-        assert_eq!(
-            rig.player.last_session_end(),
-            Some(SessionEndReason::EntitlementRevoked)
-        );
         // The user is told why, as a non-retryable notice of its own kind rather than a
         // `Control` error a shell would render as an error card (ACC-129).
         let problem = rig.player.state().problem.clone().expect("a notice");

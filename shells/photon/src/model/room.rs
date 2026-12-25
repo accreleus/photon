@@ -119,44 +119,6 @@ pub fn snap(points: f64, scale: Option<f64>) -> f64 {
     }
 }
 
-/// [`hud_depth`] as the HUD is laid out at `scale`: whole device pixels, so the room the picture
-/// makes ([`hud_insets_at`]) and the HUD's own edge are the same line.
-pub fn hud_depth_at(level: Level, dock: Dock, extent: Option<f64>, scale: Option<f64>) -> f64 {
-    hud_depth_fit_at(level, dock, extent, None, scale)
-}
-
-/// [`hud_depth_fit`] at `scale`, as [`hud_depth_at`].
-pub fn hud_depth_fit_at(
-    level: Level,
-    dock: Dock,
-    extent: Option<f64>,
-    shelf: Option<f64>,
-    scale: Option<f64>,
-) -> f64 {
-    snap(hud_depth_fit(level, dock, extent, shelf), scale)
-}
-
-/// [`hud_insets`] at `scale`, from [`hud_depth_at`].
-pub fn hud_insets_at(level: Level, dock: Dock, extent: Option<f64>, scale: Option<f64>) -> Insets {
-    hud_insets_fit_at(level, dock, extent, None, scale)
-}
-
-/// [`hud_insets_at`] with the shelf fitted to its content ([`hud_depth_fit`]).
-pub fn hud_insets_fit_at(
-    level: Level,
-    dock: Dock,
-    extent: Option<f64>,
-    shelf: Option<f64>,
-    scale: Option<f64>,
-) -> Insets {
-    match level {
-        Level::Hidden | Level::Pill => Insets::ZERO,
-        Level::Bar | Level::Shelf => {
-            Insets::at(dock, hud_depth_fit_at(level, dock, extent, shelf, scale))
-        }
-    }
-}
-
 /// Where the HUD is drawn in the window (council round 2): window points per token point (the
 /// frame's applied layout scale, `design::applied_layout_scale`: the TV form's 1.93, an iPad's
 /// 1.13, 1 on the desktop) and how far in from each edge of the video region the box it is laid
@@ -207,7 +169,7 @@ impl HudPlace {
 /// at through the layout scale): at most what keeps its drawn extent from the region's edge (the
 /// docked edge's inset plus the depth at the scale, window points) within its share of the
 /// region's `extent` ([`room_max`]), and a whole number of device pixels at `backing` once
-/// scaled. In a desktop window ([`HudPlace::DESKTOP`]) it is [`hud_depth_fit_at`].
+/// scaled. In a desktop window ([`HudPlace::DESKTOP`]) it is `snap(hud_depth_fit(...), backing)`.
 pub fn hud_depth_in(
     level: Level,
     dock: Dock,
@@ -549,7 +511,14 @@ mod tests {
                     (Level::Bar, Dock::Bottom),
                     (Level::Shelf, Dock::Left),
                 ] {
-                    let depth = hud_depth_at(level, dock, Some(extent), Some(scale));
+                    let depth = hud_depth_in(
+                        level,
+                        dock,
+                        Some(extent),
+                        None,
+                        Some(scale),
+                        HudPlace::DESKTOP,
+                    );
                     let pixels = depth * scale;
                     assert!(
                         (pixels - pixels.round()).abs() < 1e-9,
@@ -557,7 +526,15 @@ mod tests {
                     );
                     // What the layout does to the HUD's size: nothing.
                     assert_eq!(snap(depth, Some(scale)), depth);
-                    let room = hud_insets_at(level, dock, Some(extent), Some(scale)).on(dock);
+                    let room = hud_insets_in(
+                        level,
+                        dock,
+                        Some(extent),
+                        None,
+                        Some(scale),
+                        HudPlace::DESKTOP,
+                    )
+                    .on(dock);
                     assert_eq!(room, depth, "the picture's edge is the HUD's edge");
                 }
             }
@@ -565,7 +542,14 @@ mod tests {
         // The case seen, at today's share: 139.2 at 2x is 278 device pixels, 139.0 pt, on both
         // sides.
         assert_eq!(
-            hud_depth_at(Level::Shelf, Dock::Bottom, Some(480.0), Some(2.0)),
+            hud_depth_in(
+                Level::Shelf,
+                Dock::Bottom,
+                Some(480.0),
+                None,
+                Some(2.0),
+                HudPlace::DESKTOP,
+            ),
             139.0
         );
         // No scale known: unchanged.
@@ -1186,13 +1170,19 @@ mod tests {
                 for extent in [None, Some(700.0), Some(120.0)] {
                     for backing in [None, Some(2.0)] {
                         let shelf = Some(150.0);
+                        let expected_depth =
+                            snap(hud_depth_fit(level, dock, extent, shelf), backing);
+                        let expected_insets = match level {
+                            Level::Hidden | Level::Pill => Insets::ZERO,
+                            Level::Bar | Level::Shelf => Insets::at(dock, expected_depth),
+                        };
                         assert_eq!(
                             hud_depth_in(level, dock, extent, shelf, backing, desk),
-                            hud_depth_fit_at(level, dock, extent, shelf, backing)
+                            expected_depth
                         );
                         assert_eq!(
                             hud_insets_in(level, dock, extent, shelf, backing, desk),
-                            hud_insets_fit_at(level, dock, extent, shelf, backing)
+                            expected_insets
                         );
                     }
                 }

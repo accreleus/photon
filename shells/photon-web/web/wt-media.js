@@ -143,8 +143,6 @@ export function createWtMedia(deps) {
 
   // ---- Video ----
 
-  /** configId -> the VideoDecoderConfig (null: unsupported or unreadable). */
-  const configs = new Map();
   let active = null; // { id, dcfg, supported } for the latest configure()
   let decoder = null;
   let generation = 0;
@@ -240,7 +238,6 @@ export function createWtMedia(deps) {
       } catch (error) {
         report("decoder-unsupported", String(error?.message ?? error));
       }
-      configs.set(cfg.configId, dcfg);
       // Units that arrive while the support check runs wait for the decoder (the first keyframe
       // comes within milliseconds of the hello_ack), instead of being dropped and asked for again.
       active = { id: cfg.configId, dcfg, checking: !!dcfg, waiting: [] };

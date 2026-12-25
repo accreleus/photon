@@ -60,8 +60,6 @@ pub mod metrics {
     pub const QUIET_INSET: f32 = tokens::S3;
     /// A form panel (add server, sign in): `.auth-card`'s 35rem.
     pub const FORM_PANEL_W: f32 = tokens::FORM_PANEL_W;
-    /// The session's notice column (capture hint, toasts over the stream).
-    pub const SESSION_NOTICE_W: f32 = tokens::SESSION_NOTICE_W;
     /// A status dot (settings line, hero status).
     pub const DOT: f32 = tokens::S2;
     /// The verdict's dot, and how far down it sits to centre on the first line.
@@ -77,14 +75,9 @@ pub mod metrics {
     /// `typography.base_size`, which `install` sets from the same `T_BASE`. Play itself keeps its
     /// `t-lg` 500 (§3.2).
     pub const BUTTON_LABEL: f32 = tokens::T_BASE;
-    /// A skeleton's text line, and its width as a share of the tile.
-    pub const SKELETON_LINE_H: f32 = tokens::S3;
-    pub const SKELETON_LINE_SHARE: f32 = tokens::SKELETON_LINE_SHARE;
     /// A skeleton's pulse: its dimmest opacity.
     pub const SKELETON_DIM: f32 = tokens::SKELETON_DIM;
-    /// The library's search field: its width in the strip of filters, and its least on the
-    /// Search page.
-    pub const SEARCH_W: f32 = tokens::LIBRARY_SEARCH_W;
+    /// The library's search field least width on the Search page.
     pub const SEARCH_MIN_W: f32 = tokens::STRIP_SEARCH_W;
     /// A tile's hover Play glyph.
     pub const TILE_PLAY_GLYPH: f32 = tokens::S7 - tokens::S1;
@@ -94,15 +87,10 @@ pub mod metrics {
     /// A tile's heart, from the cover's corner, and its opacity when not a favourite.
     pub const TILE_CHROME_INSET: f32 = tokens::TILE_CHROME_INSET;
     pub const HEART_OFF_OPACITY: f32 = tokens::HEART_OFF_OPACITY;
-    /// A tile's caption chip, from the cover's corner, and the room it leaves on both sides.
-    pub const TILE_CAPTION_INSET: f32 = tokens::S2;
-    pub const TILE_CAPTION_ROOM: f32 = tokens::S2 + tokens::S2;
     /// A cover's height over its width (2:3), and the placeholder initials' size on a library
     /// tile and a rail tile.
     pub const COVER_RATIO: f32 = tokens::COVER_RATIO;
     pub const RAIL_COVER_GLYPH: f32 = tokens::RAIL_COVER_GLYPH;
-    /// A rail tile's text column's side padding.
-    pub const RAIL_TILE_PX: f32 = tokens::RAIL_TILE_PX;
     /// A segmented control's segment: vertical padding and corner radius.
     pub const SEGMENT_PY: f32 = tokens::SEGMENT_PY;
     pub const SEGMENT_RADIUS: f32 = tokens::SEGMENT_RADIUS;
@@ -121,8 +109,6 @@ pub mod metrics {
     /// The game page's reading measure (About) and its body leading.
     pub const READING_W: f32 = tokens::READING_W;
     pub const BODY_LEADING: f32 = tokens::BODY_LEADING;
-    /// A caption line's leading (the loader's status line keeps its room).
-    pub const CAPTION_LEADING: f32 = tokens::CAPTION_LEADING;
     /// A genre chip's vertical padding.
     pub const CHIP_PY: f32 = tokens::CHIP_PY;
     /// A control that cannot be used now, and an option row that is off.
@@ -171,9 +157,6 @@ pub mod metrics {
 pub mod hud {
     use super::tokens;
 
-    /// The shelf's depth on a top or bottom dock, and its width on a left or right one.
-    pub const SHELF_H: f32 = tokens::HUD_SHELF_H;
-    pub const SHELF_W: f32 = tokens::HUD_SHELF_W;
     /// The fade at a shelf edge with more content past it (it scrolls).
     pub const SHELF_FADE: f32 = tokens::S5;
     /// What a top or bottom shelf adds to its content's depth: its padding above and below, the
@@ -216,8 +199,6 @@ pub mod hud {
     pub const SWITCH_H: f32 = tokens::HUD_SWITCH_H;
     pub const SWITCH_PAD: f32 = tokens::HAIRLINE * 2.0;
     pub const SWITCH_KNOB: f32 = tokens::HUD_SWITCH_H - SWITCH_PAD * 2.0;
-    /// The kicker's letter spacing (§1.4: uppercase, tracking .08 em).
-    pub const KICKER_TRACKING: f32 = tokens::KICKER_TRACKING;
     /// A stat card's sparkline: its depth, its line, and the share of its colour the area under
     /// it takes (the web client's `.stat-card svg`, `.spark`, `.area`).
     pub const SPARK_H: f32 = tokens::HUD_SPARK_H;
@@ -407,11 +388,6 @@ pub fn centred(span: f32, size: f32) -> f32 {
 /// Where a box `size` wide sits centred on the point `share` of the way along `span`.
 pub fn centred_at(span: f32, share: f32, size: f32) -> f32 {
     span * share - size / 2.0
-}
-
-/// A percentage (0–100) as a fraction of a whole.
-pub fn fraction(percent: u8) -> f32 {
-    f32::from(percent.min(100)) / 100.0
 }
 
 /// What the screen being built is drawn in: its appearance, the system's contrast settings, and
@@ -1384,11 +1360,6 @@ pub fn easing(curve: [f32; 4]) -> impl Fn(f32) -> f32 + 'static {
 /// `photon-out`, the curve for anything arriving (§1.5).
 pub fn ease_out() -> impl Fn(f32) -> f32 + 'static {
     easing(tokens::EASE_OUT)
-}
-
-/// The curve for anything leaving, over [`crate::design::leaving_ms`] of the arriving duration.
-pub fn ease_in() -> impl Fn(f32) -> f32 + 'static {
-    easing(tokens::EASE_IN)
 }
 
 /// Where the bundled faces are: `Contents/Resources/Fonts` in Photon.app (staged by

@@ -63,7 +63,7 @@ impl<S> AwaitingWindow<S> {
 
 /// The live runtime's game input, or its sink while that waits for a window. One per view; main
 /// thread only. A runtime that is replaced or retired loses both through [`InputSlot::detach`]
-/// before anything else happens to it (`retiring::retire_live`), so the cursor is given back and
+/// before anything else happens to it (`retiring::retire_with`), so the cursor is given back and
 /// nothing routed afterwards can reach that runtime's engine. The next runtime's sink starts a
 /// fresh [`GameInput`] here.
 pub struct InputSlot<T: InputTarget> {

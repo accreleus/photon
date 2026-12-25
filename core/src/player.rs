@@ -740,9 +740,6 @@ lifecycle_enum! {
         /// The host went away (`host_lost`, or `4500 relay unavailable`). Not recoverable over the
         /// existing session — it needs failover or a re-launch.
         HostLost,
-        /// The scheduler is moving the session to another host; it resolves back through
-        /// `Assigned → Starting → Playing`.
-        Failover,
         /// An app swap is in flight. Media is continuous throughout — no renegotiation.
         Swapping,
         Stopping,
@@ -805,7 +802,6 @@ lifecycle_enum! {
         /// The transport is gone and the signaling token is spent.
         FullDrop,
         HostLost,
-        FailoverStarted,
         SwapStarted,
         SwapCompleted,
         StopRequested,
@@ -882,7 +878,6 @@ pub fn next_playback_phase(current: PlaybackPhase, event: PlaybackEvent) -> Play
         E::Rejected => return P::Rejected,
         E::TakenOver => return P::TakenOver,
         E::HostLost => return P::HostLost,
-        E::FailoverStarted => return P::Failover,
         _ => {}
     }
     match (current, event) {
@@ -890,13 +885,7 @@ pub fn next_playback_phase(current: PlaybackPhase, event: PlaybackEvent) -> Play
         (P::Launching | P::Queued, E::Assigned) => P::Assigned,
         (P::Launching | P::Queued | P::Assigned, E::Starting) => P::Starting,
         (
-            P::Launching
-            | P::Queued
-            | P::Assigned
-            | P::Starting
-            | P::Reattaching
-            | P::HostLost
-            | P::Failover,
+            P::Launching | P::Queued | P::Assigned | P::Starting | P::Reattaching | P::HostLost,
             E::Connecting,
         ) => P::Connecting,
         // Negotiation can begin from any rung the engine may be attached on, including a
@@ -908,8 +897,7 @@ pub fn next_playback_phase(current: PlaybackPhase, event: PlaybackEvent) -> Play
             | P::Starting
             | P::Connecting
             | P::Reattaching
-            | P::HostLost
-            | P::Failover,
+            | P::HostLost,
             E::SignalingStarted,
         ) => P::Signaling,
         // Only forward, and only from a rung where negotiation actually happened: a stray
@@ -929,12 +917,7 @@ pub fn next_playback_phase(current: PlaybackPhase, event: PlaybackEvent) -> Play
             P::Reconnecting
         }
         (
-            P::Connecting
-            | P::Signaling
-            | P::WaitingForFirstFrame
-            | P::Playing
-            | P::Reconnecting
-            | P::Failover,
+            P::Connecting | P::Signaling | P::WaitingForFirstFrame | P::Playing | P::Reconnecting,
             E::FullDrop,
         ) => P::Reattaching,
         (P::Playing, E::SwapStarted) => P::Swapping,
@@ -1627,7 +1610,6 @@ pub enum PlayerAction {
     /// **and** a matching stored device probe, so a client that never posts one silently resolves
     /// against a missing probe and gets floored (POL-21).
     ReportCapabilities(Box<Capabilities>),
-    UseCachedCapabilities(Box<Capabilities>),
     LoadLibrary {
         now_unix_ms: i64,
     },
@@ -1741,10 +1723,6 @@ pub enum PlayerAction {
         inputs: HealthInputs,
         telemetry: StreamTelemetry,
     },
-    /// A measured input-channel round trip, for the latency HUD.
-    ObserveRoundTrip {
-        round_trip_ms: f64,
-    },
     /// Where the video is shown, as only the shell knows it: hidden or not, and the display's
     /// refresh rate. Telemetry only: the automatic stats sample's `is_hidden` and
     /// `display_refresh_hz`, and a `client.visibility_changed` trace event when `hidden` changes
@@ -1755,11 +1733,6 @@ pub enum PlayerAction {
     /// and posts each closed window as a `bench.window` trace event. The shell reads the tap's
     /// report itself.
     SetBenchTap(Option<crate::bench::BenchTap>),
-    /// The render surface lost focus. Every held key, button and pad is released, because a key
-    /// the host still believes is down keeps acting on the game after the user has walked away
-    /// (POL-13). With no host to send to (no engine attached: the library, a launch, a full-drop
-    /// recovery) it does nothing: shells send this on every focus change, in any state.
-    FocusLost,
     /// Clear the current problem.
     DismissProblem,
     /// Assemble the redacted diagnostic bundle from what has been recorded so far (NCR-15).
@@ -2363,13 +2336,6 @@ pub trait ControlPlane: Send {
     ) -> Result<Option<SessionRecord>, ControlFailure> {
         self.stop(session_id).map(|()| None)
     }
-    /// Replace the decision on whether sign-in, registration and password change may be sent
-    /// (amendment 50, ACC-128), recomputed from the shell's stored server address.
-    ///
-    /// Required rather than defaulted: a default no-op would let an adapter keep a stale
-    /// decision after the shell changed it, which is the failure this method exists to close.
-    /// An adapter that sends no credential routes over a URL it does not own may ignore it.
-    fn set_credential_transport(&mut self, transport: crate::control::CredentialTransport);
 
     // --- account, preferences and display (P06-097) -----------------------------------------
     //
@@ -2859,8 +2825,8 @@ impl CaptureSink {
     }
 
     /// The pre-P06-040 entry point: report a bare captured/released bit. Sets the state directly
-    /// and never releases anything held — that was `PlayerAction::FocusLost`'s job on this path.
-    /// Shells that report [`CaptureEvent`]s instead do not call this.
+    /// and never releases anything held. Shells that report [`CaptureEvent`]s instead do not call
+    /// this.
     pub fn set_active(&self, active: bool) {
         // No `held`: this path sends no release burst, so there is nothing to order a racing
         // `send` against, and it must not wait behind a sender stuck on a media call.
@@ -2976,23 +2942,19 @@ pub struct Player {
     decoded_h264_profile: Option<String>,
     current_stream_profile_id: Option<String>,
     profile_certifications: BTreeMap<String, ProfileCertification>,
-    certifications_dirty: bool,
     /// The skipped-report notice for a missing device key has been logged (ACC-140).
     capability_skip_logged: bool,
     /// The last capability report this device holds, and the monotonic reading when it was
-    /// posted (`None` when it came from the shell's cache, so its age is unknown). A launch
-    /// re-posts it once it is older than [`CAPABILITY_REPORT_MAX_AGE_MS`] (P06-018).
+    /// posted (`None` before the first tick or after a failed POST, so its age is unknown). A
+    /// launch re-posts it once it is older than [`CAPABILITY_REPORT_MAX_AGE_MS`] (P06-018).
     last_report: Option<(Capabilities, Option<u64>)>,
-    /// A report this run holds that the server has not stored from this run: its POST failed or
-    /// had no address, or it came from the shell's cache (posted by an earlier run, perhaps an
-    /// older build without the WebTransport claims). The server answers the launch options from
-    /// the stored report, so loading them posts this first ([`Self::ensure_report_stored`]).
+    /// A report this run holds that the server has not stored from this run (its POST failed or
+    /// had no address). The server answers the launch options from the stored report, so loading
+    /// them posts this first ([`Self::ensure_report_stored`]).
     unstored_report: Option<Capabilities>,
     /// The monotonic reading of the last capability POST that did not store, so a failing
     /// server is not asked again on every page.
     report_failed_at_ms: Option<u64>,
-    /// The server has stored a report this run posted.
-    report_stored: bool,
     /// The current recovery is an in-place signaling re-attach: the socket dropped while the peer
     /// connections were still carrying media, so the replacement socket keeps them and asks the
     /// host for nothing ([`ReattachMode::InPlace`]). Cleared by anything that says the media path
@@ -3308,12 +3270,10 @@ impl Player {
             decoded_h264_profile: None,
             current_stream_profile_id: None,
             profile_certifications: BTreeMap::new(),
-            certifications_dirty: false,
             capability_skip_logged: false,
             last_report: None,
             unstored_report: None,
             report_failed_at_ms: None,
-            report_stored: false,
             signaling_only_recovery: false,
             peer_connections_lost: false,
             media_recovery_in_flight: [false; 2],
@@ -3611,33 +3571,6 @@ impl Player {
         self.host_hold() != shell_rules::HostHold::Held
     }
 
-    /// Replace the server's transport trust policy (#102).
-    ///
-    /// The shell can change a server's pin or its LAN acknowledgement at any time — adding a pin
-    /// after reviewing a certificate, or **revoking** one. Freezing the policy at construction
-    /// made a revocation cosmetic on the signaling socket: the transport stopped trusting the
-    /// certificate while the engine went on accepting it for the life of the runtime.
-    ///
-    /// Takes effect on the next `configure`, which `ensure_media_configured` runs before the next
-    /// attach. A session that is **already live keeps the policy it connected under** — its socket
-    /// is open and this does not tear it down — so a revocation applies from the next attach or
-    /// reattach. That is the same contract as `attach_surface`, and the reason a revocation should
-    /// be paired with ending the session if the intent is to cut it off immediately.
-    pub fn update_trust(&mut self, trust: crate::media_candidate::TrustPolicy) {
-        if self.runtime.config.trust == trust {
-            return;
-        }
-        self.runtime.config.trust = trust;
-        self.media_configured = false;
-    }
-
-    /// Replace the control plane's credential decision (amendment 50, ACC-128): whether
-    /// sign-in, registration and password change may be sent over the server's base URL.
-    /// Takes effect on the next request.
-    pub fn update_credential_transport(&mut self, transport: crate::control::CredentialTransport) {
-        self.control.set_credential_transport(transport);
-    }
-
     /// Apply one semantic action and return the new immutable snapshot. Failures are state, not a
     /// second callback channel, so every shell observes identical ordering.
     pub fn dispatch(&mut self, action: PlayerAction) -> PlayerState {
@@ -3673,26 +3606,6 @@ impl Player {
             PlayerAction::LoadHomeLayout => self.load_home_layout(),
             PlayerAction::SetFavourite { app_id, favourite } => {
                 self.set_favourite(app_id, favourite)
-            }
-            PlayerAction::UseCachedCapabilities(capabilities) => {
-                if self.state.authentication.is_signed_in() {
-                    self.set_decoders(&capabilities);
-                    self.last_report = Some((capabilities.as_ref().clone(), None));
-                    // An earlier run stored it, perhaps without this build's claims, and the
-                    // launch options are answered from what is stored. Posted once, before
-                    // they are next loaded. `POST /v1/me/devices` replaces the stored
-                    // capabilities (`SET capabilities = EXCLUDED.capabilities`), so the cached
-                    // network figures go too: leaving them out would wipe the measured figures
-                    // the server holds. The server re-stamps `measured_at` on store.
-                    if self.unstored_report.is_none() && !self.report_stored {
-                        self.unstored_report = Some(capabilities.as_ref().clone());
-                    }
-                    if self.certifications_dirty {
-                        self.report_capabilities(&capabilities);
-                    }
-                } else {
-                    self.invalid("sign in before registering cached capabilities");
-                }
             }
             PlayerAction::LoadProfiles => self.load_profiles(),
             PlayerAction::LoadAppProfiles {
@@ -3765,23 +3678,6 @@ impl Player {
             } => self.report_health(observed_at_unix_ms, inputs, telemetry),
             PlayerAction::SetPresentationContext(context) => self.set_presentation_context(context),
             PlayerAction::SetBenchTap(tap) => self.set_bench_tap(tap),
-            PlayerAction::ObserveRoundTrip { round_trip_ms } => {
-                // Rejected at the boundary, not deep in the aggregator. A NaN is never equal to
-                // itself, so one stored here would make `state != settled` true on every
-                // subsequent dispatch for the life of the session — `revision` would move and the
-                // FFI layer would rebuild the whole projection on every heartbeat, which is
-                // exactly the cost the revision gate exists to avoid. An infinity is no better as
-                // a latency figure. A shell measuring a bad round trip has nothing to report, and
-                // silently dropping it is closer to the truth than showing it.
-                if !round_trip_ms.is_finite() {
-                    return self.finish_dispatch();
-                }
-                self.state.round_trip_ms = Some(round_trip_ms);
-                self.stream_health
-                    .record_round_trip(round_trip_ms, self.now_monotonic_ms);
-                self.publish_stream_health();
-            }
-            PlayerAction::FocusLost => self.release_held_input(),
             PlayerAction::DismissProblem => {
                 self.state.problem = None;
                 self.host_lost_problem = None;
@@ -4074,7 +3970,6 @@ impl Player {
 
     fn apply_sign_in(&mut self, outcome: Result<SignInResult, ControlFailure>) {
         self.profile_certifications.clear();
-        self.certifications_dirty = false;
         match outcome {
             Ok(result) => {
                 if let Some(minimum) = result.minimum_client_version.as_deref() {
@@ -4164,9 +4059,6 @@ impl Player {
     /// [`Player::sign_out`], or by a password change that revoked every token (P06-097).
     fn clear_signed_in_state(&mut self) {
         self.profile_certifications.clear();
-        self.certifications_dirty = false;
-        // The next account's device row holds nothing this run posted.
-        self.report_stored = false;
         self.unstored_report = None;
         self.report_failed_at_ms = None;
         self.state.authentication = AuthenticationState::SignedOut;
@@ -4215,7 +4107,6 @@ impl Player {
         self.set_decoders(capabilities);
         match self.post_capabilities(capabilities) {
             Ok(()) => {
-                self.certifications_dirty = false;
                 self.refetch_after_report();
             }
             Err(error) => {
@@ -4276,7 +4167,7 @@ impl Player {
         let posted = self.post_capabilities(&capabilities);
         self.control.set_request_limit(None);
         match posted {
-            Ok(()) => self.certifications_dirty = false,
+            Ok(()) => {}
             Err(ControlFailure::NoDeviceKey) => self.note_capability_report_unaddressable(),
             // Advisory: the options still load, from the old probe, and the page says nothing
             // the server did not.
@@ -4309,7 +4200,6 @@ impl Player {
         self.last_report = Some((capabilities.clone(), posted_at));
         self.unstored_report = None;
         self.report_failed_at_ms = None;
-        self.report_stored = true;
         Ok(())
     }
 
@@ -4652,25 +4542,6 @@ impl Player {
     }
 
     // --- launch ------------------------------------------------------------------
-
-    /// Only measured/reported decode support may be offered as an explicit launch choice.
-    pub fn supported_launch_codecs(&self) -> Vec<PlayerCodec> {
-        let Some(caps) = self.decodable else {
-            return Vec::new();
-        };
-        [
-            (PlayerCodec::H264, caps.h264),
-            (PlayerCodec::H265, caps.hevc),
-            (PlayerCodec::Av1, caps.av1),
-        ]
-        .into_iter()
-        .filter_map(|(codec, supported)| supported.then_some(codec))
-        .collect()
-    }
-
-    pub fn supported_launch_height(&self, codec: Option<PlayerCodec>) -> u32 {
-        launch_height_for_codec(self.decode_heights, codec)
-    }
 
     /// Re-post the capability report when it is older than the server's 10-minute window, so
     /// PyroWave Auto and the codec rungs resolve against a fresh probe.
@@ -5085,14 +4956,6 @@ impl Player {
         true
     }
 
-    /// Why the server ended the current session, when it said (P06-016). `GameExited` and
-    /// `EntitlementRevoked` are both clean ends: the player is back at the library, with a
-    /// [`ProblemKind::SessionEnded`] notice for a revoked entitlement and nothing for a game that
-    /// exited. The same value is [`PlayerState::session_end_reason`], which the FFI carries.
-    pub fn last_session_end(&self) -> Option<SessionEndReason> {
-        self.state.session_end_reason
-    }
-
     /// The typed outcome of the most recent refused launch, if any (P06-016). Rust-side only: the
     /// shells see a final refusal through the problem's kind, `launch_refusal`, `retryable`,
     /// `retry_after_secs` and message.
@@ -5503,7 +5366,6 @@ impl Player {
                             measured_at: measured_at.to_rfc3339(),
                         },
                     );
-                    self.certifications_dirty = true;
                 }
             }
         }
@@ -7887,38 +7749,6 @@ impl Player {
         violations
     }
 
-    /// Re-validate after recovering a poisoned lock, and say so if the player did not survive
-    /// (P92-11).
-    ///
-    /// A poisoned mutex means a panic unwound while this player was being mutated. Taking the
-    /// inner value and carrying on is the only alternative to deadlock, but doing it *silently*
-    /// assumes the panic happened between two consistent states, which is precisely what a panic
-    /// mid-mutation is not. So the invariants are checked, and a violation becomes a sticky
-    /// problem the user can see and report rather than a session that behaves strangely for
-    /// reasons nothing recorded.
-    ///
-    /// Sound recovery is left alone deliberately: most panics are in code that touched nothing,
-    /// and raising a problem for every one of those would train the user to ignore it.
-    pub fn recover_from_poison(&mut self) {
-        let violations = self.check_invariants();
-        if violations.is_empty() {
-            return;
-        }
-        let detail = violations.join("; ");
-        self.set_problem(PlayerProblem::new(
-            ProblemKind::Internal,
-            format!(
-                "Photon recovered from an internal fault, but the session is no longer \
-                 consistent ({detail}). End this session and start a new one.",
-            ),
-            false,
-        ));
-        // Not retryable, and the phase is left alone: this says the state cannot be trusted, and
-        // inventing a transition from a state we just declared untrustworthy would be worse than
-        // saying so and stopping.
-        self.settle_revision();
-    }
-
     /// The bundle built by the most recent [`PlayerAction::BuildDiagnostics`].
     ///
     /// `None` before the first one: a bundle nobody asked for is not built, because assembling one
@@ -9364,10 +9194,6 @@ impl<T: HttpTransport + Send + 'static> ControlPlane for ControlClient<T> {
         self.delete_session_returning(&session_id.to_string())
             .map(|session| session.map(project_session))
             .map_err(map_api_error)
-    }
-
-    fn set_credential_transport(&mut self, transport: crate::control::CredentialTransport) {
-        ControlClient::set_credential_transport(self, transport);
     }
 
     fn load_account_profile(&mut self) -> Result<UserProfile, ControlFailure> {
