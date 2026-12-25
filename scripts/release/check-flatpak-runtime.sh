@@ -85,6 +85,7 @@ sources="$(awk '
         if ($2 != "type:" || NF != 3) { print "ERROR\ta source that does not begin with its type, line " NR; next }
         type = $3; next
     }
+    items == "" { print "ERROR\ta list of sources that this check cannot read, line " NR }
     $1 == "url:" { url = $2 } $1 == "sha256:" { sha = $2 } $1 == "tag:" { tag = $2 }
     $1 == "commit:" { commit = $2 } $1 == "path:" { path = $2 }
     END { done(); if (repository != 1) print "ERROR\tthis repository is a source " repository + 0 " times" }
@@ -95,12 +96,17 @@ done < <(grep '^ERROR' <<<"$sources")
 pinned="$(grep -v '^ERROR' <<<"$sources" | sort)"
 
 # The sources stay as they are: every command of every module but Photon's own, as "COMMAND <module>
-# <command on one line>", or "ERROR <what>". A module has only the keys that this knows how to read.
+# <command on one line>", or "ERROR <what>". Photon's own is the one whose only source is this repository,
+# whatever it is called. A module has only the keys that this knows how to read.
 commands="$(awk '
     function bad(what) { print "ERROR\t" what ", line " NR }
-    function done() { if (command != "" && module != "photon") print "COMMAND\t" module "\t" command; command = "" }
+    function done() { if (command != "") found = found "COMMAND\t" module "\t" command "\n"; command = "" }
     function finish() {
         done()
+        own = repository == 1 && others == 0
+        if (!own) printf "%s", found
+        if (!own && module == "photon") print "ERROR\ta module that is not Photon\047s own is called photon"
+        found = ""; repository = others = 0
         if (module != "" && meson && !nodownload) print "ERROR\tmodule " module " has no --wrap-mode=nodownload"
         meson = nodownload = 0; key = ""
     }
@@ -109,7 +115,11 @@ commands="$(awk '
     /^modules:/ { modules = 1; next }
     !modules { next }
     indent < 2 { bad("something after the modules"); next }
-    indent == 2 { finish(); module = $3; count++; next }
+    indent == 2 {
+        finish(); module = $3; count++
+        if ($0 !~ /^  - name: [^ ]/) bad("a module that this check cannot read")
+        next
+    }
     indent == 4 && $1 != "-" {
         done(); key = $1; inline = NF > 1
         if (key !~ /^(name|buildsystem|builddir|config-opts|post-install|build-options|build-commands|sources):$/)
@@ -121,6 +131,7 @@ commands="$(awk '
         if (key ~ /^(config-opts|post-install|build-commands):$/ && inline) bad("a list that this check cannot read")
         next
     }
+    key == "sources:" && $1 == "-" && $2 == "type:" { if ($3 == "dir") repository++; else others++; next }
     key == "config-opts:" && text == "- --wrap-mode=nodownload" { nodownload = 1; next }
     key == "post-install:" || key == "build-commands:" {
         if ($1 == "-") { done(); command = substr(text, 3) } else command = command " " text
