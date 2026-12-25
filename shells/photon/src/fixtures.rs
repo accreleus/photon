@@ -3154,7 +3154,7 @@ fn failure_card(expanded: bool) -> Screen {
 enum ToastCase {
     /// `no_host_available` with the server's words: an error with Try again and Details.
     Error { details_open: bool },
-    /// `host_not_ready`: info with Try again, gone after 4 s.
+    /// `host_not_ready`: info with Try again, no timer.
     Info,
     /// `session_quota_exceeded`: Go to your session, the server's words under Details.
     Quota,
