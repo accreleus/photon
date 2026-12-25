@@ -303,12 +303,23 @@ jobs:
       - name: RustSec policy
         run: |
           cargo install cargo-audit --version 0.22.2 --locked
-          cargo audit
+          # The shipped builds use the shells' own lockfiles, not the root one. Run from the root for
+          # all three: cargo-audit reads .cargo/audit.toml from the directory it runs in.
+          status=0
+          for lockfile in Cargo.lock shells/photon/Cargo.lock shells/photon-web/Cargo.lock; do
+            echo "==> $lockfile"
+            cargo audit --file "$lockfile" || status=1
+          done
+          exit "$status"
       - name: OSV lockfile scan
         uses: google/osv-scanner-action/osv-scanner-action@9a498708959aeaef5ef730655706c5a1df1edbc2 # v2.3.8
         with:
+          # --config: without it a lockfile only gets the osv-scanner.toml of its own directory.
           scan-args: |-
+            --config=./osv-scanner.toml
             --lockfile=./Cargo.lock
+            --lockfile=./shells/photon/Cargo.lock
+            --lockfile=./shells/photon-web/Cargo.lock
 
   linux-gstreamer:
     name: Linux gstreamer-linux

@@ -1,9 +1,13 @@
 # Dependency advisory policy
 
-P10-04 makes dependency risk a required pull-request and release gate. CI scans `Cargo.lock` with
-both RustSec (`cargo-audit` 0.22.2) and OSV Scanner 2.3.8. RustSec vulnerabilities at low severity
-or above, informational advisories (unmaintained, unsound, and notice), and yanked crates fail the
-gate.
+P10-04 makes dependency risk a required pull-request and release gate. CI scans three lockfiles with
+both RustSec (`cargo-audit` 0.22.2) and OSV Scanner 2.3.8: the root `Cargo.lock` (core and the
+harness), `shells/photon/Cargo.lock` (the native apps) and `shells/photon-web/Cargo.lock` (`/play`).
+The shells' lockfiles are the ones the shipped builds use. RustSec vulnerabilities at low severity or
+above, informational advisories (unmaintained, unsound, and notice), and yanked crates fail the gate.
+
+Run it from the repository root, with `--file` for each shell: cargo-audit reads `.cargo/audit.toml`
+from the directory it runs in, so inside `shells/photon` it would miss the policy.
 
 ## Allowlist
 
