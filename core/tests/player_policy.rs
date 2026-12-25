@@ -20332,7 +20332,10 @@ mod stall_clocks {
         beat(&mut rig, at + BEAT_MS, Feed::Frames);
         assert_eq!(rig.phase(), PlaybackPhase::Playing);
 
-        // Once only: with the control plane still down, the second bound parks it for good.
+        // With the control plane still down the second bound parks it again. From there it is
+        // asked once a minute while the picture moves, and never faster. When the control
+        // plane is back it is found: the session used to stay parked over a moving picture
+        // for good (#213 gate 6, L2).
         let control = running_control();
         let armed = control.armed.clone();
         let mut rig = rig_on(control);
@@ -20341,11 +20344,23 @@ mod stall_clocks {
         run(&mut rig, 1_000, 21_000, Feed::Heard);
         run_refused(&mut rig, &armed, 21_000, 30_000, Feed::Heard);
         run_refused(&mut rig, &armed, 30_000, 300_000, Feed::Frames);
+        assert_eq!(stand(&rig), RecoveryStand::Parked);
         let asked = mints(&rig);
         assert!((16..80).contains(&asked), "two bounds of mints: {asked}");
         run_refused(&mut rig, &armed, 300_000, 900_000, Feed::Frames);
-        assert_eq!(mints(&rig), asked, "no mint after the second bound");
-        assert_eq!(rig.phase(), PlaybackPhase::Reattaching);
+        let later = mints(&rig) - asked;
+        assert!((8..=10).contains(&later), "ten minutes, {later} mints");
+        assert_eq!(modes(&rig), vec![]);
+        // Not while the picture is still: nothing says the re-attach may work.
+        let asked = mints(&rig);
+        run_refused(&mut rig, &armed, 900_000, 1_500_000, Feed::Heard);
+        assert!(mints(&rig) <= asked + 1, "nothing asks for it");
+        let at = run_until(&mut rig, 1_500_000, 1_565_000, Feed::Frames, |rig| {
+            modes(rig).len() == 1
+        });
+        rig.media.emit([KEPT, CandidateEvent::SignalingOpened]);
+        beat(&mut rig, at + BEAT_MS, Feed::Frames);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing);
     }
 
     /// Gate finding L1. Parked, and then the engine leaves WebTransport and asks for
@@ -21242,5 +21257,22 @@ mod stall_clocks {
         assert!(engine_first
             .iter()
             .all(|case| case.contains("drop before true")));
+    }
+
+    /// The picture that starts a parked re-attach again is on the peers it was to replace: it
+    /// goes out on those. Here the parked one is the second rung's, a rebuild: sent as that,
+    /// it would tear down the connections that are showing the picture.
+    #[test]
+    fn a_parked_rebuild_whose_picture_came_back_keeps_the_peers() {
+        let (mut rig, armed, at) = after_rung_one();
+        // The engine served the first rung on the peers it had, and still has them.
+        rig.media.emit([KEPT, CandidateEvent::SignalingOpened]);
+        run_refused(&mut rig, &armed, at, at + 160_000, Feed::Heard);
+        assert_eq!(stand(&rig), RecoveryStand::Parked);
+        assert_eq!(modes(&rig).len(), 1, "the rebuild never went out");
+        run_until(&mut rig, at + 160_000, at + 170_000, Feed::Frames, |rig| {
+            modes(rig).len() == 2
+        });
+        assert_eq!(modes(&rig)[1], ReattachMode::REQUEST_ALL);
     }
 }

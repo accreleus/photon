@@ -72,15 +72,18 @@ pub(crate) enum Clock {
     Ladder,
     /// The attach in force: what the hold rule measures.
     Attached,
+    /// The pending rung re-attach reached its bound and is parked: nothing more is scheduled.
+    Parked,
 }
 
 impl Clock {
-    pub(crate) const ALL: [Clock; 5] = [
+    pub(crate) const ALL: [Clock; 6] = [
         Clock::Rung,
         Clock::InPlace,
         Clock::AfterRung,
         Clock::Ladder,
         Clock::Attached,
+        Clock::Parked,
     ];
 }
 
@@ -90,11 +93,9 @@ pub(crate) struct RecoveryBudget {
     clocks: [Option<u64>; Clock::ALL.len()],
     /// A rung of the stall ladder has fired and the session has not played since.
     stall_recovery: bool,
-    /// The pending rung re-attach reached its bound: nothing more is scheduled.
-    parked: bool,
-    /// A parked session was started again once (a picture that came back, or an engine that
-    /// asked for signaling). Once per stall recovery, so a control plane that stays down is
-    /// not asked for ever.
+    /// A parked session was started again with a whole bound (a picture that came back, or an
+    /// engine that asked for signaling). Once per stall recovery; after that it is started
+    /// again for one attempt at a time ([`Self::unpark`]).
     unparked: bool,
     /// The engine's exhaustions answered in this outage: the back-off of the re-attach each
     /// one asks for grows with them.
@@ -173,7 +174,7 @@ impl RecoveryBudget {
         self.slot(Clock::Ladder).get_or_insert(now_ms);
         *self.slot(Clock::Rung) = Some(now_ms);
         *self.slot(Clock::AfterRung) = None;
-        self.parked = false;
+        *self.slot(Clock::Parked) = None;
     }
 
     /// The engine's own recovery ran out at `now_ms`, and policy answers with new peer
@@ -193,20 +194,35 @@ impl RecoveryBudget {
         self.exhaustions
     }
 
-    /// The pending rung re-attach reached its bound.
-    pub(crate) fn park(&mut self) {
-        self.parked = true;
+    /// The pending rung re-attach reached its bound at `now_ms`.
+    pub(crate) fn park(&mut self, now_ms: u64) {
+        self.slot(Clock::Parked).get_or_insert(now_ms);
     }
 
-    /// Start a parked session's re-attach again at `now_ms`, with a bound of its own. `false`
-    /// if it is not parked or was started again once already.
+    /// Start a parked session's re-attach again at `now_ms`; `false` if that is not due.
+    ///
+    /// The first time in a stall recovery it gets a bound of its own. Parked again, it is
+    /// given one attempt once it has been parked for [`STABLE_MS`], and is parked again if
+    /// that is refused. So a control plane that stays down is asked once a minute at most, and
+    /// only while something says the re-attach may work; and one that comes back while the
+    /// picture is moving is found, where the session used to stay parked over a moving
+    /// picture for good (#213 gate 6).
     pub(crate) fn unpark(&mut self, now_ms: u64) -> bool {
-        if !self.parked || self.unparked {
+        let Some(parked) = self.at(Clock::Parked) else {
+            return false;
+        };
+        if self.unparked && now_ms.saturating_sub(parked) < STABLE_MS {
             return false;
         }
-        self.parked = false;
+        // A bound that has all but passed: an attempt can be scheduled now, and none after it.
+        let bound_from = if self.unparked {
+            now_ms.saturating_sub(BUDGET_MS - 1)
+        } else {
+            now_ms
+        };
         self.unparked = true;
-        *self.slot(Clock::Rung) = Some(now_ms);
+        *self.slot(Clock::Parked) = None;
+        *self.slot(Clock::Rung) = Some(bound_from);
         true
     }
 
@@ -221,7 +237,7 @@ impl RecoveryBudget {
     }
 
     pub(crate) fn parked(&self) -> bool {
-        self.parked
+        self.at(Clock::Parked).is_some()
     }
 
     // --- attaches and failures -------------------------------------------------------
@@ -230,7 +246,7 @@ impl RecoveryBudget {
     /// attach was refused are then not attempts of whatever fails next.
     pub(crate) fn attached(&mut self, now_ms: u64) -> bool {
         let was_rung = self.slot(Clock::Rung).take().is_some();
-        self.parked = false;
+        *self.slot(Clock::Parked) = None;
         *self.slot(Clock::Attached) = Some(now_ms);
         was_rung
     }
@@ -314,7 +330,7 @@ impl RecoveryBudget {
     pub(crate) fn violations(&self) -> Vec<String> {
         let mut out = Vec::new();
         let running = |clock| self.at(clock).is_some();
-        if self.parked && !running(Clock::Rung) {
+        if self.parked() && !running(Clock::Rung) {
             out.push("parked without a rung re-attach pending".into());
         }
         if running(Clock::Rung) && !self.stall_recovery {
@@ -630,13 +646,13 @@ mod tests {
         assert!(budget.violations().is_empty());
     }
 
-    /// Parking is of a pending rung re-attach, and a parked session is started again once.
+    /// Parking is of a pending rung re-attach, and a parked session is started again.
     #[test]
-    fn a_parked_session_is_started_again_once() {
+    fn a_parked_session_is_started_again_once_whole_and_then_a_minute_at_a_time() {
         let mut budget = RecoveryBudget::default();
         assert!(!budget.unpark(1_000), "not parked");
         budget.rung_fired(21_000);
-        budget.park();
+        budget.park(141_000);
         assert!(budget.parked() && budget.rung_pending());
         assert!(budget.unpark(200_000));
         assert!(!budget.parked());
@@ -647,15 +663,36 @@ mod tests {
             },
             "a bound of its own"
         );
-        budget.park();
-        assert!(!budget.unpark(400_000), "once per stall recovery");
+        budget.park(320_000);
+        budget.park(330_000);
         assert!(budget.parked());
-        assert!(budget.violations().is_empty());
+        // Then one attempt, a minute after it was parked, and again a minute after that.
+        for parked in [320_000, 380_500] {
+            assert!(!budget.unpark(parked + STABLE_MS - 1), "parked {parked}");
+            let now = parked + STABLE_MS;
+            assert!(budget.unpark(now), "parked {parked}");
+            assert_eq!(
+                budget.applies(false),
+                Budget::Rung {
+                    ends_at_ms: now + 1
+                },
+                "one attempt can be scheduled at {now} and none after it"
+            );
+            assert!(budget.violations().is_empty());
+            budget.park(now + 500);
+        }
         budget.stall_recovery_over();
         assert!(!budget.parked() && !budget.in_stall_recovery());
         budget.rung_fired(500_000);
-        budget.park();
+        budget.park(620_000);
         assert!(budget.unpark(700_000), "a new stall recovery");
+        assert_eq!(
+            budget.applies(false),
+            Budget::Rung {
+                ends_at_ms: 820_000
+            },
+            "whole again"
+        );
     }
 
     /// Ending a stall recovery leaves the in-place clock and the attach alone, and nothing of
@@ -692,10 +729,7 @@ mod tests {
 
     #[test]
     fn the_invariants_name_what_cannot_be() {
-        let parked_without_a_rung = RecoveryBudget {
-            parked: true,
-            ..RecoveryBudget::default()
-        };
+        let parked_without_a_rung = with(Clock::Parked, 1, None);
         assert_eq!(parked_without_a_rung.violations().len(), 1);
         let mut two_clocks = with(Clock::Rung, 1, None);
         two_clocks.stall_recovery = true;
