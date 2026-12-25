@@ -322,6 +322,77 @@ class CheckThirdPartyNoticesTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 mod.load_vendored_tsv(vtsv)
 
+    def test_missing_embedded_and_zed_notices_fail(self) -> None:
+        """The file check covers what embedded_notices.py adds, for the native and the web build."""
+        apache = "Apache License\nVersion 2.0, January 2004\n\nEND OF TERMS AND CONDITIONS\n"
+        fork = "<https://github.com/pierreaubert/sotf-3rdparties>"
+        native = ["sotf-gpui-toolkit-gpui 0.2.4", "sotf-gpui-toolkit-gpui-wgpu 0.1.3"]
+        rows = mod.embedded_notices.load_rows(
+            REPO_ROOT / "packaging" / "licenses" / "embedded-notices.tsv"
+        )
+        for crates in (native, [*native, "sotf-gpui-toolkit-gpui-web 0.1.1"]):
+            old = _doc(
+                "Apache License 2.0 (Apache-2.0)\n\nUsed by:\n"
+                + "".join(f"  - {c} {fork}\n" for c in crates)
+                + f"\n{apache}",
+                "ISC License (ISC)\n\nUsed by:\n  - gpui-ui-kit 0.11.1\n\n"
+                "Copyright 2025-2025 Pierre F. Aubert\n",
+            )
+            code, errors = self._check(old)
+            self.assertEqual(code, 1)
+            joined = "\n".join(errors)
+            for expected in (*crates, "Zed Industries", "Microsoft Corporation", "Jakub Antalik"):
+                self.assertIn(expected, joined)
+
+            code, errors = self._check(mod.embedded_notices.apply_rows(old, rows))
+            # gpui-web has no row: its own licence file is right, so a bare text is a new fault.
+            self.assertEqual(code, 1 if len(crates) == 3 else 0, errors)
+            self.assertEqual(len(errors), len(crates) - 2)
+
+    def test_crate_without_copyright_line_needs_its_authors(self) -> None:
+        doc = _doc(
+            "MIT License (MIT)\n\nUsed by:\n"
+            "  - wasm_thread 0.3.3 <https://github.com/chemicstry/wasm_thread>\n"
+            "  - anyhow 1.0.104 <https://github.com/dtolnay/anyhow>\n\n"
+            "Permission is hereby granted, free of charge, to any\n",
+        )
+        code, errors = self._check(doc)
+        self.assertEqual(code, 1)
+        self.assertIn("wasm_thread 0.3.3", errors[0])
+        self.assertNotIn("anyhow", "\n".join(errors))
+
+        audited = mod.load_audited_tsv(
+            REPO_ROOT / "packaging" / "licenses" / "no-upstream-copyright.tsv"
+        )
+        labelled, warnings = mod.apply_post_process(doc, audited=audited)
+        self.assertEqual(warnings, [])
+        self.assertEqual(self._check(labelled), (0, []))
+        self.assertIn(
+            "  - wasm_thread 0.3.3 <https://github.com/chemicstry/wasm_thread>\n\n"
+            "Authors per Cargo.toml (upstream ships no copyright notice): "
+            "Jurgis Balciunas <chemicstry@gmail.com>\n\n"
+            "Permission is hereby granted, free of charge, to any\n",
+            labelled,
+        )
+        # The crate it shared the text with keeps it as it was.
+        self.assertIn("  - anyhow 1.0.104 <https://github.com/dtolnay/anyhow>\n\nPermission", labelled)
+        self.assertNotIn("Copyright", labelled.split(mod.SECTION_SEP)[1])
+
+    def test_audited_crate_that_gained_a_copyright_line_is_left_alone(self) -> None:
+        doc = _doc(
+            "MIT License (MIT)\n\nUsed by:\n  - wasm_thread 0.3.3\n\n"
+            "Copyright (c) 2020 Someone\n\nPermission is hereby granted...\n",
+        )
+        labelled, _ = mod.apply_post_process(doc, audited={("wasm_thread", "0.3.3", "MIT"): "A"})
+        self.assertEqual(labelled, doc)
+        self.assertEqual(self._check(doc), (0, []))
+
+    def _check(self, doc: str) -> tuple[int, list[str]]:
+        with tempfile.TemporaryDirectory() as tmp:
+            notices = Path(tmp) / "THIRD-PARTY-NOTICES.txt"
+            notices.write_text(doc, encoding="utf-8")
+            return mod.check_file(notices)
+
     def test_real_manifests_load_and_verify_sha256(self) -> None:
         licenses_dir = REPO_ROOT / "packaging" / "licenses"
         audited = mod.load_audited_tsv(licenses_dir / "no-upstream-copyright.tsv")
@@ -331,6 +402,7 @@ class CheckThirdPartyNoticesTest(unittest.TestCase):
                 ("block", "0.1.6", "MIT"),
                 ("math-delaunay", "0.5.4", "ISC"),
                 ("seahash", "4.1.0", "MIT"),
+                ("wasm_thread", "0.3.3", "MIT"),
             },
         )
         vendored = mod.load_vendored_tsv(licenses_dir / "vendored-notices.tsv")
