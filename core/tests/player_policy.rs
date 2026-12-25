@@ -13485,6 +13485,83 @@ mod launch_vocabulary {
         assert!(rig.player.check_invariants().is_empty());
     }
 
+    /// A session the host has ended, still waiting for its reason, and the person signs out.
+    /// The sign-out is not refused: nothing plays, and it is carried out. The wait ends, and
+    /// the release that was held back for the reason is sent, once, before the token goes.
+    #[test]
+    fn a_sign_out_while_a_host_ended_session_waits_for_its_reason_signs_out_and_releases() {
+        let control = running_control();
+        let armed = control.armed.clone();
+        let mut rig = Rig::signed_in(control);
+        rig.play();
+        armed.lock().unwrap().session_reads = [
+            Ok(record(ServerSessionState::Running)),
+            Ok(record(ServerSessionState::Running)),
+            Ok(record(ServerSessionState::Running)),
+        ]
+        .into();
+        rig.media
+            .emit([CandidateEvent::CloseObserved { code: 1000 }]);
+        rig.tick(2_000);
+        assert_eq!(rig.phase(), PlaybackPhase::Stopping);
+        assert!(stops(&rig).is_empty(), "the release waits for the reason");
+
+        let state = rig.player.dispatch(PlayerAction::SignOut);
+
+        assert_eq!(state.authentication, AuthenticationState::SignedOut);
+        assert!(state.session.is_none());
+        assert_eq!(rig.control.lock().unwrap().sign_outs, 1);
+        assert_eq!(stops(&rig), vec![session_id()], "the DELETE is not lost");
+        assert!(
+            rig.player.check_invariants().is_empty(),
+            "{:?}",
+            rig.player.check_invariants()
+        );
+        // Nothing of that session is asked for afterwards.
+        let reads = session_reads(&rig);
+        for now in (2_500..=6_000).step_by(500) {
+            rig.tick(now);
+        }
+        assert_eq!(stops(&rig).len(), 1);
+        assert_eq!(session_reads(&rig), reads);
+    }
+
+    /// The person ended the session and its release is still being retried, and they sign out.
+    /// The sign-out is not refused. It spends the release once more, now, and signs out whatever
+    /// the answer; no retry is left behind for a token that is gone.
+    #[test]
+    fn a_sign_out_while_a_release_is_being_retried_signs_out_and_spends_the_release() {
+        for failures in [1, 5] {
+            let mut control = running_control();
+            control.stop_failures = failures;
+            let mut rig = Rig::signed_in(control);
+            rig.play();
+            rig.player.dispatch(PlayerAction::Stop);
+            assert_eq!(rig.phase(), PlaybackPhase::Stopping, "{failures}");
+            assert_eq!(stops(&rig).len(), 1, "{failures}");
+
+            let state = rig.player.dispatch(PlayerAction::SignOut);
+
+            assert_eq!(
+                state.authentication,
+                AuthenticationState::SignedOut,
+                "{failures}"
+            );
+            assert!(state.session.is_none(), "{failures}");
+            assert_eq!(rig.control.lock().unwrap().sign_outs, 1, "{failures}");
+            assert_eq!(stops(&rig).len(), 2, "one more attempt, at the sign-out");
+            assert!(
+                rig.player.check_invariants().is_empty(),
+                "{:?}",
+                rig.player.check_invariants()
+            );
+            for now in (3_000..=60_000).step_by(3_000) {
+                rig.tick(now);
+            }
+            assert_eq!(stops(&rig).len(), 2, "{failures}: no retry afterwards");
+        }
+    }
+
     /// (ii) The common, fast case: the record already says why at the close, so one read ends the
     /// session in the same dispatch with the reason, without lingering in `Stopping`.
     #[test]
