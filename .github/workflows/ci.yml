@@ -172,7 +172,8 @@ jobs:
   # `homebrew_core_commit` is read here via jq, not duplicated into the workflow.
   macos-gstreamer:
     name: macOS gstreamer-macos (clippy + test)
-    runs-on: macos-14
+    # The lock pins the `arm64_tahoe` bottles, so this is macOS 26, the release build's runner too.
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -234,9 +235,9 @@ jobs:
           brew install gstreamer libnice-gstreamer pkgconf
       - name: Verify locked GStreamer/libnice toolchain (BLD-04)
         env:
-          # This job runs on the GitHub-hosted macos-14 runner, which never carries the exact
-          # release-locked Xcode (26.3/17C529 — pinned for the self-hosted "macos-26" release
-          # runner). Skip only that part of the script; the homebrew/core-commit and bottle
+          # The release-locked Xcode (26.3/17C529) is release provenance, and this job uses
+          # whichever Xcode the runner image selects.
+          # Skip only that part of the script; the homebrew/core-commit and bottle
           # version/revision/sha checks below still run in full and are what BLD-04 needs.
           PHOTON_SKIP_XCODE_CHECK: '1'
         run: scripts/release/verify-gstreamer-release-toolchain.sh
