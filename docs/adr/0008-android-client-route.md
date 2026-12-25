@@ -21,7 +21,8 @@ licences.
 `pierreaubert/gpui-toolkit` ships `crates/gpui-android` at the `rev` Photon already pins for
 `gpui-ios` and `gpui-ui-kit` (`eb292cf`): a `gpui::Platform` over `android-activity`
 (`NativeActivity`), an `ANativeWindow` surface rendered by the fork's `gpui_wgpu` (Vulkan; a GLES
-fallback is intended and unverified), cosmic-text over the system fonts, JNI for IME, insets and system chrome, and a Java
+fallback is intended and unverified), cosmic-text over the system fonts, JNI for IME, insets and
+system chrome, and a Java
 host (`GpuiActivity`). The fork's `gpui` itself has no Android backend; this crate is it.
 
 - Vendor it as `third_party/gpui_android` at the same `rev`, with a `PHOTON.md` delta, exactly as
@@ -39,23 +40,35 @@ writing a backend from winit (the toolkit's exists and already speaks `gpui_wgpu
 whole `gpui` pin forward to pick up the toolkit's newer Android fixes (a lock change every other
 platform would have to re-gate; individual fixes are backported into the vendored copy instead).
 
-### 2. Media: GStreamer Android with `androidmedia`, a `SurfaceView` under GPUI
+### 2. Media: GStreamer Android for transport, NDK MediaCodec to a `SurfaceView` under GPUI
 
 iOS and tvOS run core's GStreamer engine (`gstreamer-macos`): `webrtcbin` + libnice, `vtdec_hw`,
 `appsink`, Metal into a host `CAMetalLayer` under GPUI's view; Opus audio through
-`osxaudiosink`. Android takes the same engine (spec path A):
+`osxaudiosink`. Android takes the same engine, with the spec's path B for video:
 
 - GStreamer's official Android binaries, 1.28.6 to match the Apple pin, fetched and
   SHA-256-pinned by a script like `fetch-tvos-gstreamer.sh`; a curated plugin set linked by
   `ndk-build` into one shared `libgstreamer_android.so`.
-- Decode with MediaCodec through `androidmedia` (`amcviddec-*`), presenting to a `SurfaceView`
-  placed under a transparent GPUI surface, the shape iOS and Linux already have. Path A is
-  provisional: the spec's whole gate (§4.3: hardware H.264 and HEVC 1080p60, no full-frame CPU
-  copy, decoder-queue-to-render p50 12 ms / p95 25 ms, first frame within 300 ms, at most 45 MB
-  for arm64, 16 KB pages; spike P06-003) needs a device, which an emulator cannot stand in for. Audio out and
-  mic through `openslessink`/`openslessrc` (or `aaudio`), Opus as elsewhere.
-- Fallback (spec path B) if GL latency misses p50 12 ms / p95 25 ms: keep `webrtcbin`, feed
-  access units from an `appsink` to NDK `AMediaCodec` bound to the `SurfaceView`.
+- Video decode and present, amended 2026-12-25 after reading GStreamer 1.28.6: `androidmedia`'s
+  `amcvideodec` cannot render to an application `Surface` (it makes its own `SurfaceTexture`, and
+  only when downstream takes GL memory) and sets no low-latency key. The spec's path B is
+  therefore the first path, not the fallback: `webrtcbin` keeps transport, jitter and FEC;
+  depayloaded access units leave the pipeline at an `appsink` (the shape the Apple adapter
+  already has) and go to an NDK `AMediaCodec` bound to the `ANativeWindow` of a `SurfaceView`
+  placed under a transparent GPUI surface, with the low-latency keys set. Path A
+  (`amcviddec-*` into `glimagesink`) stays available as a comparison, not as the product path.
+  Either path is provisional on the spec's whole gate (§4.3: hardware H.264 and HEVC 1080p60, no
+  full-frame CPU copy, decoder-queue-to-render p50 12 ms / p95 25 ms, first frame within 300 ms,
+  at most 45 MB for arm64, 16 KB pages; spike P06-003), which needs a device: an emulator shows
+  that the path functions, nothing about hardware, latency or vendor decoders.
+- Audio out and mic through `openslessink`/`openslessrc` (1.28.6 ships no AAudio plugin), Opus as
+  elsewhere.
+- The riskiest unknown is the surface arrangement: a `NativeActivity` owns the window surface and
+  the vendored backend reports an opaque window. A video surface under GPUI is prototyped before
+  the engine work depends on it.
+- Offline proof of "a played stream" without a server: a debug-only loopback `webrtcbin` peer
+  that sends the repo's H.264 fixtures through `rtph264pay`. It exercises signalling, ICE, DTLS,
+  SRTP, depay, decode and present; it says nothing about NAT, loss or a real host's SDP.
 - A new core feature `gstreamer-android`, cfg-gated to `target_os = "android"`. Until it lands
   Android has `NoMediaEngine`; debug builds use core's fake engine (synthetic frames).
 
@@ -64,16 +77,24 @@ Licence consequences (the notices gate applies):
 - The selected GStreamer plugins are expected to be LGPL-2.1+; the libraries bundled with them
   carry their own licences and are listed one by one, as `docs/licenses/gstreamer-macos.md` does.
   Android links them as a shared object inside the APK, which Photon's own
-  `libphoton_android.so` loads dynamically. We expect to meet the relink duty with that
-  replaceable `.so`, the notices, the corresponding source and relink instructions (Photon is
-  MIT and its source is public). Nothing is linked yet: this is checked against the real link
-  when the slice lands, not assumed.
+  `libphoton_android.so` loads dynamically. A bundled shared object is not the plain "library
+  already on the user's system" case of LGPL-2.1 section 6, so the build also ships what the
+  static platforms owe: the corresponding source, the build scripts and pin, and relink and
+  re-sign instructions (Photon is MIT and its source is public). This reading needs the owner's
+  review before any APK is distributed. Nothing is linked yet: all of it is checked against the
+  real link when the slice lands, not assumed.
 - Excluded from the plugin set: everything GPL or AGPL (x264, x265, a52dec, mpeg2dec, dvdread,
   sid, mpeg2enc, mplex, resindvd, cdio, dtsdec, faad, iqa) and libav. No software H.264, HEVC or
   AAC codec is shipped; decode is the device's MediaCodec.
-- The slice adds: the two Android targets to `packaging/licenses/about.toml`,
-  `docs/licenses/gstreamer-android.md` with the pin and plugin list, an SBOM with licence texts,
-  in-app notices, and an APK checker in the shape of `check-macos-bundle-licences.sh`.
+- The slice adds: an Android mode of the notices script with its own output (the Android
+  targets do NOT join `targets` in `packaging/licenses/about.toml`: that list feeds the notices
+  every other platform ships, and Android-only crates must not appear there),
+  `docs/licenses/gstreamer-android.md` with the pin, checksum and plugin list, an SBOM from the
+  link map with licence texts, in-app notices with relink and re-sign instructions, and an APK
+  checker in the shape of `check-macos-bundle-licences.sh`.
+- The upstream binaries are built with a newer NDK than the one Photon's Android build started
+  on. Both native libraries in the APK use one NDK and one `libc++_shared.so`; the media slice
+  moves the pin if the archives require it, and checks 16 KB alignment on the linked library.
 - `gpui-android` is ISC (the toolkit's licence), `android-activity`, `ndk`, `jni` are
   MIT/Apache-2.0: all inside the existing allow-list.
 - No APK is published as a release asset under this ADR.
@@ -98,8 +119,8 @@ Licence consequences (the notices gate applies):
 - Gamepads: the backend reads Android `InputDevice`/`MotionEvent`/`KeyEvent` and hands core
   `GamepadSnapshot`s with a stable `id` per device; numbering (amendment 80) stays in
   `core/src/input_capture.rs` and is not reimplemented. The vendored crate today does not check
-  a motion event's source, so joystick moves become touches, and it reports every key handled; separating joystick sources and passing the
-  volume keys through is a delta to it.
+  a motion event's source, so joystick moves become touches, and it reports every key handled;
+  separating joystick sources and passing the volume keys through is a delta to it.
 - Hardware keyboard and mouse: an Android keycode mapping beside the macOS and Linux ones.
 
 ### 5. Storage and system pieces
