@@ -33,6 +33,7 @@ use photon::model::{AppModel, Lifecycle, Platform};
 use photon::runtime::{ControlPlane, PlayerRuntime, Runtime};
 use photon::screens::{self, Focus, Screen, Ui};
 use photon::view::{self, ModelView};
+use quasar_client_core::control::exchange::Exchange;
 use quasar_client_core::control::{
     ApiError, HttpRequest, HttpResponse, HttpTransport, TransportBaseUrl,
 };
@@ -144,6 +145,11 @@ impl HttpTransport for Control {
             }
         }
         self.inner.execute(request)
+    }
+
+    /// Through [`Self::execute`], so that a sign-in is held and counted whichever way it is sent.
+    fn exchange(&self, request: HttpRequest) -> Exchange {
+        Exchange::from_executed(self.execute(request))
     }
 }
 
@@ -957,9 +963,7 @@ fn text_from_an_account_field_is_refused_after_a_controllers_press() {
         // A on another section's row, then A on this one's again; no frame is drawn.
         let ends = rig.form_ends();
         rig.model(|model| {
-            model
-                .pad_activate(&account::Section::Devices.id())
-                .unwrap();
+            model.pad_activate(&account::Section::Devices.id()).unwrap();
             model
                 .pad_activate(&account::Section::Password.id())
                 .unwrap();

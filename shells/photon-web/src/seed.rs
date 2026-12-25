@@ -45,7 +45,8 @@ pub fn web_account_id() -> Option<String> {
 /// cannot choose another one than the page did.
 fn chosen_sign_in() -> Option<(web_sys::Storage, Option<String>, js_sys::Function)> {
     use wasm_bindgen::{JsCast, JsValue};
-    let handed = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("photonSignIn")).ok()?;
+    let handed =
+        js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("photonSignIn")).ok()?;
     let read = |key: &str| js_sys::Reflect::get(&handed, &JsValue::from_str(key)).ok();
     let window = web_sys::window()?;
     let store = match read("store")?.as_string()?.as_str() {
