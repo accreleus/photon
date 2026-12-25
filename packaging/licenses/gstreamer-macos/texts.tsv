@@ -1,0 +1,33 @@
+# Licence texts of the macOS app's media runtime that the Homebrew packages do not install.
+#
+# Format: <package><TAB><version><TAB><shipped-name><TAB><file><TAB><sha256><TAB><source-archive><TAB><archive-sha256><TAB><path-in-archive>
+#
+# scripts/release/generate-gstreamer-sbom.sh copies each package's own COPYING*, LICENSE*, LICENCE*,
+# NOTICE* and AUTHORS* files into Contents/Resources/ThirdPartyLicenses/runtime/, and
+# scripts/release/runtime_notices.py adds these beside them as <package>-<shipped-name>.
+#
+# Every file is a verbatim copy from the archive named in its row, which for a package of
+# docs/licenses/gstreamer-macos-runtime.tsv is the archive named there. <version> is the version in
+# that table without Homebrew's revision; for gst-plugin-rtp it is GStreamer's. After a version bump,
+# take the files again from the new archive: a release build refuses a row for another version.
+#
+# Why each one is here:
+#   gettext         the package installs only the GPL-3.0 text of gettext's programs. The app ships
+#                   libintl, which is LGPL-2.1-or-later; libintl-COPYING is gettext's statement of that.
+#   glib            the package installs no licence text.
+#   gnutls, pcre2   code of other projects compiled into the library, under its own licence.
+#   gstreamer       files in the dtls and sctp plugins, libgstsctp and libgstcodecparsers under a BSD
+#                   licence that is stated only in the source files.
+#   gst-plugin-rtp  the Rust plugin libgstrsrtp.dylib. Its crates are in
+#                   THIRD-PARTY-NOTICES-gst-plugin-rtp.txt.
+gettext	1.0	libintl-COPYING	gettext-1.0/gettext-runtime-COPYING	7ef2cdfe58e0c0460657b6598b49af29d4e03c1e41cbaf0e1da1eb8ad74b95d0	https://ftpmirror.gnu.org/gnu/gettext/gettext-1.0.tar.gz	85d99b79c981a404874c02e0342176cf75c7698e2b51fe41031cf6526d974f1a	gettext-runtime/COPYING
+gettext	1.0	libintl-COPYING.LIB	gettext-1.0/gettext-runtime-intl-COPYING.LIB	20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95	https://ftpmirror.gnu.org/gnu/gettext/gettext-1.0.tar.gz	85d99b79c981a404874c02e0342176cf75c7698e2b51fe41031cf6526d974f1a	gettext-runtime/intl/COPYING.LIB
+gettext	1.0	libintl-AUTHORS	gettext-1.0/gettext-runtime-intl-AUTHORS	4bd9e2cd15ab6d68b30965512b63a1d4aae95f4c1dd040657a4d1300252a695f	https://ftpmirror.gnu.org/gnu/gettext/gettext-1.0.tar.gz	85d99b79c981a404874c02e0342176cf75c7698e2b51fe41031cf6526d974f1a	gettext-runtime/intl/AUTHORS
+glib	2.90.3	COPYING	glib-2.90.3/COPYING	fa6f36630bb1e0c571d34b2bbdf188d08495c9dbf58f28cac112f303fc1f58fb	https://download.gnome.org/sources/glib/2.90/glib-2.90.3.tar.xz	03210c169b2e5f122fd7e12070c7423f4fbf9139cecdeb9c6a11ef4d46773574	COPYING
+gnutls	3.8.14	crau-LICENSE	gnutls-3.8.14/lib-crau-LICENSE	b3c9aed2f5750f6bf698c74916d675d1734e12455b96bfdf6f90e23ab01595cd	https://www.gnupg.org/ftp/gcrypt/gnutls/v3.8/gnutls-3.8.14.tar.xz	7e2d258071f5db9620aa7ff34259331d004f7beafa3eb18560cfaf60acfbf02a	lib/crau/LICENSE
+gnutls	3.8.14	inih-LICENSE.txt	gnutls-3.8.14/lib-inih-LICENSE.txt	9ae3b39e83e9158e44b67733baa3bb2d84e80efdcfb14a5820210a42c7abdf7f	https://www.gnupg.org/ftp/gcrypt/gnutls/v3.8/gnutls-3.8.14.tar.xz	7e2d258071f5db9620aa7ff34259331d004f7beafa3eb18560cfaf60acfbf02a	lib/inih/LICENSE.txt
+gstreamer	1.28.10	dtls-LICENSE.txt	gstreamer-1.28.10/dtls-LICENSE.txt	b8459d27601c4c5c18b8f064a6fcfcb9e41406a74b883eaa4cd4405dc276910c	https://gitlab.freedesktop.org/gstreamer/gstreamer/-/archive/1.28.10/gstreamer-1.28.10.tar.bz2	f641245d0227deaf1ca4f257f53084e05a78ba5dce2b460dde7d6eb8a9c2ede2	subprojects/gst-plugins-bad/ext/dtls/gstdtlsagent.c (first comment)
+gstreamer	1.28.10	sctp-LICENSE.txt	gstreamer-1.28.10/sctp-LICENSE.txt	d5eb40ca3e2fbfebc63c647d8f18e41d33b5c8b12060615ac56b281d4bb92276	https://gitlab.freedesktop.org/gstreamer/gstreamer/-/archive/1.28.10/gstreamer-1.28.10.tar.bz2	f641245d0227deaf1ca4f257f53084e05a78ba5dce2b460dde7d6eb8a9c2ede2	subprojects/gst-plugins-bad/ext/sctp/sctpassociation.c (first comment)
+gstreamer	1.28.10	vp9utils-LICENSE.txt	gstreamer-1.28.10/vp9utils-LICENSE.txt	a4fe1cb55a392e19a225e4cf593d2e468d43ad45d036594b51abeb321d7538ea	https://gitlab.freedesktop.org/gstreamer/gstreamer/-/archive/1.28.10/gstreamer-1.28.10.tar.bz2	f641245d0227deaf1ca4f257f53084e05a78ba5dce2b460dde7d6eb8a9c2ede2	subprojects/gst-plugins-bad/gst-libs/gst/codecparsers/vp9utils.c (first comment)
+pcre2	10.50	sljit-LICENSE	pcre2-10.50/deps-sljit-LICENSE	5f216505c0f6ea3273caec89e766eef93cdeb7bbb0c429f9360116d7c938feeb	https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.50/pcre2-10.50.tar.bz2	7fab184d17d8f24f52deb4eb3782af7484541913cbc75295c5d292b1cf9e1a1d	deps/sljit/LICENSE
+gst-plugin-rtp	1.28.10	LICENSE-MPL-2.0	gst-plugins-rs-1.28.10/LICENSE-MPL-2.0	fab3dd6bdab226f1c08630b1dd917e11fcb4ec5e1e020e2c16f83a0a13863e85	https://gitlab.freedesktop.org/gstreamer/gst-plugins-rs/-/archive/gstreamer-1.28.10/gst-plugins-rs-gstreamer-1.28.10.tar.bz2	117927484ab7531073276b374d0269c1ed7e2d3ccbd461dfcdcf9f64001a8833	net/rtp/LICENSE-MPL-2.0

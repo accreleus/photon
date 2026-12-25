@@ -11,7 +11,9 @@
 # would make the whole app a GPL work. This check:
 #
 #   1. requires the notices: THIRD-PARTY-NOTICES.txt (Rust crates), GStreamer-macOS.md, the SPDX
-#      SBOM and its licence texts;
+#      SBOM and its licence texts, which must be complete: a text for every package, none that only
+#      points to a file that is not there, and the notices of the crates in the Rust plugin, compared
+#      with the crates the plugin's own strings name (scripts/release/runtime_notices.py);
 #   2. requires every file under Contents/Frameworks, PlugIns and Helpers to be recorded in the
 #      SBOM (nothing unrecorded ships);
 #   3. for every file whose package carries a GPL component, requires the file to be that
@@ -40,6 +42,8 @@ fail() { echo "LICENCE CHECK FAILED: $*" >&2; failures=$((failures + 1)); }
 [[ -s "$SBOM" ]] || { fail "missing GStreamer SBOM ($SBOM)"; exit 1; }
 [[ -d "$LICENCES/runtime" ]] && [[ -n "$(ls -A "$LICENCES/runtime")" ]] \
     || fail "missing the GStreamer runtime licence texts ($LICENCES/runtime)"
+python3 "$(dirname "${BASH_SOURCE[0]}")/runtime_notices.py" check-app "$APP" \
+    || fail "the GStreamer runtime licence texts are not complete (above)"
 
 # LGPL library names allowed from packages that also contain GPL components.
 lgpl_library_for() {

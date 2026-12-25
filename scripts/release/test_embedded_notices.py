@@ -163,12 +163,16 @@ class EmbeddedNoticesTest(unittest.TestCase):
 
     def test_rows_match_the_pinned_toolchain(self) -> None:
         """The version the build scripts pin has rows; a new pin fails here, before a release does."""
+        # The GStreamer plugin in the macOS app was built by Homebrew, with a Rust of its own.
+        generator = (REPO_ROOT / "scripts/release/third-party-notices.sh").read_text(encoding="utf-8")
+        plugin = re.search(r"^ *PLUGIN_RUST=(\S+)$", generator, re.MULTILINE)
+        self.assertIsNotNone(plugin)
         for script in ("scripts/build/photon-macos-app.sh", "scripts/web/build-play.sh"):
             text = (REPO_ROOT / script).read_text(encoding="utf-8")
             pin = re.search(r'^TOOLCHAIN="\$\{PHOTON_RUST_TOOLCHAIN:-(.*)\}"$', text, re.MULTILINE)
             self.assertIsNotNone(pin, script)
             versions = {r.version for r in self.rows if r.crate.startswith("rust-std")}
-            self.assertEqual(versions, {pin[1]}, script)
+            self.assertEqual(versions, {pin[1], plugin[1]}, script)
 
     def test_embedded_sections_stand_before_photons_own_licence(self) -> None:
         doc = old_output() + f"\n{SEP}\nPhoton (MIT)\n\nMIT License\n"

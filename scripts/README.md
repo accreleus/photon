@@ -60,7 +60,8 @@ first).
 `package-macos.sh` signs, notarizes and packages a release; it requires the exact pinned GStreamer
 and libnice. `generate-gstreamer-sbom.sh`, `validate-gstreamer-compliance.sh`,
 `verify-gstreamer-release-toolchain.sh` and `test-gstreamer-compliance.sh` produce and check the
-licence-compliance record; `test-package-macos-layout.sh` checks a packaged app's layout.
+licence-compliance record; `runtime_notices.py` completes and checks the media runtime's licence
+texts (`test_runtime_notices.py` tests it); `test-package-macos-layout.sh` checks a packaged app's layout.
 `cache-gitlab-sources.sh` (`test-cache-gitlab-sources.sh` tests it) fetches the runtime's GitLab source
 archives for the release's source bundle, also when the server compresses them with gzip.
 

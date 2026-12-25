@@ -1,0 +1,402 @@
+#!/usr/bin/env python3
+"""Complete and check the licence texts of the macOS app's media runtime.
+
+Usage:
+  scripts/release/runtime_notices.py stage [--release] <package-table> <runtime-dir>
+  scripts/release/runtime_notices.py check-app <Photon.app>
+  scripts/release/runtime_notices.py unite <cargo-tree> <Cargo.toml>
+  scripts/release/runtime_notices.py check-tree <cargo-tree> <notices-file>
+
+`stage` runs inside scripts/release/generate-gstreamer-sbom.sh, after that script has copied the
+licence files the Homebrew packages install. It adds the texts in
+packaging/licenses/gstreamer-macos/texts.tsv (format there) and the notices of the crates in the Rust
+plugin, then checks the result. With `--release` any problem fails the build; without it (a dev
+build, where Homebrew may have moved past the pins) a problem is a warning.
+
+`check-app` runs in scripts/release/check-macos-bundle-licences.sh and reads only the built app.
+
+A problem is
+- a package without a licence text, or an LGPL package without the LGPL text;
+- a licence file that only points to another file which is not there (PCRE2's old COPYING);
+- a text or the plugin's notices made for another version than the locked one;
+- a bundled Rust library without its notices, or one whose own strings name a crate that the notices
+  do not list in that version, or another Rust toolchain. The strings are read because the plugin's
+  dependency tree alone is not what ships: Homebrew builds all plugins at once, and Cargo unites
+  their features.
+
+`unite` and `check-tree` serve scripts/release/third-party-notices.sh when it writes the plugin's
+notices. The tree is that of the whole workspace, `cargo tree --workspace --prefix depth --format
+' {p}'`. `unite` makes every registry crate below the plugin a direct dependency in <Cargo.toml>, and
+`check-tree` fails when the notices lack one.
+
+Standard library only, no network access.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+TEXTS_DIR = REPO_ROOT / "packaging" / "licenses" / "gstreamer-macos"
+RELEASE_LOCK = REPO_ROOT / "docs" / "licenses" / "gstreamer-macos-release-lock.json"
+
+PLUGIN = "gst-plugin-rtp"
+PLUGIN_LIBRARY = "libgstrsrtp.dylib"
+PLUGIN_NOTICES = "THIRD-PARTY-NOTICES-gst-plugin-rtp.txt"
+PLUGIN_MPL = "gst-plugin-rtp-LICENSE-MPL-2.0"
+
+# "<package>-<name>", where the name is what the package calls the file.
+SHIPPED_RE = re.compile(r"^(?P<owner>.+?)-(?P<name>(?:COPYING|LICEN[CS]E|COPYRIGHT|NOTICE|AUTHORS).*)$")
+LICENCE_NAME_RE = re.compile(r"^(?:COPYING|LICEN[CS]E|COPYRIGHT)")
+# A file name inside a text, such as "LICENCE" or "COPYING.LGPL". Case matters.
+FILE_TOKEN_RE = re.compile(r"\b(?:COPYING|LICEN[CS]E|COPYRIGHT|NOTICE)(?:[.-][A-Za-z0-9]+)*\b")
+# Words that grant or set out the terms, matched after whitespace is folded.
+TERMS_RE = re.compile(
+    r"permission is hereby granted"
+    r"|redistribution and use in source and binary forms"
+    r"|permission to use, copy, modify"
+    r"|terms and conditions for (?:use|copying)"
+    r"|this license (?:document )?incorporates the terms and conditions of version 3"
+    r"|this version of the gnu lesser general public license incorporates the terms"
+    r"|mozilla public license version 2\.0 =+ 1\. definitions"
+    r"|mozilla public license version 1\.1 -+ 1\. definitions",
+    re.IGNORECASE,
+)
+LGPL_RE = re.compile(r"GNU (?:LESSER|LIBRARY) GENERAL PUBLIC LICENSE\s+Version [23]")
+
+# "Cargo builds from <cargo home>/registry/src/<index>/<crate>-<version>/", which panic messages keep.
+CRATE_PATH_RE = re.compile(
+    rb"registry/src/[A-Za-z0-9._-]+/([A-Za-z0-9_-]+?)-(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?)/"
+)
+# The same for a crate from git, whose path names its directory and no version.
+GIT_PATH_RE = re.compile(rb"git/checkouts/[A-Za-z0-9._-]+/[0-9a-f]+/((?:[A-Za-z0-9_-]+/)+?)src/")
+RUSTC_RE = re.compile(rb"/rustc/([0-9a-f]{40})/")
+RUST_STD_RE = re.compile(r"^Rust standard library: \S+ \(commit ([0-9a-f]{40})\)$", re.MULTILINE)
+TREE_LINE_RE = re.compile(r"^(?P<depth>\d+) (?P<crate>\S+) v(?P<version>\S+)(?P<source>.*)$")
+USED_BY_RE = re.compile(r"^  - (\S+) (\S+)(?: <[^>]+>)?$", re.MULTILINE)
+
+
+@dataclass(frozen=True)
+class Text:
+    package: str
+    version: str
+    shipped_name: str
+    data: bytes
+    archive: str
+    archive_sha256: str
+    member: str
+
+    @property
+    def file_name(self) -> str:
+        return f"{self.package}-{self.shipped_name}"
+
+
+def without_revision(version: str) -> str:
+    """Drop Homebrew's revision: 1.28.10_2 is built from the source of 1.28.10."""
+    return re.sub(r"_\d+$", "", version)
+
+
+def load_texts(tsv: Path) -> list[Text]:
+    """Load texts.tsv and verify the SHA-256 of every file it names."""
+    out: list[Text] = []
+    for lineno, raw in enumerate(tsv.read_text(encoding="utf-8").splitlines(), 1):
+        if not raw.strip() or raw.startswith("#"):
+            continue
+        parts = raw.split("\t")
+        if len(parts) != 8 or not all(p.strip() for p in parts):
+            raise ValueError(f"{tsv}:{lineno}: expected 8 non-empty tab-separated columns")
+        package, version, name, rel_path, sha, archive, archive_sha, member = parts
+        file = tsv.parent / rel_path
+        if not file.is_file():
+            raise ValueError(f"{tsv}:{lineno}: missing licence text {file}")
+        data = file.read_bytes()
+        actual = hashlib.sha256(data).hexdigest()
+        if actual != sha:
+            raise ValueError(f"{tsv}:{lineno}: SHA-256 of {rel_path} is {actual}, not {sha}")
+        out.append(Text(package, version, name, data, archive, archive_sha, member))
+    return out
+
+
+def has_terms(text: str) -> bool:
+    return TERMS_RE.search(" ".join(text.split())) is not None
+
+
+def read(path: Path) -> str:
+    return path.read_bytes().decode("utf-8", errors="replace")
+
+
+def package_files(runtime: Path, package: str, packages: list[str]) -> list[Path]:
+    """The files of `package`; `libnice-gstreamer-COPYING` is not one of `libnice`."""
+    prefix = package.replace("/", "_") + "-"
+    longer = tuple(
+        p.replace("/", "_") + "-" for p in packages if p != package and p.startswith(package + "-")
+    )
+    return [
+        f
+        for f in sorted(runtime.iterdir())
+        if f.name.startswith(prefix) and not (longer and f.name.startswith(longer))
+    ]
+
+
+def check_pointers(runtime: Path) -> list[str]:
+    """A licence file without terms of its own must name files that are beside it."""
+    problems = []
+    names = {f.name for f in runtime.iterdir()}
+    for name in sorted(names - {PLUGIN_NOTICES}):
+        m = SHIPPED_RE.match(name)
+        if m is None or not LICENCE_NAME_RE.match(m.group("name")):
+            continue
+        text = read(runtime / name)
+        if has_terms(text):
+            continue
+        targets = sorted(set(FILE_TOKEN_RE.findall(text)) - {m.group("name")})
+        if not targets:
+            problems.append(f"{name} contains no licence terms and names no file that has them")
+        for target in targets:
+            beside = [f"{m.group('owner')}-{target}{ext}" for ext in ("", ".md", ".txt")]
+            if not any(b in names and has_terms(read(runtime / b)) for b in beside):
+                problems.append(f"{name} only points to {target}, which is not there")
+    return problems
+
+
+def check_packages(runtime: Path, packages: list[tuple[str, str]]) -> list[str]:
+    """Every `(package, SPDX expression)` needs its own licence text, and the LGPL one if it is LGPL."""
+    problems = []
+    names = [p for p, _ in packages]
+    for package, licence in packages:
+        own, all_texts = [], []
+        for file in package_files(runtime, package, names):
+            m = SHIPPED_RE.match(file.name)
+            if m is None or not LICENCE_NAME_RE.match(m.group("name")):
+                continue
+            all_texts.append(read(file))
+            # "pcre2-sljit-LICENSE" is for code inside PCRE2 and does not stand in for PCRE2's own.
+            if m.group("owner") == package.replace("/", "_"):
+                own.append(all_texts[-1])
+        if not any(has_terms(t) for t in own):
+            problems.append(f"no licence text for {package}")
+        elif "LGPL" in licence and not any(LGPL_RE.search(t) for t in all_texts):
+            problems.append(f"{package} is {licence}, and no LGPL text is under its name")
+    return problems
+
+
+def check_plugin_notices(runtime: Path, gstreamer_version: str) -> list[str]:
+    """The Rust plugin's notices are there, for this GStreamer, with the MPL-2.0 text."""
+    notices = runtime / PLUGIN_NOTICES
+    if not notices.is_file():
+        return [f"{PLUGIN_NOTICES} is missing (the crates in {PLUGIN_LIBRARY})"]
+    problems = []
+    text = read(notices)
+    made_for = re.search(r"^GStreamer version: (\S+)$", text, re.MULTILINE)
+    if made_for is None or made_for.group(1) != gstreamer_version:
+        problems.append(
+            f"{PLUGIN_NOTICES} was made for GStreamer "
+            f"{made_for.group(1) if made_for else 'of an unknown version'}, not {gstreamer_version}"
+        )
+    if not re.search(r"^Source: https://\S+$", text, re.MULTILINE):
+        problems.append(f"{PLUGIN_NOTICES} does not say where the plugin's source is")
+    if PLUGIN not in {name for name, _ in USED_BY_RE.findall(text)}:
+        problems.append(f"{PLUGIN_NOTICES} does not list {PLUGIN} itself")
+    mpl = runtime / PLUGIN_MPL
+    if not mpl.is_file() or "Mozilla Public License Version 2.0" not in read(mpl):
+        problems.append(f"{PLUGIN_MPL} is missing or is not the MPL-2.0 text")
+    return problems
+
+
+def crates_in_binary(data: bytes) -> tuple[set[tuple[str, str]], set[str]]:
+    """`(crate, version)` of each registry crate and the name of each git crate `data` mentions."""
+    registry = {(c.decode(), v.decode()) for c, v in CRATE_PATH_RE.findall(data)}
+    git = set()
+    for path in GIT_PATH_RE.findall(data):
+        dirs = path.decode().strip("/").split("/")
+        # gtk-rs keeps glib-sys in glib/sys and gstreamer-sys in gstreamer/sys.
+        git.add(f"{dirs[-2]}-sys" if dirs[-1] == "sys" and len(dirs) > 1 else dirs[-1])
+    return registry, git
+
+
+def check_rust_libraries(app: Path, notices: Path) -> list[str]:
+    """Each bundled Rust library is the known plugin, and the notices list the crates it names."""
+    text = read(notices) if notices.is_file() else ""
+    listed = set(USED_BY_RE.findall(text))
+    std_commits = set(RUST_STD_RE.findall(text))
+    listed_names = {name for name, _ in listed}
+    problems = []
+    for folder in ("Frameworks", "PlugIns", "Helpers"):
+        for path in sorted((app / "Contents" / folder).rglob("*")):
+            if not path.is_file():
+                continue
+            data = path.read_bytes()
+            registry, git = crates_in_binary(data)
+            if path.name != PLUGIN_LIBRARY:
+                if registry or git or RUSTC_RE.search(data):
+                    problems.append(f"{path.name} contains Rust code and has no notices for its crates")
+                continue
+            if not notices.is_file():
+                problems.append(f"{path.name} is bundled without {PLUGIN_NOTICES}")
+                continue
+            if not registry:
+                problems.append(
+                    f"{path.name} names no crate, so {PLUGIN_NOTICES} cannot be compared with it"
+                )
+            for crate, version in sorted(registry - listed):
+                problems.append(f"{path.name} contains {crate} {version}, which {PLUGIN_NOTICES} lacks")
+            commits = {c.decode() for c in RUSTC_RE.findall(data)}
+            if commits != std_commits:
+                problems.append(
+                    f"{path.name} contains the standard library of Rust commit "
+                    f"{', '.join(sorted(commits)) or 'unknown'}, and {PLUGIN_NOTICES} is for "
+                    f"{', '.join(sorted(std_commits)) or 'none'}"
+                )
+            for crate in sorted(git - listed_names):
+                problems.append(f"{path.name} contains {crate}, which {PLUGIN_NOTICES} lacks")
+    return problems
+
+
+def crates_below_plugin(tree: str) -> dict[tuple[str, str], str]:
+    """The plugin and all that is below it in the tree: "plugin", "direct" (its own dependencies),
+    "registry" or "other" for each `(crate, version)`.
+
+    Cargo prints the dependencies of a crate once, wherever it meets the crate first.
+    """
+    below: dict[tuple[str, str], set[tuple[str, str]]] = {}
+    registry: dict[tuple[str, str], bool] = {}
+    path: list[tuple[str, str]] = []
+    for line in filter(str.strip, tree.splitlines()):
+        m = TREE_LINE_RE.match(line)
+        if m is None:
+            raise ValueError(f"line of cargo tree not understood: {line!r}")
+        depth, crate = int(m["depth"]), (m["crate"], m["version"])
+        # A crate from git has its URL, and one of the workspace its directory, in parentheses.
+        registry[crate] = "/" not in m["source"]
+        path[depth:] = [crate]
+        if depth:
+            below.setdefault(path[depth - 1], set()).add(crate)
+    pending = [crate for crate in registry if crate[0] == PLUGIN]
+    if len(pending) != 1:
+        raise ValueError(f"cargo tree has {len(pending)} crates named {PLUGIN}, not one")
+    found = {pending[0]: "plugin", **{crate: "direct" for crate in below.get(pending[0], ())}}
+    pending = [crate for crate in found if found[crate] == "direct"]
+    while pending:
+        for crate in below.get(pending.pop(), ()):
+            if crate not in found:
+                found[crate] = "registry" if registry[crate] else "other"
+                pending.append(crate)
+    return found
+
+
+def unite(tree: str, manifest: Path) -> None:
+    lines = []
+    found = crates_below_plugin(tree)
+    names = [crate for crate, _ in found]
+    for (crate, version), kind in sorted(found.items()):
+        if kind == "registry":
+            plain = version.partition("+")[0]
+            # Cargo refuses two names for one crate, and one name for two versions of it.
+            key = crate
+            if names.count(crate) > 1:
+                key = re.sub(r"[^A-Za-z0-9]", "-", f"{crate}-{plain}")
+            lines += [
+                f"\n[dependencies.{key}]",
+                f'package = "{crate}"',
+                f'version = "={plain}"',
+                "default-features = false",
+            ]
+    with manifest.open("a", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+
+
+def check_tree(tree: str, notices: Path) -> list[str]:
+    listed = set(USED_BY_RE.findall(read(notices)))
+    return [
+        f"{crate} {version} is in the plugin's united tree and not in the notices"
+        for crate, version in sorted(crates_below_plugin(tree).keys() - listed)
+    ]
+
+
+def stage(packages: list[tuple[str, str, str]], runtime: Path, lock: Path, texts_dir: Path) -> list[str]:
+    """Add the committed texts to `runtime` and return what is still wrong."""
+    gstreamer = json.loads(lock.read_text(encoding="utf-8"))["bottles"]["gstreamer"]["version"]
+    versions = {name: without_revision(version) for name, version, _ in packages}
+    problems = []
+    for text in load_texts(texts_dir / "texts.tsv"):
+        expected = gstreamer if text.package == PLUGIN else versions.get(text.package)
+        if text.version != expected:
+            problems.append(
+                f"{text.file_name} was taken from {text.package} {text.version}, "
+                f"and the runtime has {expected or 'no such package'}"
+            )
+        target = runtime / text.file_name.replace("/", "_")
+        if target.exists():
+            raise ValueError(f"{target.name} from texts.tsv would replace the package's own file")
+        target.write_bytes(text.data)
+    notices = texts_dir / PLUGIN_NOTICES
+    if notices.is_file():
+        (runtime / PLUGIN_NOTICES).write_bytes(notices.read_bytes())
+    problems += check_plugin_notices(runtime, gstreamer)
+    problems += check_packages(runtime, [(name, licence) for name, _, licence in packages])
+    problems += check_pointers(runtime)
+    return problems
+
+
+def check_app(app: Path) -> list[str]:
+    licences = app / "Contents" / "Resources" / "ThirdPartyLicenses"
+    runtime = licences / "runtime"
+    sbom = licences / "gstreamer-runtime.spdx.json"
+    if not runtime.is_dir() or not sbom.is_file():
+        return [f"no runtime licence texts or no SBOM in {licences}"]
+    packages = json.loads(sbom.read_text(encoding="utf-8"))["packages"]
+    versions = {p["name"]: p["versionInfo"] for p in packages}
+    problems = check_plugin_notices(runtime, without_revision(versions.get("gstreamer", "unknown")))
+    problems += check_packages(runtime, [(p["name"], p["licenseDeclared"]) for p in packages])
+    problems += check_pointers(runtime)
+    problems += check_rust_libraries(app, runtime / PLUGIN_NOTICES)
+    return problems
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    stage_parser = commands.add_parser("stage")
+    stage_parser.add_argument("--release", action="store_true")
+    stage_parser.add_argument("packages", type=Path, help="rows of <package> <version> <SPDX> ...")
+    stage_parser.add_argument("runtime", type=Path)
+    app_parser = commands.add_parser("check-app")
+    app_parser.add_argument("app", type=Path)
+    unite_parser = commands.add_parser("unite")
+    unite_parser.add_argument("tree", type=Path)
+    unite_parser.add_argument("manifest", type=Path)
+    tree_parser = commands.add_parser("check-tree")
+    tree_parser.add_argument("tree", type=Path)
+    tree_parser.add_argument("notices", type=Path)
+    args = parser.parse_args(argv)
+
+    fatal = True
+    try:
+        if args.command == "stage":
+            fatal = args.release
+            rows = [r.split("\t") for r in args.packages.read_text(encoding="utf-8").splitlines() if r]
+            problems = stage(
+                [(r[0], r[1].split(" ")[0], r[2]) for r in rows], args.runtime, RELEASE_LOCK, TEXTS_DIR
+            )
+        elif args.command == "check-app":
+            problems = check_app(args.app)
+        elif args.command == "check-tree":
+            problems = check_tree(read(args.tree), args.notices)
+        else:
+            unite(read(args.tree), args.manifest)
+            problems = []
+    except (OSError, ValueError, KeyError) as error:
+        print(f"ERROR: runtime licence texts: {error}", file=sys.stderr)
+        return 1
+    for problem in problems:
+        print(f"{'ERROR' if fatal else 'WARNING'}: runtime licence texts: {problem}", file=sys.stderr)
+    return 1 if problems and fatal else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

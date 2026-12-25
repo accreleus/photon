@@ -139,3 +139,22 @@ winnow	1.0.5	MIT	(none given)	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS 
 zbus-lockstep	0.5.2	MIT	Luuk van der Duim <luukvanderduim@gmail.com>, Tait Hoyem<tait@tait.tech>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
 zbus-lockstep-macros	0.5.2	MIT	Luuk van der Duim <luukvanderduim@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
 zmij	1.0.23	MIT	David Tolnay <dtolnay@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+#
+# The same for the crates in the macOS app's GStreamer plugin libgstrsrtp.dylib, from the Cargo.lock of
+# gst-plugins-rs at GStreamer 1.28.10.
+gio	0.22.11	MIT	The gtk-rs Project Developers	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the crate or of the directories above it in its repository names a holder
+gio-sys	0.22.11	MIT	The gtk-rs Project Developers	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the crate or of the directories above it in its repository names a holder
+glib	0.22.11	MIT	The gtk-rs Project Developers	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the crate or of the directories above it in its repository names a holder; src/lib.rs names Igor Aleksanov
+glib-macros	0.22.11	MIT	The gtk-rs Project Developers	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the crate or of the directories above it in its repository names a holder
+glib-sys	0.22.11	MIT	The gtk-rs Project Developers	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the crate or of the directories above it in its repository names a holder
+gobject-sys	0.22.11	MIT	The gtk-rs Project Developers	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the crate or of the directories above it in its repository names a holder
+gst-plugin-rtp	0.15.4	MPL-2.0	Vivienne Watermeier <vwatermeier@igalia.com>, Sebastian Dröge <sebastian@centricular.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the crate or of the directories above it in its repository names a holder; its source files do, and embedded-notices.tsv lists them
+gst-plugin-version-helper	0.8.4	MIT	Sajeer Ahamed <ahamedsajeer.15.15@cse.mrt.ac.lk>, Sebastian Dröge <sebastian@centricular.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the crate or of the directories above it in its repository names a holder; src/lib.rs names Sajeer Ahamed and Sebastian Dröge, and src/git.rs Guillaume Desmottes
+gstreamer-audio	0.25.4	MIT	Sebastian Dröge <sebastian@centricular.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the crate or of the directories above it in its repository names a holder
+gstreamer-audio-sys	0.25.4	MIT	Sebastian Dröge <sebastian@centricular.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the crate or of the directories above it in its repository names a holder
+gstreamer-net	0.25.4	MIT	Sebastian Dröge <sebastian@centricular.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the crate or of the directories above it in its repository names a holder
+gstreamer-net-sys	0.25.4	MIT	Sebastian Dröge <sebastian@centricular.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the crate or of the directories above it in its repository names a holder
+gstreamer-rtp	0.25.4	MIT	Mathieu Duponchelle <mathieu@centricular.com>, Sebastian Dröge <sebastian@centricular.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the crate or of the directories above it in its repository names a holder
+rtcp-types	0.3.0	MIT	Matthew Waters <matthew@centricular.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+rtp-types	0.2.0	MIT	Matthew Waters <matthew@centricular.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+target-lexicon	0.12.16	Apache-2.0	Dan Gohman <sunfish@mozilla.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder

@@ -64,3 +64,8 @@ if "$VALIDATOR" "$TMP_DIR/missing.json" >/dev/null 2>&1; then
 fi
 
 echo "==> GStreamer compliance approval checks PASSED"
+
+# The licence texts of the staged runtime: the SBOM generator and the bundle check, run against a
+# made-up Homebrew and app.
+python3 "$REPO_ROOT/scripts/release/test_runtime_notices.py"
+echo "==> runtime licence text checks PASSED"

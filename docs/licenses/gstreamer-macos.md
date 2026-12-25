@@ -47,8 +47,25 @@ Before a public binary release, the release job must:
 5. complete codec-patent and legal review for the intended distribution regions.
 
 `scripts/release/generate-gstreamer-sbom.sh` now emits a file-level SPDX 2.3 manifest and copies every
-installed package's complete license files into each assembled app. It rejects unknown files or
-package-version drift. `scripts/release/package-macos.sh` fails before building unless an external approval
+installed package's license, notice and authors files into each assembled app, under
+`ThirdPartyLicenses/runtime/`. Texts that a Homebrew package does not install, such as the LGPL-2.1
+text for gettext's `libintl` (`gettext-libintl-COPYING.LIB`), come from
+`packaging/licenses/gstreamer-macos/`, where `texts.tsv` names the source archive of each. It rejects
+unknown files or package-version drift, a license file that only points to a file that is not there,
+and texts made for another version. `check-macos-bundle-licences.sh` repeats these checks on the
+built app.
+
+The notices of the Rust crates inside `libgstrsrtp.dylib` are in
+`THIRD-PARTY-NOTICES-gst-plugin-rtp.txt`, which also names the plugin's exact source; the MPL-2.0 text
+is beside it. The file is committed, because it is made with cargo-about from the locked source. After
+a GStreamer bump, update the `gst-plugin-rtp` row in `texts.tsv` and write it again:
+
+```sh
+scripts/release/third-party-notices.sh --gst-plugin-rtp-macos <gst-plugins-rs archive> \
+    packaging/licenses/gstreamer-macos/THIRD-PARTY-NOTICES-gst-plugin-rtp.txt
+```
+
+The bundle check compares it with the crates that the shipped library's own strings name. `scripts/release/package-macos.sh` fails before building unless an external approval
 record identifies the reviewed GStreamer/libnice versions, exact runtime-manifest digest, reviewer,
 date, and distribution regions. Because a GitHub Release is publicly downloadable without regional
 enforcement, the record must explicitly approve `public_worldwide` distribution and include the

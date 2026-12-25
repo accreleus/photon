@@ -162,6 +162,18 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
         "Copyright 2012 Mozilla Foundation",
     ),
     "gpui-ui-kit": (ORBS_LINE,),
+    # Its licence file names no holder. Its source files do, and nothing else the app ships names them.
+    "gst-plugin-rtp": (
+        "Copyright (C) 2022 Vivienne Watermeier",
+        "Copyright (C) 2022-24 Sebastian Dröge",
+        "Copyright (C) 2023 François Laignel",
+        "Copyright (C) 2023 Sebastian Dröge",
+        "Copyright (C) 2023 Tim-Philipp Müller",
+        "Copyright (C) 2023-2024 François Laignel",
+        "Copyright (C) 2023-2024 Tim-Philipp Müller",
+        "Copyright (C) 2025 Sebastian Dröge",
+        "Copyright (C) 2026 Edward Hervey",
+    ),
     "half": ("Copyright: 2021 Kathryn Long <squeeself@gmail.com>",),
     "harfrust": ("© 2025 Unicode®, Inc.",),
     "icu_provider": ("Copyright 2015 The Rust Project Developers.",),

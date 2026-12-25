@@ -18,6 +18,8 @@ APP_BUNDLE="$1"
 NOTICE_DIR="$APP_BUNDLE/Contents/Resources/ThirdPartyLicenses/runtime"
 SBOM="$APP_BUNDLE/Contents/Resources/ThirdPartyLicenses/gstreamer-runtime.spdx.json"
 MANIFEST="$(cd "$(dirname "$0")/../.." && pwd)/docs/licenses/gstreamer-macos-runtime.tsv"
+# Start empty: a text left from an earlier run could hide one that is missing now.
+rm -rf "$NOTICE_DIR"
 mkdir -p "$NOTICE_DIR"
 
 # A release (package-macos.sh exports PHOTON_RELEASE_STAGING=1) must match the pinned manifest
@@ -93,27 +95,33 @@ while IFS=$'\t' read -r package expected license source_url source_sha256; do
         "$package" "$recorded_version" "$license" "$source_url" "$source_sha256" >> "$metadata"
 
     prefix="$(brew --prefix "$installed_as")"
-    copied=0
+    # LICENCE too: PCRE2 spells it that way. Manual pages (OpenSSL's NOTICEREF_new.3ssl.gz) and
+    # GStreamer's license-translations.dict only have a similar name. `runtime_notices.py stage`
+    # below adds the texts a package does not install and refuses a package without any.
     while IFS= read -r license_file; do
         [[ -n "$license_file" ]] || continue
-        cp "$license_file" "$NOTICE_DIR/${package//\//_}-$(basename "$license_file")"
-        copied=$((copied + 1))
-    done < <(find -L "$prefix" -maxdepth 5 -type f \( -iname 'COPYING*' -o -iname 'LICENSE*' \) | sort)
-    if [[ "$copied" -eq 0 && "$package" == glib ]]; then
-        # Both are LGPL-2.1-or-later; Homebrew's GLib bottle omits a standalone copy.
-        cp "$(brew --prefix gstreamer)/LICENSE" "$NOTICE_DIR/glib-LGPL-2.1.txt"
-        copied=1
-    fi
-    if [[ "$copied" -eq 0 ]]; then
-        echo "ERROR: no installed license text found for $package" >&2
-        exit 1
-    fi
+        target="$NOTICE_DIR/${package//\//_}-$(basename "$license_file")"
+        if [[ -e "$target" ]]; then
+            cmp -s "$license_file" "$target" && continue
+            echo "ERROR: $package installs two different files named $(basename "$license_file")" >&2
+            exit 1
+        fi
+        cp "$license_file" "$target"
+        chmod 644 "$target"
+    done < <(find -L "$prefix" -maxdepth 5 -type f \( -iname 'COPYING*' -o -iname 'LICENSE*' \
+        -o -iname 'LICENCE*' -o -iname 'NOTICE*' -o -iname 'AUTHORS*' \) \
+        ! -path '*/share/man/*' ! -name '*.dict' | sort)
 done < "$MANIFEST"
 
 if [[ "$(wc -l < "$metadata" | tr -d ' ')" != 22 ]]; then
     echo "ERROR: pinned runtime manifest must contain exactly 22 packages" >&2
     exit 1
 fi
+
+stage_args=()
+[[ "$RELEASE" == 1 ]] && stage_args=(--release)
+python3 "$(dirname "$0")/runtime_notices.py" stage ${stage_args[@]+"${stage_args[@]}"} \
+    "$metadata" "$NOTICE_DIR"
 
 PATCHED_ORIGIN="Photon-patched (third_party/patches/gst-plugins-bad; rebuild with scripts/build/build-gstreamer-patched-macos.sh) from Homebrew"
 
