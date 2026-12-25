@@ -45,7 +45,7 @@ Kept across states:
 | `media_deadline` | armed at the first `running` record; paused while a video hold waits; never re-armed |
 | `epoch`, `peers` | the peer generation (Q7) and its video peer as the machine has seen it: none (nothing attached in this epoch, or the engine stopped), built (attached, nothing heard yet), alive (connected or decoding, not reported lost), dead (reported lost, or left with its transport). `peers_alive` is the third |
 | `offer_seen` | this client has seen its first host video offer for the session (W.1). Kept until the launch ends (Q11) |
-| `post_unanswered`, `reposts` | a `POST` of this launch went unanswered and no session has been found since (set at P0.4 and by `start_reconcile`, cleared at P0.1 and P2.1): an end keeps the Press (G2). How often P2.2 has sent the `POST` again: once a launch at most, unless the server echoes the key |
+| `post_unanswered`, `reposts` | a `POST` of this launch went unanswered and no session has been found since (set at P0.4 and by `start_reconcile`, cleared at P0.1 and P2.1): an end keeps the Press (G2). How often P2.2 has sent the `POST` again: once a launch at most, unless the server honours the key |
 | `released_at` | when the session's one release was asked for from an ended launch's card (G6). Keep waiting and Check again do nothing after it, and an end after it starts released |
 | `contact` | `{ unanswered, first_sent_awake_ms, last_cause, certificate_failures }` for C6 |
 | `last_answer` | the latest `Stateless` read, for the card, until an applied record withdraws it (C7) |
@@ -53,7 +53,7 @@ Kept across states:
 | `last_refusal` | the latest retryable refusal of the `POST`, for P1.1. An unsent `POST` after it does not lose it |
 | `assign_bound` | `budgets.assign_timeout_s` (D4): unserved; or served, with when the first read that carried an integer was received (awake) and that integer, which a later integer does not move; or withdrawn, with when the null after it was read. Withdrawn is for good: a later integer is not read |
 | `start_bound` | the first `start_timeout_s` a `starting` read served. Set once |
-| `press_list` | whether the Press saw a good session list, with its ids and its `Date` header. The Press also says whether it sends a key and whether the server is known to echo one (a key was echoed on a record in this sign-in) |
+| `press_list` | whether the Press saw a good session list, with its ids and its `Date` header. The Press also says whether it sends a key and whether the server is known to honour one (`key_honoured`: read before the launch from what the server says it supports, not from the `POST`'s answer) |
 
 Per state: P1 `{ due }`. P2 `{ since, lists, next_list_at, repost }`. H `{ record_state,
 ceiling_at, fresh_owed }`. M `{ kind, since, next_at, tries, in_flight }`, where `next_at` starts at
@@ -115,7 +115,7 @@ session yet (Q6).
 | P0.1 | `LaunchCreated` | H, R, M or E server end | origin `Launch`. Waiting record: H. `running`: arm the media deadline, R on the launch token, or M if the answer carried none for the wanted transport. Ended: E. A `transport` this build cannot play: want WebRTC (D7), no release |
 | P0.2 | `LaunchRetryable` | P1 | wait the server's `Retry-After` or the retry backoff |
 | P0.3 | `LaunchFinal` | E rejected | server's words; `403` is final on this route (C3) |
-| P0.4 | `LaunchUnknown` | P2 or E gave up | the Press has a good list, or a key on a server known to echo it (CN-8): P2, discover; never resubmit blind (G2). P2 may send the `POST` again only if this launch has not yet, or the key is echoed. Neither a list nor an echoed key: E on a card that offers only Back, since there is nothing to look for. A key the server may not honour is nothing to compare with |
+| P0.4 | `LaunchUnknown` | P2 or E gave up | the Press has a good list, or a key on a server known to honour it (CN-8): P2, discover; never resubmit blind (G2). P2 may send the `POST` again only if this launch has not yet, or the key is honoured. Neither a list nor a key the server honours: E on a card that offers only Back, since there is nothing to look for. A key the server may not honour is nothing to compare with |
 | P0.5 | `LaunchNotSent` | P1 | retry; counts toward the silence guard |
 | P0.6 | `Tick` | P0 | none. The `POST` is one request and the driver limits it to 30 s, so a launch event always arrives |
 
@@ -130,7 +130,7 @@ session yet (Q6).
 | Rule | Event | Next | Action |
 |---|---|---|---|
 | P2.1 | `Found` | H, M or E server end | exact match by key: origin `Launch`. Match by app and time (G2): origin `Adopted`. Waiting: H. `running`: arm the media deadline, M, there is no token. Ended: E |
-| P2.2 | `NotFound` | P2 or P0 | after 10 s and 3 lists with no match, P0 and send the `POST` again: once a launch at most, unless the server echoes the key (P0.4 decides it on the way in). Not past the admission deadline: then P2, and P2.4 ends it. Not on Check again (`repost` false), which only looks |
+| P2.2 | `NotFound` | P2 or P0 | after 10 s and 3 lists with no match, P0 and send the `POST` again: once a launch at most, unless the server honours the key (P0.4 decides it on the way in). Not past the admission deadline: then P2, and P2.4 ends it. Not on Check again (`repost` false), which only looks |
 | P2.3 | `DiscoveryFailed` | P2 | an answer or a silence, counted as either (C1, C2) |
 | P2.4 | `Tick` | P2 or E gave up | in order: trust, silence guard, admission deadline (E, unconfirmed), the 10 s and 3 lists of a look that may not send the `POST` again and found nothing (a Check again, or a launch whose one re-`POST` is spent: E, unconfirmed); else list every 2 s |
 

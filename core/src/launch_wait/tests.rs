@@ -41,9 +41,10 @@ pub(super) fn answer(status: u16, code: &str) -> Answer {
 pub(super) fn press(key: bool, list: bool) -> Press {
     Press {
         app: APP.to_owned(),
-        key: key.then(|| "key-1".to_owned()),
-        // A server that has echoed a key before, unless a test says otherwise.
-        key_echoed: key,
+        // 36 characters: inside the 16 to 64 the draft contract asks of an idempotency key.
+        key: key.then(|| "6f1c2a9e-0b7d-4c35-9a41-3e8d5f2b7c10".to_owned()),
+        // A server known to honour the key, unless a test says otherwise.
+        key_honoured: key,
         list: list.then(|| PressList {
             ids: vec!["older".to_owned()],
             date_unix_ms: WALL_0,

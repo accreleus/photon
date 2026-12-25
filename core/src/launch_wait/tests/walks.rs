@@ -304,13 +304,13 @@ impl Watch {
                 );
             }
         }
-        // G2: the `POST` goes again once a launch at most, unless the server echoes the key.
+        // G2: the `POST` goes again once a launch at most, unless the server honours the key.
         if has(list, |a| *a == Action::Post) > 0 && done.rule == Rule::P2_2 {
             self.reposts += 1;
-            let echoed = before
+            let honoured = before
                 .press()
-                .is_some_and(|p| p.key.is_some() && p.key_echoed);
-            check!(echoed || self.reposts <= REPOSTS, "a second re-POST");
+                .is_some_and(|p| p.key.is_some() && p.key_honoured);
+            check!(honoured || self.reposts <= REPOSTS, "a second re-POST");
         }
         // D8: offers are asked on attach, for a `pc` with no live peer. A kept video peer that
         // is alive is never asked; its dead audio peer is.

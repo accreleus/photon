@@ -38,6 +38,9 @@
 //! - The follow of a session a give-up left behind, and its card's End session and
 //!   End-and-replace, go through the launch's own [`Abandoned`] ([`Launch::abandoned_mut`]), not
 //!   through a copy: once its release is out the launch refuses Keep waiting and Check again.
+//! - A `401` that the client's own credential refresh cures is not an event: the layer that
+//!   sends the request repeats it, and the machine never hears of it. Only a `401` that stands
+//!   is `Unauthorized`.
 //! - It maps a mint answer as C3 says. The machine then decides what is retried (`M.2`): a
 //!   mint is retried on a `5xx`, a `429`, an answer it could not read and no answer at all.
 //!   Any other `4xx` ends that mint at once: the launch, for the signaling token; WebTransport,
@@ -114,7 +117,7 @@ pub const ADMISSION_MS: Ms = 150_000;
 /// The most a server's `Retry-After` adds to the admission deadline.
 pub const ADMISSION_GRACE_CAP_MS: Ms = 600_000;
 /// An unanswered `POST` goes again this many times a launch when discovery finds nothing, unless
-/// the server echoes this Press's key, which makes a second `POST` safe (G2).
+/// the server is known to honour this Press's key, which makes a second `POST` safe (G2).
 pub const REPOSTS: u32 = 1;
 /// `start_timeout_s` when the record has none (D4).
 pub const START_TIMEOUT_DEFAULT_S: u64 = 90;
@@ -556,8 +559,10 @@ pub struct ServerEnd {
 
 impl ServerEnd {
     /// The session ended because nothing connected to it (`idle_timeout`, `client_disconnected`):
-    /// not a host fault and not something to retry by itself. A server may serve that end as
-    /// `stopped`, or as `failed` with the failure code `client_never_connected`; both are this.
+    /// not a host fault and not something to retry by itself. An agent that has the erratum to
+    /// amendment 117 ends a session no client's media transport ever connected to as `failed`,
+    /// with the failure code `client_never_connected` and an error text, and never passes
+    /// `stopping`; an older one stores `stopped`. Both are this.
     pub fn nobody_connected(&self) -> bool {
         matches!(
             self.end_reason.as_deref(),
@@ -703,12 +708,16 @@ pub struct PressList {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Press {
     pub app: String,
-    /// CN-8's idempotency key, when this build sends one. With it a discovery match is exact.
+    /// CN-8's idempotency key, when this build sends one. The driver makes it (16 to 64
+    /// characters in the draft contract); the machine only carries it. With it a discovery match
+    /// is exact.
     pub key: Option<String>,
-    /// The server is known to honour the key: it has echoed one on a record in this sign-in.
-    /// Only then can discovery find this Press's session by its key alone, and only then is a
-    /// second `POST` with the same key safe (G2).
-    pub key_echoed: bool,
+    /// The server is known to honour the key. That is known before the launch, from what the
+    /// server says it supports, not from the `POST`'s own answer: the answer is what gets lost.
+    /// Only then can this Press's session be found by its key alone, and only then is a second
+    /// `POST` with the same key safe (G2). While it is false the launch sends one more `POST`
+    /// at most ([`REPOSTS`]).
+    pub key_honoured: bool,
     /// The good session list the Press saw, if it saw one.
     pub list: Option<PressList>,
 }
@@ -1169,7 +1178,7 @@ pub enum Cause {
     /// after a `POST` of this launch went unanswered).
     Unconfirmed,
     /// P0.4 with nothing to compare: the `POST` went unanswered and the Press has neither a good
-    /// list nor a key the server echoes, so nothing could tell its session from another. There
+    /// list nor a key the server honours, so nothing could tell its session from another. There
     /// is nothing to check again.
     NothingToCompare,
     /// P1.1 when no `POST` of this launch was ever written, or each was refused: the server
@@ -2688,12 +2697,12 @@ impl Launch {
                 self.finish(rule, ending, out);
             }
             // P0.4: something to compare with (a good list, or this Press's key on a server
-            // known to echo it): P2, discover; never resubmit blind (G2). Nothing: E,
+            // known to honour it): P2, discover; never resubmit blind (G2). Nothing: E,
             // unconfirmed. A key the server may not honour is nothing: discovery could not find
             // the session by it, and P2.2 would then send a second `POST`.
             Rule::P0_4 => {
                 let press = self.press.as_ref();
-                let keyed = press.is_some_and(|press| press.key.is_some() && press.key_echoed);
+                let keyed = press.is_some_and(|press| press.key.is_some() && press.key_honoured);
                 let comparable = keyed || press.is_some_and(|press| press.list.is_some());
                 if comparable {
                     self.post_unanswered = true;
@@ -2702,7 +2711,7 @@ impl Launch {
                         lists: 0,
                         next_list_at: now + LIST_EVERY_MS,
                         // One more `POST` a launch at most: a guess by list cannot rule out
-                        // that each one made a session. An echoed key makes a second safe.
+                        // that each one made a session. A key the server honours makes a second safe.
                         repost: keyed || self.reposts < REPOSTS,
                     };
                     out.push(Action::Discover);
@@ -2756,7 +2765,7 @@ impl Launch {
             }
             // P2.2: after 10 s and 3 lists with no match, P0 and send the `POST` again; never
             // past the admission deadline, which P2.4 then ends on, never for Check again,
-            // which only looks, and once a launch at most unless the server echoes the key
+            // which only looks, and once a launch at most unless the server honours the key
             // (P0.4 says so when it enters P2).
             Rule::P2_2 => {
                 let in_time = !self.admission.is_some_and(|d| d.passed(now));
