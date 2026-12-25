@@ -83,6 +83,31 @@ pub fn is_system_key(code: i32) -> bool {
     )
 }
 
+/// `KeyEvent.KEYCODE_BACK`.
+const KEYCODE_BACK: i32 = 4;
+
+/// Who a key event is for, before any consumer or GPUI sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyRoute {
+    /// Android acts on it ([`is_system_key`]).
+    System,
+    /// Nobody: taken, and nothing done.
+    Nobody,
+    App,
+}
+
+/// Who the key event of `code` is for. A Back held down is one Back: each of its
+/// repeats would go back another screen, and out of the app at the first.
+pub fn key_route(code: i32, repeat: bool) -> KeyRoute {
+    if is_system_key(code) {
+        KeyRoute::System
+    } else if code == KEYCODE_BACK && repeat {
+        KeyRoute::Nobody
+    } else {
+        KeyRoute::App
+    }
+}
+
 /// Whether `code` is a key that only modifies others or is a lock.
 pub fn is_modifier_key(code: i32) -> bool {
     matches!(code, 57..=60 | 113..=119 | 143)
@@ -391,6 +416,17 @@ mod tests {
         for code in [4, 82, 29, 66, 19, 22, 96, 110, 111, 131] {
             assert!(!is_system_key(code), "{code}");
         }
+    }
+
+    #[test]
+    fn a_back_held_down_is_one_back() {
+        assert_eq!(key_route(4, false), KeyRoute::App);
+        assert_eq!(key_route(4, true), KeyRoute::Nobody);
+        // An arrow and delete repeat, and volume goes on being Android's.
+        assert_eq!(key_route(19, true), KeyRoute::App);
+        assert_eq!(key_route(67, true), KeyRoute::App);
+        assert_eq!(key_route(24, false), KeyRoute::System);
+        assert_eq!(key_route(24, true), KeyRoute::System);
     }
 
     #[test]

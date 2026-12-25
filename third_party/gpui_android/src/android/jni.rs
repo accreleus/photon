@@ -84,6 +84,7 @@ static CONFIG_CHANGED_PENDING: AtomicBool = AtomicBool::new(false);
 use android_activity::{AndroidApp, MainEvent, PollEvent};
 
 use super::platform::{AndroidPlatform, SharedPlatform};
+use crate::raw_input::KeyRoute;
 use crate::text_input::{Key, Outcome, Query, Request, key_request, typed_character};
 
 use jni::JavaVM;
@@ -773,8 +774,13 @@ fn process_input_events(app: &AndroidApp) {
 
                             // The system's own keys first, then a game's: only
                             // what neither takes is GPUI's.
-                            if crate::raw_input::is_system_key(key_code as i32) {
-                                return android_activity::InputStatus::Unhandled;
+                            let repeat = key_event.repeat_count() > 0;
+                            match crate::raw_input::key_route(key_code as i32, repeat) {
+                                KeyRoute::System => {
+                                    return android_activity::InputStatus::Unhandled;
+                                }
+                                KeyRoute::Nobody => return android_activity::InputStatus::Handled,
+                                KeyRoute::App => {}
                             }
                             if crate::raw_input::offer(crate::raw_input::RawInput::Key {
                                 device: key_event.device_id(),
@@ -782,7 +788,7 @@ fn process_input_events(app: &AndroidApp) {
                                 code: key_code as i32,
                                 scan: key_event.scan_code(),
                                 pressed: direction == KeyDirection::Press,
-                                repeat: key_event.repeat_count() > 0,
+                                repeat,
                                 meta: meta_state as i32,
                             }) {
                                 return android_activity::InputStatus::Handled;

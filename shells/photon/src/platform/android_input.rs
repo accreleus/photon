@@ -261,11 +261,12 @@ impl<T: InputTarget> Feed<T> {
                 }
                 let captured = self.game_has_input();
                 // Android makes a Back of a mouse's side button, which the game has as a button
-                // already. A key held down opens the menu once.
+                // already. Either key held down is one press, on any screen: each repeat would open or
+                // close the menu again, or go back another page and out of the app.
                 // Escape's release always goes on to core, which may still have its press on
                 // the host.
                 if code == KEYCODE_BACK || (code == KEYCODE_ESCAPE && pressed && !captured) {
-                    return (is_mouse(source) && captured) || (repeat && self.slot.is_attached());
+                    return (is_mouse(source) && captured) || repeat;
                 }
                 let raw = position(code, scan)
                     .and_then(|key| self.keyboard.borrow_mut().key(key, pressed, repeat, meta));
@@ -803,6 +804,19 @@ mod tests {
             repeat: true,
             meta: 0,
         }
+    }
+
+    /// One long press must not walk from a page to Home and out of the app.
+    #[test]
+    fn a_held_back_or_escape_is_one_press_with_no_session_too() {
+        let feed = Feed::<Playing>::default();
+        for code in [KEYCODE_BACK, KEYCODE_ESCAPE] {
+            assert!(!feed.raw(keyboard(code, true, 0)), "the screens' own");
+            assert!(feed.raw(held(code)), "a repeat of {code} got through");
+            assert!(!feed.raw(keyboard(code, false, 0)));
+        }
+        // An arrow held down goes on moving the focus.
+        assert!(!feed.raw(held(20)));
     }
 
     /// Back is left to the host, which opens the menu, and never reaches the game.
