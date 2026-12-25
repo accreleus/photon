@@ -49,7 +49,7 @@ pub enum PressPlan {
     /// Ask first: "End ⟨game⟩ and play ⟨other⟩?". Nothing is released without that answer.
     /// `elsewhere` is CN-9's fact when the record carried it: attached on another device.
     Ask { id: String, elsewhere: Option<bool> },
-    /// The session is winding down: a Queued Play behind it.
+    /// The session is winding down, or its release has been sent: a Queued Play behind it.
     Queue { id: String },
     /// Ended or gone: a plain launch.
     Launch,
@@ -100,6 +100,7 @@ impl Abandoned {
                 if record.attached.is_some() {
                     self.attached = record.attached;
                 }
+                self.app = Some(record.app.clone());
                 Followed::of(record.state)
             }
             FollowRead::Gone => Followed::Ended,
@@ -119,7 +120,8 @@ impl Abandoned {
 
     /// A late `running` on the abandoned record makes Rejoin the card's primary action.
     pub fn primary(&self) -> Option<CardAction> {
-        matches!(self.followed, Followed::Live { running: true }).then_some(CardAction::Rejoin)
+        let live = matches!(self.followed, Followed::Live { running: true });
+        (live && self.replaced_at.is_none()).then_some(CardAction::Rejoin)
     }
 
     /// What the next Press does (G6's table).
@@ -128,6 +130,10 @@ impl Abandoned {
         match self.followed {
             Followed::Ended => PressPlan::Launch,
             Followed::Stopping => PressPlan::Queue { id },
+            // Its release has been sent: nothing rejoins it or asks about it again.
+            Followed::Live { .. } | Followed::Unknown if self.replaced_at.is_some() => {
+                PressPlan::Queue { id }
+            }
             Followed::Live { .. } | Followed::Unknown => match press {
                 NextPress::LaunchAgain => PressPlan::EndAndReplace { id },
                 NextPress::Play { app } if self.app.as_deref() == Some(app) => {

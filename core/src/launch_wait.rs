@@ -25,8 +25,14 @@
 //!   by `Attached` or `AttachFailed` before the next `Tick`: `R.14` asks again on every due `Tick`.
 //!   Those two events are sent only as such answers. The attach count is checked where an attach
 //!   is asked (`M.16`, `R.14`), so an answer nobody asked for would pass it.
+//! - When it performs `Attach`, after the fence drain, the driver reads [`Launch::peers_alive`]:
+//!   the engine may keep the video peer only if that is true, and `Attached` must not report a
+//!   kept video peer the machine saw die. `R.1` checks both.
 //! - A record is an event only if its id is the launch's id (Q6). The machine does not check.
 //! - Media events carry the epoch the engine tagged them with; [`Launch::epoch`] is the open one.
+//!
+//! A late answer of a mint the launch has left behind is ignored by the state's default, a
+//! signaling-token `409` included: the next read, or the attach's own close, says the same.
 //!
 //! Not wired: nothing in `player.rs` calls this module until slice 7.
 
@@ -111,6 +117,9 @@ pub const VIDEO_HOLD_MS: Ms = 60_000;
 pub const BACKOFF_BASE_MS: Ms = 500;
 /// …to this.
 pub const BACKOFF_MAX_MS: Ms = 8_000;
+/// A transport token must have this much of its 55 s left to be attached with (D6): less, and
+/// the handshake could not finish before WebTransport is left for good, so a fresh one is minted.
+pub const WEBTRANSPORT_TOKEN_MIN_LEFT_MS: Ms = 5_000;
 /// The most a `Retry-After` defers one request (X9).
 pub const RETRY_AFTER_CAP_MS: Ms = 60_000;
 /// C reads the record for this long…
@@ -606,6 +615,8 @@ pub enum FallbackReason {
     /// The `session_not_ready` retry budget was spent.
     RetryBudgetSpent,
     ConnectFailed,
+    /// The transport-token route answered `409 transport_unavailable` at `running` (M.5).
+    TransportUnavailable,
     AuthFailed,
     UnsupportedVersion,
     TakeoverRateLimited,
@@ -622,7 +633,9 @@ impl FallbackReason {
     pub fn wire(self) -> &'static str {
         match self {
             FallbackReason::DeadlinePassed | FallbackReason::RetryBudgetSpent => "connect_timeout",
-            FallbackReason::ConnectFailed => "connect_failed",
+            FallbackReason::ConnectFailed | FallbackReason::TransportUnavailable => {
+                "connect_failed"
+            }
             FallbackReason::AuthFailed => "auth_failed",
             FallbackReason::UnsupportedVersion => "unsupported_version",
             FallbackReason::TakeoverRateLimited => "takeover_rate_limited",
@@ -1032,8 +1045,11 @@ pub enum Cause {
     /// The sixth video takeover refusal.
     TakeoverRefused,
     TakeoverAbandoned,
-    /// From C: a close said the session ended; this is what the read said.
+    /// From C: a close said the session ended; this is what the last read said.
     HostClosed(Read),
+    /// From C: the signaling-token mint answered `409`, which means the session has ended, and
+    /// no read inside C's window said how.
+    ReconnectRefused,
     /// The launch could not be confirmed (P0.4, P2.4).
     Unconfirmed,
     /// K.6 on a guess: unconfirmed, and the card offers End session for the matched id.
@@ -1084,6 +1100,7 @@ impl Cause {
         Cause::TakeoverAbandoned,
         Cause::HostClosed(Read::Live),
         Cause::HostClosed(Read::Unknown),
+        Cause::ReconnectRefused,
         Cause::Unconfirmed,
         Cause::UnconfirmedGuess,
     ];
@@ -1098,7 +1115,9 @@ impl Cause {
             Cause::Rejected => Visible::Toast,
             Cause::UpdateRequired => card(&[B::Update], Claim::NoClaim),
             Cause::SignIn => card(&[B::SignIn], Claim::NoClaim),
-            Cause::ServerEnd | Cause::Gone => card(&[B::TryAgain], Claim::Ended),
+            Cause::ServerEnd | Cause::Gone | Cause::ReconnectRefused => {
+                card(&[B::TryAgain], Claim::Ended)
+            }
             Cause::TakenOver => card(&[B::TakeBack, B::Leave], Claim::OnAnotherDevice),
             Cause::AccessRefused => card(&[B::Back], Claim::NoClaim),
             Cause::Trust | Cause::LostContact | Cause::NoRecord => {
@@ -1119,11 +1138,15 @@ impl Cause {
         }
     }
 
-    /// Whether a give-up with this cause leaves a session that core keeps following (G6).
+    /// Whether a give-up with this cause leaves a session that core keeps following (G6). After
+    /// a `401` or a `426` the session is kept as unknown, so the Play that follows the sign-in
+    /// rejoins it instead of making a second one.
     pub fn followed(self) -> bool {
         matches!(
             self,
-            Cause::Trust
+            Cause::SignIn
+                | Cause::UpdateRequired
+                | Cause::Trust
                 | Cause::LostContact
                 | Cause::NoRecord
                 | Cause::ServerStalled
@@ -1238,9 +1261,9 @@ pub enum Held {
 pub enum Confirming {
     /// `4404`, `session_ended`, a `bye` that is not a takeover.
     Closed,
-    /// `1000`: wait up to 2 s for the record's end.
+    /// `1000`.
     HostBye,
-    /// The mint said the session cannot be reconnected.
+    /// The signaling-token mint answered `409`: the session has ended.
     NotReconnectable,
 }
 
@@ -1250,10 +1273,7 @@ pub enum State {
     /// Posting: `POST /v1/sessions` in flight.
     P0,
     /// Refusal wait.
-    P1 {
-        due: Ms,
-        last_refusal: Option<Answer>,
-    },
+    P1 { due: Ms },
     /// Reconciling an unanswered `POST` through discovery.
     P2 {
         since: Ms,
@@ -1300,6 +1320,8 @@ pub enum State {
         why: Confirming,
         deadline: Deadline,
         reads: u32,
+        /// Whether the last read that returned a record said the session is live.
+        live: Option<bool>,
     },
     /// Closing: the player cancelled while the `POST` was unresolved.
     K {
@@ -1340,11 +1362,11 @@ pub struct Contact {
     pub certificate_failures: u32,
 }
 
-/// When a waiting state was first read, and its ceiling (D4).
+/// When a waiting state was first read, and how far wakes have pushed its ceiling (D4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Seen {
     since: Ms,
-    ceiling: Deadline,
+    pushed: Ms,
 }
 
 /// What `step` did: the one rule it applied, and the actions, in order.
@@ -1385,10 +1407,20 @@ pub struct Launch {
     media_deadline: Option<Deadline>,
     /// Pending, assigned, starting, unknown: when each was first read.
     seen: [Option<Seen>; 4],
+    /// `budgets.assign_timeout_s`: when the first read that served an integer was received, and
+    /// that integer. Set once; a later null or a later different integer changes nothing.
+    assign_bound: Option<(Ms, u64)>,
+    /// The first `start_timeout_s` a `starting` record served. Set once.
+    start_bound: Option<u64>,
     epoch: u64,
     peers_alive: bool,
     contact: Contact,
+    /// The latest `Stateless` read, until a record withdraws it (C7).
     last_answer: Option<Answer>,
+    /// The latest mint error, until a mint answers with a token.
+    mint_error: Option<Answer>,
+    /// The latest retryable refusal of the `POST`.
+    last_refusal: Option<Answer>,
     last_read: Option<RecordState>,
     /// No poll goes out before this: one is in flight, or a `Retry-After` deferred it.
     poll_after: Ms,
@@ -1531,10 +1563,14 @@ impl Launch {
             post_retries: 0,
             media_deadline: None,
             seen: [None; 4],
+            assign_bound: None,
+            start_bound: None,
             epoch: 0,
             peers_alive: false,
             contact: Contact::default(),
             last_answer: None,
+            mint_error: None,
+            last_refusal: None,
             last_read: None,
             poll_after: 0,
         }
@@ -1685,10 +1721,15 @@ impl Launch {
         }
     }
 
-    /// D2: unused, and received less than 55 s ago on the client's own wall clock.
+    /// D2: unused, and received less than 55 s ago on the client's own wall clock. D6: a
+    /// transport token also needs enough of that left for a handshake.
     fn usable(&self, kind: TokenKind, wall_ms: Ms) -> bool {
+        let limit = match kind {
+            TokenKind::Signaling => TOKEN_USABLE_MS,
+            TokenKind::Transport => TOKEN_USABLE_MS - WEBTRANSPORT_TOKEN_MIN_LEFT_MS,
+        };
         self.token(kind).is_some_and(|held| {
-            !held.used && wall_ms.saturating_sub(held.token.received_wall_ms) < TOKEN_USABLE_MS
+            !held.used && wall_ms.saturating_sub(held.token.received_wall_ms) < limit
         })
     }
 
@@ -1746,6 +1787,12 @@ impl Launch {
             | Event::RecordEnded { record } => {
                 self.last_read = Some(record.state);
                 self.poll_after = now;
+                // An applied record withdraws a transient poll problem (C7).
+                self.last_answer = None;
+                // A rejoin learns its game from the record (G6 compares it with the next Press).
+                if self.id.is_some() {
+                    self.app = Some(record.app.clone());
+                }
             }
             Event::Gone | Event::PollForbidden | Event::Stateless { .. } => self.poll_after = now,
             Event::Unanswered { .. } => self.poll_after = now,
@@ -1793,45 +1840,54 @@ impl Launch {
         self.not_before = self.not_before.max(now + backoff_ms(self.attaches));
     }
 
-    /// D4: the size of a waiting state's ceiling, from the record's own clocks where it has them.
-    fn ceiling_size(record: &Record) -> Ms {
-        let served = |s: u64| s.clamp(SERVED_CLOCK_MIN_S, SERVED_CLOCK_MAX_S) * 1_000;
-        match record.state {
-            RecordState::Pending => ADMISSION_MS,
-            RecordState::Starting => {
-                served(record.start_timeout_s.unwrap_or(START_TIMEOUT_DEFAULT_S))
-                    + SERVED_CLOCK_MARGIN_MS
-            }
-            _ => record
-                .assign_timeout_s
-                .map_or(ASSIGNED_CEILING_MS, |s| served(s) + SERVED_CLOCK_MARGIN_MS),
-        }
-    }
-
-    /// The ceiling of a waiting state. `pending` keeps the admission deadline when the launch has
-    /// one (a rejoin has none and gets the admission budget from its first `pending` record).
+    /// The ceiling of a waiting state (D4), each from the first record that read its state.
+    ///
+    /// `pending` keeps the admission deadline when the launch has one (a rejoin has none and gets
+    /// the admission budget). `starting` gets the first `start_timeout_s` it was served, 90 s
+    /// when none was, plus the margin. `assigned`, and a state this build does not know, get
+    /// 300 s until a read serves `budgets.assign_timeout_s` as an integer; from then on the
+    /// ceiling is that read's receipt time plus the integer plus the margin, whatever later
+    /// reads serve.
     fn ceiling(&self, state: RecordState) -> Option<Deadline> {
         if state == RecordState::Pending {
             if let Some(admission) = self.admission {
                 return Some(admission);
             }
         }
-        self.seen[seen_slot(state)].map(|seen| seen.ceiling)
+        let seen = self.seen[seen_slot(state)]?;
+        let served = |s: u64| {
+            s.clamp(SERVED_CLOCK_MIN_S, SERVED_CLOCK_MAX_S) * 1_000 + SERVED_CLOCK_MARGIN_MS
+        };
+        let at = match state {
+            RecordState::Pending => seen.since + ADMISSION_MS,
+            RecordState::Starting => {
+                seen.since + served(self.start_bound.unwrap_or(START_TIMEOUT_DEFAULT_S))
+            }
+            _ => match self.assign_bound {
+                Some((received, bound)) => received + served(bound),
+                None => seen.since + ASSIGNED_CEILING_MS,
+            },
+        };
+        Some(Deadline {
+            at: at + seen.pushed,
+            pushed: seen.pushed,
+        })
     }
 
-    /// H.1 and every other rule that takes a waiting record: H, under that state's ceiling, which
-    /// runs from the first record that read the state and is not re-armed by a later one.
+    /// H.1 and every other rule that takes a waiting record: H, under that state's ceiling. No
+    /// later record re-arms a ceiling or replaces a served bound.
     fn hold(&mut self, record: &Record, now: Ms) {
-        let size = Self::ceiling_size(record);
-        let slot = &mut self.seen[seen_slot(record.state)];
-        match slot {
-            Some(seen) => seen.ceiling.at = seen.since + size + seen.ceiling.pushed,
-            None => {
-                *slot = Some(Seen {
-                    since: now,
-                    ceiling: Deadline::at(now + size),
-                })
+        self.seen[seen_slot(record.state)].get_or_insert(Seen {
+            since: now,
+            pushed: 0,
+        });
+        match record.state {
+            RecordState::Starting => self.start_bound = self.start_bound.or(record.start_timeout_s),
+            RecordState::Assigned | RecordState::Unknown => {
+                let served = record.assign_timeout_s.map(|bound| (now, bound));
+                self.assign_bound = self.assign_bound.or(served);
             }
+            _ => {}
         }
         self.state = State::H {
             held: Held::Waiting(record.state),
@@ -1861,11 +1917,34 @@ impl Launch {
         }
     }
 
+    /// M.5, and M.16's 10 s: the transport mint is given up and the launch wants WebRTC for good.
+    /// A launch token that is still usable is used (R); else the mint becomes a signaling mint.
+    fn leave_webtransport_minting(&mut self, clock: Clock) {
+        self.want = Transport::WebRtc;
+        let not_before = self.not_before;
+        if self.usable(TokenKind::Signaling, clock.wall_ms) {
+            self.state = State::R {
+                kind: TokenKind::Signaling,
+            };
+        } else if let State::M {
+            kind,
+            fallback,
+            next_at,
+            ..
+        } = &mut self.state
+        {
+            *kind = TokenKind::Signaling;
+            *fallback = None;
+            *next_at = clock.awake_ms.max(not_before);
+        }
+    }
+
     fn confirm(&mut self, why: Confirming, now: Ms, out: &mut Vec<Action>) {
         self.state = State::C {
             why,
             deadline: Deadline::at(now + CONFIRM_MS),
             reads: 0,
+            live: None,
         };
         self.poll_now(now, out);
     }
@@ -1887,7 +1966,14 @@ impl Launch {
                 out.push(Action::Detach { id: id.clone() });
             }
         }
-        let answer = ending.answer.or_else(|| self.last_answer.clone());
+        // What the card may quote: the refusal, the last mint error where the mint is the cause,
+        // else the last read that was answered without a record and not withdrawn since.
+        let answer = ending.answer.or_else(|| match ending.cause {
+            Cause::CouldNotConnect(Stage::Mint) | Cause::ReconnectRefused => {
+                self.mint_error.clone()
+            }
+            _ => self.last_answer.clone(),
+        });
         match ending.cause.visible() {
             Visible::Card { actions, claim } => out.push(Action::Publish(Notice::Card(Card {
                 cause: ending.cause,
@@ -1902,12 +1988,12 @@ impl Launch {
         let abandoned = match id {
             Some(id) if ending.outcome == Outcome::GaveUp && ending.cause.followed() => {
                 out.push(Action::Follow { id: id.clone() });
-                Some(Abandoned::new(
-                    id,
-                    self.app.clone(),
-                    ending.cause,
-                    self.last_read,
-                ))
+                // After a `401` or a `426` nothing the launch read is trusted: unknown.
+                let last = match ending.cause {
+                    Cause::SignIn | Cause::UpdateRequired => None,
+                    _ => self.last_read,
+                };
+                Some(Abandoned::new(id, self.app.clone(), ending.cause, last))
             }
             _ => None,
         };
@@ -2053,16 +2139,25 @@ impl Launch {
             media.wake(now);
         }
         let id = self.session();
-        match &mut self.state {
-            State::H { held } => match held {
-                Held::Nothing { ceiling } => ceiling.wake(now),
-                Held::Waiting(state) => {
-                    if let Some(seen) = &mut self.seen[seen_slot(*state)] {
-                        seen.ceiling.wake(now);
-                    }
+        if let State::H {
+            held: Held::Waiting(state),
+        } = self.state
+        {
+            // `pending` under the admission deadline was woken with it, above.
+            let own = state != RecordState::Pending || self.admission.is_none();
+            if let (true, Some(mut ceiling)) = (own, self.ceiling(state)) {
+                ceiling.wake(now);
+                if let Some(seen) = &mut self.seen[seen_slot(state)] {
+                    seen.pushed = ceiling.pushed;
                 }
-                Held::FreshOwed => {}
-            },
+            }
+        }
+        match &mut self.state {
+            State::H { held } => {
+                if let Held::Nothing { ceiling } = held {
+                    ceiling.wake(now);
+                }
+            }
             State::R { .. } => {
                 self.state = State::H {
                     held: Held::FreshOwed,
@@ -2167,13 +2262,16 @@ impl Launch {
             // P0.2: wait the server's `Retry-After` or the retry backoff. P0.5: retry; it counted
             // toward the silence guard in `note_contact`.
             Rule::P0_2 | Rule::P0_5 => {
-                let (last_refusal, retry_after_ms) = match event {
-                    Event::LaunchRetryable {
-                        refusal,
-                        retry_after_ms,
-                    } => (Some(refusal), retry_after_ms),
-                    _ => (None, None),
-                };
+                let mut retry_after_ms = None;
+                if let Event::LaunchRetryable {
+                    refusal,
+                    retry_after_ms: hint,
+                } = event
+                {
+                    // Kept for the launch: a `POST` that then cannot be sent does not lose it.
+                    self.last_refusal = Some(refusal);
+                    retry_after_ms = hint;
+                }
                 self.post_retries += 1;
                 let wait = match retry_after_ms {
                     Some(hint) => {
@@ -2190,10 +2288,7 @@ impl Launch {
                     }
                     None => backoff_ms(self.post_retries),
                 };
-                self.state = State::P1 {
-                    due: now + wait,
-                    last_refusal,
-                };
+                self.state = State::P1 { due: now + wait };
             }
             // P0.3: the server's words; `403` is final on this route (C3).
             Rule::P0_3 => {
@@ -2226,14 +2321,14 @@ impl Launch {
 
             // P1.1, in order: trust, silence guard, admission deadline, wait over.
             Rule::P1_1 => {
-                let State::P1 { due, last_refusal } = &self.state else {
+                let State::P1 { due } = &self.state else {
                     return;
                 };
-                let (due, last_refusal) = (*due, last_refusal.clone());
+                let (due, last_refusal) = (*due, self.last_refusal.clone());
                 if let Some(cause) = self.guard(now) {
                     self.finish(rule, Ending::gave_up(cause), out);
                 } else if self.admission.is_some_and(|d| d.passed(now)) {
-                    // E with the last refusal, or lost contact if there was none.
+                    // E with the launch's last refusal, or lost contact if it had none.
                     let ending = match last_refusal {
                         Some(refusal) => {
                             let mut ending = Ending::new(Outcome::Rejected, Cause::Rejected);
@@ -2261,11 +2356,14 @@ impl Launch {
                     self.adopt(rule, record, clock, out);
                 }
             }
-            // P2.2: after 10 s and 3 lists with no match, P0 and send the `POST` again.
+            // P2.2: after 10 s and 3 lists with no match, P0 and send the `POST` again; never
+            // past the admission deadline, which P2.4 then ends on.
             Rule::P2_2 => {
+                let in_time = !self.admission.is_some_and(|d| d.passed(now));
                 if let State::P2 { since, lists, .. } = &mut self.state {
                     *lists += 1;
-                    if *lists >= RECONCILE_LISTS
+                    if in_time
+                        && *lists >= RECONCILE_LISTS
                         && now.saturating_sub(*since) >= RECONCILE_WINDOW_MS
                     {
                         self.state = State::P0;
@@ -2343,6 +2441,7 @@ impl Launch {
             Rule::M1 => {
                 if let Event::MintToken { token } = event {
                     self.keep_token(token);
+                    self.mint_error = None;
                     self.state = State::R {
                         kind: self.want.token(),
                     };
@@ -2357,7 +2456,7 @@ impl Launch {
                     retry_after_ms,
                 } = event
                 {
-                    self.last_answer = Some(error);
+                    self.mint_error = Some(error);
                     hint = retry_after_ms;
                 }
                 let not_before = self.not_before;
@@ -2367,27 +2466,21 @@ impl Launch {
                     *next_at = (now + wait).max(not_before);
                 }
             }
-            // M.4: read the record (C says which end).
+            // M.4: the session has ended; read the record (C says which end).
             Rule::M4 => {
                 if let Event::MintNotReconnectable { error } = event {
-                    self.last_answer = Some(error);
+                    self.mint_error = Some(error);
                 }
                 self.confirm(Confirming::NotReconnectable, now, out);
             }
-            // M.5: at `running` this means use WebRTC: mint signaling (CN-1).
+            // M.5: at `running` this means use WebRTC (CN-1): report the fallback, then R on a
+            // usable signaling token, else mint one.
             Rule::M5 => {
-                self.want = Transport::WebRtc;
-                let not_before = self.not_before;
-                if let State::M {
-                    kind,
-                    fallback,
-                    next_at,
-                    ..
-                } = &mut self.state
-                {
-                    *kind = TokenKind::Signaling;
-                    *fallback = None;
-                    *next_at = now.max(not_before);
+                if self.want == Transport::WebTransport {
+                    out.push(Action::ReportFallback {
+                        reason: FallbackReason::TransportUnavailable,
+                    });
+                    self.leave_webtransport_minting(clock);
                 }
             }
             // M.7, R.5, W.14, A.16: still `running`. W.15, A.17: logged; the contract has no way
@@ -2435,41 +2528,32 @@ impl Launch {
                     self.finish(rule, Ending::gave_up(cause), out);
                 } else {
                     if fallback.is_some_and(|f| f.passed(now)) {
-                        // Want WebRTC, report `connect_timeout`, mint signaling.
-                        self.want = Transport::WebRtc;
+                        // Want WebRTC, report `connect_timeout`; R on a usable signaling token,
+                        // else mint one.
                         out.push(Action::ReportFallback {
                             reason: FallbackReason::DeadlinePassed,
                         });
+                        self.leave_webtransport_minting(clock);
                     }
-                    let (id, want, not_before) = (self.session(), self.want, self.not_before);
+                    let id = self.session();
                     let mut minted = false;
-                    if let State::M {
-                        kind,
-                        fallback,
-                        next_at,
-                        ..
-                    } = &mut self.state
-                    {
-                        if *kind != want.token() {
-                            *kind = want.token();
-                            *fallback = None;
-                            *next_at = now.max(not_before);
-                        }
+                    if let State::M { kind, next_at, .. } = &mut self.state {
                         if now >= *next_at {
                             *next_at = now + REQUEST_LIMIT_MS;
                             out.push(Action::Mint { id, kind: *kind });
                             minted = true;
                         }
                     }
-                    if !minted {
+                    if !minted && self.kind() == StateKind::M {
                         self.poll(now, out);
                     }
                 }
             }
 
             // R.1: attach count + 1. A kept video peer that is connected and alive: A, same
-            // epoch, nothing asked (D8). WebTransport: a new epoch, A. Otherwise a new epoch,
-            // rung Signaling, ask for offers for each `pc` with no live peer, W.
+            // epoch, video not asked (D8); audio is asked if its peer was not kept. WebTransport:
+            // a new epoch, A. Otherwise a new epoch, rung Signaling, ask for offers for each
+            // `pc` with no live peer, W.
             Rule::R1 => {
                 let (State::R { kind }, Event::Attached { kept }) = (&self.state, event) else {
                     return;
@@ -2490,6 +2574,10 @@ impl Launch {
                         hold: None,
                     };
                 } else if kept.video && self.peers_alive {
+                    // A `pc` whose kept peer carries media is never asked; the other one is.
+                    if !kept.audio {
+                        out.push(Action::AskForOffer { pc: Pc::Audio });
+                    }
                     // A connected video peer is on Decode (Q8).
                     self.state = State::A {
                         transport: Transport::WebRtc,
@@ -2549,7 +2637,8 @@ impl Launch {
                     out.push(Action::Attach {
                         transport,
                         token: held.token.clone(),
-                        // D6: 15 s, or what is left of its token's 55 s if that is less.
+                        // D6: 15 s, or what is left of its token's 55 s if that is less
+                        // (5 s at least, or the token would not have been usable).
                         connect_within_ms: (transport == Transport::WebTransport)
                             .then(|| WEBTRANSPORT_CONNECT_MS.min(TOKEN_USABLE_MS - age)),
                     });
@@ -2756,15 +2845,12 @@ impl Launch {
                 }
             }
 
-            // C.1, C.2: after a host `bye`, keep reading until the 2 s are up; any other reason
-            // ends now: E, session live.
+            // C.1, C.2: a live read; kept as the last read, and C keeps reading. A lagging record
+            // must not be taken for "live" on its first read.
             Rule::C1 | Rule::C2 => {
-                if let State::C { why, reads, .. } = &mut self.state {
+                if let State::C { reads, live, .. } = &mut self.state {
                     *reads += 1;
-                    if *why != Confirming::HostBye {
-                        let cause = Cause::HostClosed(Read::Live);
-                        self.finish(rule, Ending::gave_up(cause), out);
-                    }
+                    *live = Some(true);
                 }
             }
             // C.3, C.4: a failed read.
@@ -2776,16 +2862,24 @@ impl Launch {
                     *reads += 1;
                 }
             }
-            // C.5: 2 s or 4 reads spent: E, session state unknown; else poll.
+            // C.5: 2 s or 4 reads spent: E. After a signaling-token `409` the session has ended,
+            // whatever a lagging read said. Otherwise as the last read said: live, or unknown.
             Rule::C5 => {
                 let State::C {
-                    deadline, reads, ..
+                    why,
+                    deadline,
+                    reads,
+                    live,
                 } = &self.state
                 else {
                     return;
                 };
                 if deadline.passed(now) || *reads >= CONFIRM_READS {
-                    let cause = Cause::HostClosed(Read::Unknown);
+                    let cause = match (why, live) {
+                        (Confirming::NotReconnectable, _) => Cause::ReconnectRefused,
+                        (_, Some(true)) => Cause::HostClosed(Read::Live),
+                        _ => Cause::HostClosed(Read::Unknown),
+                    };
                     self.finish(rule, Ending::gave_up(cause), out);
                 } else {
                     self.poll(now, out);
