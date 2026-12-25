@@ -105,9 +105,11 @@ pub enum State {
     Playing,
     /// The stream dropped and is being re-attached, within [`REJOIN_GRACE_MS`].
     Rejoining,
-    /// The stream has not come back within [`REJOIN_GRACE_MS`] and the session is still live:
-    /// core keeps trying, and it is the player's call now ([`StalledAction`]). The alert names
-    /// End, the one of the two a shell offers today.
+    /// The stream has not come back within [`REJOIN_GRACE_MS`] and the session is still live.
+    /// core takes no further step of its own by then (a re-attach it could not make is no
+    /// longer asked for; one it made waits for a frame), though a frame that does arrive still
+    /// plays it. It is the player's call now ([`StalledAction`]). The alert names End, the one
+    /// of the two a shell offers today.
     RejoinStalled,
     /// Another device took the session.
     TakenOver,
@@ -301,15 +303,17 @@ pub fn countdown(ms: u64) -> String {
 /// budget's bound ("up to"), and the session can end sooner (the server says the grace ran out).
 /// `media_alive`: only signaling dropped, the picture still moves.
 pub fn rejoin_alert(left_ms: u64, media_alive: bool) -> (String, String, String) {
-    // Past the grace nothing counts down: core is still trying, and the alert says what the
-    // player can do instead of a time that has run out. Only what the player can do today: End
-    // session is in the session controls. Rejoining without ending
-    // ([`StalledAction::Rejoin`]) has no control on any form yet.
+    // Past the grace nothing counts down, and the alert says what the player can do instead of
+    // a time that has run out. What it says agrees with what core does by then: a re-attach it
+    // could not make has stopped being asked for, and one it did make waits for a frame that
+    // no further step of core's will fetch. So nothing here says core is still trying. Only
+    // what the player can do today: End session is in the session controls. Rejoining without
+    // ending ([`StalledAction::Rejoin`]) has no control on any form yet.
     if rejoin_stalled(left_ms) && !media_alive {
         return (
             "The stream hasn't come back".to_owned(),
             "It isn't coming back on its own. End the session and start it again.".to_owned(),
-            "still trying".to_owned(),
+            "stalled".to_owned(),
         );
     }
     let left = format!("up to {} left", countdown(left_ms));

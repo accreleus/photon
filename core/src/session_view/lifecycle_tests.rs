@@ -1238,7 +1238,7 @@ fn a_rejoin_past_its_grace_is_stalled_and_says_what_the_player_can_do() {
             message,
             "It isn't coming back on its own. End the session and start it again."
         );
-        assert_eq!(figure, "still trying");
+        assert_eq!(figure, "stalled");
     }
 
     // A frame: it plays, and a later drop is a new rejoin with its whole grace.
