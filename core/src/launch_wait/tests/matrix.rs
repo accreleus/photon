@@ -109,20 +109,33 @@ fn every_pair_resolves_to_exactly_the_rule_the_grid_names() {
 fn step_applies_the_rule_the_grid_names_for_every_pair() {
     let grid = appendix::grid();
     let mut wrong = Vec::new();
-    let mut pairs = 0;
+    let (mut pairs, mut fenced) = (0, 0);
     for (column, &kind) in StateKind::ALL.iter().enumerate() {
         let at = Run::reach(kind);
         for &event in EventKind::ALL {
             let mut run = at.clone();
-            let applied = run.ev(run.sample(event));
+            let sample = run.sample(event);
+            // Q6: a launch with no session yet has asked for no read and no mint, so an answer
+            // about a session is not its own and never reaches the pair's cell. The grid gives
+            // such a pair no rule of its own, and `step` applies X1.
+            let foreign =
+                kind != StateKind::E && at.launch.id().is_none() && about(&sample).is_some();
+            let applied = run.ev(sample);
             let (_, row) = grid
                 .rows
                 .iter()
                 .find(|(name, _)| name == event.name())
                 .expect("the event's row");
             pairs += 1;
-            if applied.rule.id() != row[column]
-                || applied.rule != rule_for(kind, event)
+            let expected = if foreign {
+                fenced += 1;
+                Rule::X1
+            } else {
+                rule_for(kind, event)
+            };
+            if rule_for(kind, event).id() != row[column]
+                || (foreign && row[column] != "·")
+                || applied.rule != expected
                 || applied.from != kind
             {
                 wrong.push(format!(
@@ -135,6 +148,8 @@ fn step_applies_the_rule_the_grid_names_for_every_pair() {
             }
         }
     }
+    // P0, P1, P2 and K, by the eleven events that are about a session.
+    assert_eq!(fenced, 44);
     assert_eq!(pairs, 517);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
@@ -345,7 +360,10 @@ fn the_constants_are_the_appendixs() {
             30_000
         ]
     );
-    assert_eq!((ATTACHES, REFUSAL_RETRIES, CONFIRM_READS), (5, 5, 4));
+    assert_eq!(
+        (ATTACHES, REFUSAL_RETRIES, CONFIRM_READS, REPOSTS),
+        (5, 5, 4, 1)
+    );
     assert_eq!(
         (1..=6).map(backoff_ms).collect::<Vec<_>>(),
         [500, 1_000, 2_000, 4_000, 8_000, 8_000]

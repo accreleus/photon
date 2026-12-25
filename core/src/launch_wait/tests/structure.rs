@@ -65,9 +65,17 @@ fn declared(rule: Rule) -> Declared {
         P0_1 => d(false, &[S::H, S::R, S::M], &[SERVER_END]),
         P0_2 | P0_5 => d(false, &[S::P1], &[]),
         P0_3 => d(false, &[], &[REJECTED]),
-        P0_4 => d(false, &[S::P2], &[gave_up(Cause::Unconfirmed)]),
+        P0_4 => d(false, &[S::P2], &[gave_up(Cause::NothingToCompare)]),
         P0_6 => d(true, &[], &[]),
-        P1_1 => d(true, &[S::P0], &[TRUST, LOST_CONTACT, REJECTED]),
+        P1_1 => d(
+            true,
+            &[S::P0],
+            &[
+                REJECTED,
+                gave_up(Cause::NotSent),
+                gave_up(Cause::Unconfirmed),
+            ],
+        ),
         P2_1 => d(false, &[S::H, S::M], &[SERVER_END]),
         P2_2 => d(true, &[S::P0], &[]),
         P2_3 => d(true, &[], &[]),
@@ -93,7 +101,12 @@ fn declared(rule: Rule) -> Declared {
         ),
 
         M1 => d(false, &[S::R], &[]),
-        M2 | M3 | M7 | M9 | M10 | M11 => d(true, &[], &[]),
+        M2 => d(
+            true,
+            &[S::R],
+            &[gave_up(Cause::CouldNotConnect(Stage::Mint))],
+        ),
+        M3 | M7 | M9 | M10 | M11 => d(true, &[], &[]),
         M5 => d(true, &[S::R], &[]),
         M4 => d(true, &[S::C], &[]),
         M12 | R11 | W7 | W8 | A9 | A13 => d(false, &[S::C], &[]),
@@ -116,7 +129,7 @@ fn declared(rule: Rule) -> Declared {
         R1 => d(false, &[S::W, S::A], &[]),
         R2 => d(false, &[S::M], &[]),
         R5 | R6 | R8 | R9 | R10 => d(true, &[], &[]),
-        R14 => d(true, &[S::M], &[MEDIA, LADDER]),
+        R14 => d(true, &[S::H, S::M], &[MEDIA, LADDER]),
 
         W1 => d(false, &[S::A], &[]),
         W2 | W11 | W12 | W13 | W14 | W15 | W16 => d(true, &[], &[]),
@@ -547,6 +560,8 @@ fn every_terminal_outcome_names_what_is_shown_and_whether_it_releases() {
             &[B::CheckAgain, B::Back],
             Claim::Unknown,
         ),
+        (Cause::NothingToCompare, &[B::Back], Claim::Unknown),
+        (Cause::NotSent, &[B::TryAgain, B::Back], Claim::NoSession),
         (
             Cause::UnconfirmedGuess,
             &[B::EndSession, B::CheckAgain, B::Back],

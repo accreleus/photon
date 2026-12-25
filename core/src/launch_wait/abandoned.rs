@@ -104,6 +104,24 @@ impl Abandoned {
         }
     }
 
+    /// The launch that left this session behind had already asked for its release, from the
+    /// card of an earlier end: this one starts released.
+    pub(super) fn carry_release(&mut self, released_at: Option<Ms>) {
+        self.released_at = self.released_at.or(released_at);
+    }
+
+    /// Whether the session's one release has been asked for, by End session or by
+    /// End-and-replace. Its card then offers neither Rejoin nor End session, and the launch
+    /// offers neither Keep waiting nor Check again.
+    pub fn released(&self) -> bool {
+        self.released_at.is_some()
+    }
+
+    /// When that release was asked for, in awake time.
+    pub fn released_at(&self) -> Option<Ms> {
+        self.released_at
+    }
+
     /// Apply one read of the follow. A failed read marks the session unknown, never gone.
     pub fn read(&mut self, read: FollowRead<'_>) {
         self.read_running = matches!(

@@ -33,7 +33,15 @@
 //!   kept video peer the machine saw die. `R.1` checks both.
 //! - Every answer about a session says which: a record, `Gone`, `PollForbidden`, `Stateless`,
 //!   `Unanswered`, each mint answer, and a `401` that answered a request about one. The machine
-//!   fences them (Q6): one about another session than the launch's becomes `Stale`.
+//!   fences them (Q6): one about another session than the launch's becomes `Stale`, and so does
+//!   every one of them while the launch has no session yet.
+//! - The follow of a session a give-up left behind, and its card's End session and
+//!   End-and-replace, go through the launch's own [`Abandoned`] ([`Launch::abandoned_mut`]), not
+//!   through a copy: once its release is out the launch refuses Keep waiting and Check again.
+//! - It maps a mint answer as C3 says. The machine then decides what is retried (`M.2`): a
+//!   mint is retried on a `5xx`, a `429`, an answer it could not read and no answer at all.
+//!   Any other `4xx` ends that mint at once: the launch, for the signaling token; WebTransport,
+//!   for the transport token.
 //! - Every engine event carries the epoch the engine tagged it with: media, closes, takeover
 //!   and WebTransport. [`Launch::epoch`] is the open one, and an event of a closed epoch becomes
 //!   `Stale`, so a stale `4410` cannot end the launch as taken over. An epoch is a peer
@@ -105,6 +113,9 @@ pub const WAKE_PUSH_CAP_MS: Ms = 30_000;
 pub const ADMISSION_MS: Ms = 150_000;
 /// The most a server's `Retry-After` adds to the admission deadline.
 pub const ADMISSION_GRACE_CAP_MS: Ms = 600_000;
+/// An unanswered `POST` goes again this many times a launch when discovery finds nothing, unless
+/// the server echoes this Press's key, which makes a second `POST` safe (G2).
+pub const REPOSTS: u32 = 1;
 /// `start_timeout_s` when the record has none (D4).
 pub const START_TIMEOUT_DEFAULT_S: u64 = 90;
 /// A served clock is clamped to this range before the margin is added (D4).
@@ -765,9 +776,13 @@ pub enum Event {
         id: String,
         token: Token,
     },
+    /// An error answer of a mint that is not one of the answers below: a `5xx`, a `429`, an
+    /// answer that could not be read, a `403` or another `4xx`. `M.2` says which are retried.
     MintRetry {
         id: String,
         error: Answer,
+        /// The route that answered.
+        route: TokenKind,
         retry_after_ms: Option<Ms>,
     },
     /// Any `409` from the signaling-token route, whatever its code, and
@@ -1150,8 +1165,16 @@ pub enum Cause {
     /// From C: the signaling-token mint answered `409`, which means the session has ended, and
     /// no read inside C's window said how.
     ReconnectRefused,
-    /// The launch could not be confirmed (P0.4, P2.4).
+    /// The launch could not be confirmed, and its Press is kept to reconcile (P2.4, and P1.1
+    /// after a `POST` of this launch went unanswered).
     Unconfirmed,
+    /// P0.4 with nothing to compare: the `POST` went unanswered and the Press has neither a good
+    /// list nor a key the server echoes, so nothing could tell its session from another. There
+    /// is nothing to check again.
+    NothingToCompare,
+    /// P1.1 when no `POST` of this launch was ever written, or each was refused: the server
+    /// could not be reached and no session was made.
+    NotSent,
     /// K.6 on a guess: unconfirmed, and the card offers End session for the matched id.
     UnconfirmedGuess,
 }
@@ -1203,6 +1226,8 @@ impl Cause {
         Cause::ReconnectRefused,
         Cause::StillRunning,
         Cause::Unconfirmed,
+        Cause::NothingToCompare,
+        Cause::NotSent,
         Cause::UnconfirmedGuess,
     ];
 
@@ -1234,6 +1259,8 @@ impl Cause {
             Cause::StillRunning => card(&[B::Rejoin, B::EndSession], Claim::Live),
             Cause::HostClosed(Read::Unknown) => card(&[B::CheckAgain], Claim::Unknown),
             Cause::Unconfirmed => card(&[B::CheckAgain, B::Back], Claim::Unknown),
+            Cause::NothingToCompare => card(&[B::Back], Claim::Unknown),
+            Cause::NotSent => card(&[B::TryAgain, B::Back], Claim::NoSession),
             Cause::UnconfirmedGuess => {
                 card(&[B::EndSession, B::CheckAgain, B::Back], Claim::Unknown)
             }
@@ -1280,8 +1307,9 @@ pub struct Ended {
     pub silence: Option<SilenceCause>,
     /// The session core keeps following after a give-up (G6).
     pub abandoned: Option<Abandoned>,
-    /// The Press whose `POST` may have made a session nobody found: the launch ended while
-    /// reconciling. The next Play of that game starts at [`start_reconcile`], not at a `POST`.
+    /// The Press whose `POST` may have made a session nobody found: one went unanswered, and
+    /// the launch ended before a session was known. The next Play of that game starts at
+    /// [`start_reconcile`], not at a `POST`.
     pub unconfirmed: Option<Press>,
     /// The state the last record read, for a card that says what the server is doing: the
     /// stalled card says "still preparing" from this, not from a guess.
@@ -1354,6 +1382,19 @@ pub struct Hold {
     remaining: Ms,
 }
 
+/// The video peer of the open epoch (Q7), as the machine has seen it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Peers {
+    /// The open epoch has none: nothing was attached in it, or the engine was stopped.
+    None,
+    /// An attach built them and nothing has been heard from them yet.
+    Built,
+    /// Connected, or decoding, and not reported lost.
+    Alive,
+    /// Reported lost, or left behind with their transport.
+    Dead,
+}
+
 /// What H holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Held {
@@ -1405,6 +1446,8 @@ pub enum State {
         fallback: Option<Deadline>,
         next_at: Ms,
         tries: u32,
+        /// A mint was asked and has not been answered: no other goes out before `next_at`.
+        in_flight: bool,
     },
     /// Ready: holds a usable token; the attach goes out on a `Tick`.
     R { kind: TokenKind },
@@ -1530,10 +1573,16 @@ pub struct Launch {
     /// No attach goes out before this: the later of the attach backoff and a video hold.
     not_before: Ms,
     hold_until: Ms,
-    /// Armed by `start_launch`; never re-armed. A `Retry-After` adds its grace.
+    /// Armed by `start_launch`, and again only by Keep waiting on a `pending` session. A
+    /// `Retry-After` adds its grace.
     admission: Option<Deadline>,
     admission_grace_ms: Ms,
     post_retries: u32,
+    /// A `POST` of this launch went unanswered and no session has been found since (set at P0.4,
+    /// cleared at P0.1 and P2.1): an end keeps the Press, so the next Play reconciles first.
+    post_unanswered: bool,
+    /// How often P2.2 has sent the `POST` again ([`REPOSTS`]).
+    reposts: u32,
     /// Armed by the first `running` record; never re-armed. A video hold pauses it.
     media_deadline: Option<Deadline>,
     /// Pending, assigned, starting, unknown: when each was first read.
@@ -1543,7 +1592,13 @@ pub struct Launch {
     /// The first `start_timeout_s` a `starting` record served. Set once.
     start_bound: Option<u64>,
     epoch: u64,
-    peers_alive: bool,
+    peers: Peers,
+    /// The first host video offer for this session was seen (W.1). Kept until the launch ends:
+    /// an attach retried before it is not a rebuild (second erratum to amendment 111).
+    offer_seen: bool,
+    /// When the session's one release was asked for from an ended launch's card (G6). Kept
+    /// across Keep waiting and Check again, which it forbids.
+    released_at: Option<Ms>,
     contact: Contact,
     /// The latest `Stateless` read, until a record withdraws it (C7).
     last_answer: Option<Answer>,
@@ -1594,6 +1649,7 @@ pub fn start_reconcile(press: Press, repost: bool, clock: Clock) -> (Launch, Vec
     let mut launch = Launch::new(state, Origin::Launch, Transport::WebRtc);
     launch.app = Some(press.app.clone());
     launch.press = Some(press);
+    launch.post_unanswered = true;
     launch.admission = Some(Deadline::at(now + ADMISSION_MS));
     (launch, vec![Action::Discover])
 }
@@ -1618,8 +1674,8 @@ pub fn step(launch: &mut Launch, event: Event, clock: Clock) -> Actions {
     let mut stale_epoch = None;
     let foreign = match (event.about(), &launch.id) {
         (Some(about), Some(own)) => about != own,
-        // No session yet: a `401` that answers a request about one is another launch's.
-        (Some(_), None) => matches!(event, Event::Unauthorized { .. }),
+        // No session yet: every answer about one is another launch's.
+        (Some(_), None) => true,
         (None, _) => false,
     };
     let event = match event.stamp() {
@@ -1643,7 +1699,7 @@ pub fn step(launch: &mut Launch, event: Event, clock: Clock) -> Actions {
         list.push(Action::StopEngine);
         // Stopping the engine closes the epoch (Q7).
         launch.epoch += 1;
-        launch.peers_alive = false;
+        launch.peers = Peers::None;
     }
     Actions {
         rule,
@@ -1689,6 +1745,12 @@ fn backoff_ms(tries: u32) -> Ms {
     (BACKOFF_BASE_MS << doublings).min(BACKOFF_MAX_MS)
 }
 
+/// A mint error that no retry can mend: any `4xx` but `429`. (`401`, `404`, `409` and `426`
+/// arrive as their own events; this is what is left, `403` and `400` among them.)
+fn mint_refused(status: u16) -> bool {
+    (400..500).contains(&status) && status != 429
+}
+
 fn seen_slot(state: RecordState) -> usize {
     match state {
         RecordState::Pending => 0,
@@ -1718,12 +1780,16 @@ impl Launch {
             admission: None,
             admission_grace_ms: 0,
             post_retries: 0,
+            post_unanswered: false,
+            reposts: 0,
             media_deadline: None,
             seen: [None; 4],
             assign_bound: AssignBound::Unserved,
             start_bound: None,
             epoch: 0,
-            peers_alive: false,
+            peers: Peers::None,
+            offer_seen: false,
+            released_at: None,
             contact: Contact::default(),
             last_answer: None,
             mint_error: None,
@@ -1771,7 +1837,29 @@ impl Launch {
 
     /// Whether the open epoch's video peer is connected and not reported lost.
     pub fn peers_alive(&self) -> bool {
-        self.peers_alive
+        self.peers == Peers::Alive
+    }
+
+    /// The open epoch's video peer, as the machine has seen it.
+    pub fn peers(&self) -> Peers {
+        self.peers
+    }
+
+    /// Whether this client has seen its first host video offer for the session (W.1). Until
+    /// then a retried attach is not a rebuild and starts no recovery episode; the retries are
+    /// this machine's alone (second erratum to amendment 111).
+    pub fn offer_seen(&self) -> bool {
+        self.offer_seen
+    }
+
+    /// The session a give-up left behind (G6). The driver's follow reads into this one, and the
+    /// card's End session and End-and-replace are asked of this one, so the launch knows when
+    /// its release is out.
+    pub fn abandoned_mut(&mut self) -> Option<&mut Abandoned> {
+        match &mut self.state {
+            State::E(ended) => ended.abandoned.as_mut(),
+            _ => None,
+        }
     }
 
     pub fn attaches(&self) -> u32 {
@@ -1851,12 +1939,13 @@ impl Launch {
     /// later Cancel still releases a session this Press created and still detaches a rejoin.
     /// It re-enters H and follows the session by id, with a fresh ceiling window for the state
     /// last read. A served assign bound is not restarted: it has passed, and the local 300 s
-    /// applies. `None` when the launch did not end on that card.
+    /// applies. `None` when the launch did not end on that card, and once the session's release
+    /// is out (G6): nothing follows a session the player ended.
     ///
     /// The driver drops the follow of [`Ended::abandoned`]: the launch reads the session again.
     pub fn keep_waiting(&mut self, clock: Clock) -> Option<Vec<Action>> {
         let ended = self.ended()?;
-        if ended.cause != Cause::ServerStalled || self.id.is_none() {
+        if ended.cause != Cause::ServerStalled || self.id.is_none() || self.release_is_out() {
             return None;
         }
         let now = clock.awake_ms;
@@ -1893,17 +1982,18 @@ impl Launch {
     /// what was read. `running`: Rejoin is offered. Ended: the end's card. Still waiting: the
     /// stalled card. No record: unknown, as before. The launch and its origin are the same,
     /// except that a guessed match K.6 left behind is `Adopted` (G2). `None` when the card has
-    /// no Check again or the launch has no session: an unconfirmed launch is checked with
-    /// [`start_reconcile`].
+    /// no Check again or the launch has no session (an unconfirmed launch is checked with
+    /// [`start_reconcile`]), and once the session's release is out (G6).
     pub fn check_again(&mut self, clock: Clock) -> Option<Vec<Action>> {
         let ended = self.ended()?;
         let offered = matches!(
             ended.cause.visible(),
             Visible::Card { actions, .. } if actions.contains(&CardAction::CheckAgain)
         );
-        if !offered || ended.outcome != Outcome::GaveUp {
+        if !offered || ended.outcome != Outcome::GaveUp || self.release_is_out() {
             return None;
         }
+        let ended = self.ended()?;
         let guessed = ended.abandoned.as_ref().map(|left| left.id.clone());
         if self.id.is_none() {
             self.id = Some(guessed?);
@@ -1924,6 +2014,17 @@ impl Launch {
     }
 
     // ---- shared pieces ----
+
+    /// Whether the session's one release has been asked for from the card of this ended launch.
+    /// The launch keeps that, so no later end offers Rejoin or End session for it again.
+    fn release_is_out(&mut self) -> bool {
+        let asked = self
+            .ended()
+            .and_then(|ended| ended.abandoned.as_ref())
+            .and_then(Abandoned::released_at);
+        self.released_at = self.released_at.or(asked);
+        self.released_at.is_some()
+    }
 
     fn session(&self) -> String {
         self.id.clone().unwrap_or_default()
@@ -2125,7 +2226,9 @@ impl Launch {
         match record.state {
             RecordState::Starting => self.start_bound = self.start_bound.or(record.start_timeout_s),
             RecordState::Assigned | RecordState::Unknown => {
-                self.assign_bound = match (self.assign_bound, record.assign_timeout_s) {
+                // Zero is no bound, as null is (the contract's decode says the same).
+                let served = record.assign_timeout_s.filter(|bound| *bound > 0);
+                self.assign_bound = match (self.assign_bound, served) {
                     (AssignBound::Unserved, Some(bound)) => AssignBound::Served {
                         received: now,
                         bound,
@@ -2151,6 +2254,7 @@ impl Launch {
                 .then(|| Deadline::at(now + TRANSPORT_MINT_FALLBACK_MS)),
             next_at: now.max(self.not_before),
             tries: 0,
+            in_flight: false,
         };
     }
 
@@ -2177,12 +2281,15 @@ impl Launch {
             kind,
             fallback,
             next_at,
+            in_flight,
             ..
         } = &mut self.state
         {
             *kind = TokenKind::Signaling;
             *fallback = None;
             *next_at = clock.awake_ms.max(not_before);
+            // The transport mint still out is a mint the launch has left.
+            *in_flight = false;
         }
     }
 
@@ -2240,12 +2347,15 @@ impl Launch {
                     Cause::SignIn | Cause::UpdateRequired => None,
                     _ => self.last_read,
                 };
-                Some(Abandoned::new(id, self.app.clone(), ending.cause, last))
+                let mut left = Abandoned::new(id, self.app.clone(), ending.cause, last);
+                left.carry_release(self.released_at);
+                Some(left)
             }
             _ => None,
         };
-        let reconciling = matches!(self.state, State::P2 { .. });
-        let unconfirmed = (reconciling && ending.outcome == Outcome::GaveUp)
+        // A `POST` went unanswered and no session was found: the Press is kept (G2).
+        let kept = matches!(ending.outcome, Outcome::GaveUp | Outcome::Rejected);
+        let unconfirmed = (self.post_unanswered && kept)
             .then(|| self.press.clone())
             .flatten();
         self.state = State::E(Box::new(Ended {
@@ -2309,7 +2419,7 @@ impl Launch {
 
     /// A.4, A.6, A.7 and W's copies: reattach with dead peers, after the backoff.
     fn reattach_dead(&mut self, now: Ms) {
-        self.peers_alive = false;
+        self.peers = Peers::Dead;
         self.back_off(now);
         self.mint(now);
     }
@@ -2334,7 +2444,7 @@ impl Launch {
     fn fall_back(&mut self, reason: FallbackReason, clock: Clock, out: &mut Vec<Action>) {
         out.push(Action::ReportFallback { reason });
         self.want = Transport::WebRtc;
-        self.peers_alive = false;
+        self.peers = Peers::Dead;
         self.ready_or_mint(clock);
     }
 
@@ -2381,7 +2491,7 @@ impl Launch {
     }
 
     /// X12. The silence run is cleared, every armed deadline is at least 5 s away, R goes back to
-    /// H for a fresh record and keeps its peers, and M mints now.
+    /// H for a fresh record and keeps its peers, and M mints now unless a mint is in flight.
     fn resume(&mut self, now: Ms, out: &mut Vec<Action>) {
         self.contact.unanswered = 0;
         self.contact.first_sent_awake_ms = None;
@@ -2421,14 +2531,19 @@ impl Launch {
                 wait,
                 fallback,
                 next_at,
+                in_flight,
                 ..
             } => {
                 wait.wake(now);
                 if let Some(fallback) = fallback {
                     fallback.wake(now);
                 }
-                *next_at = now + REQUEST_LIMIT_MS;
-                out.push(Action::Mint { id, kind: *kind });
+                // One mint at a time: a wake does not add a second to the one still out.
+                if !*in_flight {
+                    *next_at = now + REQUEST_LIMIT_MS;
+                    *in_flight = true;
+                    out.push(Action::Mint { id, kind: *kind });
+                }
             }
             State::W { rung, no_offer, .. } => {
                 rung.wake(now);
@@ -2526,6 +2641,7 @@ impl Launch {
                 } = event
                 {
                     self.origin = Origin::Launch;
+                    self.post_unanswered = false;
                     for token in [signaling, transport].into_iter().flatten() {
                         self.keep_token(token);
                     }
@@ -2576,41 +2692,47 @@ impl Launch {
             // unconfirmed. A key the server may not honour is nothing: discovery could not find
             // the session by it, and P2.2 would then send a second `POST`.
             Rule::P0_4 => {
-                let comparable = self.press.as_ref().is_some_and(|press| {
-                    press.list.is_some() || (press.key.is_some() && press.key_echoed)
-                });
+                let press = self.press.as_ref();
+                let keyed = press.is_some_and(|press| press.key.is_some() && press.key_echoed);
+                let comparable = keyed || press.is_some_and(|press| press.list.is_some());
                 if comparable {
+                    self.post_unanswered = true;
                     self.state = State::P2 {
                         since: now,
                         lists: 0,
                         next_list_at: now + LIST_EVERY_MS,
-                        repost: true,
+                        // One more `POST` a launch at most: a guess by list cannot rule out
+                        // that each one made a session. An echoed key makes a second safe.
+                        repost: keyed || self.reposts < REPOSTS,
                     };
                     out.push(Action::Discover);
                 } else {
-                    self.finish(rule, Ending::gave_up(Cause::Unconfirmed), out);
+                    // Its card offers no Check again: there is nothing to look for.
+                    self.finish(rule, Ending::gave_up(Cause::NothingToCompare), out);
                 }
             }
             // P0.6: none. The `POST` is one request and the driver limits it to 30 s.
             Rule::P0_6 => {}
 
-            // P1.1, in order: trust, silence guard, admission deadline, wait over.
+            // P1.1, in order: trust, silence guard, admission deadline, wait over. No session
+            // was made by the `POST`s P1 waits between, so its ends claim none: "not sent", or
+            // the last refusal at the admission deadline. Unless an earlier `POST` of this
+            // launch went unanswered: then the end is unconfirmed and keeps the Press (G2).
             Rule::P1_1 => {
                 let State::P1 { due } = &self.state else {
                     return;
                 };
                 let (due, last_refusal) = (*due, self.last_refusal.clone());
-                if let Some(cause) = self.guard(now) {
-                    self.finish(rule, Ending::gave_up(cause), out);
-                } else if self.admission.is_some_and(|d| d.passed(now)) {
-                    // E with the launch's last refusal, or lost contact if it had none.
+                let guarded = self.guard(now).is_some();
+                if guarded || self.admission.is_some_and(|d| d.passed(now)) {
                     let ending = match last_refusal {
-                        Some(refusal) => {
+                        _ if self.post_unanswered => Ending::gave_up(Cause::Unconfirmed),
+                        Some(refusal) if !guarded => {
                             let mut ending = Ending::new(Outcome::Rejected, Cause::Rejected);
                             ending.answer = Some(refusal);
                             ending
                         }
-                        None => Ending::gave_up(Cause::LostContact),
+                        _ => Ending::gave_up(Cause::NotSent),
                     };
                     self.finish(rule, ending, out);
                 } else if now >= due {
@@ -2628,12 +2750,14 @@ impl Launch {
                     } else {
                         Origin::Adopted
                     };
+                    self.post_unanswered = false;
                     self.adopt(rule, record, clock, out);
                 }
             }
             // P2.2: after 10 s and 3 lists with no match, P0 and send the `POST` again; never
-            // past the admission deadline, which P2.4 then ends on, and never for Check again,
-            // which only looks.
+            // past the admission deadline, which P2.4 then ends on, never for Check again,
+            // which only looks, and once a launch at most unless the server echoes the key
+            // (P0.4 says so when it enters P2).
             Rule::P2_2 => {
                 let in_time = !self.admission.is_some_and(|d| d.passed(now));
                 if let State::P2 {
@@ -2649,6 +2773,7 @@ impl Launch {
                         && *lists >= RECONCILE_LISTS
                         && now.saturating_sub(*since) >= RECONCILE_WINDOW_MS
                     {
+                        self.reposts += 1;
                         self.state = State::P0;
                         out.push(Action::Post);
                     }
@@ -2656,8 +2781,9 @@ impl Launch {
             }
             // P2.3: an answer or a silence, counted as either in `note_contact`. Not a list.
             Rule::P2_3 => {}
-            // P2.4, in order: trust, silence guard, admission deadline, the window of a Check
-            // again that found nothing; else list every 2 s.
+            // P2.4, in order: trust, silence guard, admission deadline, the window of a look
+            // that may not send the `POST` again (a Check again, or a launch whose one re-`POST`
+            // is spent) and found nothing; else list every 2 s.
             Rule::P2_4 => {
                 let looked = matches!(
                     &self.state,
@@ -2695,9 +2821,11 @@ impl Launch {
             Rule::H3 | Rule::R6 | Rule::W16 | Rule::A18 => {}
             // H.4: copy only; no attach goes out and the record decides.
             Rule::H4 => out.push(Action::Publish(Notice::HostLost)),
-            // H.5, M.8, R.7: Playing if kept peers are alive; else ignored.
+            // H.5, M.8, R.7: a frame of the open epoch plays, as A.3 and W.10 play it, whether
+            // or not a connection or a decode was reported first. Ignored when the epoch's peers
+            // were reported dead, or it has none.
             Rule::H5 | Rule::M8 | Rule::R7 => {
-                if self.peers_alive {
+                if matches!(self.peers, Peers::Built | Peers::Alive) {
                     self.play(rule, out);
                 }
             }
@@ -2705,11 +2833,11 @@ impl Launch {
             // socket was lost (A.5 keeps the peer and its epoch). It is alive: its frame plays
             // here, and the next attach keeps it. A stale one was mapped to `Stale` before this.
             Rule::H8 | Rule::H9 | Rule::M17 | Rule::M18 | Rule::R15 | Rule::R16 => {
-                self.peers_alive = true
+                self.peers = Peers::Alive
             }
             // H.6, M.9, R.8: kept peers are dead. W.13: noted; the offers already asked for
             // replace them.
-            Rule::H6 | Rule::M9 | Rule::R8 | Rule::W13 => self.peers_alive = false,
+            Rule::H6 | Rule::M9 | Rule::R8 | Rule::W13 => self.peers = Peers::Dead,
             // H.7, in order: trust, silence guard, no-record ceiling, state ceiling, media
             // deadline if armed; else poll.
             Rule::H7 => {
@@ -2743,21 +2871,55 @@ impl Launch {
                     };
                 }
             }
-            // M.2: keep the error; next try after 0.5 s doubling to 8 s, or `Retry-After`.
-            // M.3: as M.2, and the silence run.
+            // M.2: keep the error; next try after 0.5 s doubling to 8 s, or `Retry-After`. A
+            // mint is retried on a `5xx`, a `429` and an answer that could not be read. Any
+            // other `4xx` ends that mint at once: the signaling mint ends the launch, the
+            // transport mint leaves WebTransport for WebRTC, as M.5 does. An answer from the
+            // route M is not minting on belongs to a mint the launch has left: ignored, as M.4
+            // ignores it.
+            // M.3: no answer at all: retried as M.2, and the silence run.
             Rule::M2 | Rule::M3 => {
+                let State::M { kind, .. } = self.state else {
+                    return;
+                };
                 let mut hint = None;
                 if let Event::MintRetry {
                     error,
+                    route,
                     retry_after_ms,
                     ..
                 } = event
                 {
+                    if route != kind {
+                        return;
+                    }
+                    let refused = mint_refused(error.status);
                     self.mint_error = Some(error);
-                    hint = retry_after_ms;
+                    match (refused, route) {
+                        (true, TokenKind::Signaling) => {
+                            let cause = Cause::CouldNotConnect(Stage::Mint);
+                            self.finish(rule, Ending::gave_up(cause), out);
+                            return;
+                        }
+                        (true, TokenKind::Transport) => {
+                            out.push(Action::ReportFallback {
+                                reason: FallbackReason::ConnectFailed,
+                            });
+                            self.leave_webtransport_minting(clock);
+                            return;
+                        }
+                        (false, _) => hint = retry_after_ms,
+                    }
                 }
                 let not_before = self.not_before;
-                if let State::M { next_at, tries, .. } = &mut self.state {
+                if let State::M {
+                    next_at,
+                    tries,
+                    in_flight,
+                    ..
+                } = &mut self.state
+                {
+                    *in_flight = false;
                     *tries += 1;
                     // A `Retry-After: 0` waits the floor, as P0.2 does.
                     let wait = hint.map_or(backoff_ms(*tries), |h| {
@@ -2800,7 +2962,7 @@ impl Launch {
             Rule::M7 | Rule::R5 | Rule::W14 | Rule::A16 | Rule::W15 | Rule::A17 => {}
             // M.10, M.11, R.9, R.10: peers dead; host-lost copy.
             Rule::M10 | Rule::M11 | Rule::R9 | Rule::R10 => {
-                self.peers_alive = false;
+                self.peers = Peers::Dead;
                 out.push(Action::Publish(Notice::HostLost));
             }
             // M.12, R.11, W.7, A.9: read the record.
@@ -2849,9 +3011,16 @@ impl Launch {
                     }
                     let id = self.session();
                     let mut minted = false;
-                    if let State::M { kind, next_at, .. } = &mut self.state {
+                    if let State::M {
+                        kind,
+                        next_at,
+                        in_flight,
+                        ..
+                    } = &mut self.state
+                    {
                         if now >= *next_at {
                             *next_at = now + REQUEST_LIMIT_MS;
+                            *in_flight = true;
                             out.push(Action::Mint { id, kind: *kind });
                             minted = true;
                         }
@@ -2876,7 +3045,7 @@ impl Launch {
                 let rung = Deadline::at(now + RUNG_SIGNALING_MS);
                 if kind == TokenKind::Transport {
                     self.epoch += 1;
-                    self.peers_alive = false;
+                    self.peers = Peers::Built;
                     self.state = State::A {
                         transport: Transport::WebTransport,
                         rung: Rung::Signaling,
@@ -2885,7 +3054,7 @@ impl Launch {
                         decoded_at: None,
                         hold: None,
                     };
-                } else if kept.video && self.peers_alive {
+                } else if kept.video && self.peers == Peers::Alive {
                     // A `pc` whose kept peer carries media is never asked; the other one is.
                     if !kept.audio {
                         out.push(Action::AskForOffer { pc: Pc::Audio });
@@ -2901,7 +3070,7 @@ impl Launch {
                     };
                 } else {
                     self.epoch += 1;
-                    self.peers_alive = false;
+                    self.peers = Peers::Built;
                     out.push(Action::AskForOffer { pc: Pc::Video });
                     if !kept.audio {
                         out.push(Action::AskForOffer { pc: Pc::Audio });
@@ -2926,8 +3095,10 @@ impl Launch {
                     self.mint(now);
                 }
             }
-            // R.14, in order: media deadline, attach count is 5, token no longer usable (M),
-            // backoff or hold not due (wait, and keep reading the record); else attach.
+            // R.14, in order: media deadline, attach count is 5, the last record read is not
+            // `running` (D1: H, a fresh record is owed before any attach), token no longer
+            // usable (M), backoff or hold not due (wait, and keep reading the record); else
+            // attach.
             Rule::R14 => {
                 let State::R { kind } = &self.state else {
                     return;
@@ -2939,6 +3110,12 @@ impl Launch {
                 } else if self.attaches >= ATTACHES {
                     let cause = Cause::CouldNotConnect(Stage::Ladder);
                     self.finish(rule, Ending::gave_up(cause), out);
+                } else if self.last_read.is_some_and(RecordState::is_waiting) {
+                    // R was entered from W or A, where a waiting record is only logged (W.15,
+                    // A.17): no attach goes out on it.
+                    self.state = State::H {
+                        held: Held::FreshOwed,
+                    };
                 } else if !self.usable(kind, clock.wall_ms) {
                     self.mint(now);
                 } else if now < self.not_before {
@@ -2958,7 +3135,10 @@ impl Launch {
             }
 
             // W.1: the first host offer of this epoch. The milestones W kept choose the rung.
+            // The launch keeps that it has seen an offer: an attach retried before this one is
+            // not a rebuild.
             Rule::W1 => {
+                self.offer_seen = true;
                 if let State::W {
                     rung,
                     connected_at,
@@ -3018,7 +3198,7 @@ impl Launch {
             Rule::W10 | Rule::A3 => self.play(rule, out),
             // W.11, W.12: first time only: the milestone is kept for A.
             Rule::W11 | Rule::W12 => {
-                self.peers_alive = true;
+                self.peers = Peers::Alive;
                 if let State::W {
                     connected_at,
                     decoded_at,
@@ -3057,7 +3237,7 @@ impl Launch {
             // A.1: first time only: rung Decode, clock from its queue time. A.2: first time only:
             // rung Presentation. A decode sample implies the connection (Q8).
             Rule::A1 | Rule::A2 => {
-                self.peers_alive = true;
+                self.peers = Peers::Alive;
                 if let State::A {
                     rung,
                     due,
@@ -3115,7 +3295,7 @@ impl Launch {
                     _ if !on_webtransport => {}
                     Event::WtRetryable { .. } if !self.wt_fresh_token_used => {
                         self.wt_fresh_token_used = true;
-                        self.peers_alive = false;
+                        self.peers = Peers::Dead;
                         self.mint(now);
                     }
                     Event::WtRetryable { cause, .. } => {
