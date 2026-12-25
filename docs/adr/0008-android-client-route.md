@@ -40,7 +40,7 @@ writing a backend from winit (the toolkit's exists and already speaks `gpui_wgpu
 whole `gpui` pin forward to pick up the toolkit's newer Android fixes (a lock change every other
 platform would have to re-gate; individual fixes are backported into the vendored copy instead).
 
-### 2. Media: GStreamer Android for transport, NDK MediaCodec to a `SurfaceView` under GPUI
+### 2. Media: GStreamer Android for transport, NDK MediaCodec to a surface under GPUI
 
 iOS and tvOS run core's GStreamer engine (`gstreamer-macos`): `webrtcbin` + libnice, `vtdec_hw`,
 `appsink`, Metal into a host `CAMetalLayer` under GPUI's view; Opus audio through
@@ -68,7 +68,7 @@ iOS and tvOS run core's GStreamer engine (`gstreamer-macos`): `webrtcbin` + libn
   full-frame CPU copy, decoder-queue-to-render p50 12 ms / p95 25 ms, first frame within 300 ms,
   at most 45 MB for arm64, 16 KB pages; spike P06-003), which needs a device: an emulator shows
   that the path functions, nothing about hardware, latency or vendor decoders.
-- Audio out and mic through `openslessink`/`openslessrc` (1.28.6 ships no AAudio plugin), Opus as
+- Audio out and mic through `openslessink`/`openslessrc` (the 1.28 series ships no AAudio plugin; rechecked at the pinned tag), Opus as
   elsewhere.
 - The riskiest unknown is the surface arrangement: a `NativeActivity` owns the window surface and
   the vendored backend reports an opaque window. The first step of the media slice is therefore
