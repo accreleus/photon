@@ -384,8 +384,8 @@ jobs:
             echo
             echo "### Known issue"
             echo
-            echo "A press on the card at the end of a session, or on a message in the corner, also reaches"
-            echo "what lies behind it: \"Dismiss\" can open a game's page or start the game. A fix follows."
+            echo "In Couch mode, a mouse click beside the question \"Leave Couch mode?\" also reaches the page"
+            echo "behind it. A fix follows."
             echo
             echo "### For server operators"
             echo
