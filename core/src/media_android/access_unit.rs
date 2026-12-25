@@ -2,7 +2,7 @@
 //! microseconds.
 //!
 //! Everything here reads bytes from the network. A unit that is cut short or makes no sense is no
-//! place to start a decoder ([`StreamFormat::at_sync_point`] answers `None`) and never a panic;
+//! place to start a decoder ([`AccessUnit::start`] is `None`) and never a panic;
 //! what is copied out of a unit is its parameter sets, at most [`MAX_PARAMETER_BYTES`].
 
 use std::collections::VecDeque;
@@ -90,10 +90,22 @@ enum Nal {
     Vps,
     Sps,
     Pps,
-    /// A slice of the coded picture; `key`: of an IDR (H.264) or IRAP (H.265) picture.
-    Slice {
-        key: bool,
-    },
+    /// A slice of the coded picture.
+    Slice(Picture),
+    Other,
+}
+
+/// What a coded picture is to a decoder that starts or goes on there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Picture {
+    /// Nothing before it is needed for it or for what follows (IDR).
+    Key,
+    /// The same, except that [`Picture::Leading`] ones may follow it, which need what came before
+    /// it (H.265's CRA and BLA).
+    OpenKey,
+    /// H.265's RASL: shown before the open keyframe it follows, and lost when decoding started
+    /// there. Nothing but another of its kind needs it.
+    Leading,
     Other,
 }
 
@@ -108,7 +120,8 @@ fn nal(codec: UnitCodec, unit: &[u8]) -> Nal {
     }
     match codec {
         UnitCodec::H264 => match first & 0x1f {
-            kind @ 1..=5 => Nal::Slice { key: kind == 5 },
+            5 => Nal::Slice(Picture::Key),
+            1..=4 => Nal::Slice(Picture::Other),
             7 => Nal::Sps,
             8 => Nal::Pps,
             _ => Nal::Other,
@@ -123,9 +136,11 @@ fn nal(codec: UnitCodec, unit: &[u8]) -> Nal {
                 return Nal::Other;
             }
             match first >> 1 {
-                kind @ 0..=31 => Nal::Slice {
-                    key: (16..=23).contains(&kind),
-                },
+                8 | 9 => Nal::Slice(Picture::Leading),
+                16..=18 | 21 => Nal::Slice(Picture::OpenKey),
+                19 | 20 => Nal::Slice(Picture::Key),
+                // 22 and 23 are reserved: IRAP by name, but no decoder starts there.
+                0..=31 => Nal::Slice(Picture::Other),
                 32 => Nal::Vps,
                 33 => Nal::Sps,
                 34 => Nal::Pps,
@@ -152,7 +167,8 @@ pub(crate) struct ParameterSets {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StreamFormat {
     pub(crate) codec: UnitCodec,
-    /// The coded size, from the parser's caps.
+    /// The picture's size from the parser's caps: the visible one, after cropping. The coded size
+    /// is the decoder's to read.
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) sets: ParameterSets,
@@ -186,45 +202,69 @@ fn level(codec: UnitCodec, sps: &[u8]) -> Option<[u8; LEVEL_BYTES]> {
     Some(out)
 }
 
-impl StreamFormat {
-    /// The format at a unit a decoder can start at: an IDR picture (H.264) or an IRAP picture
-    /// (H.265) with its parameter sets ahead of it (the parser re-inserts them,
-    /// `config-interval=-1`). `None` for every other unit. The pipeline's `DELTA_UNIT` flag may
-    /// save the call; it does not replace it. Reads no further than the first slice's header.
-    pub(crate) fn at_sync_point(
-        codec: UnitCodec,
-        (width, height): (u32, u32),
-        annex_b: &[u8],
-    ) -> Option<Self> {
-        let mut sets = ParameterSets::default();
+/// One access unit, as far as it says what a decoder may do with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AccessUnit {
+    /// Its first slice's picture; `Other` too if it has none.
+    pub(crate) picture: Picture,
+    /// The stream's format, at a unit a decoder can start at: an IDR picture (H.264) or an IRAP
+    /// picture (H.265) with its parameter sets ahead of it (the parser re-inserts them,
+    /// `config-interval=-1`). `None` for every other unit.
+    pub(crate) start: Option<StreamFormat>,
+}
+
+impl AccessUnit {
+    /// The pipeline's `DELTA_UNIT` flag says less than this and does not replace it. Reads no
+    /// further than the first slice's header.
+    pub(crate) fn read(codec: UnitCodec, size: (u32, u32), annex_b: &[u8]) -> Self {
+        let mut sets = Some(ParameterSets::default());
         let mut first_sps = None;
         let mut bytes = 0;
         let mut units = nal_units(annex_b);
-        loop {
-            // The header first: finding a slice's end means reading all of it.
-            if let Nal::Slice { key } = nal(codec, units.rest?) {
-                if !key {
-                    return None;
-                }
-                break;
+        // The header first: finding a slice's end means reading all of it.
+        while let Some(rest) = units.rest {
+            if let Nal::Slice(picture) = nal(codec, rest) {
+                let start = sets
+                    .filter(|_| matches!(picture, Picture::Key | Picture::OpenKey))
+                    .and_then(|sets| StreamFormat::new(codec, size, first_sps?, sets));
+                return AccessUnit { picture, start };
             }
-            let unit = units.step()?;
-            let set = match nal(codec, unit) {
-                Nal::Vps => &mut sets.vps,
-                Nal::Sps => {
-                    first_sps = first_sps.or(Some(unit));
-                    &mut sets.sps
-                }
-                Nal::Pps => &mut sets.pps,
-                Nal::Slice { .. } | Nal::Other => continue,
+            let unit = units.step().unwrap_or_default();
+            let kind = nal(codec, unit);
+            if kind == Nal::Sps {
+                first_sps = first_sps.or(Some(unit));
+            }
+            let Some(set) = sets.as_mut().and_then(|sets| match kind {
+                Nal::Vps => Some(&mut sets.vps),
+                Nal::Sps => Some(&mut sets.sps),
+                Nal::Pps => Some(&mut sets.pps),
+                Nal::Slice(_) | Nal::Other => None,
+            }) else {
+                continue;
             };
             bytes += START_CODE.len() + unit.len();
             if bytes > MAX_PARAMETER_BYTES {
-                return None;
+                sets = None;
+                continue;
             }
             set.extend_from_slice(&START_CODE);
             set.extend_from_slice(unit);
         }
+        AccessUnit {
+            picture: Picture::Other,
+            start: None,
+        }
+    }
+}
+
+impl StreamFormat {
+    /// `None` if a set is missing or cut short.
+    fn new(
+        codec: UnitCodec,
+        (width, height): (u32, u32),
+        first_sps: &[u8],
+        sets: ParameterSets,
+    ) -> Option<Self> {
         if sets.pps.is_empty() || (codec == UnitCodec::H265 && sets.vps.is_empty()) {
             return None;
         }
@@ -232,7 +272,7 @@ impl StreamFormat {
             codec,
             width,
             height,
-            level: level(codec, first_sps?)?,
+            level: level(codec, first_sps)?,
             sets,
         })
     }
@@ -259,13 +299,14 @@ impl StreamFormat {
 
 // --- time ----------------------------------------------------------------------------------------
 
-/// What the engine knew of a unit when it went into the decoder.
+/// What the engine knew of a unit when it offered it to the decoder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Stamp {
     /// The pipeline's PTS (the key of the capture-time and decode-time records), if it had one.
     pub(crate) pts_ns: Option<u64>,
-    /// When the unit was queued: decode time is counted from here.
-    pub(crate) queued_at: Instant,
+    /// When the unit was offered: decode time is counted from here, and so includes the time it was
+    /// held.
+    pub(crate) offered_at: Instant,
 }
 
 /// `AMediaCodec` carries one `i64` of microseconds per buffer and gives it back with the frame.
@@ -289,7 +330,7 @@ impl PtsLedger {
         }
     }
 
-    /// The timestamp to queue this unit with.
+    /// The timestamp to offer this unit with.
     pub(crate) fn stamp(&mut self, pts_ns: Option<u64>, now: Instant) -> i64 {
         let after_last = self.last.map_or(0, |last| last + 1);
         // A `u64` of nanoseconds is far inside an `i64` of microseconds.
@@ -300,7 +341,7 @@ impl PtsLedger {
         }
         let stamp = Stamp {
             pts_ns,
-            queued_at: now,
+            offered_at: now,
         };
         self.stamps.push_back((pts_us, stamp));
         pts_us
@@ -352,7 +393,11 @@ mod tests {
     }
 
     fn format(codec: UnitCodec, units: &[&[u8]]) -> Option<StreamFormat> {
-        StreamFormat::at_sync_point(codec, HD, &annex_b(units))
+        start_at(codec, HD, &annex_b(units))
+    }
+
+    fn start_at(codec: UnitCodec, size: (u32, u32), data: &[u8]) -> Option<StreamFormat> {
+        AccessUnit::read(codec, size, data).start
     }
 
     fn slice5(kind: u8) -> Vec<u8> {
@@ -428,7 +473,7 @@ mod tests {
     fn h265_starts_at_an_irap_picture_behind_its_parameter_sets() {
         for kind in 0..64 {
             let starts = format(H265, &[VPS5, SPS5, PPS5, &slice5(kind)]).is_some();
-            assert_eq!(starts, (16..=23).contains(&kind), "type {kind}");
+            assert_eq!(starts, (16..=21).contains(&kind), "type {kind}");
         }
         let idr = slice5(19);
         assert!(format(H265, &[SPS5, PPS5, &idr]).is_none(), "no VPS");
@@ -448,6 +493,23 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_says_what_a_decoder_that_starts_there_loses() {
+        let picture = |codec, units: &[&[u8]]| AccessUnit::read(codec, HD, &annex_b(units)).picture;
+        for kind in 0..32 {
+            let expected = match kind {
+                8 | 9 => Picture::Leading,
+                16 | 17 | 18 | 21 => Picture::OpenKey,
+                19 | 20 => Picture::Key,
+                _ => Picture::Other,
+            };
+            assert_eq!(picture(H265, &[&slice5(kind)]), expected, "type {kind}");
+        }
+        assert_eq!(picture(H264, &[SPS, IDR]), Picture::Key, "sets or not");
+        assert_eq!(picture(H264, &[SPS, PPS, DELTA, IDR]), Picture::Other);
+        assert_eq!(picture(H264, &[SPS, PPS]), Picture::Other);
+    }
+
+    #[test]
     fn the_fixtures_start_where_an_encoder_says() {
         for (codec, stream) in [
             (H264, H264_HD),
@@ -456,31 +518,28 @@ mod tests {
             (H265, H265_HD),
             (H265, H265_UHD),
         ] {
-            let format = StreamFormat::at_sync_point(codec, HD, stream).expect("a sync point");
+            let format = start_at(codec, HD, stream).expect("a sync point");
             assert_eq!(
                 (format.codec, format.width, format.height),
                 (codec, 1920, 1080)
             );
             // Without its first picture's sets, the same stream is no place to start.
             let slices: Vec<&[u8]> = nal_units(stream)
-                .filter(|unit| matches!(nal(codec, unit), Nal::Slice { .. }))
+                .filter(|unit| matches!(nal(codec, unit), Nal::Slice(_)))
                 .collect();
             assert_eq!(slices.len() % 4, 0, "four pictures");
-            assert_eq!(
-                StreamFormat::at_sync_point(codec, HD, &annex_b(&slices)),
-                None
-            );
+            assert_eq!(start_at(codec, HD, &annex_b(&slices)), None);
         }
         // x265's second picture is a delta, x264's (`keyint=1`) is not.
         let second = |codec, stream| {
             let slice = nal_units(stream)
-                .filter(|unit| matches!(nal(codec, unit), Nal::Slice { .. }))
+                .filter(|unit| matches!(nal(codec, unit), Nal::Slice(_)))
                 .nth(1)
                 .expect("a second picture");
             nal(codec, slice)
         };
-        assert_eq!(second(H265, H265_HD), Nal::Slice { key: false });
-        assert_eq!(second(H264, H264_HD), Nal::Slice { key: true });
+        assert_eq!(second(H265, H265_HD), Nal::Slice(Picture::Other));
+        assert_eq!(second(H264, H264_HD), Nal::Slice(Picture::Key));
     }
 
     #[test]
@@ -518,7 +577,7 @@ mod tests {
 
     #[test]
     fn a_new_codec_is_for_another_codec_size_profile_or_level_only() {
-        let read = |codec, size, stream| StreamFormat::at_sync_point(codec, size, stream).unwrap();
+        let read = |codec, size, stream| start_at(codec, size, stream).unwrap();
         let hd = read(H264, HD, H264_HD);
         assert!(!hd.needs_new_codec(&hd.clone()));
         assert!(hd.needs_new_codec(&read(H265, HD, H265_HD)), "codec");
@@ -590,7 +649,7 @@ mod tests {
                 assert_eq!(find_start_code(unit), None);
                 assert_ne!(unit.last(), Some(&0));
             }
-            let Some(format) = StreamFormat::at_sync_point(codec, HD, &data) else {
+            let Some(format) = start_at(codec, HD, &data) else {
                 continue;
             };
             starts += 1;
@@ -602,7 +661,7 @@ mod tests {
                 H265 => slice5(19),
             };
             let again = [csd, annex_b(&[&slice])].concat();
-            let again = StreamFormat::at_sync_point(codec, HD, &again).expect("a sync point");
+            let again = start_at(codec, HD, &again).expect("a sync point");
             assert_eq!(again.sets, format.sets);
             assert!(!again.needs_new_codec(&format));
         }
@@ -626,7 +685,7 @@ mod tests {
         for (key, pts_ns) in keys.into_iter().zip(pts).rev() {
             let stamp = Stamp {
                 pts_ns,
-                queued_at: now,
+                offered_at: now,
             };
             assert_eq!(ledger.take(key), Some(stamp), "in any order");
             assert_eq!(ledger.take(key), None, "once");
@@ -643,7 +702,7 @@ mod tests {
             .collect();
         assert_eq!(ledger.take(keys[0]), None, "swallowed long ago");
         assert_eq!(
-            ledger.take(keys[1]).map(|stamp| stamp.queued_at),
+            ledger.take(keys[1]).map(|stamp| stamp.offered_at),
             Some(now + Duration::from_millis(1))
         );
         ledger.clear();

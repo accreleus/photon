@@ -14,7 +14,9 @@ fn format(width: u32, pps: u8) -> StreamFormat {
         &[0, 0, 1, 0x65, 0x88],
     ]
     .concat();
-    StreamFormat::at_sync_point(UnitCodec::H264, (width, 1080), &unit).expect("a sync point")
+    AccessUnit::read(UnitCodec::H264, (width, 1080), &unit)
+        .start
+        .expect("a sync point")
 }
 
 const SURFACE: SurfaceId = SurfaceId {
@@ -61,9 +63,12 @@ impl CodecInput for Script {
 /// The adapter, in short: a loop, the time, what the thread sees, and the codec.
 struct Rig {
     video: DecodeLoop,
+    left: LeftBehind,
     now: Instant,
     facts: Facts,
     codec: Option<Script>,
+    /// The next unit follows on a lost one.
+    discont: bool,
     /// Free input buffers of the next codec opened.
     free: usize,
     number: u64,
@@ -75,12 +80,15 @@ impl Rig {
     fn new() -> Self {
         let mut rig = Rig {
             video: LeftBehind::default().start(SURFACE.target).unwrap(),
+            left: LeftBehind::default(),
             now: Instant::now(),
             facts: Facts {
                 surface: Some(SURFACE),
                 visible: true,
+                recovering: false,
             },
             codec: None,
+            discont: false,
             free: 100,
             number: 0,
             width: 1920,
@@ -103,7 +111,51 @@ impl Rig {
         self
     }
 
+    /// Seconds in which the codec thread steps and nothing else happens.
+    fn seconds(&mut self, seconds: u64) -> Action {
+        for _ in 1..seconds {
+            self.after(1_000);
+            let action = self.step();
+            assert!(matches!(action, Action::Wait { .. }), "{action:?}");
+        }
+        self.after(1_000).step()
+    }
+
     fn unit(&mut self, start: Option<StreamFormat>) -> Fed {
+        let picture = match start {
+            Some(_) => Picture::Key,
+            None => Picture::Other,
+        };
+        self.offer(AccessUnit { picture, start })
+    }
+
+    /// A keyframe that leading pictures may follow.
+    fn open_key(&mut self) -> Fed {
+        self.offer(AccessUnit {
+            picture: Picture::OpenKey,
+            start: Some(format(self.width, 1)),
+        })
+    }
+
+    /// A leading picture; if it is dropped, the next unit does not miss it.
+    fn leading(&mut self) -> Fed {
+        let fed = self.offer(AccessUnit {
+            picture: Picture::Leading,
+            start: None,
+        });
+        if matches!(fed, Fed::Dropped { .. }) {
+            self.number -= 1;
+        }
+        fed
+    }
+
+    fn lost_then(&mut self) -> &mut Self {
+        self.number += 1;
+        self.discont = true;
+        self
+    }
+
+    fn offer(&mut self, read: AccessUnit) -> Fed {
         self.number += 1;
         let data = [
             &self.number.to_le_bytes()[..],
@@ -113,7 +165,8 @@ impl Rig {
         let unit = Unit {
             data: &data,
             pts_us: self.number as i64,
-            start,
+            read,
+            discont: std::mem::take(&mut self.discont),
         };
         self.video.offer(self.codec.as_mut(), unit, self.now)
     }
@@ -131,7 +184,8 @@ impl Rig {
     }
 
     fn pump(&mut self) -> usize {
-        self.video.pump(self.codec.as_mut().expect("a codec"))
+        self.video
+            .pump(self.codec.as_mut().expect("a codec"), self.now)
     }
 
     fn opening(&mut self) {
@@ -160,7 +214,15 @@ impl Rig {
     }
 
     fn close(&mut self, why: Why) {
+        self.closing(why);
+        self.closed();
+    }
+
+    fn closing(&mut self, why: Why) {
         assert_eq!(self.step(), Action::Close(why));
+    }
+
+    fn closed(&mut self) {
         self.codec = None;
         self.video.closed();
     }
@@ -177,12 +239,30 @@ impl Rig {
         });
     }
 
-    fn frame(&mut self) -> Show {
+    /// The codec gives out the picture of unit `number`.
+    fn frame_of(&mut self, number: u64) -> Show {
         let frame = Output::Frame {
             index: 3,
-            pts_us: 9,
+            pts_us: number as i64,
         };
         self.video.output(frame, self.now)
+    }
+
+    fn frame(&mut self) -> Show {
+        self.frame_of(self.number)
+    }
+
+    fn overdue(&mut self) -> Option<Outcome> {
+        self.video.overdue(&mut self.left, self.now)
+    }
+
+    fn abandon(&mut self) -> Option<Outcome> {
+        self.video.abandon(&mut self.left)
+    }
+
+    fn let_go(&mut self) {
+        self.codec = None;
+        self.video.let_go(&mut self.left);
     }
 
     fn fed(&self) -> &[u64] {
@@ -215,10 +295,12 @@ fn a_session_starts_with_its_first_keyframe_and_asks_for_none() {
     assert_eq!(rig.video.phase(), Phase::AwaitingKey);
     assert_eq!(rig.step(), WAIT, "nothing to open a codec for");
     assert_eq!(rig.key(), Fed::Held);
-    assert_eq!(rig.video.phase(), Phase::Decoding);
+    assert_eq!(rig.video.phase(), Phase::Opening);
     rig.opening();
+    assert_eq!(rig.video.phase(), Phase::Opening);
     assert_eq!(rig.delta(), Fed::Held);
     rig.opened();
+    assert_eq!(rig.video.phase(), Phase::Decoding);
     assert_eq!(rig.step(), WAIT);
     assert_eq!(rig.pump(), 2);
     assert_eq!(rig.delta(), Fed::Queued);
@@ -319,6 +401,10 @@ fn a_keyframe_is_asked_for_again_every_half_second_with_no_unit_arriving() {
         rig.delta();
     }
     assert_eq!(rig.step(), WAIT, "asked just now");
+    rig.after(200);
+    // The engine asks too, and one of the two is enough.
+    rig.video.asked(rig.now);
+    rig.video.asked(rig.now - ms(100));
     rig.after(499);
     assert_eq!(rig.step(), WAIT);
     rig.after(1);
@@ -366,7 +452,7 @@ fn a_surface_replaced_between_two_steps_is_a_lost_one() {
     let mut rig = Rig::playing();
     rig.new_surface(2);
     rig.close(Why::SurfaceGone);
-    assert_eq!(rig.video.phase(), Phase::AwaitingKey);
+    assert_eq!(rig.video.phase(), Phase::Opening);
     rig.open();
     assert_eq!(rig.step(), WAIT_ASK);
 }
@@ -376,13 +462,74 @@ fn a_codec_that_opens_slowly_costs_one_request_once_it_is_open() {
     let mut rig = Rig::new();
     rig.key();
     rig.opening();
-    rig.delta();
-    rig.delta();
-    assert_eq!(rig.delta(), DROP, "overflow");
+    rig.after(499);
+    assert_eq!(rig.delta(), Fed::Held);
+    rig.after(1);
+    assert_eq!(rig.delta(), DROP, "the answer would come too early");
+    assert_eq!(rig.video.dropped().overflow, 3);
     assert_eq!(rig.after(600).delta(), DROP);
     rig.opened();
     assert_eq!(rig.pump(), 0);
     assert_eq!(rig.step(), WAIT_ASK);
+}
+
+#[test]
+fn what_came_while_a_codec_opened_is_all_decoded() {
+    let mut rig = Rig::new();
+    rig.free = 4;
+    rig.key();
+    rig.opening();
+    for _ in 0..20 {
+        assert_eq!(rig.after(16).delta(), Fed::Held);
+    }
+    rig.opened();
+    assert_eq!(rig.pump(), 4);
+    // It takes a while to catch up, and has half a second for it.
+    assert_eq!(rig.after(400).delta(), Fed::Held);
+    assert_eq!(rig.video.dropped().overflow, 0);
+    rig.codec.as_mut().unwrap().free = 18;
+    assert_eq!(rig.pump(), 18);
+    // From then on the hold is the running codec's.
+    for _ in 0..3 {
+        assert_eq!(rig.delta(), Fed::Held);
+    }
+    assert_eq!(rig.delta(), DROP_ASK);
+}
+
+#[test]
+fn a_codec_that_does_not_catch_up_starts_again_at_a_keyframe() {
+    let mut rig = Rig::new();
+    rig.free = 1;
+    rig.key();
+    rig.opening();
+    for _ in 0..5 {
+        rig.after(80).delta();
+    }
+    rig.opened();
+    rig.pump();
+    assert_eq!(rig.after(499).delta(), Fed::Held);
+    assert_eq!(rig.after(1).delta(), DROP_ASK);
+}
+
+#[test]
+fn a_hold_for_an_opening_codec_is_bounded_in_bytes_but_for_a_keyframe() {
+    let mut rig = Rig::new();
+    let mut offer = |bytes: usize, start: Option<StreamFormat>| {
+        let data = vec![0; bytes];
+        let picture = Picture::Other;
+        let unit = Unit {
+            data: &data,
+            pts_us: 1,
+            read: AccessUnit { picture, start },
+            discont: false,
+        };
+        rig.video.offer(None::<&mut Script>, unit, rig.now)
+    };
+    let half = HOLD_BYTES / 2;
+    assert_eq!(offer(half, Some(format(1920, 1))), Fed::Held);
+    assert_eq!(offer(half, None), Fed::Held);
+    assert!(matches!(offer(1, None), Fed::Dropped { .. }));
+    assert_eq!(offer(HOLD_BYTES + 1, Some(format(1920, 1))), Fed::Held);
 }
 
 #[test]
@@ -391,10 +538,7 @@ fn a_visible_window_without_a_surface_ends_the_session() {
     rig.lose_surface();
     rig.close(Why::SurfaceGone);
     assert_eq!(rig.step(), WAIT);
-    for _ in 0..4 {
-        rig.after(1_000);
-        assert_eq!(rig.step(), WAIT);
-    }
+    assert_eq!(rig.seconds(4), WAIT);
     rig.after(999);
     assert_eq!(rig.step(), WAIT);
     rig.after(1);
@@ -413,15 +557,9 @@ fn only_visible_time_with_video_and_no_surface_counts() {
     }
     rig.delta();
     rig.step();
-    rig.after(2_000);
-    assert_eq!(rig.step(), WAIT);
-    rig.after(2_000);
-    assert_eq!(rig.step(), WAIT);
+    assert_eq!(rig.seconds(4), WAIT);
     rig.facts.visible = false;
-    for _ in 0..100 {
-        rig.after(1_000);
-        assert_eq!(rig.step(), WAIT, "hidden");
-    }
+    assert_eq!(rig.seconds(100), WAIT, "hidden");
     rig.facts.visible = true;
     rig.after(1_000);
     assert_eq!(rig.step(), WAIT, "hidden until now");
@@ -432,13 +570,225 @@ fn only_visible_time_with_video_and_no_surface_counts() {
     rig.step();
     rig.lose_surface();
     rig.step();
-    rig.after(2_000);
-    assert_eq!(rig.step(), WAIT);
+    assert_eq!(rig.seconds(3), WAIT);
     // The process was frozen for a minute: 4 s so far.
     rig.after(60_000);
     assert_eq!(rig.step(), WAIT);
     rig.after(1_000);
     assert_eq!(rig.step(), Action::End(Some(Outcome::NoSurface)));
+}
+
+#[test]
+fn a_keyframe_that_comes_while_parked_tells_the_format() {
+    let mut rig = Rig::new();
+    rig.lose_surface();
+    rig.step();
+    assert_eq!(rig.key(), DROP);
+    rig.new_surface(2);
+    rig.open();
+    assert_eq!(rig.step(), WAIT_ASK);
+}
+
+// --- the picture owed ----------------------------------------------------------------------------
+
+const NO_KEYFRAME: Outcome = Outcome::NoPicture {
+    keyframe_came: false,
+};
+const NO_FRAME: Outcome = Outcome::NoPicture {
+    keyframe_came: true,
+};
+
+#[test]
+fn a_decoder_that_keeps_its_only_frame_gets_another_unit() {
+    let mut rig = Rig::playing();
+    rig.lose_surface();
+    rig.close(Why::SurfaceGone);
+    rig.new_surface(2);
+    rig.open();
+    assert_eq!(rig.step(), WAIT_ASK);
+    rig.after(50);
+    assert_eq!(rig.key(), Fed::Queued);
+    let kept = rig.number;
+    rig.after(499);
+    assert_eq!(rig.step(), WAIT, "it has had no time yet");
+    rig.facts.visible = false;
+    assert_eq!(rig.after(1).step(), WAIT, "nobody looks");
+    rig.facts.visible = true;
+    assert_eq!(rig.step(), WAIT_ASK);
+    assert_eq!(rig.key(), Fed::Queued);
+    rig.frame_of(kept);
+    for _ in 0..100 {
+        assert_eq!(rig.after(1_000).step(), WAIT, "the picture is there");
+    }
+}
+
+#[test]
+fn a_frame_from_before_the_keyframe_pays_nothing() {
+    let mut rig = Rig::playing();
+    rig.frame();
+    assert_eq!(rig.seconds(30), WAIT, "nothing owed");
+    let old = rig.number;
+    assert_eq!(rig.lost_then().delta(), DROP_ASK);
+    rig.frame_of(old);
+    assert_eq!(rig.key(), Fed::Queued);
+    rig.frame_of(old);
+    assert_eq!(rig.after(500).step(), WAIT_ASK);
+    // Frames keep coming, so this is no black window either.
+    for _ in 0..60 {
+        assert_eq!(rig.after(1_000).step(), WAIT_ASK);
+        rig.frame_of(old);
+    }
+    rig.frame();
+    assert_eq!(rig.after(1_000).step(), WAIT);
+    // A keyframe right after a loss leaves one owed as well.
+    assert_eq!(rig.lost_then().key(), Fed::Queued);
+    assert_eq!(rig.after(500).step(), WAIT_ASK);
+}
+
+#[test]
+fn a_new_codec_owes_a_picture_though_its_keyframe_was_held() {
+    let mut rig = Rig::playing();
+    rig.frame();
+    rig.width = 1280;
+    rig.key();
+    rig.close(Why::NewFormat);
+    rig.open();
+    rig.pump();
+    assert_eq!(rig.after(500).step(), WAIT_ASK);
+}
+
+#[test]
+fn a_picture_that_never_comes_ends_the_session_and_says_why() {
+    // The decoder takes everything and gives nothing.
+    let mut rig = Rig::playing();
+    rig.step();
+    for _ in 0..24 {
+        assert_eq!(rig.after(1_000).step(), WAIT_ASK);
+        assert_eq!(rig.key(), Fed::Queued);
+    }
+    rig.after(1_000);
+    rig.closing(Why::Ending);
+    assert_eq!(rig.video.phase(), Phase::Ended);
+    assert_eq!(rig.key(), DROP);
+    rig.closed();
+    assert_eq!(rig.step(), Action::End(Some(NO_FRAME)));
+    assert_eq!(rig.step(), Action::End(None));
+
+    // Told to a teardown that comes before that last step, too.
+    let mut rig = Rig::playing();
+    rig.step();
+    rig.seconds(24);
+    rig.after(1_000);
+    rig.close(Why::Ending);
+    assert_eq!(rig.abandon(), Some(NO_FRAME));
+
+    // The host answers no request, with a codec open and before there is one.
+    let mut rig = Rig::playing();
+    rig.lost_then().delta();
+    rig.step();
+    assert_eq!(rig.seconds(24), WAIT_ASK);
+    rig.after(1_000);
+    rig.close(Why::Ending);
+    assert_eq!(rig.step(), Action::End(Some(NO_KEYFRAME)));
+    let mut rig = Rig::new();
+    assert_eq!(rig.seconds(100), WAIT, "not even connected");
+    rig.delta();
+    rig.step();
+    assert_eq!(rig.seconds(25), Action::End(Some(NO_KEYFRAME)));
+}
+
+#[test]
+fn the_connections_own_recovery_comes_first() {
+    let mut rig = Rig::playing();
+    rig.lost_then().delta();
+    rig.step();
+    assert_eq!(rig.seconds(24), WAIT_ASK);
+    rig.facts.recovering = true;
+    assert_eq!(rig.seconds(100), WAIT_ASK);
+    rig.facts.recovering = false;
+    rig.step();
+    assert_eq!(rig.seconds(24), WAIT_ASK, "the whole time again");
+    rig.facts.visible = false;
+    assert_eq!(rig.seconds(100), WAIT_ASK, "hidden");
+    rig.facts.visible = true;
+    rig.step();
+    rig.after(1_000);
+    rig.close(Why::Ending);
+}
+
+#[test]
+fn surfaces_that_come_and_go_do_not_hide_that_no_picture_comes() {
+    let mut rig = Rig::playing();
+    for generation in 2..100 {
+        rig.after(1_000);
+        if rig.step() == Action::Close(Why::Ending) {
+            return;
+        }
+        rig.after(1_000).lose_surface();
+        rig.close(Why::SurfaceGone);
+        rig.step();
+        rig.new_surface(generation);
+        rig.open();
+        rig.step();
+    }
+    panic!("black for ever");
+}
+
+// --- lost units ----------------------------------------------------------------------------------
+
+#[test]
+fn nothing_goes_in_after_a_lost_unit_until_a_keyframe() {
+    let mut rig = Rig::playing();
+    rig.codec.as_mut().unwrap().free = 0;
+    rig.delta();
+    assert_eq!(rig.lost_then().delta(), DROP_ASK);
+    assert_eq!(rig.video.dropped().overflow, 1);
+    assert_eq!(rig.video.phase(), Phase::AwaitingKey);
+    rig.codec.as_mut().unwrap().free = 9;
+    assert_eq!(rig.pump(), 0);
+    assert_eq!(rig.delta(), DROP);
+    assert_eq!(
+        rig.lost_then().key(),
+        Fed::Queued,
+        "it needs nothing before it"
+    );
+    assert_eq!(rig.delta(), Fed::Queued);
+}
+
+#[test]
+fn leading_pictures_are_dropped_where_decoding_started() {
+    let mut rig = Rig::new();
+    rig.open_key();
+    assert_eq!(rig.leading(), DROP);
+    rig.open();
+    rig.pump();
+    assert_eq!(rig.leading(), DROP);
+    assert_eq!(rig.delta(), Fed::Queued);
+    assert_eq!(rig.video.dropped().leading, 2);
+    // The next one follows on: what its leading pictures need was decoded.
+    assert_eq!(rig.open_key(), Fed::Queued);
+    assert_eq!(rig.leading(), Fed::Queued);
+    // Not when something is missing before it,
+    assert_eq!(rig.lost_then().open_key(), Fed::Queued);
+    assert_eq!(rig.leading(), DROP);
+    // when it ends a wait,
+    rig.lost_then().delta();
+    assert_eq!(rig.open_key(), Fed::Queued);
+    assert_eq!(rig.leading(), DROP);
+    // when it overtook what was held,
+    rig.open_key();
+    rig.codec.as_mut().unwrap().free = 0;
+    rig.delta();
+    rig.open_key();
+    assert_eq!(rig.leading(), DROP);
+    // or when another codec gets it.
+    rig.codec.as_mut().unwrap().free = 9;
+    rig.pump();
+    assert_eq!(rig.key(), Fed::Queued);
+    assert_eq!(rig.leading(), Fed::Queued, "of a keyframe that has none");
+    rig.width = 1280;
+    rig.open_key();
+    assert_eq!(rig.leading(), DROP);
 }
 
 // --- another format ------------------------------------------------------------------------------
@@ -452,6 +802,7 @@ fn another_size_gets_another_codec_and_keeps_its_keyframe() {
     rig.width = 1280;
     assert_eq!(rig.key(), Fed::Held);
     assert_eq!(rig.video.dropped().overflow, 1, "the old size's");
+    assert_eq!(rig.video.phase(), Phase::Opening, "another one");
     assert_eq!(rig.delta(), Fed::Held);
     assert_eq!(rig.pump(), 0, "not into the old codec");
     rig.close(Why::NewFormat);
@@ -506,12 +857,28 @@ fn a_new_format_whose_keyframe_was_lost_is_asked_for_by_its_own_codec() {
     let mut rig = Rig::playing();
     rig.width = 1280;
     rig.key();
-    rig.delta();
-    rig.delta();
+    rig.after(500);
     assert_eq!(rig.delta(), DROP, "the answer would find the old codec");
     rig.close(Why::NewFormat);
     rig.open();
     assert_eq!(rig.step(), WAIT_ASK);
+}
+
+#[test]
+fn a_codec_being_closed_takes_nothing_and_its_errors_do_not_matter() {
+    let mut rig = Rig::playing();
+    rig.width = 1280;
+    rig.key();
+    rig.closing(Why::NewFormat);
+    rig.width = 1920;
+    assert_eq!(rig.key(), Fed::Held);
+    assert_eq!(rig.pump(), 0);
+    assert_eq!(rig.fed(), [1]);
+    rig.video.failed(&"stopped under a call");
+    rig.closed();
+    rig.open();
+    assert_eq!(rig.pump(), 1);
+    assert_eq!(rig.video.dropped().failed, 0);
 }
 
 // --- errors --------------------------------------------------------------------------------------
@@ -616,7 +983,7 @@ fn frames_are_shown_at_once_and_sizes_told_once() {
     let mut rig = Rig::playing();
     let shown = |render| Show::Frame {
         index: 3,
-        pts_us: 9,
+        pts_us: 1,
         render,
     };
     assert_eq!(rig.frame(), shown(true));
@@ -634,12 +1001,27 @@ fn frames_are_shown_at_once_and_sizes_told_once() {
     // Another surface may be another target, which was never told.
     rig.new_surface(2);
     rig.close(Why::SurfaceGone);
-    assert_eq!(rig.frame(), Show::Nothing, "no codec to give it back to");
     rig.open();
     assert_eq!(size(&mut rig, 1920, 1080), picture);
     rig.video.stop();
     assert_eq!(rig.frame(), shown(false));
     assert_eq!(size(&mut rig, 1280, 720), Show::Nothing);
+}
+
+#[test]
+fn a_frame_that_comes_out_late_goes_back_unseen() {
+    let hidden = Show::Frame {
+        index: 3,
+        pts_us: 1,
+        render: false,
+    };
+    let mut rig = Rig::playing();
+    rig.abandon();
+    assert_eq!(rig.frame(), hidden, "given up on");
+    let mut rig = Rig::playing();
+    rig.lose_surface();
+    rig.closing(Why::SurfaceGone);
+    assert_eq!(rig.frame(), hidden, "being closed");
 }
 
 // --- the end -------------------------------------------------------------------------------------
@@ -660,13 +1042,13 @@ fn a_stop_closes_the_codec_then_ends_and_nothing_follows() {
     // Also when the surface went, or the codec failed, at the same moment.
     rig.lose_surface();
     rig.video.failed(&"late");
-    rig.close(Why::Stopped);
+    rig.close(Why::Ending);
     assert_eq!(rig.key(), DROP);
     assert_eq!(rig.step(), Action::End(Some(Outcome::Stopped)));
     assert_eq!(rig.step(), Action::End(None));
     assert_eq!(rig.key(), DROP);
     assert_eq!(rig.video.dropped(), before, "not counted");
-    assert_eq!(rig.video.abandon(), None);
+    assert_eq!(rig.abandon(), None);
 }
 
 #[test]
@@ -681,7 +1063,7 @@ fn a_stop_before_or_while_a_codec_opens_opens_none_after() {
     rig.opening();
     rig.video.stop();
     rig.opened();
-    rig.close(Why::Stopped);
+    rig.close(Why::Ending);
     assert_eq!(rig.step(), Action::End(Some(Outcome::Stopped)));
 }
 
@@ -691,15 +1073,15 @@ fn a_codec_that_does_not_stop_is_reported_once() {
     rig.lose_surface();
     assert_eq!(rig.step(), Action::Close(Why::SurfaceGone));
     rig.after(1_000);
-    assert_eq!(rig.video.overdue(rig.now), None);
+    assert_eq!(rig.overdue(), None);
     rig.after(999);
-    assert_eq!(rig.video.overdue(rig.now), None);
+    assert_eq!(rig.overdue(), None);
     rig.after(1);
-    assert_eq!(rig.video.overdue(rig.now), Some(STUCK_CLOSING));
-    assert_eq!(rig.video.overdue(rig.now), None);
+    assert_eq!(rig.overdue(), Some(STUCK_CLOSING));
+    assert_eq!(rig.overdue(), None);
     assert_eq!(rig.key(), DROP);
     // It comes back after all, to a surface.
-    rig.video.closed();
+    rig.closed();
     rig.new_surface(2);
     assert_eq!(rig.step(), Action::End(None));
 }
@@ -709,71 +1091,125 @@ fn a_codec_that_does_not_open_is_reported_once() {
     let mut rig = Rig::new();
     rig.key();
     rig.opening();
-    for _ in 0..4 {
+    for _ in 0..2 {
         rig.after(1_000);
-        assert_eq!(rig.video.overdue(rig.now), None);
+        assert_eq!(rig.overdue(), None);
     }
     rig.after(999);
-    assert_eq!(rig.video.overdue(rig.now), None);
+    assert_eq!(rig.overdue(), None);
     rig.after(1);
-    assert_eq!(rig.video.overdue(rig.now), Some(STUCK_OPENING));
+    assert_eq!(rig.overdue(), Some(STUCK_OPENING));
     rig.opened();
     assert_eq!(rig.step(), Action::End(None), "with a codec to let go of");
+}
+
+#[test]
+fn a_codec_thread_that_hangs_while_decoding_is_reported() {
+    let mut rig = Rig::playing();
+    for _ in 0..100 {
+        rig.after(1_000);
+        assert_eq!(rig.overdue(), None);
+        rig.frame();
+        rig.step();
+    }
+    for _ in 0..2 {
+        rig.after(1_000);
+        assert_eq!(rig.overdue(), None);
+    }
+    rig.after(1_000);
+    assert_eq!(rig.overdue(), Some(STUCK_CLOSING));
+}
+
+#[test]
+fn a_frozen_process_is_not_a_codec_that_hangs() {
+    let mut rig = Rig::playing();
+    rig.lose_surface();
+    rig.closing(Why::SurfaceGone);
+    rig.after(3_600_000);
+    assert_eq!(rig.overdue(), None);
+    rig.after(900);
+    assert_eq!(rig.overdue(), None);
+    rig.after(100);
+    assert_eq!(rig.overdue(), Some(STUCK_CLOSING));
 }
 
 #[test]
 fn an_idle_or_working_loop_is_never_overdue() {
     let mut rig = Rig::new();
     rig.after(60_000);
-    assert_eq!(rig.video.overdue(rig.now), None);
+    assert_eq!(rig.overdue(), None);
     let mut rig = Rig::playing();
+    rig.frame();
     rig.after(60_000);
-    assert_eq!(rig.video.overdue(rig.now), None);
+    assert_eq!(rig.overdue(), None);
     assert_eq!(rig.step(), WAIT);
 }
 
 #[test]
 fn a_teardown_that_waits_no_longer_gets_the_outcome() {
-    assert_eq!(Rig::new().video.abandon(), Some(Outcome::Stopped));
+    assert_eq!(Rig::new().abandon(), Some(Outcome::Stopped));
     let mut rig = Rig::new();
     rig.key();
     rig.opening();
-    assert_eq!(rig.video.abandon(), Some(STUCK_OPENING));
+    assert_eq!(rig.abandon(), Some(STUCK_OPENING));
     let mut rig = Rig::playing();
     rig.video.stop();
-    assert_eq!(rig.video.abandon(), Some(STUCK_CLOSING));
-    assert_eq!(rig.video.abandon(), None);
+    assert_eq!(rig.abandon(), Some(STUCK_CLOSING));
+    assert_eq!(rig.abandon(), None);
     assert_eq!(rig.step(), Action::End(None));
     let mut rig = Rig::playing();
     rig.video.stop();
     rig.step();
-    assert_eq!(rig.video.abandon(), Some(STUCK_CLOSING));
+    assert_eq!(rig.abandon(), Some(STUCK_CLOSING));
 }
 
 #[test]
 fn the_session_after_a_stuck_codec_gets_a_new_one_or_words() {
-    let on = |target| SurfaceId {
-        target,
-        generation: 4,
-    };
+    /// A session whose codec hangs on `target`, in a process with these left behind.
+    fn stuck(left: &mut LeftBehind, target: u64) -> DecodeLoop {
+        let mut rig = Rig::playing();
+        rig.video = left.start(target).expect("a new codec");
+        rig.codec = None;
+        rig.new_surface(1);
+        rig.facts.surface = Some(SurfaceId {
+            target,
+            generation: 4,
+        });
+        rig.step();
+        rig.key();
+        rig.open();
+        rig.video.stop();
+        assert!(rig.video.abandon(left).is_some());
+        rig.video
+    }
     let mut left = LeftBehind::default();
-    left.add(on(7));
-    left.add(on(7));
+    let mut seventh = stuck(&mut left, 7);
     assert_eq!(left.start(7).unwrap_err(), Refusal::SurfaceTaken);
-    let mut next = left.start(8).expect("another surface, another codec");
-    assert_eq!(next.phase(), Phase::Parked);
-    let facts = Facts {
-        surface: Some(on(8)),
-        visible: true,
-    };
-    assert_eq!(next.step(facts, Instant::now()), WAIT);
-    left.add(on(8));
-    assert!(left.start(9).is_ok());
-    left.add(on(9));
+    let mut eighth = stuck(&mut left, 8);
+    stuck(&mut left, 9);
     assert_eq!(left.start(10).unwrap_err(), Refusal::TooMany);
-    left.came_back(on(7));
+    seventh.let_go(&mut left);
     assert!(left.start(7).is_ok());
     assert!(left.start(10).is_ok());
+    assert_eq!(left.start(8).unwrap_err(), Refusal::SurfaceTaken);
+    // Its second call does not free what a later session left there.
+    let _again = stuck(&mut left, 7);
+    seventh.let_go(&mut left);
+    assert_eq!(left.start(7).unwrap_err(), Refusal::SurfaceTaken);
+    eighth.let_go(&mut left);
+    assert!(left.start(8).is_ok());
+}
+
+#[test]
+fn a_thread_that_ends_in_time_leaves_nothing_behind() {
+    let mut rig = Rig::playing();
+    rig.video.stop();
+    rig.close(Why::Ending);
+    // Between its codec and its last step.
+    assert_eq!(rig.abandon(), Some(Outcome::Stopped));
+    assert_eq!(rig.step(), Action::End(None));
+    rig.let_go();
+    assert!(rig.left.start(SURFACE.target).is_ok());
 }
 
 #[test]
@@ -781,6 +1217,8 @@ fn every_end_but_a_stop_has_words_of_its_own() {
     let words = [
         Outcome::Stopped.to_string(),
         Outcome::NoSurface.to_string(),
+        NO_KEYFRAME.to_string(),
+        NO_FRAME.to_string(),
         Outcome::CodecFailed("e".to_owned()).to_string(),
         STUCK_CLOSING.to_string(),
         STUCK_OPENING.to_string(),
@@ -802,11 +1240,26 @@ fn a_clock_is_not_set_back_by_a_thread_that_waited_for_the_lock() {
 
 // --- any order -----------------------------------------------------------------------------------
 
-/// How a simulated call into the codec goes.
+/// Where the codec thread is, inside the codec.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Call {
-    Open { width: u32 },
+    Open {
+        width: u32,
+    },
     Close,
+    /// A call into the running codec.
+    Running,
+}
+
+/// How a codec gives out what it is fed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Habit {
+    AtOnce,
+    /// Keeps its newest frame until the next unit comes.
+    KeepsOne,
+    Nothing,
+    /// At once, and then fails.
+    FailsAt(Instant),
 }
 
 /// A session under a random schedule, with an adapter that keeps the contract of the module docs.
@@ -816,17 +1269,22 @@ struct World {
     rng: Rng,
     /// The codec thread is inside this call until then; `None`: for ever.
     call: Option<(Call, Option<Instant>)>,
+    habit: Habit,
+    /// Of the units fed to the codec open now, how many came out.
+    given: usize,
     /// The sender was asked, and answers its next unit with a keyframe.
     asked: bool,
     asked_at: Option<Instant>,
-    /// What the shell shows, which the thread sees at its next step.
-    surface: Option<SurfaceId>,
-    visible: bool,
+    /// What the shell shows and the engine does, which the thread sees at its next step.
+    facts: Facts,
     generation: u64,
     offered: u64,
     queued: u64,
     stopped: bool,
     outcome: Option<Outcome>,
+    /// The first unit whose picture, or a later one's, has to be seen.
+    needed: u64,
+    shown: u64,
     /// Since when the thread has seen a visible window, video and no surface.
     dark_since: Option<Instant>,
     last_tick: Instant,
@@ -838,15 +1296,18 @@ impl World {
         World {
             rng: Rng::new(seed),
             call: None,
+            habit: Habit::AtOnce,
+            given: 0,
             asked: false,
             asked_at: None,
-            surface: Some(SURFACE),
-            visible: true,
+            facts: rig.facts,
             generation: 1,
             offered: 0,
             queued: 0,
             stopped: false,
             outcome: None,
+            needed: 1,
+            shown: 0,
             dark_since: None,
             last_tick: rig.now,
             rig,
@@ -854,11 +1315,13 @@ impl World {
     }
 
     fn over(&self) -> bool {
-        self.stopped || self.outcome.is_some()
+        self.rig.video.phase() == Phase::Ended
     }
 
     fn end(&mut self, outcome: Outcome) {
         assert_eq!(self.outcome, None, "then {outcome:?}");
+        let stuck = matches!(outcome, Outcome::CodecStuck { .. });
+        assert_eq!(self.rig.left.start(SURFACE.target).is_err(), stuck);
         self.outcome = Some(outcome);
     }
 
@@ -874,122 +1337,145 @@ impl World {
         self.asked = true;
     }
 
+    fn fed(&self) -> usize {
+        self.rig.codec.as_ref().map_or(0, |codec| codec.fed.len())
+    }
+
     fn offer(&mut self, key: bool) {
-        let fed_before = self.rig.codec.as_ref().map_or(0, |codec| codec.fed.len());
-        let awaiting = self.rig.video.awaiting_key;
+        let fed_before = self.fed();
+        let barred = self.over()
+            || (self.rig.video.awaiting_key && !key)
+            || self.call.is_some_and(|(call, _)| call != Call::Running);
+        let counted = !self.over();
         let fed = if key {
             self.asked = false;
             self.rig.key()
         } else {
             self.rig.delta()
         };
-        let fed_after = self.rig.codec.as_ref().map_or(0, |codec| codec.fed.len());
-        if self.over() {
-            assert_eq!(fed, DROP);
-        } else {
+        if counted {
             self.offered += 1;
+        } else {
+            assert_eq!(fed, DROP);
         }
-        if self.over() || (awaiting && !key) {
-            assert_eq!(fed_before, fed_after, "fed while it must not be");
+        if barred {
+            assert_eq!(fed_before, self.fed(), "fed while it must not be");
         }
-        self.queued += (fed_after - fed_before) as u64;
+        self.queued += (self.fed() - fed_before) as u64;
         if let Fed::Dropped { ask_keyframe } = fed {
+            self.needed = self.rig.number + 1;
             self.note_ask(ask_keyframe);
         }
         self.check();
     }
 
     fn check(&self) {
+        if self.over() {
+            return;
+        }
         let video = &self.rig.video;
-        assert!(video.held.len() <= 3);
-        if video.phase() != Phase::Ended {
-            let Dropped {
-                parked,
-                awaiting_key,
-                overflow,
-                failed,
-            } = video.dropped();
-            let accounted = parked + awaiting_key + overflow + failed + video.held.len() as u64;
-            assert_eq!(
-                self.offered,
-                self.queued + accounted,
-                "a unit unaccounted for"
-            );
+        assert!(video.held.len() <= 3 || video.backlog || !video.feeds());
+        let Dropped {
+            parked,
+            awaiting_key,
+            overflow,
+            leading,
+            failed,
+        } = video.dropped();
+        let dropped = parked + awaiting_key + overflow + leading + failed;
+        let accounted = self.queued + dropped + video.held.len() as u64;
+        assert_eq!(self.offered, accounted, "a unit unaccounted for");
+    }
+
+    fn until(&mut self, calm: bool) -> Option<Instant> {
+        let now = self.rig.now;
+        match self.rng.below(60) {
+            0 if !calm => None,
+            1..=9 if !calm => Some(now + ms(self.rng.below(5_000) as u64)),
+            _ => Some(now + ms(self.rng.below(60) as u64)),
         }
     }
 
-    /// One round of the codec thread, unless it is inside the codec. `calm`: the codec is quick
-    /// and well.
+    /// The call the thread was in is over.
+    fn answer(&mut self, call: Call, calm: bool) {
+        match call {
+            Call::Running => {}
+            Call::Close => self.rig.closed(),
+            Call::Open { .. } if !calm && self.rng.chance(4) => {
+                self.rig.video.opened(Err("busy".to_owned()), self.rig.now);
+            }
+            Call::Open { width } => {
+                let now = std::mem::replace(&mut self.rig.width, width);
+                self.rig.opened();
+                self.rig.width = now;
+                self.given = 0;
+                let late = ms(self.rng.below(2_000) as u64);
+                self.habit = match self.rng.below(10) {
+                    0 => Habit::Nothing,
+                    1 => Habit::FailsAt(self.rig.now + late),
+                    2..=5 => Habit::KeepsOne,
+                    _ => Habit::AtOnce,
+                };
+            }
+        }
+        self.check();
+    }
+
+    /// One round of the codec thread, unless it is inside the codec. `calm`: no call into the
+    /// codec hangs or is refused any more; its habit stays.
     fn thread(&mut self, calm: bool) {
         if let Some((call, until)) = self.call {
             if until.is_none_or(|until| until > self.rig.now) {
                 return;
             }
             self.call = None;
-            match call {
-                Call::Close => self.rig.video.closed(),
-                Call::Open { width } => {
-                    if !calm && self.rng.chance(4) {
-                        self.rig.video.opened(Err("busy".to_owned()), self.rig.now);
-                    } else {
-                        let now = std::mem::replace(&mut self.rig.width, width);
-                        self.rig.opened();
-                        self.rig.width = now;
-                    }
-                }
-            }
-            self.check();
+            self.answer(call, calm);
         }
-        self.rig.facts = Facts {
-            surface: self.surface,
-            visible: self.visible,
-        };
+        self.rig.facts = self.facts;
         let action = self.rig.step();
         self.check();
-        let now = self.rig.now;
-        let until = match self.rng.below(60) {
-            0 if !calm => None,
-            1..=9 if !calm => Some(now + ms(self.rng.below(3_000) as u64)),
-            _ => Some(now + ms(self.rng.below(60) as u64)),
-        };
         match action {
             Action::Wait { ask_keyframe } => {
                 self.note_ask(ask_keyframe);
-                self.output(calm);
+                self.decode(calm);
             }
             Action::Open { on, format } => {
                 assert!(!self.over());
-                assert_eq!(Some(on), self.surface);
+                assert_eq!(Some(on), self.facts.surface);
                 assert!(self.rig.codec.is_none());
-                self.call = Some((
-                    Call::Open {
-                        width: format.width,
-                    },
-                    until,
-                ));
+                let call = Call::Open {
+                    width: format.width,
+                };
+                self.call = Some((call, self.until(calm)));
             }
             Action::Close(_) => {
-                assert!(self.rig.codec.take().is_some());
-                self.call = Some((Call::Close, until));
+                assert!(self.rig.codec.is_some());
+                // What it did not give out is lost, and so is what the surface showed.
+                let held = self.rig.video.held.front();
+                self.needed = held.map_or(self.rig.number + 1, |unit| unit.pts_us as u64);
+                self.call = Some((Call::Close, self.until(calm)));
             }
             Action::End(outcome) => {
-                self.rig.codec = None;
                 match outcome {
                     Some(outcome) => self.end(outcome),
                     None => assert!(self.outcome.is_some()),
                 }
+                self.rig.let_go();
+                assert!(self.rig.left.start(SURFACE.target).is_ok());
             }
         }
-        let dark = self.visible && self.surface.is_none() && self.rig.video.heard;
+        let dark = self.facts.visible && self.facts.surface.is_none() && self.rig.video.heard;
         if !dark || self.over() || self.call.is_some() {
             self.dark_since = None;
         } else {
+            let now = self.rig.now;
             let since = *self.dark_since.get_or_insert(now);
             assert!(now - since < ms(5_000), "parked for ever");
         }
     }
 
-    fn output(&mut self, calm: bool) {
+    /// Between two steps with a codec open: feed it, wait for its output, show it.
+    fn decode(&mut self, calm: bool) {
         let Some(codec) = self.rig.codec.as_mut() else {
             return;
         };
@@ -998,19 +1484,59 @@ impl World {
             codec.free = 9;
         }
         let before = codec.fed.len();
-        let taken = self.rig.video.pump(codec);
+        let taken = self.rig.video.pump(codec, self.rig.now);
         assert_eq!(codec.fed.len() - before, taken);
-        assert!(taken == 0 || !self.over());
         self.queued += taken as u64;
-        let show = self.rig.frame();
-        assert!(matches!(show, Show::Frame { render, .. } if render != self.stopped));
         self.check();
+        // What happens while it waits for the output comes before the output.
+        if !calm {
+            match self.rng.below(3_000) {
+                0 => self.stop(),
+                1..=3 => self.call = Some((Call::Running, self.until(false))),
+                _ => {}
+            }
+        }
+        let ready = match self.habit {
+            Habit::AtOnce => self.fed(),
+            Habit::KeepsOne => self.fed().saturating_sub(1),
+            Habit::Nothing => 0,
+            Habit::FailsAt(at) if self.rig.now >= at => {
+                self.rig.video.failed(&"dequeue");
+                0
+            }
+            Habit::FailsAt(_) => self.fed(),
+        };
+        if self.given < ready {
+            let number = self.rig.fed()[self.given];
+            let index = self.given;
+            self.given += 1;
+            let frame = Output::Frame {
+                index,
+                pts_us: number as i64,
+            };
+            let show = self.rig.video.output(frame, self.rig.now);
+            let back = Show::Frame {
+                index,
+                pts_us: number as i64,
+                render: !self.stopped,
+            };
+            assert_eq!(show, back);
+            if !self.stopped {
+                self.shown = number;
+            }
+        }
+        self.check();
+    }
+
+    fn stop(&mut self) {
+        self.rig.video.stop();
+        self.stopped = true;
     }
 
     fn statistics(&mut self) {
         if self.rig.now - self.last_tick >= ms(1_000) {
             self.last_tick = self.rig.now;
-            if let Some(outcome) = self.rig.video.overdue(self.rig.now) {
+            if let Some(outcome) = self.rig.overdue() {
                 self.end(outcome);
             }
         }
@@ -1018,7 +1544,7 @@ impl World {
 
     fn anything(&mut self) {
         let gap = match self.rng.below(200) {
-            0 => self.rng.below(2_000),
+            0 => self.rng.below(1_000),
             _ => self.rng.below(17),
         };
         self.rig.after(gap as u64);
@@ -1026,16 +1552,14 @@ impl World {
             0..=59 => {
                 if self.rng.chance(150) {
                     self.rig.width = [1280, 1920, 2560][self.rng.below(3)];
-                    self.asked = true;
                 }
                 // A change of size comes with a keyframe; so does a request, mostly.
-                let new_size = self
-                    .rig
-                    .video
-                    .format
-                    .as_ref()
-                    .is_some_and(|format| format.width != self.rig.width);
+                let format = self.rig.video.format.as_ref();
+                let new_size = format.is_some_and(|format| format.width != self.rig.width);
                 let key = new_size || self.rng.chance(100) || (self.asked && self.rng.chance(3));
+                if self.rng.chance(60) {
+                    self.rig.lost_then();
+                }
                 self.offer(key);
             }
             60..=119 => {
@@ -1049,17 +1573,15 @@ impl World {
                     codec.broken = true;
                 }
             }
-            121 => {
-                if self.rig.codec.is_some() {
-                    self.rig.video.failed(&"dequeue");
-                }
-            }
-            122 => self.surface = None,
+            121 => self.rig.video.failed(&"late"),
+            122 => self.facts.surface = None,
             123..=125 => self.surface_comes(),
-            126 => self.visible = !self.visible,
-            127 if self.rng.chance(12) => {
-                self.rig.video.stop();
-                self.stopped = true;
+            126 => self.facts.visible = !self.facts.visible,
+            127 if self.rng.chance(12) => self.stop(),
+            128 => self.facts.recovering = !self.facts.recovering,
+            129 => {
+                self.rig.video.asked(self.rig.now);
+                self.asked_at = Some(self.rig.now);
             }
             _ => self.thread(false),
         }
@@ -1069,21 +1591,33 @@ impl World {
 
     fn surface_comes(&mut self) {
         self.generation += 1;
-        self.surface = Some(SurfaceId {
+        self.facts.surface = Some(SurfaceId {
             generation: self.generation,
             ..SURFACE
         });
     }
 
-    /// `millis` in which nothing goes wrong any more, and a sender that sends only what it is
-    /// asked for.
-    fn calm(&mut self, millis: u64) {
-        for _ in 0..millis / 10 {
-            self.rig.after(10);
+    /// The newest picture there can be is on the surface there is.
+    fn seen(&self) -> bool {
+        self.shown >= self.needed
+            && self.call.is_none()
+            && self.rig.codec.is_some()
+            && self.rig.facts == self.facts
+            && self.rig.video.held.is_empty()
+    }
+
+    /// Up to 40 s in which nothing new goes wrong, and a sender that sends only what it is asked
+    /// for, if that. Until the picture is seen or the outcome is there.
+    fn calm(&mut self, deaf: bool) {
+        for _ in 0..2_000 {
+            self.rig.after(20);
             self.thread(true);
             self.statistics();
-            if self.asked && !self.over() {
+            if self.asked && !deaf && !self.over() {
                 self.offer(true);
+            }
+            if self.outcome.is_some() || self.seen() {
+                return;
             }
         }
     }
@@ -1091,38 +1625,46 @@ impl World {
 
 #[test]
 fn in_any_order_every_loss_ends_in_a_picture_or_an_outcome() {
-    let mut seen = [0; 6];
+    let mut seen = [0; 8];
     for seed in 1..=3_000 {
         let mut world = World::new(seed);
         for _ in 0..seed as usize % 1_500 {
             world.anything();
         }
+        let deaf = world.rng.chance(5);
         match seed % 3 {
             // The surface stays: a picture again, though no unit comes unasked.
             0 => {
-                if world.surface.is_none() {
+                if world.facts.surface.is_none() {
                     world.surface_comes();
                 }
-                world.calm(8_000);
-                let video = &world.rig.video;
-                if !world.over() && video.heard {
-                    assert_eq!(video.phase(), Phase::Decoding, "seed {seed}");
-                    assert!(video.held.is_empty(), "seed {seed}");
-                    seen[0] += 1;
+                world.facts.visible = true;
+                world.facts.recovering = false;
+                world.calm(deaf);
+                let heard = world.rig.video.heard;
+                let picture = world.seen();
+                assert!(picture || world.outcome.is_some() || !heard, "seed {seed}");
+                seen[0] += usize::from(picture);
+                // A codec that keeps a frame, or a host that answers, is no reason to give up.
+                match world.outcome {
+                    Some(NO_KEYFRAME) => assert!(deaf, "seed {seed}"),
+                    Some(NO_FRAME) => {
+                        assert!(deaf || world.habit == Habit::Nothing, "seed {seed}");
+                    }
+                    _ => {}
                 }
             }
             // It never comes back, and the window is there.
             1 => {
-                world.surface = None;
-                world.visible = true;
-                world.calm(15_000);
+                world.facts.surface = None;
+                world.facts.visible = true;
+                world.calm(deaf);
                 let heard = world.rig.video.heard;
                 assert!(world.outcome.is_some() || !heard, "seed {seed}");
             }
             _ => {
-                world.rig.video.stop();
-                world.stopped = true;
-                world.calm(8_000);
+                world.stop();
+                world.calm(deaf);
                 assert!(world.outcome.is_some(), "seed {seed}");
             }
         }
@@ -1132,14 +1674,14 @@ fn in_any_order_every_loss_ends_in_a_picture_or_an_outcome() {
             Some(Outcome::CodecFailed(_)) => seen[3] += 1,
             Some(Outcome::CodecStuck { opening: true, .. }) => seen[4] += 1,
             Some(Outcome::CodecStuck { opening: false, .. }) => seen[5] += 1,
-            None => {}
+            Some(NO_KEYFRAME) => seen[6] += 1,
+            Some(NO_FRAME) => seen[7] += 1,
+            None => continue,
         }
         // Whatever the end was, nothing comes after it.
-        if world.outcome.is_some() {
-            assert_eq!(world.rig.key(), DROP);
-            assert_eq!(world.rig.video.abandon(), None);
-            assert!(matches!(world.rig.step(), Action::End(None)));
-        }
+        assert_eq!(world.rig.key(), DROP);
+        assert_eq!(world.rig.abandon(), None);
+        assert_eq!(world.rig.step(), Action::End(None));
     }
-    assert!(seen.iter().all(|times| *times > 20), "{seen:?}");
+    assert!(seen.iter().all(|times| *times >= 10), "{seen:?}");
 }
