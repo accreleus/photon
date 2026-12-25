@@ -304,7 +304,7 @@ pub fn glyph(glyph: crate::glyphs::Glyph, size: f32, stroke: f32, rgba: u32) -> 
             let radii = |r: f32| Point::new(px(r * unit), px(r * unit));
             for mark in glyph.marks() {
                 let mut path = match mark {
-                    Mark::Dot(..) => PathBuilder::fill(),
+                    Mark::Dot(..) | Mark::Solid(..) => PathBuilder::fill(),
                     _ => PathBuilder::stroke(px(stroke)),
                 };
                 match *mark {
@@ -342,6 +342,13 @@ pub fn glyph(glyph: crate::glyphs::Glyph, size: f32, stroke: f32, rgba: u32) -> 
                         path.move_to(at(x - r, y));
                         path.arc_to(radii(r), px(0.0), false, false, at(x + r, y));
                     }
+                    Mark::Curve((x, y), curves) | Mark::Solid((x, y), curves) => {
+                        path.move_to(at(x, y));
+                        for &[a, b, to] in curves {
+                            path.cubic_bezier_to(at(to.0, to.1), at(a.0, a.1), at(b.0, b.1));
+                        }
+                        path.close();
+                    }
                 }
                 if let Ok(path) = path.build() {
                     window.paint_path(path, ink);
@@ -351,6 +358,13 @@ pub fn glyph(glyph: crate::glyphs::Glyph, size: f32, stroke: f32, rgba: u32) -> 
     )
     .size_full();
     gpui::div().flex_none().size(len(size)).child(painter)
+}
+
+/// A [`glyph`] where a character of text would stand: `size` is the text's, and it grows with the
+/// person's text size as the character would.
+pub fn text_glyph(glyph: crate::glyphs::Glyph, size: f32, rgba: u32) -> gpui::Div {
+    let text = layout().text;
+    self::glyph(glyph, size * text, hud::ICON_STROKE * text, rgba)
 }
 
 /// Figures (§1.4): Geist Mono, tabular, for every number read as a reading.

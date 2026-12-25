@@ -14,6 +14,7 @@ use super::home_view::{rail, stage, stage_art, stage_title};
 use super::library_view::{control, ringed};
 use super::{kit, play_view, problem, warning, Game, GameStatus, Ui, CANNOT_PLAY_TITLE};
 use crate::elements;
+use crate::glyphs::Glyph;
 use crate::model::game::{SettingsAction, Tone, SECTION_GAP, SECTION_MIN_W};
 use crate::model::launch_options::OptionRow;
 use crate::theme::PointerHover as _;
@@ -217,14 +218,11 @@ fn hero(game: &Game, ui: &Ui, cx: &mut App) -> gpui::Stateful<gpui::Div> {
     actions = actions.child(pill(
         elements::GAME_FAVOURITE,
         heart_label,
-        div()
-            .text_size(text_len(tokens::T_LG))
-            .text_color(color(if game.favourite {
-                tokens::DANGER_TEXT
-            } else {
-                tokens::D_INK_STRONG
-            }))
-            .child(if game.favourite { "♥" } else { "♡" }),
+        if game.favourite {
+            theme::text_glyph(Glyph::HeartFull, tokens::T_LG, tokens::DANGER_TEXT)
+        } else {
+            theme::text_glyph(Glyph::Heart, tokens::T_LG, tokens::D_INK_STRONG)
+        },
         live,
         ui,
         cx,
@@ -803,9 +801,14 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
                 .bg(color(tokens::GLASS_CONTROL))
                 .border_1()
                 .border_color(color(tokens::GLASS_BORDER))
-                .text_color(color(tokens::TEXT))
                 .hover_pointer(|s| s.bg(color(tokens::SURF_CONTROL)))
-                .child("✕"),
+                // The button keeps its size at every text size, and so does its mark.
+                .child(theme::glyph(
+                    Glyph::Close,
+                    tokens::T_BASE,
+                    theme::hud::ICON_STROKE,
+                    tokens::TEXT,
+                )),
             false,
             true,
             &cycle,
