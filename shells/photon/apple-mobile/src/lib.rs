@@ -678,7 +678,7 @@ impl Render for MobileView {
             cx,
         );
         // The strip's compact form keys off the view's width (`theme::compact`), as on macOS.
-        photon::theme::set_viewport(photon::theme::unscaled(window.viewport_size().width), cx);
+        photon::theme::set_viewport(window.viewport_size(), cx);
         self.model
             .set_grid_width(screens::laid_out_width(&self.focus.library_scroll));
         // A pad's Start hold in a session: core's router asked for the HUD.

@@ -1186,24 +1186,39 @@ pub fn beam_underline(beam: Beam) -> gpui::Div {
         .bg(raw(beam.rgba))
 }
 
-/// The window's width this frame (a GPUI global the app sets before it renders): the strip's
-/// compact form keys off it. Unset (tests), the opening window.
-#[derive(Debug, Clone, Copy)]
-pub struct Viewport(pub f32);
+/// The window's size this frame in token points (a GPUI global the app sets before it renders):
+/// the strip's compact form keys off its width, the launch options' layout off both. Unset (tests),
+/// the opening window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Viewport {
+    pub width: f32,
+    pub height: f32,
+}
 
 impl gpui::Global for Viewport {}
 
-/// Record the window's width for [`compact`], only when it changed (a global set notifies).
-pub fn set_viewport(width: f32, cx: &mut App) {
-    if cx.try_global::<Viewport>().map(|viewport| viewport.0) != Some(width) {
-        cx.set_global(Viewport(width));
+/// Record the window's `size` (what the screens have of it) for [`compact`] and
+/// [`viewport_height`], only when it changed (a global set notifies).
+pub fn set_viewport(size: gpui::Size<Pixels>, cx: &mut App) {
+    let viewport = Viewport {
+        width: unscaled(size.width),
+        height: unscaled(size.height),
+    };
+    if cx.try_global::<Viewport>() != Some(&viewport) {
+        cx.set_global(viewport);
     }
 }
 
 /// The window's width this frame (the opening window's before the app has said).
 pub fn viewport_width(cx: &App) -> f32 {
     cx.try_global::<Viewport>()
-        .map_or(crate::design::WINDOW_W, |viewport| viewport.0)
+        .map_or(crate::design::WINDOW_W, |viewport| viewport.width)
+}
+
+/// The window's height this frame (the opening window's before the app has said).
+pub fn viewport_height(cx: &App) -> f32 {
+    cx.try_global::<Viewport>()
+        .map_or(crate::design::WINDOW_H, |viewport| viewport.height)
 }
 
 /// The strip's search field width this frame (`design::strip_search_width`).

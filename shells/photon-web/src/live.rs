@@ -297,7 +297,14 @@ impl Render for LiveView {
             window,
             cx,
         );
-        photon::theme::set_viewport(photon::theme::unscaled(viewport.width), cx);
+        // What the screens have of it: above the page's foot.
+        photon::theme::set_viewport(
+            gpui::size(
+                viewport.width,
+                viewport.height - gpui::px(crate::foot::height(self.session_drawn)),
+            ),
+            cx,
+        );
         self.model
             .set_grid_width(screens::laid_out_width(&self.focus.library_scroll));
         self.model.set_reduce_motion(cx.reduce_motion());

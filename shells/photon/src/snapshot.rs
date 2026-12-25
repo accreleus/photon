@@ -634,7 +634,7 @@ fn capture(
             reduce_transparency: fixtures::reduce_transparency(fixture.name),
         }))
     });
-    cx.update(|app| app.set_global(crate::theme::Viewport(wide / layout.scale)));
+    cx.update(|app| crate::theme::set_viewport(size(px(wide), px(tall)), app));
     let session = screen.is_session() || couch;
     // The open shelf's content depth, as the first draw measures it.
     let shelf: std::rc::Rc<std::cell::Cell<Option<f64>>> = Default::default();
