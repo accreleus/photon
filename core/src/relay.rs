@@ -296,6 +296,17 @@ pub fn libnice_version(text: &str) -> Option<[u32; 3]> {
     }
 }
 
+/// What the server gave that is all of no use: malformed, relays without a login, or refused by the
+/// media stack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unusable {
+    /// Every relay it named, whatever became of a STUN server beside them.
+    Relays,
+    /// Every address it gave, none of which named a relay.
+    Addresses,
+}
+
 /// The relays a session was configured with, for its connection details.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RelaySummary {
@@ -305,9 +316,8 @@ pub struct RelaySummary {
     pub tcp: usize,
     /// Relays the server named as TCP were left out, and why.
     pub skipped: Option<TcpRelaysOff>,
-    /// The server gave addresses and not one of them is of use: malformed, a relay without a
-    /// login, or refused by the media stack.
-    pub unusable: bool,
+    /// What the server gave and is of no use at all.
+    pub unusable: Option<Unusable>,
 }
 
 impl RelaySummary {
@@ -333,7 +343,7 @@ impl RelaySummary {
             udp: self.udp.max(added.udp),
             tcp: self.tcp.max(added.tcp),
             skipped: added.skipped.or(self.skipped),
-            unusable: self.unusable && added.unusable,
+            unusable: self.unusable.and(added.unusable),
         }
     }
 }
@@ -409,9 +419,23 @@ fn has_login(server: &IceServerConfig) -> bool {
 
 const NO_LOGIN: &str = "a relay without a login";
 
-/// Whether `servers` holds an address at all.
-fn any_address(servers: &[IceServerConfig]) -> bool {
-    servers.iter().any(|server| !server.urls.is_empty())
+impl Unusable {
+    /// For the list `served`, of which something is `left` or not: a relay, a STUN server.
+    fn of(served: &[IceServerConfig], relay_left: bool, stun_left: bool) -> Option<Self> {
+        let mut urls = served.iter().flat_map(|server| &server.urls).peekable();
+        let any = urls.peek().is_some();
+        // By its scheme, for an address that cannot be read has no more to go by.
+        let relays = urls.any(|url| {
+            url.split_once(':')
+                .and_then(|(scheme, _)| IceScheme::parse(scheme))
+                .is_some_and(IceScheme::is_relay)
+        });
+        if relays {
+            (!relay_left).then_some(Unusable::Relays)
+        } else {
+            (any && !stun_left).then_some(Unusable::Addresses)
+        }
+    }
 }
 
 /// libnice takes this many relays for a component and refuses the rest (`agent/agent.c:3317` in
@@ -432,7 +456,9 @@ impl IcePlan {
                 plan.log.push(line);
             }
         }
-        plan.note_unusable(any_address(servers));
+        // Relays left out by the policy have their own word ([`RelaySummary::skipped`]).
+        let relay_left = !plan.relays.is_empty() || plan.summary.skipped.is_some();
+        plan.summary.unusable = Unusable::of(servers, relay_left, plan.stun.is_some());
         plan
     }
 
@@ -441,8 +467,8 @@ impl IcePlan {
     pub fn keep_relays(&mut self, accepted: impl FnMut(&PlannedRelay) -> bool) {
         let planned = self.relays.len();
         self.relays.retain(accepted);
-        if self.relays.len() < planned {
-            self.note_unusable(true);
+        if planned > 0 && self.relays.is_empty() && self.summary.skipped.is_none() {
+            self.summary.unusable = Some(Unusable::Relays);
         }
         let over = |transport| {
             self.relays
@@ -452,14 +478,6 @@ impl IcePlan {
         };
         (self.summary.udp, self.summary.tcp) =
             (over(RelayTransport::Udp), over(RelayTransport::Tcp));
-    }
-
-    /// Relays left out by the policy have their own word ([`RelaySummary::skipped`]).
-    fn note_unusable(&mut self, given: bool) {
-        self.summary.unusable = given
-            && self.stun.is_none()
-            && self.relays.is_empty()
-            && self.summary.skipped.is_none();
     }
 
     fn add_stun(&mut self, url: &IceUrl, place: &str) -> String {
@@ -554,12 +572,15 @@ pub struct BrowserIce {
 impl BrowserIce {
     pub fn new(served: &[IceServerConfig]) -> Self {
         let mut ice = BrowserIce::default();
+        let (mut relay_left, mut stun_left) = (false, false);
         for (server_index, server) in served.iter().enumerate() {
             let mut urls = Vec::new();
             for (url_index, raw) in server.urls.iter().enumerate() {
                 let left_out = match classify(raw) {
                     Ok(url) if url.scheme.is_relay() && !has_login(server) => NO_LOGIN.to_owned(),
                     Ok(url) => {
+                        relay_left |= url.scheme.is_relay();
+                        stun_left |= !url.scheme.is_relay();
                         urls.push(url.standard());
                         continue;
                     }
@@ -579,7 +600,7 @@ impl BrowserIce {
                 });
             }
         }
-        ice.summary.unusable = any_address(served) && ice.servers.is_empty();
+        ice.summary.unusable = Unusable::of(served, relay_left, stun_left);
         ice
     }
 }
@@ -924,22 +945,34 @@ mod tests {
         }
     }
 
-    /// A list with nothing of use is said to be one, whether its addresses are malformed or its
-    /// relays have no login; a list with a single usable address, an empty one, and one whose
-    /// relays the policy left out are not.
+    /// Relays that are all of no use are said to be, malformed or without a login, and with a
+    /// working STUN server beside them too. So is a list that names no relay and has nothing of use.
+    /// One usable relay, an empty list, and relays the policy left out are not.
     #[test]
-    fn a_list_with_nothing_of_use_is_unusable() {
+    fn a_list_with_no_relay_of_use_says_so() {
+        use Unusable::{Addresses, Relays};
         let malformed = "turn:h.example:nonsense";
         for (urls, login, unusable) in [
-            (vec![malformed, "http://h.example", ""], true, true),
-            (vec!["stun:h.example:nonsense"], true, true),
-            (vec!["turn:h.example", "turns:h.example"], false, true),
-            (vec![malformed, "turn:h.example"], false, true),
-            (vec!["turn:h.example", "stun:h.example"], false, false),
-            (vec![malformed, "stun:h.example"], true, false),
-            (vec![malformed, "turn:h.example"], true, false),
-            (vec![malformed, "turns:h.example"], true, false),
-            (vec![], true, false),
+            (vec![malformed, "http://h.example", ""], true, Some(Relays)),
+            (
+                vec!["turn:h.example", "turns:h.example"],
+                false,
+                Some(Relays),
+            ),
+            (vec![malformed, "turn:h.example"], false, Some(Relays)),
+            (
+                vec!["turn:h.example", "stun:h.example"],
+                false,
+                Some(Relays),
+            ),
+            (vec!["stun:h.example", malformed], true, Some(Relays)),
+            (vec!["stun:h.example:nonsense"], true, Some(Addresses)),
+            (vec!["http://h.example", ""], true, Some(Addresses)),
+            (vec!["stun:h.example", "http://h.example"], true, None),
+            (vec![malformed, "turn:h.example"], true, None),
+            (vec![malformed, "turns:h.example"], true, None),
+            (vec!["stun:h.example"], false, None),
+            (vec![], true, None),
         ] {
             // One server each, so that a useless one beside a usable one is covered too.
             let servers: Vec<_> = urls
@@ -954,19 +987,15 @@ mod tests {
             assert_eq!(plan.log.len(), urls.len());
             let browser = BrowserIce::new(&servers);
             assert_eq!(browser.summary.unusable, unusable, "{urls:?} {login}");
-            if unusable {
-                assert!(plan.relays.is_empty() && plan.stun.is_none(), "{plan:?}");
-                assert!(browser.servers.is_empty(), "{urls:?}");
-            }
         }
-        // Servers are only ever added to a session: one usable list is enough.
+        // Servers are only ever added to a session: one list of use is enough.
         let bad = RelaySummary {
-            unusable: true,
+            unusable: Some(Relays),
             ..Default::default()
         };
-        assert!(bad.with(bad).unusable);
-        assert!(!bad.with(RelaySummary::default()).unusable);
-        assert!(!RelaySummary::default().with(bad).unusable);
+        assert_eq!(bad.with(bad).unusable, Some(Relays));
+        assert_eq!(bad.with(RelaySummary::default()).unusable, None);
+        assert_eq!(RelaySummary::default().with(bad).unusable, None);
     }
 
     /// libnice takes eight relays, so no more are planned or counted.
@@ -997,13 +1026,13 @@ mod tests {
         plan.keep_relays(|relay| relay.transport == Tcp);
         assert_eq!((plan.summary.udp, plan.summary.tcp), (0, 1));
         assert_eq!(plan.relays.len(), 1);
-        assert!(!plan.summary.unusable);
+        assert_eq!(plan.summary.unusable, None);
         plan.keep_relays(|_| false);
-        assert!(plan.summary.unusable, "refused as a whole");
+        assert_eq!(plan.summary.unusable, Some(Unusable::Relays));
         // Nothing planned, nothing refused: an empty list stays one.
         let mut none = IcePlan::default();
         none.keep_relays(|_| false);
-        assert!(!none.summary.unusable);
+        assert_eq!(none.summary.unusable, None);
     }
 
     /// A browser is given the addresses that can be read, in the RFCs' own spelling, and every

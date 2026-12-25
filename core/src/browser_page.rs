@@ -166,7 +166,7 @@ mod tests {
         for order in orders(&bad) {
             assert_eq!(order.message["iceServers"], json!([]));
             let relays = RelaySummary {
-                unusable: true,
+                unusable: Some(crate::relay::Unusable::Relays),
                 ..Default::default()
             };
             assert_eq!(order.relays, CandidateEvent::RelaysConfigured { relays });

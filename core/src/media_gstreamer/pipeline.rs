@@ -2365,12 +2365,12 @@ mod tests {
         plan.summary.udp += 1;
         configure_ice_servers(&webrtc, &mut plan);
         assert_eq!(plan.summary.udp, 1, "{plan:?}");
-        assert!(!plan.summary.unusable);
+        assert_eq!(plan.summary.unusable, None);
 
         plan.relays = vec![refused];
         configure_ice_servers(&webrtc, &mut plan);
         assert_eq!(plan.summary.udp, 0, "{plan:?}");
-        assert!(plan.relays.is_empty() && plan.summary.unusable);
+        assert!(plan.relays.is_empty() && plan.summary.unusable.is_some());
     }
 
     /// The person's setting reaches the plan. Which of the two reasons is given depends on the
@@ -2392,6 +2392,53 @@ mod tests {
             let summary = plan_ice_servers(&servers, udp_only).summary;
             assert_eq!(summary.skipped, expected, "{udp_only}");
             assert_eq!(summary.tcp, usize::from(expected.is_none()), "{udp_only}");
+        }
+    }
+
+    /// A peer is built under the person's setting: with it off, a relay the server names as TCP is
+    /// left out for that reason (or for the runtime's, where that uses none).
+    #[test]
+    fn a_peer_is_built_under_the_setting() {
+        initialize_gstreamer().unwrap();
+        for (udp_relays_only, allowed) in [(true, false), (false, true)] {
+            let (observer, output) = crate::media_gstreamer::tests::observer_fixture();
+            let (signal_tx, _signal_rx) = mpsc::unbounded_channel();
+            let (fatal_tx, _fatal_rx) = mpsc::unbounded_channel();
+            let telemetry = observer.telemetry.clone();
+            let pipeline = PeerPipeline::base(
+                PeerConnectionId::Video,
+                signal_tx,
+                fatal_tx,
+                observer,
+                Some(telemetry),
+                crate::media_candidate::CandidateConfig::default(),
+                &SessionTerms {
+                    ice_servers: vec![crate::player::IceServerConfig {
+                        urls: vec!["turn:one.example?transport=tcp".into()],
+                        username: Some("alice".into()),
+                        credential: Some("s3cret".into()),
+                    }],
+                    udp_relays_only,
+                    ..SessionTerms::default()
+                },
+            )
+            .unwrap();
+            let off = crate::relay::TcpRelays {
+                libnice: loaded_libnice(),
+                allowed,
+            }
+            .off();
+            let relays = crate::relay::RelaySummary {
+                tcp: usize::from(off.is_none()),
+                skipped: off,
+                ..Default::default()
+            };
+            let events = &output.lock().unwrap().events;
+            assert!(
+                events.contains(&CandidateEvent::RelaysConfigured { relays }),
+                "{udp_relays_only}: {events:?}"
+            );
+            assert_eq!(pipeline.ice_pair_log.lock().unwrap().relays, relays);
         }
     }
 

@@ -8,7 +8,7 @@
 //! merged at 2936ae5c0, not yet pinned).
 
 use crate::player::{PlayerState, ProblemKind};
-use crate::relay::{ConnectionDetails, IcePath, TcpRelaysOff};
+use crate::relay::{ConnectionDetails, IcePath, TcpRelaysOff, Unusable};
 
 /// What the "Use relays over TCP" setting says under it.
 pub const TCP_RELAYS_HINT: &str = "Some networks let the stream through only this way. The \
@@ -25,11 +25,15 @@ pub fn path_text(connection: &ConnectionDetails) -> Option<&'static str> {
     })
 }
 
-/// What the server named and this client does not use, and why: relays over TCP, or a list with
-/// nothing of use in it.
+/// What the server named and this client does not use, and why: relays over TCP, or all of
+/// what it gave where none of it is of use.
 pub fn skipped_text(connection: &ConnectionDetails) -> Option<&'static str> {
-    if connection.relays.unusable {
-        return Some("None of the connection addresses the server gave could be used");
+    match connection.relays.unusable {
+        Some(Unusable::Relays) => return Some("None of the relays the server gave could be used"),
+        Some(Unusable::Addresses) => {
+            return Some("None of the connection addresses the server gave could be used")
+        }
+        None => {}
     }
     Some(match connection.relays.skipped? {
         TcpRelaysOff::Runtime => "TCP relays are disabled on this build's media runtime",
@@ -136,14 +140,22 @@ mod tests {
             lines(&connection),
             ["TCP relays are disabled by your setting"]
         );
-        connection.relays = RelaySummary {
-            unusable: true,
-            ..Default::default()
-        };
-        assert_eq!(
-            lines(&connection),
-            ["None of the connection addresses the server gave could be used"]
-        );
+        for (unusable, said) in [
+            (
+                Unusable::Relays,
+                "None of the relays the server gave could be used",
+            ),
+            (
+                Unusable::Addresses,
+                "None of the connection addresses the server gave could be used",
+            ),
+        ] {
+            connection.relays = RelaySummary {
+                unusable: Some(unusable),
+                ..Default::default()
+            };
+            assert_eq!(lines(&connection), [said]);
+        }
         assert!(lines(&ConnectionDetails::default()).is_empty());
     }
 
