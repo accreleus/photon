@@ -5,7 +5,8 @@ these were written by an agent working in this repo. A maintainer submits them; 
 everything that submission needs.
 
 Target: <https://gitlab.freedesktop.org/gstreamer/gstreamer> — `subprojects/gst-plugins-bad`.
-Component: `sys/applemedia/vtdec.c`. Written against the **1.28.6** release tarball.
+Component: `sys/applemedia/vtdec.c`. Written against the **1.28.6** release tarball;
+`vtdec.c` and `vtdec.h` are identical in 1.28.10, which Photon builds from now.
 
 ## What to submit
 
