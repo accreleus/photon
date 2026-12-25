@@ -219,6 +219,18 @@ pub const EDIT_ITEMS: &[(&str, Chord, gpui::OsAction)] = &[
 /// Key context of the launch loader and its failure card.
 const LOADER_CONTEXT: &str = "PhotonLoader";
 
+/// Whether the frame binds `keystroke` itself. A binding with no context (Quit, Couch mode) works
+/// whatever has the focus, and is not counted.
+pub(crate) fn frame_binds(keystroke: &gpui::Keystroke, cx: &App) -> bool {
+    let mut frame = gpui::KeyContext::default();
+    frame.add(FRAME_CONTEXT);
+    let keymap = cx.key_bindings();
+    let (bindings, _) = keymap
+        .borrow()
+        .bindings_for_input(std::slice::from_ref(keystroke), &[frame]);
+    bindings.iter().any(|binding| binding.predicate().is_some())
+}
+
 /// Register the app's key bindings for this platform ([`key_bindings`]). Call once at start-up.
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys(key_bindings(Os::current()));

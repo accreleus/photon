@@ -403,8 +403,9 @@ impl MobileView {
         screens::bind_keys(cx);
         // Escape with nothing focused closes a visible palette (`view::install_palette_escape`).
         let palette_escape = view::install_palette_escape(window, cx);
-        let keys_without_focus = (start.form != photon::device::Form::Tv)
-            .then(|| view::install_keys_without_focus(window, cx));
+        // A TV always has a focused control.
+        let keys_without_focus =
+            (!start.tvos).then(|| view::install_keys_without_focus(window, cx));
         // The accessibility settings the host pushed before creating the view; later changes
         // arrive as `Command::Accessibility`.
         cx.set_reduce_motion(platform::reduce_motion());
@@ -782,8 +783,8 @@ impl Render for MobileView {
         let changed = self.last_screen.replace(key) != Some(key);
         // The model's focus requests: on tvOS all of them that the screen has (Change server asks
         // for the address field, which the saved servers screen does not draw: focus would go to
-        // a control that is not there, and the remote's arrows nowhere); on iOS only a dialog's,
-        // since focusing a field there raises the software keyboard unasked (focus follows touch).
+        // a control that is not there, and the remote's arrows nowhere); on iOS only those that do
+        // not raise the software keyboard unasked (`view::touch_takes_focus`).
         let requested = self
             .model
             .take_focus()
@@ -791,7 +792,7 @@ impl Render for MobileView {
                 if self.tvos {
                     on_screen(target, &screen)
                 } else {
-                    *target == photon::model::FocusTarget::Dialog
+                    view::touch_takes_focus(target, window)
                 }
             })
             .map(|target| view::focus_handle(&self.focus, target, cx));

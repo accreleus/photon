@@ -2108,8 +2108,9 @@ fn account_picker_button_pin() {
 }
 
 /// A hardware keyboard on a phone or a tablet, where nothing has the focus until something is touched
-/// (#367): Tab shows the lit navigation item, an arrow and a shortcut go on from it, and Return, Space and
-/// a letter do nothing. What lies over the page keeps its keys, and a form's Tab finds its first control.
+/// (#367): Tab shows the lit navigation item, an arrow and a shortcut go on from it, and every key the frame
+/// does not bind does nothing. What lies over the page keeps its keys, the palette a key opened has them
+/// at once, and a form's Tab finds its first control.
 fn keys_with_nothing_focused_start_at_the_lit_navigation_item() {
     use palette_rig::{app, blur, draw, platform, press, signed_in_model, SERVER};
     use photon::model::fixture::FixtureRuntimes;
@@ -2131,9 +2132,18 @@ fn keys_with_nothing_focused_start_at_the_lit_navigation_item() {
         }
     }
     impl Render for Touched {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             photon::theme::forget_placed();
             let screen = Rc::new(self.model.screen());
+            // As the touch hosts do.
+            if let Some(target) = self
+                .model
+                .take_focus()
+                .filter(|target| view::touch_takes_focus(target, window))
+            {
+                let handle = view::focus_handle(&self.focus, target, cx);
+                window.defer(cx, move |window, cx| window.focus(&handle, cx));
+            }
             let ui = Ui {
                 actions: view::actions(&self.model, &screen, cx),
                 focus: self.focus.clone(),
@@ -2181,10 +2191,30 @@ fn keys_with_nothing_focused_start_at_the_lit_navigation_item() {
     let mut cx = app();
     let (window, view) = open(&mut cx, signed_in_model());
     let home = elements::nav_item(photon::model::nav::Destination::Home);
-    for key in ["enter", "space", "f", "escape"] {
-        press(&mut cx, window, key);
+    for key in [
+        "enter",
+        "space",
+        "f",
+        "escape",
+        "cmd-space",
+        "ctrl-space",
+        "ctrl-tab",
+        "alt-tab",
+        "cmd-j",
+        "cmd-c",
+        "alt-up",
+    ] {
+        assert!(!press(&mut cx, window, key), "{key} is not used");
         assert!(nothing(&mut cx, window), "{key} does nothing");
     }
+    // Space as the mobile platforms name it.
+    cx.update_window(window, |_, window, app| {
+        let mut space = Keystroke::parse("cmd-space").unwrap();
+        space.key = " ".into();
+        assert!(!window.dispatch_keystroke(space, app));
+        assert!(window.focused(app).is_none());
+    })
+    .unwrap();
     assert!(press(&mut cx, window, "tab"), "the key is used");
     assert!(focused(&mut cx, window, home), "Tab: the lit item");
     press(&mut cx, window, "tab");
@@ -2208,19 +2238,90 @@ fn keys_with_nothing_focused_start_at_the_lit_navigation_item() {
         "an arrow goes on from it"
     );
 
-    // A shortcut: the palette opens. A tap in it takes its field's focus, and Tab stays out of the
-    // page behind it.
-    blur(&mut cx, window);
-    press(&mut cx, window, "cmd-k");
-    model(&mut cx, &|model| {
-        assert!(model.palette_open(), "a shortcut")
+    // A shortcut, Apple's and Android's: the palette opens, what is typed next is its field's, and Return
+    // its row's.
+    cx.update(|app| {
+        app.bind_keys(screens::key_bindings(photon::platform::keys::Os::Linux));
     });
+    for chord in ["cmd-k", "ctrl-k"] {
+        model(&mut cx, &|model| {
+            model.navigate(Route::Home);
+        });
+        blur(&mut cx, window);
+        press(&mut cx, window, chord);
+        assert!(focused(&mut cx, window, elements::PALETTE_SEARCH));
+        for key in ["r", "a", "l", "l", "y"] {
+            press(&mut cx, window, key);
+        }
+        model(&mut cx, &|model| {
+            let Screen::Frame(frame) = model.screen() else {
+                panic!("the frame")
+            };
+            let palette = frame.palette.expect("a shortcut opens it");
+            assert_eq!(palette.query, "rally", "{chord}");
+        });
+        press(&mut cx, window, "enter");
+        model(&mut cx, &|model| {
+            assert!(!model.palette_open());
+            assert!(matches!(model.route(), Route::Game(_)), "{chord}: the row");
+        });
+    }
+    model(&mut cx, &|model| {
+        model.navigate(Route::Home);
+    });
+    blur(&mut cx, window);
+    for key in ["cmd-space", "ctrl-space", "ctrl-tab", "alt-tab"] {
+        assert!(!press(&mut cx, window, key), "{key} is not used");
+        assert!(nothing(&mut cx, window), "{key} does nothing");
+    }
+    press(&mut cx, window, "ctrl-k");
+    // A tap in it takes that focus, and Tab stays out of the page behind it.
     blur(&mut cx, window);
     press(&mut cx, window, "tab");
     assert!(nothing(&mut cx, window), "nothing behind the palette");
     model(&mut cx, &|model| {
         model.palette_command(PaletteCommand::Close)
     });
+
+    // Opened by a tap, its field has no focus: the software keyboard would come unasked.
+    blur(&mut cx, window);
+    let search = photon::theme::placed(elements::FRAME_SEARCH)
+        .expect("the strip's search")
+        .center();
+    let (button, modifiers) = (gpui::MouseButton::Left, gpui::Modifiers::default());
+    for event in [
+        gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+            button,
+            position: search,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        }),
+        gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+            button,
+            position: search,
+            modifiers,
+            click_count: 1,
+        }),
+    ] {
+        cx.update_window(window, |_, window, app| window.dispatch_event(event, app))
+            .unwrap();
+        draw(&mut cx, window);
+    }
+    model(&mut cx, &|model| assert!(model.palette_open(), "a tap"));
+    assert!(!focused(&mut cx, window, elements::PALETTE_SEARCH));
+    model(&mut cx, &|model| {
+        model.palette_command(PaletteCommand::Close)
+    });
+
+    // The account menu has keys of its own.
+    model(&mut cx, &|model| {
+        model.activate(elements::FRAME_ACCOUNT).unwrap()
+    });
+    blur(&mut cx, window);
+    press(&mut cx, window, "tab");
+    assert!(nothing(&mut cx, window), "nothing behind the menu");
+    model(&mut cx, &|model| assert!(model.close_account_menu()));
 
     // A tile that opened its game's page has gone with the page before, and is focused still.
     model(&mut cx, &|model| assert!(model.navigate(Route::Library)));
@@ -2241,11 +2342,51 @@ fn keys_with_nothing_focused_start_at_the_lit_navigation_item() {
         )),
     );
     form.address_changed(SERVER);
-    let (window, _view) = open(&mut cx, form);
+    let (window, view) = open(&mut cx, form);
     press(&mut cx, window, "down");
     assert!(nothing(&mut cx, window), "a form has no arrows");
+    // A controller's on-screen keyboard is modal.
+    let mut form = |act: &dyn Fn(&mut AppModel)| {
+        cx.update(|app| {
+            view.update(app, |view, cx| {
+                act(&mut view.model);
+                cx.notify();
+            })
+            .unwrap();
+        });
+        draw(&mut cx, window);
+    };
+    form(&|model| model.pad_activate(elements::ADD_SERVER_ADDRESS).unwrap());
+    form(&|model| assert!(model.keyboard_open()));
+    blur(&mut cx, window);
     press(&mut cx, window, "tab");
-    assert!(!nothing(&mut cx, window), "a form's first control");
+    assert!(nothing(&mut cx, window), "nothing behind the keyboard");
+    cx.update(|app| {
+        view.update(app, |view, cx| {
+            view.model
+                .keyboard_input(photon::model::keyboard::Input::Close);
+            assert!(!view.model.keyboard_open());
+            cx.notify();
+        })
+        .unwrap();
+    });
+    draw(&mut cx, window);
+    blur(&mut cx, window);
+    press(&mut cx, window, "tab");
+    let address = cx
+        .update_window(window, |_, window, app| {
+            view.upgrade()
+                .unwrap()
+                .read(app)
+                .focus
+                .address
+                .is_focused(window)
+        })
+        .unwrap();
+    assert!(address, "a form's first control");
+    blur(&mut cx, window);
+    press(&mut cx, window, "shift-tab");
+    assert!(!nothing(&mut cx, window), "and its last");
 }
 
 const CASES: &[(&str, fn())] = &[
