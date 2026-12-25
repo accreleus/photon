@@ -6,7 +6,8 @@
 # anything else says nothing about what ships. Used by the local gate
 # (scripts/check/check-photon-macos.sh), by the release check
 # (scripts/release/verify-gstreamer-release-toolchain.sh) and by the installer
-# (scripts/build/install-locked-gstreamer.sh). Self-test: scripts/check/test-gstreamer-lock.sh.
+# (scripts/build/install-locked-gstreamer.sh), and of the built app by
+# scripts/build/photon-macos-app.sh. Self-test: scripts/check/test-gstreamer-lock.sh.
 
 # gstreamer_lock_read <lock.json> <runtime.tsv>
 # Silent and 0 when both files can be read, are complete, and agree on GStreamer and libnice.
@@ -54,6 +55,32 @@ gstreamer_lock_compare() {
         differs=1
     done <"$table"
     return "$differs"
+}
+
+# gstreamer_lock_probe <lock.json> <file with the output of `Photon --probe-media-runtime`>
+# Is the libnice a built app really loads the locked one? The version comes from the running app, so
+# it also finds a bundle that loads another copy than the one staged into it. 0 when it is. A dev
+# build may load a newer one, with a warning, as stage-gstreamer-macos.sh may stage one; anything
+# else, a version the app cannot tell, and any difference in a release (PHOTON_RELEASE_STAGING=1)
+# is an error and 1.
+gstreamer_lock_probe() {
+    local lock="$1" log="$2" want have
+    if ! want="$(jq -er '.bottles["libnice-gstreamer"].version' "$lock" 2>/dev/null)"; then
+        echo "ERROR: the libnice version cannot be read from the release lock: $lock" >&2
+        return 1
+    fi
+    have="$(sed -n 's/^ok: .*(libnice \([^)]*\)).*/\1/p' "$log")"
+    if [[ "$have" == "$want" ]]; then
+        echo "    the app loads libnice $have, the release lock's"
+        return 0
+    fi
+    if [[ "${PHOTON_RELEASE_STAGING:-0}" != 1 && "$have" =~ ^[0-9]+(\.[0-9]+)*$ \
+        && "$(printf '%s\n' "$have" "$want" | sort -V | tail -n 1)" == "$have" ]]; then
+        echo "WARNING: this DEV build loads libnice $have; the release lock has $want. Not for release." >&2
+        return 0
+    fi
+    echo "ERROR: the app loads libnice ${have:-(not said)}, the release lock has $want" >&2
+    return 1
 }
 
 # gstreamer_lock_gate <lock.json> <runtime.tsv>

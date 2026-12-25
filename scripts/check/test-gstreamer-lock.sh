@@ -119,6 +119,32 @@ pin() { sed -n "s/^$1=\"\(.*\)\"\$/\1/p" "$REPO_ROOT/scripts/build/stage-gstream
     && "$(pin EXPECTED_LIBNICE_VERSION)" == "$(jq -r '.bottles["libnice-gstreamer"].version' "$real_lock")" ]] \
     || fail "stage-gstreamer-macos.sh pins other versions than the release lock"
 
+# What a built app loads, by its own account. The first line is the app's real one
+# (`probe_media_runtime` in core/src/media_gstreamer/apple.rs), checked against its source below.
+probe() { # <libnice as the app says it> [release]
+    printf '%s\n' "photon-gstreamer: runtime GStreamer 1.28.10 libnice 9.9.9" \
+        "ok: GStreamer 1.28.10 (libnice $1): H.264 video, Opus audio, and the Metal presentation tail are ready" \
+        >"$tmp/probe"
+    PHOTON_RELEASE_STAGING="${2:-0}" gstreamer_lock_probe "$lock" "$tmp/probe" >"$tmp/out" 2>"$tmp/err"
+}
+write_lock 1.28.10 2
+for release in 0 1; do
+    probe 0.1.24 "$release" || fail "the locked libnice was refused (release $release)"
+    [[ ! -s "$tmp/err" ]] || fail "the locked libnice was warned about"
+    for other in 0.1.23 0.1.9 unknown ""; do
+        if probe "$other" "$release"; then fail "libnice '$other' passed (release $release)"; fi
+        grep -qF "the release lock has 0.1.24" "$tmp/err" || fail "libnice '$other': the message does not name the lock's"
+    done
+done
+probe 0.1.25 || fail "a dev build with a newer libnice was refused"
+grep -q '^WARNING: this DEV build loads libnice 0.1.25' "$tmp/err" || fail "a newer libnice in a dev build has no warning"
+if probe 0.1.25 1; then fail "a release with a newer libnice passed"; fi
+echo "error: no engine" >"$tmp/probe"
+if gstreamer_lock_probe "$lock" "$tmp/probe" >"$tmp/out" 2>"$tmp/err"; then fail "a probe without a version passed"; fi
+if gstreamer_lock_probe "$tmp/no-lock" "$tmp/probe" >"$tmp/out" 2>"$tmp/err"; then fail "a missing lock passed"; fi
+grep -qF '"{} (libnice {}): {} video,' "$REPO_ROOT/core/src/media_gstreamer/apple.rs" \
+    || fail "the app's probe line changed: update gstreamer_lock_probe and this test"
+
 # The release's check names every difference before it asks brew anything else, and the local
 # override does not reach it. The installer without --yes lists them and changes nothing.
 awk -F '\t' '!/^#/ { print $1, $2 }' "$real_table" >"$tmp/locked"
