@@ -23,8 +23,7 @@ fixture library instead, run `fake-quasar` itself on a port and set `PHOTON_FAKE
 hook, never for a real server.** With it the app claims decoders it does not have, so that the fake
 engine is offered a Launch. The app logs
 `fake engine opted in: decoder claims are synthetic` when it is on, and only a debug build with the
-`fake-engine` feature contains it. The activity is exported, as a launcher's must be, so another app
-on the same device could send the extra to such a build.
+`fake-engine` feature contains it. Debug builds are not for distribution.
 
 ## Offline, on the emulator
 
@@ -61,24 +60,40 @@ certificate only asks for the password.
 ## Owed on the emulator
 
 The text input bridge was rewritten after the runs above. It has host tests and its Rust is
-type-checked for Android; the app has not been built or run with it. To do, with Gboard, first after
-`photon-build.sh android --fake-quasar`:
+type-checked for Android; the app has not been built or run with it. To do, with Gboard unless said
+otherwise, first after `photon-build.sh android --fake-quasar`:
 
-1. Build the APK: this is the first compile of `GpuiActivity.java` since the change. Run the
-   toolkit's unit tests (below).
+1. Build the APK, and run the toolkit's unit tests (below).
 2. The whole flow of the table, from Add a server to End session, typing with the on-screen keyboard.
 3. Library search: type `night`, pick another suggestion, delete with the key held down, glide a
    word, tap in the middle and type, slide on the space bar to move the cursor, select a word and
-   type over it. Each edit lands once and where the cursor is drawn.
-4. Sign-in: type in Email, tap Password at once and go on typing; then back. Every letter is in the
-   field it was typed in. On the Account page, move between the two new password fields, which are
-   of one kind, and use Tab from a hardware keyboard.
-5. Leave with Home while a word is being composed, come back, and type without tapping first. Do the
-   same with the notification shade and with the screen turned off and on.
-6. Dismiss the keyboard with Back, tap the field again, and type.
-7. The accessibility tree of the sign-in form and of the library (`agent-device snapshot`): every
-   control is there after repeated reads. Turn TalkBack on and move through both.
-8. Repeat step 3 with a keyboard that composes, for example one for Japanese or Chinese.
+   type over it. Each edit lands once and where the cursor is drawn. The suggestions do not blink
+   from letter to letter: `adb shell dumpsys input_method` shows no new connection for each.
+4. Password field: with it focused, `adb shell dumpsys input_method` shows `inputType=0x80081` and
+   `imeOptions=0x11000001`, and with Email focused `0x21` and `0x10000001`. The keyboard shows its
+   password layout and no suggestions.
+5. Sign-in, Enter: type the password and press Enter at once, ten times over with a wrong and a right
+   password. Every attempt sends the whole password. Do it again with
+   `adb shell input text … && adb shell input keyevent 66`.
+6. Sign-in, change of field: type in Email, tap Password at once and go on typing; then back. Every
+   letter is in the field it was typed in. On the Account page, move between the two new password
+   fields, which are of one kind, by tapping and with Tab from a hardware keyboard.
+7. Emoji and other characters of two units, in search and in the password field: type three with a
+   letter between them, delete one by one with the key, then hold it down. Each press removes one
+   character and nothing is left half.
+8. Hardware and on-screen keys mixed, in the password field: type `abcdef` on screen, delete two with
+   `adb shell input keyevent 67`, move left with `21`, delete one on screen, type `x` on screen. The
+   field has the length that gives, and signing in with the same steps for the real password works.
+9. Leave with Home while a word is being composed, come back, and type without tapping first. Do the
+   same with the notification shade and with the screen turned off and on. The word is whole, and
+   typing goes on.
+10. Dismiss the keyboard with Back, tap the field again, and type.
+11. The accessibility tree of the sign-in form and of the library (`agent-device snapshot`): every
+    control is there after repeated reads. Turn TalkBack on and move through both.
+12. Steps 3 and 5 with a keyboard that composes, for example one for Japanese or Chinese. The app
+    never calls `InputMethodManager.updateSelection`, so also with one that relies on it (AOSP's
+    LatinIME, or HeliBoard): after a tap in the middle and after an arrow key, the next letters and
+    deletes land at the cursor.
 
 ## The vendored toolkit's unit tests
 
