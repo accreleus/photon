@@ -12,8 +12,10 @@
 pub(crate) enum Seen<'a> {
     /// Nobody is signed in: the start, and after a sign-out.
     SignedOut,
-    /// A sign-in is under way or has failed, or no server is open: nothing is settled.
+    /// A sign-in is under way or has failed: nothing is settled.
     Between,
+    /// No server is open (the person chose Change server): nothing is asked of any server.
+    Closed,
     /// Signed in to the account with this id.
     Account(&'a str),
 }
@@ -33,9 +35,12 @@ pub(crate) enum Told {
 pub(crate) struct Followed {
     /// Whose the stored sign-in is that the bootstrap chose, where it could tell.
     handed: Option<String>,
-    /// The page has been signed in.
+    /// The page has been signed in, or its account has signed out.
     started: bool,
     account: Option<String>,
+    /// The account whose sign-out was told at the press ([`Self::signing_out`]) and does not
+    /// show yet: the server is still being asked.
+    leaving: Option<String>,
 }
 
 impl Followed {
@@ -45,6 +50,23 @@ impl Followed {
             handed,
             started: false,
             account: None,
+            leaving: None,
+        }
+    }
+
+    /// The person pressed Sign out (or removed the page's server), and the bootstrap has been
+    /// told so at once, before the server is asked. Until the sign-out shows, the account
+    /// still seen is the one that is leaving and is no sign-in, and the sign-out itself is not
+    /// told a second time: a later word of it could stand over a sign-in the same account has
+    /// made since.
+    ///
+    /// Core refuses a sign-out while a session winds down. The account then goes on showing,
+    /// and stays the one that is leaving until a second press signs it out: nothing is stored
+    /// of it any more, and nothing here tells a refused sign-out from one still under way.
+    pub(crate) fn signing_out(&mut self) {
+        self.started = true;
+        if let Some(account) = self.account.take() {
+            self.leaving = Some(account);
         }
     }
 
@@ -64,8 +86,21 @@ impl Followed {
     pub(crate) fn now(&mut self, seen: Seen<'_>) -> Option<Told> {
         match seen {
             Seen::Between => None,
-            Seen::SignedOut => self.account.take().map(|_| Told::SignedOut),
+            Seen::Closed => {
+                // With no server open no sign-out is under way: whoever shows next is told.
+                self.leaving = None;
+                None
+            }
+            Seen::SignedOut => {
+                // A sign-out told at the press shows now, and is not told again.
+                self.leaving = None;
+                self.account.take().map(|_| Told::SignedOut)
+            }
             Seen::Account(account) => {
+                if self.leaving.as_deref() == Some(account) {
+                    return None;
+                }
+                self.leaving = None;
                 if self.account.as_deref() == Some(account) {
                     return None;
                 }
@@ -111,6 +146,72 @@ mod tests {
         assert_eq!(page.account(), Some(TWO));
         // And out again, and the first one in again: each is told.
         assert_eq!(page.now(Seen::SignedOut), Some(Told::SignedOut));
+        assert_eq!(page.now(Seen::Account(ONE)), told_in(ONE));
+    }
+
+    #[test]
+    fn a_sign_out_told_at_the_press_is_not_told_again() {
+        let mut page = Followed::started_on(Some(ONE.to_owned()));
+        assert_eq!(page.now(Seen::Account(ONE)), None);
+        // The press: the bootstrap is told there and then, and the page holds nobody.
+        page.signing_out();
+        assert_eq!(page.account(), None);
+        // The server is still being asked, and the account still shows: that is no sign-in.
+        for _ in 0..3 {
+            assert_eq!(page.now(Seen::Account(ONE)), None);
+            assert_eq!(page.account(), None);
+        }
+        // The sign-out shows: nothing more to tell.
+        assert_eq!(page.now(Seen::SignedOut), None);
+        assert_eq!(page.now(Seen::SignedOut), None);
+        // The same account signs in again on the page's form: that is told.
+        assert_eq!(page.now(Seen::Between), None);
+        assert_eq!(page.now(Seen::Account(ONE)), told_in(ONE));
+        // Another account shows while the first one's sign-out was still under way.
+        let mut other = Followed::started_on(Some(ONE.to_owned()));
+        assert_eq!(other.now(Seen::Account(ONE)), None);
+        other.signing_out();
+        assert_eq!(other.now(Seen::Account(TWO)), told_in(TWO));
+        assert_eq!(other.now(Seen::Account(ONE)), told_in(ONE), "no longer the one leaving");
+        // A press before the stored sign-in was restored: whoever shows after it is told.
+        let mut early = Followed::started_on(Some(ONE.to_owned()));
+        early.signing_out();
+        assert_eq!(early.now(Seen::SignedOut), None);
+        assert_eq!(early.now(Seen::Account(ONE)), told_in(ONE));
+    }
+
+    #[test]
+    fn a_refused_sign_out_is_signed_out_by_a_second_press() {
+        let mut page = Followed::started_on(Some(ONE.to_owned()));
+        assert_eq!(page.now(Seen::Account(ONE)), None);
+        // The first press, which core refuses: the account goes on showing, and is not told as
+        // a sign-in.
+        page.signing_out();
+        for _ in 0..3 {
+            assert_eq!(page.now(Seen::Account(ONE)), None);
+        }
+        // The second press, and the sign-out shows: nothing is told a second time.
+        page.signing_out();
+        assert_eq!(page.now(Seen::Account(ONE)), None);
+        assert_eq!(page.now(Seen::SignedOut), None);
+        assert_eq!(page.account(), None);
+        // Whoever signs in after that is told.
+        assert_eq!(page.now(Seen::Account(ONE)), told_in(ONE));
+    }
+
+    #[test]
+    fn a_removed_server_leaves_nobody_and_nothing_under_way() {
+        let mut page = Followed::started_on(Some(ONE.to_owned()));
+        assert_eq!(page.now(Seen::Account(ONE)), None);
+        // Change server: no server is open, and the page still holds its account.
+        assert_eq!(page.now(Seen::Closed), None);
+        assert_eq!(page.account(), Some(ONE));
+        // The server is removed, which the bootstrap was told as a sign-out.
+        page.signing_out();
+        assert_eq!(page.now(Seen::Closed), None);
+        assert_eq!(page.account(), None);
+        // It is added again and the same account signs in: that is a sign-in, and is told.
+        assert_eq!(page.now(Seen::Between), None);
         assert_eq!(page.now(Seen::Account(ONE)), told_in(ONE));
     }
 
