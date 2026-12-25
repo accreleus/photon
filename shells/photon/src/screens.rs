@@ -1843,11 +1843,10 @@ pub struct Focus {
     /// panel is closed.
     pub options_scroll: gpui::ScrollHandle,
     pub options_shown: Rc<std::cell::RefCell<Option<String>>>,
-    /// Account's section list (it scrolls where its eleven rows outgrow the window), and the row
-    /// it was last scrolled for, with the height the list had then: `None` while the ring is on
-    /// none of them or the list is not drawn.
+    /// Account's section list (it scrolls where its eleven rows outgrow the window), and the rows
+    /// it was last scrolled for: none while the list is not drawn.
     pub account_nav_scroll: gpui::ScrollHandle,
-    pub account_nav_shown: Rc<std::cell::RefCell<Option<(String, Pixels)>>>,
+    pub account_nav_shown: Rc<std::cell::RefCell<account_view::SectionsShown>>,
     /// The ⌘K palette's results (they scroll inside the panel when they outgrow the window), and
     /// what they were last scrolled for (its query and its moves): `None` while the palette is
     /// closed, so a fresh opening starts at the top. Shared: every frame is drawn from a copy of
@@ -4257,7 +4256,7 @@ fn framed(frame: &Frame, ui: &Ui, cx: &mut App) -> AnyElement {
         ui.focus.palette_shown.replace(None);
     }
     if !matches!(&frame.page, Page::Account(account) if account.layout.shows_sections()) {
-        ui.focus.account_nav_shown.replace(None);
+        ui.focus.account_nav_shown.take();
     }
     let overlay = match (&frame.palette, &frame.page) {
         (Some(palette), _) => Some(library_view::palette(palette, ui, cx)),
