@@ -67,6 +67,14 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
     [[ -x "$backend" ]] || { echo "check-photon-secure-fields: no gpui_macos test binary" >&2; exit 1; }
     echo "==> [secure fields 2] the macOS backend's secure event input guard"
     "$backend" secure_input::
+    # The window's code asks these rules where it decides: a call removed there would still
+    # pass the tests of the rules themselves.
+    for rule in input_method_gets_key_first answers_text input_source_to_restore; do
+        grep -q "secure_input::$rule(" "$REPO_ROOT/third_party/gpui_macos/src/window.rs" || {
+            echo "check-photon-secure-fields: window.rs does not ask secure_input::$rule" >&2
+            exit 1
+        }
+    done
 else
     echo "==> [secure fields 2] skipped: the macOS backend is built on macOS only"
 fi

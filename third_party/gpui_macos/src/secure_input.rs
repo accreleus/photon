@@ -14,8 +14,11 @@
 //! window resigning key and the app resigning active. Quitting gives back whatever is still
 //! held ([`release_at_exit`]).
 //!
-//! All of it happens on the main thread, by construction: the guard and its holds are neither
-//! `Send` nor `Sync`, and the two system calls (which are not thread safe) assert it.
+//! All of it is the main thread's. The guard and its holds are neither `Send` nor `Sync` in
+//! themselves, and the two system calls (which are not thread safe) assert the main thread in
+//! debug builds. A window's state, which carries its hold, is `Send` by its own declaration
+//! (`unsafe impl Send for MacWindowState`), so there the compiler does not enforce it: the
+//! window's code keeps to the main thread, as it does for AppKit.
 //!
 //! A panic on the main thread gives everything back before the panic's own handling runs
 //! (`release_on_main_thread_panic`), because that handling may keep the process alive for a
@@ -329,13 +332,29 @@ pub(crate) fn secure_text_input(window: WindowId) -> bool {
 /// Which keyboard input source to select again when a secure text field is left: the one
 /// there was `before` the field allowed only Roman sources, if the one selected `now` is still
 /// the one the system `forced` then. A source the person chose meanwhile is left alone.
+/// `forced_unsettled`: the system had not yet selected a Roman source when `forced` was read,
+/// and no key has been typed in the field since, so the one selected `now` is the system's.
 pub(crate) fn input_source_to_restore<'a>(
     before: Option<&'a str>,
     forced: Option<&str>,
+    forced_unsettled: bool,
     now: Option<&str>,
 ) -> Option<&'a str> {
     let before = before?;
+    let forced = if forced_unsettled { now } else { forced };
     (forced.is_some() && forced == now && now != Some(before)).then_some(before)
+}
+
+/// Whether a printable key is offered to an input method before GPUI's own key handling, when
+/// an input method is selected and the field asks for it. A secure text field has none.
+pub(crate) fn input_method_gets_key_first(secure_field_focused: bool) -> bool {
+    !secure_field_focused
+}
+
+/// Whether the view's text input context is answered with the text of the range it asks for.
+/// A secure text field answers positions only.
+pub(crate) fn answers_text(secure_field_focused: bool) -> bool {
+    !secure_field_focused
 }
 
 /// The process the login session says holds secure event input, if any.
@@ -369,7 +388,8 @@ pub(crate) fn secure_input_owner() -> Option<i32> {
 mod tests {
     use super::{
         NoSource, SecureInput, SecureInputHold, SecureTextInputSource, SystemSecureInput,
-        input_source_to_restore, is_held, secure_input_owner, sync, wanted,
+        answers_text, input_method_gets_key_first, input_source_to_restore, is_held,
+        secure_input_owner, sync, wanted,
     };
     use gpui::WindowId;
     use std::cell::Cell;
@@ -628,29 +648,56 @@ mod tests {
     fn the_input_source_comes_back_unless_the_person_chose_another() {
         // Japanese before; the system switched to ABC; still ABC on leaving.
         assert_eq!(
-            input_source_to_restore(Some("jp"), Some("abc"), Some("abc")),
+            input_source_to_restore(Some("jp"), Some("abc"), false, Some("abc")),
             Some("jp")
         );
         // The person picked another layout while in the field: it stays.
         assert_eq!(
-            input_source_to_restore(Some("jp"), Some("abc"), Some("dvorak")),
+            input_source_to_restore(Some("jp"), Some("abc"), false, Some("dvorak")),
             None
         );
         // A Roman source before: nothing was switched, so nothing is switched back.
         assert_eq!(
-            input_source_to_restore(Some("abc"), Some("abc"), Some("abc")),
+            input_source_to_restore(Some("abc"), Some("abc"), false, Some("abc")),
             None
         );
         assert_eq!(
-            input_source_to_restore(Some("abc"), Some("abc"), Some("dvorak")),
+            input_source_to_restore(Some("abc"), Some("abc"), false, Some("dvorak")),
             None
         );
         // Nothing known.
         assert_eq!(
-            input_source_to_restore(None, Some("abc"), Some("abc")),
+            input_source_to_restore(None, Some("abc"), false, Some("abc")),
             None
         );
-        assert_eq!(input_source_to_restore(Some("jp"), None, Some("abc")), None);
+        assert_eq!(
+            input_source_to_restore(Some("jp"), None, false, Some("abc")),
+            None
+        );
+    }
+
+    #[test]
+    fn the_input_source_comes_back_after_a_visit_without_a_key() {
+        // Japanese before, and still Japanese when it was read right after the field took
+        // focus: the system switched a moment later, and nothing was typed. On leaving, the
+        // one selected is the system's choice, so Japanese is selected again.
+        assert_eq!(
+            input_source_to_restore(Some("jp"), Some("jp"), true, Some("abc")),
+            Some("jp")
+        );
+        // The system never switched: there is nothing to select again.
+        assert_eq!(
+            input_source_to_restore(Some("jp"), Some("jp"), true, Some("jp")),
+            None
+        );
+    }
+
+    #[test]
+    fn a_secure_field_has_no_input_method_and_answers_no_text() {
+        assert!(!input_method_gets_key_first(true));
+        assert!(input_method_gets_key_first(false));
+        assert!(!answers_text(true));
+        assert!(answers_text(false));
     }
 
     /// The real system calls, on the main thread, so run it alone and unthreaded:

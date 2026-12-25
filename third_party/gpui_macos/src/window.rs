@@ -2898,14 +2898,19 @@ extern "C" fn handle_key_event(this: &Object, native_event: id, key_equivalent: 
             if key_down_event.keystroke.key_char.is_none()
                 || unsafe { is_ime_input_source_active() }
             {
-                let capslock = unsafe {
-                    let flags: NSEventModifierFlags = msg_send![class!(NSEvent), modifierFlags];
-                    Capslock {
-                        on: flags.contains(NSEventModifierFlags::NSAlphaShiftKeyMask),
-                    }
+                // The modifiers are the event's own (a keystroke leaves Shift out where the
+                // character already says it), so GPUI is told of no change.
+                let (modifiers, capslock) = unsafe {
+                    let flags: NSEventModifierFlags = msg_send![native_event, modifierFlags];
+                    (
+                        crate::events::read_modifiers(native_event),
+                        Capslock {
+                            on: flags.contains(NSEventModifierFlags::NSAlphaShiftKeyMask),
+                        },
+                    )
                 };
                 run_callback(PlatformInput::ModifiersChanged(ModifiersChangedEvent {
-                    modifiers: key_down_event.keystroke.modifiers,
+                    modifiers,
                     capslock,
                 }));
             }
@@ -2951,7 +2956,7 @@ extern "C" fn handle_key_event(this: &Object, native_event: id, key_equivalent: 
                 && !key_down_event.keystroke.modifiers.function
                 && !key_down_event.keystroke.modifiers.platform
                 // Photon delta 6: no input method composes in a secure text field.
-                && !secure_field_focused
+                && crate::secure_input::input_method_gets_key_first(secure_field_focused)
                 && unsafe { is_ime_input_source_active() }
                 && with_input_handler(this, |input_handler| {
                     input_handler.query_prefers_ime_for_printable_keys()
@@ -3794,7 +3799,7 @@ extern "C" fn attributed_substring_for_proposed_range(
 ) -> id {
     // Photon delta 6: a secure text field's text is not given to the system's text input.
     let window_state = unsafe { get_window_state(this) };
-    if window_state.lock().secure_field_focused {
+    if !crate::secure_input::answers_text(window_state.lock().secure_field_focused) {
         return nil;
     }
     with_input_handler(this, |input_handler| {
@@ -4201,7 +4206,8 @@ unsafe fn input_source_is_ascii_capable() -> bool {
 ///   taken (`takes_composed_text`).
 /// - While the window holds secure event input, the context allows only Roman keyboard input
 ///   sources, as an `NSSecureTextField`'s does: no input method composes there. A keyboard
-///   layout's own dead keys still work, and what they mark stays in the field's own buffer.
+///   layout's own dead keys compose there: the field's handler takes what they mark and
+///   replaces it with the letter.
 ///   The keyboard input source there was before is selected again afterwards, unless the
 ///   person chose another one meanwhile (`secure_input::input_source_to_restore`).
 ///
@@ -4254,6 +4260,7 @@ fn apply_secure_input_context(window_state: &Arc<Mutex<MacWindowState>>, closing
                 if let Some(source) = crate::secure_input::input_source_to_restore(
                     told.source_before.as_deref(),
                     told.source_forced.as_deref(),
+                    told.forced_unsettled,
                     now.as_deref(),
                 ) {
                     let _: () =
