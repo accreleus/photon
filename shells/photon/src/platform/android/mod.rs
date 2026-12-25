@@ -9,6 +9,8 @@
 //! - device facts: Android's version and the display, read by the host ([`DeviceInfo::new`]);
 //! - list file I/O: `platform::unix_fs`, in the app's private directories, which the host names
 //!   once at start-up ([`set_directories`]; `platform::app_dirs`): Android sets no `HOME`;
+//! - secure storage: a sealed file per item, under a key of the Android Keystore that the host
+//!   reaches ([`secure_vault`], `platform::android_vault`);
 //! - frame pacing: a timer on GPUI's executors at the requested rate ([`Video`]);
 //! - drop shadows: none ([`draws_shadows`]), the same `gpui_wgpu` as iOS and Linux.
 //!
@@ -20,8 +22,6 @@
 //!   run that is seeded or was launched to use the fake engine;
 //! - game input: none ([`Input`]), so the on-screen pad and touch on the picture reach no game;
 //! - gamepads: none ([`Gamepads`], [`connected_gamepads`]);
-//! - secure storage: tokens, passwords and the device key are refused ([`secure_vault`]), so no
-//!   sign-in is kept and the screens say so;
 //! - audio and mic devices: no choice of either ([`audio`]);
 //! - the wake assertion: refused ([`WakeAssertion`]), so the display sleeps as usual;
 //! - accessibility settings: the defaults ([`reduce_motion`], [`high_contrast`],
@@ -63,17 +63,20 @@ pub const NAME: &str = "android";
 struct Directories {
     files: PathBuf,
     cache: PathBuf,
+    no_backup: Option<PathBuf>,
 }
 
 static DIRECTORIES: OnceLock<Directories> = OnceLock::new();
 
-/// Where the app keeps its files: `Context.getFilesDir()` and `Context.getCacheDir()`. The host
-/// calls it once, before anything opens storage; `platform::app_dirs` has no directory until then,
-/// and later calls change nothing.
-pub fn set_directories(files: &Path, cache: &Path) {
+/// Where the app keeps its files: `Context.getFilesDir()`, `Context.getCacheDir()` and, for the
+/// vault alone, `Context.getNoBackupFilesDir()` (without one, no secret is kept). The host calls it
+/// once, before anything opens storage; `platform::app_dirs` has no directory until then, and later
+/// calls change nothing.
+pub fn set_directories(files: &Path, cache: &Path, no_backup: Option<&Path>) {
     let _ = DIRECTORIES.set(Directories {
         files: files.to_owned(),
         cache: cache.to_owned(),
+        no_backup: no_backup.map(Path::to_owned),
     });
 }
 
@@ -216,21 +219,29 @@ pub fn connected_gamepads() -> usize {
 
 // --- secure storage -----------------------------------------------------------------------------
 
-/// Secure storage: none yet, and it says so. The device key, tokens and passwords are refused, so
-/// core keeps no sign-in and the screens say it will not be remembered; nothing is written to disk,
-/// so nothing weaker than the Keystore ever holds a secret. The trust given to a server lasts as
-/// long as the process.
-pub type SecureVault = super::android_rules::NoSecrets<super::memory_vault::MemoryVault>;
+pub use super::android_vault::{Keystore, KeystoreVault as SecureVault};
+/// What [`Keystore::open`] answers in, for the host that implements it.
+pub use zeroize::Zeroizing;
 
-/// This build's vault, with one line in the log saying what it does not keep.
-///
-/// TODO(Android, A3): a private file whose key is wrapped by the Android Keystore.
+static KEYSTORE: OnceLock<Arc<dyn Keystore>> = OnceLock::new();
+
+/// The Android Keystore, as the host reaches it. The host calls it once, before anything opens
+/// storage; until then, or if it never does, [`secure_vault`] refuses every secret.
+pub fn set_keystore(keystore: Arc<dyn Keystore>) {
+    let _ = KEYSTORE.set(keystore);
+}
+
+/// This build's vault, with one line in the log saying where secrets go, or that none is kept.
 pub fn secure_vault(naming: VaultNaming) -> SecureVault {
-    crate::log_line!(
-        "photon: WARNING: Android has no secure storage yet; no sign-in or password is \
-         kept"
-    );
-    SecureVault::over(super::memory_vault::secure_vault(naming))
+    let no_backup = DIRECTORIES
+        .get()
+        .and_then(|directories| directories.no_backup.as_deref());
+    let vault = SecureVault::new(naming, no_backup, KEYSTORE.get().cloned());
+    match vault.refusal() {
+        None => crate::log_line!("photon: secrets are sealed by the Android Keystore"),
+        Some(why) => crate::log_line!("photon: WARNING: no secret is kept: {why}"),
+    }
+    vault
 }
 
 // --- the rest: not yet --------------------------------------------------------------------------
@@ -261,21 +272,21 @@ pub fn install_menus(_: &mut gpui::App, _: Vec<gpui::Menu>) {}
 
 /// Reduced motion: not read yet (`Settings.Global.ANIMATOR_DURATION_SCALE`).
 ///
-/// TODO(Android, A3).
+/// TODO(Android).
 pub fn reduce_motion() -> bool {
     false
 }
 
 /// High contrast: not read yet.
 ///
-/// TODO(Android, A3).
+/// TODO(Android).
 pub fn high_contrast() -> crate::design::Contrast {
     crate::design::Contrast::default()
 }
 
 /// The system's font scale: not read yet (`Configuration.fontScale`).
 ///
-/// TODO(Android, A3).
+/// TODO(Android).
 pub fn system_text_scale() -> f32 {
     1.0
 }
