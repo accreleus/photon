@@ -73,8 +73,9 @@ otherwise, first after `photon-build.sh android --fake-quasar`:
    `imeOptions=0x11000001`, and with Email focused `0x21` and `0x10000001`. The keyboard shows its
    password layout and no suggestions.
 5. Sign-in, Enter: type the password and press Enter at once, ten times over with a wrong and a right
-   password. Every attempt sends the whole password. Do it again with
-   `adb shell input text … && adb shell input keyevent 66`.
+   password. Every attempt sends the whole password. Only typing by hand on the
+   on-screen keyboard tests the order of its text and its Enter. `adb shell input text …` and
+   `adb shell input keyevent 66` are a hardware keyboard to the app: try them too, for that route.
 6. Sign-in, change of field: type in Email, tap Password at once and go on typing; then back. Every
    letter is in the field it was typed in. On the Account page, move between the two new password
    fields, which are of one kind, by tapping and with Tab from a hardware keyboard.
