@@ -1,0 +1,1058 @@
+//! Android's events, in at one end (`gpui_android`'s `Activity`), and the real model at the other,
+//! over a player and a server made up here. The rules in between are [`super`]'s and the shared
+//! ones; what a session does on the wire is the made-up player's.
+
+use std::any::Any;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Arc;
+
+use quasar_client_core::control_http::TransportFailure;
+use quasar_client_core::media_candidate::{NativeSurface, TrustPolicy};
+use quasar_client_core::player::{
+    Account, AuthenticationState, HostHold, InputSink, LibraryState, PlaybackPhase, PlayerAction,
+    PlayerProblem, PlayerState, ProblemKind, SessionToken, TokenExpiry,
+};
+use quasar_client_core::storage::{Attempt, SignInPort, Storage};
+use quasar_client_core::timing::{Duration, Instant};
+use uuid::Uuid;
+
+use super::activity::{Activity, ActivityEvent, ActivityEvent::*, AppChange};
+use super::*;
+use crate::awake::{AssertionApi, KeepAwake};
+use crate::device::{Decoders, DeviceFacts, Form, PyroWaveDecoder};
+use crate::model::audio::NoAudio;
+use crate::model::fixture::{active_session, MemoryList, MemoryVault, TableReviewer};
+use crate::model::lifecycle::{State, REJOIN_GRACE_MS};
+use crate::model::platform::{Clock, Device, GameInput, Host, Job, Rect, RuntimeFactory};
+use crate::model::{AppModel, Lifecycle, Platform, Release, VideoSurface};
+use crate::runtime::{Published, Runtime, SessionRelease, WorkerJob, WorkerPlayer};
+use crate::screens::Screen;
+use crate::storage::{AnyList, AnyVault};
+
+const SERVER: &str = "https://a.example:8443";
+const APP: Uuid = Uuid::from_u128(1);
+
+// --- the server and the player ------------------------------------------------------------------
+
+struct Session {
+    id: Uuid,
+    /// Nobody has been attached since then.
+    left_at: Option<i64>,
+}
+
+/// The one session a server holds, and what was done to it.
+#[derive(Default)]
+struct Server {
+    session: Option<Session>,
+    made: u128,
+    /// `DELETE`s, by the phase the player was in.
+    ended: Vec<PlaybackPhase>,
+}
+
+struct TestClock(AtomicI64);
+
+impl Clock for TestClock {
+    fn unix_ms(&self) -> i64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// Core's player, as far as a session's life goes. It is on one stream at most: it refuses a launch
+/// over a live one, as core does (Play may be pressed twice), and a rejoin over one is a double start
+/// that nobody asked for. A session that was ended stays, stopped; one it let go
+/// of does not.
+struct Player {
+    clock: Arc<TestClock>,
+    server: Server,
+    attached: Option<(Uuid, PlaybackPhase)>,
+    starts: u64,
+    /// Launches and rejoins taken on, those cancelled too (core's `launches_started`).
+    taken: u64,
+    /// A launch the worker has not come to was cancelled.
+    cancelled: bool,
+    problem: Option<&'static str>,
+}
+
+impl Player {
+    fn live(&self) -> Option<(Uuid, PlaybackPhase)> {
+        self.attached
+            .filter(|(_, phase)| *phase != PlaybackPhase::Stopped)
+    }
+
+    fn start(&mut self, id: Uuid) {
+        assert_eq!(self.live(), None, "started over a live stream");
+        self.starts += 1;
+        self.taken += 1;
+        self.problem = None;
+        self.attached = Some((id, PlaybackPhase::Connecting));
+    }
+
+    fn act(&mut self, action: &PlayerAction) {
+        let now = self.clock.unix_ms();
+        let grace = REJOIN_GRACE_MS as i64;
+        self.server
+            .session
+            .take_if(|session| session.left_at.is_some_and(|left| now - left > grace));
+        match action {
+            PlayerAction::Launch { .. } if self.live().is_some() => {}
+            PlayerAction::Launch { .. } => {
+                self.server.made += 1;
+                let id = Uuid::from_u128(0x5e55_0000 + self.server.made);
+                if std::mem::take(&mut self.cancelled) {
+                    self.taken += 1;
+                    self.attached = Some((id, PlaybackPhase::Stopped));
+                    return;
+                }
+                self.server.session = Some(Session { id, left_at: None });
+                self.start(id);
+            }
+            PlayerAction::RejoinTo(id) => match self.server.session.as_mut() {
+                Some(session) if session.id == *id => {
+                    session.left_at = None;
+                    self.start(*id);
+                }
+                _ => self.problem = Some("that session is no longer available to resume"),
+            },
+            PlayerAction::Detach => {
+                if self.live().is_some() {
+                    self.attached = None;
+                    if let Some(session) = self.server.session.as_mut() {
+                        session.left_at = Some(now);
+                    }
+                }
+            }
+            PlayerAction::Stop => self.end(),
+            _ => {}
+        }
+    }
+
+    fn end(&mut self) {
+        self.cancelled = false;
+        if let Some((id, phase)) = self.live() {
+            self.server.session = None;
+            self.server.ended.push(phase);
+            self.attached = Some((id, PlaybackPhase::Stopped));
+        }
+    }
+
+    fn state(&self) -> PlayerState {
+        let session = self.attached.map(|(id, phase)| {
+            let mut session = active_session(APP);
+            session.id = Some(id);
+            session.phase = phase;
+            session.progress.launch = self.taken;
+            session.progress.attaches = 1;
+            session.progress.first_frame = phase != PlaybackPhase::Connecting;
+            session
+        });
+        PlayerState {
+            authentication: AuthenticationState::SignedIn {
+                account: Account {
+                    id: Uuid::nil(),
+                    email: "alex@example.com".into(),
+                    username: "alex".into(),
+                },
+                expires_at_unix_ms: None,
+                expiry: TokenExpiry::Fresh,
+            },
+            library: LibraryState::Ready {
+                items: Vec::new(),
+                loaded_at_unix_ms: 1,
+            },
+            session,
+            problem: self.problem.map(|message| PlayerProblem {
+                kind: ProblemKind::InvalidAction,
+                message: message.into(),
+                retryable: true,
+                session_id: None,
+                retry_after_secs: None,
+                min_client_version: None,
+                latest_client_version: None,
+                launch_failure: None,
+                launch_refusal: None,
+                server_failure: None,
+                home_in_use_reason: None,
+            }),
+            ..PlayerState::default()
+        }
+    }
+}
+
+impl SignInPort for Player {
+    fn server_origin(&self) -> Option<String> {
+        Some(SERVER.to_owned())
+    }
+    fn has_device_key(&self) -> bool {
+        true
+    }
+    fn restore(&mut self, _: &SessionToken) -> Attempt {
+        Attempt::SignedIn
+    }
+    fn sign_in(&mut self, _: &str, _: &str) -> Attempt {
+        Attempt::SignedIn
+    }
+    fn session_token(&self) -> Option<SessionToken> {
+        None
+    }
+    fn revoke(&mut self) {}
+}
+
+impl WorkerPlayer for Player {
+    fn dispatch(&mut self, action: PlayerAction) {
+        self.act(&action);
+    }
+    fn release_session(&mut self, _: Duration) -> SessionRelease {
+        let had_session = self.live().is_some();
+        self.end();
+        SessionRelease {
+            had_session,
+            hold: HostHold::Free,
+        }
+    }
+    fn favourite(&self, _: Uuid) -> Option<bool> {
+        None
+    }
+    fn default_profile(&self) -> Option<Option<String>> {
+        None
+    }
+}
+
+enum Work {
+    Act(PlayerAction),
+    Job(WorkerJob),
+}
+
+/// A runtime whose worker does one thing when the test says so.
+struct TestRuntime {
+    player: RefCell<Player>,
+    work: RefCell<VecDeque<Work>>,
+    published: RefCell<Published>,
+    /// Launches and rejoins sent to the worker (`Runtime::starts_sent`).
+    starts_sent: Cell<u64>,
+    /// Rejoins the model asked for.
+    rejoins: Cell<usize>,
+}
+
+impl TestRuntime {
+    fn publish(&self) {
+        let state = self.player.borrow().state();
+        let mut published = self.published.borrow_mut();
+        published.publishes += 1;
+        published.changes += u64::from(*published.state != state);
+        published.state = Arc::new(state);
+    }
+
+    /// The worker does the next thing asked of it, if any, and publishes.
+    fn work(&self) -> bool {
+        let next = self.work.borrow_mut().pop_front();
+        match next {
+            None => return false,
+            Some(Work::Act(action)) => {
+                self.player.borrow_mut().act(&action);
+                self.published.borrow_mut().starts_finished += u64::from(action.starts_session());
+            }
+            Some(Work::Job(job)) => job(&mut *self.player.borrow_mut()),
+        }
+        self.publish();
+        true
+    }
+
+    /// The network moves the stream from one of `from` to `to`.
+    fn network(&self, from: &[PlaybackPhase], to: PlaybackPhase) {
+        if let Some((_, phase)) = self.player.borrow_mut().attached.as_mut() {
+            if from.contains(phase) {
+                *phase = to;
+            }
+        }
+        self.publish();
+    }
+
+    /// The live stream's phase.
+    fn phase(&self) -> Option<PlaybackPhase> {
+        self.player.borrow().live().map(|(_, phase)| phase)
+    }
+
+    fn asked(&self, wanted: impl Fn(&PlayerAction) -> bool) -> bool {
+        self.work
+            .borrow()
+            .iter()
+            .any(|work| matches!(work, Work::Act(action) if wanted(action)))
+    }
+}
+
+impl Runtime for TestRuntime {
+    fn base_url(&self) -> &str {
+        SERVER
+    }
+    fn snapshot(&self) -> Published {
+        self.published.borrow().clone()
+    }
+    fn starts_sent(&self) -> u64 {
+        self.starts_sent.get()
+    }
+    fn dispatch(&self, action: PlayerAction) {
+        self.starts_sent
+            .set(self.starts_sent.get() + u64::from(action.starts_session()));
+        if matches!(action, PlayerAction::RejoinTo(_)) {
+            self.rejoins.set(self.rejoins.get() + 1);
+        }
+        self.work.borrow_mut().push_back(Work::Act(action));
+    }
+    fn with_player(&self, job: WorkerJob) {
+        self.work.borrow_mut().push_back(Work::Job(job));
+    }
+    fn report_capabilities(&self, _: DeviceFacts, _: Decoders) {}
+    fn last_transport_failure(&self) -> Option<TransportFailure> {
+        None
+    }
+    fn take_input_sink(&self) -> Option<InputSink> {
+        None
+    }
+    fn attach_surface(&self, _: NativeSurface) {}
+    fn reconfigure_surface(&self, _: u32, _: u32, _: u64) {}
+    fn set_present_pacing(&self, _: bool) -> Result<(), String> {
+        Ok(())
+    }
+    fn present_tick(&self) -> Result<(), String> {
+        Ok(())
+    }
+    /// Every launch asked for so far is abandoned.
+    fn cancel_launch(&self) {
+        if self.asked(|action| matches!(action, PlayerAction::Launch { .. })) {
+            self.player.borrow_mut().cancelled = true;
+        }
+    }
+    fn begin_shutdown(&self) {}
+    fn is_finished(&self) -> bool {
+        true
+    }
+    fn wait_finished(&self, _: Duration) -> bool {
+        true
+    }
+}
+
+struct OneRuntime(Rc<TestRuntime>);
+
+impl RuntimeFactory for OneRuntime {
+    fn open(&self, _: &str, _: TrustPolicy, _: Option<String>) -> Result<Rc<dyn Runtime>, String> {
+        Ok(Rc::clone(&self.0) as Rc<dyn Runtime>)
+    }
+    fn media_engine(&self) -> bool {
+        true
+    }
+}
+
+// --- the platform -------------------------------------------------------------------------------
+
+/// Background jobs, run by the test. Timers never fire: nothing here waits for one.
+#[derive(Default)]
+struct Jobs(RefCell<Vec<Job>>);
+
+impl Host for Jobs {
+    fn background(&self, job: Job) {
+        self.0.borrow_mut().push(job);
+    }
+    fn after(&self, _: Duration, _: Job) {}
+}
+
+struct Phone;
+
+impl Device for Phone {
+    fn facts(&self) -> Option<DeviceFacts> {
+        None
+    }
+    fn decoders(&self) -> Decoders {
+        Decoders::VideoToolbox
+    }
+    fn pyrowave_decoder(&self) -> PyroWaveDecoder {
+        PyroWaveDecoder::NotYet
+    }
+    fn form(&self) -> Form {
+        Form::Phone
+    }
+}
+
+/// Counts the display links running.
+#[derive(Default)]
+struct Video(Rc<Cell<usize>>);
+
+struct Link(Rc<Cell<usize>>);
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() - 1);
+    }
+}
+
+impl VideoSurface for Video {
+    fn set_visible(&self, _: bool) {}
+    fn show_at(&self, _: Rect, _: f64) -> Option<NativeSurface> {
+        None
+    }
+    fn replace_layer(&self) -> Box<dyn Any> {
+        Box::new(())
+    }
+    fn display_link(&self, _: f32, _: Box<dyn Fn()>) -> Box<dyn Any> {
+        self.0.set(self.0.get() + 1);
+        Box::new(Link(Rc::clone(&self.0)))
+    }
+}
+
+/// Whether game input may flow, as the model last said.
+struct Input(Rc<Cell<bool>>);
+
+impl GameInput for Input {
+    fn on_attached(&self, _: Rc<dyn Fn()>) {}
+    fn install(&self, _: InputSink) {}
+    fn detach(&self) {}
+    fn video_placed(&self, _: Rect, _: f64) {}
+    fn set_window_key(&self, key: bool) {
+        self.0.set(key);
+    }
+    fn follow_core(&self, _: Option<(u32, u32)>) {}
+    fn engage(&self) {}
+    fn captured(&self) -> bool {
+        false
+    }
+    fn poll_interval(&self) -> Option<Duration> {
+        None
+    }
+    fn poll_gamepads(&self) -> Option<Duration> {
+        None
+    }
+}
+
+struct Hold;
+
+impl AssertionApi for Hold {
+    fn take(&mut self, _: &str) -> Result<u32, String> {
+        Ok(1)
+    }
+    fn release(&mut self, _: u32) {}
+}
+
+struct View {
+    model: AppModel,
+    awake: KeepAwake<Hold>,
+    keyboards_forgotten: usize,
+}
+
+impl App for View {
+    fn model(&mut self) -> &mut AppModel {
+        &mut self.model
+    }
+    fn release_wake(&mut self) {
+        self.awake.release();
+    }
+    fn forget_keyboard(&mut self) {
+        self.keyboards_forgotten += 1;
+    }
+}
+
+// --- the phone ----------------------------------------------------------------------------------
+
+type Task = Box<dyn FnOnce(&mut View)>;
+
+/// The host (`android/src/lib.rs`) without GPUI: a queue where it has a main-thread executor.
+struct Rig {
+    activity: Activity,
+    foreground: Rc<Foreground>,
+    view: View,
+    runtime: Rc<TestRuntime>,
+    clock: Arc<TestClock>,
+    /// The main thread's queued tasks.
+    tasks: VecDeque<Task>,
+    /// What leaving left running: its wait has not been made yet.
+    leaving: Rc<RefCell<VecDeque<Leaving>>>,
+    links: Rc<Cell<usize>>,
+    input: Rc<Cell<bool>>,
+}
+
+impl Rig {
+    /// Signed in, in front, with nothing playing.
+    fn new() -> Rig {
+        let clock = Arc::new(TestClock(AtomicI64::new(1_800_000_000_000)));
+        let runtime = Rc::new(TestRuntime {
+            player: RefCell::new(Player {
+                clock: Arc::clone(&clock),
+                server: Server::default(),
+                attached: None,
+                starts: 0,
+                taken: 0,
+                cancelled: false,
+                problem: None,
+            }),
+            work: RefCell::default(),
+            published: RefCell::new(Published {
+                state: Arc::new(PlayerState::default()),
+                publishes: 0,
+                changes: 0,
+                starts_finished: 0,
+                at: Instant::now(),
+                steps_at: Default::default(),
+                advertised: None,
+            }),
+            starts_sent: Cell::new(0),
+            rejoins: Cell::new(0),
+        });
+        let (jobs, links) = (Rc::new(Jobs::default()), Rc::new(Cell::new(0)));
+        let input = Rc::new(Cell::new(true));
+        let mut model = AppModel::new(
+            Platform {
+                host: Rc::clone(&jobs) as Rc<dyn Host>,
+                clock: Arc::clone(&clock) as Arc<dyn Clock>,
+                runtimes: Rc::new(OneRuntime(Rc::clone(&runtime))),
+                reviewer: Arc::new(TableReviewer::default().offering(SERVER, 1)),
+                video: Rc::new(Video(Rc::clone(&links))),
+                input: Rc::new(Input(Rc::clone(&input))),
+                device: Rc::new(Phone),
+                lifecycle: Lifecycle::MOBILE,
+                dev_login: false,
+                artwork: None,
+                audio: Arc::new(NoAudio),
+                present: Default::default(),
+            },
+            Ok(Storage::open(
+                AnyVault::new(MemoryVault::default()),
+                AnyList::new(MemoryList::default()),
+            )),
+        );
+        let run_jobs = |model: &mut AppModel| {
+            for job in jobs.0.take() {
+                job();
+            }
+            model.drain();
+        };
+        model.address_changed(SERVER);
+        model.submit_address();
+        run_jobs(&mut model); // the review
+        model.trust_certificate();
+        run_jobs(&mut model); // the device key
+        runtime.publish();
+        model.tick();
+        let mut rig = Rig {
+            activity: Activity::default(),
+            foreground: Rc::default(),
+            view: View {
+                model,
+                awake: KeepAwake::new(Hold),
+                keyboards_forgotten: 0,
+            },
+            runtime,
+            clock,
+            tasks: VecDeque::new(),
+            leaving: Rc::default(),
+            links,
+            input,
+        };
+        // As the host does for a view made while the window has no focus yet.
+        rig.view.model.window_key_changed(false);
+        rig.android(&FRONT);
+        rig.settle();
+        rig
+    }
+
+    fn playing() -> Rig {
+        let mut rig = Rig::new();
+        assert!(rig.launch());
+        rig.settle();
+        assert_eq!(rig.runtime.phase(), Some(PlaybackPhase::Playing));
+        assert!(rig.view.awake.held() && rig.links.get() == 1);
+        rig
+    }
+
+    fn android(&mut self, events: &[ActivityEvent]) {
+        for event in events {
+            for change in self.activity.apply(*event) {
+                self.change(change);
+            }
+        }
+    }
+
+    fn change(&mut self, change: AppChange) {
+        let view = Some(&mut self.view);
+        match change {
+            AppChange::Shown => self.foreground.shown(),
+            AppChange::Activated => self.foreground.activated(view),
+            AppChange::Deactivated => self.foreground.deactivated(view),
+            AppChange::Hidden => {
+                let (tasks, leaving) = (&mut self.tasks, Rc::clone(&self.leaving));
+                let foreground = Rc::clone(&self.foreground);
+                self.foreground.hidden(
+                    |task| tasks.push_back(task),
+                    move |view: &mut View| leaving.borrow_mut().push_back(foreground.leave(view)),
+                );
+            }
+            AppChange::LowMemory => {}
+        }
+    }
+
+    /// The main thread runs what is queued on it.
+    fn run_tasks(&mut self) {
+        while let Some(task) = self.tasks.pop_front() {
+            task(&mut self.view);
+        }
+    }
+
+    /// The oldest wait is over: the worker did what it waited for. What it saw.
+    fn left(&mut self) -> Option<Release> {
+        let leaving = self.leaving.borrow_mut().pop_front()?;
+        while self.runtime.work() {}
+        let session = leaving.wait().session;
+        self.foreground.left(&mut self.view);
+        Some(session)
+    }
+
+    /// The view's refresh and the frame it asks for, which the host stops while off screen.
+    fn refresh(&mut self) {
+        if self.foreground.on_screen() {
+            self.view.model.tick();
+            self.view.awake.follow(self.view.model.stream_playing());
+        }
+    }
+
+    fn advance(&self, by_ms: u64) {
+        self.clock.0.fetch_add(by_ms as i64, Ordering::SeqCst);
+    }
+
+    fn launch(&mut self) -> bool {
+        self.view.model.launch_refused().is_none()
+            && self.view.model.runtime_actions().is_some_and(|actions| {
+                (actions.launch_with)(APP, crate::model::game::LaunchChoice::ServerDefault)
+            })
+    }
+
+    /// Let everything that is under way finish, a few seconds of it.
+    fn settle(&mut self) {
+        for _ in 0..40 {
+            self.run_tasks();
+            while self.runtime.work() {}
+            self.runtime.network(
+                &[PlaybackPhase::Connecting, PlaybackPhase::Reconnecting],
+                PlaybackPhase::Playing,
+            );
+            while self.left().is_some() {}
+            self.advance(250);
+            self.refresh();
+        }
+    }
+
+    fn life(&self) -> State {
+        self.view.model.life().state
+    }
+
+    fn ended(&self) -> usize {
+        self.runtime.player.borrow().server.ended.len()
+    }
+
+    fn starts(&self) -> u64 {
+        self.runtime.player.borrow().starts
+    }
+
+    /// Nothing of the app's runs off screen, and nothing is held.
+    fn assert_quiet(&self) {
+        assert_eq!(self.runtime.phase(), None, "a stream runs off screen");
+        assert!(!self.view.awake.held(), "the display is kept on");
+        assert_eq!(self.links.get(), 0, "the display link runs");
+        assert!(!self.input.get(), "input flows");
+    }
+}
+
+/// The activity comes to the front.
+const FRONT: [ActivityEvent; 4] = [Started, Resumed, SurfaceCreated, FocusGained];
+/// Home, or the lock screen.
+const HOME: [ActivityEvent; 4] = [Paused, FocusLost, Stopped, SurfaceLost];
+
+// --- each transition ----------------------------------------------------------------------------
+
+#[test]
+fn a_dialog_or_a_split_screen_keeps_the_stream_and_stops_input() {
+    for (away, back) in [(FocusLost, FocusGained), (Paused, Resumed)] {
+        let mut rig = Rig::playing();
+        let starts = rig.starts();
+        rig.android(&[away]);
+        rig.settle();
+        assert_eq!(rig.runtime.phase(), Some(PlaybackPhase::Playing));
+        assert!(!rig.input.get(), "input flows without the focus");
+        assert!(rig.foreground.on_screen(), "a frame behind a dialog");
+        assert!(rig.view.awake.held(), "the stream still shows");
+        rig.android(&[back]);
+        rig.settle();
+        assert!(rig.input.get());
+        assert_eq!((rig.starts(), rig.ended()), (starts, 0));
+        assert_eq!(rig.view.keyboards_forgotten, 0);
+    }
+}
+
+#[test]
+fn home_keeps_the_session_and_drops_its_media() {
+    let mut rig = Rig::playing();
+    rig.android(&HOME);
+    assert!(!rig.foreground.on_screen(), "a frame after the stop");
+    rig.run_tasks();
+    assert_eq!(rig.left(), Some(Release::LeftRunning));
+    rig.assert_quiet();
+    assert_eq!(rig.ended(), 0, "the session was ended");
+    assert_eq!(rig.view.keyboards_forgotten, 1);
+    rig.settle();
+    rig.assert_quiet();
+}
+
+#[test]
+fn back_within_the_grace_rejoins_once_and_past_it_says_so() {
+    for (away_ms, rejoins) in [
+        (10_000, true),
+        (REJOIN_GRACE_MS, true),
+        (REJOIN_GRACE_MS + 1, false),
+    ] {
+        let mut rig = Rig::playing();
+        let starts = rig.starts();
+        rig.android(&HOME);
+        rig.run_tasks();
+        rig.left();
+        rig.advance(away_ms);
+        rig.android(&FRONT);
+        // On the frame the return asks for, not a refresh later.
+        assert_eq!(
+            rig.life(),
+            if rejoins {
+                State::Launching
+            } else {
+                State::RejoinExpired
+            },
+            "{away_ms} ms away"
+        );
+        rig.settle();
+        assert_eq!(rig.starts() - starts, u64::from(rejoins));
+        assert_eq!(
+            rig.life(),
+            if rejoins {
+                State::Playing
+            } else {
+                State::RejoinExpired
+            }
+        );
+        assert_eq!(rig.view.awake.held(), rejoins, "the hold is taken again");
+        assert!(rig.input.get());
+    }
+}
+
+/// Unlocked with the notification shade over the app: on screen, and it waits for the focus.
+#[test]
+fn a_session_is_rejoined_only_with_the_focus() {
+    let mut rig = Rig::playing();
+    let starts = rig.starts();
+    rig.android(&HOME);
+    rig.settle();
+    rig.android(&[Started, Resumed, SurfaceCreated]);
+    rig.settle();
+    assert_eq!(rig.starts(), starts);
+    assert!(!rig.input.get());
+    rig.android(&[FocusGained]);
+    rig.settle();
+    assert_eq!(rig.life(), State::Playing);
+}
+
+/// Away and back before the main thread got to it (a screen that rotates through a stop, a
+/// double press of the power key): the stream never knew.
+#[test]
+fn a_stop_that_is_over_lets_nothing_go() {
+    let mut rig = Rig::playing();
+    let starts = rig.starts();
+    rig.android(&HOME);
+    rig.android(&FRONT);
+    rig.settle();
+    assert_eq!(rig.runtime.phase(), Some(PlaybackPhase::Playing));
+    assert_eq!((rig.starts(), rig.ended()), (starts, 0));
+    assert!(rig.view.awake.held() && rig.input.get());
+}
+
+/// The wait for the last leaving ends in a foreground that has its stream again.
+#[test]
+fn a_late_end_of_the_wait_keeps_what_the_return_took() {
+    let mut rig = Rig::playing();
+    rig.android(&HOME);
+    rig.run_tasks();
+    while rig.runtime.work() {}
+    rig.android(&FRONT);
+    for _ in 0..20 {
+        while rig.runtime.work() {}
+        rig.runtime
+            .network(&[PlaybackPhase::Connecting], PlaybackPhase::Playing);
+        rig.advance(250);
+        rig.refresh();
+    }
+    assert!(rig.view.awake.held());
+    assert_eq!(rig.left(), Some(Release::LeftRunning));
+    assert!(
+        rig.view.awake.held(),
+        "the old leaving let the screen sleep"
+    );
+}
+
+#[test]
+fn a_launch_on_its_way_is_ended() {
+    let mut rig = Rig::new();
+    assert!(rig.launch());
+    rig.android(&HOME);
+    rig.run_tasks();
+    rig.left();
+    rig.assert_quiet();
+    assert!(rig.runtime.player.borrow().server.session.is_none());
+    rig.android(&FRONT);
+    rig.settle();
+    assert_ne!(rig.life(), State::Playing, "nobody asked for it again");
+}
+
+/// Swiped away, or the activity made again: the quit waits for the detach, or closing the runtime
+/// would drop it and end the session.
+#[test]
+fn a_quit_waits_for_the_leaving_it_follows() {
+    let mut rig = Rig::playing();
+    rig.foreground.before_quit(); // nothing to wait for
+    rig.android(&HOME);
+    rig.android(&[Destroyed]);
+    rig.run_tasks();
+    let leaving = rig.leaving.borrow_mut().pop_front().unwrap();
+    while rig.runtime.work() {}
+    let over = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let waited = Arc::clone(&over);
+    let waiting = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        waited.store(true, Ordering::SeqCst);
+        leaving.wait().session
+    });
+    rig.foreground.before_quit();
+    assert!(over.load(Ordering::SeqCst), "quit before the wait was over");
+    assert_eq!(waiting.join().unwrap(), Release::LeftRunning);
+    assert_eq!(rig.ended(), 0);
+}
+
+#[test]
+fn what_repeats_waits_until_the_app_is_back() {
+    use std::pin::pin;
+    use std::task::Context;
+
+    fn polled(future: std::pin::Pin<&mut impl Future<Output = ()>>) -> bool {
+        future
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_ready()
+    }
+    let foreground = Foreground::default();
+    assert!(polled(pin!(foreground.until_on_screen())));
+    assert!(!polled(pin!(foreground.until_active())));
+    foreground.hidden::<()>(|_| {}, |_| {});
+
+    /// Counts its wakes.
+    #[derive(Default)]
+    struct Woken(std::sync::atomic::AtomicUsize);
+    impl std::task::Wake for Woken {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let woken = Arc::new(Woken::default());
+    let waker = Waker::from(Arc::clone(&woken));
+    let mut cx = Context::from_waker(&waker);
+    let mut refresh = pin!(foreground.until_on_screen());
+    let mut links = pin!(foreground.until_active());
+    assert!(refresh.as_mut().poll(&mut cx).is_pending());
+    assert!(links.as_mut().poll(&mut cx).is_pending());
+    foreground.shown();
+    assert_eq!(
+        woken.0.load(Ordering::SeqCst),
+        2,
+        "every waiter looks again"
+    );
+    assert!(refresh.as_mut().poll(&mut cx).is_ready());
+    assert!(
+        links.as_mut().poll(&mut cx).is_pending(),
+        "not in front yet"
+    );
+    foreground.activated(None::<&mut View>);
+    assert_eq!(woken.0.load(Ordering::SeqCst), 3);
+    assert!(links.as_mut().poll(&mut cx).is_ready());
+}
+
+// --- any order ----------------------------------------------------------------------------------
+
+/// xorshift64*, seeded, so that a failure repeats.
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 33) as usize % n
+    }
+
+    fn pick<T: Copy>(&mut self, of: &[T]) -> T {
+        of[self.below(of.len())]
+    }
+}
+
+/// One thing that can happen to a phone.
+fn happens(rig: &mut Rig, rng: &mut Rng) -> String {
+    match rng.below(12) {
+        0 => {
+            rig.android(&HOME);
+            "home".into()
+        }
+        1 => {
+            rig.android(&FRONT);
+            "front".into()
+        }
+        // Whatever the order, also one Android never sends.
+        2 | 3 => {
+            let event = rng.pick(&[
+                Started,
+                Resumed,
+                Paused,
+                Stopped,
+                FocusGained,
+                FocusLost,
+                SurfaceCreated,
+                SurfaceLost,
+                LowMemory,
+            ]);
+            rig.android(&[event]);
+            format!("{event:?}")
+        }
+        4 => {
+            rig.run_tasks();
+            "tasks".into()
+        }
+        5 | 6 => {
+            rig.runtime.work();
+            "work".into()
+        }
+        7 => {
+            let (from, to) = rng.pick(&[
+                (PlaybackPhase::Connecting, PlaybackPhase::Playing),
+                (PlaybackPhase::Playing, PlaybackPhase::Reconnecting),
+                (PlaybackPhase::Reconnecting, PlaybackPhase::Playing),
+            ]);
+            rig.runtime.network(&[from], to);
+            format!("network {from:?} to {to:?}")
+        }
+        8 => {
+            rig.left();
+            "left".into()
+        }
+        9 => {
+            let ms = rng.pick(&[20, 400, 5_000, 60_000, REJOIN_GRACE_MS + 1]);
+            rig.advance(ms);
+            format!("{ms} ms")
+        }
+        10 => {
+            rig.refresh();
+            "refresh".into()
+        }
+        _ if !rig.foreground.is_active() => "nobody presses".into(),
+        _ if rig.runtime.phase().is_none() => format!("launch {}", rig.launch()),
+        _ => {
+            rig.view.model.end_session();
+            "end".into()
+        }
+    }
+}
+
+/// What happened last, printed when a test fails on it.
+#[derive(Default)]
+struct Past(VecDeque<String>);
+
+impl Past {
+    fn add(&mut self, what: String) {
+        self.0.push_back(what);
+        if self.0.len() > 60 {
+            self.0.pop_front();
+        }
+    }
+}
+
+impl Drop for Past {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            crate::log_line!("before it: {:?}", self.0);
+        }
+    }
+}
+
+/// Pause, stop, a surface lost, a network drop, a launch and an end, in any order: no stream starts
+/// over another (`Player::start`), a session that played is never ended by leaving, nothing runs or
+/// is held off screen, and in front there is always a screen that means something.
+#[test]
+fn any_order_of_events_ends_in_a_defined_screen() {
+    const SEED: u64 = 0x5eed_0249;
+    const ROUNDS: usize = 1_000;
+    let mut rng = Rng(SEED);
+    let (mut rejoined, mut expired) = (0, 0);
+    let mut rig = Rig::new();
+    let mut past = Past::default();
+    for round in 0..ROUNDS {
+        for _ in 0..rng.below(24) {
+            let rejoins = rig.runtime.rejoins.get();
+            let what = happens(&mut rig, &mut rng);
+            past.add(what);
+            assert_eq!(
+                rig.input.get(),
+                rig.foreground.is_active(),
+                "input and the focus differ"
+            );
+            assert!(
+                rig.runtime.rejoins.get() == rejoins || rig.foreground.is_active(),
+                "a rejoin asked for from behind"
+            );
+            // Whatever it is, it draws.
+            let _ = rig.view.model.screen();
+        }
+        rig.android(&HOME);
+        let ended = rig.ended();
+        let playing = rig.runtime.phase() == Some(PlaybackPhase::Playing)
+            && rig.view.model.stream_playing()
+            && rig.runtime.work.borrow().is_empty();
+        rig.settle();
+        rig.assert_quiet();
+        assert!(
+            !playing || rig.ended() == ended,
+            "leaving ended a session that played (round {round})"
+        );
+        rig.advance(rng.pick(&[0, 10_000, REJOIN_GRACE_MS + 1]));
+        rig.android(&FRONT);
+        rig.settle();
+        let (screen, life) = (rig.view.model.screen(), rig.life());
+        match rig.runtime.phase() {
+            Some(phase) => {
+                assert_eq!(
+                    (phase, life),
+                    (PlaybackPhase::Playing, State::Playing),
+                    "round {round}"
+                );
+                assert!(rig.view.awake.held() && rig.links.get() == 1);
+                rejoined += 1;
+            }
+            None => {
+                let card = matches!(&screen, Screen::Session(session) if session.failure.is_some());
+                assert!(
+                    card || matches!(screen, Screen::Frame(_)),
+                    "neither a card nor a page (round {round}, {life:?})"
+                );
+                assert!(!rig.view.awake.held() && rig.links.get() == 0);
+                expired += usize::from(life == State::RejoinExpired);
+                // The next round has a stream more often than not, playing or on its way.
+                if rng.below(4) > 0 && rig.launch() && rng.below(4) > 0 {
+                    rig.settle();
+                }
+            }
+        }
+        past.add(format!("-- round {round}: {life:?}"));
+    }
+    assert!(
+        rejoined > ROUNDS / 10 && expired > ROUNDS / 20,
+        "too tame: {rejoined} in play, {expired} expired"
+    );
+}

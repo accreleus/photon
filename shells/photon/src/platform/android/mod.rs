@@ -16,6 +16,9 @@
 //! - a video surface: a `SurfaceView` behind GPUI's window, and a display link on the display's
 //!   refreshes ([`Video`]). Unproven until its emulator walk has passed
 //!   (`android/tests/walk-video-surface.md`);
+//! - the activity's life ([`Foreground`], [`App`]): input stops without the focus; off screen frames
+//!   and timers stop, a session playing is left on the host for a return, and the wake hold is given
+//!   back, as on iOS. Type-checked and tested off the device only;
 //! - game input ([`Input`]): core's router, fed by touch and the on-screen pad (`model::touch`, as
 //!   on iOS), controllers ([`Gamepads`]), and a hardware keyboard and mouse while a session has them
 //!   captured. The activity reads them and the host offers each event before GPUI sees it ([`Raw`]).
@@ -103,6 +106,19 @@ pub use video::{
 /// What the host's debug-only video probe feeds and paints (`android/src/video_probe.rs`).
 #[cfg(all(feature = "fake-engine", debug_assertions))]
 pub use super::android_probe as probe;
+
+// --- the activity's life -------------------------------------------------------------------------
+
+pub use super::android_lifecycle::{App, Foreground, Leaving};
+
+/// Whether the app is on screen and in front, for the host and for what repeats here. GPUI's thread
+/// only.
+pub fn foreground() -> &'static Foreground {
+    thread_local! {
+        static FOREGROUND: &'static Foreground = Box::leak(Box::default());
+    }
+    FOREGROUND.with(|foreground| *foreground)
+}
 
 // --- device facts --------------------------------------------------------------------------------
 
