@@ -2,7 +2,7 @@
 //! iPhone's size and safe area: what a tap does with the software keyboard up (its height is the
 //! bottom safe area, `apple-mobile`'s host) and down; and the session HUD's touch toggle, pressed
 //! by the finger going down (`PointerPolicy::MouseDownStopPropagation`). And which taps the Android
-//! host's software keyboard follows (`android/src/taps.rs`), with the search palette open.
+//! host's software keyboard follows (`android/src/taps.rs`), also under a layer over the page.
 //!
 //! Needs `--features snapshots` (gpui's `test-support`). A plain `main`, one process per case, as
 //! `tests/keyboard.rs` does and for the same reasons.
@@ -20,10 +20,12 @@ use gpui::{
     IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     Platform as _, PlatformInput, Render, Window,
 };
+use photon::elements::Keyboard;
+use photon::screens::{self, Actions, AddServer, AddStep, Chrome, Focus, Screen, Ui};
+
+/// The Android host's own file: the test runs what the app runs.
 #[path = "../android/src/taps.rs"]
 mod taps;
-
-use photon::screens::{self, Actions, AddServer, AddStep, Chrome, Focus, Screen, Ui};
 
 const WIDTH: f32 = 402.0;
 const HEIGHT: f32 = 874.0;
@@ -519,42 +521,40 @@ fn a_touch_toggle_fires_on_the_press_and_keeps_it() {
     panic!("no probe pressed the Controls toggle");
 }
 
-/// The Android host's view, as far as its keyboard goes: the screen under `taps::watched`, and
-/// `taps::asks` in every frame. `asked` is each time the activity would be asked: a field, or none.
+/// The Android host's view, as far as its keyboard goes: the host's own `taps::Keyboards` and
+/// `taps::watched` around the screen. `asked` is each time the activity is asked: a keyboard, or
+/// none.
 struct AndroidKeyboard {
     screen: Screen,
     ui: Ui,
-    shown: Option<String>,
-    tapped: bool,
-    asked: Rc<RefCell<Vec<Option<String>>>>,
+    keyboards: taps::Keyboards,
+    asked: Rc<RefCell<Vec<Option<Keyboard>>>>,
 }
 
 impl Render for AndroidKeyboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let wanted = photon::view::focused_text_field(&self.screen, &self.ui.focus, window, cx);
-        let tapped = std::mem::take(&mut self.tapped);
-        if taps::asks(&self.shown, &wanted, tapped) {
-            self.shown = wanted.clone();
-            self.asked.borrow_mut().push(wanted);
-        }
-        let view = cx.entity().downgrade();
-        taps::watched(screens::render(&self.screen, &self.ui, cx), move |_, cx| {
-            let _ = view.update(cx, |view, cx| {
-                view.tapped = true;
-                cx.notify();
+        let asked = Rc::clone(&self.asked);
+        self.keyboards
+            .follow(&self.screen, &self.ui.focus, window, cx, |keyboard| {
+                asked.borrow_mut().push(keyboard);
             });
-        })
+        taps::watched(
+            screens::render(&self.screen, &self.ui, cx),
+            |view: &mut Self| &mut view.keyboards,
+            cx,
+        )
     }
 }
 
-/// Android: the person closes the keyboard with Back, which the app is not told, and taps the field
-/// that still has focus. Every such tap asks for the keyboard again, on a page's field and on the
-/// search palette's, whose scrim hides the page from the pointer.
-fn a_tap_on_the_focused_field_asks_android_for_the_keyboard() {
-    for (name, id) in [
-        ("library-search", photon::elements::LIBRARY_SEARCH),
-        ("library-palette", photon::elements::PALETTE_SEARCH),
-    ] {
+/// `AndroidKeyboard` in a phone's window.
+struct AndroidRig {
+    cx: HeadlessAppContext,
+    window: AnyWindowHandle,
+    asked: Rc<RefCell<Vec<Option<Keyboard>>>>,
+}
+
+impl AndroidRig {
+    fn new(screen: Screen) -> Self {
         gpui_ui_kit::input::clear_all_input_states();
         let platform = gpui_macos::MacPlatform::new(true);
         let text_system = platform.text_system();
@@ -564,12 +564,7 @@ fn a_tap_on_the_focused_field_asks_android_for_the_keyboard() {
             photon::theme::install(app);
             screens::bind_keys(app);
         });
-        let screen = photon::fixtures::all()
-            .into_iter()
-            .find(|fixture| fixture.name == name)
-            .unwrap_or_else(|| panic!("the {name} fixture"))
-            .screen;
-        let asked: Rc<RefCell<Vec<Option<String>>>> = Default::default();
+        let asked: Rc<RefCell<Vec<Option<Keyboard>>>> = Default::default();
         let log = Rc::clone(&asked);
         let window: AnyWindowHandle = cx
             .open_window(size(px(WIDTH), px(HEIGHT)), move |_, app: &mut App| {
@@ -591,70 +586,195 @@ fn a_tap_on_the_focused_field_asks_android_for_the_keyboard() {
                 app.new(|_| AndroidKeyboard {
                     screen,
                     ui,
-                    shown: None,
-                    tapped: false,
+                    keyboards: taps::Keyboards::default(),
                     asked: log,
                 })
             })
             .unwrap()
             .into();
-        let mut tap = |x: f32, y: f32| {
-            let position = point(px(x), px(y));
-            // As gpui-android sends one: the press and the release with no frame between.
-            cx.update_window(window, |_, window, app| {
-                window.dispatch_event(
-                    PlatformInput::MouseDown(MouseDownEvent {
-                        button: MouseButton::Left,
-                        position,
-                        modifiers: Modifiers::default(),
-                        click_count: 1,
-                        first_mouse: false,
-                    }),
-                    app,
-                );
-                window.dispatch_event(
-                    PlatformInput::MouseUp(MouseUpEvent {
-                        button: MouseButton::Left,
-                        position,
-                        modifiers: Modifiers::default(),
-                        click_count: 1,
-                    }),
-                    app,
-                );
-            })
-            .unwrap();
-            cx.run_until_parked();
-            cx.update_window(window, |_, window, app| {
+        let mut rig = Self { cx, window, asked };
+        rig.draw();
+        rig
+    }
+
+    fn draw(&mut self) {
+        self.cx.run_until_parked();
+        self.cx
+            .update_window(self.window, |_, window, app| {
                 let _ = window.draw(app);
             })
             .unwrap();
-        };
-        tap(0.0, 0.0);
-        let mut y = TOP;
-        while asked.borrow().is_empty() {
-            assert!(y < HEIGHT - HOME, "{name}: no tap reached the field");
-            tap(80.0, y);
-            y += 2.0;
+    }
+
+    fn send(&mut self, input: PlatformInput) {
+        self.cx
+            .update_window(self.window, |_, window, app| {
+                window.dispatch_event(input, app);
+            })
+            .unwrap();
+    }
+
+    /// A tap as gpui-android sends one: the press and the release with no frame between. Returns
+    /// what the activity was asked for because of it.
+    fn tap(&mut self, x: f32, y: f32) -> Vec<Option<Keyboard>> {
+        let before = self.asked.borrow().len();
+        let position = point(px(x), px(y));
+        self.send(PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }));
+        self.send(PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        }));
+        self.draw();
+        self.asked.borrow()[before..].to_vec()
+    }
+
+    /// Points over the whole window, close enough together to meet every control and gap.
+    fn points() -> impl Iterator<Item = (f32, f32)> {
+        (0..HEIGHT as u32 / 16).flat_map(|row| {
+            (0..WIDTH as u32 / 40).map(move |column| {
+                // Rows start at different columns, so the narrow gaps between columns are met too.
+                let x = column * 40 + 4 + (row % 4) * 9;
+                (x as f32, (row * 16 + 4) as f32)
+            })
+        })
+    }
+}
+
+fn fixture(name: &str) -> Screen {
+    photon::fixtures::all()
+        .into_iter()
+        .find(|fixture| fixture.name == name)
+        .unwrap_or_else(|| panic!("the {name} fixture"))
+        .screen
+}
+
+/// The Account page with a dialog that holds a text field, as renaming a device opens.
+fn dialog_with_a_field(id: &str) -> Screen {
+    let mut screen = fixture("account-signout-confirm");
+    let Screen::Frame(frame) = &mut screen else {
+        panic!("account-signout-confirm is a page");
+    };
+    let photon::screens::Page::Account(account) = &mut frame.page else {
+        panic!("account-signout-confirm is the Account page");
+    };
+    account.dialog.as_mut().expect("a dialog").field = Some(photon::model::account::Field {
+        id: id.to_owned(),
+        label: "Name".to_owned(),
+        placeholder: "Name".to_owned(),
+        text: String::new(),
+        secret: None,
+        enabled: true,
+        submit: None,
+    });
+    screen
+}
+
+/// Android: the person closes the keyboard with Back, which the app is not told. A tap on the field,
+/// which still has focus, asks for it again, every time; a tap anywhere else, or a scroll, never
+/// does. On a page's field, and on one in a layer that hides the page from the pointer: the search
+/// palette and a dialog.
+fn only_a_tap_on_its_field_asks_android_for_the_keyboard() {
+    for (name, screen, id, kind) in [
+        (
+            "a form",
+            fixture("add-server-empty"),
+            photon::elements::ADD_SERVER_ADDRESS,
+            Keyboard::Url,
+        ),
+        (
+            "the library's search",
+            fixture("library-search"),
+            photon::elements::LIBRARY_SEARCH,
+            Keyboard::Text,
+        ),
+        (
+            "the palette",
+            fixture("library-palette"),
+            photon::elements::PALETTE_SEARCH,
+            Keyboard::Text,
+        ),
+        (
+            "a dialog",
+            dialog_with_a_field("test.dialog.field"),
+            "test.dialog.field",
+            Keyboard::Text,
+        ),
+    ] {
+        let mut rig = AndroidRig::new(screen);
+        let field = rig
+            .cx
+            .debug_bounds(rig.window, id)
+            .unwrap()
+            .unwrap_or_else(|| panic!("{name}: the field is not drawn"));
+        let (x, y) = (f32::from(field.center().x), f32::from(field.center().y));
+        for again in 1..=3 {
+            assert_eq!(rig.tap(x, y), [Some(kind)], "{name}: tap {again}");
         }
-        // Inside the field's top edge, which the scan found.
-        let y = y + 6.0;
-        let field = Some(id.to_owned());
-        assert_eq!(*asked.borrow(), [field.clone()], "{name}: the first tap");
-        for again in 2..=3 {
-            tap(80.0, y);
+        // Beside it: with the field focused before each tap. Some leave its focus and ask nothing,
+        // some take it and ask for none.
+        let mut left = 0;
+        for (at_x, at_y) in AndroidRig::points() {
+            if field.contains(&point(px(at_x), px(at_y))) {
+                continue;
+            }
             assert_eq!(
-                *asked.borrow(),
-                vec![field.clone(); again],
-                "{name}: tap {again} on the focused field"
+                rig.tap(x, y),
+                [Some(kind)],
+                "{name}: before ({at_x}, {at_y})"
             );
+            let asked = rig.tap(at_x, at_y);
+            assert!(
+                asked.iter().all(Option::is_none),
+                "{name}: a tap at ({at_x}, {at_y}), beside the field, asked for the keyboard"
+            );
+            left += u32::from(asked.is_empty());
         }
+        // The case that went wrong: over a layer, a tap that nothing takes leaves the focus.
+        let layer = name == "the palette" || name == "a dialog";
+        assert_eq!(
+            left > 0,
+            layer,
+            "{name}: {left} taps left the field's focus"
+        );
+        rig.tap(x, y);
+        let before = rig.asked.borrow().len();
+        for delta in [-40.0, 40.0] {
+            rig.send(PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+                position: point(px(WIDTH / 2.0), px(HEIGHT / 2.0)),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(delta))),
+                modifiers: Modifiers::default(),
+                touch_phase: gpui::TouchPhase::Moved,
+            }));
+            rig.draw();
+        }
+        assert_eq!(rig.asked.borrow().len(), before, "{name}: a scroll");
+    }
+}
+
+/// Android: no tap in a session asks for the keyboard.
+fn no_tap_in_a_session_asks_android_for_the_keyboard() {
+    let mut rig = AndroidRig::new(fixture("hud-bar"));
+    for (x, y) in AndroidRig::points() {
+        assert!(rig.tap(x, y).is_empty(), "a tap at ({x}, {y})");
     }
 }
 
 const CASES: &[(&str, fn())] = &[
     (
-        "a_tap_on_the_focused_field_asks_android_for_the_keyboard",
-        a_tap_on_the_focused_field_asks_android_for_the_keyboard,
+        "only_a_tap_on_its_field_asks_android_for_the_keyboard",
+        only_a_tap_on_its_field_asks_android_for_the_keyboard,
+    ),
+    (
+        "no_tap_in_a_session_asks_android_for_the_keyboard",
+        no_tap_in_a_session_asks_android_for_the_keyboard,
     ),
     (
         "a_touch_toggle_fires_on_the_press_and_keeps_it",
