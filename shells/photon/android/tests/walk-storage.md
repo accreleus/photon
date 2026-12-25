@@ -78,9 +78,9 @@ grep -e 'sealed by the Android Keystore' -e 'no secret is kept' "$R/logcat.txt" 
 grep -e 'FATAL EXCEPTION' -e 'PANIC at' -e NoSuchMethodError -e ClassNotFoundException "$R/logcat.txt"      # 1.3
 ```
 
-"Unknown package" from the two uninstalls is fine. When `photon-build.sh` has `--fake-quasar` (#271), use
-it: it makes the same forward, and also lets a game be played, which this walk does not need. Without it the
-same build works, since a launch that names no seed uses the app's real storage. **Never pass
+"Unknown package" from the two uninstalls is fine. `photon-build.sh android --fake-quasar` does as well: it
+makes the same forward, and also lets a game be played, which this walk does not need. A launch that names
+no seed uses the app's real storage. **Never pass
 `photon.seed` in this walk:** a seed keeps its secrets in memory and proves nothing here.
 
 | # | Do | Expect | Record |
