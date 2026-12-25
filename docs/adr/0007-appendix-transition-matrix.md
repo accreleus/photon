@@ -370,6 +370,24 @@ Points the tables above left open, as slice 1 implements them.
 | P2.2, G2 | a `POST` that was never written (P0.5) or was refused with a typed retryable answer (P0.2) made no session: P1.1 sending it again is not a re-`POST` and does not spend the one. Each Play is its own launch: a Play that starts at `start_reconcile` may send one |
 | X12 | in M a wake mints at once only when no mint is in flight. One that is out keeps its 10 s request limit, after which M.16 asks again |
 
+As slice 2 implements C3 to C5, G5's `409` and D9 (`core/src/control_answer.rs`,
+`core/src/control/exchange.rs`).
+
+| Rule | Reading |
+|---|---|
+| D9 | the gate is set in `LaunchPolicy` alone and copied when the player is built. "The control transport's configuration" is the control client (the adapter over a transport), because the transports read no gate: they gained a second way to ask, `exchange`, beside `execute`, and nothing calls it while the gate is off |
+| C1, C4 | "not sent" is claimed only when the connection never came up (TCP, TLS, certificate, pin) or the request could not be built, and never after a followed redirect, whose first server had the request. In the browser a connection lost inside the body also reads as status 0, so there it is silence: a page cannot see the status that had arrived |
+| C3, `POST`, `2xx` | the session is all that is required. A missing or unreadable token or transport block is `LaunchCreated` with no token, and M mints; `LaunchUnknown` is for a `2xx` whose session cannot be read |
+| C3, `POST`, `429` | `LaunchRetryable`. `launch_outcome` has no opinion on it, and the contract lists `rate_limited` as retryable |
+| C3, `POST`, `5xx` | with no `error.code` it is a proxy's, whatever the number (500 and 503 as well as 502 and 504), and `LaunchUnknown`. With a code it is the control plane's: `launch_outcome` decides, and one it does not know (`internal`) is final |
+| G5, `409 home_in_use` | retryable when this client knows that the named holder is ending, whatever `reason` says, since the row may still read `running`; or when the server sends `Retry-After` and no `reason` (amendment 123: only a `stopping` holder gets one). The words are "The previous session is still shutting down." only when the holder was this device's own; otherwise the server's |
+| C3, `426` | `client_too_old`, or no code that can be read, is `UpdateRequired`. Any other code (amendment 125's `media_engine_too_old`, or an unknown one) is a refusal of that request alone: `LaunchFinal`, `Stateless`, `MintRetry` (which M.2 ends, a `4xx`) or `DiscoveryFailed` |
+| Q6 | a record whose id is not the one asked for is an unreadable answer about the one asked for: `Stateless`, so the poll beat goes on. It is not `Stale`, which would leave the poll waiting for its limit |
+| C5 | "after the first frame too" is the control client's while the old driver polls: with the gate on, a read that says nothing about the session is retryable, and the next good read withdraws its problem |
+| G2, amendment 120 | the capability is held with the token and the server it was read under. A login's answer does not carry it, so with the gate on one `GET /v1/me` follows a login |
+| D4, amendment 118 | the parsed record keeps "absent" apart from null; the machine gets one "no bound" for both |
+| CN-9, amendment 121 | absent, null or no object: unknown, and the follow keeps what it had. An object replaces it, also when it says that nobody is attached or that the server cannot tell |
+
 ## Grid
 
 Each cell names the one rule that matches the pair. A dot is the state's default.
