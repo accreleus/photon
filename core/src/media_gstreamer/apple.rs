@@ -228,8 +228,9 @@ pub(crate) fn runtime_probe() -> anyhow::Result<String> {
     attach_audio_branch(&pipeline, &source, &AudioProbe::default())?;
 
     Ok(format!(
-        "GStreamer {}: {} video, Opus audio, and the {} presentation tail are ready",
+        "{} (libnice {}): {} video, Opus audio, and the {} presentation tail are ready",
         gst::version_string(),
+        super::libnice_label(),
         codecs
             .iter()
             .map(|codec| codec.label())
