@@ -176,7 +176,7 @@ impl ThermalLevel {
 /// Decide whether the loop should pump a GPUI frame this iteration.
 ///
 /// All conditions must hold: the window is initialised (`init_done`) and the
-/// app is foregrounded (`active`), and at least one wake source fired:
+/// app is on screen (`shown`, with or without the focus), and at least one wake source fired:
 /// `force_frame` (first frame after poll), `event_woke` (an OS event arrived),
 /// `main_wake` (a main-thread task was dispatched), or `needs_pump`
 /// (momentum scroll / fling animation in progress, or a pending
@@ -186,13 +186,13 @@ impl ThermalLevel {
 #[allow(clippy::fn_params_excessive_bools)]
 pub fn should_pump_frame(
     init_done: bool,
-    active: bool,
+    shown: bool,
     force_frame: bool,
     event_woke: bool,
     main_wake: bool,
     needs_pump: bool,
 ) -> bool {
-    init_done && active && (force_frame || event_woke || main_wake || needs_pump)
+    init_done && shown && (force_frame || event_woke || main_wake || needs_pump)
 }
 
 /// Motion-event kind, independent of the NDK input types.
