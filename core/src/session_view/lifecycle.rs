@@ -106,10 +106,10 @@ pub enum State {
     /// The stream dropped and is being re-attached, within [`REJOIN_GRACE_MS`].
     Rejoining,
     /// The stream has not come back within [`REJOIN_GRACE_MS`] and the session is still live.
-    /// core takes no further step of its own by then (a re-attach it could not make is no
-    /// longer asked for; one it made waits for a frame), though a frame that does arrive still
-    /// plays it. It is the player's call now ([`StalledAction`]). The alert names End, the one
-    /// of the two a shell offers today.
+    /// core may still be asking for it (a re-attach is scheduled) or may have stopped (the
+    /// re-attach is parked, or the one it made waits for a frame); the alert's words say
+    /// which ([`rejoin_alert_while`]). Either way it is the player's call now
+    /// ([`StalledAction`]), and the alert names End, the one of the two a shell offers today.
     RejoinStalled,
     /// Another device took the session.
     TakenOver,
@@ -303,15 +303,36 @@ pub fn countdown(ms: u64) -> String {
 /// budget's bound ("up to"), and the session can end sooner (the server says the grace ran out).
 /// `media_alive`: only signaling dropped, the picture still moves.
 pub fn rejoin_alert(left_ms: u64, media_alive: bool) -> (String, String, String) {
+    rejoin_alert_while(left_ms, media_alive, false)
+}
+
+/// [`rejoin_alert`], told whether core is still making attempts (`still_trying`: a re-attach
+/// is scheduled). Past the grace the words follow what core is doing: while it still asks for
+/// the stream they say so, and only when it has stopped (a re-attach it could not make is
+/// parked, or one it made waits for a frame no further step of core's will fetch) do they say
+/// the stream is not coming back on its own.
+pub fn rejoin_alert_while(
+    left_ms: u64,
+    media_alive: bool,
+    still_trying: bool,
+) -> (String, String, String) {
     // Past the grace nothing counts down, and the alert says what the player can do instead of
-    // a time that has run out. What it says agrees with what core does by then: a re-attach it
-    // could not make has stopped being asked for, and one it did make waits for a frame that
-    // no further step of core's will fetch. So nothing here says core is still trying. Only
-    // what the player can do today: End session is in the session controls. Rejoining without
-    // ending ([`StalledAction::Rejoin`]) has no control on any form yet.
+    // a time that has run out. Only what the player can do today: End session is in the
+    // session controls. Rejoining without ending ([`StalledAction::Rejoin`]) has no control on
+    // any form yet.
     if rejoin_stalled(left_ms) && !media_alive {
+        let title = "The stream hasn't come back".to_owned();
+        if still_trying {
+            return (
+                title,
+                "Photon is still trying to bring it back. You can end the session and start it \
+                 again."
+                    .to_owned(),
+                "still trying".to_owned(),
+            );
+        }
         return (
-            "The stream hasn't come back".to_owned(),
+            title,
             "It isn't coming back on its own. End the session and start it again.".to_owned(),
             "stalled".to_owned(),
         );
@@ -487,10 +508,13 @@ pub struct Tracker {
     target_fps: Option<u32>,
     /// The stream has been rejoining since then, and whether its picture still moves.
     rejoin: Option<(u64, bool)>,
+    /// core has a re-attach scheduled for the rejoin in progress: it is still asking for the
+    /// stream. `false` once that is parked, or while an attach it made waits for a frame.
+    rejoin_trying: bool,
     /// It was rejoining when it was last seen (a failure then is a rejoin that ran out).
     was_rejoining: bool,
     /// What the rejoin alert said at the last look (its countdown and whether the picture moved).
-    shown: Option<(String, bool)>,
+    shown: Option<(String, bool, bool)>,
 }
 
 impl Tracker {
@@ -587,13 +611,15 @@ impl Tracker {
             let alive = session.background_media_active;
             let since = self.rejoin.map_or(now, |(since, _)| since);
             self.rejoin = Some((since, alive));
+            self.rejoin_trying = session.next_attempt_at_ms.is_some();
             self.was_rejoining = true;
         } else if !session.phase.is_terminal() {
             self.rejoin = None;
         }
+        let trying = self.rejoin_trying;
         let shown = self
             .rejoin
-            .map(|(since, alive)| (countdown(rejoin_left_ms(since, now)), alive));
+            .map(|(since, alive)| (countdown(rejoin_left_ms(since, now)), alive, trying));
         let changed = shown != self.shown;
         self.shown = shown;
         changed
@@ -609,6 +635,11 @@ impl Tracker {
     /// The rejoin in progress: since when (the model's clock), and whether the picture moves.
     pub fn rejoin(&self) -> Option<(u64, bool)> {
         self.rejoin
+    }
+
+    /// core still has a re-attach scheduled for the rejoin in progress.
+    pub fn rejoin_trying(&self) -> bool {
+        self.rejoin.is_some() && self.rejoin_trying
     }
 
     /// The session ended while it was being rejoined (its failure is a rejoin that ran out).
@@ -1153,7 +1184,11 @@ impl Life {
     /// `now_ms`; `None` otherwise.
     pub fn rejoin_alert(&self, now_ms: u64) -> Option<(String, String, String)> {
         let (since, alive) = self.tracker.rejoin()?;
-        Some(rejoin_alert(rejoin_left_ms(since, now_ms), alive))
+        Some(rejoin_alert_while(
+            rejoin_left_ms(since, now_ms),
+            alive,
+            self.tracker.rejoin_trying(),
+        ))
     }
 
     /// Derive the lifecycle's named state, subject session/app, rejoin countdown and summary.
