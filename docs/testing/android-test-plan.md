@@ -1,0 +1,100 @@
+# Android test plan
+
+What of Photon on Android ([ADR-0008](../adr/0008-android-client-route.md)) has been checked on the
+emulator with no real server, and what waits for one or for a device. "Seen" means on an arm64
+Android 15 phone emulator (API 35). No physical device has run any of this.
+
+## Set up
+
+The JDK, SDK, NDK and emulator are in [`shells/photon/android/README.md`](../../shells/photon/android/README.md);
+`scripts/build/photon-build.sh doctor android` says what is missing.
+
+```sh
+scripts/dev/fake-catalogue.sh --apps 50                     # one terminal: the fake server
+scripts/build/photon-build.sh android --fake-quasar         # another: build, forward, launch
+```
+
+The first prints a certificate fingerprint and the test account. The second forwards the emulator's
+`127.0.0.1:47443` to the server and prints the address to type. `fake-quasar` listens on this
+machine's loopback only, so without the forward the emulator cannot reach it. For the small
+fixture library instead, run `fake-quasar` itself on a port and set `PHOTON_FAKE_QUASAR_PORT`.
+
+`--fake-quasar` also sends the launch extra `photon.fake_engine` = `1`. **It is a debug-only test
+hook, never for a real server.** With it the app claims decoders it does not have, so that the fake
+engine is offered a Launch. The app logs
+`fake engine opted in: decoder claims are synthetic` when it is on, and only a debug build with the
+`fake-engine` feature contains it. The activity is exported, as a launcher's must be, so another app
+on the same device could send the extra to such a build.
+
+## Offline, on the emulator
+
+| Step | Expect | State |
+|---|---|---|
+| Start a new install | the Add a server form | seen |
+| Type `https://127.0.0.1:<port>`, Continue | the certificate review, with the fingerprint the server printed | seen |
+| Trust this certificate | the sign-in form | seen |
+| Sign in as the test account | Home, with "This sign-in will not be remembered" | seen |
+| Library | 14 apps for the fixtures, with covers; two pages are fetched | seen |
+| Open a title | its hero, logo and details | seen |
+| Play, launched with `--fake-quasar` | the loader, then a session: HUD, on-screen controls, no picture | seen |
+| End session | the title's page, with the session summary | seen |
+| Play, launched any other way | no Play button, "Streams cannot be played here yet" | seen |
+| Artwork cache | files under the app's `cache/` directory | seen |
+| Password field input type and accessibility | those of the platform's password field, with Gboard | seen |
+| Stop the app and start it again | sign-in for the last server; signing in is refused (below) | seen |
+| The toolkit's unit tests (below) | 120 pass, 10 known failures | seen |
+| Tablet, rotation, a catalogue of thousands, slow or failing artwork | as on iOS | not run |
+| Failure scenarios (`POST /__fake/scenario`) | as in the macOS `failures-offline` plan | not run |
+
+**Where the launch stops.** Create, poll and end go to the server over HTTPS. The fake engine then
+stands in for the media engine, which Android does not have yet (A5): it makes up its numbers, draws
+nothing and never opens the signalling WebSocket. `fake-quasar` serves no signalling either. So no
+WebSocket, WebRTC or WebTransport connection has been made on Android.
+
+**After a restart.** The server list is a file and is kept. The certificate the person trusted is in
+the vault, which is memory only until the Keystore slice (A3). A server with a self-signed
+certificate is therefore still listed but refused, before anything is sent to it: "no certificate is
+pinned for this server". To go on: Change server, Remove, and add it again. A server with a public
+certificate only asks for the password.
+
+## The vendored toolkit's unit tests
+
+`third_party/gpui_android`'s tests build only for Android. From `shells/photon`, with an emulator
+running and `ANDROID_HOME` set:
+
+```sh
+bin=$(echo "$ANDROID_HOME"/ndk/27.2.12479018/toolchains/llvm/prebuilt/*/bin)
+export CC_aarch64_linux_android="$bin/aarch64-linux-android28-clang"
+export CXX_aarch64_linux_android="$bin/aarch64-linux-android28-clang++"
+export AR_aarch64_linux_android="$bin/llvm-ar"
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+cargo +1.100.0 test --locked --target aarch64-linux-android -p gpui-android --lib --no-run
+adb push <the executable it names> /data/local/tmp/gpui_t
+adb shell /data/local/tmp/gpui_t
+```
+
+The ten failures are listed in [`PHOTON.md`](../../third_party/gpui_android/PHOTON.md), "Checking it".
+
+## Needs a real Quasar server
+
+- Signing in with a real account, with a public certificate and with a self-signed one.
+- The signalling WebSocket over TLS, with a pinned certificate.
+- WebRTC (ICE, DTLS, SRTP) and WebTransport, and everything of a stream after "Connecting".
+- The capability report: it is not sent while there is no device key (A3), and must claim only what
+  the device decodes (A5).
+- Dropping and rejoining the network during a session, and leaving the app during one (A6).
+- A large real library, and artwork over a real network.
+
+An emulator reaches a server on the local network; none of this has been tried.
+
+## Needs a physical device
+
+- Hardware decode: H.264, HEVC, 10-bit and AV1, and vendor decoder faults.
+- Latency and frame pacing against ADR-0008 §2's gate, at 60 and 120 Hz.
+- Audio output and its latency, Bluetooth audio, the microphone and its permission.
+- Controllers over USB and Bluetooth, several at once, and rumble.
+- A hardware keyboard and mouse, and touch with several fingers.
+- Android 9 (API 28), the oldest version the APK claims: its library now imports nothing newer, but
+  it has not been started there.
+- 16 KB pages, GPUs that lack Vulkan, display cutouts, heat and battery.
+- The input methods and password managers people use; only Gboard has been looked at.
