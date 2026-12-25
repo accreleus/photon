@@ -148,7 +148,8 @@ What makes (a) work in a `NativeActivity`, each a line that looks removable:
 For whoever writes the engine (`AndroidSurfaceTarget`'s documentation has the contract): take a `Lease`,
 connect the codec to its window, look at `is_current` between frames, stop the codec, then drop the lease.
 The UI thread waits up to 500 ms for that when a surface goes. Never `ANativeWindow_lock` a product
-surface: it stays connected to the CPU, and no codec can be put on it.
+surface: it stays connected to the CPU, and no codec can be put on it. Call no function newer than
+API 28 directly: a library that names a symbol Android 9 does not have does not load there.
 
 ### The probe
 
