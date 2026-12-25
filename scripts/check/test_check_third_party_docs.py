@@ -127,6 +127,8 @@ class CheckThirdPartyDocsTest(unittest.TestCase):
             ("(`src/{window,web/window}.rs`)", 0, ""),
             ("third_party/alpha/src/window.rs:12 and ./src/web/window.rs.", 0, ""),
             ("`web/window.rs`, src/window.rs", 0, ""),
+            ("`src/{window, web/window}.rs`", 0, ""),
+            ("`src/{window,\nweb/window}.rs`", 0, ""),
             ("`window.rs`", 1, both),  # two files end so
             ("the window module", 1, both),
             ("`my_window.rs`, `src/window.rs.orig`", 1, both),
@@ -134,6 +136,27 @@ class CheckThirdPartyDocsTest(unittest.TestCase):
             with self.subTest(record=record):
                 self.write("alpha/PHOTON.md", f"# alpha\n\n{record}\n")
                 self.check(code, expect=expect)
+
+    def test_a_name_without_a_slash_counts_in_backticks_only(self) -> None:
+        self.write("alpha/src/lib.rs", "// changed\n")
+        self.write("alpha/LICENSE-APACHE", "Changed text\n")
+        both = "does not name 2 changed file(s)"
+        for record, code, expect in (
+            ("Upstream serde lib.rs is fine. See the LICENSE-APACHE.", 1, both),
+            ("An `odd` lib.rs and LICENSE-APACHE `here`.", 1, both),
+            ("``` lib.rs", 1, both),
+            ("`lib.rs`, `LICENSE-APACHE`", 0, ""),
+            ("(`lib.rs` and\n`LICENSE-APACHE,\nthe text`)", 0, ""),
+        ):
+            with self.subTest(record=record):
+                self.write("alpha/PHOTON.md", f"# alpha\n\n{record}\n")
+                self.check(code, expect=expect)
+
+    def test_staged_change_with_the_working_copy_put_back_is_judged(self) -> None:
+        self.write("alpha/src/window.rs", "// staged\n")
+        self.git("add", "third_party/alpha/src/window.rs")
+        self.git("restore", "--worktree", "--source=HEAD", "third_party/alpha/src/window.rs")
+        self.check(1, expect="does not name 1 changed file(s): src/window.rs.")
 
     def test_uncommitted_changes_are_judged(self) -> None:
         self.write("alpha/src/window.rs", "// staged\n")
@@ -175,6 +198,37 @@ class CheckThirdPartyDocsTest(unittest.TestCase):
         out = self.check(1, expect="third_party/beta: missing non-empty PHOTON.md")
         self.assertIn("third_party/beta: missing non-empty LICENSE", out)
 
+    def test_renamed_crate_is_judged_against_the_crate_it_came_from(self) -> None:
+        third_party = self.repo / "third_party"
+        self.git("mv", "third_party/alpha", "third_party/beta")
+        self.check(0, expect="1 crate(s), 0 changed file(s)")
+        self.write("beta/src/window.rs", "// changed\n")
+        unrecorded = "third_party/beta (renamed from third_party/alpha): changed without updating"
+        out = self.check(1, expect=unrecorded)
+        self.assertIn("does not name 1 changed file(s): src/window.rs.", out)
+        self.commit()
+        self.check(1, expect=unrecorded)
+        # Another package name, and a deletion.
+        self.write("beta/Cargo.toml", '[package]\nname = "beta"\n')
+        self.git("rm", "-qf", "third_party/beta/src/window.rs")
+        self.write("beta/PHOTON.md", "# beta\n\nWas alpha.\n")
+        self.check(1, expect="does not name 2 changed file(s): Cargo.toml, src/window.rs.")
+        self.write("beta/PHOTON.md", "# beta\n\nWas alpha. `Cargo.toml`; `src/window.rs` is gone.\n")
+        self.check(0)
+        # Every file edited: the package name still says so. Moved without git.
+        self.git("reset", "-q", "--hard", self.base)
+        (third_party / "alpha").rename(third_party / "beta")
+        self.write("beta/Cargo.toml", '[package]\nname = "alpha"\nversion = "2.0.0"\n')
+        for path in ("beta/src/lib.rs", "beta/src/window.rs", "beta/PHOTON.md"):
+            self.write(path, "changed\n")
+        self.check(1, expect="does not name 3 changed file(s): Cargo.toml, src/lib.rs, src/window.rs.")
+
+    def test_unrelated_crate_in_place_of_a_removed_one_is_new(self) -> None:
+        self.git("rm", "-qr", "third_party/alpha")
+        self.add_crate("beta")  # the same licence text
+        self.commit()
+        self.check(0)
+
     def test_empty_record_and_broken_licence_link_fail(self) -> None:
         self.write("alpha/PHOTON.md", "\n")
         licence = self.repo / "third_party/alpha/LICENSE-APACHE"
@@ -209,10 +263,27 @@ class CheckThirdPartyDocsTest(unittest.TestCase):
         self.branch("origin/integration/0.6.9")
         self.commit()
         self.check(0)
-        expect = f"base {self.base} is the merge base with develop, the base given"
+        expect = f"base {self.base} is the merge base with origin/develop, the base given"
         self.check(1, "--base", "develop", expect=expect)
         self.check(1, expect=expect, THIRD_PARTY_BASE="develop")
         self.check(0, "--base", near, THIRD_PARTY_BASE="develop")
+
+    def test_remote_branch_wins_over_a_tag_or_local_branch(self) -> None:
+        self.write("alpha/src/lib.rs", "// unrecorded\n")
+        self.commit()
+        for name in ("develop", "origin/develop"):
+            self.git("tag", name)
+            self.git("branch", name)
+        for base in ("develop", "origin/develop"):
+            self.check(1, "--base", base, expect="merge base with origin/develop, the base given")
+        self.branch("origin/HEAD")
+        self.check(0, "--base", "HEAD", expect="merge base with HEAD,")
+
+    def test_base_on_another_remote_is_suggested(self) -> None:
+        self.branch("upstream/develop")
+        self.git("update-ref", "-d", "refs/remotes/origin/develop")
+        self.check(2, "--base", "develop", expect="but upstream/develop is: name it with its remote")
+        self.check(0, "--base", "upstream/develop")
 
     def test_base_that_moved_on_is_compared_at_the_merge_base(self) -> None:
         self.write("alpha/src/lib.rs", "// somebody else's change\n")
