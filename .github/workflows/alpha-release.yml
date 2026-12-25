@@ -322,6 +322,7 @@ jobs:
           SRC="$RUNNER_TEMP/Photon-$VERSION-linux-gstreamer-source"
           mkdir -p "$SRC"
           bash packaging/flatpak/photon-flatpak.sh sources "$SRC"
+          python3 scripts/release/gstreamer_linux_notices.py check "$SRC"
           cp packaging/flatpak/com.accreleus.Photon.yml docs/licenses/gstreamer-linux-runtime.tsv \
             docs/licenses/gstreamer-linux.md "$SRC/"
           tar -C "$RUNNER_TEMP" -cf "$SRC.tar" "$(basename "$SRC")"
