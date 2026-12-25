@@ -11,7 +11,8 @@
 //! (`photon::platform::android`), whose documentation lists what is not there yet. This file is
 //! the window host around it:
 //!
-//! - the app's private directories, named to the backend before anything opens storage;
+//! - the app's private directories and the Android Keystore ([`keystore`]), handed to the backend
+//!   before anything opens storage;
 //! - the bundled faces, compiled in ([`FACES`]): a package's files are not on a file system;
 //! - device facts: Android's version and the display;
 //! - the safe area: what the system's bars and the display's cutout cover, from the activity's
@@ -20,9 +21,9 @@
 //!   dismissed when none has focus;
 //! - controllers and touch reach the game only once the backend has game input.
 //!
-//! Not here yet (ADR-0008's A3 and A6): deep links, the system Back at the app's root, the
-//! accessibility settings, and what leaving the foreground does to a session (the model is told
-//! that the window stopped being active, but not that the app is in the background).
+//! Not here yet (ADR-0008's A6): the accessibility settings, and what leaving the foreground does to
+//! a session (the model is told that the window stopped being active, but not that the app is in the
+//! background).
 //!
 //! Debug builds with the `seed` feature read the launch intent's `photon.seed` extra
 //! (`am start … --es photon.seed library`): the model is then built over fixture capabilities and
@@ -41,6 +42,8 @@ compile_error!("the `seed` feature (fixture capabilities) is for debug builds on
 #[path = "../../apple-mobile/src/seed.rs"]
 mod seed;
 
+mod activity;
+mod keystore;
 mod taps;
 
 use std::borrow::Cow;
@@ -109,8 +112,10 @@ fn fake_engine_opted_in() -> bool {
 #[no_mangle]
 fn android_main(app: AndroidApp) {
     host::install_panic_hook();
-    name_directories(&app);
     host::init_platform(&app);
+    // After `init_platform`, which is what makes the activity reachable through JNI.
+    name_directories(&app);
+    platform::set_keystore(Arc::new(keystore::AndroidKeystore));
     let Some(shared) = host::shared_platform() else {
         photon::log_line!("photon-android: GPUI has no platform; nothing to run");
         return;
@@ -140,7 +145,8 @@ fn name_directories(app: &AndroidApp) {
     match app.internal_data_path() {
         Some(files) => {
             let cache = files.parent().unwrap_or(Path::new("/")).join("cache");
-            platform::set_directories(&files, &cache);
+            let no_backup = activity::no_backup_directory();
+            platform::set_directories(&files, &cache, no_backup.as_deref());
         }
         None => photon::log_line!("photon-android: the activity named no files directory"),
     }
