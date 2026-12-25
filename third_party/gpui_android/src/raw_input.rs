@@ -145,6 +145,17 @@ pub enum MouseStep {
     },
 }
 
+/// Where an event stands in its gesture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GesturePhase {
+    /// `ACTION_DOWN`.
+    Start,
+    /// `ACTION_UP` or `ACTION_CANCEL`.
+    End,
+    /// Anything else, a hover included.
+    Other,
+}
+
 /// The buttons a mouse can hold (`BUTTON_PRIMARY` to `BUTTON_FORWARD`); a stylus has others.
 const MOUSE_BUTTONS: u32 = 0b1_1111;
 
@@ -154,6 +165,8 @@ const MOUSE_BUTTONS: u32 = 0b1_1111;
 pub struct Mouse {
     buttons: u32,
     position: Option<(f32, f32)>,
+    /// A gesture no button makes is under way.
+    touching: bool,
 }
 
 impl Mouse {
@@ -165,6 +178,20 @@ impl Mouse {
     /// The buttons it holds (`MotionEvent.BUTTON_*`).
     pub fn buttons(&self) -> u32 {
         self.buttons
+    }
+
+    /// Whether an event of a mouse's source is a touch: it belongs to a gesture that began with no
+    /// button down, as a touchpad's two-finger scroll does and `adb shell input mouse tap`. A
+    /// mouse's own press always says its button.
+    pub fn touches(&mut self, phase: GesturePhase, buttons: u32) -> bool {
+        match phase {
+            GesturePhase::Start => {
+                self.touching = buttons & MOUSE_BUTTONS == 0;
+                self.touching
+            }
+            GesturePhase::End => std::mem::take(&mut self.touching),
+            GesturePhase::Other => self.touching,
+        }
     }
 
     /// What `sample` did, in order: the motion, then the buttons, then the wheel.
@@ -234,10 +261,16 @@ pub enum RawInput {
         device: i32,
         axes: [(i32, f32); PAD_AXES.len()],
     },
+    /// Android took a controller's motion away (`ACTION_CANCEL`, as the window loses the focus).
+    /// The event still carries where the sticks were.
+    PadCancel(i32),
     Key {
         device: i32,
         source: u32,
         code: i32,
+        /// `getScanCode()`: the key's place on the keyboard, Linux's own code for it, whatever
+        /// the layout makes of it. 0 for a key no hardware sent.
+        scan: i32,
         pressed: bool,
         repeat: bool,
         meta: i32,
@@ -245,6 +278,16 @@ pub enum RawInput {
     Mouse(MouseStep),
     /// The window has the pointer capture, or lost it.
     PointerCapture(bool),
+}
+
+/// A controller's motion event. Cancelled, its `axes` are where the sticks last were, not where
+/// they are, and are left out.
+pub fn pad_input(device: i32, cancelled: bool, axes: [(i32, f32); PAD_AXES.len()]) -> RawInput {
+    if cancelled {
+        RawInput::PadCancel(device)
+    } else {
+        RawInput::PadMotion { device, axes }
+    }
 }
 
 /// Takes raw input before GPUI. `true`: taken, and GPUI does not see it.
@@ -417,6 +460,35 @@ mod tests {
             mouse.steps(sample(MouseAction::Cancel, 0.0, 0.0, 2 | 16)),
             [button(2, false), button(16, false)]
         );
+    }
+
+    #[test]
+    fn a_cancelled_motion_says_nothing_of_the_sticks() {
+        let axes = PAD_AXES.map(|axis| (axis, 1.0));
+        assert_eq!(pad_input(3, true, axes), RawInput::PadCancel(3));
+        assert_eq!(
+            pad_input(3, false, axes),
+            RawInput::PadMotion { device: 3, axes }
+        );
+    }
+
+    /// A touchpad's scroll and `input mouse tap`: DOWN, moves and UP with no button. The hover
+    /// before and after is a mouse's.
+    #[test]
+    fn a_gesture_without_a_button_is_a_touch() {
+        use GesturePhase::{End, Other, Start};
+        let mut mouse = Mouse::default();
+        let gesture = |mouse: &mut Mouse, buttons| {
+            [Other, Start, Other, End, Other].map(|phase| mouse.touches(phase, buttons))
+        };
+        assert_eq!(gesture(&mut mouse, 0), [false, true, true, true, false]);
+        assert_eq!(gesture(&mut mouse, 1), [false; 5]);
+        // A button that goes down in the middle does not make it another gesture.
+        assert!(mouse.touches(Start, 0));
+        assert!(mouse.touches(Other, 1));
+        // One that never ended leaves nothing behind.
+        assert!(!mouse.touches(Start, 2));
+        assert!(!mouse.touches(Other, 2));
     }
 
     /// A captured mouse's button event repeats the delta of the move beside it.
