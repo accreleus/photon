@@ -7,8 +7,16 @@ name: photon-portable
 # (scripts/check/check-photon-portable.sh); this job proves it on Linux itself.
 #
 # Manual-only while the repository is private (see ci.yml): start it from the Actions tab.
+#
+# With the `flatpak` input it also builds the Linux package, checks which GStreamer it loads and prints
+# its size: gh workflow run photon-portable.yml --ref <branch> -f flatpak=true
 on:
   workflow_dispatch:
+    inputs:
+      flatpak:
+        description: Also build the Flatpak, check its GStreamer and print its size (about an hour)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -49,3 +57,60 @@ jobs:
         run: cargo clippy --locked --no-default-features --features platform-stub,fixtures,automation --lib --bins -- -D warnings
       - name: library tests (stub platform)
         run: cargo test --locked --no-default-features --features platform-stub,fixtures --lib
+
+  flatpak:
+    name: Flatpak (build, bundled GStreamer, size)
+    if: inputs.flatpak
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      # As in alpha-release.yml.
+      CARGO_ABOUT_VERSION: 0.9.3
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - name: The manifest and the licence table pin the same sources
+        run: scripts/release/check-flatpak-runtime.sh
+      - name: Free disk space (the SDK and a release GPUI build need ~25 GB)
+        run: |
+          echo "PHOTON_FLATPAK_DIR=$RUNNER_TEMP/photon-flatpak" >> "$GITHUB_ENV"
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Install Flatpak, the builder and the freedesktop 26.08 SDK
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak dbus
+          # Ubuntu 24.04 restricts the user namespaces flatpak-builder's sandbox needs.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub org.flatpak.Builder \
+            org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08 \
+            org.freedesktop.Sdk.Extension.rust-stable//26.08
+          for ref in org.freedesktop.Platform//26.08 org.freedesktop.Sdk.Extension.rust-stable//26.08; do
+            flatpak info --user "$ref" | grep -E '^ *(ID|Version|Commit):'
+          done
+      - name: Install the pinned Rust toolchain (host, for cargo-about)
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable branch, pinned 2026-07-15
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Gather licence notices
+        run: |
+          set -euo pipefail
+          cargo install cargo-about --locked --features cli --version "$CARGO_ABOUT_VERSION"
+          bash packaging/flatpak/photon-flatpak.sh notices
+      - name: Build the Flatpak
+        run: dbus-run-session -- bash packaging/flatpak/photon-flatpak.sh build
+      - name: The build has the recorded plugins and licences
+        run: scripts/release/check-flatpak-runtime.sh "$PHOTON_FLATPAK_DIR/build/files"
+      - name: Bundle, and size
+        run: |
+          set -euo pipefail
+          bash packaging/flatpak/photon-flatpak.sh bundle
+          bash packaging/flatpak/photon-flatpak.sh size | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: The sandbox loads only the bundled GStreamer
+        run: |
+          set -euo pipefail
+          bash packaging/flatpak/photon-flatpak.sh install
+          dbus-run-session -- bash packaging/flatpak/photon-flatpak.sh runtime
