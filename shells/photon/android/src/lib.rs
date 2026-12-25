@@ -20,7 +20,8 @@
 //! - the software keyboard: raised for the focused text field, of the kind it asks for, and
 //!   dismissed when none has focus;
 //! - `photon://` links, the one that starts the app and any that comes later ([`links`]);
-//! - the system's Back: Escape to the screens; one step back in the app where no control used it
+//! - the system's Back: Escape to the screens; one step back in the app from a text field
+//!   (`photon::view::install_system_back`) and where no control used it
 //!   (`photon::view::UnclaimedEscape`); and where nothing in the app is left to go back to, out of
 //!   the app, which keeps running ([`activity::leave`]);
 //! - the display kept on while a stream plays (`FLAG_KEEP_SCREEN_ON`);
@@ -76,7 +77,7 @@ use photon::model::{AppModel, Lifecycle, Platform};
 use photon::platform::android as platform;
 use photon::screens::{self, Chrome, Focus, Screen, Ui};
 use photon::theme::len;
-use photon::view::{self, GpuiHost, ModelView, UnclaimedEscape};
+use photon::view::{self, GpuiHost, ModelView, SystemBack, UnclaimedEscape};
 use quasar_client_core::capability::{DisplayInfo, OsInfo};
 
 /// The bundled faces (`design::tokens::FONT_FILES`), which `theme::load_fonts` reads from files
@@ -262,7 +263,7 @@ struct AndroidView {
     /// The system's Back where no control on screen used it: one step back in the app.
     _unclaimed_escape: Subscription,
     _keys_without_focus: Subscription,
-    /// The system's Back where it leaves the app.
+    /// The system's Back where it leaves the app, and in a text field.
     _back: Subscription,
     /// Opens each `photon://` link as it arrives.
     _links: Task<()>,
@@ -454,23 +455,16 @@ fn keep_screen_on(app: &AndroidApp, on: bool) {
     app.set_window_flags(set, clear);
 }
 
-/// The system's Back, which reaches GPUI as Escape (a keyboard's Escape is Back on Android too),
-/// before anything on screen sees it: where the app has nothing left to go back to
-/// (`AppModel::back_leaves_app`: never in a session, nor with anything open) it leaves the app.
+/// The system's Back, which reaches GPUI as Escape, before anything on screen sees it: out of the
+/// app where nothing in it is left to go back to, and one step back from a focused text field
+/// (`view::install_system_back`). The keyboard takes the Back that hides it, so one that gets here
+/// is never for the keyboard.
 fn leave_on_back(cx: &mut Context<AndroidView>) -> Subscription {
-    let view = cx.weak_entity();
-    cx.intercept_keystrokes(move |event, _, cx| {
-        if event.keystroke.key != "escape" || event.keystroke.modifiers.modified() {
-            return;
-        }
-        if matches!(
-            view.update(cx, |view, _| view.model.back_leaves_app()),
-            Ok(true)
-        ) {
-            cx.stop_propagation();
-            activity::leave();
-        }
-    })
+    let pressed = || {
+        let back = gpui_android::event_stages::back_press()?;
+        Some(SystemBack { held: back.held })
+    };
+    view::install_system_back(pressed, activity::leave, cx)
 }
 
 /// Open `first`, then every `photon://` link that arrives while the app runs.

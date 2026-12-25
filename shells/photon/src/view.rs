@@ -347,7 +347,7 @@ fn covered(frame: &crate::screens::Frame) -> bool {
 /// frame binds (an arrow, a shortcut) does the same and then goes on from there. In a session's menu
 /// and on its loader or card the first control stands for it, and for the session's chords the picture
 /// ([`crate::screens::Keys`]). On a form, Tab goes to its first control. Every other key stays unused,
-/// also with a modifier: it may be the system's. Escape has its own rule ([`install_palette_escape`]),
+/// also with a modifier: it may be the system's. Escape has its own rule ([`install_unclaimed_escape`]),
 /// but for the picture: an iPad's Escape opens the session's menu.
 #[must_use = "it lives as long as this subscription: keep it on the view"]
 pub fn install_keys_without_focus<V: ModelView>(
@@ -445,6 +445,72 @@ pub fn install_keys_without_focus<V: ModelView>(
                 window.dispatch_keystroke(keystroke, cx);
             });
         }
+    })
+}
+
+/// A press of a system's own Back, which reaches GPUI as the same key as a keyboard's Escape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SystemBack {
+    /// A repeat of a Back that is held down, not a press of its own.
+    pub held: bool,
+}
+
+/// Escape before anything on screen sees it, for a host whose system has a Back that arrives as
+/// Escape. `pressed` says, while a key is dispatched, whether it is that Back; `leave` takes the
+/// person out of the app. In order:
+///
+/// 1. A Back held down does nothing more: one press is one step, and never on out of the app.
+/// 2. Where nothing in the app is left to go back to ([`AppModel::back_leaves_app`]: never in a
+///    session, nor with anything open), either key leaves the app.
+/// 3. A Back while a text field has focus is the model's one step back
+///    ([`AppModel::unclaimed_escape`]), and never the field's own Escape, which clears a search or
+///    keeps the key for the field. The field lets go of the focus; where the step leads to another
+///    screen, the model says what gets it. The text is left as it is.
+/// 4. Anything else goes on as Escape: to the focused control's own binding, a dialog's Cancel
+///    say, or to [`install_unclaimed_escape`], which such a host has too.
+///
+/// A keyboard's Escape in a field keeps its meaning there. It is an interceptor, so what it takes
+/// reaches no binding and no observer, and one press is never two steps. For a host with one
+/// window: it hears the keys of every window.
+#[must_use = "Back is heard as long as this subscription lives: keep it on the view"]
+pub fn install_system_back<V: ModelView>(
+    pressed: impl Fn() -> Option<SystemBack> + 'static,
+    leave: impl Fn() + 'static,
+    cx: &mut Context<V>,
+) -> Subscription {
+    let view = cx.weak_entity();
+    cx.intercept_keystrokes(move |event, window, cx| {
+        if event.keystroke.key != "escape" || event.keystroke.modifiers.modified() {
+            return;
+        }
+        let Some(view) = view.upgrade() else {
+            return;
+        };
+        let back = pressed();
+        if back.is_some_and(|back| back.held) {
+            cx.stop_propagation();
+            return;
+        }
+        if view.update(cx, |view, _| view.model().back_leaves_app()) {
+            cx.stop_propagation();
+            leave();
+            return;
+        }
+        if back.is_none() {
+            return;
+        }
+        let (screen, focus) =
+            view.update(cx, |view, _| (view.model().screen(), view.focus().cloned()));
+        let in_a_field = focus.is_some_and(|focus| text_field_focused(&screen, &focus, window, cx));
+        if !in_a_field {
+            return;
+        }
+        cx.stop_propagation();
+        window.blur(cx);
+        view.update(cx, |view, cx| {
+            view.model().unclaimed_escape();
+            cx.notify();
+        });
     })
 }
 
