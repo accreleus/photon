@@ -167,22 +167,69 @@ pub struct Key {
     pub unicode: u32,
 }
 
+// `android.view.KeyEvent`.
+const KEYCODE_ENTER: i32 = 66;
+const KEYCODE_DEL: i32 = 67;
+const KEYCODE_FORWARD_DEL: i32 = 112;
+const META_ALT_ON: i32 = 0x02;
+const META_ALT_LEFT_ON: i32 = 0x10;
+const META_ALT_RIGHT_ON: i32 = 0x20;
+const META_CTRL_ON: i32 = 0x1000;
+const META_META_ON: i32 = 0x1_0000;
+
+impl Key {
+    /// The character it types into a text field. None for Enter, Tab and the
+    /// other keys whose character is a control character, and none with Ctrl,
+    /// Alt or Meta held, unless Alt is AltGr. GPUI gives a field such a key
+    /// before the key bindings, and any other key to the bindings first.
+    pub fn character(self) -> Option<char> {
+        let alt = self.meta & META_ALT_ON != 0 && !self.has_alt_gr();
+        if alt || self.meta & (META_CTRL_ON | META_META_ON) != 0 {
+            return None;
+        }
+        self.printable()
+    }
+
+    fn printable(self) -> Option<char> {
+        char::from_u32(self.unicode).filter(|character| !character.is_control())
+    }
+
+    /// Whether the Alt that is held is the right one and chose the character,
+    /// as on a German layout with E for the euro sign. That Alt is spent: the
+    /// keystroke is the character's, without it, as on Linux.
+    pub fn has_alt_gr(self) -> bool {
+        const OTHERS: i32 = META_ALT_LEFT_ON | META_CTRL_ON | META_META_ON;
+        self.meta & (META_ALT_RIGHT_ON | OTHERS) == META_ALT_RIGHT_ON && self.printable().is_some()
+    }
+
+    /// `Keystroke::key_char` for a key named `name`. A key that came without its
+    /// character types its name, if that is one.
+    pub fn key_char(self, name: &str) -> Option<String> {
+        const HELD: i32 = META_ALT_ON | META_CTRL_ON | META_META_ON;
+        if self.unicode != 0 || self.meta & HELD != 0 {
+            return self.character().map(String::from);
+        }
+        let shift = self.meta & 0x01 != 0;
+        match name {
+            "space" => Some(" ".to_owned()),
+            _ if name.chars().count() != 1 => None,
+            _ if shift => Some(name.to_uppercase()),
+            _ => Some(name.to_owned()),
+        }
+    }
+}
+
 /// What a key event sent through an `InputConnection` is to a text field.
 /// Nothing for the release of a key whose press was an edit.
 pub fn key_request(key: Key) -> Option<Request> {
-    const KEYCODE_DEL: i32 = 67;
-    const KEYCODE_FORWARD_DEL: i32 = 112;
-    const META_ALT_CTRL_META: i32 = 0x02 | 0x1000 | 0x1_0000;
+    let held = key.meta & (META_ALT_ON | META_CTRL_ON | META_META_ON) != 0;
     let edit = match key.code {
-        _ if key.meta & META_ALT_CTRL_META != 0 => None,
-        KEYCODE_DEL => Some(Request::DeleteKey { forward: false }),
-        KEYCODE_FORWARD_DEL => Some(Request::DeleteKey { forward: true }),
-        _ => char::from_u32(key.unicode)
-            .filter(|character| !character.is_control())
-            .map(|character| Request::Commit {
-                text: character.to_string(),
-                cursor: 1,
-            }),
+        KEYCODE_DEL if !held => Some(Request::DeleteKey { forward: false }),
+        KEYCODE_FORWARD_DEL if !held => Some(Request::DeleteKey { forward: true }),
+        _ => key.character().map(|character| Request::Commit {
+            text: character.to_string(),
+            cursor: 1,
+        }),
     };
     match edit {
         Some(edit) => key.down.then_some(edit),
@@ -196,7 +243,17 @@ pub enum Query {
     BeforeCursor(i32),
     AfterCursor(i32),
     Selected,
-    All,
+}
+
+/// The text around the selection, and the selection in it, from one moment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Surrounding {
+    pub text: String,
+    /// The selection, from the start of `text`.
+    pub start: i32,
+    pub end: i32,
+    /// Where `text` starts in the view.
+    pub offset: i32,
 }
 
 /// A range relative to the end of the field's selection.
@@ -360,6 +417,13 @@ pub enum Outcome {
     Queued,
 }
 
+/// A new input connection: its number, and what `EditorInfo` says of its field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Opened {
+    pub connection: i64,
+    pub options: EditorOptions,
+}
+
 /// The one input connection a window has: the input method's view of the
 /// focused field, and the edits that have not reached the field yet.
 ///
@@ -476,8 +540,8 @@ impl<F: Copy + PartialEq> TextInput<F> {
 
     /// Open a connection to the focused field, in place of the one before.
     /// Nothing without a field.
-    pub fn open(&mut self) -> Option<i64> {
-        self.keyboard?;
+    pub fn open(&mut self) -> Option<Opened> {
+        let options = editor_options(self.keyboard?);
         self.clear_view();
         // The same field, for all this knows: what was typed stays typed.
         if std::mem::take(&mut self.unfinished) {
@@ -487,7 +551,10 @@ impl<F: Copy + PartialEq> TextInput<F> {
         self.live = true;
         self.blind = false;
         self.restart = false;
-        Some(self.opened)
+        Some(Opened {
+            connection: self.opened,
+            options,
+        })
     }
 
     fn push(&mut self, event: ImeEvent) {
@@ -592,20 +659,30 @@ impl<F: Copy + PartialEq> TextInput<F> {
         }
     }
 
-    /// What `EditorInfo` says of the focused field, if there is one.
-    pub fn editor_options(&self) -> Option<EditorOptions> {
-        self.keyboard.map(editor_options)
-    }
-
     /// Whether requests from `connection` are taken.
     pub fn is_open(&self, connection: i64) -> bool {
         self.live && connection == self.opened
     }
 
-    /// The selection's start and end, for the open connection.
-    pub fn selection(&self, connection: i64) -> Option<(usize, usize)> {
-        self.is_open(connection)
-            .then_some((self.selection.start, self.selection.end))
+    /// The selection with up to `before` units in front of it and `after` behind.
+    /// Nothing for a connection that is not open, or for lengths below zero.
+    pub fn surrounding(&self, connection: i64, before: i32, after: i32) -> Option<Surrounding> {
+        if before < 0 || after < 0 {
+            return None;
+        }
+        let front = self.query(connection, Query::BeforeCursor(before))?;
+        let selected = self.query(connection, Query::Selected)?;
+        let behind = self.query(connection, Query::AfterCursor(after))?;
+        let units = |text: &str| i32::try_from(text.encode_utf16().count()).ok();
+        let start = units(&front)?;
+        Some(Surrounding {
+            start,
+            end: start.checked_add(units(&selected)?)?,
+            offset: i32::try_from(self.selection.start)
+                .ok()?
+                .checked_sub(start)?,
+            text: front + &selected + &behind,
+        })
     }
 
     /// The answer to a query from the open connection. A password field's holds
@@ -626,7 +703,6 @@ impl<F: Copy + PartialEq> TextInput<F> {
                 start..self.char_start(end)
             }
             Query::Selected => self.selection.clone(),
-            Query::All => 0..self.view.len(),
         };
         let range = range.start.min(range.end)..range.end;
         Some(String::from_utf16_lossy(&self.view[range]))
@@ -638,7 +714,11 @@ impl<F: Copy + PartialEq> TextInput<F> {
             return Outcome::Refused;
         }
         let queued = self.queue.len();
-        if self.blind {
+        // Told of no action and no lines, some input methods commit this for
+        // their Enter key.
+        if matches!(&request, Request::Commit { text, .. } if text == "\n") {
+            self.enter();
+        } else if self.blind {
             self.request_blind(request);
         } else {
             self.request_seeing(request);
@@ -647,6 +727,21 @@ impl<F: Copy + PartialEq> TextInput<F> {
             Outcome::Queued
         } else {
             Outcome::Unchanged
+        }
+    }
+
+    /// Enter pressed and let go. What was being composed stays.
+    fn enter(&mut self) {
+        if self.composing.take().is_some() || std::mem::take(&mut self.unfinished) {
+            self.push(ImeEvent::FinishComposing);
+        }
+        for down in [true, false] {
+            self.push(ImeEvent::Key(Key {
+                code: KEYCODE_ENTER,
+                down,
+                meta: 0,
+                unicode: u32::from('\n'),
+            }));
         }
     }
 
@@ -1328,7 +1423,7 @@ mod tests {
         }
 
         fn reopen(&mut self) {
-            self.connection = self.input.open().expect("a field has focus");
+            self.connection = self.input.open().expect("a field has focus").connection;
         }
 
         /// Give field `id` focus, and draw it.
@@ -1387,18 +1482,22 @@ mod tests {
                 .expect("the connection is open")
         }
 
+        fn all(&self) -> String {
+            let all = self.input.surrounding(self.connection, i32::MAX, i32::MAX);
+            all.expect("the connection is open").text
+        }
+
         /// The view is what the field holds, and so is its selection.
         fn agrees(&self) {
-            assert_eq!(self.query(Query::All), self.field.text());
+            assert_eq!(self.all(), self.field.text());
             assert_eq!(self.input.selection, self.field.selection);
         }
     }
 
-    const QUERIES: [Query; 4] = [
+    const QUERIES: [Query; 3] = [
         Query::BeforeCursor(100),
         Query::AfterCursor(100),
         Query::Selected,
-        Query::All,
     ];
 
     // --- what the input method gets back ----------------------------------
@@ -1419,7 +1518,7 @@ mod tests {
             );
         }
         // As long as the text is, so positions agree.
-        assert_eq!(session.query(Query::All).encode_utf16().count(), 9);
+        assert_eq!(session.all().encode_utf16().count(), 9);
         let kept = String::from_utf16(&session.input.view).unwrap();
         assert!(
             !kept.contains(|c: char| c.is_ascii()),
@@ -1456,7 +1555,8 @@ mod tests {
             session.commit("night");
             session.ask(Request::Select { start: 1, end: 3 });
             let answers = QUERIES.map(|query| session.query(query));
-            assert_eq!(answers, ["n", "ht", "ig", "night"]);
+            assert_eq!(answers, ["n", "ht", "ig"]);
+            assert_eq!(session.all(), "night");
         }
     }
 
@@ -1504,7 +1604,7 @@ mod tests {
                 assert_eq!(session.input.query(old, query), None);
                 assert_eq!(session.query(query), "");
             }
-            assert_eq!(session.input.selection(old), None);
+            assert_eq!(session.input.surrounding(old, 9, 9), None);
             session.commit("x");
             assert_eq!(session.field.text(), "x");
             assert_eq!(session.others[0].1.text(), "");
@@ -1697,7 +1797,7 @@ mod tests {
             assert_eq!(session.field.text(), after);
             session.reopen();
             session.commit("y");
-            assert_eq!(session.query(Query::All), "y");
+            assert_eq!(session.all(), "y");
         }
     }
 
@@ -1738,23 +1838,160 @@ mod tests {
     }
 
     #[test]
-    fn a_connection_says_what_the_focused_field_is() {
+    fn a_connection_comes_with_its_own_fields_options() {
         let mut input = TextInput::<u32>::new();
         assert_eq!(input.open(), None, "no field yet");
-        assert_eq!(input.editor_options(), None);
-        input.focus(Some(KeyboardType::EmailAddress));
-        assert!(input.open().is_some());
-        input.focus(Some(KeyboardType::Password));
-        let opened = input.open().unwrap();
-        let password = Some(editor_options(KeyboardType::Password));
-        assert_eq!(input.editor_options(), password);
-        input.suspend();
-        let back = input.open().expect("the field still has focus");
-        assert_eq!(input.editor_options(), password);
-        assert_ne!(back, opened);
+        let mut before = 0;
+        for keyboard in [
+            KeyboardType::EmailAddress,
+            KeyboardType::Password,
+            KeyboardType::Default,
+        ] {
+            input.focus(Some(keyboard));
+            let opened = input.open().unwrap();
+            assert_eq!(opened.options, editor_options(keyboard));
+            input.suspend();
+            let back = input.open().expect("the field still has focus");
+            assert_eq!(back.options, opened.options);
+            assert!(before < opened.connection && opened.connection < back.connection);
+            before = back.connection;
+        }
         input.focus(None);
         assert_eq!(input.open(), None);
-        assert_eq!(input.editor_options(), None);
+    }
+
+    #[test]
+    fn the_text_around_the_cursor_is_of_one_moment() {
+        let mut session = Session::new();
+        session.commit("a\u{1f511}night");
+        session.ask(Request::Select { start: 4, end: 6 });
+        let around = |session: &Session, before, after| {
+            session.input.surrounding(session.connection, before, after)
+        };
+        assert_eq!(
+            around(&session, 1, 1),
+            Some(Surrounding {
+                text: "nigh".to_owned(),
+                start: 1,
+                end: 3,
+                offset: 3,
+            })
+        );
+        // Not half of the key: the offset is that of the text that is given.
+        assert_eq!(around(&session, 2, 0).unwrap().offset, 3);
+        let all = around(&session, i32::MAX, i32::MAX).unwrap();
+        assert_eq!((all.offset, all.start, all.end), (0, 4, 6));
+        assert_eq!(all.text, "a\u{1f511}night");
+        for (before, after) in [(-1, 1), (1, -1), (i32::MIN, i32::MIN)] {
+            assert_eq!(around(&session, before, after), None);
+        }
+        // Whatever the lengths, the parts agree with each other.
+        for before in 0..9 {
+            for after in 0..9 {
+                let Some(around) = around(&session, before, after) else {
+                    panic!("the connection is open")
+                };
+                let units = i32::try_from(around.text.encode_utf16().count()).unwrap();
+                assert!(0 <= around.start && around.start <= around.end);
+                assert!(around.end <= units && around.offset >= 0);
+                assert_eq!(around.offset + around.start, 4);
+            }
+        }
+        // The connection ends.
+        session.input.focus(Some(KeyboardType::Password));
+        session.reopen();
+        let new = session.connection;
+        session.connection -= 1;
+        assert_eq!(around(&session, 9, 9), None);
+        session.connection = new;
+        assert_eq!(around(&session, 9, 9).unwrap().text, "");
+        session.input.suspend();
+        assert_eq!(around(&session, 9, 9), None);
+    }
+
+    // --- what a key types --------------------------------------------------
+
+    fn press(code: i32, meta: i32, unicode: char) -> Key {
+        Key {
+            code,
+            down: true,
+            meta,
+            unicode: u32::from(unicode),
+        }
+    }
+
+    #[test]
+    fn only_a_printable_character_comes_before_the_key_bindings() {
+        for (key, name, character) in [
+            (press(66, 0, '\n'), "enter", None),
+            (press(160, 0, '\n'), "enter", None),
+            (press(61, 0, '\t'), "tab", None),
+            (press(61, 0x41, '\t'), "tab", None),
+            (press(111, 0, '\u{1b}'), "escape", None),
+            (press(67, 0, '\u{8}'), "backspace", None),
+            (press(112, 0, '\u{7f}'), "delete", None),
+            (press(21, 0, '\0'), "left", None),
+            (press(29, 0, 'a'), "a", Some('a')),
+            (press(29, 0x41, 'A'), "a", Some('A')),
+            (press(62, 0, ' '), "space", Some(' ')),
+            // Ctrl-C, whatever character comes with it.
+            (press(31, 0x3000, '\0'), "c", None),
+            (press(31, 0x3000, '\u{3}'), "c", None),
+            (press(31, 0x3000, 'c'), "c", None),
+            (press(31, 0x3_0000, 'c'), "c", None),
+            // Alt-E, and AltGr-E on a German layout.
+            (press(33, 0x12, 'e'), "e", None),
+            (press(33, 0x22, '\u{20ac}'), "e", Some('\u{20ac}')),
+            // The right Alt where it chooses nothing, both, and with Ctrl.
+            (press(33, 0x22, '\0'), "e", None),
+            (press(33, 0x32, '\u{20ac}'), "e", None),
+            (press(33, 0x3022, '\u{20ac}'), "e", None),
+            (press(0, 0, '\u{1f511}'), "\u{1f511}", Some('\u{1f511}')),
+        ] {
+            assert_eq!(key.character(), character, "{key:?}");
+            assert_eq!(key.key_char(name), character.map(String::from), "{key:?}");
+        }
+        assert!(
+            press(33, 0x22, '\u{20ac}').has_alt_gr(),
+            "and its Alt is spent"
+        );
+        assert!(!press(33, 0x22, '\0').has_alt_gr());
+        assert!(!press(33, 0x12, 'e').has_alt_gr());
+        assert!(!press(33, 0x3022, '\u{20ac}').has_alt_gr());
+    }
+
+    #[test]
+    fn a_key_without_its_character_types_its_name() {
+        let typed = |meta, name| press(1, meta, '\0').key_char(name);
+        assert_eq!(typed(0, "a").as_deref(), Some("a"));
+        assert_eq!(typed(0x41, "a").as_deref(), Some("A"));
+        assert_eq!(typed(0, "space").as_deref(), Some(" "));
+        assert_eq!(typed(0, "enter"), None);
+        assert_eq!(typed(0x1000, "c"), None);
+    }
+
+    #[test]
+    fn enter_is_a_key_once_however_it_comes() {
+        for request in [typed("\n"), Request::Key(ENTER)] {
+            let mut session = Session::new();
+            session.compose("hunter2");
+            if matches!(request, Request::Key(_)) {
+                session.ask(Request::FinishComposing);
+            }
+            let _ = session.send(request);
+            let _ = session.send(typed("x"));
+            for _ in 0..3 {
+                deliver(&mut session);
+                session.draw();
+            }
+            assert_eq!(session.keys, [(66, "hunter2".to_owned())]);
+            assert_eq!(session.field.text(), "hunter2x", "no line of its own");
+        }
+        // As part of a text it is text.
+        let mut session = Session::new();
+        session.commit("a\nb");
+        assert_eq!(session.field.text(), "a\nb");
+        assert_eq!(session.keys, []);
     }
 
     #[test]
@@ -1837,7 +2074,7 @@ mod tests {
             cursor: 1,
         });
         assert_eq!(session.field.text(), "a might ");
-        assert_eq!(session.query(Query::All), "might ");
+        assert_eq!(session.all(), "might ");
         session.commit("x");
         assert_eq!(session.field.text(), "a might x");
     }
@@ -2016,12 +2253,6 @@ mod tests {
                 cursor: 1,
             })
         };
-        let press = |code, meta, unicode: char| Key {
-            code,
-            down: true,
-            meta,
-            unicode: u32::from(unicode),
-        };
         let release = |key| Key { down: false, ..key };
         let delete = |forward| Some(Request::DeleteKey { forward });
         assert_eq!(key_request(press(67, 0, '\0')), delete(false));
@@ -2030,6 +2261,11 @@ mod tests {
         assert_eq!(key_request(press(29, 1, 'A')), commit("A"), "Shift");
         // A character no key of this device types, from the host that sent it.
         assert_eq!(key_request(press(0, 0, '\u{1f511}')), commit("\u{1f511}"));
+        assert_eq!(
+            key_request(press(33, 0x22, '\u{20ac}')),
+            commit("\u{20ac}"),
+            "AltGr"
+        );
         assert_eq!(key_request(release(press(29, 0, 'a'))), None);
         for key in [
             ENTER,

@@ -1556,7 +1556,7 @@ fn dispatch_key(key: Key, dispatch: &mut dyn FnMut(gpui::PlatformInput)) {
             gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
                 keystroke,
                 is_held: false,
-                prefer_character_input: unicode != 0,
+                prefer_character_input: key.character().is_some(),
             })
         } else {
             gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke })

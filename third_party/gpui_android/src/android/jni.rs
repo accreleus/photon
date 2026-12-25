@@ -87,7 +87,7 @@ use super::platform::{AndroidPlatform, SharedPlatform};
 use crate::text_input::{Key, Outcome, Query, Request, key_request};
 
 use jni::JavaVM;
-use jni::objects::{Global, JObject, JString, JValue};
+use jni::objects::{Global, JIntArray, JObject, JString, JValue};
 
 // ── JNI helpers (safe `jni` crate wrappers) ──────────────────────────────────
 
@@ -153,7 +153,8 @@ pub fn get_string(env: &mut jni::Env<'_>, obj: &JObject<'_>) -> String {
         return String::new();
     }
     let jstr = unsafe { JString::from_raw(env, obj.as_raw()) };
-    jstr.to_string()
+    // Not `to_string`: that puts a text of its own in place of an error.
+    jstr.try_to_string(env).unwrap_or_default()
 }
 
 /// Read a string extra from the Activity's launch Intent.
@@ -1691,57 +1692,90 @@ pub(crate) fn wake_for_text() {
     }
 }
 
-/// The string a native method was called with; empty for null.
-fn argument(value: *mut std::ffi::c_void) -> String {
-    with_env(|env| {
-        let value = unsafe { JObject::from_raw(env, value as jni::sys::jobject) };
-        Ok(get_string(env, &value))
-    })
-    .unwrap_or_default()
+/// Run `f` in the caller's own local frame. `None` when it fails or panics.
+///
+/// `with_env` pushes a frame of its own and frees every local reference in it
+/// before it returns, so an object made there is gone by the time Java sees it.
+///
+/// # Safety
+/// `env` is the `JNIEnv` the native method was called with.
+unsafe fn with_callers_env<T>(
+    env: *mut std::ffi::c_void,
+    f: impl FnOnce(&mut jni::Env<'_>) -> jni::errors::Result<T>,
+) -> Option<T> {
+    let mut env = unsafe { jni::EnvUnowned::from_raw(env.cast()) };
+    match env.with_env(f).into_outcome() {
+        jni::Outcome::Ok(value) => Some(value),
+        _ => None,
+    }
+}
+
+/// The string a native method was called with; empty for null and on an error.
+///
+/// # Safety
+/// As [`with_callers_env`], and `value` is an argument of the same call.
+unsafe fn argument(env: *mut std::ffi::c_void, value: *mut std::ffi::c_void) -> String {
+    let string = unsafe {
+        with_callers_env(env, |env| {
+            let value = JObject::from_raw(env, value as jni::sys::jobject);
+            Ok(get_string(env, &value))
+        })
+    };
+    string.unwrap_or_default()
+}
+
+/// Write `values` to the `int[]` a native method was called with. False when it
+/// could not be.
+///
+/// # Safety
+/// As [`argument`].
+unsafe fn answer_with(
+    env: *mut std::ffi::c_void,
+    array: *mut std::ffi::c_void,
+    values: &[i32],
+) -> bool {
+    let written = unsafe {
+        with_callers_env(env, |env| {
+            let array = JIntArray::from_raw(env, array as jni::sys::jintArray);
+            array.set_region(env, 0, values)
+        })
+    };
+    written.is_some()
 }
 
 /// A Java string for a native method to return, or null.
 ///
-/// Made in the caller's own local frame: `with_env` pushes one of its own and
-/// frees every local reference in it before it returns, so an object made there
-/// is gone by the time Java sees it.
-///
 /// # Safety
-/// `env` is the `JNIEnv` the native method was called with.
+/// As [`with_callers_env`].
 unsafe fn returned_string(env: *mut std::ffi::c_void, text: &str) -> *mut std::ffi::c_void {
-    let mut env = unsafe { jni::EnvUnowned::from_raw(env.cast()) };
-    let string = env.with_env(|env| env.new_string(text).map(|string| string.into_raw()));
-    match string.into_outcome() {
-        jni::Outcome::Ok(string) => string.cast(),
-        _ => std::ptr::null_mut(),
-    }
+    let string = unsafe {
+        with_callers_env(env, |env| {
+            env.new_string(text).map(|string| string.into_raw())
+        })
+    };
+    string.map_or(std::ptr::null_mut(), |string| string.cast())
 }
 
-/// The number of a new connection to the focused field; 0 without one.
+/// The number of a new connection to the focused field, and in `options` its
+/// `EditorInfo.inputType` and `imeOptions`; 0 without a field.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeOpenConnection(
-    _env: *mut std::ffi::c_void,
+    env: *mut std::ffi::c_void,
     _class: *mut std::ffi::c_void,
+    options: *mut std::ffi::c_void,
 ) -> i64 {
     let opened = crate::TEXT_INPUT.lock().open();
     // The connection before may have left an edit.
     wake_for_text();
-    opened.unwrap_or(0)
-}
-
-/// `EditorInfo.inputType` in the high half and `imeOptions` in the low one, or 0
-/// when no field has focus.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeEditorOptions(
-    _env: *mut std::ffi::c_void,
-    _class: *mut std::ffi::c_void,
-) -> i64 {
-    crate::TEXT_INPUT
-        .lock()
-        .editor_options()
-        .map_or(0, |options| {
-            (i64::from(options.input_type) << 32) | i64::from(options.ime_options)
-        })
+    let Some(opened) = opened else {
+        return 0;
+    };
+    let values = [opened.options.input_type, opened.options.ime_options];
+    if unsafe { answer_with(env, options, &values) } {
+        opened.connection
+    } else {
+        0
+    }
 }
 
 /// The activity is leaving the foreground.
@@ -1756,7 +1790,7 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSuspendTextInpu
 /// `InputConnection.commitText`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeCommitText(
-    _env: *mut std::ffi::c_void,
+    env: *mut std::ffi::c_void,
     _class: *mut std::ffi::c_void,
     connection: i64,
     text: *mut std::ffi::c_void,
@@ -1765,7 +1799,7 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeCommitText(
     request_text(
         connection,
         Request::Commit {
-            text: argument(text),
+            text: unsafe { argument(env, text) },
             cursor,
         },
     )
@@ -1774,7 +1808,7 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeCommitText(
 /// `InputConnection.setComposingText`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSetComposingText(
-    _env: *mut std::ffi::c_void,
+    env: *mut std::ffi::c_void,
     _class: *mut std::ffi::c_void,
     connection: i64,
     text: *mut std::ffi::c_void,
@@ -1783,7 +1817,7 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSetComposingTex
     request_text(
         connection,
         Request::Compose {
-            text: argument(text),
+            text: unsafe { argument(env, text) },
             cursor,
         },
     )
@@ -1835,7 +1869,7 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeDeleteSurroundi
 /// `InputConnection.replaceText`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeReplaceText(
-    _env: *mut std::ffi::c_void,
+    env: *mut std::ffi::c_void,
     _class: *mut std::ffi::c_void,
     connection: i64,
     start: i32,
@@ -1848,7 +1882,7 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeReplaceText(
         Request::Replace {
             start,
             end,
-            text: argument(text),
+            text: unsafe { argument(env, text) },
             cursor,
         },
     )
@@ -1924,32 +1958,30 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSelectedText(
     unsafe { answer(env, connection, Query::Selected) }
 }
 
-/// All the text the connection knows of.
+/// The text around the selection, and in `ranges` the selection's start and end
+/// in it and where it starts in all of the text; null as above, and for lengths
+/// below zero.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeText(
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSurroundingText(
     env: *mut std::ffi::c_void,
     _class: *mut std::ffi::c_void,
     connection: i64,
+    before: i32,
+    after: i32,
+    ranges: *mut std::ffi::c_void,
 ) -> *mut std::ffi::c_void {
-    unsafe { answer(env, connection, Query::All) }
-}
-
-/// The selection's start in the high half and its end in the low one, or -1 from
-/// a connection that is not open.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSelection(
-    _env: *mut std::ffi::c_void,
-    _class: *mut std::ffi::c_void,
-    connection: i64,
-) -> i64 {
-    crate::TEXT_INPUT
+    let surrounding = crate::TEXT_INPUT
         .lock()
-        .selection(connection)
-        .and_then(|(start, end)| {
-            let (start, end) = (i32::try_from(start).ok()?, i32::try_from(end).ok()?);
-            Some((i64::from(start) << 32) | i64::from(end))
-        })
-        .unwrap_or(-1)
+        .surrounding(connection, before, after);
+    let Some(around) = surrounding else {
+        return std::ptr::null_mut();
+    };
+    let values = [around.start, around.end, around.offset];
+    if unsafe { answer_with(env, ranges, &values) } {
+        unsafe { returned_string(env, &around.text) }
+    } else {
+        std::ptr::null_mut()
+    }
 }
 
 /// # Safety
