@@ -9,7 +9,7 @@
 // @GLUE@, @WASM@, @WORKER@, @ROUTES@, @STARTUP@, @MEDIA@, @FONTS@, @FIXTURES@ and @THREADS@ are
 // filled in by scripts/web/build-play.sh with the hashed /play/assets/ URLs.
 import {
-  CLASSIC_KEY, classicPath, loginPath, webToken, TOKEN_KEY, EXPIRES_KEY, USER_KEY,
+  CLASSIC_KEY, classicPath, loginPath, webToken, dropWebToken, TOKEN_KEY,
   webDeviceKey, clearProbeStamps, browserDecode,
 } from "@ROUTES@";
 import {
@@ -73,13 +73,7 @@ function signIn(refused = false) {
   leaving = true;
   cancelWatchdog();
   stopWatchingWorkers();
-  if (refused) {
-    for (const store of [localStorage, sessionStorage]) {
-      try {
-        for (const key of [TOKEN_KEY, EXPIRES_KEY, USER_KEY]) store.removeItem(key);
-      } catch { /* storage refused */ }
-    }
-  }
+  if (refused) dropWebToken([localStorage, sessionStorage]);
   location.replace(loginPath(here));
 }
 

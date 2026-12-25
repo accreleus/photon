@@ -522,7 +522,8 @@ async fn login(Extract(state): Shared, body: Bytes) -> Response {
     if body["email"].as_str() != Some(crate::EMAIL) || !password_ok {
         return error(&state, 401, "invalid_credentials");
     }
-    // A fresh sign-in is a fresh token: the one a password change or a revoked device expired.
+    // A fresh sign-in is a fresh token: not the one a sign-out, a password change or a revoked
+    // device expired.
     state.world().token_revoked = false;
     let mut response = state.fixtures.login.clone();
     response["access_token"] = json!(state.token);
@@ -536,8 +537,12 @@ async fn not_found(Extract(state): Shared) -> Response {
 
 // --- account --------------------------------------------------------------------------------
 
+/// `POST /v1/auth/logout`: the presented token is revoked for every holder of it. Idempotent: a
+/// token already revoked is `204` too (`control-api.md`).
 async fn logout(Extract(state): Shared, headers: HeaderMap) -> Response {
-    authed!(state, headers);
+    if authorized(&state, &headers) {
+        state.world().token_revoked = true;
+    }
     StatusCode::NO_CONTENT.into_response()
 }
 

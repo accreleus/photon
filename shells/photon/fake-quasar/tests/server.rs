@@ -1106,6 +1106,67 @@ fn storage_lists_the_apps_with_their_sizes_and_one_never_used() {
     assert_eq!(unauthorized.status(), 401);
 }
 
+/// #188: /play plays with the token the React page signed in with (`photon-web/src/seed.rs` reads
+/// it from the shared browser storage), so signing out of /play signs the React page out: the
+/// server refuses that token from then on. `web/routes.test.mjs` pins the storage half.
+#[test]
+fn signing_out_of_play_revokes_the_token_it_shares_with_the_web_app() {
+    let fake = fake();
+    let client = || {
+        Client::new(
+            transport(&fake),
+            ClientConfig::new(),
+            CredentialTransport::from_base_url(fake.api()),
+        )
+    };
+    // The React page signs in and keeps the token in the browser's storage.
+    let mut web_app = client();
+    let token = web_app
+        .login(fake_quasar::EMAIL, fake_quasar::PASSWORD)
+        .expect("the web app signs in")
+        .access_token;
+    let me = |token: &str| {
+        raw()
+            .get(format!("{}/v1/me", fake.api()))
+            .bearer_auth(token)
+            .send()
+            .unwrap()
+            .status()
+    };
+    // /play restores that token: no sign-in of its own.
+    let mut play = build_player(
+        transport(&fake),
+        PlayerSetup {
+            server_url: fake.api().to_owned(),
+            device_key: Some("fake-quasar-play-test".into()),
+            trust: trust(&fake),
+            expect_shell_surface: false,
+        },
+        Box::new(FakeEngine::with_config(FakeEngineConfig::shell(
+            Duration::from_millis(40),
+        ))),
+    );
+    let state = play.dispatch(PlayerAction::RestoreSession {
+        access_token: token.clone(),
+        expires_at_unix_ms: None,
+    });
+    assert!(state.authentication.account().is_some(), "{state:?}");
+    assert_eq!(me(&token), 200);
+
+    let state = play.dispatch(PlayerAction::SignOut);
+    assert!(state.authentication.account().is_none());
+    assert!(play.session_token().is_none(), "/play holds no token");
+    assert_eq!(me(&token), 401, "the shared token is revoked");
+    assert!(web_app.me().is_err(), "so the web app's next request fails");
+    // Signing out again with the dead token (the React page's own sign-out) is no error.
+    let again = raw()
+        .post(format!("{}/v1/auth/logout", fake.api()))
+        .bearer_auth(&token)
+        .send()
+        .unwrap();
+    assert_eq!(again.status(), 204);
+}
+
 #[test]
 fn a_password_change_checks_both_passwords_rotates_and_revokes_every_token() {
     let fake = fake();
