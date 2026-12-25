@@ -440,7 +440,8 @@ fn button(
 }
 
 impl Render for ProbeView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::show_behind(window, self.session);
         let safe = crate::safe_area();
         let strip = || div().bg(rgb(0x20242c));
         let side = px(if self.narrow { 96.0 } else { 20.0 });

@@ -131,7 +131,11 @@ have, and a `SurfaceView` above the window, which would cover the HUD.
 What makes (a) work in a `NativeActivity`, each a line that looks removable:
 
 - `NativeActivity` asks for an RGB_565 window, which the system composes as opaque whatever alpha is in
-  it. `GpuiActivity.onCreate` asks for `TRANSLUCENT` before the window has a surface.
+  it. `GpuiActivity` asks for `TRANSLUCENT` before the window has a surface, and again whenever the
+  window's attributes change: the system sets an opaque format back when the window is attached, and any
+  window flag (keeping the screen on, say) would push it.
+- GPUI's window is transparent only while a screen has a video region (`platform::android::shows_video`),
+  and opaque everywhere else. Only the colour a frame starts from changes; no surface is made again.
 - A `SurfaceView` asks its window to be left out wherever only the video is, by the views above it.
   GPUI's UI is no view, so the HUD would be left out too. `GpuiVideoLayer` does not pass the request on.
 - The view hangs off the decor view, whose origin is the surface GPUI draws into; the content view starts
