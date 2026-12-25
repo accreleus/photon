@@ -1,0 +1,155 @@
+//! Which sign-in the page runs on, and what it tells the bootstrap about it.
+//!
+//! The page starts on the web app's stored sign-in, which the bootstrap chose
+//! (`web/routes.js`), and while it runs on that one the stored sign-in decides about the page.
+//! A sign-out or a sign-in made inside the page ends that: from then on the page runs on a
+//! sign-in of its own, and says so to the bootstrap (`photon:sign-in`).
+//!
+//! Plain `std`, so its tests run on the host (`scripts/check/check-photon-web.sh`).
+
+/// What the page sees of its sign-in in one frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Seen<'a> {
+    /// Nobody is signed in: the start, and after a sign-out.
+    SignedOut,
+    /// A sign-in is under way or has failed, or no server is open: nothing is settled.
+    Between,
+    /// Signed in to the account with this id.
+    Account(&'a str),
+}
+
+/// What the page tells the bootstrap when its sign-in changed inside the page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Told {
+    /// Signed out inside the page.
+    SignedOut,
+    /// Signed in, to the account with this id, and not by the stored sign-in the bootstrap
+    /// chose.
+    SignedIn(String),
+}
+
+/// The account the page is signed in to, followed from frame to frame.
+#[derive(Debug)]
+pub(crate) struct Followed {
+    /// Whose the stored sign-in is that the bootstrap chose, where it could tell.
+    handed: Option<String>,
+    /// The page has been signed in.
+    started: bool,
+    account: Option<String>,
+}
+
+impl Followed {
+    /// A page that starts on the stored sign-in of the account `handed`.
+    pub(crate) fn started_on(handed: Option<String>) -> Self {
+        Followed {
+            handed,
+            started: false,
+            account: None,
+        }
+    }
+
+    /// The account the page is signed in to, as last seen.
+    pub(crate) fn account(&self) -> Option<&str> {
+        self.account.as_deref()
+    }
+
+    /// What the page sees now, and what the bootstrap is told of it: nothing while nothing
+    /// changed, nothing while a sign-in is not settled, and nothing for the page's first
+    /// sign-in when it is to the account the bootstrap chose (the stored one, restored). A
+    /// first sign-in to another account, or where the bootstrap could not tell whose the stored
+    /// one is, was made inside the page or is to be made known there: it is told.
+    ///
+    /// The page looks once a frame. A sign-out and a sign-in of the same account between two
+    /// frames is seen as no change: the same account's page goes on as it was.
+    pub(crate) fn now(&mut self, seen: Seen<'_>) -> Option<Told> {
+        match seen {
+            Seen::Between => None,
+            Seen::SignedOut => self.account.take().map(|_| Told::SignedOut),
+            Seen::Account(account) => {
+                if self.account.as_deref() == Some(account) {
+                    return None;
+                }
+                self.account = Some(account.to_owned());
+                let first = !std::mem::replace(&mut self.started, true);
+                if first && self.handed.as_deref() == Some(account) {
+                    return None;
+                }
+                Some(Told::SignedIn(account.to_owned()))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Followed, Seen, Told};
+
+    const ONE: &str = "made-up-account-1";
+    const TWO: &str = "made-up-account-2";
+
+    fn told_in(id: &str) -> Option<Told> {
+        Some(Told::SignedIn(id.to_owned()))
+    }
+
+    #[test]
+    fn only_a_change_made_inside_the_page_is_told() {
+        let mut page = Followed::started_on(Some(ONE.to_owned()));
+        // Not signed in yet, the stored sign-in under way, then restored: nothing to tell.
+        assert_eq!(page.now(Seen::SignedOut), None);
+        assert_eq!(page.now(Seen::Between), None);
+        assert_eq!(page.now(Seen::Account(ONE)), None);
+        assert_eq!(page.now(Seen::Account(ONE)), None, "frame after frame");
+        assert_eq!(page.account(), Some(ONE));
+        // Signed out inside the page, once.
+        assert_eq!(page.now(Seen::SignedOut), Some(Told::SignedOut));
+        assert_eq!(page.now(Seen::SignedOut), None);
+        assert_eq!(page.account(), None);
+        // Another account signs in on the page's own form: under way, then in.
+        assert_eq!(page.now(Seen::Between), None);
+        assert_eq!(page.now(Seen::Account(TWO)), told_in(TWO));
+        assert_eq!(page.now(Seen::Account(TWO)), None);
+        assert_eq!(page.account(), Some(TWO));
+        // And out again, and the first one in again: each is told.
+        assert_eq!(page.now(Seen::SignedOut), Some(Told::SignedOut));
+        assert_eq!(page.now(Seen::Account(ONE)), told_in(ONE));
+    }
+
+    #[test]
+    fn a_sign_in_that_is_not_settled_changes_nothing() {
+        let mut page = Followed::started_on(Some(ONE.to_owned()));
+        assert_eq!(page.now(Seen::Account(ONE)), None);
+        // The same account is restored once more: under way, then in. Nothing was told, and
+        // the page is that account's throughout.
+        assert_eq!(page.now(Seen::Between), None);
+        assert_eq!(page.account(), Some(ONE));
+        assert_eq!(page.now(Seen::Account(ONE)), None);
+    }
+
+    #[test]
+    fn a_first_sign_in_that_is_not_the_chosen_accounts_is_told() {
+        // The stored sign-in could not be restored, and another account signed in on the form.
+        let mut other = Followed::started_on(Some(ONE.to_owned()));
+        assert_eq!(other.now(Seen::SignedOut), None);
+        assert_eq!(other.now(Seen::Between), None);
+        assert_eq!(other.now(Seen::Account(TWO)), told_in(TWO));
+        // The bootstrap could not tell whose the stored sign-in is: the page says who it is.
+        let mut unknown = Followed::started_on(None);
+        assert_eq!(unknown.now(Seen::Account(ONE)), told_in(ONE));
+        assert_eq!(unknown.now(Seen::Account(ONE)), None);
+    }
+
+    #[test]
+    fn a_change_between_two_frames_is_told_as_the_account_it_ended_on() {
+        let mut page = Followed::started_on(Some(ONE.to_owned()));
+        assert_eq!(page.now(Seen::Account(ONE)), None);
+        assert_eq!(page.now(Seen::Account(TWO)), told_in(TWO));
+    }
+
+    #[test]
+    fn a_page_that_never_signed_in_tells_nothing() {
+        let mut page = Followed::started_on(Some(ONE.to_owned()));
+        for seen in [Seen::SignedOut, Seen::Between, Seen::SignedOut] {
+            assert_eq!(page.now(seen), None);
+        }
+    }
+}

@@ -9,7 +9,7 @@
 // @GLUE@, @WASM@, @WORKER@, @ROUTES@, @STARTUP@, @MEDIA@, @FONTS@, @FIXTURES@ and @THREADS@ are
 // filled in by scripts/web/build-play.sh with the hashed /play/assets/ URLs.
 import {
-  CLASSIC_KEY, classicPath, loginPath, webToken, dropWebToken, TOKEN_KEY,
+  CLASSIC_KEY, classicPath, loginPath, chooseSignIn, signInForModule, followStoredSignIn,
   webDeviceKey, clearProbeStamps, browserDecode,
 } from "@ROUTES@";
 import {
@@ -68,14 +68,22 @@ function fallBack(reason, sticky = false) {
   location.replace(classic());
 }
 
-/** Sign in, then back here. `refused`: the server refused the token, which is dropped from both
- *  stores first, so a sign-in page that returns at once to `next` when it sees one cannot loop. */
+const authStores = [localStorage, sessionStorage];
+// What the page drew goes off the screen: as it is left, and as it leaves for the sign-in page.
+const hidePage = () => { document.documentElement.style.visibility = "hidden"; };
+
+/** Sign in, then back here. `refused`: the server refused the page's token; the stored sign-in
+ *  the page runs on is dropped from its store first (while the store still holds it), so a
+ *  sign-in page that returns at once to `next` when it sees one cannot loop. Another sign-in
+ *  there is not this page's to remove. The page is off the screen from here on, whether the
+ *  sign-in page comes or not. */
 function signIn(refused = false) {
   if (leaving || fixture) return;
   leaving = true;
   cancelWatchdog();
   stopWatchingWorkers();
-  if (refused) dropWebToken([localStorage, sessionStorage]);
+  if (refused) stored.refused();
+  hidePage();
   location.replace(loginPath(here()));
 }
 
@@ -96,28 +104,48 @@ if (link) {
 
 // --- a page that is left, and one restored by Back or Forward ---------------------------------------
 // Before anything of the module listens: the forms end, the page is taken off the screen, and
-// only then does the module write its record for a reload. From here on the page is leaving for
-// good: nothing it still hears (a refused request, a lost graphics device) may go somewhere else
-// or change what is stored, over the load of a return.
+// only then does the module write its record for a reload. A page that comes back loads itself
+// anew, always: what it could read in the stores by then decides nothing (`stored.pageLeft`).
+// From here on it is leaving for good: nothing it still hears (a refused request, a lost
+// graphics device) may go somewhere else or change what is stored, over the load of a return.
 startAnewWhenRestored(globalThis, {
-  leaving: () => document.dispatchEvent(new Event("photon:leaving")),
+  leaving: () => {
+    stored.pageLeft();
+    document.dispatchEvent(new Event("photon:leaving"));
+  },
   hide: () => {
     leaving = true;
-    document.documentElement.style.visibility = "hidden";
+    hidePage();
   },
   reload: () => location.reload(),
 });
 
 // --- sign-in ---------------------------------------------------------------------------------------
-if (!leaving && !fixture && !webToken([localStorage, sessionStorage], Date.now())) {
-  signIn();
-}
-// Signed out in another tab (the persistent store is shared; sessionStorage is per tab).
-// Only when no store holds a usable token any more (this tab's sessionStorage may).
-addEventListener("storage", (event) => {
-  if (event.key !== TOKEN_KEY && event.key !== null) return; // null: localStorage.clear()
-  if (!webToken([localStorage, sessionStorage], Date.now())) signIn();
+// The sign-in this page starts with (`routes.js`), chosen once, here, where the page really
+// becomes /play: after the classic flag, and never in a fixture page.
+const startedWith = leaving || fixture ? null : chooseSignIn(authStores, Date.now());
+// The module is told which store and whose, and may ask whether a token is the chosen one. Never
+// the token: it reads that one store itself, and does not start from another sign-in there.
+globalThis.photonSignIn = signInForModule(startedWith, authStores);
+// What the page knows of its sign-in from here on (`routes.js` `followStoredSignIn`). While it
+// runs on the sign-in it started with, the stored one decides about it: another tab wrote the
+// shared store (sessionStorage is per tab and tells nobody), and the page goes on while its own
+// sign-in is still there, also when the same account signed in again; when it is gone, or the
+// store is another account's now, the page leaves as after a sign-out. Compared again when the
+// page is visible again (an event may be lost) and once the module has started; the listener
+// stands before the module reads. A sign-out or a sign-in made inside the page (`photon:sign-in`,
+// `detail`: the account's id, empty after a sign-out) ends that: the page then runs on a sign-in
+// of its own.
+const stored = followStoredSignIn(startedWith, authStores, () => signIn());
+addEventListener("storage", (event) => stored.look(event, Date.now()));
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") stored.look({ key: null }, Date.now());
 });
+document.addEventListener("photon:sign-in", (event) => {
+  if (event.detail) stored.signedInInside();
+  else stored.signedOutInside();
+});
+if (!leaving && !fixture && !startedWith) signIn();
 
 // --- what the module and the renderer report -------------------------------------------------------
 // A panic, or a module that cannot open its window: this build would likely fail the same way on
@@ -253,6 +281,7 @@ async function boot() {
     dropHeldKeys(globalThis);
     media.install(glue);
     await glue.default({ module_or_path: module });
+    stored.look({ key: null }, Date.now());
     media.start(glue);
   } catch (error) {
     fallBack(`could not start: ${error?.message ?? error}`, fallbackStickyForError(error));

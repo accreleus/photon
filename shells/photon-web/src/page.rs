@@ -10,7 +10,11 @@
 //! - `photon:moved` when the route on screen changed the page's address (its history entries are
 //!   written here, `write_entry`: the document stays), so the classic link follows it;
 //! - `photon:signed-out` when the server refuses the web token (401): the bootstrap goes to
-//!   `/login?next=`.
+//!   `/login?next=`;
+//! - `photon:sign-in` when the person signed out, or in, inside the page (`detail`: the
+//!   account's id, empty after a sign-out): the page runs on a sign-in of its own from then on,
+//!   and the stored one no longer decides about it (`sign_in.rs`). After a sign-out the
+//!   bootstrap drops the stored sign-in the page ran on.
 //!
 //! The other way, the bootstrap tells the module with `photon:leaving` that the page goes away
 //! (`pagehide`), before it takes what the page drew off the screen ([`on_leaving`]).
@@ -155,6 +159,14 @@ pub fn signed_out() {
     emit("photon:signed-out", "");
 }
 
+/// The sign-in changed inside the page (`sign_in::Followed`).
+pub fn sign_in_changed(told: &crate::sign_in::Told) {
+    match told {
+        crate::sign_in::Told::SignedOut => emit("photon:sign-in", ""),
+        crate::sign_in::Told::SignedIn(account) => emit("photon:sign-in", account),
+    }
+}
+
 /// The page has the keyboard's focus now.
 pub fn focused() -> bool {
     web_sys::window()
@@ -272,17 +284,16 @@ fn tab_storage() -> Option<web_sys::Storage> {
     web_sys::window()?.session_storage().ok().flatten()
 }
 
-/// Record the session on screen (`session id`, `app id`) and whose it is (the account's id,
-/// never the token), or that none is.
-pub fn note_playing(kept: Option<(uuid::Uuid, uuid::Uuid)>) {
+/// Record the session on screen (`session id`, `app id`) and whose it is (`account`: the id of
+/// the account the page is signed in to, never the token), or that none is.
+pub fn note_playing(kept: Option<(uuid::Uuid, uuid::Uuid)>, account: Option<&str>) {
     let Some(storage) = tab_storage() else {
         return;
     };
     let _ = match kept {
         Some((session, app)) => storage.set_item(
             PLAYING,
-            &serde_json::json!({ "s": session, "a": app, "w": crate::seed::web_account_id() })
-                .to_string(),
+            &serde_json::json!({ "s": session, "a": app, "w": account }).to_string(),
         ),
         None => storage.remove_item(PLAYING),
     };
@@ -346,6 +357,10 @@ pub fn keep_through_reload() {
 /// The session the page before this one played as it unloaded (`session id`, `app id`, when it
 /// left, UNIX ms), once, and only inside the grace and for the same account
 /// (`rejoin::rejoins`): read, then forgotten.
+///
+/// This is read as the page starts, before the server has said who the token is for, so the
+/// account compared is the one the bootstrap read beside the stored sign-in. Whether the
+/// session is that account's is the server's to check when the page asks to rejoin it.
 pub fn take_rejoin() -> Option<(uuid::Uuid, uuid::Uuid, i64)> {
     let storage = tab_storage()?;
     let text = storage.get_item(REJOIN).ok().flatten();

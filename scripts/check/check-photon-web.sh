@@ -38,6 +38,11 @@ rustc +"$TOOLCHAIN" --edition 2024 --test -A dead_code \
     "$CRATE/src/rejoin.rs" -o "$CRATE/target/check/rejoin_tests"
 "$CRATE/target/check/rejoin_tests"
 
+echo "==> [photon-web 2d] what the page tells of its sign-in, on the host"
+rustc +"$TOOLCHAIN" --edition 2024 --test -A dead_code \
+    "$CRATE/src/sign_in.rs" -o "$CRATE/target/check/sign_in_tests"
+"$CRATE/target/check/sign_in_tests"
+
 echo "==> [photon-web 3] bootstrap tests"
 node --test "$CRATE/web/routes.test.mjs" "$CRATE/web/startup.test.mjs" "$CRATE/web/playout.test.mjs" "$CRATE/web/present-dedup.test.mjs" "$CRATE/web/media.test.mjs" "$CRATE/web/wt-media.test.mjs" "$CRATE/web/wt.test.mjs"
 

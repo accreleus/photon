@@ -486,9 +486,59 @@ test("the bootstrap listens for a page that goes away before the module starts",
     return found;
   };
   assert.ok(at("startAnewWhenRestored(globalThis, {") < at("await glue.default("));
-  assert.ok(at('new Event("photon:leaving")') < at('style.visibility = "hidden"'));
-  // A page that went away goes nowhere else and changes nothing stored from then on.
-  at('  hide: () => {\n    leaving = true;\n    document.documentElement.style.visibility = "hidden";\n  },');
-  assert.ok(at('style.visibility = "hidden"') < at("location.reload()"));
+  assert.ok(at('    document.dispatchEvent(new Event("photon:leaving"));\n  },')
+    < at("  hide: () => {\n    leaving = true;\n    hidePage();\n  },"));
+  assert.ok(at("    hidePage();\n  },") < at("reload: () => location.reload(),"));
+  at('const hidePage = () => { document.documentElement.style.visibility = "hidden"; };');
   assert.equal(bootstrap.includes('visibility = "visible"'), false, "nothing shows it again");
+});
+
+test("a page that leaves for the sign-in page is off the screen before it goes", () => {
+  const bootstrap = readFileSync(new URL("./bootstrap.js", import.meta.url), "utf8");
+  const from = bootstrap.indexOf("function signIn(");
+  const body = bootstrap.slice(from, bootstrap.indexOf("\n}\n", from));
+  assert.notEqual(from, -1);
+  assert.ok(body.indexOf("hidePage();") !== -1, "it hides the page");
+  assert.ok(body.indexOf("hidePage();") < body.indexOf("location.replace(loginPath(here()));"));
+});
+
+test("a page that comes back loads itself anew, also when the stores hold the sign-in it started with", async () => {
+  // A page the browser kept and shows again starts anew, whatever its stores hold by then:
+  // the sign-in it started with, another one, or none. What it reads there
+  // says nothing about now, and the page never decides to stay: it loads itself anew, always,
+  // and nothing compares the stores from the moment it went away.
+  const { signedIn, followStoredSignIn, TOKEN_KEY, EXPIRES_KEY, USER_KEY } = await import("./routes.js");
+  const NOW = Date.parse("2026-12-09T00:00:00Z");
+  const holding = (token) => {
+    const entries = new Map(token ? [[TOKEN_KEY, token], [EXPIRES_KEY, "2026-12-10T00:00:00Z"],
+      [USER_KEY, JSON.stringify({ id: "made-up-account-1" })]] : []);
+    return { entries, getItem: (k) => entries.get(k) ?? null, removeItem: (k) => { entries.delete(k); } };
+  };
+  for (const stores of [[holding("t1"), holding(null)], [holding(null), holding("t1")], [holding("t1"), holding("t1")]]) {
+    const target = new EventTarget();
+    const done = [];
+    const stored = followStoredSignIn(signedIn(stores, NOW), stores, () => done.push("sign-in ended"));
+    startAnewWhenRestored(target, {
+      leaving: () => stored.pageLeft(),
+      hide: () => {},
+      reload: () => done.push("reload"),
+    });
+    target.dispatchEvent(Object.assign(new Event("pagehide"), { persisted: true }));
+    target.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
+    // Both stores say what they said when the page started, and it reloads all the same.
+    assert.deepEqual(done, ["reload"]);
+    // Whatever the stores turn out to hold after that is the next load's to read.
+    for (const store of stores) store.entries.clear();
+    stored.look({ key: null }, NOW);
+    stored.look({ key: TOKEN_KEY, newValue: null }, NOW);
+    assert.deepEqual(done, ["reload"]);
+  }
+  // The bootstrap: the page is marked as left before anything else of that step.
+  const bootstrap = readFileSync(new URL("./bootstrap.js", import.meta.url), "utf8");
+  assert.ok(bootstrap.includes(`  leaving: () => {
+    stored.pageLeft();
+    document.dispatchEvent(new Event("photon:leaving"));
+  },`));
+  const startup = readFileSync(new URL("./startup.js", import.meta.url), "utf8");
+  assert.ok(startup.includes("if (left || event.persisted) reload();"), "no condition from a store");
 });
