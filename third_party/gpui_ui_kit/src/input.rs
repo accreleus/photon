@@ -85,7 +85,9 @@ thread_local! {
     static EDIT_STATES: RefCell<HashMap<ElementId, Rc<RefCell<EditState>>>> = RefCell::new(HashMap::new());
 }
 thread_local! {
-    static TEXT_ORIGINS: RefCell<HashMap<ElementId, f32>> = RefCell::new(HashMap::new());
+    // Each field's left text edge as its last click took it, and the number of characters the
+    // field held then (`InputEntity::kept_text_origin`).
+    static TEXT_ORIGINS: RefCell<HashMap<ElementId, (f32, usize)>> = RefCell::new(HashMap::new());
 }
 thread_local! {
     static FOCUS_SUBS: RefCell<HashMap<ElementId, Subscription>> = RefCell::new(HashMap::new());
@@ -648,6 +650,16 @@ impl InputEntity {
         window.refresh();
     }
 
+    /// The left edge of the text as the last click in this field took it. It rests on how many
+    /// characters there were (a click behind them counts as their end; in an empty field it is
+    /// the click's own place), so there is none for a text of another length (#326).
+    fn kept_text_origin(&self, text_len: usize) -> Option<f32> {
+        TEXT_ORIGINS
+            .with(|origins| origins.borrow().get(&self.props.id).copied())
+            .filter(|(_, len)| *len == text_len)
+            .map(|(origin, _)| origin)
+    }
+
     fn handle_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -682,14 +694,22 @@ impl InputEntity {
         let click_x: f32 = event.position.x.into();
         let id = self.props.id.clone();
 
-        let stored_origin = TEXT_ORIGINS.with(|o| o.borrow().get(&id).copied());
         let char_pos_f = click_x / char_width;
-        let origin = stored_origin.unwrap_or_else(|| {
-            let cp = char_pos_f.round().min(text_len as f32);
-            (click_x - cp * char_width).max(0.0)
-        });
+        let origin = if self.props.password {
+            // A click in a password field goes to the end: a caret among the masked letters
+            // goes unnoticed. The drag that may follow selects from there (#326).
+            click_x - text_len as f32 * char_width
+        } else {
+            // The edge is kept from click to click within one edit only (#326).
+            self.kept_text_origin(text_len)
+                .filter(|_| state.clicked)
+                .unwrap_or_else(|| {
+                    let cp = char_pos_f.round().min(text_len as f32);
+                    (click_x - cp * char_width).max(0.0)
+                })
+        };
         TEXT_ORIGINS.with(|o| {
-            o.borrow_mut().insert(id, origin);
+            o.borrow_mut().insert(id, (origin, text_len));
         });
 
         let char_pos = if self.props.multiline {
@@ -729,8 +749,7 @@ impl InputEntity {
             let text_len = edit_text.chars().count();
             let char_width = 8.0_f32;
             let move_x: f32 = event.position.x.into();
-            let id = self.props.id.clone();
-            let origin = TEXT_ORIGINS.with(|o| o.borrow().get(&id).copied().unwrap_or(0.0));
+            let origin = self.kept_text_origin(text_len).unwrap_or(0.0);
             let char_pos = if self.props.multiline {
                 self.multiline_layout.as_ref().map_or(text_len, |layout| {
                     let byte = layout
@@ -2030,3 +2049,6 @@ mod tests;
 #[path = "input/composing_tests.rs"]
 mod composing_tests;
 
+#[cfg(test)]
+#[path = "input/click_tests.rs"]
+mod click_tests;

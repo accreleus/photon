@@ -91,6 +91,26 @@ pins), used through `[patch."https://github.com/pierreaubert/gpui-toolkit"]` in 
    from the start of that text. Tests: `src/input/composing_tests.rs`, the calls as a Mac
    and a browser make them.
 
+8. **`Input`: a click uses no outdated guess of the text's place, and no typed letter is lost
+   to an empty selection (2026-12-26, issues #326 and #341).** A
+   single-line field takes a letter as 8 px wide and works out the text's left edge from a
+   click and the number of letters. That edge was kept for good, so one taken from the empty
+   field, from another text or in an earlier edit could send a click behind the text to its
+   start or middle. Now (`src/input.rs`, `src/input/edit_state.rs`):
+   - in a password field every click puts the caret at the end, and a drag selects from there;
+   - in an ordinary field the edge is used only within the edit it was taken in
+     (`EditState::clicked`) and while the text is as long (`kept_text_origin`);
+   - an edit of the text ends a drag, and a selection with nothing in it ends with the edit
+     too (`EditState::begin_text_edit`). A press leaves such a selection, and so do "select
+     all" and a double click in an empty field; it grew over what was typed or pasted next, and
+     the letter after that replaced it. A selection with letters in it is replaced as before.
+
+   Still a guess: a first click in an ordinary field whose text reaches further right than
+   8 px a letter from the window's edge, a click in the middle of a text, and, while an
+   unchanged text is being edited, a second click further left than the one before, also when
+   it is behind the text. Measuring the drawn text is the rest of #326. Multi-line fields use
+   the laid-out text, as before. Tests: `src/input/click_tests.rs`.
+
 ## Dropping it
 
 When the toolkit carries both changes, delete the `[patch]` entry and this directory, move the

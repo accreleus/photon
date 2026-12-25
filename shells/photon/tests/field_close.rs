@@ -1,7 +1,7 @@
 //! A form's text fields through the real screens and the real model, on gpui's headless context
 //! (no window on a display): a field that closes ends its edit, so the field that is shown next
 //! under the same name starts from its own value, and a sign-in form starts empty for each
-//! server.
+//! server. A click in the password field puts the next letter at the end.
 //!
 //! Needs `--features snapshots` (gpui's `test-support`). A plain `main` instead of libtest, each
 //! case in its own process, as `tests/keyboard.rs` (the kit keeps its fields' state per thread).
@@ -1017,6 +1017,28 @@ fn an_account_form_sent_within_one_frame_starts_from_nothing() {
     }
 }
 
+/// The password field is clicked while it is empty, typed into, clicked again at the same place
+/// (which is behind the text now) and typed into: the server is sent the letters in the order
+/// they were typed.
+fn a_password_typed_around_a_click_is_sent_in_order() {
+    let mut rig = Rig::new();
+    rig.add(A);
+    rig.click(elements::SIGN_IN_PASSWORD);
+    let password = rig.focus.password.clone();
+    assert!(rig.focused(&password), "the click reached the field");
+    rig.type_text("abcd");
+    rig.click(elements::SIGN_IN_PASSWORD);
+    rig.type_text("w");
+
+    rig.click(elements::SIGN_IN_EMAIL);
+    let email = rig.focus.email.clone();
+    assert!(rig.focused(&email), "the click reached the field");
+    rig.type_text("alex@example.com");
+    rig.press("enter");
+    rig.wait_until_sent(1);
+    assert_eq!(rig.sent(), ["abcdw"]);
+}
+
 type Case = (&'static str, fn());
 
 const CASES: &[Case] = &[
@@ -1072,6 +1094,10 @@ const CASES: &[Case] = &[
     (
         "an_account_form_sent_within_one_frame_starts_from_nothing",
         an_account_form_sent_within_one_frame_starts_from_nothing,
+    ),
+    (
+        "a_password_typed_around_a_click_is_sent_in_order",
+        a_password_typed_around_a_click_is_sent_in_order,
     ),
 ];
 
