@@ -1189,6 +1189,9 @@ fn pump_frame_if_needed(
     platform.flush_main_thread_tasks();
     if let Some(win) = platform.primary_window() {
         win.request_frame();
+        if win.take_first_frame() {
+            tell_first_frame();
+        }
     }
 
     // Drain lifecycle events that arrived during rendering
@@ -1843,7 +1846,7 @@ pub fn set_pointer_capture(on: bool) {
     }
 }
 
-// ── the window's edges ────────────────────────────────────────────────────────
+// ── the window's edges and the first frame ────────────────────────────────────
 
 /// Calls a method of the activity's own that takes and returns nothing much, on
 /// whichever thread; the activity goes on to its UI thread itself.
@@ -1871,6 +1874,11 @@ pub fn set_system_bars(dark_icons: bool, hidden: bool) {
         jni::jni_sig!("(ZZ)V"),
         &[JValue::Bool(dark_icons), JValue::Bool(hidden)],
     );
+}
+
+/// The window's new surface has something on it: the launch screen can go.
+fn tell_first_frame() {
+    tell_activity(jni::jni_str!("gpuiFirstFrame"), jni::jni_sig!("()V"), &[]);
 }
 
 /// Has the event loop look at what the UI thread left for it.

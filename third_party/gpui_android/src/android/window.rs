@@ -533,6 +533,10 @@ pub struct AndroidWindow {
     /// The next frame must build every view again: a new surface emptied the
     /// sprite atlas that cached views' paint refers to.
     render_all: Arc<std::sync::atomic::AtomicBool>,
+    /// Nothing has been drawn on the present surface yet.
+    surface_empty: std::sync::atomic::AtomicBool,
+    /// Its first frame was drawn, and nobody was told yet (`take_first_frame`).
+    first_frame: std::sync::atomic::AtomicBool,
     /// Latest Android thermal status (PowerManager), set from the JNI
     /// thermal callback; the event loop slows the frame pump as it rises.
     thermal_status: std::sync::atomic::AtomicU32,
@@ -620,6 +624,8 @@ impl AndroidWindow {
             momentum: new_momentum_state(),
             scheduled_frame: crate::event_stages::ScheduledFrame::new(),
             render_all: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            surface_empty: std::sync::atomic::AtomicBool::new(true),
+            first_frame: std::sync::atomic::AtomicBool::new(false),
             thermal_status: std::sync::atomic::AtomicU32::new(0),
         }))
     }
@@ -661,6 +667,8 @@ impl AndroidWindow {
             momentum: new_momentum_state(),
             scheduled_frame: crate::event_stages::ScheduledFrame::new(),
             render_all: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            surface_empty: std::sync::atomic::AtomicBool::new(true),
+            first_frame: std::sync::atomic::AtomicBool::new(false),
             thermal_status: std::sync::atomic::AtomicU32::new(0),
         })
     }
@@ -706,6 +714,8 @@ impl AndroidWindow {
         state.width = width;
         state.height = height;
         self.recover_parked(&mut state);
+        self.surface_empty
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         // The first frame on this surface, or the next attempt at having one.
         self.render_all
             .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -998,7 +1008,20 @@ impl AndroidWindow {
         };
         if let Some(renderer) = restore.renderer.as_mut() {
             renderer.draw(scene);
+            if self
+                .surface_empty
+                .swap(false, std::sync::atomic::Ordering::Relaxed)
+            {
+                self.first_frame
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
         }
+    }
+
+    /// Whether the first frame on a new surface was drawn since this was last asked.
+    pub fn take_first_frame(&self) -> bool {
+        self.first_frame
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Invoke the `request_frame_callback` if one is registered.

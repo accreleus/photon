@@ -252,6 +252,12 @@ Type-checked, and their rules tested on a host; no Android has run them yet.
    unlike `set_system_chrome`, which calls views from GPUI's and is best not used beside it.
 40. **Another "Display size"** (`src/android/window.rs`: `set_scale_factor`; `src/android/jni.rs`:
    `apply_init_window`, `apply_config_changed`). The scale was read when the window opened and never again.
+41. **The launch screen stays until the first frame**
+   (`android/src/main/java/dev/gpui/mobile/GpuiActivity.java`: `surfaceRedrawNeededAsync`,
+   `gpuiFirstFrame`; `src/android/window.rs`: `take_first_frame`; `src/android/jni.rs`:
+   `tell_first_frame`). `NativeActivity` says that the window is drawn as soon as it is asked, and the
+   system then took the launch screen away from an empty surface. For a new surface the answer now waits
+   for GPUI's first frame, 2 s at most.
 
 Not changed, and known: a captured touchpad moves the pointer with one finger and does nothing with
 two; a mouse's click is always a single click to GPUI; the system's emoji font
@@ -277,7 +283,7 @@ on an emulator, ten of them ignored (item 13).
 
 ## Upstream
 
-Items 2 to 40 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
+Items 2 to 41 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
 pushed there. The patch is the diff of this directory against `crates/gpui-android` at eb292cf,
 minus the manifest (item 1).
 
