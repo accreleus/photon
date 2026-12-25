@@ -10,6 +10,7 @@ import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.database.ContentObserver;
 import android.graphics.Color;
+import android.graphics.Matrix;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.hardware.input.InputManager;
@@ -35,6 +36,7 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.inputmethod.BaseInputConnection;
+import android.view.inputmethod.CursorAnchorInfo;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.ExtractedText;
 import android.view.inputmethod.ExtractedTextRequest;
@@ -347,6 +349,27 @@ public class GpuiActivity extends NativeActivity {
      */
     public void gpuiRestartInput() {
         runOnUiThread(() -> inputView.restartInput());
+    }
+
+    /** Called by Rust: where the text cursor is, in the window's pixels. */
+    public void gpuiSetCursor(float x, float top, float bottom) {
+        runOnUiThread(() -> {
+            InputMethodManager manager =
+                    (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (manager == null || inputView == null) {
+                return;
+            }
+            int[] window = new int[2];
+            getWindow().getDecorView().getLocationOnScreen(window);
+            Matrix toScreen = new Matrix();
+            toScreen.setTranslate(window[0], window[1]);
+            // Of the view that has the input connection: the manager takes no other's.
+            manager.updateCursorAnchorInfo(inputView, new CursorAnchorInfo.Builder()
+                    .setMatrix(toScreen)
+                    .setInsertionMarkerLocation(x, top, top + (bottom - top) * 0.8f, bottom,
+                            CursorAnchorInfo.FLAG_HAS_VISIBLE_REGION)
+                    .build());
+        });
     }
 
     /** Called by Rust; safely hides the software keyboard on the UI thread. */
