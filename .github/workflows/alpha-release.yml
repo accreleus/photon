@@ -179,6 +179,8 @@ jobs:
           grep -aq 'photon-patched' "$APP/Contents/PlugIns/gstreamer/libgstapplemedia.dylib" \
             || { echo "::error::Photon.app carries the stock applemedia plugin, not the patched one."; exit 1; }
           bash scripts/release/check-macos-bundle-licences.sh "$APP"
+          python3 -B scripts/release/check_desktop_notice.py "$APP/Contents/MacOS/Photon" \
+            "$APP/Contents/Resources/ThirdPartyLicenses/THIRD-PARTY-NOTICES.txt"
           codesign --verify --deep --strict "$APP"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' -c 'Print :CFBundleVersion' \
             "$APP/Contents/Info.plist"
@@ -325,6 +327,9 @@ jobs:
           for f in LICENSE THIRD-PARTY-NOTICES.txt fonts.md Sora-OFL.txt GeistMono-OFL.txt Michroma-OFL.txt; do
             [[ -s "$LIC/$f" ]] || { echo "::error::The Flatpak is missing $f"; exit 1; }
           done
+          # flatpak-builder moves the symbols out of the program it packs into this file.
+          python3 -B scripts/release/check_desktop_notice.py \
+            "$PHOTON_FLATPAK_DIR/build/files/lib/debug/bin/photon.debug" "$LIC/THIRD-PARTY-NOTICES.txt"
 
       - name: Bundle
         run: |
