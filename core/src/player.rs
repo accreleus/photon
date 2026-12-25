@@ -2382,6 +2382,11 @@ pub trait ControlPlane: Send {
     /// [`LaunchPolicy::server_driven_wait`], told once when the player is built. Defaulted to
     /// "nothing to change", for an adapter that reads no gate.
     fn set_server_driven_wait(&mut self, _on: bool) {}
+    /// Whether the server is known to honour a launch's idempotency key (amendment 120): read
+    /// from `GET /v1/me` under the token held now. Until it has been read the answer is no.
+    fn launch_idempotency(&self) -> bool {
+        false
+    }
     /// [`Self::stop`], also handing back the session the `DELETE`'s `202` body carries, when it
     /// carried one (`control-api.md`: "`202` with the current session body"). Policy releases
     /// through this one, so a host-ended session can take its end reason from that body
@@ -9164,6 +9169,10 @@ impl<T: HttpTransport + Send + 'static> ControlPlane for ControlClient<T> {
         ControlClient::set_server_driven_wait(self, on);
     }
 
+    fn launch_idempotency(&self) -> bool {
+        ControlClient::launch_idempotency(self)
+    }
+
     fn restore_session(
         &mut self,
         access_token: &str,
@@ -9210,6 +9219,12 @@ impl<T: HttpTransport + Send + 'static> ControlPlane for ControlClient<T> {
 
     fn sign_in(&mut self, email: &str, password: &str) -> Result<SignInResult, ControlFailure> {
         let response = self.login(email, password).map_err(map_api_error)?;
+        // The launch wait needs to know whether a launch may be repeated before it launches
+        // (ADR-0007 G2). A restored token reads it on its way in; a login's answer does not
+        // carry it. Best effort: without it the answer stays no.
+        if self.server_driven_wait() {
+            let _ = self.me();
+        }
         Ok(SignInResult {
             account: Account {
                 id: response.user.id,

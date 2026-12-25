@@ -14,7 +14,9 @@ use quasar_client_core::media_candidate::{
     CandidateCommand, CandidateConfig, CandidateEvent, CandidateFailure, CandidateIdentity,
     CandidateKind, CandidateOutput, CandidateRuntime, MediaCandidate, PeerConnection, TrustPolicy,
 };
-use quasar_client_core::player::{LaunchPolicy, PlaybackPhase, Player, PlayerAction, PlayerState};
+use quasar_client_core::player::{
+    AuthenticationState, LaunchPolicy, PlaybackPhase, Player, PlayerAction, PlayerState,
+};
 use quasar_client_core::server_player::{build_player, PlayerSetup};
 use serde_json::{json, Value};
 
@@ -264,7 +266,7 @@ fn the_gate_is_off_by_default_everywhere() {
 }
 
 /// One switch, in `LaunchPolicy`; the engine and the snapshot carry copies of it, and a change of
-/// trust or of surface keeps the engine's.
+/// trust keeps the engine's.
 #[test]
 fn the_gate_reaches_the_engine_and_the_snapshot() {
     let server = Server::reading([read("running")]);
@@ -347,4 +349,29 @@ fn with_the_gate_off_a_lost_body_is_what_it_was() {
             (PlaybackPhase::Playing, Some(false))
         ]
     );
+}
+
+/// Amendment 120: with the gate on, a login is followed by the one read that says whether a
+/// launch may be repeated. With it off the login is all that goes out, as the golden says.
+#[test]
+fn with_the_gate_on_a_login_reads_the_servers_capability() {
+    let paths = |gate: bool| -> Vec<String> {
+        let server = Server::reading([read("running")]);
+        let mut player = player(&server, &Engine::default()).with_launch_policy(gated(gate));
+        player.dispatch(PlayerAction::SignIn {
+            email: "p@example.invalid".into(),
+            password: "pw".into(),
+        });
+        assert!(matches!(
+            player.state().authentication,
+            AuthenticationState::SignedIn { .. }
+        ));
+        server
+            .requests()
+            .iter()
+            .map(|request| request.lines().next().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(paths(false), ["POST /v1/auth/login"]);
+    assert_eq!(paths(true), ["POST /v1/auth/login", "GET /v1/me"]);
 }
