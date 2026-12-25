@@ -1,0 +1,27 @@
+# OSV Scanner's half of the reviewed allowlist (it does not read .cargo/audit.toml).
+# Any exception must also be documented in docs/security/dependency-advisory-policy.md.
+# 2026-12-25: "unmaintained" notices only; each goes when #220 replaces or drops its crate.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+reason = "2026-12-25, #220: unmaintained, no fixed version. chrono: core's generated API models, shells/photon and gpui-toolkit use it"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0192"
+reason = "2026-12-25, #220: unmaintained, no fixed version. ttf-parser: gpui-toolkit, directly and through fontdue"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0436"
+reason = "2026-12-25, #220: unmaintained, no fixed version. paste: a build-time proc macro of metal 0.33 (macOS)"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0370"
+reason = "2026-12-25, #220: unmaintained, no fixed version. zvariant: zbus 5 (Linux); merged into zbus 6"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0371"
+reason = "2026-12-25, #220: unmaintained, no fixed version. zbus_names: zbus 5 (Linux); merged into zbus 6"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0372"
+reason = "2026-12-25, #220: unmaintained, no fixed version. zvariant_derive: zbus 5 (Linux); merged into zbus 6"
