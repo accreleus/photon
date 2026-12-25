@@ -242,8 +242,9 @@ impl AppModel {
             self.focus_after_toast();
             return true;
         }
-        // The sound output's toast (U12), when it is the one shown.
-        if self.dismiss_audio_toast() {
+        // A refused launch from outside, then the sound output's toast (U12): the order they show
+        // in.
+        if self.notes.dismiss_launch_refused() || self.dismiss_audio_toast() {
             self.focus_after_toast();
             return true;
         }
@@ -366,6 +367,7 @@ impl AppModel {
                     Some(Ending::Toast(_))
                 )
             })
+            || (self.notes.launch_refused().is_some() && self.frame_showing())
     }
 
     /// A Play pressed while a cancelled session was ending, sent now that it has gone.

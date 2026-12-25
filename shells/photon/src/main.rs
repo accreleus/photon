@@ -197,9 +197,36 @@ fn main() {
         None
     };
 
-    let platform = Rc::new(gpui_macos::MacPlatform::new(false));
+    // A launch asked for on the command line (`launch_link`): handed to a Photon that is already
+    // running, else kept for this one's window.
+    #[allow(clippy::print_stderr)] // the command line's own answer, before any window exists
+    let request = {
+        use photon::platform::macos::instance::{hand_over, HandOver};
+        let request = match photon::launch_link::from_args(std::env::args_os().skip(1)) {
+            Ok(request) => request,
+            Err(error) => {
+                eprintln!("photon: {error}");
+                std::process::exit(2);
+            }
+        };
+        match request.map(hand_over) {
+            None | Some(HandOver::NotRunning) => request,
+            Some(HandOver::Done) => std::process::exit(0),
+            Some(HandOver::Failed) => {
+                eprintln!("photon: the running Photon could not be asked to start the game");
+                std::process::exit(1);
+            }
+        }
+    };
 
-    Application::with_platform(platform).run(move |cx| {
+    let platform = Rc::new(gpui_macos::MacPlatform::new(false));
+    let application = Application::with_platform(platform);
+    // Before `run`: a link that starts the app arrives while it is still launching.
+    let links = Rc::new(photon::launch_link::Inbox::default());
+    let inbox = Rc::clone(&links);
+    application.on_open_urls(move |urls| inbox.deliver(urls));
+
+    application.run(move |cx| {
         // The kit's theme and geometry from the repo's design tokens, and the form keys.
         photon::theme::install(cx);
         photon::screens::bind_keys(cx);
@@ -250,8 +277,10 @@ fn main() {
         };
         cx.open_window(options, |window, cx| {
             cx.new(|cx| {
-                app::PhotonView::new(window, cx, started, automation, placement)
-                    .expect("photon: window setup failed")
+                let mut view = app::PhotonView::new(window, cx, started, automation, placement)
+                    .expect("photon: window setup failed");
+                view.follow_links(request, links, window, cx);
+                view
             })
         })
         .expect("photon: could not open the window");

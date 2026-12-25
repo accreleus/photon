@@ -47,6 +47,20 @@
         <key>NSAllowsLocalNetworking</key>
         <true/>
     </dict>
+    <!-- `photon://launch/<app-id>`: read by src/launch_link.rs, which accepts nothing else. -->
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>Photon launch link</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>photon</string>
+            </array>
+        </dict>
+    </array>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSSupportsSuddenTermination</key>

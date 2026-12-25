@@ -3,6 +3,8 @@
 //! happens, so the rules are tested here without a window. `app.rs` calls these methods; which
 //! event calls which is that view's wiring, which needs a window and is not tested here.
 
+use quasar_client_core::session_view::launch::play_refused_toast;
+use quasar_client_core::session_view::loader::Toast;
 use quasar_client_core::storage::{Restored, ServerId, Warning};
 
 use crate::device::Form;
@@ -20,6 +22,9 @@ pub struct Notes {
     /// The server just opened said its sign-in was stored for another address; whether that is
     /// worth saying waits for the restore's outcome.
     elsewhere_pending: bool,
+    /// A launch asked for from outside the window did not go (`model::outside`): a toast on the
+    /// frame, a line on the screens before it.
+    launch_refused: Option<Toast>,
     /// What this device is called in what is said.
     form: Form,
 }
@@ -60,6 +65,7 @@ impl Notes {
             saved_elsewhere: Note::default(),
             not_remembered: Note::default(),
             elsewhere_pending: false,
+            launch_refused: None,
             form,
         }
     }
@@ -70,6 +76,27 @@ impl Notes {
 
     pub fn clear_notice(&mut self) {
         self.notice = None;
+        self.launch_refused = None;
+    }
+
+    /// `app_name`, asked for from outside the window, did not start, and why.
+    pub fn say_launch_refused(&mut self, app_name: &str, why: &str) {
+        self.launch_refused = Some(play_refused_toast(app_name, why));
+    }
+
+    pub fn launch_refused(&self) -> Option<&Toast> {
+        self.launch_refused.as_ref()
+    }
+
+    /// The same as one line, for a screen with no toasts.
+    pub fn launch_refused_line(&self) -> Option<String> {
+        let toast = self.launch_refused.as_ref()?;
+        Some(format!("{}. {}", toast.title, toast.body))
+    }
+
+    /// Returns whether there was one.
+    pub fn dismiss_launch_refused(&mut self) -> bool {
+        self.launch_refused.take().is_some()
     }
 
     /// A saved server was removed: a notice about it is no longer true.
@@ -127,7 +154,7 @@ impl Notes {
 
     /// The person submitted the sign-in form.
     pub fn submitting(&mut self) {
-        self.notice = None;
+        self.clear_notice();
         self.saved_elsewhere.clear();
     }
 

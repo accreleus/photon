@@ -41,6 +41,7 @@ pub mod lifecycle;
 pub use quasar_client_core::session_view::loader;
 mod loading;
 pub mod nav;
+mod outside;
 mod pad_actions;
 pub mod platform;
 mod present;
@@ -587,6 +588,8 @@ pub struct AppModel {
     sign_in_edge: SignInEdge,
     /// An app to launch once the library has loaded (debug builds' `PHOTON_DEV_APP_ID`).
     pending_launch: Option<Uuid>,
+    /// A launch asked for from outside the window (`model::outside`).
+    outside: outside::Outside,
     pad_poll: PadPoll,
     /// The window is key (the platform says when it changes; assumed at start).
     window_key: bool,
@@ -1021,6 +1024,7 @@ impl AppModel {
             edits: 0,
             sign_in_edge: SignInEdge::default(),
             pending_launch: None,
+            outside: outside::Outside::default(),
             pad_poll: PadPoll::default(),
             window_key: true,
             history: nav::History::new(START_ROUTE),
@@ -1486,6 +1490,7 @@ impl AppModel {
         self.drop_runtime();
         self.current = None;
         self.reopen = None;
+        self.outside.opening = None;
         self.showing_servers = false;
         self.restoring = false;
         self.notes.clear_notice();
@@ -1515,6 +1520,7 @@ impl AppModel {
             return;
         };
         self.begin_pending(&server.url);
+        self.outside.opening = Some(id);
         self.fields.add_flow_left();
         let epoch = self.epoch.current();
         self.in_background(epoch, move || Event::Opened {
@@ -1718,6 +1724,7 @@ impl AppModel {
             Event::Restored(id, outcome) => {
                 if matches!(&self.current, Some(Current::Saved(current)) if *current == id) {
                     self.restoring = false;
+                    self.outside.restored_at = self.runtime().map(|runtime| runtime.publishes());
                     self.notes
                         .restored(&self.epoch, &outcome, self.has_device_key);
                 }
@@ -1803,7 +1810,11 @@ impl AppModel {
     /// should redraw for.
     pub fn tick(&mut self) -> bool {
         self.live.reap_retired();
-        let drained = self.drain();
+        let mut drained = self.drain();
+        if self.follow_outside() {
+            self.edits += 1;
+            drained = true;
+        }
         let Some(runtime) = self.runtime() else {
             return drained;
         };
@@ -2192,6 +2203,7 @@ impl AppModel {
     /// meanwhile: the review supersedes anything pending (the epoch advances), and is itself
     /// superseded by whatever comes next, as `open_saved` and `connect` are.
     fn review(&mut self, base: String) {
+        self.outside.opening = None;
         self.setup = Setup::Checking { base: base.clone() };
         let epoch = self.epoch.advance();
         let reviewer = Arc::clone(&self.reviewer);
@@ -2386,6 +2398,7 @@ impl AppModel {
         self.seen_changes = 0;
         self.sign_in_edge = SignInEdge::default();
         self.restoring = false;
+        self.outside.restored_at = None;
         self.has_device_key = false;
         self.remember_password = false;
         self.notes.clear_notice();

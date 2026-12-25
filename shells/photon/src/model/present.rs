@@ -439,7 +439,7 @@ fn add_server_screen(model: &AppModel) -> AddServer {
             detail,
             details_open,
         } => AddStep::Entry {
-            error: error.clone(),
+            error: joined(error.clone(), model.notes.launch_refused_line()),
             detail: detail.clone(),
             details_open: *details_open,
         },
@@ -460,6 +460,14 @@ fn add_server_screen(model: &AppModel) -> AddServer {
         address: model.fields.address.clone(),
         step,
         has_saved_servers: !model.saved_servers().is_empty(),
+    }
+}
+
+/// Two notices in one slot, one after the other.
+fn joined(first: Option<String>, second: Option<String>) -> Option<String> {
+    match (first, second) {
+        (Some(first), Some(second)) => Some(format!("{first} {second}")),
+        (first, second) => first.or(second),
     }
 }
 
@@ -487,7 +495,10 @@ fn servers_screen(model: &AppModel) -> Servers {
                 .cloned()
         }),
         rows,
-        problem: model.notes.notice().map(str::to_owned),
+        problem: joined(
+            model.notes.notice().map(str::to_owned),
+            model.notes.launch_refused_line(),
+        ),
         set_aside_notice: model
             .storage
             .as_ref()
@@ -521,6 +532,7 @@ fn sign_in_screen(model: &AppModel, runtime: &dyn Runtime, state: &PlayerState) 
             .map(|problem| problem.message.clone())
             .chain(certificate_failure)
             .chain(model.notes.notice().map(str::to_owned))
+            .chain(model.notes.launch_refused_line())
             .collect(),
     }
 }
@@ -599,6 +611,16 @@ fn frame_screen(
                     .loading
                     .launches
                     .refused()
+                    .map(|toast| screens::ToastPanel {
+                        toast: toast.clone(),
+                        details_open: false,
+                    })
+            })
+            // A launch asked for from outside the window did not go (`model::outside`).
+            .or_else(|| {
+                model
+                    .notes
+                    .launch_refused()
                     .map(|toast| screens::ToastPanel {
                         toast: toast.clone(),
                         details_open: false,
