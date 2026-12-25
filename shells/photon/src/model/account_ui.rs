@@ -480,6 +480,7 @@ impl AppModel {
                 Ok(())
             }
             account::PASSWORD_SUBMIT => self.change_password(),
+            account::STORAGE_EXPORT => self.ask_launcher_export(),
             _ => Err(format!("unknown Account element \"{id}\"")),
         }
     }

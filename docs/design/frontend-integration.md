@@ -87,7 +87,7 @@ Otherwise it starts normally and holds the request. Limits:
 
 ## Export
 
-"Export launcher files" asks for a folder and writes one `<title>.photon` per app in the library.
+"Export launcher files" (Account, Storage) asks for a folder and writes one `<title>.photon` per app in the library.
 Each holds one line, the link with the saved server's id. One neutral format was chosen because
 both frontends list files by extension and pass the path to a command:
 
@@ -99,12 +99,11 @@ Pegasus  extension: photon
 ```
 
 - **Names:** separators, control characters and characters Windows reserves become `_`. Leading
-  dots, trailing dots and spaces go, reserved device names get a suffix, and length is capped in
-  bytes on a character boundary. Titles that end up equal, ignoring case, all get part of their app
-  id, so a name does not depend on the library's order.
-- **Writes:** only directly inside the chosen folder, through a temporary file and a rename, so a
-  link planted there is replaced and not followed. A file already there is replaced only if it is a
-  Photon launcher file; any other is left alone and counted as skipped. Nothing is deleted.
+  dots, trailing dots and spaces go, reserved device names get a leading `_`, and length is capped in
+  bytes on a character boundary. Titles that end up equal, ignoring case, all carry their app id, so a name does not depend on the library's order.
+- **Writes:** only directly inside the chosen folder. A new file is created only where nothing is.
+  One already there is replaced, whole, only if it is a Photon launcher file; anything else, a
+  symbolic link included, is left alone and counted as left out. No launcher file is deleted.
 - The files hold ids, not addresses or credentials. They work on the device that wrote them;
   removing and adding the server again gives it a new id, so export again after that.
 

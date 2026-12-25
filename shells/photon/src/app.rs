@@ -273,6 +273,32 @@ impl PhotonView {
         });
     }
 
+    /// Ask for the folder "Export launcher files" writes to, and give the model the answer.
+    fn choose_export_folder(ask: u64, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose".into()),
+            // Where the panel was last.
+            initial_directory: None,
+            extensions: Vec::new(),
+        });
+        cx.spawn(async move |this, cx| {
+            let folder = match chosen.await {
+                Ok(Ok(paths)) => Ok(paths.and_then(|paths| paths.into_iter().next())),
+                Ok(Err(error)) => Err(error.to_string()),
+                // The panel went without an answer.
+                Err(_) => Ok(None),
+            };
+            let _ = this.update(cx, |view: &mut PhotonView, cx| {
+                view.model.export_folder_chosen(ask, folder);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// `started`: the `Instant` `main` took, where the automation driver's clock starts.
     /// `automation`: the socket `--automation` named (used only with the `automation` feature).
     /// `request`: the launch the app was started for.
@@ -1767,6 +1793,9 @@ impl Render for PhotonView {
         // Copy details: the failure card's text on the clipboard.
         if let Some(text) = self.model.take_clipboard() {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        }
+        if let Some(ask) = self.model.take_export_ask() {
+            Self::choose_export_folder(ask, cx);
         }
         if let Some(target) = self.model.take_focus() {
             let handle = view::focus_handle(&self.focus, target, cx);
