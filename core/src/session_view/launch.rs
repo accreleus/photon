@@ -1270,6 +1270,22 @@ impl<O> Launches<O> {
         };
     }
 
+    /// [`Self::reset`] as the person signs out, except for a launch they have cancelled or a
+    /// session they have ended that the player is still winding down: it stays followed to its
+    /// end. It hides its session as before ([`Self::cancelling`]), also one the player has not
+    /// published yet, and it ends without a card or a toast, whatever the player then says went
+    /// wrong. It is one launch from the press to its end, and is not taken up again as a session
+    /// found running.
+    pub fn reset_at_sign_out(&mut self) {
+        let launches = self.launches;
+        let winding_down = self.following.take().filter(Follow::is_cancelled);
+        *self = Self {
+            launches,
+            following: winding_down,
+            ..Self::default()
+        };
+    }
+
     /// Start following a launch absorbed from a press: clears any held card or toast, advances the
     /// launch counter, and stores the new [`Follow`].
     pub fn follow_press(&mut self, press: FollowPress<O>, initial_app_name: Option<&str>) {

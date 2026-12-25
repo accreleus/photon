@@ -80,6 +80,9 @@ pub(super) struct LoadingUi {
     /// Where the last Play the guard let go was pressed, with the press it belongs to (the
     /// runtime's `presses`): taken by that launch's following, sent or still waiting (#106).
     pub(super) pressed: Option<(u64, Origin)>,
+    /// The person has signed out and the player has not been seen signed out since: whatever
+    /// is followed until then is that sign-in's (`AppModel::follow_loading`).
+    pub(super) signed_out: bool,
 }
 
 impl LoadingUi {
@@ -95,10 +98,35 @@ impl AppModel {
         self.clock.monotonic_ms()
     }
 
-    /// Forget every launch, toast and card: a sign-out, or another server.
+    /// Forget every launch, toast and card: another server.
     pub(super) fn reset_loading(&mut self) {
-        self.account_menu = false;
         self.loading.launches.reset();
+        self.loading.signed_out = false;
+        self.forget_loading();
+    }
+
+    /// [`Self::reset_loading`] as the person signs out: a launch they have cancelled or a session
+    /// they have ended stays followed while the worker winds it down and signs out, which may
+    /// take as long as the server takes to answer (`Launches::reset_at_sign_out`). It is gone
+    /// with the first refresh that sees nobody signed in ([`Self::follow_loading`]), and at the
+    /// next sign-in whatever was seen (`AppModel::sign_in`).
+    pub(super) fn reset_loading_at_sign_out(&mut self) {
+        self.loading.launches.reset_at_sign_out();
+        self.loading.signed_out = true;
+        self.forget_loading();
+    }
+
+    /// The person signs in: nothing is still followed of the sign-in before. A launch that was
+    /// winding down at its sign-out must not hide, or stand for, a session of this one, also
+    /// where no refresh saw the player signed out in between.
+    pub(super) fn forget_last_sign_in(&mut self) {
+        self.loading.launches.reset();
+        self.loading.signed_out = false;
+    }
+
+    /// What goes with the launches at a reset.
+    fn forget_loading(&mut self) {
+        self.account_menu = false;
         self.loading.pressed = None;
         self.live.pending.borrow_mut().reset();
         self.clipboard = None;
@@ -160,14 +188,9 @@ impl AppModel {
         )
     }
 
-    /// The session the screen shows: core's session on screen, unless it is being cancelled, or
-    /// had been ended when the person signed out and is still being let go
-    /// (`ended_at_sign_out`).
+    /// The session the screen shows: core's session on screen, unless it is being cancelled.
     pub(super) fn session_shown<'a>(&self, state: &'a PlayerState) -> Option<&'a ActiveSession> {
-        self.loading
-            .launches
-            .session_shown(state)
-            .filter(|session| self.ended_at_sign_out != Some(session.app_id))
+        self.loading.launches.session_shown(state)
     }
 
     /// A tile's Play went nowhere: say why, in a toast that stays until it is dismissed.
@@ -186,9 +209,18 @@ impl AppModel {
     /// Follow the published state on every refresh (the clocks move between publishes too).
     /// Returns whether what the loader, the card or the toast shows changed.
     pub(super) fn follow_loading(&mut self, state: &PlayerState, finished: u64) -> bool {
-        // The session that was ending at a sign-out has gone: nothing is kept off the screen.
-        if state.session_on_screen().is_none() {
-            self.ended_at_sign_out = None;
+        // The person signed out, and the player now is: nothing is followed any longer, and no
+        // card outlives the sign-out (a card is not drawn while nobody is
+        // signed in, but it was still held). A launch that was winding down at the sign-out
+        // ends here, and so does a session that was still on the screen then and has been taken
+        // up again since. Only after a sign-out that was pressed: a sign-in the server ends lets
+        // go of nothing here, and the next sign-in does (`Self::forget_last_sign_in`).
+        let mut dropped = false;
+        if self.loading.signed_out && state.authentication.account().is_none() {
+            dropped = self.loading.launches.card().is_some()
+                || self.loading.launches.following().is_some();
+            self.loading.launches.reset();
+            self.loading.signed_out = false;
         }
         let now = self.now_ms();
         let route = self.route();
@@ -213,7 +245,7 @@ impl AppModel {
         if let Some(Ending::Card(card)) = &update.held {
             self.want_focus = Some(FocusTarget::Element(card_primary(&card.failure).to_owned()));
         }
-        update.changed
+        update.changed || dropped
     }
 
     /// A toast the screen already shows but the refresh has not held yet: held now, so an action
