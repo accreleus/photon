@@ -1890,6 +1890,16 @@ fn tell_first_frame() {
     tell_activity(jni::jni_str!("gpuiFirstFrame"), jni::jni_sig!("()V"), &[]);
 }
 
+/// Where the text cursor is, for the input method's own window: in the window's
+/// pixels.
+pub(crate) fn set_cursor(x: f32, top: f32, bottom: f32) {
+    tell_activity(
+        jni::jni_str!("gpuiSetCursor"),
+        jni::jni_sig!("(FFF)V"),
+        &[JValue::Float(x), JValue::Float(top), JValue::Float(bottom)],
+    );
+}
+
 /// What the person set for every app, as Android gives it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SystemSettings {

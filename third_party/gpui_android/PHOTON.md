@@ -254,7 +254,9 @@ Type-checked, and their rules tested on a host; no Android has run them yet.
    icons, and hidden, with the swipes that begin at the window's edges kept for the app. On the UI thread,
    unlike `set_system_chrome`, which calls views from GPUI's and is best not used beside it.
 40. **Another "Display size"** (`src/android/window.rs`: `set_scale_factor`; `src/android/jni.rs`:
-   `apply_init_window`, `apply_config_changed`). The scale was read when the window opened and never again.
+   `apply_init_window`, `apply_config_changed`; `src/event_stages.rs`: `Scale`, tested on any host). The
+   scale was read when the window opened and never again, and touches and the mouse kept a copy of their
+   own. There is one now, which everything that converts reads as it does so.
 41. **The launch screen stays until the first frame**
    (`android/src/main/java/dev/gpui/mobile/GpuiActivity.java`: `surfaceRedrawNeededAsync`,
    `gpuiFirstFrame`; `src/android/window.rs`: `take_first_frame`; `src/android/jni.rs`:
@@ -265,7 +267,14 @@ Type-checked, and their rules tested on a host; no Android has run them yet.
    (`android/src/main/java/dev/gpui/mobile/GpuiActivity.java`: `reportSystemSettings`;
    `src/android/jni.rs`: `system_settings`, `observe_system_settings`): the font scale, the animators'
    duration scale and "High contrast text", at start-up and with every change. The last has no public name
-   before API 36; its key in `Settings.Secure` is read, and off is assumed if the system refuses.
+   before API 36; its key in `Settings.Secure` is read, and off is assumed if the system refuses. One that
+   the system does not let be followed is read again with the others.
+43. **Where the text cursor is** (`src/android/window.rs`: `update_ime_position`; `src/android/jni.rs`:
+   `set_cursor`; `android/src/main/java/dev/gpui/mobile/GpuiActivity.java`: `gpuiSetCursor`;
+   `src/event_stages.rs`: `Scale::cursor`). The input method was never told: the positions had no matrix,
+   which `CursorAnchorInfo.Builder.build` refuses, and were given for the decor view, not the one with the
+   input connection. They were logical pixels, too. They are the window's own now, with the matrix that
+   takes them to the screen.
 
 Not changed, and known: a captured touchpad moves the pointer with one finger and does nothing with
 two; a mouse's click is always a single click to GPUI; the system's emoji font
@@ -291,7 +300,7 @@ on an emulator, ten of them ignored (item 13).
 
 ## Upstream
 
-Items 2 to 42 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
+Items 2 to 43 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
 pushed there. The patch is the diff of this directory against `crates/gpui-android` at eb292cf,
 minus the manifest (item 1).
 
