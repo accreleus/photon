@@ -160,6 +160,8 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - name: Media compliance approval self-test
         run: scripts/release/test-gstreamer-compliance.sh
+      - name: GStreamer lock self-test
+        run: scripts/check/test-gstreamer-lock.sh
 
   # BLD-02: neither macOS media feature was ever built, clippy'd, or tested by CI on a PR --
   # `lint-test` above runs default-features-only on ubuntu-latest, and `macos-shell` never
@@ -260,9 +262,9 @@ jobs:
 
   # The GPUI shell (ADR-0004): scripts/check/check-photon-macos.sh, the same gate run locally before
   # every photon PR (fmt, clippy, tests with and without `snapshots`, the offscreen snapshots, and a
-  # dev Photon.app whose bundled GStreamer must build every decode branch). Homebrew GStreamer is
-  # the current bottle, not the release lock: the dev bundle records drift from the pins in its
-  # SBOM and the release packaging job is where the lock is enforced. GitHub's Apple Silicon
+  # dev Photon.app whose bundled GStreamer must build every decode branch). GStreamer and
+  # libnice come from the release lock's homebrew/core commit, as in macos-gstreamer above: the
+  # gate refuses any other version, so it tests what ships. GitHub's Apple Silicon
   # runners have a paravirtual Metal device, which the snapshot renderer needs; their VMs have no
   # hardware decoder, so the bundle's probe builds pipelines but decodes nothing.
   photon-macos:
@@ -278,10 +280,24 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: rustfmt,clippy
-      - name: Install GStreamer and libnice-gstreamer
+      # Why brew itself is updated first, and why the tap is reset: see macos-gstreamer above.
+      - name: Update Homebrew itself
+        env:
+          HOMEBREW_NO_INSTALL_FROM_API: '1'
+        run: brew update
+      - name: Install GStreamer and libnice-gstreamer from the locked homebrew/core commit
         env:
           HOMEBREW_NO_AUTO_UPDATE: '1'
-        run: brew install gstreamer libnice-gstreamer pkgconf shellcheck
+          HOMEBREW_NO_INSTALL_FROM_API: '1'
+        run: |
+          set -euo pipefail
+          CORE_COMMIT="$(jq -r '.homebrew_core_commit' docs/licenses/gstreamer-macos-release-lock.json)"
+          brew tap homebrew/core --force
+          CORE_REPO="$(brew --repository homebrew/core)"
+          git -C "$CORE_REPO" fetch --depth=1 origin "$CORE_COMMIT"
+          git -C "$CORE_REPO" reset --hard "$CORE_COMMIT"
+          git -C "$CORE_REPO" clean -fdx
+          brew install gstreamer libnice-gstreamer pkgconf shellcheck
       - name: Metal toolchain (GPUI compiles its shaders with it)
         run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
       - name: check-photon-macos
