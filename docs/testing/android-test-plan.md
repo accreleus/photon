@@ -32,7 +32,7 @@ engine is offered a Launch. The app logs
 | Start a new install | the Add a server form | seen |
 | Type `https://127.0.0.1:<port>`, Continue | the certificate review, with the fingerprint the server printed | seen |
 | Trust this certificate | the sign-in form | seen |
-| Sign in as the test account | Home, with "This sign-in will not be remembered" | seen |
+| Sign in as the test account | Home, with no "This sign-in will not be remembered" | seen with the first version of the secret storage; owed (below) |
 | Library | 14 apps for the fixtures, with covers; two pages are fetched | seen |
 | Open a title | its hero, logo and details | seen |
 | Play, launched with `--fake-quasar` | the loader, then a session: HUD, on-screen controls, no picture | seen |
@@ -41,7 +41,7 @@ engine is offered a Launch. The app logs
 | Artwork cache | files under the app's `cache/` directory | seen |
 | Password field input type and accessibility | those of the platform's password field, with Gboard | seen before the rewrite; owed (below) |
 | Search, typing with Gboard: letters, delete, glide, and a suggestion picked for the word being typed | each edit lands once, and the pick replaces the word | seen before the rewrite; owed (below) |
-| Stop the app and start it again | sign-in for the last server; signing in is refused (below) | seen |
+| Stop the app and start it again | Home, still signed in | seen with the first version of the secret storage; owed (below) |
 | The toolkit's unit tests (below) | all pass, 10 ignored | 131 passed before the rewrite; owed (below) |
 | Tablet, rotation, a catalogue of thousands, slow or failing artwork | as on iOS | not run |
 | Failure scenarios (`POST /__fake/scenario`) | as in the macOS `failures-offline` plan | not run |
@@ -51,11 +51,12 @@ stands in for the media engine, which Android does not have yet (A5): it makes u
 nothing and never opens the signalling WebSocket. `fake-quasar` serves no signalling either. So no
 WebSocket, WebRTC or WebTransport connection has been made on Android.
 
-**After a restart.** The server list is a file and is kept. The certificate the person trusted is in
-the vault, which is memory only until the Keystore slice (A3). A server with a self-signed
-certificate is therefore still listed but refused, before anything is sent to it: "no certificate is
-pinned for this server". To go on: Change server, Remove, and add it again. A server with a public
-certificate only asks for the password.
+**After a restart.** The server list is a file. The device key, the sign-in, a remembered password and
+the certificate the person trusted are kept too, each in a file sealed by an Android Keystore key
+([`android-secret-storage.md`](../security/android-secret-storage.md)), so the app starts signed in. If
+that key is lost they count as not stored: the server is still listed but refused, before anything is
+sent to it: "no certificate is pinned for this server". To go on: Change server, Remove, and add it
+again. A server with a public certificate only asks for the password.
 
 ## Owed on the emulator
 
@@ -117,6 +118,23 @@ otherwise, first after `photon-build.sh android --fake-quasar`:
     first press, and no keyboard. Go to Search, type, leave the field and press Home and Photon's icon: no
     keyboard, and `adb shell dumpsys input_method` shows `inputType=0x0` and not the field's.
 
+### Secret storage, links, Back and the display
+
+The first version was seen on Android 15; what came after its review has not been run. The steps for
+storage are in [`walk-storage.md`](../../shells/photon/android/tests/walk-storage.md), on Android 15 and
+again on Android 11.
+
+| Step | Expect |
+|---|---|
+| Sign in on a new install, stop the app, start it (walk 2 and 3) | the key is made without a StrongBox; Home, still signed in |
+| Delete the Keystore key, start the app (walk 4) | the sign-in form and no crash; the saved server is refused until it is removed and added again, then kept again |
+| `KeystoreChecks` (walk 5) | 13 of 13; on Android 11 the probe key was made and used |
+| Look for the password, the token and the pin in the files and in logcat (walk 6) | none |
+| Backup (walk 7) | refused, and the app starts with the backup rules |
+| `photon://launch/<app-id>`: app stopped, app running, malformed, and reopened from Recents | the game is launched, once each; a malformed one is refused; Recents does not open it again |
+| Back at Home and at the first screen, then the app from Recents | the app leaves the screen, keeps running and comes back as it was |
+| Play for longer than the screen's timeout, then end the session | the display stays on while the stream plays, and sleeps as usual afterwards |
+
 ## The vendored toolkit's unit tests
 
 The two files that need nothing of Android's run on any host
@@ -146,8 +164,9 @@ headless display ignores.
 - Signing in with a real account, with a public certificate and with a self-signed one.
 - The signalling WebSocket over TLS, with a pinned certificate.
 - WebRTC (ICE, DTLS, SRTP) and WebTransport, and everything of a stream after "Connecting".
-- The capability report: it is not sent while there is no device key (A3), and must claim only what
-  the device decodes (A5).
+- The capability report: it is sent now that the device key is kept, and must claim only what the
+  device decodes (A5). A run with `photon.fake_engine` claims more, one more reason never to use it
+  with a real server.
 - Dropping and rejoining the network during a session, and leaving the app during one (A6).
 - A large real library, and artwork over a real network.
 
@@ -162,5 +181,6 @@ An emulator reaches a server on the local network; none of this has been tried.
 - A hardware keyboard and mouse, and touch with several fingers.
 - Android 9 (API 28), the oldest version the APK claims: its library now imports nothing newer, but
   it has not been started there.
+- The Keystore key in a StrongBox or other secure hardware, and a backup or a move to another phone.
 - 16 KB pages, GPUs that lack Vulkan, display cutouts, heat and battery.
 - The input methods and password managers people use; only Gboard has been looked at.
