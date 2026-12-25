@@ -27,7 +27,9 @@ fn trim_thread_local_storage() -> (usize, usize, usize) {
         let mut states = states.borrow_mut();
         while states.len() > MAX_THREAD_LOCAL_INPUT_STATES {
             if let Some(key) = states.keys().next().cloned() {
-                states.remove(&key);
+                if let Some(state) = states.remove(&key) {
+                    super::cleanup::discard(&state);
+                }
                 edit_evicted += 1;
             }
         }
@@ -86,8 +88,11 @@ pub fn clear_all_input_states() {
         handles.borrow_mut().clear();
     });
     EDIT_STATES.with(|states| {
-        states.borrow_mut().clear();
+        for (_, state) in states.borrow_mut().drain() {
+            super::cleanup::discard(&state);
+        }
     });
+    super::secure::forget_all();
 }
 
 #[cfg(test)]

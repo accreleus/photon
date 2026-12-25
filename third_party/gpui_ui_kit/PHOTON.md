@@ -111,6 +111,37 @@ pins), used through `[patch."https://github.com/pierreaubert/gpui-toolkit"]` in 
    it is behind the text. Measuring the drawn text is the rest of #326. Multi-line fields use
    the laid-out text, as before. Tests: `src/input/click_tests.rs`.
 
+9. **`Input`: a password field is a secure text field (2026-12-25).** `src/input/secure.rs`
+   holds the rule in one place, for the kit and for every platform backend, under the name
+   `secure_text_input`. Files: `src/input/secure.rs` (new: the rule and the flag),
+   `src/input.rs` (the builder, the handler, the paint that sets the flag),
+   `src/input/edit_state.rs` (a secure state: no history, its buffer overwritten),
+   `src/input/cleanup.rs` and `src/input/misc.rs` (a removed field's state is overwritten and
+   its flag cleared), `src/input/tests.rs` (tests) and `src/lib.rs` (the exports). For a
+   `password(true)` field:
+   - its input handler answers `text_for_range` with `None` and answers positions (the selected
+     and marked ranges, the bounds of a range, the index at a point), so the caret, deletion and
+     selection stay consistent;
+   - it keeps no edit history: `EditState::begin_text_edit` records nothing for a secure state,
+     and undo and redo do nothing;
+   - the kit's edit buffer is overwritten (`edit_state::wipe`) when an edit ends without being
+     handed to the owner, when the owner replaces the value, when the text outgrows the buffer
+     (a secure state moves the text itself and overwrites the buffer it leaves) and when the
+     field's state is removed (`cleanup_input_state`, `cleanup_stale_input_states`,
+     `clear_all_input_states`, eviction). This is the kit's own buffer only: the value the owner
+     passes in (`Input::value`, kept in the field's properties), the one handed to
+     `on_edit_end`, and clipboard and key-event strings are not the kit's to overwrite;
+   - new `secure_text_input(window)` (exported from the crate root) says whether the text input
+     with keyboard focus in a window is a secure text field that accepts input. A backend takes
+     it as its `set_secure_text_input_source`, so that it can tell the system the input is a
+     password.
+
+   Ordinary fields are unchanged. Tests: `input::secure::tests`,
+   `input::edit_state::secure_state_tests`, `input::cleanup::tests` and the last six of
+   `input::tests` (one pins the masked accessibility value; the last
+   draws a password field and an ordinary one in a test window and checks the flag and each
+   one's installed handler); `scripts/check/check-photon-secure-fields.sh` runs them.
+
 ## Dropping it
 
 When the toolkit carries both changes, delete the `[patch]` entry and this directory, move the
@@ -118,6 +149,9 @@ When the toolkit carries both changes, delete the `[patch]` entry and this direc
 `rev` means re-vendoring this crate from the new commit and re-applying the delta.
 
 ## Upstream report (not filed)
+
+Item 6 is meant for upstream as well (there the flag belongs on gpui's `InputHandler`, where a
+backend can read it without the app's help). Nothing has been filed.
 
 > **gpui-ui-kit: `Input` is always `TextInput` and ignores `SetValue`**
 >

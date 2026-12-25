@@ -108,6 +108,7 @@ mod edit_state;
 pub mod edit_state;
 mod input_size;
 mod misc;
+mod secure;
 mod types;
 
 pub use cleanup::{cleanup_input_state, cleanup_stale_input_states};
@@ -116,6 +117,7 @@ use edit_state::EditState;
 pub use input_size::InputSize;
 use misc::keystroke_to_char;
 pub use misc::{clear_all_input_states, input_state_count, is_input_editing};
+pub use secure::secure_text_input;
 pub use types::{InputTheme, InputVariant};
 
 /// The current native text selection, expressed in Unicode scalar indices.
@@ -342,6 +344,9 @@ impl Input {
 
     /// Mask the rendered value while preserving normal text editing and change
     /// callbacks. The native accessibility value is masked as well.
+    ///
+    /// Photon delta 9: this makes the field a secure text field. The `secure` module's
+    /// documentation says what that guarantees.
     pub fn password(mut self, password: bool) -> Self {
         self.password = password;
         self
@@ -480,6 +485,12 @@ impl Input {
         self
     }
 
+    /// Whether this is a secure text field that accepts input: what the `secure` module's flag
+    /// reports while the field has keyboard focus.
+    fn accepts_secure_input(&self) -> bool {
+        self.password && !self.disabled && !self.readonly
+    }
+
     /// Set an explicit ARIA label
     pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
         self.aria_label = Some(label.into());
@@ -509,6 +520,19 @@ impl InputEntity {
         // password must not be duplicated into a render/accessibility cache.
         *cache.borrow_mut() = Some((char_count, mask.clone()));
         mask
+    }
+
+    /// The value the field has for assistive technology: an ordinary field's own, and for a
+    /// secure text field a mask of the same length.
+    fn accessibility_value(
+        props: &Input,
+        mask: &RefCell<Option<(usize, SharedString)>>,
+    ) -> SharedString {
+        if props.password {
+            Self::cached_password_mask(mask, props.value.as_ref())
+        } else {
+            props.value.clone()
+        }
     }
 
     fn char_to_utf16(text: &str, char_idx: usize) -> usize {
@@ -552,6 +576,7 @@ impl InputEntity {
         let end = range.end.min(char_len).max(start);
         let (start_byte, end_byte) = Self::char_range_byte_offsets(&state.text, start, end);
 
+        state.make_room(text.len());
         state.text.replace_range(start_byte..end_byte, text);
         state.cursor = start + text.chars().count();
         state.clear_selection();
@@ -568,9 +593,37 @@ impl InputEntity {
     fn ensure_editing_state(&mut self) {
         let mut state = self.edit_state.borrow_mut();
         if !state.editing {
-            *state = EditState::new(self.props.value.as_ref());
+            *state = EditState::begin(self.props.value.as_ref(), self.props.password);
             state.clear_selection();
         }
+    }
+
+    /// The text of `range` (UTF-16) that a platform's text input may read: an ordinary field's
+    /// own text, and nothing of a secure text field's.
+    fn text_for_platform(
+        state: &EditState,
+        secure: bool,
+        range: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+    ) -> Option<String> {
+        if secure {
+            return None;
+        }
+        let start = Self::utf16_to_char(&state.text, range.start);
+        let end = Self::utf16_to_char(&state.text, range.end);
+        let start_byte = state
+            .text
+            .char_indices()
+            .nth(start)
+            .map_or(state.text.len(), |(idx, _)| idx);
+        let end_byte = state
+            .text
+            .char_indices()
+            .nth(end)
+            .map_or(state.text.len(), |(idx, _)| idx);
+        *adjusted_range =
+            Some(Self::char_to_utf16(&state.text, start)..Self::char_to_utf16(&state.text, end));
+        Some(state.text[start_byte..end_byte].to_string())
     }
 
     /// Apply an assistive app's write (AccessKit `SetValue` / `ReplaceSelectedText`: macOS
@@ -603,6 +656,9 @@ impl InputEntity {
             let mut value = self.props.value.to_string();
             value.push_str(text);
             self.emit_text_change(&value, window, cx);
+            if self.props.password {
+                edit_state::wipe(&mut value);
+            }
         }
         window.refresh();
     }
@@ -636,7 +692,8 @@ impl InputEntity {
             return;
         }
 
-        let text = state.finish_edit();
+        let secure = state.is_secure();
+        let mut text = state.finish_edit();
         drop(state);
 
         if !self.props.multiline
@@ -645,7 +702,10 @@ impl InputEntity {
             handler(&text, window, cx);
         }
         if let Some(ref handler) = self.props.on_edit_end {
+            // The value is the owner's from here.
             handler(Some(text), window, cx);
+        } else if secure {
+            edit_state::wipe(&mut text);
         }
         window.refresh();
     }
@@ -673,7 +733,7 @@ impl InputEntity {
 
         // Ensure editing state is initialised
         if !state.editing {
-            *state = EditState::new(self.props.value.as_ref());
+            *state = EditState::begin(self.props.value.as_ref(), self.props.password);
         }
 
         // Double-click: select all text
@@ -688,7 +748,7 @@ impl InputEntity {
         }
 
         // Calculate cursor position from click.
-        let edit_text = state.text.clone();
+        let mut edit_text = state.text.clone();
         let text_len = edit_text.chars().count();
         let char_width = 8.0_f32;
         let click_x: f32 = event.position.x.into();
@@ -723,6 +783,9 @@ impl InputEntity {
         } else {
             (((click_x - origin) / char_width).round() as usize).min(text_len)
         };
+        if self.props.password {
+            edit_state::wipe(&mut edit_text);
+        }
 
         let was_editing = state.editing;
         state.editing = true;
@@ -745,7 +808,7 @@ impl InputEntity {
     ) {
         let mut state = self.edit_state.borrow_mut();
         if state.is_dragging && state.editing {
-            let edit_text = state.text.clone();
+            let mut edit_text = state.text.clone();
             let text_len = edit_text.chars().count();
             let char_width = 8.0_f32;
             let move_x: f32 = event.position.x.into();
@@ -761,6 +824,9 @@ impl InputEntity {
             } else {
                 (((move_x - origin) / char_width).round() as usize).min(text_len)
             };
+            if self.props.password {
+                edit_state::wipe(&mut edit_text);
+            }
             state.update_selection(char_pos);
             let selection = Self::selection_from_state(&state);
             drop(state);
@@ -1274,7 +1340,8 @@ impl InputEntity {
 
         let mut state = self.edit_state.borrow_mut();
         if !state.editing {
-            state.text = self.props.value.to_string();
+            state.set_secure(self.props.password);
+            state.load_text(self.props.value.as_ref());
             state.editing = true;
             state.cursor = state.text.chars().count();
             state.clear_selection();
@@ -1318,21 +1385,8 @@ impl EntityInputHandler for InputEntity {
         _cx: &mut Context<Self>,
     ) -> Option<String> {
         let state = self.edit_state.borrow();
-        let start = Self::utf16_to_char(&state.text, range.start);
-        let end = Self::utf16_to_char(&state.text, range.end);
-        let start_byte = state
-            .text
-            .char_indices()
-            .nth(start)
-            .map_or(state.text.len(), |(idx, _)| idx);
-        let end_byte = state
-            .text
-            .char_indices()
-            .nth(end)
-            .map_or(state.text.len(), |(idx, _)| idx);
-        *adjusted_range =
-            Some(Self::char_to_utf16(&state.text, start)..Self::char_to_utf16(&state.text, end));
-        Some(state.text[start_byte..end_byte].to_string())
+        let secure = self.props.password || state.is_secure();
+        Self::text_for_platform(&state, secure, range, adjusted_range)
     }
 
     fn selected_text_range(
@@ -1560,6 +1614,16 @@ impl Element for InputElement {
                 });
             }
         });
+        // Photon delta 9: say whether the text input with keyboard focus in this window is a
+        // secure text field (`secure::secure_text_input`), in the same paint that installs its
+        // input handler.
+        let input = self.entity.read(cx);
+        secure::note_painted(
+            window.window_handle().window_id(),
+            &input.props.id,
+            self.focus_handle.is_focused(window),
+            input.props.accepts_secure_input(),
+        );
         window.handle_input(
             &self.focus_handle,
             ElementInputHandler::new(bounds, self.entity.clone()),
@@ -1591,11 +1655,7 @@ impl Render for InputEntity {
         let native_label = effective_label.cloned().unwrap_or_default();
         let native_props = AriaProps::with_role(props.aria_role.unwrap_or(AriaRole::Textbox))
             .maybe_state(props.disabled, AriaState::Disabled)
-            .value_text(if props.password {
-                Self::cached_password_mask(&self.aria_password_mask, props.value.as_ref())
-            } else {
-                props.value.clone()
-            });
+            .value_text(Self::accessibility_value(props, &self.aria_password_mask));
         cx.register_accessible(AccessibilityNode {
             element_id: props.id.clone(),
             label: effective_label.cloned().unwrap_or_default(),
@@ -1630,8 +1690,14 @@ impl Render for InputEntity {
             None
         };
         let cursor_pos = state.cursor;
-        let edit_text: Option<SharedString> =
-            (editing && state.editing).then(|| state.text.clone().into());
+        // A secure text field's edit text is not copied to be drawn: only its mask is.
+        let edit_text: Option<SharedString> = (editing && state.editing).then(|| {
+            if props.password {
+                Self::cached_password_mask(&self.display_password_mask, &state.text)
+            } else {
+                state.text.clone().into()
+            }
+        });
         drop(state);
 
         let border_color = if has_error {
@@ -1915,6 +1981,7 @@ impl Render for InputEntity {
             }
             if !props.disabled && !props.readonly {
                 let entity = cx.entity().downgrade();
+                let password = props.password;
                 for (action, replace_all) in [
                     (gpui::AccessibleAction::SetValue, true),
                     (gpui::AccessibleAction::ReplaceSelectedText, false),
@@ -1924,12 +1991,15 @@ impl Render for InputEntity {
                         let Some(gpui::accesskit::ActionData::Value(text)) = data else {
                             return;
                         };
-                        let text = text.to_string();
+                        let mut text = text.to_string();
                         entity
                             .update(cx, |input, cx| {
                                 input.apply_accessibility_write(&text, replace_all, window, cx)
                             })
                             .ok();
+                        if password {
+                            edit_state::wipe(&mut text);
+                        }
                     });
                 }
             }
@@ -2005,6 +2075,10 @@ impl RenderOnce for Input {
                 let focus_out_handle = focus_handle.clone();
                 let sub = window.on_focus_out(&focus_handle, cx, move |_event, window, cx| {
                     let still_focused = focus_out_handle.is_focused(window);
+                    // A window that is only deactivated keeps its focused field, and the flag.
+                    if !still_focused {
+                        secure::note_focus_out(window.window_handle().window_id(), &focus_out_id);
+                    }
                     if let Some(entity) = close::focus_left(&focus_out_id, still_focused) {
                         entity.update(cx, |model, cx| {
                             model.commit_edit(window, cx);
@@ -2025,9 +2099,11 @@ impl RenderOnce for Input {
             focus_handle.is_focused(window),
         );
         entity.update(cx, |model, _cx| {
-            edit_state
-                .borrow_mut()
-                .sync_external_value(&model.props.value, &self.value);
+            {
+                let mut state = edit_state.borrow_mut();
+                state.set_secure(self.password);
+                state.sync_external_value(&model.props.value, &self.value);
+            }
             model.props = self;
             // Keep the persistent focus handle/edit state in sync with any
             // explicit ones provided on the builder.

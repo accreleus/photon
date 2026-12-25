@@ -1,6 +1,10 @@
-use super::{EditState, Input, InputEntity};
-use gpui::SharedString;
+use super::{EditState, INPUT_ENTITIES, Input, InputEntity, secure_text_input};
+use gpui::prelude::*;
+use gpui::{
+    Context, ElementId, EntityInputHandler, FocusHandle, SharedString, TestAppContext, Window, div,
+};
 use std::cell::RefCell;
+use std::rc::Rc;
 
 #[test]
 fn password_builder_enables_masking() {
@@ -172,4 +176,153 @@ fn utf16_positions_snap_into_graphemes_for_cursor_placement() {
     assert_eq!(state.snap_to_grapheme(char_pos), 0);
     state.start_selection(char_pos);
     assert_eq!(state.cursor, 0, "cursor must not rest inside a cluster");
+}
+
+#[test]
+fn an_ordinary_field_gives_the_platform_its_text() {
+    let state = EditState::begin("héllo wörld", false);
+    let mut adjusted = None;
+
+    let text = InputEntity::text_for_platform(&state, false, 1..5, &mut adjusted);
+
+    assert_eq!(text.as_deref(), Some("éllo"));
+    assert_eq!(adjusted, Some(1..5));
+}
+
+#[test]
+fn a_secure_field_gives_the_platform_no_characters() {
+    let state = EditState::begin("correct horse", true);
+    let length = state.text.encode_utf16().count();
+
+    // Whatever is asked for: all of it, a part, the character at the caret, nothing.
+    for range in [0..length, 3..8, length - 1..length, 0..0, 0..usize::MAX] {
+        let mut adjusted = None;
+        let text = InputEntity::text_for_platform(&state, true, range, &mut adjusted);
+        assert_eq!(text, None);
+        assert_eq!(adjusted, None);
+    }
+}
+
+#[test]
+fn a_secure_field_still_reports_positions() {
+    // The selection the platform is told is a pair of offsets, the same for a secure field.
+    let mut state = EditState::begin("correct horse", true);
+    state.clear_selection();
+    state.cursor = 7;
+    assert_eq!(InputEntity::current_selected_char_range(&state), 7..7);
+    state.select_all();
+    assert_eq!(InputEntity::current_selected_char_range(&state), 0..13);
+}
+
+#[test]
+fn only_an_enabled_writable_password_field_accepts_secure_input() {
+    let password = || Input::new("password").password(true);
+    assert!(password().accepts_secure_input());
+    assert!(!Input::new("email").accepts_secure_input());
+    assert!(!password().disabled(true).accepts_secure_input());
+    assert!(!password().readonly(true).accepts_secure_input());
+}
+
+#[test]
+fn a_secure_fields_accessibility_value_is_a_mask_of_the_same_length() {
+    let mask = RefCell::new(None);
+    let secure = Input::new("password").value("sëcret").password(true);
+    let value = InputEntity::accessibility_value(&secure, &mask);
+    assert_eq!(value, SharedString::from("••••••"));
+    assert!(!value.chars().any(|c| "sëcret".contains(c)));
+
+    let ordinary = Input::new("email").value("me@example.org");
+    assert_eq!(
+        InputEntity::accessibility_value(&ordinary, &mask),
+        SharedString::from("me@example.org")
+    );
+}
+
+/// A form drawn in a test window: a password field and an ordinary one, each with its own
+/// focus handle, and what the owner was last told the password is.
+struct Form {
+    password: FocusHandle,
+    email: FocusHandle,
+    typed: Rc<RefCell<String>>,
+}
+
+const FORM_PASSWORD: &str = "form-test-password";
+const FORM_EMAIL: &str = "form-test-email";
+
+impl gpui::Render for Form {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let typed = Rc::clone(&self.typed);
+        div()
+            .child(
+                Input::new(FORM_PASSWORD)
+                    .focus_handle(self.password.clone())
+                    .value("correct horse")
+                    .password(true)
+                    .on_text_change(move |text, _, _| *typed.borrow_mut() = text.to_owned()),
+            )
+            .child(
+                Input::new(FORM_EMAIL)
+                    .focus_handle(self.email.clone())
+                    .value("me@example.org"),
+            )
+    }
+}
+
+/// What the drawn field `id`'s own input handler answers for the first `units` UTF-16 units,
+/// asked as a platform does: the selection first, then the text.
+fn handler_text(
+    cx: &mut gpui::VisualTestContext,
+    id: &'static str,
+    units: usize,
+) -> Option<String> {
+    let entity = INPUT_ENTITIES
+        .with(|entities| {
+            entities
+                .borrow()
+                .get(&ElementId::Name(SharedString::from(id)))
+                .and_then(gpui::WeakEntity::upgrade)
+        })
+        .expect("the field is drawn");
+    cx.update(|window, cx| {
+        entity.update(cx, |input, cx| {
+            EntityInputHandler::selected_text_range(input, false, window, cx)
+                .expect("an enabled field has a selection");
+            let mut adjusted = None;
+            EntityInputHandler::text_for_range(input, 0..units, &mut adjusted, window, cx)
+        })
+    })
+}
+
+/// The whole path in a window: drawing a focused password field sets the flag a backend
+/// reads and installs a handler that answers positions and still takes what is typed; an
+/// ordinary field clears the flag and gives its text.
+#[gpui::test]
+fn a_focused_password_field_is_a_secure_text_input_in_its_window(cx: &mut TestAppContext) {
+    let typed = Rc::new(RefCell::new(String::new()));
+    let (form, cx) = cx.add_window_view(|_, cx| Form {
+        password: cx.focus_handle(),
+        email: cx.focus_handle(),
+        typed: Rc::clone(&typed),
+    });
+    let window_id = cx.update(|window, _| window.window_handle().window_id());
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    };
+    draw(cx);
+    assert!(!secure_text_input(window_id), "nothing has focus yet");
+
+    cx.update(|window, cx| form.read(cx).password.clone().focus(window, cx));
+    draw(cx);
+    assert!(secure_text_input(window_id));
+    assert_eq!(handler_text(cx, FORM_PASSWORD, 7), None);
+    // The handler the window installed is the password field's, and it takes text.
+    cx.simulate_input("!");
+    assert_eq!(*typed.borrow(), "correct horse!");
+    assert_eq!(handler_text(cx, FORM_PASSWORD, 7), None);
+
+    cx.update(|window, cx| form.read(cx).email.clone().focus(window, cx));
+    draw(cx);
+    assert!(!secure_text_input(window_id));
+    assert_eq!(handler_text(cx, FORM_EMAIL, 7).as_deref(), Some("me@exam"));
 }
