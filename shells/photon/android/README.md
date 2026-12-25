@@ -67,6 +67,29 @@ seed) the app claims none and offers no Launch.
 [`docs/testing/android-test-plan.md`](../../../docs/testing/android-test-plan.md) lists what has been
 checked this way and what still needs a real server or a device.
 
+## Input
+
+| What | Outside a session | In one |
+|---|---|---|
+| Touch | taps and scrolling | the on-screen pad, and the rest of the picture as a trackpad, as on iOS |
+| Controllers | move the focus and press, as elsewhere | the game's; core numbers them |
+| Hardware keyboard | the screens' | the game's, but for Back and Escape |
+| Mouse | cursor, buttons, wheel | captured: relative motion, five buttons, wheel |
+| Back, and a keyboard's Escape | close what is open or go back a screen | the session's menu: open it, close it a step |
+| Volume, power, media keys | Android's | Android's |
+
+The activity's events reach the backend (`../src/platform/android_input.rs`, `android_pads.rs`,
+`android_keys.rs`) before GPUI, through `gpui_android::raw_input`; the three files need nothing of
+Android's and are tested on any host. **No Android has run any of it yet**: the steps are in
+[`tests/walk-input.md`](tests/walk-input.md).
+
+- A game cannot have Escape from a hardware keyboard: here it is Back, which must always lead out.
+  Control+Alt+Shift+Q opens the menu too, and Control+Alt+Shift+Z gives the keyboard and mouse back.
+- A device is a controller when it has an A button and either sticks or a gamepad source on
+  something other than a full keyboard. It keeps its identity when it is unplugged and comes back.
+- `--es photon.input_trace 1` on the launch intent (debug builds) logs every raw event and every
+  event sent to the game, under `photon-input:`.
+
 ## Life cycle
 
 - **Leaving and coming back** keeps the window, the model and the renderer; only the surface goes.
@@ -79,7 +102,8 @@ checked this way and what still needs a real server or a device.
   app, which stays in Recents and keeps running; at Home with a history it goes to the page before,
   as on tvOS. With the on-screen keyboard up, Android's keyboard takes the first Back and hides;
   the next is a step back from the field, which keeps its text. A hardware keyboard's Escape in a
-  field is the field's (it clears a search), and a Back held down is one step. In a session it does neither yet (A2): the game is not left by a stray Back.
+  field is the field's (it clears a search), and a Back held down is one step. In a session it opens
+  the session's menu.
 - **The display** stays on while a stream plays (`FLAG_KEEP_SCREEN_ON`).
 - **`photon://launch/<app-id>`** starts the app, or comes to the one running, and launches the game,
   by the same rules as on macOS ([`frontend-integration.md`](../../../docs/design/frontend-integration.md)).
