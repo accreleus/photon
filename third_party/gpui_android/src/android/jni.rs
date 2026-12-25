@@ -1088,7 +1088,9 @@ fn apply_app_change(change: AppChange) {
 /// Run the one-shot finish-launching / init-window callbacks, then pump the
 /// first frame immediately so the surface never idles on black.
 fn maybe_run_init_callbacks(iteration: u64) {
-    if INIT_WINDOW_DONE.load(Ordering::Relaxed) {
+    // Off screen there is nothing to draw on: a lost surface resets the flag, and
+    // the frame below would follow it.
+    if INIT_WINDOW_DONE.load(Ordering::Relaxed) || !app_shown() {
         return;
     }
     let Some(platform) = PLATFORM.get() else {
