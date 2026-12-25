@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.content.ComponentName;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.hardware.input.InputManager;
@@ -23,7 +24,9 @@ import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
@@ -42,6 +45,7 @@ import java.io.File;
 import java.io.IOException;
 import java.security.KeyStore;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
@@ -132,7 +136,7 @@ public class GpuiActivity extends NativeActivity {
         // its surface is made once, in this format; onWindowAttributesChanged
         // keeps it.
         getWindow().setFormat(PixelFormat.TRANSLUCENT);
-        followKeyboard();
+        drawEdgeToEdge();
         inputView = new GpuiInputView(this);
         inputView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
@@ -153,17 +157,9 @@ public class GpuiActivity extends NativeActivity {
     }
 
     /**
-     * Reports whether the software keyboard shows. Its user may close it, and only
-     * the window's insets say so.
+     * Whether the software keyboard shows. Its user may close it, and only the
+     * window's insets say so.
      */
-    private void followKeyboard() {
-        // A view has one such listener.
-        getWindow().getDecorView().setOnApplyWindowInsetsListener((view, insets) -> {
-            nativeKeyboardShown(showsKeyboard(insets));
-            return view.onApplyWindowInsets(insets);
-        });
-    }
-
     @SuppressWarnings("deprecation")
     private static boolean showsKeyboard(WindowInsets insets) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -460,10 +456,8 @@ public class GpuiActivity extends NativeActivity {
             }
             if (videoLayer == null) {
                 videoLayer = new GpuiVideoLayer(this);
-                // The decor view, not the content view: its origin is the
-                // window surface's, which GPUI draws from, while the content
-                // view starts below the system's bars. First, so it is behind
-                // every other view.
+                // The decor view: its origin is the window surface's, which
+                // GPUI draws from. First, so it is behind every other view.
                 ((ViewGroup) getWindow().getDecorView()).addView(
                         videoLayer, 0, new ViewGroup.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -489,6 +483,144 @@ public class GpuiActivity extends NativeActivity {
                 videoLayer.remove(view);
             }
         });
+    }
+
+    // --- The window's edges (insets.rs) --------------------------------------
+
+    private static native void nativeWindowInsets(int[] report, boolean byType);
+
+    /** The bars' icons are dark, over a light screen. */
+    private boolean darkBarIcons;
+    private boolean barsHidden;
+
+    /**
+     * Gives GPUI the whole window, under the system's bars and beside a display
+     * cutout, on every Android: what targets Android 15 is drawn so anyway. What
+     * covers the edges is reported instead, and the app keeps clear of it.
+     */
+    private void drawEdgeToEdge() {
+        Window window = getWindow();
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        window.setStatusBarColor(Color.TRANSPARENT);
+        window.setNavigationBarColor(Color.TRANSPARENT);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.setStatusBarContrastEnforced(false);
+            window.setNavigationBarContrastEnforced(false);
+        }
+        WindowManager.LayoutParams attributes = window.getAttributes();
+        attributes.layoutInDisplayCutoutMode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        window.setAttributes(attributes);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(false);
+        }
+        View decor = window.getDecorView();
+        decor.setOnApplyWindowInsetsListener((view, insets) -> {
+            // A view has one such listener, so the keyboard is reported from it too.
+            reportInsets(insets);
+            nativeKeyboardShown(showsKeyboard(insets));
+            return view.onApplyWindowInsets(insets);
+        });
+        decor.addOnLayoutChangeListener((view, left, top, right, bottom,
+                oldLeft, oldTop, oldRight, oldBottom) -> keepEdgeGestures());
+        applySystemBars();
+    }
+
+    /** What {@code WindowInsets::from_report} reads, in the window's pixels. */
+    @SuppressWarnings("deprecation")
+    private static void reportInsets(WindowInsets insets) {
+        int[] report = new int[11];
+        boolean byType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R;
+        if (byType) {
+            android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
+            report[0] = bars.left;
+            report[1] = bars.top;
+            report[2] = bars.right;
+            report[3] = bars.bottom;
+            report[8] = insets.getInsets(
+                    WindowInsets.Type.mandatorySystemGestures()).bottom;
+            report[9] = insets.getInsets(WindowInsets.Type.ime()).bottom;
+        } else {
+            report[0] = insets.getSystemWindowInsetLeft();
+            report[1] = insets.getSystemWindowInsetTop();
+            report[2] = insets.getSystemWindowInsetRight();
+            report[3] = insets.getSystemWindowInsetBottom();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                report[8] = insets.getMandatorySystemGestureInsets().bottom;
+            }
+            report[10] = insets.getStableInsetBottom();
+        }
+        android.view.DisplayCutout cutout = insets.getDisplayCutout();
+        if (cutout != null) {
+            report[4] = cutout.getSafeInsetLeft();
+            report[5] = cutout.getSafeInsetTop();
+            report[6] = cutout.getSafeInsetRight();
+            report[7] = cutout.getSafeInsetBottom();
+        }
+        nativeWindowInsets(report, byType);
+    }
+
+    /**
+     * Called by Rust: the bars' icons dark, for a light screen, or light; and the
+     * bars hidden, for a screen that is all the app's, until a swipe from an edge
+     * shows them for a moment.
+     */
+    public void gpuiSetSystemBars(boolean darkIcons, boolean hidden) {
+        runOnUiThread(() -> {
+            darkBarIcons = darkIcons;
+            barsHidden = hidden;
+            applySystemBars();
+        });
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applySystemBars() {
+        View decor = getWindow().getDecorView();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsetsController bars = getWindow().getInsetsController();
+            if (bars != null) {
+                int dark = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                bars.setSystemBarsAppearance(darkBarIcons ? dark : 0, dark);
+                bars.setSystemBarsBehavior(
+                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                if (barsHidden) {
+                    bars.hide(WindowInsets.Type.systemBars());
+                } else {
+                    bars.show(WindowInsets.Type.systemBars());
+                }
+            }
+        } else {
+            // Without LAYOUT_STABLE, which would go on reporting hidden bars.
+            int flags = View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+            if (darkBarIcons) {
+                flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                        | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            }
+            if (barsHidden) {
+                flags |= View.SYSTEM_UI_FLAG_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+            }
+            decor.setSystemUiVisibility(flags);
+        }
+        keepEdgeGestures();
+    }
+
+    /**
+     * While the bars are hidden a swipe that begins at the window's edge is the
+     * app's; the bars it shows can then be used as ever.
+     */
+    private void keepEdgeGestures() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return;
+        }
+        View decor = getWindow().getDecorView();
+        decor.setSystemGestureExclusionRects(barsHidden
+                ? Collections.singletonList(new Rect(0, 0, decor.getWidth(), decor.getHeight()))
+                : Collections.<Rect>emptyList());
     }
 
     /** Encrypt and persist a credential using a non-exportable AES-GCM key. */
@@ -936,7 +1068,7 @@ public class GpuiActivity extends NativeActivity {
                     info.setBoundsInParent(parentBounds);
                     int[] location = new int[2];
                     // GPUI draws into the window's surface, from the window's
-                    // corner; `host` starts below the system bars.
+                    // corner, wherever `host` is in it.
                     host.getRootView().getLocationOnScreen(location);
                     parentBounds.offset(location[0], location[1]);
                     info.setBoundsInScreen(parentBounds);

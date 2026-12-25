@@ -131,6 +131,10 @@ pub fn keyboard_gone() -> Option<Instant> {
     KEYBOARD.lock().gone()
 }
 
+/// What covers the window's edges, as the activity last reported.
+static WINDOW_INSETS: parking_lot::Mutex<Option<crate::insets::WindowInsets>> =
+    parking_lot::Mutex::new(None);
+
 use android_activity::{AndroidApp, MainEvent, PollEvent};
 
 use super::platform::{AndroidPlatform, SharedPlatform};
@@ -980,9 +984,10 @@ fn apply_init_window(app: &AndroidApp, attempted_existing_window_init: &mut bool
 
                 // Trigger GPUI resize so layout adapts to new dimensions.
                 existing.handle_resize();
+                // Another "Display size" while the app was off screen.
+                existing.set_scale_factor(scale_factor);
 
-                let cr = app.content_rect();
-                existing.update_safe_area_from_content_rect(cr.left, cr.top, cr.right, cr.bottom);
+                update_safe_area(app, &existing);
             } else {
                 match platform.open_window(native_window, scale_factor, false) {
                     Ok(win) => {
@@ -1001,10 +1006,7 @@ fn apply_init_window(app: &AndroidApp, attempted_existing_window_init: &mut bool
                             win.set_appearance(crate::android::window::WindowAppearance::Dark);
                         }
 
-                        let cr = app.content_rect();
-                        win.update_safe_area_from_content_rect(
-                            cr.left, cr.top, cr.right, cr.bottom,
-                        );
+                        update_safe_area(app, &win);
                     }
                     Err(e) => {
                         log::error!("failed to open window: {e:#}");
@@ -1015,22 +1017,41 @@ fn apply_init_window(app: &AndroidApp, attempted_existing_window_init: &mut bool
     }
 }
 
-/// Deferred `WindowResized` stage: reconfigure the surface and safe area.
-fn apply_window_resized(app: &AndroidApp) {
-    log::debug!("deferred: WindowResized");
-    if let Some(platform) = PLATFORM.get() {
-        if let Some(win) = platform.primary_window() {
-            win.handle_resize();
+/// Keeps the window's safe area what the activity last reported; the content
+/// rectangle for a host whose activity reports no insets.
+fn update_safe_area(app: &AndroidApp, win: &super::window::AndroidWindow) {
+    let reported = *WINDOW_INSETS.lock();
+    match reported {
+        Some(insets) => win.set_safe_area(insets.safe_area()),
+        None => {
             let cr = app.content_rect();
             win.update_safe_area_from_content_rect(cr.left, cr.top, cr.right, cr.bottom);
         }
     }
 }
 
-/// Deferred `ConfigChanged` stage: refresh keyboard layout and dark-mode.
-fn apply_config_changed() {
+/// Deferred `WindowResized` stage: reconfigure the surface and safe area.
+fn apply_window_resized(app: &AndroidApp) {
+    log::debug!("deferred: WindowResized");
+    if let Some(platform) = PLATFORM.get() {
+        if let Some(win) = platform.primary_window() {
+            win.handle_resize();
+            update_safe_area(app, &win);
+        }
+    }
+}
+
+/// Deferred `ConfigChanged` stage: refresh keyboard layout, dark-mode and the
+/// display's density.
+fn apply_config_changed(app: &AndroidApp) {
     log::debug!("deferred: ConfigChanged");
     if let Some(platform) = PLATFORM.get() {
+        if let (Some(native_window), Some(win)) = (app.native_window(), platform.primary_window()) {
+            platform.update_primary_display(&native_window, &app.asset_manager());
+            if let Some(display) = platform.primary_display() {
+                win.set_scale_factor(display.scale_factor());
+            }
+        }
         platform.notify_keyboard_layout_change();
         let is_dark = query_night_mode_via_jni();
         if let Some(win) = platform.primary_window() {
@@ -1329,7 +1350,7 @@ pub fn run_event_loop(app: &AndroidApp) {
 
         // 3. ConfigChanged
         if CONFIG_CHANGED_PENDING.swap(false, Ordering::Relaxed) {
-            apply_config_changed();
+            apply_config_changed(app);
         }
 
         // Process input events.
@@ -1820,6 +1841,76 @@ pub fn set_pointer_capture(on: bool) {
     if let Err(error) = result {
         log::warn!("gpuiSetPointerCapture failed: {error}");
     }
+}
+
+// ── the window's edges ────────────────────────────────────────────────────────
+
+/// Calls a method of the activity's own that takes and returns nothing much, on
+/// whichever thread; the activity goes on to its UI thread itself.
+fn tell_activity(
+    name: &'static jni::strings::JNIStr,
+    signature: jni::signature::MethodSignature<'static, 'static>,
+    arguments: &[JValue],
+) {
+    let result = with_env(|env| {
+        let activity = activity(env)?;
+        env.call_method(&activity, name, signature, arguments).e()?;
+        Ok(())
+    });
+    if let Err(error) = result {
+        log::warn!("{name:?} failed: {error}");
+    }
+}
+
+/// The icons on the system's bars: `dark_icons` over a light screen. `hidden` gives
+/// the whole display to the app, and the swipes that begin at its edges; the first
+/// such swipe shows the bars for a moment. Call it when either changes.
+pub fn set_system_bars(dark_icons: bool, hidden: bool) {
+    tell_activity(
+        jni::jni_str!("gpuiSetSystemBars"),
+        jni::jni_sig!("(ZZ)V"),
+        &[JValue::Bool(dark_icons), JValue::Bool(hidden)],
+    );
+}
+
+/// Has the event loop look at what the UI thread left for it.
+fn wake_event_loop() {
+    if let Some(platform) = PLATFORM.get() {
+        platform
+            .foreground_executor()
+            .dispatch_on_main_thread(|| {});
+    }
+}
+
+/// The window's insets changed: `WindowInsets::from_report`'s numbers.
+///
+/// # Safety
+/// Must only be called from the JVM on a valid JNI thread, with an `int[]`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeWindowInsets(
+    env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    report: *mut std::ffi::c_void,
+    by_type: u8,
+) {
+    if env.is_null() || report.is_null() {
+        return;
+    }
+    // SAFETY: the JVM's environment for this call and this thread.
+    let mut env = unsafe { jni::EnvUnowned::from_raw(env as *mut jni::sys::JNIEnv) };
+    let _ = env.with_env(|env| -> Result<(), jni::errors::Error> {
+        // SAFETY: the type the Java declaration gives it, for this call.
+        let report =
+            unsafe { jni::objects::JIntArray::from_raw(env, report as jni::sys::jintArray) };
+        let mut numbers = [0; crate::insets::WindowInsets::REPORT];
+        report.get_region(env, 0, &mut numbers)?;
+        let insets = crate::insets::WindowInsets::from_report(&numbers, by_type != 0);
+        if WINDOW_INSETS.lock().replace(insets) != Some(insets) {
+            WINDOW_RESIZED_PENDING.store(true, Ordering::Relaxed);
+            wake_event_loop();
+        }
+        Ok(())
+    });
 }
 
 pub fn notify_accessibility_changed() {

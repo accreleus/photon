@@ -214,11 +214,11 @@ run on Android 9.
    surface lost before they ran, by Home or a lock during the launch, was followed by one that set the
    flag, so they never ran and the window stayed blank. They are two facts now, and the loop does not
    run at the frame rate while there is no surface to draw on.
-35. **When the software keyboard went** (`GpuiActivity.followKeyboard`; `lifecycle::SoftwareKeyboard`,
+35. **When the software keyboard went** (`GpuiActivity.showsKeyboard`; `lifecycle::SoftwareKeyboard`,
    tested on any host; `jni::keyboard_gone`). Its user can close it without the app being told, and a host
    that asks for it again after a return has to know. The window's insets say it, by type from Android 11
-   and by what they are over the bars' before that. A view has one insets listener: whatever else reads
-   the decor view's insets has to report the keyboard from the same one. With a field focused the
+   and by what they are over the bars' before that. A view has one insets listener, so
+   `drawEdgeToEdge`'s reports it beside the insets (item 38). With a field focused the
    window's soft input state is `SOFT_INPUT_STATE_HIDDEN` (`appAsksForKeyboard`): under `NativeActivity`'s
    unspecified one Android itself shows the keyboard when the window comes forward, closed by its user or
    not (`SHOW_AUTO_EDITOR_FORWARD_NAV`), so the host has to ask for one that is to come back.
@@ -239,10 +239,22 @@ Type-checked, and their rules tested on a host; no Android has run them yet.
    within one unit; about 4 ms (a release build on a Mac) and 450 KB for each weight. Kerning stays the
    regular weight's, and hinting is left out. The right place is `gpui_wgpu`, which would do it for every
    platform; drop this then.
+38. **Edge to edge, with the real insets** (`src/insets.rs`, new, tested on any host; `src/lib.rs`;
+   `android/src/main/java/dev/gpui/mobile/GpuiActivity.java`: `drawEdgeToEdge`,
+   `reportInsets`; `src/android/jni.rs`: `nativeWindowInsets`, `update_safe_area`;
+   `src/android/window.rs`: `set_safe_area`). The window is laid out under the system's bars and beside a
+   cutout on every Android, not only where Android 15 insists, and the safe area is what `WindowInsets` say
+   of the bars, the cutout, the home gesture's strip and the keyboard. The content rectangle is still used
+   for a host whose activity reports none. A host needs no `windowOptOutEdgeToEdgeEnforcement`.
+39. **The system's bars** (`src/android/jni.rs`: `set_system_bars`;
+   `android/src/main/java/dev/gpui/mobile/GpuiActivity.java`: `gpuiSetSystemBars`): dark or light
+   icons, and hidden, with the swipes that begin at the window's edges kept for the app. On the UI thread,
+   unlike `set_system_chrome`, which calls views from GPUI's and is best not used beside it.
+40. **Another "Display size"** (`src/android/window.rs`: `set_scale_factor`; `src/android/jni.rs`:
+   `apply_init_window`, `apply_config_changed`). The scale was read when the window opened and never again.
 
 Not changed, and known: a captured touchpad moves the pointer with one finger and does nothing with
-two; a mouse's click is always a single click to GPUI; the safe area comes from the activity's content rectangle, which needs
-Android 15's edge-to-edge opt-out; the system's emoji font
+two; a mouse's click is always a single click to GPUI; the system's emoji font
 (COLR v1 from Android 13) is not drawn, since `swash` reads COLR v0 and bitmaps only, and the bitmap font
 that Android 15's `fonts.xml` still names (`NotoColorEmojiLegacy.ttf`) is not in its system image;
 `InputMethodManager.updateSelection` is not called;
@@ -252,10 +264,10 @@ own layout, so a German one types as an American one does (A2).
 ## Checking it
 
 It is compiled by `scripts/build/photon-build.sh android`. `src/event_stages.rs`,
-`src/font_weight.rs`, `src/lifecycle.rs`, `src/raw_input.rs` and `src/text_input.rs` stand alone and their tests run anywhere:
+`src/font_weight.rs`, `src/insets.rs`, `src/lifecycle.rs`, `src/raw_input.rs` and `src/text_input.rs` stand alone and their tests run anywhere:
 
 ```sh
-for f in event_stages font_weight lifecycle raw_input text_input; do
+for f in event_stages font_weight insets lifecycle raw_input text_input; do
     rustc --edition 2024 --test third_party/gpui_android/src/$f.rs -o /tmp/t && /tmp/t
 done
 ```
@@ -265,7 +277,7 @@ on an emulator, ten of them ignored (item 13).
 
 ## Upstream
 
-Items 2 to 37 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
+Items 2 to 40 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
 pushed there. The patch is the diff of this directory against `crates/gpui-android` at eb292cf,
 minus the manifest (item 1).
 

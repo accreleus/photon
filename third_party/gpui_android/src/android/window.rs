@@ -449,9 +449,9 @@ struct WindowState {
 
     /// Safe area insets in physical (device) pixels.
     ///
-    /// Updated from `AndroidApp::content_rect()` during `InitWindow` and
-    /// `WindowResized`.  The top inset accounts for the status bar / notch,
-    /// and the bottom inset accounts for the navigation bar / gesture area.
+    /// What the activity's `WindowInsets` cover (`crate::insets`), taken over
+    /// during `InitWindow` and `WindowResized`: the bars, the cutout, the home
+    /// gesture's strip and the software keyboard.
     safe_area_insets: SafeAreaInsets,
 
     /// Last IME anchor sent to Java. Avoid repeated JNI work for unchanged carets.
@@ -1293,6 +1293,44 @@ impl AndroidWindow {
     pub fn safe_area_insets_logical(&self) -> SafeAreaInsets {
         let state = self.state.lock();
         state.safe_area_insets.to_logical(state.scale_factor)
+    }
+
+    /// The display's density changed with no new size of the surface: GPUI lays
+    /// out again, in as many points as the window now has.
+    pub fn set_scale_factor(&self, scale: f32) {
+        let (size, callback) = {
+            let mut state = self.state.lock();
+            if state.scale_factor == scale {
+                return;
+            }
+            state.scale_factor = scale;
+            state.last_ime_bounds = None;
+            let size = Size {
+                width: DevicePixels(state.width),
+                height: DevicePixels(state.height),
+            };
+            (size, state.resize_callback.take())
+        };
+        // Outside the lock, as in `handle_resize`.
+        if let Some(mut callback) = callback {
+            callback(size, scale);
+            let mut state = self.state.lock();
+            if state.resize_callback.is_none() {
+                state.resize_callback = Some(callback);
+            }
+        }
+    }
+
+    /// Set the safe area insets, in physical pixels.
+    pub fn set_safe_area(&self, sides: crate::insets::Sides) {
+        let insets = SafeAreaInsets {
+            top: sides.top as f32,
+            bottom: sides.bottom as f32,
+            left: sides.left as f32,
+            right: sides.right as f32,
+        };
+        log::info!("safe area, physical px: {insets:?}");
+        self.state.lock().safe_area_insets = insets;
     }
 
     /// Update the safe area insets from the content rect provided by the system.
