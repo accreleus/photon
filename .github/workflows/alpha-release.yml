@@ -248,6 +248,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: The Flatpak and the macOS app bundle the same GStreamer and libnice
+        run: scripts/release/check-flatpak-runtime.sh --same-as-macos
+
       - name: Free disk space (the SDK and a release GPUI build need ~25 GB)
         run: |
           echo "PHOTON_FLATPAK_DIR=$RUNNER_TEMP/photon-flatpak" >> "$GITHUB_ENV"

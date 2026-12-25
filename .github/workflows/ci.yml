@@ -93,6 +93,18 @@ jobs:
           QUASAR_SOURCE_ROOT: ${{ github.workspace }}/quasar-source
         run: scripts/check/check-wire-fixtures.sh
 
+  # Each platform pins its own GStreamer and libnice: the Flatpak in its manifest and licence table, the
+  # macOS app in the release lock. They move together.
+  media-versions:
+    name: media runtime versions agree (Flatpak, macOS)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - name: The Flatpak manifest pins what the licence table records
+        run: scripts/release/check-flatpak-runtime.sh
+      - name: The Flatpak and the macOS release lock name the same versions
+        run: scripts/release/check-flatpak-runtime.sh --same-as-macos
+
   # ACC-51: generated design tokens vs design/quasar-web.pin, the generator's tests, and the
   # no-literals gate for the GPUI views. Stdlib python only. The pinned Quasar source is not
   # checked out here (it may be private to this token), so the "re-derive from the pin" half reports
