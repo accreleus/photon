@@ -23,9 +23,10 @@
 //!   outage**: every clock that was running restarts there, and the counts start afresh.
 //!   Outages closer together than that share their budgets, which is what still ends a path
 //!   that is really dead.
-//! - **Gap** ([`RecoveryBudget::unobserved`]). Time policy did not observe (a heartbeat gap
-//!   longer than `STALL_CLOCK_MAX_GAP_MS`: the machine slept) is charged to no clock: every
-//!   one moves forward by the gap, the attach's included, so a sleep is not a hold either.
+//! - **Gap** ([`RecoveryBudget::unobserved`]). Time policy did not observe (more than
+//!   `STALL_CLOCK_MAX_GAP_MS` between two heartbeats: the machine slept) is charged to no
+//!   clock: every one moves forward by the gap, the attach's included, so a sleep is not a hold
+//!   either. Time a heartbeat spends in its own requests is charged (`Player::observe_gap`).
 //!
 //! Five review rounds each found a clock one of the rules had not been applied to: they were
 //! applied where a clock was started or read, and the next place was missed. A clock added to

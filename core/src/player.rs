@@ -112,6 +112,15 @@ const MAX_REATTACH_ATTEMPTS: u8 = 5;
 const REATTACH_BASE_BACKOFF_MS: u64 = 500;
 /// Ceiling on the exponential backoff, so a long outage still retries at a sane cadence.
 const MAX_REATTACH_BACKOFF_MS: u64 = 8_000;
+
+/// The most one request is charged to the recovery clocks ([`Player::observe_gap`]): what it can
+/// take by its own timeout. What it took beyond that the machine slept through.
+const REQUEST_CHARGE_MAX_MS: u64 = 30_000;
+#[cfg(feature = "http-client")]
+const _: () = assert!(
+    REQUEST_CHARGE_MAX_MS as u128 == crate::control_http::REQUEST_TIMEOUT.as_millis(),
+    "a request's own timeout"
+);
 /// How many separate signaling outages a session re-attaches through in place before giving up
 /// (P06-013). Each successful re-attach resets the per-episode retry budget, so without this a
 /// control plane that accepts each attach and drops it again would have the client mint tokens
@@ -3065,9 +3074,16 @@ pub struct Player {
     /// rung's own re-attach, the failures after a rung) and of the open in-place episode, and
     /// whether a rung's re-attach is pending or parked.
     recovery: RecoveryBudget,
-    /// The monotonic time of the last heartbeat (`synchronize`), to tell time policy did not
-    /// observe.
+    /// The monotonic time the last heartbeat (`synchronize`) started at, to tell time policy
+    /// did not observe.
     last_heartbeat_ms: Option<u64>,
+    /// How long the dispatches since that heartbeat started took, that heartbeat included, less
+    /// what a request slept through: policy's own time ([`Self::observe_gap`]).
+    own_time_ms: u64,
+    /// When the dispatch under way started, on the runtime's clock.
+    dispatch_started_ns: Option<u64>,
+    /// How much of the dispatch under way was a request beyond its own timeout.
+    slept_in_request_ms: u64,
     /// The attach in force was commanded on new peer connections (a first attach or a
     /// rebuild): a report that it was served on the old ones cannot be about it.
     attach_must_be_new: bool,
@@ -3421,6 +3437,9 @@ impl Player {
             frame_flow: FrameFlow::default(),
             recovery: RecoveryBudget::default(),
             last_heartbeat_ms: None,
+            own_time_ms: 0,
+            dispatch_started_ns: None,
+            slept_in_request_ms: 0,
             attach_must_be_new: false,
             fresh_attach_unframed: false,
             attach_report_due: false,
@@ -3766,6 +3785,46 @@ impl Player {
     /// Apply one semantic action and return the new immutable snapshot. Failures are state, not a
     /// second callback channel, so every shell observes identical ordering.
     pub fn dispatch(&mut self, action: PlayerAction) -> PlayerState {
+        // Timed here and not in the actions, so that every way out of one is timed.
+        self.dispatch_started_ns = Some(self.runtime.clock.now_ns());
+        self.slept_in_request_ms = 0;
+        let state = self.perform(action);
+        self.own_time_ms = self.own_time_ms.saturating_add(self.spent_in_dispatch_ms());
+        self.dispatch_started_ns = None;
+        state
+    }
+
+    /// How long the dispatch under way has taken, less what a request slept through.
+    fn spent_in_dispatch_ms(&self) -> u64 {
+        self.dispatch_started_ns
+            .map_or(0, |started| self.ms_since(started))
+            .saturating_sub(self.slept_in_request_ms)
+    }
+
+    fn ms_since(&self, started_ns: u64) -> u64 {
+        self.runtime.clock.now_ns().saturating_sub(started_ns) / 1_000_000
+    }
+
+    /// Make a request a heartbeat can block on, noting what it took beyond its own timeout.
+    fn timed<T>(&mut self, request: impl FnOnce(&mut dyn ControlPlane) -> T) -> T {
+        let started = self.runtime.clock.now_ns();
+        let answer = request(self.control.as_mut());
+        let slept = self.ms_since(started).saturating_sub(REQUEST_CHARGE_MAX_MS);
+        self.slept_in_request_ms = self.slept_in_request_ms.saturating_add(slept);
+        answer
+    }
+
+    /// The time now, inside a dispatch: [`Self::now_monotonic_ms`] is when the last heartbeat
+    /// *started*, and its requests can block for most of a minute after that. For what must not
+    /// be dated before it happened: an attach made after a mint that took 30 s has not held for
+    /// those 30 s, and evidence drained after a slow poll is as new as the drain.
+    fn policy_now_ms(&self) -> u64 {
+        self.now_monotonic_ms
+            .saturating_add(self.own_time_ms)
+            .saturating_add(self.spent_in_dispatch_ms())
+    }
+
+    fn perform(&mut self, action: PlayerAction) -> PlayerState {
         // Once shutdown has begun only the teardown runs: an action queued behind it (a launch
         // the person clicked a moment earlier, a capability report, the heartbeat) is dropped.
         if self.cancel.is_shutting_down()
@@ -4759,7 +4818,7 @@ impl Player {
             started_at_unix_ms: record.started_at_unix_ms,
         });
         self.set_session_id(record.id);
-        match self.control.mint_signaling(session_id) {
+        match self.timed(|control| control.mint_signaling(session_id)) {
             Ok(signaling) => {
                 // `mint_signaling` is `POST /v1/sessions/{id}/signaling-token`: replacement
                 // coordinates for an already-launched session (CONNECT-SPEC step 8), whether this
@@ -5382,17 +5441,32 @@ impl Player {
 
     // --- heartbeat ----------------------------------------------------------------
 
-    fn synchronize(&mut self, now_monotonic_ms: u64, now_unix_ms: i64) {
-        // Time between two heartbeats that policy did not observe (the machine slept, the
-        // process was suspended) is not charged to a stall recovery's budgets, as the stall
-        // clocks do not charge it either: charged, one refused mint after a ten-minute sleep
-        // parked a rung for good, or failed the session with its `DELETE`.
-        if let Some(last) = self.last_heartbeat_ms.replace(now_monotonic_ms) {
-            let gap = now_monotonic_ms.saturating_sub(last);
-            if gap > stall_watch::STALL_CLOCK_MAX_GAP_MS {
-                self.recovery.unobserved(gap);
-            }
+    /// What the recovery budgets and the stall clocks are charged, and what they are not.
+    ///
+    /// - **Charged: policy's own time.** A heartbeat blocks on its requests (the session poll,
+    ///   the mint, the telemetry posts), 10 s for a connect and 30 s for a request against a
+    ///   server that does not answer. Policy was there for all of it, and on such a server it is nearly all the time
+    ///   there is: forgiven, no budget ever ended (#213 gate 6).
+    /// - **Not charged: the time between** the end of one dispatch and the start of the next, if
+    ///   there is more of it than [`stall_watch::STALL_CLOCK_MAX_GAP_MS`]. The machine slept, or
+    ///   the process was suspended. Charged, one refused mint after a ten-minute sleep failed
+    ///   the session with its `DELETE`.
+    /// - **A sleep inside a request** looks like a slow request. Each is charged at most what it
+    ///   can take by its own timeout ([`REQUEST_CHARGE_MAX_MS`]); the rest is not charged.
+    fn observe_gap(&mut self, now_monotonic_ms: u64) {
+        let own = std::mem::take(&mut self.own_time_ms);
+        let Some(last) = self.last_heartbeat_ms.replace(now_monotonic_ms) else {
+            return;
+        };
+        let gap = now_monotonic_ms.saturating_sub(last).saturating_sub(own);
+        if gap > stall_watch::STALL_CLOCK_MAX_GAP_MS {
+            self.recovery.unobserved(gap);
+            self.stall_watch.unobserved();
         }
+    }
+
+    fn synchronize(&mut self, now_monotonic_ms: u64, now_unix_ms: i64) {
+        self.observe_gap(now_monotonic_ms);
         self.now_monotonic_ms = now_monotonic_ms;
         self.follow_stream_audio_hold();
         if let Some(wait) = self
@@ -5442,7 +5516,7 @@ impl Player {
             return;
         };
 
-        match self.control.session(session_id) {
+        match self.timed(|control| control.session(session_id)) {
             Ok(record) => {
                 // Only once the stream plays again: while a re-attach is still pending, an
                 // answered poll does not mean the next mint will work (#67).
@@ -6533,7 +6607,7 @@ impl Player {
         // Attached. Until the attach has held a stable minute a failure is retried inside the
         // outage it was made in: core is still at it. After that, a stall recovery has no step
         // of its own left and waits on the host.
-        if self.recovery.outage_open(self.now_monotonic_ms) {
+        if self.recovery.outage_open(self.policy_now_ms()) {
             RecoveryStand::Retrying
         } else if self.recovery.in_stall_recovery() {
             RecoveryStand::Waiting
@@ -6639,7 +6713,7 @@ impl Player {
             // heard"): when one does, it is read here.
             host_producing_video: None,
         };
-        let Some(verdict) = self.stall_watch.tick(self.now_monotonic_ms, watched, seen) else {
+        let Some(verdict) = self.stall_watch.tick(self.policy_now_ms(), watched, seen) else {
             return;
         };
         match verdict {
@@ -7147,7 +7221,7 @@ impl Player {
     /// runs, says nothing new and ends the stream as before.
     fn end_on_session_not_found(&mut self) {
         let session_id = self.state.session.as_ref().and_then(|session| session.id);
-        let record = match session_id.map(|id| self.control.session(id)) {
+        let record = match session_id.map(|id| self.timed(|control| control.session(id))) {
             Some(Ok(record)) => Some(record),
             Some(Err(error @ ControlFailure::Incompatible { .. })) => {
                 self.record_control_failure(error);
@@ -7503,7 +7577,7 @@ impl Player {
         let Some(session_id) = self.state.session.as_ref().and_then(|session| session.id) else {
             return;
         };
-        match self.control.mint_signaling(session_id) {
+        match self.timed(|control| control.mint_signaling(session_id)) {
             Ok(signaling) => {
                 self.diagnostics
                     .record_server(&signaling.url, &self.runtime.config.trust);
@@ -7710,7 +7784,9 @@ impl Player {
             return;
         }
         let budget = self.recovery.applies(self.signaling_episode_open);
-        let now = self.now_monotonic_ms;
+        // The time now, not when the heartbeat started: the refusal this follows may have been
+        // most of a minute in coming, and a budget that ran out meanwhile is over.
+        let now = self.policy_now_ms();
         // A rung's re-attach is bounded by time and ends no session: at its bound the attempts
         // stop and the session is left as it is. Read before the count: nothing is attempted
         // from here, and a parked session that late events kept bringing here counted an
@@ -7845,7 +7921,7 @@ impl Player {
         // The engine instance is kept: `Reattach` re-points it at fresh coordinates, which is
         // exactly what the seam exists for. Tearing it down and building a new one would throw
         // away the decoder and the presentation surface for a recoverable drop.
-        match self.control.mint_signaling(session_id) {
+        match self.timed(|control| control.mint_signaling(session_id)) {
             Ok(signaling) => {
                 // Replacement coordinates for a session this same process already attached
                 // (CONNECT-SPEC step 8). Whether the new socket asks for offers is decided when
@@ -8063,7 +8139,7 @@ impl Player {
                 // starts from this attach, not from the mints the deadline's re-attach was
                 // refused on the way to it. Left counted, they put the next real failure one
                 // attempt from the budget that ends the session (#213 review, H1).
-                if self.recovery.attached(self.now_monotonic_ms) {
+                if self.recovery.attached(self.policy_now_ms()) {
                     if let Some(session) = self.state.session.as_mut() {
                         session.reconnect_attempt = 1;
                     }
@@ -9540,7 +9616,7 @@ impl Player {
             .filter(|due| *due <= now && now - due < HEALTH_FLUSH_INTERVAL_MS && !force);
         self.last_health_flush_at_ms = Some(grid.unwrap_or(now));
         self.pending_health_started_at_ms = None;
-        match self.control.report_health(session_id, &batch) {
+        match self.timed(|control| control.report_health(session_id, &batch)) {
             Ok(()) => {
                 self.health_flush_backoff_ms = 0;
                 self.health_flush_retry_at_ms = None;
@@ -9674,7 +9750,7 @@ impl Player {
         };
         let batch = self.trace_queue.take();
         self.trace_started_at_ms = None;
-        match self.control.report_trace_events(session_id, &batch) {
+        match self.timed(|control| control.report_trace_events(session_id, &batch)) {
             Ok(()) => {}
             Err(error @ ControlFailure::Incompatible { .. }) => self.record_control_failure(error),
             Err(error) => {

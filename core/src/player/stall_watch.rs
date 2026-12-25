@@ -50,9 +50,11 @@
 //! - **An engine that does not report `VideoPeerHeard`** never arms rule 1: without it a quiet
 //!   picture cannot be told from a dead one, so the rule stays off rather than guess (as the
 //!   GStreamer engine's own silence check does until a pong has been seen).
-//! - **Time policy did not observe.** A gap of more than [`STALL_CLOCK_MAX_GAP_MS`] between two
-//!   ticks (the process was suspended, the machine slept, a control-plane call blocked the
-//!   heartbeat) restarts the running clock instead of charging the gap to the stream.
+//! - **Time policy did not observe** ([`StallWatch::unobserved`]). A gap of more than
+//!   [`STALL_CLOCK_MAX_GAP_MS`] between two heartbeats (the process was suspended, the machine
+//!   slept) restarts the running clock instead of charging the gap to the stream. Time a
+//!   heartbeat spends blocked in its own requests is no such gap (`Player::observe_gap`): what
+//!   the engine reported meanwhile is drained after it, so a peer that was heard is heard.
 //! - **Any change of what is watched** restarts the clock: a hidden picture, an app swap, a
 //!   recovery the engine reports in flight and a `takeover_rate_limited` wait are all
 //!   [`Watched::Off`] (see `Player::stall_watch_mode`).
@@ -200,7 +202,6 @@ pub(crate) struct StallWatch {
     watched: Option<Watched>,
     /// When the running clock started: the last evidence, or when `watched` last changed.
     since_ms: u64,
-    last_tick_ms: Option<u64>,
     /// Frame deadlines missed since the session last played with a frame.
     escalations: u8,
 }
@@ -216,6 +217,11 @@ impl StallWatch {
     /// again. The rungs climbed are kept: they count this stall, not this peer.
     pub(crate) fn peer_replaced(&mut self) {
         self.reports_heard = false;
+        self.watched = None;
+    }
+
+    /// Time passed that policy did not observe: the running clock starts over at the next tick.
+    pub(crate) fn unobserved(&mut self) {
         self.watched = None;
     }
 
@@ -241,16 +247,12 @@ impl StallWatch {
             host_producing_video,
         } = seen;
         self.reports_heard |= heard;
-        let unobserved = self
-            .last_tick_ms
-            .is_some_and(|last| now_ms.saturating_sub(last) > STALL_CLOCK_MAX_GAP_MS);
-        self.last_tick_ms = Some(now_ms);
         // The picture came back and the session plays on it: a later stall is a new one. Shown
         // or hidden: a rung spent is forgiven by the playback, not by who was looking.
         if played_on_frame {
             self.escalations = 0;
         }
-        if self.watched != Some(watched) || unobserved {
+        if self.watched != Some(watched) {
             self.watched = Some(watched);
             self.since_ms = now_ms;
             return None;
@@ -447,12 +449,14 @@ mod tests {
         assert_eq!(verdicts, vec![]);
     }
 
-    /// Suspend, sleep, a blocked heartbeat: time nobody observed is not charged to the stream.
+    /// Suspend, sleep: time nobody observed is not charged to the stream. A long tick that was
+    /// observed (a heartbeat blocked in its requests) is.
     #[test]
-    fn a_gap_between_ticks_restarts_the_clock_instead_of_firing() {
+    fn unobserved_time_restarts_the_clock_instead_of_firing() {
         let mut watch = playing_heard_at(1_000);
         run(&mut watch, 1_000, 15_000, Watched::Playing, false, false);
         let resumed = 15_000 + 3_600_000;
+        watch.unobserved();
         assert_eq!(
             tick(&mut watch, resumed, Watched::Playing, false, false),
             None
@@ -474,16 +478,12 @@ mod tests {
             "the full bound again after the gap, not the remainder"
         );
 
-        // The longest gap that still counts as observed does not restart it.
         let mut watch = playing_heard_at(1_000);
-        let mut now = 1_000;
-        let mut fired = None;
-        while fired.is_none() && now < 100_000 {
-            now += STALL_CLOCK_MAX_GAP_MS;
-            fired = tick(&mut watch, now, Watched::Playing, false, false);
-        }
-        assert_eq!(fired, Some(StallVerdict::PlayingStalled));
-        assert_eq!(now, 1_000 + PLAYING_STALL_AFTER_MS);
+        assert_eq!(
+            tick(&mut watch, 31_000, Watched::Playing, false, false),
+            Some(StallVerdict::PlayingStalled),
+            "thirty seconds observed in one tick"
+        );
     }
 
     #[test]
