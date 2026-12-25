@@ -221,12 +221,20 @@ class EmbeddedNoticesTest(unittest.TestCase):
 
     def test_rows_match_the_pinned_toolchain(self) -> None:
         """The version the build scripts pin has rows; a new pin fails here, before a release does."""
-        for script in ("scripts/build/photon-macos-app.sh", "scripts/web/build-play.sh"):
-            text = (REPO_ROOT / script).read_text(encoding="utf-8")
-            pin = re.search(r'^TOOLCHAIN="\$\{PHOTON_RUST_TOOLCHAIN:-(.*)\}"$', text, re.MULTILINE)
+        pins = {}
+        for script, pattern in (
+            ("scripts/build/photon-macos-app.sh", r'^TOOLCHAIN="\$\{PHOTON_RUST_TOOLCHAIN:-(.*)\}"$'),
+            ("scripts/web/build-play.sh", r'^TOOLCHAIN="\$\{PHOTON_RUST_TOOLCHAIN:-(.*)\}"$'),
+            ("scripts/build/photon-build.sh", r"^TOOLCHAIN=([0-9.]+)$"),
+        ):
+            pin = re.search(pattern, (REPO_ROOT / script).read_text(encoding="utf-8"), re.MULTILINE)
             self.assertIsNotNone(pin, script)
-            versions = {r.version for r in self.rows if r.crate.startswith("rust-std")}
-            self.assertEqual(versions, {pin[1]}, script)
+            pins[script] = pin[1]
+            # The Flatpak is built with another version, so there are rows for more than the pin.
+            self.assertIn(pin[1], {r.version for r in self.rows if r.crate == "rust-std"}, script)
+        self.assertEqual(
+            {r.version for r in self.rows if r.crate == "rust-std-wasm32"}, {pins["scripts/web/build-play.sh"]}
+        )
 
     def test_rows_match_the_locked_commits(self) -> None:
         """A new commit of a git dependency fails here, before a release does."""

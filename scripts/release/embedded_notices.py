@@ -80,7 +80,8 @@ OBSERVABLE_LINE = "Copyright 2018-2021 Observable, Inc."
 SUN_LINE = "Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved."
 # Crate -> how a line begins in each notice it needs, for code of other projects inside it. Not every
 # version of a crate has such code: a new version needs a look at its source, not only a new row.
-# Any version not in WITHOUT_LINES needs them.
+# Any version not in WITHOUT_LINES needs them. A line may also be how a row's <covers> begins: several
+# crates of the standard library have the same notice, so its own words do not tell one from another.
 EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
     "accesskit": (CHROMIUM_LINE, "Copyright 2018 The kurbo Authors."),
     "accesskit_atspi_common": (CHROMIUM_LINE,),
@@ -237,9 +238,27 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
         RUST_LINE,
         "Copyright © 1991-2024 Unicode, Inc.",
         "The compiler-builtins crate is available for use under both the MIT license",
+        "Copyright © 2005-2020 Rich Felker, et al.",
+        "library/compiler-builtins/libm/src/math/cbrtf.rs, ",
+        "library/backtrace/, ",
+        "the crate addr2line ",
+        "the crate adler2 ",
+        "the crate cfg-if ",
+        "the crate gimli ",
+        "the crate hashbrown ",
+        "the crate libc ",
+        "the crate memchr ",
+        "the crate miniz_oxide ",
+        "the crate object ",
+        "the crate rustc-demangle ",
         "Copyright 2015 Andrew Gallant, bluss and Nicolas Koch",
+        "Copyright (c) 2019 The Crossbeam Project Developers",
+        "Copyright (c) 2017 The Rust Project Developers",
+        "Copyright (c) 2020 The Rust Project Developers",
+        "Copyright (c) 2021-2022 Alexei Sibidanov.",
+        "Copyright 2016 The rust-dwarf Developers",
     ),
-    "rust-std-wasm32": ("Copyright (c) 2014 Alex Crichton",),
+    "rust-std-wasm32": ("the crate dlmalloc ",),
     "rustc-hash": ("Copyright 2015 The Rust Project Developers.",),
     "rustls-webpki": (
         "Copyright 2023 Daniel McCarney.",
@@ -614,6 +633,7 @@ def _what_to_do(crate: str, version: str, line: str, rows: list[Row]) -> str:
         and any(
             have.strip().startswith(line)
             for have in [
+                r.covers,
                 r.covers.partition(": ")[2],
                 f"Notice from: {r.source}",
                 *r.text.splitlines(),
@@ -647,7 +667,7 @@ def find_missing(
     """
     errors: list[str] = []
     listed: list[tuple[str, str]] = sorted(also)
-    # Copyright lines of the embedded sections, per `(crate, version)` they name.
+    # Lines of the embedded sections, and what each covers, per `(crate, version)` they name.
     contained: dict[tuple[str, str], set[str]] = {}
 
     for part in text.split(SECTION_SEP)[1:]:
@@ -662,7 +682,7 @@ def find_missing(
                 for raw in part.splitlines():
                     m = CONTAINED_RE.match(raw)
                     if m:
-                        contained.setdefault((m["crate"], m["version"]), set()).update(lines)
+                        contained.setdefault((m["crate"], m["version"]), set()).update([*lines, raw[m.end() :]])
             continue
         body = section.body.splitlines()
         has_zed = any(line.strip() == ZED_LINE for line in body)
