@@ -938,10 +938,12 @@ pub fn failure_card(problem: &PlayerProblem) -> Option<Failure> {
         ProblemKind::Control if problem.launch_refusal.is_some() => None,
         _ if codec_cause(problem).is_some() => {
             let cause = codec_cause(problem).unwrap_or_default();
-            let retry = if problem.retryable {
-                " Try again: the host may choose another codec."
-            } else {
+            let retry = if !problem.retryable {
                 ""
+            } else if cause.contains(crate::advertised_codecs::UNREADABLE) {
+                " Try again."
+            } else {
+                " Try again: the host may choose another codec."
             };
             Some(card(
                 CANNOT_PLAY_TITLE,
@@ -963,8 +965,9 @@ pub fn failure_card(problem: &PlayerProblem) -> Option<Failure> {
 
 const CANNOT_PLAY_TITLE: &str = "This device cannot play the stream";
 
-/// The sentence that names the codec, when that is why `problem` ended the session: the host's
-/// offer named none this device offered, or this device cannot decode the one it sent.
+/// The sentence that says so when the stream's form, and not the network, is why `problem` ended
+/// the session: the host's offer named no codec this device offered, or could not be read, or this
+/// device cannot decode the codec it sent.
 pub fn codec_cause(problem: &PlayerProblem) -> Option<String> {
     if let Some(crate::media_candidate::FailureKind::DecodeUnsupported { codec }) = problem
         .launch_failure
