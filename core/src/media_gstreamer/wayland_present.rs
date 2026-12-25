@@ -137,7 +137,9 @@ impl FormatSet {
 /// is ignored.
 pub(crate) fn parse_format_table(bytes: &[u8]) -> Vec<(u32, u64)> {
     bytes
-        .chunks_exact(16)
+        .as_chunks::<16>()
+        .0
+        .iter()
         .map(|entry| {
             let fourcc = u32::from_ne_bytes([entry[0], entry[1], entry[2], entry[3]]);
             let mut modifier = [0u8; 8];
@@ -151,7 +153,9 @@ pub(crate) fn parse_format_table(bytes: &[u8]) -> Vec<(u32, u64)> {
 /// table's end is skipped.
 pub(crate) fn tranche_pairs(table: &[(u32, u64)], indices: &[u8]) -> Vec<(u32, u64)> {
     indices
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .filter_map(|index| {
             table
                 .get(usize::from(u16::from_ne_bytes([index[0], index[1]])))
