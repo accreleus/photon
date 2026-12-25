@@ -2442,9 +2442,9 @@ mod tests {
     ///
     /// `seqnums` are pushed in the order given, one 20 ms apart in RTP time (a 50 fps stream at
     /// 90 kHz) -- the *declared* rate the buffer's own spacing/skew estimate reads off the RTP
-    /// timestamps -- but back to back in real time (1 ms apart; see the push loop below for why
-    /// that, not the declared rate, is what actually has to hold for these tests to mean
-    /// anything). The returned vector holds the seqnums the buffer asked to have retransmitted.
+    /// timestamps -- but back to back in real time (see the push loop below for why that, not the
+    /// declared rate, is what actually has to hold for these tests to mean anything). The returned
+    /// vector holds the seqnums the buffer asked to have retransmitted.
     fn rtx_requests_for(seqnums: &[u16], settle: Duration) -> Vec<u32> {
         rtx_requests_under(seqnums, settle, true)
     }
@@ -2538,31 +2538,20 @@ mod tests {
                 writable.set_ssrc(0x1234_5678);
             }
             source.push_buffer(rtp).unwrap();
-            // 1 ms between pushes -- real time, separate from the RTP timestamps above, which is
-            // what actually needs to be small (root-caused with `GST_DEBUG=rtpjitterbuffer:6`;
-            // see the doc comment on `a_stream_that_loses_nothing_draws_no_retransmission_requests`
-            // for the full trace this is built from).
+            // No pause between pushes: the reordered packet's *real* displacement is what has to be
+            // small (root-caused with `GST_DEBUG=rtpjitterbuffer:6`; see the doc comment on
+            // `a_stream_that_loses_nothing_draws_no_retransmission_requests`).
             //
-            // `rtx-delay-reorder=0` genuinely disables its own reorder-triggered path (confirmed
-            // against the gst-plugins-good source: the whole block is gated on `rtx_delay_reorder
-            // > 0`), but every missing sequence number still gets a plain "expected" RTX timer the
-            // moment a gap is detected, independent of that property. Its first deadline comes
-            // from `rtx-delay` (`-1`/automatic here, via `configure_retransmission`), which this
-            // early in a fresh buffer has no packet-spacing or RTT samples to derive a margin
-            // from -- the trace showed it landing barely 2.5 ms past the missing packet's expected
-            // slot. A real, `rtx-delay-reorder=0`-respecting network reorder is exactly the "next
-            // microseconds" kind `RTX_DELAY_REORDER`'s doc comment already describes, not packets
-            // separated by whole frame intervals -- so pacing this loop to keep the reordered
-            // packet's *real* displacement inside that same few-millisecond window (instead of the
-            // 15/60 ms this used to produce at 5 ms or 20 ms real spacing) is what makes "arrives
-            // after 2, 3 and 4" a faithful reorder rather than something indistinguishable from
-            // loss to a buffer with no history yet to know better. That, not the push cadence
-            // matching or mismatching the RTP-declared rate, is why 5 ms (4x too slow to reliably
-            // clear a ~2.5 ms deadline) was flaky, 20 ms was a deterministic failure, and 1 ms is a
-            // deterministic pass -- confirmed at 20 runs clean, plus the two other rtx_requests_for
-            // tests unaffected (they cover loss, which this deadline is supposed to catch, and
-            // still does).
-            std::thread::sleep(Duration::from_millis(1));
+            // `rtx-delay-reorder=0` genuinely disables its own reorder-triggered path (the whole
+            // block is gated on `rtx_delay_reorder > 0` in the gst-plugins-good source), but every
+            // missing sequence number still gets a plain "expected" RTX timer the moment a gap is
+            // detected. Its first deadline comes from `rtx-delay` (`-1`/automatic, via
+            // `configure_retransmission`), which in a fresh buffer has no packet-spacing or RTT
+            // samples to derive a margin from: the trace showed it barely 2.5 ms past the missing
+            // packet's expected slot. A real reorder is "next microseconds"; packets whole
+            // milliseconds apart are indistinguishable from loss to a buffer with no history. Any
+            // sleep here spends that margin on the scheduler: 20 ms failed every time, 5 ms was
+            // flaky, and 1 ms passed on a desk Mac but overshot on GitHub's macOS VMs (#217).
         }
         std::thread::sleep(settle);
         pipeline.set_state(gst::State::Null).unwrap();
@@ -2594,13 +2583,12 @@ mod tests {
     /// real margin, just one `rtx_requests_under`'s old 5 ms real-time push pacing (plus a second,
     /// independent bug -- its RTP timestamps were assigned by send order instead of by seqnum) put
     /// seqnum 1's actual arrival close enough to that deadline to race it. See the comments in
-    /// `rtx_requests_under`'s push loop for the fix (1 ms real pacing, seqnum-derived RTP
+    /// `rtx_requests_under`'s push loop for the fix (no real pacing, seqnum-derived RTP
     /// timestamps) and why it doesn't weaken this test: a real "next microseconds" LAN reorder,
     /// which is what `RTX_DELAY_REORDER`'s own doc comment says this policy is meant to tolerate,
     /// was always the scenario this test intended -- the old 15/60 ms real displacement was
-    /// accidentally simulating something closer to loss, not reordering. 20 runs clean at the new
-    /// pacing (`cargo test ... a_stream_that_loses_nothing_draws_no_retransmission_requests`, run
-    /// individually 20x); `a_genuinely_lost_packet_is_still_requested` and
+    /// accidentally simulating something closer to loss, not reordering.
+    /// `a_genuinely_lost_packet_is_still_requested` and
     /// `one_lost_packet_is_not_requested_without_bound`, which share this same push loop and rely
     /// on that same deadline to actually catch loss, still pass -- confirming the deadline itself
     /// is untouched and this only changed how far off it real reordering lands.
