@@ -211,11 +211,15 @@ fn load_faces(cx: &App) {
 
 /// Android's version ("15"), from the system property the SDK's `Build.VERSION.RELEASE` is.
 fn os_version() -> String {
-    const NAME: &CStr = c"ro.build.version.release";
+    system_property(c"ro.build.version.release")
+}
+
+/// A system property; empty when it is not set.
+fn system_property(name: &CStr) -> String {
     let mut value = [0u8; libc::PROP_VALUE_MAX as usize];
     // SAFETY: a NUL-terminated name, and a buffer of the size the call is documented to need; it
     // always leaves a NUL-terminated string there.
-    let length = unsafe { libc::__system_property_get(NAME.as_ptr(), value.as_mut_ptr().cast()) };
+    let length = unsafe { libc::__system_property_get(name.as_ptr(), value.as_mut_ptr().cast()) };
     usize::try_from(length)
         .ok()
         .and_then(|length| value.get(..length))
