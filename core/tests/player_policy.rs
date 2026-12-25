@@ -159,7 +159,7 @@ struct ControlLog {
     capability_attempts_without_key: usize,
     sign_outs: usize,
     /// What reached the server of a session's end and of a sign-out, in the order it was sent:
-    /// `"trace"`, `"stop"` (the release) and `"sign_out"` (the revoke).
+    /// `"health"`, `"trace"`, `"stop"` (the release) and `"sign_out"` (the revoke).
     calls: Vec<&'static str>,
     /// One entry per `set_favourite` call, in order.
     favourite_calls: Vec<(Uuid, bool)>,
@@ -574,6 +574,7 @@ impl ControlPlane for FakeControl {
         samples: &[HealthSample],
     ) -> Result<(), ControlFailure> {
         self.log.lock().unwrap().health_batches.push(samples.len());
+        self.log.lock().unwrap().calls.push("health");
         self.armed.lock().unwrap().request_made();
         if let Some(failure) = self.armed.lock().unwrap().stats.take() {
             return Err(failure);
@@ -15540,6 +15541,13 @@ mod typed_lifecycle {
             .push_back(Ok(stopping_with_reason(2, SessionEndReason::IdleTimeout)));
         let mut rig = Rig::signed_in(control);
         rig.play();
+        // A sample the session has not posted yet when it ends.
+        rig.media.emit_metrics(vec![metric(
+            MetricName::JitterTargetMs,
+            MeasurementSource::CandidateInternal,
+            1_900,
+            40.0,
+        )]);
         rig.tick(2_000);
         assert_eq!(rig.phase(), PlaybackPhase::Stopping);
         assert_eq!(engine_stops(&rig), 0, "the engine is still up");
@@ -15556,11 +15564,13 @@ mod typed_lifecycle {
 
     /// The server's record says `stopping`, and the person signs out before the next heartbeat
     /// has taken the engine down. The sign-out does that itself: the engine is stopped, the
-    /// session's last trace events are sent, then the release, then the revoke, in that order.
+    /// session's last health samples and trace events are sent, then the release, then the
+    /// revoke, in that order.
     #[test]
     fn a_sign_out_right_after_a_stopping_record_ends_the_engine_and_sends_what_is_owed_in_order() {
         let mut rig = stopping_with_the_engine_up(running_control());
         let traces = rig.control.lock().unwrap().trace_posts.len();
+        let samples = rig.control.lock().unwrap().health_samples.len();
 
         let state = rig.player.dispatch(PlayerAction::SignOut);
 
@@ -15570,10 +15580,16 @@ mod typed_lifecycle {
         {
             let log = rig.control.lock().unwrap();
             assert!(log.trace_posts.len() > traces, "the last trace events");
+            assert!(
+                log.health_samples.len() > samples,
+                "the last health samples"
+            );
             assert_eq!(log.stops.len(), 1, "one DELETE");
             assert_eq!(log.sign_outs, 1);
             let at = |what| log.calls.iter().rposition(|call| *call == what);
             assert!(at("trace").is_some(), "{:?}", log.calls);
+            assert!(at("health").is_some(), "{:?}", log.calls);
+            assert!(at("health") < at("trace"), "{:?}", log.calls);
             assert!(at("trace") < at("stop"), "{:?}", log.calls);
             assert!(at("stop") < at("sign_out"), "{:?}", log.calls);
         }

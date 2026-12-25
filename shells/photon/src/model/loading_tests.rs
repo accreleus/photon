@@ -1736,3 +1736,165 @@ fn a_refused_sign_out_keeps_the_stream_on_the_screen() {
     rig.model.tick();
     assert!(matches!(rig.model.screen(), Screen::Session(_)));
 }
+
+/// Nobody is signed in, and core says why something of the last sign-in went wrong.
+fn signed_out_with(problem: PlayerProblem) -> PlayerState {
+    let mut state = home_state(&NAMES);
+    state.authentication = AuthenticationState::SignedOut;
+    state.problem = Some(problem);
+    state
+}
+
+/// End session, then Sign out, and the server does not answer the release or the revoke: the
+/// session is still published for a while, then core is signed out with a problem. The session
+/// is not taken up again meanwhile, so its end is no card: a sign-out leaves no card for
+/// the next sign-in.
+#[test]
+fn a_session_let_go_at_a_sign_out_leaves_no_card_for_the_next_sign_in() {
+    let store = Store::new();
+    let (mut rig, runtime) = streaming(&store);
+    assert!(rig.model.end_session());
+    rig.model.sign_out();
+    // Still published, a few refreshes long: followed as the launch the person ended, and not
+    // taken up again as a session found running.
+    for _ in 0..3 {
+        rig.model.tick();
+        assert!(
+            rig.model
+                .loading
+                .launches
+                .following()
+                .is_some_and(|following| following.is_cancelled()),
+            "the session that is being let go was taken up again"
+        );
+    }
+    runtime.publish(loading_state(1, PlaybackPhase::Stopping, all_signals()));
+    rig.model.tick();
+    // The worker is done: signed out, and the server never confirmed.
+    runtime.publish(signed_out_with(problem(
+        ProblemKind::Control,
+        "the server did not answer",
+    )));
+    rig.model.tick();
+    assert!(!rig.model.failure_held(), "signed out");
+    // The next sign-in.
+    runtime.publish(home_state(&NAMES));
+    rig.model.tick();
+    assert!(
+        !rig.model.failure_held(),
+        "a sign-out leaves no card for the next sign-in"
+    );
+}
+
+/// Whatever was followed when core is signed out ends with that sign-in: a session that was
+/// still on the screen at the sign-out and ended with it leaves no card for the next sign-in
+/// either.
+#[test]
+fn a_session_that_ends_with_the_sign_out_leaves_no_card_for_the_next_sign_in() {
+    let store = Store::new();
+    let (mut rig, runtime) = streaming(&store);
+    // The host has ended it; it is still on the screen.
+    runtime.publish(loading_state(1, PlaybackPhase::Stopping, all_signals()));
+    rig.model.tick();
+    rig.model.sign_out();
+    rig.model.tick();
+    runtime.publish(signed_out_with(problem(
+        ProblemKind::Control,
+        "the server did not answer",
+    )));
+    rig.model.tick();
+    runtime.publish(home_state(&NAMES));
+    rig.model.tick();
+    assert!(
+        !rig.model.failure_held(),
+        "a sign-out leaves no card for the next sign-in"
+    );
+}
+
+/// The same for a launch that failed by itself: its card is on screen, the person signs out, and
+/// what core still publishes of that launch brings no card back, then or after the next sign-in.
+#[test]
+fn a_failed_launch_leaves_no_card_for_the_next_sign_in() {
+    let store = Store::new();
+    let (mut rig, runtime) = launched(&store);
+    let mut lost = loading_state(2, PlaybackPhase::Failed, LaunchProgress::default());
+    lost.problem = Some(problem(ProblemKind::HostLost, "host lost"));
+    runtime.publish(lost.clone());
+    rig.model.tick();
+    assert!(rig.model.failure_held());
+    rig.model.sign_out();
+    // The worker has not got to the sign-out yet: the failed launch is still published.
+    rig.model.tick();
+    assert!(!rig.model.failure_held(), "the card came back");
+    // Signed out, the problem still standing.
+    runtime.publish(signed_out_with(problem(ProblemKind::HostLost, "host lost")));
+    rig.model.tick();
+    // The next sign-in.
+    runtime.publish(home_state(&NAMES));
+    rig.model.tick();
+    assert!(!rig.model.failure_held());
+}
+
+/// Cancel and Sign out, both pressed before the worker has published anything of the launch.
+/// The server had made the session meanwhile, and its release fails: the session is published
+/// for a while, and is not shown. The same game played after the next sign-in is shown.
+#[test]
+fn a_launch_cancelled_before_it_is_published_stays_off_the_screen_through_a_sign_out() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, home_state(&NAMES));
+    rig.model.navigate(Route::Library);
+    rig.model
+        .activate(&elements::app_launch(uuid::Uuid::from_u128(1)))
+        .unwrap();
+    assert!(rig.model.cancel_launch());
+    rig.model.sign_out();
+    // The session the server made, being let go.
+    runtime.publish(loading_state(
+        1,
+        PlaybackPhase::Stopping,
+        LaunchProgress {
+            launch: 1,
+            ..LaunchProgress::default()
+        },
+    ));
+    for _ in 0..3 {
+        rig.model.tick();
+        assert!(
+            !matches!(rig.model.screen(), Screen::Session(_)),
+            "the cancelled launch's session was shown"
+        );
+    }
+    // The release failed; core is signed out, and says so.
+    runtime.publish(signed_out_with(problem(
+        ProblemKind::Control,
+        "the server did not answer",
+    )));
+    rig.model.tick();
+    assert!(
+        rig.model.loading.launches.following().is_none(),
+        "nothing is followed once nobody is signed in"
+    );
+    // The next sign-in, and the same game is played.
+    runtime.publish(home_state(&NAMES));
+    rig.model.tick();
+    assert!(!rig.model.failure_held(), "a sign-out leaves no card");
+    rig.model.navigate(Route::Library);
+    rig.model
+        .activate(&elements::app_launch(uuid::Uuid::from_u128(1)))
+        .unwrap();
+    rig.model.tick();
+    runtime.publish(loading_state(1, PlaybackPhase::Playing, all_signals()));
+    rig.model.tick();
+    assert!(
+        matches!(rig.model.screen(), Screen::Session(_)),
+        "the next launch of the same game is not shown"
+    );
+    assert!(
+        rig.model
+            .loading
+            .launches
+            .following()
+            .is_some_and(|following| !following.is_cancelled()),
+        "the new launch inherited the cancel"
+    );
+}
