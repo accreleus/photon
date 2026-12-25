@@ -414,6 +414,9 @@ enum Event {
     },
     Restored(ServerId, Restored),
     SignedIn(Result<SignedIn, StorageError>),
+    /// A sign-in sent through a runtime without storage has run, whatever its result (the
+    /// player's published state says which).
+    SignInEnded,
     SignedOut(Result<(), String>),
     Removed(ServerId, Result<(), String>),
     /// The launch finished these servers' sign-outs, which an earlier run had begun
@@ -549,8 +552,16 @@ pub struct AppModel {
     /// What is in the address and e-mail fields. The kit's inputs are controlled: each keystroke
     /// lands here and comes back as the field's value on the next render.
     fields: Fields,
-    /// Wiped whenever it is replaced or dropped.
+    /// Wiped whenever it is replaced or dropped, and whenever its form ends
+    /// (`end_sign_in_form`).
     password: Zeroizing<String>,
+    /// A sign-in the form sent is out, from `sign_in` until its answer (an `Event::SignedIn`,
+    /// or `Event::SignInEnded` from a runtime without storage) or until the form ends
+    /// otherwise. No second one is sent meanwhile.
+    attempt_out: bool,
+    /// How often a form with a secure field ended (the sign-in form, Account's password
+    /// form): the view closes the fields' own edits when it moves (`view::actions`).
+    form_ends: u64,
     /// "Remember password on this Mac". Off by default, and again for every new sign-in screen.
     remember_password: bool,
     /// Focus to take on the next frame (start-up, a dialog opening, a screen changing).
@@ -1000,6 +1011,8 @@ impl AppModel {
             setup: Setup::entry(None),
             fields: Fields::default(),
             password: Zeroizing::new(String::new()),
+            attempt_out: false,
+            form_ends: 0,
             remember_password: false,
             want_focus: Some(FocusTarget::Address),
             account_menu: false,
@@ -1653,12 +1666,17 @@ impl AppModel {
         if acted {
             self.edits += 1;
         }
+        self.hold_form_rule();
         acted
     }
 
     /// Act on one event; whether the screen may have changed (the controller poll and the input
     /// wake-up change nothing on it).
     fn handle(&mut self, event: Event) -> bool {
+        // A sign-in the form sent has its answer, whichever it is: the form ends.
+        if matches!(event, Event::SignedIn(_) | Event::SignInEnded) {
+            self.end_sign_in_form();
+        }
         match event {
             Event::InputAttached => {
                 self.ensure_gamepad_poll();
@@ -1740,6 +1758,7 @@ impl AppModel {
                 self.notes
                     .say(format!("This server could not be saved: {error}"));
             }
+            Event::SignInEnded => {}
             Event::SignedOut(result) => {
                 if let Err(error) = result {
                     self.notes.say(error);
@@ -2191,7 +2210,7 @@ impl AppModel {
     /// superseded by whatever comes next, as `open_saved` and `connect` are.
     fn review(&mut self, base: String) {
         self.setup = Setup::Checking { base: base.clone() };
-        let epoch = self.epoch.advance();
+        let epoch = self.next_epoch();
         let reviewer = Arc::clone(&self.reviewer);
         self.in_background(epoch, move || Event::Reviewed(reviewer.review(&base)));
     }
@@ -2254,7 +2273,7 @@ impl AppModel {
     pub fn back(&mut self) {
         self.setup = Setup::entry(None);
         if self.reopen.take().is_some() {
-            self.epoch.advance();
+            self.next_epoch();
             self.showing_servers = !self.saved_servers().is_empty();
         }
         self.want_focus = Some(FocusTarget::Address);
@@ -2378,7 +2397,7 @@ impl AppModel {
         }
         *self.live.runtime.borrow_mut() = Some(runtime);
         self.live.runtime_id.set(self.live.runtime_id.get() + 1);
-        self.epoch.advance();
+        self.next_epoch();
         self.live.attached.set(false);
         self.seen_publishes = 0;
         self.seen_changes = 0;
@@ -2471,10 +2490,54 @@ impl AppModel {
         }
     }
 
+    /// Move the epoch on: everything tagged before is stale from now on. The model's only call
+    /// of `Epoch::advance`, because a sign-in form ends where an epoch does (a runtime installed
+    /// or retired, a pending choice superseded): the form is one server's own, so the next one
+    /// starts empty, and the e-mail goes with its server. Returns the new epoch.
+    fn next_epoch(&mut self) -> u64 {
+        self.end_sign_in_form();
+        self.fields.server_changed();
+        self.epoch.advance()
+    }
+
+    /// The sign-in form ends: it is left, or a sign-in it sent has ended, in whatever way.
+    /// Nothing typed into it before this moment is kept: the password is wiped, and so is the
+    /// on-screen keyboard's copy if it is open on one of the form's fields. The one place that
+    /// does it; `hold_form_rule` is the net under it.
+    fn end_sign_in_form(&mut self) {
+        self.password.zeroize();
+        self.keyboard_drop_on(&[
+            crate::elements::SIGN_IN_EMAIL,
+            crate::elements::SIGN_IN_PASSWORD,
+        ]);
+        self.attempt_out = false;
+        self.form_ends = self.form_ends.wrapping_add(1);
+    }
+
+    /// How often a form with a secure field ended. The fields' own edits end with it.
+    pub fn form_ends(&self) -> u64 {
+        self.form_ends
+    }
+
+    /// The net under `end_sign_in_form` and Account's own endings, run whenever the model has
+    /// taken its events (so also from `tick`, before anything there returns): while the
+    /// sign-in form is not the screen shown, the model holds no password typed into it; and
+    /// the on-screen keyboard is never open on a field that is not on the screen. A way out of
+    /// a form that nobody listed is caught here.
+    fn hold_form_rule(&mut self) {
+        if !self.password.is_empty() && !present::shows_sign_in(self) {
+            self.end_sign_in_form();
+        }
+        if self.keyboard.is_some() && !self.keyboard_open() {
+            self.keyboard_drop();
+            self.form_ends = self.form_ends.wrapping_add(1);
+        }
+    }
+
     /// Close the current runtime. Never waits for it (`Live::retire_runtime`).
     fn drop_runtime(&mut self) {
         // Whatever the retiring runtime still reports is about a server no longer on screen.
-        self.epoch.advance();
+        self.next_epoch();
         // Change server, another server: the Account page of this one goes, answers and all.
         self.reset_account();
         self.link = None;
@@ -2507,21 +2570,25 @@ impl AppModel {
     }
 
     pub fn sign_in(&mut self) {
-        let Some(runtime) = self.runtime() else {
+        if self.runtime().is_none() {
             return;
-        };
+        }
         let email = self.fields.email.trim().to_owned();
-        if email.is_empty() || self.password.is_empty() {
+        // One sign-in at a time: what is typed while one is out is not sent after it.
+        if email.is_empty() || self.password.is_empty() || self.attempt_out {
             return;
         }
         // A new sign-in starts its Account page afresh.
         self.reset_account();
-        // The model lets go of the password as soon as it is handed over, and wipes its copy.
+        // The model lets go of the password as soon as it is handed over, and wipes its copy:
+        // the form as it was typed ends here, and what is typed from now on belongs to this
+        // attempt until it ends.
         let credentials = Credentials {
             email,
             password: std::mem::take(&mut self.password),
         };
-        self.password.zeroize();
+        self.end_sign_in_form();
+        self.attempt_out = true;
         self.notes.submitting();
         let remember = self.remember_password;
         let clock = Arc::clone(&self.clock);
@@ -2544,12 +2611,15 @@ impl AppModel {
                     clock.unix_ms(),
                 ))
             }),
-            _ => runtime.with_player(Box::new(move |player| {
+            // Without storage there is no result to file: the model is still told that the
+            // sign-in has run, so that its form ends as on every other path.
+            _ => self.on_worker(move |player| {
                 player.dispatch(PlayerAction::SignIn {
                     email: credentials.email.clone(),
                     password: credentials.password.to_string(),
                 });
-            })),
+                Event::SignInEnded
+            }),
         }
     }
 
@@ -2561,6 +2631,7 @@ impl AppModel {
         self.account_menu = false;
         // Couch mode's keyboard and prompt belong to the sign-in's screens.
         self.keyboard_drop();
+        self.end_sign_in_form();
         self.couch_prompt = false;
         // Nothing of this sign-in's Account page outlives it, and no answer still out for it
         // (a late password change, a save) acts on the next one.

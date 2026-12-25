@@ -185,4 +185,16 @@ impl AppModel {
     pub(super) fn keyboard_drop(&mut self) {
         self.keyboard = None;
     }
+
+    /// Drop the keyboard if it is open on one of `fields`: the keyboard goes with the form,
+    /// and its copy of the field's text is wiped as it goes.
+    pub(super) fn keyboard_drop_on(&mut self, fields: &[&str]) {
+        if self
+            .keyboard
+            .as_ref()
+            .is_some_and(|keyboard| fields.contains(&keyboard.field().id.as_str()))
+        {
+            self.keyboard = None;
+        }
+    }
 }

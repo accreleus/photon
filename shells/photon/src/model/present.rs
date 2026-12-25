@@ -15,6 +15,20 @@ use crate::screens::{
     Palette, PaletteGroup, PaletteRow, Screen, ServerRow, Servers, Session, SignIn,
 };
 
+/// Whether [`screen`] is the sign-in form, for the model's rule about what was typed into it
+/// (`AppModel::hold_form_rule`). The same conditions as [`screen`]'s, without building it.
+pub(super) fn shows_sign_in(model: &AppModel) -> bool {
+    let Some(runtime) = model.runtime() else {
+        return false;
+    };
+    let published = runtime.snapshot();
+    !model.restoring
+        && matches!(published.state.screen(), PlayerScreen::SignIn)
+        && model.session_shown(&published.state).is_none()
+        && model.card_shown(&published.state).is_none()
+        && model.pending_loader(&published.state).is_none()
+}
+
 /// What to draw for `model` now. Hides the video view whenever no session is on screen.
 pub(super) fn screen(model: &AppModel) -> Screen {
     let runtime = model.runtime();
