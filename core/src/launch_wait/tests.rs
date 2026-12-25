@@ -42,6 +42,8 @@ pub(super) fn press(key: bool, list: bool) -> Press {
     Press {
         app: APP.to_owned(),
         key: key.then(|| "key-1".to_owned()),
+        // A server that has echoed a key before, unless a test says otherwise.
+        key_echoed: key,
         list: list.then(|| PressList {
             ids: vec!["older".to_owned()],
             date_unix_ms: WALL_0,
@@ -88,6 +90,12 @@ impl Run {
         Run::started(start_launch(press, clock), clock)
     }
 
+    /// A Play (`repost`) or a Check again that meets an unconfirmed launch.
+    pub fn reconcile(press: Press, repost: bool) -> Run {
+        let clock = Run::clock_0();
+        Run::started(start_reconcile(press, repost, clock), clock)
+    }
+
     pub fn rejoin() -> Run {
         let clock = Run::clock_0();
         Run::started(start_rejoin(ID, clock), clock)
@@ -116,6 +124,46 @@ impl Run {
         self.trace.push(actions.rule);
         self.actions.extend(actions.list.iter().cloned());
         actions
+    }
+
+    /// One event of a kind, as [`Run::sample`] makes it now.
+    pub fn send(&mut self, kind: EventKind) -> Actions {
+        let event = self.sample(kind);
+        self.ev(event)
+    }
+
+    pub fn wt_retryable(&mut self, cause: WtRetry) -> Actions {
+        let stamp = self.stamp();
+        self.ev(Event::WtRetryable { cause, stamp })
+    }
+
+    pub fn wt_fallback(&mut self, reason: FallbackReason) -> Actions {
+        let stamp = self.stamp();
+        self.ev(Event::WtFallback { reason, stamp })
+    }
+
+    /// Keep waiting, on the card the launch ended with.
+    pub fn keep_waiting(&mut self) -> bool {
+        let Some(actions) = self.launch.keep_waiting(self.clock) else {
+            return false;
+        };
+        self.reentered(actions);
+        true
+    }
+
+    /// Check again, on the card the launch ended with.
+    pub fn check_again(&mut self) -> bool {
+        let Some(actions) = self.launch.check_again(self.clock) else {
+            return false;
+        };
+        self.reentered(actions);
+        true
+    }
+
+    /// The player chose to go on: the deadlines an entry re-arms are new baselines.
+    fn reentered(&mut self, actions: Vec<Action>) {
+        self.watch.reentered(&self.launch);
+        self.actions.extend(actions);
     }
 
     pub fn tick(&mut self) -> Actions {
@@ -179,7 +227,10 @@ impl Run {
 
     pub fn mint_token(&mut self) -> Actions {
         let token = self.token(self.launch.want().token());
-        self.ev(Event::MintToken { token })
+        self.ev(Event::MintToken {
+            id: ID.to_owned(),
+            token,
+        })
     }
 
     pub fn unanswered(&mut self, cause: SilenceCause, sent_ago: Ms) -> Actions {
@@ -187,7 +238,10 @@ impl Run {
             sent_awake_ms: self.clock.awake_ms - sent_ago,
             cause,
         };
-        self.ev(Event::Unanswered { silence })
+        self.ev(Event::Unanswered {
+            id: ID.to_owned(),
+            silence,
+        })
     }
 
     pub fn attached(&mut self, video: bool, audio: bool) -> Actions {
@@ -273,7 +327,7 @@ impl Run {
                     run.ev(Event::OfferSeen { stamp });
                 }
                 if kind == StateKind::C {
-                    run.ev(Event::SessionClosed { code: Some(4404) });
+                    run.send(EventKind::SessionClosed);
                 }
             }
             StateKind::K => {
@@ -310,7 +364,7 @@ impl Run {
                     run.ev(Event::OfferSeen { stamp });
                 }
                 if kind == StateKind::C {
-                    run.ev(Event::SessionClosed { code: Some(4404) });
+                    run.send(EventKind::SessionClosed);
                 }
             }
             _ => panic!("a rejoin has no {kind:?}"),
@@ -345,7 +399,7 @@ impl Run {
             K::LaunchNotSent => Event::LaunchNotSent {
                 cause: SilenceCause::Unreachable,
             },
-            K::Unauthorized => Event::Unauthorized,
+            K::Unauthorized => Event::Unauthorized { session: None },
             K::UpdateRequired => Event::UpdateRequired {
                 versions: Versions::default(),
             },
@@ -358,22 +412,29 @@ impl Run {
             K::RecordEnded => Event::RecordEnded {
                 record: record(RecordState::Stopped),
             },
-            K::Gone => Event::Gone,
-            K::PollForbidden => Event::PollForbidden,
+            K::Gone => Event::Gone { id: ID.to_owned() },
+            K::PollForbidden => Event::PollForbidden { id: ID.to_owned() },
             K::Stateless => Event::Stateless {
+                id: ID.to_owned(),
                 answer: answer(503, "unavailable"),
                 retry_after_ms: None,
             },
-            K::Unanswered => Event::Unanswered { silence },
+            K::Unanswered => Event::Unanswered {
+                id: ID.to_owned(),
+                silence,
+            },
             K::MintToken => Event::MintToken {
+                id: ID.to_owned(),
                 token: self.token(self.launch.want().token()),
             },
             K::MintRetry => Event::MintRetry {
+                id: ID.to_owned(),
                 error: answer(503, "agent_not_connected"),
                 retry_after_ms: None,
             },
             K::MintNotReconnectable => not_reconnectable("session_not_reconnectable"),
             K::MintTransportUnavailable => Event::MintTransportUnavailable {
+                id: ID.to_owned(),
                 error: answer(409, "transport_unavailable"),
             },
             K::Found => Event::Found {
@@ -396,20 +457,40 @@ impl Run {
             K::FirstFrame => Event::FirstFrame { stamp },
             K::Minor => Event::Minor,
             K::PeersLost => Event::PeersLost { stamp },
-            K::SocketLost => Event::SocketLost { code: Some(1006) },
-            K::HostAway => Event::HostAway { code: Some(4500) },
-            K::NotAssigned => Event::NotAssigned { code: Some(4409) },
-            K::SessionClosed => Event::SessionClosed { code: Some(4404) },
-            K::HostBye => Event::HostBye { code: Some(1000) },
-            K::TakenOver => Event::TakenOver { code: Some(4410) },
-            K::VideoRefused => Event::VideoRefused,
-            K::VideoAbandoned => Event::VideoAbandoned,
+            K::SocketLost => Event::SocketLost {
+                code: Some(1006),
+                stamp,
+            },
+            K::HostAway => Event::HostAway {
+                code: Some(4500),
+                stamp,
+            },
+            K::NotAssigned => Event::NotAssigned {
+                code: Some(4409),
+                stamp,
+            },
+            K::SessionClosed => Event::SessionClosed {
+                code: Some(4404),
+                stamp,
+            },
+            K::HostBye => Event::HostBye {
+                code: Some(1000),
+                stamp,
+            },
+            K::TakenOver => Event::TakenOver {
+                code: Some(4410),
+                stamp,
+            },
+            K::VideoRefused => Event::VideoRefused { stamp },
+            K::VideoAbandoned => Event::VideoAbandoned { stamp },
             K::Unplayable => Event::Unplayable { stamp },
             K::WtRetryable => Event::WtRetryable {
                 cause: WtRetry::AuthFailed,
+                stamp,
             },
             K::WtFallback => Event::WtFallback {
                 reason: FallbackReason::DeadlinePassed,
+                stamp,
             },
             K::LegacyHostLost => Event::LegacyHostLost,
             K::Stale => Event::Stale,
@@ -427,6 +508,49 @@ pub(super) fn not_reconnectable(code: &str) -> Event {
         error: answer(409, code),
         route: TokenKind::Signaling,
         id: ID.to_owned(),
+    }
+}
+
+/// The same event with another stamp, if it carries one.
+pub(super) fn restamp(event: Event, stamp: Stamp) -> Event {
+    match event {
+        Event::SocketOpen { .. } => Event::SocketOpen { stamp },
+        Event::OfferSeen { .. } => Event::OfferSeen { stamp },
+        Event::VideoConnected { .. } => Event::VideoConnected { stamp },
+        Event::Decoded { .. } => Event::Decoded { stamp },
+        Event::FirstFrame { .. } => Event::FirstFrame { stamp },
+        Event::PeersLost { .. } => Event::PeersLost { stamp },
+        Event::Unplayable { .. } => Event::Unplayable { stamp },
+        Event::SocketLost { code, .. } => Event::SocketLost { code, stamp },
+        Event::HostAway { code, .. } => Event::HostAway { code, stamp },
+        Event::NotAssigned { code, .. } => Event::NotAssigned { code, stamp },
+        Event::SessionClosed { code, .. } => Event::SessionClosed { code, stamp },
+        Event::HostBye { code, .. } => Event::HostBye { code, stamp },
+        Event::TakenOver { code, .. } => Event::TakenOver { code, stamp },
+        Event::VideoRefused { .. } => Event::VideoRefused { stamp },
+        Event::VideoAbandoned { .. } => Event::VideoAbandoned { stamp },
+        Event::WtRetryable { cause, .. } => Event::WtRetryable { cause, stamp },
+        Event::WtFallback { reason, .. } => Event::WtFallback { reason, stamp },
+        other => other,
+    }
+}
+
+/// The session a control answer is about, as the machine fences it (Q6).
+pub(super) fn about(event: &Event) -> Option<&str> {
+    match event {
+        Event::RecordWaiting { record }
+        | Event::RecordRunning { record }
+        | Event::RecordEnded { record } => Some(&record.id),
+        Event::Gone { id }
+        | Event::PollForbidden { id }
+        | Event::Stateless { id, .. }
+        | Event::Unanswered { id, .. }
+        | Event::MintToken { id, .. }
+        | Event::MintRetry { id, .. }
+        | Event::MintNotReconnectable { id, .. }
+        | Event::MintTransportUnavailable { id, .. } => Some(id),
+        Event::Unauthorized { session } => session.as_deref(),
+        _ => None,
     }
 }
 

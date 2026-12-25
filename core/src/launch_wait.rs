@@ -7,9 +7,12 @@
 //! the code and the document disagree.
 //!
 //! ```text
-//! start_launch(press, clock)  -> (P0, [Post])
-//! start_rejoin(id, clock)     -> (H with no record, origin Rejoin, [Poll])
-//! step(launch, event, clock)  -> actions, and the rule that produced them
+//! start_launch(press, clock)             -> (P0, [Post])
+//! start_rejoin(id, clock)                -> (H with no record, origin Rejoin, [Poll])
+//! start_reconcile(press, repost, clock)  -> (P2, [Discover])
+//! step(launch, event, clock)             -> actions, and the rule that produced them
+//! launch.keep_waiting(clock)             -> the ended launch goes on in H, [Poll]
+//! launch.check_again(clock)              -> the ended launch reads once in C, [Poll]
 //! ```
 //!
 //! `step` reads no clock and performs no IO. Time comes in as [`Clock`]: awake time for every
@@ -28,8 +31,14 @@
 //! - When it performs `Attach`, after the fence drain, the driver reads [`Launch::peers_alive`]:
 //!   the engine may keep the video peer only if that is true, and `Attached` must not report a
 //!   kept video peer the machine saw die. `R.1` checks both.
-//! - A record is an event only if its id is the launch's id (Q6). The machine does not check.
-//! - Media events carry the epoch the engine tagged them with; [`Launch::epoch`] is the open one.
+//! - Every answer about a session says which: a record, `Gone`, `PollForbidden`, `Stateless`,
+//!   `Unanswered`, each mint answer, and a `401` that answered a request about one. The machine
+//!   fences them (Q6): one about another session than the launch's becomes `Stale`.
+//! - Every engine event carries the epoch the engine tagged it with: media, closes, takeover
+//!   and WebTransport. [`Launch::epoch`] is the open one, and an event of a closed epoch becomes
+//!   `Stale`, so a stale `4410` cannot end the launch as taken over. An epoch is a peer
+//!   generation, not a socket: within one epoch the engine must queue nothing from a socket it
+//!   has retired.
 //!
 //! A signaling-token `409` means the session has ended whichever mint it answers, so it is a
 //! global rule (`X13`), not only `M.4`: a late answer of a mint the launch has left still takes
@@ -209,7 +218,7 @@ macro_rules! rules {
         }
 
         impl Rule {
-            /// The 13 global and 100 state rules.
+            /// The 13 global and 106 state rules.
             pub const EXPLICIT: &'static [Rule] = &[$(Rule::$variant,)+];
 
             /// The appendix's id (`H.2`, `X10`), or `·` for a default, as the grid writes it.
@@ -230,12 +239,13 @@ rules! {
     P1_1 = "P1.1",
     P2_1 = "P2.1", P2_2 = "P2.2", P2_3 = "P2.3", P2_4 = "P2.4",
     H1 = "H.1", H2 = "H.2", H3 = "H.3", H4 = "H.4", H5 = "H.5", H6 = "H.6", H7 = "H.7",
+    H8 = "H.8", H9 = "H.9",
     M1 = "M.1", M2 = "M.2", M3 = "M.3", M4 = "M.4", M5 = "M.5", M6 = "M.6", M7 = "M.7",
     M8 = "M.8", M9 = "M.9", M10 = "M.10", M11 = "M.11", M12 = "M.12", M13 = "M.13",
-    M14 = "M.14", M15 = "M.15", M16 = "M.16",
+    M14 = "M.14", M15 = "M.15", M16 = "M.16", M17 = "M.17", M18 = "M.18",
     R1 = "R.1", R2 = "R.2", R3 = "R.3", R4 = "R.4", R5 = "R.5", R6 = "R.6", R7 = "R.7",
     R8 = "R.8", R9 = "R.9", R10 = "R.10", R11 = "R.11", R12 = "R.12", R13 = "R.13",
-    R14 = "R.14",
+    R14 = "R.14", R15 = "R.15", R16 = "R.16",
     W1 = "W.1", W2 = "W.2", W3 = "W.3", W4 = "W.4", W5 = "W.5", W6 = "W.6", W7 = "W.7",
     W8 = "W.8", W9 = "W.9", W10 = "W.10", W11 = "W.11", W12 = "W.12", W13 = "W.13",
     W14 = "W.14", W15 = "W.15", W16 = "W.16", W17 = "W.17",
@@ -300,6 +310,8 @@ fn state_rule(state: StateKind, event: EventKind) -> Option<Rule> {
         (S::H, Ev::FirstFrame) => H5,
         (S::H, Ev::PeersLost) => H6,
         (S::H, Ev::Tick) => H7,
+        (S::H, Ev::VideoConnected) => H8,
+        (S::H, Ev::Decoded) => H9,
 
         (S::M, Ev::MintToken) => M1,
         (S::M, Ev::MintRetry) => M2,
@@ -317,6 +329,8 @@ fn state_rule(state: StateKind, event: EventKind) -> Option<Rule> {
         (S::M, Ev::VideoAbandoned) => M14,
         (S::M, Ev::Unplayable) => M15,
         (S::M, Ev::Tick) => M16,
+        (S::M, Ev::VideoConnected) => M17,
+        (S::M, Ev::Decoded) => M18,
 
         (S::R, Ev::Attached) => R1,
         (S::R, Ev::AttachFailed) => R2,
@@ -332,6 +346,8 @@ fn state_rule(state: StateKind, event: EventKind) -> Option<Rule> {
         (S::R, Ev::VideoRefused) => R12,
         (S::R, Ev::VideoAbandoned) => R13,
         (S::R, Ev::Tick) => R14,
+        (S::R, Ev::VideoConnected) => R15,
+        (S::R, Ev::Decoded) => R16,
 
         (S::W, Ev::OfferSeen) => W1,
         (S::W, Ev::SocketOpen) => W2,
@@ -678,6 +694,10 @@ pub struct Press {
     pub app: String,
     /// CN-8's idempotency key, when this build sends one. With it a discovery match is exact.
     pub key: Option<String>,
+    /// The server is known to honour the key: it has echoed one on a record in this sign-in.
+    /// Only then can discovery find this Press's session by its key alone, and only then is a
+    /// second `POST` with the same key safe (G2).
+    pub key_echoed: bool,
     /// The good session list the Press saw, if it saw one.
     pub list: Option<PressList>,
 }
@@ -706,7 +726,11 @@ pub enum Event {
         cause: SilenceCause,
     },
     // every control answer
-    Unauthorized,
+    Unauthorized {
+        /// The session the refused request was about, when it was about one. A `401` that
+        /// answers another session's request is not this launch's.
+        session: Option<String>,
+    },
     UpdateRequired {
         versions: Versions,
     },
@@ -720,21 +744,29 @@ pub enum Event {
     RecordEnded {
         record: Record,
     },
-    Gone,
-    PollForbidden,
+    Gone {
+        id: String,
+    },
+    PollForbidden {
+        id: String,
+    },
     Stateless {
+        id: String,
         answer: Answer,
         retry_after_ms: Option<Ms>,
     },
     /// No status line, from a session read or from a mint.
     Unanswered {
+        id: String,
         silence: Silence,
     },
     // the two token routes
     MintToken {
+        id: String,
         token: Token,
     },
     MintRetry {
+        id: String,
         error: Answer,
         retry_after_ms: Option<Ms>,
     },
@@ -748,6 +780,7 @@ pub enum Event {
         id: String,
     },
     MintTransportUnavailable {
+        id: String,
         error: Answer,
     },
     // `GET /v1/sessions`, in P2 and K only
@@ -795,36 +828,48 @@ pub enum Event {
     /// `1001`, `1006`, `1011`, `4400`, `4401`, a failed dial (no code), any unknown code.
     SocketLost {
         code: Option<u16>,
+        stamp: Stamp,
     },
     /// `4500`.
     HostAway {
         code: Option<u16>,
+        stamp: Stamp,
     },
     /// `4409`.
     NotAssigned {
         code: Option<u16>,
+        stamp: Stamp,
     },
     /// `4404`, WebTransport `session_ended`, or a `bye` that is not a takeover.
     SessionClosed {
         code: Option<u16>,
+        stamp: Stamp,
     },
     /// `1000`.
     HostBye {
         code: Option<u16>,
+        stamp: Stamp,
     },
     /// `4410`, `taken_over`.
     TakenOver {
         code: Option<u16>,
+        stamp: Stamp,
     },
     // takeover, on video
-    VideoRefused,
-    VideoAbandoned,
+    VideoRefused {
+        stamp: Stamp,
+    },
+    VideoAbandoned {
+        stamp: Stamp,
+    },
     // WebTransport, after the engine closed the connection
     WtRetryable {
         cause: WtRetry,
+        stamp: Stamp,
     },
     WtFallback {
         reason: FallbackReason,
+        stamp: Stamp,
     },
     // other media
     /// ICE blips and recoveries, every audio event, later offers, `session_not_ready` retries,
@@ -851,13 +896,13 @@ impl Event {
             Event::LaunchFinal { .. } => K::LaunchFinal,
             Event::LaunchUnknown => K::LaunchUnknown,
             Event::LaunchNotSent { .. } => K::LaunchNotSent,
-            Event::Unauthorized => K::Unauthorized,
+            Event::Unauthorized { .. } => K::Unauthorized,
             Event::UpdateRequired { .. } => K::UpdateRequired,
             Event::RecordWaiting { .. } => K::RecordWaiting,
             Event::RecordRunning { .. } => K::RecordRunning,
             Event::RecordEnded { .. } => K::RecordEnded,
-            Event::Gone => K::Gone,
-            Event::PollForbidden => K::PollForbidden,
+            Event::Gone { .. } => K::Gone,
+            Event::PollForbidden { .. } => K::PollForbidden,
             Event::Stateless { .. } => K::Stateless,
             Event::Unanswered { .. } => K::Unanswered,
             Event::MintToken { .. } => K::MintToken,
@@ -882,8 +927,8 @@ impl Event {
             Event::SessionClosed { .. } => K::SessionClosed,
             Event::HostBye { .. } => K::HostBye,
             Event::TakenOver { .. } => K::TakenOver,
-            Event::VideoRefused => K::VideoRefused,
-            Event::VideoAbandoned => K::VideoAbandoned,
+            Event::VideoRefused { .. } => K::VideoRefused,
+            Event::VideoAbandoned { .. } => K::VideoAbandoned,
             Event::WtRetryable { .. } => K::WtRetryable,
             Event::WtFallback { .. } => K::WtFallback,
             Event::Minor => K::Minor,
@@ -896,7 +941,7 @@ impl Event {
         }
     }
 
-    /// The stamp of a media event (the appendix's `media` group).
+    /// The stamp of an engine event: media, closes, takeover and WebTransport.
     fn stamp(&self) -> Option<Stamp> {
         match self {
             Event::SocketOpen { stamp }
@@ -905,7 +950,37 @@ impl Event {
             | Event::Decoded { stamp }
             | Event::FirstFrame { stamp }
             | Event::PeersLost { stamp }
-            | Event::Unplayable { stamp } => Some(*stamp),
+            | Event::Unplayable { stamp }
+            | Event::SocketLost { stamp, .. }
+            | Event::HostAway { stamp, .. }
+            | Event::NotAssigned { stamp, .. }
+            | Event::SessionClosed { stamp, .. }
+            | Event::HostBye { stamp, .. }
+            | Event::TakenOver { stamp, .. }
+            | Event::VideoRefused { stamp }
+            | Event::VideoAbandoned { stamp }
+            | Event::WtRetryable { stamp, .. }
+            | Event::WtFallback { stamp, .. } => Some(*stamp),
+            _ => None,
+        }
+    }
+
+    /// The session a control answer is about: a read of it, a mint for it, or the request a
+    /// `401` refused. `None` for answers about no one session (the `POST`, discovery).
+    fn about(&self) -> Option<&str> {
+        match self {
+            Event::RecordWaiting { record }
+            | Event::RecordRunning { record }
+            | Event::RecordEnded { record } => Some(&record.id),
+            Event::Gone { id }
+            | Event::PollForbidden { id }
+            | Event::Stateless { id, .. }
+            | Event::Unanswered { id, .. }
+            | Event::MintToken { id, .. }
+            | Event::MintRetry { id, .. }
+            | Event::MintNotReconnectable { id, .. }
+            | Event::MintTransportUnavailable { id, .. } => Some(id),
+            Event::Unauthorized { session } => session.as_deref(),
             _ => None,
         }
     }
@@ -1070,6 +1145,8 @@ pub enum Cause {
     TakeoverAbandoned,
     /// From C: a close said the session ended; this is what the last read said.
     HostClosed(Read),
+    /// Check again read `running`: the session is live, and Rejoin is offered.
+    StillRunning,
     /// From C: the signaling-token mint answered `409`, which means the session has ended, and
     /// no read inside C's window said how.
     ReconnectRefused,
@@ -1124,6 +1201,7 @@ impl Cause {
         Cause::HostClosed(Read::Live),
         Cause::HostClosed(Read::Unknown),
         Cause::ReconnectRefused,
+        Cause::StillRunning,
         Cause::Unconfirmed,
         Cause::UnconfirmedGuess,
     ];
@@ -1153,6 +1231,7 @@ impl Cause {
                 card(&[B::Rejoin, B::Back], Claim::Live)
             }
             Cause::HostClosed(Read::Live) => card(&[B::Rejoin], Claim::Live),
+            Cause::StillRunning => card(&[B::Rejoin, B::EndSession], Claim::Live),
             Cause::HostClosed(Read::Unknown) => card(&[B::CheckAgain], Claim::Unknown),
             Cause::Unconfirmed => card(&[B::CheckAgain, B::Back], Claim::Unknown),
             Cause::UnconfirmedGuess => {
@@ -1178,6 +1257,7 @@ impl Cause {
                 | Cause::TakeoverRefused
                 | Cause::TakeoverAbandoned
                 | Cause::HostClosed(_)
+                | Cause::StillRunning
                 | Cause::UnconfirmedGuess
         )
     }
@@ -1200,6 +1280,12 @@ pub struct Ended {
     pub silence: Option<SilenceCause>,
     /// The session core keeps following after a give-up (G6).
     pub abandoned: Option<Abandoned>,
+    /// The Press whose `POST` may have made a session nobody found: the launch ended while
+    /// reconciling. The next Play of that game starts at [`start_reconcile`], not at a `POST`.
+    pub unconfirmed: Option<Press>,
+    /// The state the last record read, for a card that says what the server is doing: the
+    /// stalled card says "still preparing" from this, not from a guess.
+    pub last_read: Option<RecordState>,
 }
 
 /// A deadline in awake time, and how far wakes have pushed it (Q2, X12).
@@ -1288,6 +1374,8 @@ pub enum Confirming {
     HostBye,
     /// The signaling-token mint answered `409`: the session has ended.
     NotReconnectable,
+    /// Check again on an ended launch's card: one read, then the card for what it said.
+    CheckAgain,
 }
 
 /// A state and what it keeps.
@@ -1302,6 +1390,8 @@ pub enum State {
         since: Ms,
         lists: u32,
         next_list_at: Ms,
+        /// Whether the `POST` goes again when nothing is found (G2). Not on Check again.
+        repost: bool,
     },
     /// Held: has an id; no attach may go out.
     H { held: Held },
@@ -1398,6 +1488,9 @@ enum AssignBound {
     /// bound is withdrawn and no integer returns for this session. The local ceiling is the
     /// backstop again, and not before one silence window after the read that withdrew it.
     Withdrawn { at: Ms },
+    /// The bound's ceiling ended the wait and the player chose Keep waiting. It is not
+    /// restarted: the local ceiling applies from there, and a later integer is not read.
+    Passed,
 }
 
 /// When a waiting state was first read, and how far wakes have pushed its ceiling (D4).
@@ -1486,6 +1579,25 @@ pub fn start_rejoin(id: &str, clock: Clock) -> (Launch, Vec<Action>) {
     (launch, list)
 }
 
+/// A Press, or Check again, that meets an unconfirmed launch of the same game
+/// ([`Ended::unconfirmed`]): P2, and discovery. A `POST` for it may have made a session, so none
+/// goes out before discovery has looked (G2). `repost` is whether the `POST` goes again when
+/// nothing is found: true for a Play, false for Check again, which then ends unconfirmed again.
+pub fn start_reconcile(press: Press, repost: bool, clock: Clock) -> (Launch, Vec<Action>) {
+    let now = clock.awake_ms;
+    let state = State::P2 {
+        since: now,
+        lists: 0,
+        next_list_at: now + LIST_EVERY_MS,
+        repost,
+    };
+    let mut launch = Launch::new(state, Origin::Launch, Transport::WebRtc);
+    launch.app = Some(press.app.clone());
+    launch.press = Some(press);
+    launch.admission = Some(Deadline::at(now + ADMISSION_MS));
+    (launch, vec![Action::Discover])
+}
+
 /// One step. In order: the contact update and the `Stale` mapping; the global rule for this event
 /// in this state, if any; else the state's rule; else the state's default; then `StopEngine` if
 /// the launch has just entered C, or E other than Playing.
@@ -1501,12 +1613,14 @@ pub fn step(launch: &mut Launch, event: Event, clock: Clock) -> Actions {
             list,
         };
     }
-    // 1. Contact. A media event from a closed epoch becomes `Stale`, and so does a mint's `409`
-    // that names another session than this launch's.
+    // 1. What is not this launch's becomes `Stale`: an engine event from a closed epoch, and a
+    // control answer about another session. Then contact.
     let mut stale_epoch = None;
-    let foreign = match (&event, &launch.id) {
-        (Event::MintNotReconnectable { id, .. }, Some(own)) => id != own,
-        _ => false,
+    let foreign = match (event.about(), &launch.id) {
+        (Some(about), Some(own)) => about != own,
+        // No session yet: a `401` that answers a request about one is another launch's.
+        (Some(_), None) => matches!(event, Event::Unauthorized { .. }),
+        (None, _) => false,
     };
     let event = match event.stamp() {
         Some(stamp) if stamp.epoch != launch.epoch => {
@@ -1733,6 +1847,82 @@ impl Launch {
         }
     }
 
+    /// Keep waiting, on the stalled card: the same launch goes on, its origin unchanged, so a
+    /// later Cancel still releases a session this Press created and still detaches a rejoin.
+    /// It re-enters H and follows the session by id, with a fresh ceiling window for the state
+    /// last read. A served assign bound is not restarted: it has passed, and the local 300 s
+    /// applies. `None` when the launch did not end on that card.
+    ///
+    /// The driver drops the follow of [`Ended::abandoned`]: the launch reads the session again.
+    pub fn keep_waiting(&mut self, clock: Clock) -> Option<Vec<Action>> {
+        let ended = self.ended()?;
+        if ended.cause != Cause::ServerStalled || self.id.is_none() {
+            return None;
+        }
+        let now = clock.awake_ms;
+        let state = self
+            .last_read
+            .filter(|state| state.is_waiting())
+            .unwrap_or(RecordState::Assigned);
+        self.seen[seen_slot(state)] = Some(Seen {
+            since: now,
+            pushed: 0,
+        });
+        match state {
+            RecordState::Pending if self.admission.is_some() => {
+                self.admission = Some(Deadline::at(now + ADMISSION_MS));
+            }
+            RecordState::Assigned | RecordState::Unknown => {
+                if let AssignBound::Served { .. } = self.assign_bound {
+                    self.assign_bound = AssignBound::Passed;
+                }
+            }
+            _ => {}
+        }
+        self.contact = Contact::default();
+        self.last_answer = None;
+        self.state = State::H {
+            held: Held::Waiting(state),
+        };
+        let mut out = Vec::new();
+        self.poll_now(now, &mut out);
+        Some(out)
+    }
+
+    /// Check again, on a card that offers it for a session: one read by id, then the card for
+    /// what was read. `running`: Rejoin is offered. Ended: the end's card. Still waiting: the
+    /// stalled card. No record: unknown, as before. The launch and its origin are the same,
+    /// except that a guessed match K.6 left behind is `Adopted` (G2). `None` when the card has
+    /// no Check again or the launch has no session: an unconfirmed launch is checked with
+    /// [`start_reconcile`].
+    pub fn check_again(&mut self, clock: Clock) -> Option<Vec<Action>> {
+        let ended = self.ended()?;
+        let offered = matches!(
+            ended.cause.visible(),
+            Visible::Card { actions, .. } if actions.contains(&CardAction::CheckAgain)
+        );
+        if !offered || ended.outcome != Outcome::GaveUp {
+            return None;
+        }
+        let guessed = ended.abandoned.as_ref().map(|left| left.id.clone());
+        if self.id.is_none() {
+            self.id = Some(guessed?);
+            self.origin = Origin::Adopted;
+        }
+        let now = clock.awake_ms;
+        self.contact = Contact::default();
+        self.last_answer = None;
+        self.state = State::C {
+            why: Confirming::CheckAgain,
+            deadline: Deadline::at(now + CONFIRM_MS),
+            reads: 0,
+            live: None,
+        };
+        let mut out = Vec::new();
+        self.poll_now(now, &mut out);
+        Some(out)
+    }
+
     // ---- shared pieces ----
 
     fn session(&self) -> String {
@@ -1779,7 +1969,7 @@ impl Launch {
     /// C1, C2: a status line is contact; a request with none is silence.
     fn note_contact(&mut self, event: &Event, now: Ms) {
         let silence = match event {
-            Event::Unanswered { silence } => Some(*silence),
+            Event::Unanswered { silence, .. } => Some(*silence),
             Event::DiscoveryFailed { silence } => {
                 if silence.is_none() {
                     self.contact = Contact::default();
@@ -1793,13 +1983,13 @@ impl Launch {
             Event::LaunchCreated { .. }
             | Event::LaunchRetryable { .. }
             | Event::LaunchFinal { .. }
-            | Event::Unauthorized
+            | Event::Unauthorized { .. }
             | Event::UpdateRequired { .. }
             | Event::RecordWaiting { .. }
             | Event::RecordRunning { .. }
             | Event::RecordEnded { .. }
-            | Event::Gone
-            | Event::PollForbidden
+            | Event::Gone { .. }
+            | Event::PollForbidden { .. }
             | Event::Stateless { .. }
             | Event::MintToken { .. }
             | Event::MintRetry { .. }
@@ -1837,7 +2027,9 @@ impl Launch {
                     self.app = Some(record.app.clone());
                 }
             }
-            Event::Gone | Event::PollForbidden | Event::Stateless { .. } => self.poll_after = now,
+            Event::Gone { .. } | Event::PollForbidden { .. } | Event::Stateless { .. } => {
+                self.poll_after = now
+            }
             Event::Unanswered { .. } => self.poll_after = now,
             _ => {}
         }
@@ -1909,7 +2101,7 @@ impl Launch {
             }
             _ => match self.assign_bound {
                 AssignBound::Served { received, bound } => received + served(bound),
-                AssignBound::Unserved => seen.since + ASSIGNED_CEILING_MS,
+                AssignBound::Unserved | AssignBound::Passed => seen.since + ASSIGNED_CEILING_MS,
                 // The read that withdrew the bound must not be the one that gives up.
                 AssignBound::Withdrawn { at } => {
                     (seen.since + ASSIGNED_CEILING_MS).max(at + SILENCE_GUARD_MS)
@@ -2052,6 +2244,10 @@ impl Launch {
             }
             _ => None,
         };
+        let reconciling = matches!(self.state, State::P2 { .. });
+        let unconfirmed = (reconciling && ending.outcome == Outcome::GaveUp)
+            .then(|| self.press.clone())
+            .flatten();
         self.state = State::E(Box::new(Ended {
             outcome: ending.outcome,
             cause: ending.cause,
@@ -2061,6 +2257,8 @@ impl Launch {
             answer,
             silence: self.contact.last_cause,
             abandoned,
+            unconfirmed,
+            last_read: self.last_read,
         }));
     }
 
@@ -2285,6 +2483,7 @@ impl Launch {
                 if let Event::Stateless {
                     answer,
                     retry_after_ms,
+                    ..
                 } = event
                 {
                     self.last_answer = Some(answer);
@@ -2372,18 +2571,20 @@ impl Launch {
                 }
                 self.finish(rule, ending, out);
             }
-            // P0.4: something to compare with (a good list, or this Press's key): P2, discover;
-            // never resubmit blind (G2). Nothing: E, unconfirmed.
+            // P0.4: something to compare with (a good list, or this Press's key on a server
+            // known to echo it): P2, discover; never resubmit blind (G2). Nothing: E,
+            // unconfirmed. A key the server may not honour is nothing: discovery could not find
+            // the session by it, and P2.2 would then send a second `POST`.
             Rule::P0_4 => {
-                let comparable = self
-                    .press
-                    .as_ref()
-                    .is_some_and(|press| press.list.is_some() || press.key.is_some());
+                let comparable = self.press.as_ref().is_some_and(|press| {
+                    press.list.is_some() || (press.key.is_some() && press.key_echoed)
+                });
                 if comparable {
                     self.state = State::P2 {
                         since: now,
                         lists: 0,
                         next_list_at: now + LIST_EVERY_MS,
+                        repost: true,
                     };
                     out.push(Action::Discover);
                 } else {
@@ -2431,12 +2632,20 @@ impl Launch {
                 }
             }
             // P2.2: after 10 s and 3 lists with no match, P0 and send the `POST` again; never
-            // past the admission deadline, which P2.4 then ends on.
+            // past the admission deadline, which P2.4 then ends on, and never for Check again,
+            // which only looks.
             Rule::P2_2 => {
                 let in_time = !self.admission.is_some_and(|d| d.passed(now));
-                if let State::P2 { since, lists, .. } = &mut self.state {
+                if let State::P2 {
+                    since,
+                    lists,
+                    repost,
+                    ..
+                } = &mut self.state
+                {
                     *lists += 1;
                     if in_time
+                        && *repost
                         && *lists >= RECONCILE_LISTS
                         && now.saturating_sub(*since) >= RECONCILE_WINDOW_MS
                     {
@@ -2447,11 +2656,18 @@ impl Launch {
             }
             // P2.3: an answer or a silence, counted as either in `note_contact`. Not a list.
             Rule::P2_3 => {}
-            // P2.4, in order: trust, silence guard, admission deadline; else list every 2 s.
+            // P2.4, in order: trust, silence guard, admission deadline, the window of a Check
+            // again that found nothing; else list every 2 s.
             Rule::P2_4 => {
+                let looked = matches!(
+                    &self.state,
+                    State::P2 { since, lists, repost: false, .. }
+                        if *lists >= RECONCILE_LISTS
+                            && now.saturating_sub(*since) >= RECONCILE_WINDOW_MS
+                );
                 if let Some(cause) = self.guard(now) {
                     self.finish(rule, Ending::gave_up(cause), out);
-                } else if self.admission.is_some_and(|d| d.passed(now)) {
+                } else if looked || self.admission.is_some_and(|d| d.passed(now)) {
                     self.finish(rule, Ending::gave_up(Cause::Unconfirmed), out);
                 } else if let State::P2 { next_list_at, .. } = &mut self.state {
                     if now >= *next_list_at {
@@ -2485,6 +2701,12 @@ impl Launch {
                     self.play(rule, out);
                 }
             }
+            // H.8, H.9, M.17, M.18, R.15, R.16: a kept video peer connected, or decoded, after its
+            // socket was lost (A.5 keeps the peer and its epoch). It is alive: its frame plays
+            // here, and the next attach keeps it. A stale one was mapped to `Stale` before this.
+            Rule::H8 | Rule::H9 | Rule::M17 | Rule::M18 | Rule::R15 | Rule::R16 => {
+                self.peers_alive = true
+            }
             // H.6, M.9, R.8: kept peers are dead. W.13: noted; the offers already asked for
             // replace them.
             Rule::H6 | Rule::M9 | Rule::R8 | Rule::W13 => self.peers_alive = false,
@@ -2513,7 +2735,7 @@ impl Launch {
 
             // M.1: the token; R.
             Rule::M1 => {
-                if let Event::MintToken { token } = event {
+                if let Event::MintToken { token, .. } = event {
                     self.keep_token(token);
                     self.mint_error = None;
                     self.state = State::R {
@@ -2528,6 +2750,7 @@ impl Launch {
                 if let Event::MintRetry {
                     error,
                     retry_after_ms,
+                    ..
                 } = event
                 {
                     self.mint_error = Some(error);
@@ -2536,13 +2759,28 @@ impl Launch {
                 let not_before = self.not_before;
                 if let State::M { next_at, tries, .. } = &mut self.state {
                     *tries += 1;
-                    let wait = hint.map_or(backoff_ms(*tries), |h| h.min(RETRY_AFTER_CAP_MS));
+                    // A `Retry-After: 0` waits the floor, as P0.2 does.
+                    let wait = hint.map_or(backoff_ms(*tries), |h| {
+                        h.clamp(BACKOFF_BASE_MS, RETRY_AFTER_CAP_MS)
+                    });
                     *next_at = (now + wait).max(not_before);
                 }
             }
-            // M.4: the session has ended; read the record (C says which end).
+            // M.4: the session has ended; read the record (C says which end). A transport-route
+            // `409` that arrives when M has turned to the signaling mint answers a mint the
+            // launch has left: ignored, as X13 ignores it elsewhere.
             Rule::M4 => {
-                if let Event::MintNotReconnectable { error, .. } = event {
+                let minting = matches!(
+                    self.state,
+                    State::M {
+                        kind: TokenKind::Transport,
+                        ..
+                    }
+                );
+                if let Event::MintNotReconnectable { error, route, .. } = event {
+                    if route == TokenKind::Transport && !minting {
+                        return;
+                    }
                     self.mint_error = Some(error);
                 }
                 self.confirm(Confirming::NotReconnectable, now, out);
@@ -2880,14 +3118,14 @@ impl Launch {
                         self.peers_alive = false;
                         self.mint(now);
                     }
-                    Event::WtRetryable { cause } => {
+                    Event::WtRetryable { cause, .. } => {
                         let reason = match cause {
                             WtRetry::AuthFailed => FallbackReason::AuthFailed,
                             WtRetry::StreamLost => FallbackReason::StreamLost,
                         };
                         self.fall_back(reason, clock, out);
                     }
-                    Event::WtFallback { reason } => self.fall_back(reason, clock, out),
+                    Event::WtFallback { reason, .. } => self.fall_back(reason, clock, out),
                     _ => {}
                 }
             }
@@ -2920,11 +3158,23 @@ impl Launch {
             }
 
             // C.1, C.2: a live read; kept as the last read, and C keeps reading. A lagging record
-            // must not be taken for "live" on its first read.
+            // must not be taken for "live" on its first read. Check again is one read: `running`
+            // ends with Rejoin offered, a waiting state with the stalled card again.
             Rule::C1 | Rule::C2 => {
-                if let State::C { reads, live, .. } = &mut self.state {
+                if let State::C {
+                    why, reads, live, ..
+                } = &mut self.state
+                {
                     *reads += 1;
                     *live = Some(true);
+                    if *why == Confirming::CheckAgain {
+                        let cause = if rule == Rule::C1 {
+                            Cause::StillRunning
+                        } else {
+                            Cause::ServerStalled
+                        };
+                        self.finish(rule, Ending::gave_up(cause), out);
+                    }
                 }
             }
             // C.3, C.4: a failed read.
@@ -2937,7 +3187,8 @@ impl Launch {
                 }
             }
             // C.5: 2 s or 4 reads spent: E. After a signaling-token `409` the session has ended,
-            // whatever a lagging read said. Otherwise as the last read said: live, or unknown.
+            // whatever a lagging read said. After Check again with no record read: unknown, as
+            // before it. Otherwise as the last read said: live, or unknown.
             Rule::C5 => {
                 let State::C {
                     why,
@@ -2951,6 +3202,10 @@ impl Launch {
                 if deadline.passed(now) || *reads >= CONFIRM_READS {
                     let cause = match (why, live) {
                         (Confirming::NotReconnectable, _) => Cause::ReconnectRefused,
+                        (Confirming::CheckAgain, _) if self.last_answer.is_some() => {
+                            Cause::NoRecord
+                        }
+                        (Confirming::CheckAgain, _) => Cause::LostContact,
                         (_, Some(true)) => Cause::HostClosed(Read::Live),
                         _ => Cause::HostClosed(Read::Unknown),
                     };

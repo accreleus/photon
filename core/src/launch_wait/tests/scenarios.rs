@@ -25,6 +25,7 @@ fn decoded(run: &mut Run) -> Actions {
 
 fn mint_503(run: &mut Run) -> Actions {
     run.ev(Event::MintRetry {
+        id: ID.to_owned(),
         error: answer(503, "agent_not_connected"),
         retry_after_ms: None,
     })
@@ -32,6 +33,7 @@ fn mint_503(run: &mut Run) -> Actions {
 
 fn stateless(run: &mut Run, retry_after_ms: Option<Ms>) -> Actions {
     run.ev(Event::Stateless {
+        id: ID.to_owned(),
         answer: answer(503, "unavailable"),
         retry_after_ms,
     })
@@ -180,6 +182,7 @@ fn the_first_mint_after_a_long_wait_rides_out_a_503_a_timeout_and_a_truncated_20
         Some(TokenKind::Signaling)
     );
     run.ev(Event::MintRetry {
+        id: ID.to_owned(),
         error: answer(201, "unreadable"),
         retry_after_ms: None,
     });
@@ -244,7 +247,7 @@ fn a_repeated_4409_backs_off_and_the_third_ends() {
     let mut run = Run::reach(StateKind::A);
     let from = run.trace.len();
     // The first: H, a fresh record owed, and the next attach waits its backoff.
-    run.ev(Event::NotAssigned { code: Some(4409) });
+    run.send(EventKind::NotAssigned);
     assert_eq!(
         run.launch.state(),
         &State::H {
@@ -258,7 +261,7 @@ fn a_repeated_4409_backs_off_and_the_third_ends() {
     attach(&mut run, false, false);
     assert_eq!((run.kind(), run.launch.attaches()), (StateKind::W, 2));
     // The second, in W. A token that arrives at once still waits out the 1 s backoff in R.
-    run.ev(Event::NotAssigned { code: Some(4409) });
+    run.send(EventKind::NotAssigned);
     let closed = run.clock.awake_ms;
     run.running();
     run.mint_token();
@@ -273,7 +276,7 @@ fn a_repeated_4409_backs_off_and_the_third_ends() {
     assert_eq!(run.clock.awake_ms - closed, 1_000, "0.5 s doubled");
     offer(&mut run);
     // The third ends the launch here and releases nothing.
-    run.ev(Event::NotAssigned { code: Some(4409) });
+    run.send(EventKind::NotAssigned);
     gave_up(&run, Cause::CouldNotConnect(Stage::NotAssigned));
     assert_eq!(run.launch.closes_4409(), 3);
     assert_eq!(
@@ -322,7 +325,7 @@ fn a_first_frame_in_w_and_in_h_after_kept_peers_plays() {
     let from = run.trace.len();
     let epoch = run.launch.epoch();
     connected(&mut run);
-    run.ev(Event::SocketLost { code: Some(1006) });
+    run.send(EventKind::SocketLost);
     run.mint_token();
     run.ev(Event::Resumed);
     assert_eq!(
@@ -340,7 +343,7 @@ fn a_first_frame_in_w_and_in_h_after_kept_peers_plays() {
     // In M and in R, the same frame.
     let mut run = Run::reach(StateKind::A);
     connected(&mut run);
-    run.ev(Event::SocketLost { code: Some(1006) });
+    run.send(EventKind::SocketLost);
     assert_eq!(run.clone().first_frame().rule, Rule::M8);
     run.mint_token();
     assert_eq!(run.first_frame().rule, Rule::R7);
@@ -355,7 +358,7 @@ fn a_first_frame_in_w_and_in_h_after_kept_peers_plays() {
     // Nor after the kept peer was reported lost.
     let mut run = Run::reach(StateKind::A);
     connected(&mut run);
-    run.ev(Event::SocketLost { code: Some(1006) });
+    run.send(EventKind::SocketLost);
     let stamp = run.stamp();
     run.ev(Event::PeersLost { stamp });
     run.first_frame();
@@ -603,7 +606,7 @@ fn a_hung_dial_in_w_is_a_counted_reattach_not_an_end() {
     // Review 2, H5. The engine's dial limit is 10 s; a failed dial is `SocketLost`.
     let mut run = Run::reach(StateKind::W);
     run.pass(10_000);
-    assert_eq!(run.ev(Event::SocketLost { code: None }).rule, Rule::W3);
+    assert_eq!(run.send(EventKind::SocketLost).rule, Rule::W3);
     assert_eq!((run.kind(), run.launch.attaches()), (StateKind::M, 1));
     mint(&mut run);
     attach(&mut run, false, false);
@@ -812,7 +815,10 @@ fn hang(run: &mut Run) -> Ms {
             waited = true;
             match action {
                 Action::Poll { .. } | Action::Mint { .. } => {
-                    run.pass(REQUEST_LIMIT_MS).ev(Event::Unanswered { silence });
+                    run.pass(REQUEST_LIMIT_MS).ev(Event::Unanswered {
+                        id: ID.to_owned(),
+                        silence,
+                    });
                 }
                 Action::Discover => {
                     run.pass(REQUEST_LIMIT_MS).ev(Event::DiscoveryFailed {
@@ -825,8 +831,7 @@ fn hang(run: &mut Run) -> Ms {
                 // The engine takes the command; its dial to the control plane hangs.
                 Action::Attach { .. } => {
                     run.attached(false, false);
-                    run.pass(REQUEST_LIMIT_MS)
-                        .ev(Event::SocketLost { code: None });
+                    run.pass(REQUEST_LIMIT_MS).send(EventKind::SocketLost);
                 }
                 _ => waited = false,
             }
@@ -947,7 +952,7 @@ fn a_control_plane_restart_while_held_asks_offers_only_for_a_pc_with_no_live_pee
 
     // A reattach that kept a live audio peer asks for video only.
     let mut run = Run::reach(StateKind::A);
-    run.ev(Event::SocketLost { code: Some(1006) });
+    run.send(EventKind::SocketLost);
     mint(&mut run);
     assert_eq!(asked(&attach(&mut run, false, true).list), [Pc::Video]);
 
@@ -956,7 +961,7 @@ fn a_control_plane_restart_while_held_asks_offers_only_for_a_pc_with_no_live_pee
     let mut run = Run::reach(StateKind::A);
     connected(&mut run);
     let epoch = run.launch.epoch();
-    run.ev(Event::SocketLost { code: Some(1006) });
+    run.send(EventKind::SocketLost);
     mint(&mut run);
     let on_attach = attach(&mut run, true, true);
     assert!(asked(&on_attach.list).is_empty());
@@ -989,6 +994,7 @@ fn a_401_403_404_and_426_mean_what_their_route_says() {
         refusal: answer(status, "refused"),
     };
     let mint_403 = Event::MintRetry {
+        id: ID.to_owned(),
         error: answer(403, "forbidden"),
         retry_after_ms: None,
     };
@@ -1002,7 +1008,7 @@ fn a_401_403_404_and_426_mean_what_their_route_says() {
         // POST /v1/sessions
         (
             S::P0,
-            Event::Unauthorized,
+            Event::Unauthorized { session: None },
             Rule::X4,
             Some((O::GaveUp, C::SignIn)),
         ),
@@ -1027,17 +1033,22 @@ fn a_401_403_404_and_426_mean_what_their_route_says() {
         // GET /v1/sessions/{id}
         (
             S::H,
-            Event::Unauthorized,
+            Event::Unauthorized { session: None },
             Rule::X4,
             Some((O::GaveUp, C::SignIn)),
         ),
         (
             S::H,
-            Event::PollForbidden,
+            Event::PollForbidden { id: ID.to_owned() },
             Rule::X8,
             Some((O::GaveUp, C::AccessRefused)),
         ),
-        (S::H, Event::Gone, Rule::X6, Some((O::ServerEnd, C::Gone))),
+        (
+            S::H,
+            Event::Gone { id: ID.to_owned() },
+            Rule::X6,
+            Some((O::ServerEnd, C::Gone)),
+        ),
         (
             S::H,
             update(),
@@ -1047,12 +1058,17 @@ fn a_401_403_404_and_426_mean_what_their_route_says() {
         // the token routes
         (
             S::M,
-            Event::Unauthorized,
+            Event::Unauthorized { session: None },
             Rule::X4,
             Some((O::GaveUp, C::SignIn)),
         ),
         (S::M, mint_403, Rule::M2, None),
-        (S::M, Event::Gone, Rule::X6, Some((O::ServerEnd, C::Gone))),
+        (
+            S::M,
+            Event::Gone { id: ID.to_owned() },
+            Rule::X6,
+            Some((O::ServerEnd, C::Gone)),
+        ),
         (
             S::M,
             update(),
@@ -1062,7 +1078,7 @@ fn a_401_403_404_and_426_mean_what_their_route_says() {
         // GET /v1/sessions, in P2…
         (
             S::P2,
-            Event::Unauthorized,
+            Event::Unauthorized { session: None },
             Rule::X4,
             Some((O::GaveUp, C::SignIn)),
         ),
@@ -1076,7 +1092,7 @@ fn a_401_403_404_and_426_mean_what_their_route_says() {
         // …and in K, where the player has already left: the problem is shown, nothing more.
         (
             S::K,
-            Event::Unauthorized,
+            Event::Unauthorized { session: None },
             Rule::K9,
             Some((O::UserCancel, C::SignIn)),
         ),
@@ -1098,12 +1114,12 @@ fn a_401_403_404_and_426_mean_what_their_route_says() {
     }
     // The cards: sign in and update first; a 403 on the read offers no Rejoin.
     let mut run = Run::reach(S::A);
-    run.ev(Event::PollForbidden);
+    run.send(EventKind::PollForbidden);
     assert_eq!(run.card().actions, [CardAction::Back]);
     // A 404 on a mint is the session's end, in any state that has an id.
     for kind in [S::H, S::M, S::R, S::W, S::A, S::C] {
         let mut run = Run::reach(kind);
-        assert_eq!(run.ev(Event::Gone).rule, Rule::X6);
+        assert_eq!(run.send(EventKind::Gone).rule, Rule::X6);
         assert_eq!(run.card().actions, [CardAction::TryAgain]);
     }
 }
@@ -1123,6 +1139,7 @@ fn a_409_transport_unavailable_before_and_after_running() {
         .iter()
         .all(|a| matches!(a, Action::Post | Action::Poll { .. })));
     let early = run.ev(Event::MintTransportUnavailable {
+        id: ID.to_owned(),
         error: answer(409, "transport_unavailable"),
     });
     assert_eq!(early.rule, Rule::Default(StateKind::H));
@@ -1131,6 +1148,7 @@ fn a_409_transport_unavailable_before_and_after_running() {
     run.running();
     assert_eq!(minted(&run.tick().list), Some(TokenKind::Transport));
     let late = run.ev(Event::MintTransportUnavailable {
+        id: ID.to_owned(),
         error: answer(409, "transport_unavailable"),
     });
     assert_eq!((late.rule, run.kind()), (Rule::M5, StateKind::M));
@@ -1145,6 +1163,7 @@ fn a_409_transport_unavailable_before_and_after_running() {
     // A second such answer, for a mint the launch no longer waits on, reports nothing more.
     let mut again = Run::reach(StateKind::M);
     again.ev(Event::MintTransportUnavailable {
+        id: ID.to_owned(),
         error: answer(409, "transport_unavailable"),
     });
     assert!(fallbacks(&again).is_empty());
@@ -1165,6 +1184,7 @@ fn a_usable_launch_token_is_used_when_the_transport_mint_is_given_up() {
     // M.5: `409 transport_unavailable`. No signaling mint: R on the launch token.
     let mut run = held();
     let done = run.ev(Event::MintTransportUnavailable {
+        id: ID.to_owned(),
         error: answer(409, "transport_unavailable"),
     });
     assert_eq!((done.rule, run.kind()), (Rule::M5, StateKind::R));
@@ -1183,9 +1203,7 @@ fn a_usable_launch_token_is_used_when_the_transport_mint_is_given_up() {
         "the transport token has 15 s left"
     );
     attach(&mut run, false, false);
-    run.ev(Event::WtRetryable {
-        cause: WtRetry::StreamLost,
-    });
+    run.wt_retryable(WtRetry::StreamLost);
     assert_eq!(run.kind(), StateKind::M, "one fresh transport token");
     while run.kind() == StateKind::M {
         if minted(&run.tick_after(500).list) == Some(TokenKind::Transport) {
@@ -1270,9 +1288,8 @@ fn a_slow_session_not_ready_falls_back_inside_the_rung_and_reports_connect_timeo
     }
     // The engine's deadline passes; it closes WebTransport, then reports. A spent retry budget
     // reports `connect_timeout` too (CN-6).
-    run.pass(1_000).ev(Event::WtFallback {
-        reason: FallbackReason::RetryBudgetSpent,
-    });
+    run.pass(1_000)
+        .wt_fallback(FallbackReason::RetryBudgetSpent);
     assert_eq!(fallbacks(&run), ["connect_timeout"]);
     assert_eq!(FallbackReason::DeadlinePassed.wire(), "connect_timeout");
     // The launch's signaling token is 15 s old and unused: R, and the WebRTC attach gets a fresh
@@ -1361,9 +1378,7 @@ fn an_auth_failed_webtransport_gets_one_fresh_token_then_falls_back() {
     attach(&mut run, false, false);
     let first = run.launch.epoch();
     // `auth_failed`: mint a transport token, once per launch.
-    run.ev(Event::WtRetryable {
-        cause: WtRetry::AuthFailed,
-    });
+    run.wt_retryable(WtRetry::AuthFailed);
     assert_eq!(run.kind(), StateKind::M);
     assert_eq!(minted(&run.tick().list), Some(TokenKind::Transport));
     run.mint_token();
@@ -1384,9 +1399,7 @@ fn an_auth_failed_webtransport_gets_one_fresh_token_then_falls_back() {
         }
     ));
     // The second time: fall back, and say why.
-    run.ev(Event::WtRetryable {
-        cause: WtRetry::AuthFailed,
-    });
+    run.wt_retryable(WtRetry::AuthFailed);
     assert_eq!(fallbacks(&run), ["auth_failed"]);
     assert_eq!(
         (run.kind(), run.launch.want()),
@@ -1396,12 +1409,15 @@ fn an_auth_failed_webtransport_gets_one_fresh_token_then_falls_back() {
     offer(&mut run);
     // A late report about the closed WebTransport must not drop the WebRTC attach.
     let state = run.launch.state().clone();
+    let stamp = run.stamp();
     for event in [
         Event::WtFallback {
             reason: FallbackReason::StreamLost,
+            stamp,
         },
         Event::WtRetryable {
             cause: WtRetry::StreamLost,
+            stamp,
         },
     ] {
         run.ev(event);
@@ -1421,7 +1437,7 @@ fn takeover_refusals_hold_video_and_the_sixth_ends() {
     let mut run = Run::reach(StateKind::A);
     let media = run.launch.media_deadline().expect("armed");
     for refusal in 1..=5 {
-        let held = run.ev(Event::VideoRefused);
+        let held = run.send(EventKind::VideoRefused);
         assert_eq!(held.rule, Rule::A10);
         let until = run.clock.awake_ms + VIDEO_HOLD_MS;
         assert_eq!(
@@ -1452,7 +1468,7 @@ fn takeover_refusals_hold_video_and_the_sixth_ends() {
         assert_eq!(run.launch.refusals(), refusal as u32);
     }
     // The sixth: the host would not hand it over. The session keeps running; nothing is released.
-    run.ev(Event::VideoRefused);
+    run.send(EventKind::VideoRefused);
     gave_up(&run, Cause::TakeoverRefused);
     assert_eq!(run.card().actions, [CardAction::Rejoin, CardAction::Back]);
     assert_eq!(run.card().claim, Claim::Live);
@@ -1460,7 +1476,7 @@ fn takeover_refusals_hold_video_and_the_sixth_ends() {
     // In M and in R: as A.10, and no attach goes out before the hold is due.
     for kind in [StateKind::M, StateKind::R] {
         let mut run = Run::reach(kind);
-        let rule = run.ev(Event::VideoRefused).rule;
+        let rule = run.send(EventKind::VideoRefused).rule;
         assert_eq!(
             rule,
             if kind == StateKind::M {
@@ -1490,7 +1506,7 @@ fn takeover_refusals_hold_video_and_the_sixth_ends() {
     // Abandoned: this device's answer was not usable; not retried.
     for kind in [StateKind::M, StateKind::R, StateKind::A] {
         let mut run = Run::reach(kind);
-        run.ev(Event::VideoAbandoned);
+        run.send(EventKind::VideoAbandoned);
         gave_up(&run, Cause::TakeoverAbandoned);
     }
 }
@@ -1514,7 +1530,7 @@ fn a_frame_on_the_deadline_beat_and_on_a_reattach_beat_wins() {
     // The same on the media deadline, in H.
     let mut run = Run::reach(StateKind::A);
     connected(&mut run);
-    run.ev(Event::SocketLost { code: Some(1006) });
+    run.send(EventKind::SocketLost);
     run.mint_token();
     run.ev(Event::Resumed);
     run.pass(MEDIA_DEADLINE_MS + WAKE_PUSH_CAP_MS);
@@ -1526,7 +1542,7 @@ fn a_frame_on_the_deadline_beat_and_on_a_reattach_beat_wins() {
     // and the launch is no longer in R, so the driver drops the attach (Q3).
     let mut run = Run::reach(StateKind::A);
     connected(&mut run);
-    run.ev(Event::SocketLost { code: Some(1006) });
+    run.send(EventKind::SocketLost);
     mint(&mut run);
     while attaches(&run).len() < 2 {
         run.tick_after(250);
@@ -1737,6 +1753,7 @@ fn a_retry_after_and_any_status_are_contact_not_silence() {
     run.unanswered(SilenceCause::Timeout, 0);
     run.unanswered(SilenceCause::Timeout, 0);
     run.ev(Event::MintRetry {
+        id: ID.to_owned(),
         error: answer(500, "internal"),
         retry_after_ms: None,
     });
@@ -1805,7 +1822,7 @@ fn a_close_that_said_ended_is_confirmed_by_the_record_and_releases_nothing() {
     // Review round 4: a normal signaling close once sent a DELETE for a held launch.
     // A host `bye`: read the record for up to 2 s.
     let mut run = Run::reach(StateKind::A);
-    let closed = run.ev(Event::HostBye { code: Some(1000) });
+    let closed = run.send(EventKind::HostBye);
     assert_eq!(closed.rule, Rule::A13);
     assert_eq!(
         closed.list,
@@ -1844,11 +1861,13 @@ fn a_close_that_said_ended_is_confirmed_by_the_record_and_releases_nothing() {
     gave_up(&run, Cause::HostClosed(Read::Live));
     assert_eq!(run.card().actions, [CardAction::Rejoin]);
     assert_eq!(run.ids(), "P0.1 R.14 R.1 W.1 A.13 C.1 C.5 C.5 C.5 C.5");
+    // The card offers Rejoin on what the launch read; the follow has read nothing yet.
     let abandoned = run.ended().abandoned.as_ref().expect("followed");
-    assert_eq!(abandoned.primary(), Some(CardAction::Rejoin));
+    assert_eq!(abandoned.followed, Followed::Live { running: true });
+    assert_eq!(abandoned.primary(), None);
     // Four live reads spend C before its 2 s, and end the same way.
     let mut run = Run::reach(StateKind::A);
-    run.ev(Event::HostBye { code: Some(1000) });
+    run.send(EventKind::HostBye);
     for _ in 0..4 {
         run.running();
     }
@@ -1862,7 +1881,7 @@ fn a_close_that_said_ended_is_confirmed_by_the_record_and_releases_nothing() {
     // The agent said `session_ended` (or `4404`) and the record lags: the first live read does
     // not end C as "live". After the window the card is as read.
     let mut run = Run::reach(StateKind::A);
-    run.ev(Event::SessionClosed { code: Some(4404) });
+    run.send(EventKind::SessionClosed);
     run.running();
     assert_eq!(run.kind(), StateKind::C);
     run.tick_after(500);
@@ -1958,7 +1977,7 @@ fn a_late_signaling_mint_409_ends_the_wait_in_every_state_that_has_a_session() {
     assert_eq!(run.kind(), StateKind::C);
     // Already in C for a host `bye`, with a live read in hand: the 409 is the better fact.
     let mut run = Run::reach(StateKind::A);
-    run.ev(Event::HostBye { code: Some(1000) });
+    run.send(EventKind::HostBye);
     run.running();
     let done = run.ev(late());
     assert_eq!(
@@ -2022,7 +2041,7 @@ fn a_late_signaling_mint_409_ends_the_wait_in_every_state_that_has_a_session() {
 fn a_401_outranks_a_first_frame_on_its_heartbeat_and_a_server_end_wins_everywhere() {
     // Q3 steps the control answer before the media drain; the machine then absorbs the frame.
     let mut run = Run::reach(StateKind::A);
-    run.ev(Event::Unauthorized);
+    run.send(EventKind::Unauthorized);
     run.first_frame();
     assert_eq!(run.ended().cause, Cause::SignIn);
     assert_eq!(run.card().actions, [CardAction::SignIn]);
@@ -2043,11 +2062,11 @@ fn a_401_outranks_a_first_frame_on_its_heartbeat_and_a_server_end_wins_everywher
         assert_eq!(done.rule, Rule::X5);
         assert_eq!(run.ended().outcome, Outcome::ServerEnd);
         assert!(run.releases().is_empty());
-        let taken = Run::reach(kind).ev(Event::TakenOver { code: Some(4410) });
+        let taken = Run::reach(kind).send(EventKind::TakenOver);
         assert_eq!(taken.rule, Rule::X7);
     }
     let mut run = Run::reach(StateKind::W);
-    run.ev(Event::TakenOver { code: Some(4410) });
+    run.send(EventKind::TakenOver);
     assert_eq!(
         run.card().actions,
         [CardAction::TakeBack, CardAction::Leave]
@@ -2060,7 +2079,7 @@ fn a_host_lost_close_before_the_first_frame_is_a_reattach_with_copy() {
     // Review rounds 2 and 3: `4500` once bypassed the hold and released.
     for (kind, rule) in [(StateKind::W, Rule::W4), (StateKind::A, Rule::A6)] {
         let mut run = Run::reach(kind);
-        let done = run.ev(Event::HostAway { code: Some(4500) });
+        let done = run.send(EventKind::HostAway);
         assert_eq!((done.rule, run.kind()), (rule, StateKind::M));
         assert_eq!(done.list, [Action::Publish(Notice::HostLost)]);
         assert!(!run.launch.peers_alive());
@@ -2214,6 +2233,23 @@ fn an_assign_bound_runs_from_the_first_read_that_serves_it_and_is_never_replaced
     let appears = [(0, None, None), (100_000, None, Some(200))];
     assert_eq!(held_while(Starting, false, &appears), 260_000);
     assert_eq!(held_while(Starting, false, &[(0, None, None)]), 150_000);
+    // Nor is one on a `pending` read: the clock starts at the first `assigned` read that
+    // carries an integer, 10 s in here, and it is that read's integer.
+    let mut run = Run::launch();
+    run.created(Record {
+        assign_timeout_s: Some(600),
+        ..record(RecordState::Pending)
+    });
+    run.pass(10_000).ev(Event::RecordWaiting {
+        record: Record {
+            assign_timeout_s: Some(30),
+            ..record(RecordState::Assigned)
+        },
+    });
+    run.tick_after(89_999);
+    assert_eq!(run.kind(), StateKind::H);
+    run.tick_after(1);
+    gave_up(&run, Cause::ServerStalled);
     // An assign bound on a `starting` read is not an assign in progress: not read.
     let mut run = Run::launch();
     run.created(Record {
@@ -2233,7 +2269,7 @@ fn a_kept_video_peer_with_dead_audio_asks_for_audio_only() {
     let from = run.trace.len();
     let epoch = run.launch.epoch();
     connected(&mut run);
-    run.ev(Event::SocketLost { code: Some(1006) });
+    run.send(EventKind::SocketLost);
     run.mint_token();
     let on_attach = attach(&mut run, true, false);
     assert_eq!(asked(&on_attach.list), [Pc::Audio]);
@@ -2243,7 +2279,7 @@ fn a_kept_video_peer_with_dead_audio_asks_for_audio_only() {
     // Both kept: nothing asked. Neither: both, and W.
     let mut both = Run::reach(StateKind::A);
     connected(&mut both);
-    both.ev(Event::SocketLost { code: Some(1006) });
+    both.send(EventKind::SocketLost);
     both.mint_token();
     assert!(asked(&attach(&mut both, true, true).list).is_empty());
 }
@@ -2336,6 +2372,7 @@ fn no_post_goes_out_after_the_admission_deadline() {
 #[test]
 fn a_card_quotes_the_last_mint_error_and_no_withdrawn_poll_error() {
     let bad_gateway = || Event::Stateless {
+        id: ID.to_owned(),
         answer: answer(502, "bad_gateway"),
         retry_after_ms: None,
     };
@@ -2476,10 +2513,7 @@ fn an_offer_after_the_connection_enters_a_on_the_rung_w_kept() {
 #[test]
 fn a_lost_socket_in_w_backs_off_the_next_attach() {
     let mut run = Run::reach(StateKind::W);
-    assert_eq!(
-        run.ev(Event::SocketLost { code: Some(1006) }).rule,
-        Rule::W3
-    );
+    assert_eq!(run.send(EventKind::SocketLost).rule, Rule::W3);
     run.mint_token();
     assert_eq!(polls(&run.tick().list), 1, "0.5 s to wait: poll, no attach");
     run.tick_after(BACKOFF_BASE_MS - 1);
@@ -2494,7 +2528,7 @@ fn a_hold_keeps_the_rung_time_already_spent() {
     // a 60 s hold, then the 10 s that were left: not a fresh 30 s.
     let mut run = Run::reach(StateKind::A);
     let attached = run.clock.awake_ms;
-    run.pass(20_000).ev(Event::VideoRefused);
+    run.pass(20_000).send(EventKind::VideoRefused);
     run.tick_after(VIDEO_HOLD_MS);
     assert_eq!(run.count(|a| *a == Action::RequestVideoOffer), 1);
     run.tick_after(9_999);
@@ -2507,8 +2541,8 @@ fn a_hold_keeps_the_rung_time_already_spent() {
     );
     // A second refusal during the hold keeps the same remainder.
     let mut run = Run::reach(StateKind::A);
-    run.pass(20_000).ev(Event::VideoRefused);
-    run.pass(30_000).ev(Event::VideoRefused);
+    run.pass(20_000).send(EventKind::VideoRefused);
+    run.pass(30_000).send(EventKind::VideoRefused);
     run.tick_after(VIDEO_HOLD_MS);
     run.tick_after(9_999);
     assert_eq!(run.kind(), StateKind::A);
@@ -2526,7 +2560,7 @@ fn peers_reported_lost_in_w_are_dead() {
     let stamp = run.stamp();
     assert_eq!(run.ev(Event::PeersLost { stamp }).rule, Rule::W13);
     assert!(!run.launch.peers_alive());
-    run.ev(Event::SocketLost { code: Some(1006) });
+    run.send(EventKind::SocketLost);
     run.first_frame();
     assert_eq!(run.kind(), StateKind::M, "no frame from a dead peer");
     mint(&mut run);
@@ -2541,7 +2575,6 @@ fn the_follow_starts_from_the_last_read() {
     run.tick_after(RUNG_SIGNALING_MS);
     let abandoned = run.ended().abandoned.clone().expect("followed");
     assert_eq!(abandoned.followed, Followed::Live { running: true });
-    assert_eq!(abandoned.primary(), Some(CardAction::Rejoin));
     // Held on `starting` to its ceiling: live, not running.
     let mut run = Run::launch();
     run.created(record(RecordState::Starting));
@@ -2551,7 +2584,7 @@ fn the_follow_starts_from_the_last_read() {
     // The launch answer said `running` and nothing was read after it.
     let mut run = Run::launch();
     run.created(record(RecordState::Running));
-    run.ev(Event::VideoAbandoned);
+    run.send(EventKind::VideoAbandoned);
     let abandoned = run.ended().abandoned.clone().expect("followed");
     assert_eq!(abandoned.followed, Followed::Live { running: true });
     // A waiting read in A is logged, not acted on, and is still the last read.
@@ -2675,6 +2708,704 @@ fn failed_idle_timeout_is_the_same_end_as_stopped_idle_timeout() {
     .nobody_connected());
 }
 
+/// A launch whose video peer was still connecting when its signaling socket dropped: A.5 keeps
+/// the peer and its epoch, and the launch is in M.
+fn socket_lost_while_connecting() -> Run {
+    let mut run = Run::reach(StateKind::W);
+    socket_open(&mut run);
+    offer(&mut run);
+    run.send(EventKind::SocketLost);
+    assert_eq!(run.ids(), "P0.1 R.14 R.1 W.2 W.1 A.5");
+    assert!(!run.launch.peers_alive(), "it has not connected yet");
+    run
+}
+
+#[test]
+fn a_kept_peer_that_connects_after_its_socket_dropped_is_alive_in_h_m_and_r() {
+    // Q7: a reattach that keeps its peers stays in their epoch, so their events are current in
+    // M, R and H. The peer connects, decodes and shows a frame while the launch mints.
+    let epoch = socket_lost_while_connecting().launch.epoch();
+    // In M.
+    let mut run = socket_lost_while_connecting();
+    assert_eq!(connected(&mut run).rule, Rule::M17);
+    assert!(run.launch.peers_alive());
+    assert_eq!(decoded(&mut run).rule, Rule::M18);
+    assert_eq!(run.first_frame().rule, Rule::M8);
+    assert!(run.launch.is_playing());
+    assert_eq!(run.count(|a| *a == Action::StopEngine), 0);
+    assert!(run.ids().ends_with("A.5 M.17 M.18 M.8"));
+    // A decode sample alone implies the connection.
+    let mut run = socket_lost_while_connecting();
+    decoded(&mut run);
+    run.first_frame();
+    assert!(run.launch.is_playing());
+    // In R: the token came first.
+    let mut run = socket_lost_while_connecting();
+    run.mint_token();
+    assert_eq!(connected(&mut run).rule, Rule::R15);
+    assert_eq!(decoded(&mut run).rule, Rule::R16);
+    assert_eq!(run.first_frame().rule, Rule::R7);
+    assert!(run.launch.is_playing());
+    // In R with no frame yet: the attach keeps the working peer, asks it for nothing, and does
+    // not open a new epoch.
+    let mut run = socket_lost_while_connecting();
+    run.mint_token();
+    connected(&mut run);
+    let on_attach = attach(&mut run, true, true);
+    assert!(asked(&on_attach.list).is_empty());
+    assert_eq!((run.kind(), run.launch.epoch()), (StateKind::A, epoch));
+    // In H: a wake sent R back for a fresh record.
+    let mut run = socket_lost_while_connecting();
+    run.mint_token();
+    run.ev(Event::Resumed);
+    assert_eq!(connected(&mut run).rule, Rule::H8);
+    assert_eq!(decoded(&mut run).rule, Rule::H9);
+    assert_eq!(run.first_frame().rule, Rule::H5);
+    assert!(run.launch.is_playing());
+    let mut run = socket_lost_while_connecting();
+    run.mint_token();
+    run.ev(Event::Resumed);
+    decoded(&mut run);
+    run.first_frame();
+    assert!(run.launch.is_playing());
+
+    // The control: with neither event the frame has no live peer to come from, in each state.
+    let mut run = socket_lost_while_connecting();
+    run.first_frame();
+    assert_eq!(run.kind(), StateKind::M);
+    run.mint_token();
+    run.first_frame();
+    assert_eq!(run.kind(), StateKind::R);
+    run.ev(Event::Resumed);
+    run.first_frame();
+    assert_eq!(run.kind(), StateKind::H);
+    // A connection reported by a closed epoch is not this one's.
+    let mut run = socket_lost_while_connecting();
+    let old = Stamp {
+        epoch: epoch - 1,
+        queued_awake_ms: run.clock.awake_ms,
+    };
+    assert_eq!(run.ev(Event::VideoConnected { stamp: old }).rule, Rule::X1);
+    assert!(!run.launch.peers_alive());
+    // And a peer that connects and is then lost is dead again.
+    let mut run = socket_lost_while_connecting();
+    connected(&mut run);
+    let stamp = run.stamp();
+    run.ev(Event::PeersLost { stamp });
+    run.first_frame();
+    assert_eq!(run.kind(), StateKind::M);
+}
+
+#[test]
+fn a_key_the_server_does_not_echo_is_not_a_reason_to_post_again() {
+    // G2: never resubmit blind. A key on a server that may not honour it is no way to find the
+    // session, and a second `POST` with it would make a second session.
+    let unsure = Press {
+        key_echoed: false,
+        ..press(true, false)
+    };
+    let mut run = Run::launch_with(unsure.clone());
+    run.ev(Event::LaunchUnknown);
+    gave_up(&run, Cause::Unconfirmed);
+    assert_eq!(
+        (run.ids().as_str(), run.count(|a| *a == Action::Post)),
+        ("P0.4", 1)
+    );
+    // The server has echoed a key in this sign-in: discovery can match by it, and the second
+    // `POST` carries the same key.
+    let mut run = Run::launch_with(press(true, false));
+    run.ev(Event::LaunchUnknown);
+    assert_eq!(run.kind(), StateKind::P2);
+    while run.kind() == StateKind::P2 {
+        if run.tick_after(1_000).list.contains(&Action::Discover) {
+            run.ev(Event::NotFound);
+        }
+    }
+    assert_eq!(
+        (run.kind(), run.count(|a| *a == Action::Post)),
+        (StateKind::P0, 2)
+    );
+    // With a good list the guess still works without any key (G2, as before).
+    let mut run = Run::launch_with(Press {
+        list: press(false, true).list,
+        ..unsure
+    });
+    run.ev(Event::LaunchUnknown);
+    assert_eq!(run.kind(), StateKind::P2);
+}
+
+#[test]
+fn keep_waiting_goes_on_with_the_same_launch_and_a_fresh_window() {
+    // A 14 min image build: `assigned`, the bound null throughout. The local ceiling ends the
+    // wait every 300 s with the stalled card; Keep waiting goes on with the same launch.
+    let mut run = Run::launch();
+    let started = run.clock.awake_ms;
+    run.created(record(RecordState::Assigned));
+    let mut kept = Vec::new();
+    while run.clock.awake_ms - started < 840_000 {
+        run.tick_after(1_000);
+        if let Some(ended) = run.launch.ended() {
+            // The card says what the server is doing from the record, not from a guess.
+            assert_eq!(ended.cause, Cause::ServerStalled);
+            assert_eq!(ended.last_read, Some(RecordState::Assigned));
+            assert!(run.keep_waiting());
+            assert_eq!(
+                run.actions.last(),
+                Some(&Action::Poll { id: ID.to_owned() })
+            );
+            kept.push(run.clock.awake_ms - started);
+        } else {
+            run.waiting(RecordState::Assigned);
+        }
+    }
+    assert_eq!(kept, [300_000, 600_000], "the card recurs each 300 s");
+    assert_eq!(
+        (run.kind(), run.launch.origin()),
+        (StateKind::H, Origin::Launch)
+    );
+    // The build ends: the assign, the start, `running`, and it plays.
+    run.waiting(RecordState::Starting);
+    assert!(plays_from_here(&mut run));
+    assert!(run.releases().is_empty());
+    assert_eq!(
+        run.count(|a| *a == Action::StopEngine),
+        2,
+        "one per give-up"
+    );
+
+    // The origin is unchanged: Cancel after Keep waiting still releases a session this Press
+    // created, once, and still only detaches a rejoin.
+    let stalled = |mut run: Run| {
+        while run.launch.ended().is_none() {
+            run.tick_after(1_000);
+            if run.launch.ended().is_none() {
+                run.waiting(RecordState::Assigned);
+            }
+        }
+        gave_up(&run, Cause::ServerStalled);
+        assert!(run.keep_waiting());
+        run
+    };
+    let mut own = Run::launch();
+    own.created(record(RecordState::Assigned));
+    let mut own = stalled(own);
+    own.ev(Event::Cancel);
+    assert_eq!(own.ended().outcome, Outcome::UserCancel);
+    assert_eq!(own.releases(), [ID]);
+    let mut rejoined = stalled(Run::rejoin());
+    assert_eq!(rejoined.launch.origin(), Origin::Rejoin);
+    rejoined.ev(Event::Cancel);
+    assert_eq!(rejoined.ended().outcome, Outcome::Detached);
+    assert!(rejoined.releases().is_empty());
+
+    // A served assign bound is not restarted: it has passed, and Keep waiting gets the local
+    // 300 s. The integer the server still serves is not read again.
+    let bound = Record {
+        assign_timeout_s: Some(110),
+        ..record(RecordState::Assigned)
+    };
+    let (first, mut run) = held_for(bound.clone());
+    assert_eq!(first, 170_000);
+    assert!(run.keep_waiting());
+    let again = run.clock.awake_ms;
+    while run.launch.ended().is_none() {
+        run.ev(Event::RecordWaiting {
+            record: bound.clone(),
+        });
+        run.tick_after(1_000);
+    }
+    assert_eq!(run.clock.awake_ms - again, ASSIGNED_CEILING_MS);
+    // `starting` and `pending` get their own window again.
+    for (state, window) in [
+        (RecordState::Starting, 150_000),
+        (RecordState::Pending, ADMISSION_MS),
+        (RecordState::Unknown, ASSIGNED_CEILING_MS),
+    ] {
+        let (_, mut run) = held_for(record(state));
+        assert!(run.keep_waiting());
+        assert_eq!(run.tick_until_moved(1_000, 2_000_000), window, "{state:?}");
+        assert_eq!(run.ended().cause, Cause::ServerStalled);
+    }
+    // It is the stalled card's action and no other's.
+    let mut live = Run::reach(StateKind::H);
+    assert!(!live.keep_waiting());
+    let mut lost = Run::reach(StateKind::H);
+    hang(&mut lost);
+    assert_eq!(lost.ended().cause, Cause::LostContact);
+    assert!(!lost.keep_waiting());
+}
+
+#[test]
+fn check_again_reads_once_and_shows_the_card_for_what_it_read() {
+    // A launch that lost contact while the session was starting.
+    let lost = || {
+        let mut run = Run::reach(StateKind::H);
+        hang(&mut run);
+        assert_eq!(run.ended().cause, Cause::LostContact);
+        assert!(run.check_again());
+        assert_eq!(
+            run.actions.last(),
+            Some(&Action::Poll { id: ID.to_owned() })
+        );
+        assert_eq!(
+            (run.kind(), run.launch.origin()),
+            (StateKind::C, Origin::Launch)
+        );
+        run
+    };
+    // `running`: Rejoin is offered.
+    let mut run = lost();
+    assert_eq!(run.running().rule, Rule::C1);
+    let ended = run.ended();
+    assert_eq!(
+        (ended.outcome, ended.cause),
+        (Outcome::GaveUp, Cause::StillRunning)
+    );
+    let card = run.actions.iter().rev().find_map(|a| match a {
+        Action::Publish(Notice::Card(card)) => Some(card),
+        _ => None,
+    });
+    let card = card.expect("a card");
+    assert_eq!(card.actions, [CardAction::Rejoin, CardAction::EndSession]);
+    assert_eq!(card.claim, Claim::Live);
+    // Still waiting: the stalled card again, and Keep waiting works from it.
+    let mut run = lost();
+    assert_eq!(run.waiting(RecordState::Starting).rule, Rule::C2);
+    assert_eq!(run.ended().cause, Cause::ServerStalled);
+    assert!(run.keep_waiting());
+    assert_eq!(run.kind(), StateKind::H);
+    assert!(plays_from_here(&mut run));
+    // Ended: the end's card.
+    let mut run = lost();
+    run.ev(Event::RecordEnded {
+        record: record(RecordState::Stopped),
+    });
+    assert_eq!(run.ended().outcome, Outcome::ServerEnd);
+    // Nothing read: unknown, as before it. An answer with no record says so.
+    let mut run = lost();
+    assert_eq!(run.tick_until_moved(500, 10_000), CONFIRM_MS);
+    assert_eq!(
+        (run.ended().cause, run.ended().rule),
+        (Cause::LostContact, Rule::C5)
+    );
+    assert!(run.check_again(), "and it can be checked again");
+    stateless(&mut run, None);
+    run.tick_until_moved(500, 10_000);
+    assert_eq!(run.ended().cause, Cause::NoRecord);
+    // The engine was stopped by the give-up, once; a check stops nothing and releases nothing.
+    assert_eq!(run.count(|a| *a == Action::StopEngine), 1);
+    assert!(run.releases().is_empty());
+
+    // The origin is unchanged: Cancel while checking releases a session this Press created and
+    // detaches from a rejoin.
+    let mut run = lost();
+    run.ev(Event::Cancel);
+    assert_eq!(run.releases(), [ID]);
+    let mut run = Run::rejoin();
+    run.tick_until_moved(1_000, 60_000);
+    assert_eq!(run.ended().cause, Cause::NoRecord);
+    assert!(run.check_again());
+    assert_eq!(run.launch.origin(), Origin::Rejoin);
+    run.ev(Event::Cancel);
+    assert_eq!(run.ended().outcome, Outcome::Detached);
+    assert!(run.releases().is_empty());
+    // A guess K left behind is checked as an adopted session: Cancel never releases it.
+    let mut run = Run::launch();
+    run.ev(Event::Cancel);
+    run.ev(Event::LaunchUnknown);
+    run.ev(Event::Found {
+        record: record(RecordState::Running),
+        exact: false,
+    });
+    assert_eq!(run.ended().cause, Cause::UnconfirmedGuess);
+    assert!(run.check_again());
+    assert_eq!(
+        (run.launch.origin(), run.launch.id()),
+        (Origin::Adopted, Some(ID))
+    );
+    run.running();
+    assert_eq!(run.ended().cause, Cause::StillRunning);
+    assert!(run.releases().is_empty());
+    // Not on a card that does not offer it, and not without a session.
+    let (_, mut stalled) = held_for(record(RecordState::Assigned));
+    assert!(!stalled.check_again());
+    let mut unconfirmed = Run::launch_with(press(false, false));
+    unconfirmed.ev(Event::LaunchUnknown);
+    assert!(!unconfirmed.check_again());
+}
+
+#[test]
+fn an_unconfirmed_launch_is_reconciled_before_any_new_post() {
+    // A 401 while discovery was looking for what the `POST` made. Nothing has an id to follow,
+    // so the Press is kept: after the sign-in the next Play of that game starts at P2.
+    let update = Event::UpdateRequired {
+        versions: Versions::default(),
+    };
+    for event in [Event::Unauthorized { session: None }, update] {
+        let mut run = Run::reach(StateKind::P2);
+        run.ev(event);
+        assert_eq!(run.ended().unconfirmed, Some(press(false, true)));
+        assert!(run.ended().abandoned.is_none());
+    }
+    // So does the admission deadline's "unconfirmed".
+    let mut run = Run::reach(StateKind::P2);
+    run.pass(ADMISSION_MS).tick();
+    gave_up(&run, Cause::Unconfirmed);
+    let kept = run.ended().unconfirmed.clone().expect("the Press is kept");
+    // A launch that never reconciled keeps none, and nor does one that found its session.
+    assert!(Run::reach(StateKind::E).ended().unconfirmed.is_none());
+    let mut run = Run::reach(StateKind::P2);
+    run.ev(Event::Found {
+        record: record(RecordState::Stopped),
+        exact: false,
+    });
+    assert!(run.ended().unconfirmed.is_none());
+
+    // The next Play: discovery first. Found: that session, and no `POST`.
+    let mut run = Run::reconcile(kept.clone(), true);
+    assert_eq!(
+        (run.kind(), run.actions.as_slice()),
+        (StateKind::P2, &[Action::Discover][..])
+    );
+    run.ev(Event::Found {
+        record: record(RecordState::Running),
+        exact: false,
+    });
+    assert_eq!(
+        (run.kind(), run.launch.origin()),
+        (StateKind::M, Origin::Adopted)
+    );
+    assert!(plays_from_here(&mut run));
+    assert_eq!(run.count(|a| *a == Action::Post), 0);
+    // Not found after 10 s and 3 lists: now the `POST` goes.
+    let mut run = Run::reconcile(kept.clone(), true);
+    while run.kind() == StateKind::P2 {
+        if run.tick_after(1_000).list.contains(&Action::Discover) {
+            run.ev(Event::NotFound);
+        }
+    }
+    assert_eq!(
+        (run.kind(), run.count(|a| *a == Action::Post)),
+        (StateKind::P0, 1)
+    );
+    // Check again on the unconfirmed card only looks: no `POST`, and unconfirmed again.
+    let mut run = Run::reconcile(kept, false);
+    let started = run.clock.awake_ms;
+    while run.kind() == StateKind::P2 {
+        if run.tick_after(1_000).list.contains(&Action::Discover) {
+            run.ev(Event::NotFound);
+        }
+    }
+    gave_up(&run, Cause::Unconfirmed);
+    assert_eq!(run.ended().rule, Rule::P2_4);
+    assert_eq!(run.clock.awake_ms - started, RECONCILE_WINDOW_MS);
+    assert_eq!(run.count(|a| *a == Action::Post), 0);
+    assert!(run.ended().unconfirmed.is_some());
+}
+
+#[test]
+fn an_answer_about_another_session_is_not_this_launchs() {
+    // Q6, in the machine: a late answer of an earlier launch's request must not act on this
+    // one. A late `404` would end it through X6, a late token would be attached with.
+    let other = || "another-session".to_owned();
+    let elsewhere = |state| Record {
+        id: other(),
+        ..record(state)
+    };
+    let silence = Silence {
+        sent_awake_ms: 0,
+        cause: SilenceCause::Certificate,
+    };
+    let foreign = |run: &Run| {
+        vec![
+            Event::Gone { id: other() },
+            Event::PollForbidden { id: other() },
+            Event::Stateless {
+                id: other(),
+                answer: answer(503, "unavailable"),
+                retry_after_ms: Some(60_000),
+            },
+            Event::Unanswered {
+                id: other(),
+                silence,
+            },
+            Event::MintToken {
+                id: other(),
+                token: run.token(TokenKind::Signaling),
+            },
+            Event::MintRetry {
+                id: other(),
+                error: answer(503, "agent_not_connected"),
+                retry_after_ms: None,
+            },
+            Event::MintTransportUnavailable {
+                id: other(),
+                error: answer(409, "transport_unavailable"),
+            },
+            Event::Unauthorized {
+                session: Some(other()),
+            },
+            Event::RecordEnded {
+                record: elsewhere(RecordState::Stopped),
+            },
+            Event::RecordRunning {
+                record: elsewhere(RecordState::Running),
+            },
+            Event::RecordWaiting {
+                record: elsewhere(RecordState::Starting),
+            },
+        ]
+    };
+    for kind in [
+        StateKind::H,
+        StateKind::M,
+        StateKind::R,
+        StateKind::W,
+        StateKind::A,
+        StateKind::C,
+    ] {
+        let mut run = Run::reach(kind);
+        let before = run.launch.clone();
+        for event in foreign(&run) {
+            let done = run.ev(event.clone());
+            assert_eq!(done.rule, Rule::X1, "{} {event:?}", kind.name());
+            assert!(done.list.is_empty());
+        }
+        // Nothing moved: not the state, not the silence run, not the poll's deferral.
+        assert_eq!(run.launch, before, "{}", kind.name());
+    }
+    // The launch's own are taken as before.
+    let mut run = Run::reach(StateKind::A);
+    assert_eq!(run.send(EventKind::Gone).rule, Rule::X6);
+    let mut run = Run::reach(StateKind::A);
+    let own = Event::Unauthorized {
+        session: Some(ID.to_owned()),
+    };
+    assert_eq!(run.ev(own).rule, Rule::X4);
+    // A launch with no session yet: a 401 about one is another launch's; one about none (the
+    // `POST`, discovery) is its own.
+    for kind in [StateKind::P0, StateKind::P1, StateKind::P2] {
+        let mut run = Run::reach(kind);
+        let late = Event::Unauthorized {
+            session: Some(other()),
+        };
+        assert_eq!((run.ev(late).rule, run.kind()), (Rule::X1, kind));
+        assert_eq!(run.send(EventKind::Unauthorized).rule, Rule::X4);
+    }
+}
+
+#[test]
+fn a_close_a_refusal_or_a_fallback_from_a_closed_epoch_is_stale() {
+    // Every engine event carries its epoch. A `4410` the first socket's peers queued must not
+    // end, as taken over, a launch that has since built new ones.
+    let mut run = Run::reach(StateKind::A);
+    let old = run.stamp();
+    run.send(EventKind::SocketLost);
+    mint(&mut run);
+    attach(&mut run, false, false);
+    offer(&mut run);
+    assert_eq!(run.launch.epoch(), old.epoch + 1);
+    let state = run.launch.state().clone();
+    let late = [
+        Event::TakenOver {
+            code: Some(4410),
+            stamp: old,
+        },
+        Event::SocketLost {
+            code: Some(1006),
+            stamp: old,
+        },
+        Event::HostAway {
+            code: Some(4500),
+            stamp: old,
+        },
+        Event::NotAssigned {
+            code: Some(4409),
+            stamp: old,
+        },
+        Event::SessionClosed {
+            code: Some(4404),
+            stamp: old,
+        },
+        Event::HostBye {
+            code: Some(1000),
+            stamp: old,
+        },
+        Event::VideoRefused { stamp: old },
+        Event::VideoAbandoned { stamp: old },
+        Event::WtRetryable {
+            cause: WtRetry::AuthFailed,
+            stamp: old,
+        },
+        Event::WtFallback {
+            reason: FallbackReason::StreamLost,
+            stamp: old,
+        },
+    ];
+    for event in late {
+        let done = run.ev(event.clone());
+        assert_eq!(
+            (done.rule, done.stale_epoch),
+            (Rule::X1, Some(old.epoch)),
+            "{event:?}"
+        );
+        assert_eq!(run.launch.state(), &state);
+    }
+    assert_eq!((run.launch.closes_4409(), run.launch.refusals()), (0, 0));
+    // The open epoch's are taken.
+    assert_eq!(run.send(EventKind::TakenOver).rule, Rule::X7);
+    assert_eq!(run.ended().outcome, Outcome::TakenOver);
+}
+
+#[test]
+fn a_mint_retry_after_waits_half_a_second_at_least_and_a_minute_at_most() {
+    let retry = |run: &mut Run, retry_after_ms| {
+        run.ev(Event::MintRetry {
+            id: ID.to_owned(),
+            error: answer(429, "rate_limited"),
+            retry_after_ms,
+        })
+    };
+    // `Retry-After: 0` is not "at once": 40 mints in 10 s otherwise. The floor P0.2 has.
+    let mut run = Run::reach(StateKind::M);
+    assert!(minted(&run.tick().list).is_some());
+    for _ in 0..3 {
+        retry(&mut run, Some(0));
+        assert!(minted(&run.tick_after(BACKOFF_BASE_MS - 1).list).is_none());
+        assert!(minted(&run.tick_after(1).list).is_some());
+    }
+    // An absurd one waits 60 s, inside the 150 s mint wait.
+    retry(&mut run, Some(3_600_000));
+    assert!(minted(&run.tick_after(RETRY_AFTER_CAP_MS - 1).list).is_none());
+    assert!(minted(&run.tick_after(1).list).is_some());
+    assert_eq!(run.kind(), StateKind::M);
+}
+
+#[test]
+fn a_late_transport_409_after_m_turned_to_the_signaling_mint_is_ignored() {
+    let late = || Event::MintNotReconnectable {
+        error: answer(409, "session_not_reconnectable"),
+        route: TokenKind::Transport,
+        id: ID.to_owned(),
+    };
+    // While M mints a transport token that answer is its own: the session has ended.
+    let mut run = Run::launch();
+    run.created(webtransport(RecordState::Assigned));
+    run.pass(60_000).running();
+    assert_eq!(minted(&run.tick().list), Some(TokenKind::Transport));
+    let mut own = run.clone();
+    assert_eq!((own.ev(late()).rule, own.kind()), (Rule::M4, StateKind::C));
+    // M.5 turned M to the signaling mint: the transport route's answer is a left mint's (C3).
+    run.ev(Event::MintTransportUnavailable {
+        id: ID.to_owned(),
+        error: answer(409, "transport_unavailable"),
+    });
+    assert_eq!(minted(&run.tick().list), Some(TokenKind::Signaling));
+    let state = run.launch.state().clone();
+    let done = run.ev(late());
+    assert_eq!((done.rule, done.list.len()), (Rule::M4, 0));
+    assert_eq!(run.launch.state(), &state);
+    // The signaling route's is still the end.
+    assert_eq!(run.ev(not_reconnectable("conflict")).rule, Rule::M4);
+    assert_eq!(run.kind(), StateKind::C);
+}
+
+#[test]
+fn a_wake_floors_every_deadline_it_can_reach() {
+    let wake = |run: &mut Run| {
+        run.asleep(600_000).ev(Event::Resumed);
+    };
+    // The admission deadline, with 1 s left in P2.
+    let mut run = Run::reach(StateKind::P2);
+    run.pass(ADMISSION_MS - 1_000);
+    wake(&mut run);
+    run.tick_after(WAKE_FLOOR_MS - 1);
+    assert_eq!(run.kind(), StateKind::P2);
+    run.tick_after(1);
+    gave_up(&run, Cause::Unconfirmed);
+    // M's 10 s before it gives up the transport mint.
+    let mut run = Run::launch();
+    run.created(webtransport(RecordState::Assigned));
+    run.pass(60_000).running();
+    run.pass(TRANSPORT_MINT_FALLBACK_MS - 1_000);
+    wake(&mut run);
+    run.tick_after(WAKE_FLOOR_MS - 1);
+    assert!(fallbacks(&run).is_empty());
+    run.tick_after(1);
+    assert_eq!(fallbacks(&run), ["connect_timeout"]);
+    // W's 10 s for an offer.
+    let mut run = Run::reach(StateKind::W);
+    socket_open(&mut run);
+    run.pass(NO_OFFER_MS - 1_000);
+    wake(&mut run);
+    run.tick_after(WAKE_FLOOR_MS - 1);
+    assert_eq!(run.kind(), StateKind::W);
+    run.tick_after(1);
+    assert_eq!(
+        (run.kind(), run.trace.last()),
+        (StateKind::M, Some(&Rule::W17))
+    );
+    // K's 30 s cap.
+    let mut run = Run::launch();
+    run.ev(Event::Cancel);
+    run.ev(Event::LaunchUnknown);
+    run.pass(CLOSING_RECONCILE_CAP_MS - 1_000);
+    wake(&mut run);
+    run.tick_after(WAKE_FLOOR_MS - 1);
+    assert_eq!(run.kind(), StateKind::K);
+    run.tick_after(1);
+    assert_eq!(run.ended().cause, Cause::CancelUnconfirmed);
+}
+
+#[test]
+fn a_missing_offer_backs_off_the_next_attach() {
+    let mut run = Run::reach(StateKind::W);
+    socket_open(&mut run);
+    run.tick_until_moved(500, 60_000);
+    assert_eq!(run.trace.last(), Some(&Rule::W17));
+    run.mint_token();
+    run.tick();
+    assert_eq!(attaches(&run).len(), 1, "0.5 s to wait: no attach yet");
+    run.tick_after(BACKOFF_BASE_MS - 1);
+    assert_eq!(attaches(&run).len(), 1);
+    run.tick_after(1);
+    assert_eq!(attaches(&run).len(), 2);
+}
+
+#[test]
+fn the_silence_guard_comes_before_the_admission_deadline_in_p1() {
+    // P1.1's order. A refusal, then three `POST`s that could not be sent: on the `Tick` where
+    // the guard and the admission deadline both hold, the card names the link, not the refusal.
+    let mut run = Run::launch();
+    run.ev(Event::LaunchRetryable {
+        refusal: answer(503, "capacity_exhausted"),
+        retry_after_ms: None,
+    });
+    for _ in 0..3 {
+        run.tick_until_moved(500, 60_000);
+        run.ev(Event::LaunchNotSent {
+            cause: SilenceCause::Unreachable,
+        });
+    }
+    assert_eq!(run.launch.contact().unanswered, 3);
+    run.pass(ADMISSION_MS).tick();
+    gave_up(&run, Cause::LostContact);
+    assert_eq!(run.ended().rule, Rule::P1_1);
+}
+
+#[test]
+fn a_failed_attach_spends_its_token() {
+    // R.2: the engine refused the command, and the token may have been redeemed. It is not
+    // offered again, however young: a record that sends the launch round through H mints.
+    let mut run = Run::reach(StateKind::R);
+    run.tick();
+    assert_eq!(run.ev(Event::AttachFailed).rule, Rule::R2);
+    run.waiting(RecordState::Starting);
+    run.running();
+    assert_eq!((run.kind(), run.launch.attaches()), (StateKind::M, 1));
+    assert_eq!(run.ids(), "P0.1 R.14 R.2 M.6 H.2");
+}
+
 /// Every scenario above, and the probes: the structural tests run them on one thread to record
 /// what each rule was seen to do.
 pub(super) fn every_scenario() {
@@ -2731,6 +3462,19 @@ pub(super) fn every_scenario() {
     the_follow_starts_from_the_last_read();
     failed_idle_timeout_is_the_same_end_as_stopped_idle_timeout();
     a_late_signaling_mint_409_ends_the_wait_in_every_state_that_has_a_session();
+    a_kept_peer_that_connects_after_its_socket_dropped_is_alive_in_h_m_and_r();
+    a_key_the_server_does_not_echo_is_not_a_reason_to_post_again();
+    keep_waiting_goes_on_with_the_same_launch_and_a_fresh_window();
+    check_again_reads_once_and_shows_the_card_for_what_it_read();
+    an_unconfirmed_launch_is_reconciled_before_any_new_post();
+    an_answer_about_another_session_is_not_this_launchs();
+    a_close_a_refusal_or_a_fallback_from_a_closed_epoch_is_stale();
+    a_mint_retry_after_waits_half_a_second_at_least_and_a_minute_at_most();
+    a_late_transport_409_after_m_turned_to_the_signaling_mint_is_ignored();
+    a_wake_floors_every_deadline_it_can_reach();
+    a_missing_offer_backs_off_the_next_attach();
+    the_silence_guard_comes_before_the_admission_deadline_in_p1();
+    a_failed_attach_spends_its_token();
     probes();
 }
 
@@ -2741,12 +3485,9 @@ fn probes() {
             run.pass(after);
             // A stamp is of the epoch that is open when the event is stepped.
             // And a token is received when its answer is.
-            let event = match event {
-                Event::FirstFrame { .. } => Event::FirstFrame { stamp: run.stamp() },
-                Event::VideoConnected { .. } => Event::VideoConnected { stamp: run.stamp() },
-                Event::Decoded { .. } => Event::Decoded { stamp: run.stamp() },
-                Event::OfferSeen { .. } => Event::OfferSeen { stamp: run.stamp() },
+            let event = match restamp(event, run.stamp()) {
                 Event::MintToken { .. } => Event::MintToken {
+                    id: ID.to_owned(),
                     token: run.token(run.launch.want().token()),
                 },
                 other => other,
@@ -2759,6 +3500,7 @@ fn probes() {
         queued_awake_ms: 0,
     };
     let certificate = |run: &Run| Event::Unanswered {
+        id: ID.to_owned(),
         silence: Silence {
             sent_awake_ms: run.clock.awake_ms,
             cause: SilenceCause::Certificate,
@@ -2790,7 +3532,10 @@ fn probes() {
                 StateKind::P2 => Event::DiscoveryFailed {
                     silence: Some(silence),
                 },
-                _ => Event::Unanswered { silence },
+                _ => Event::Unanswered {
+                    id: ID.to_owned(),
+                    silence,
+                },
             };
             vec![
                 (0, failed.clone()),
@@ -2819,12 +3564,19 @@ fn probes() {
         probe(Run::reach(StateKind::A), &|run| {
             let mut events = vec![
                 (0, Event::VideoConnected { stamp }),
-                (0, Event::SocketLost { code: Some(1006) }),
+                (
+                    0,
+                    Event::SocketLost {
+                        code: Some(1006),
+                        stamp,
+                    },
+                ),
             ];
             if back >= 1 {
                 events.push((
                     0,
                     Event::MintToken {
+                        id: ID.to_owned(),
                         token: run.token(TokenKind::Signaling),
                     },
                 ));
@@ -2881,6 +3633,7 @@ fn probes() {
         )]
     });
     let token = |run: &Run| Event::MintToken {
+        id: ID.to_owned(),
         token: run.token(TokenKind::Signaling),
     };
     let attached = Event::Attached {
@@ -2911,6 +3664,7 @@ fn probes() {
                 0,
                 Event::WtFallback {
                     reason: FallbackReason::ConnectFailed,
+                    stamp,
                 },
             ),
         ]
@@ -2918,12 +3672,18 @@ fn probes() {
     // The sixth refusal, in M and in R.
     for in_r in [false, true] {
         probe(Run::reach(StateKind::A), &|run| {
-            let mut events = vec![(0, Event::VideoRefused); 5];
-            events.push((0, Event::SocketLost { code: Some(1006) }));
+            let mut events = vec![(0, Event::VideoRefused { stamp }); 5];
+            events.push((
+                0,
+                Event::SocketLost {
+                    code: Some(1006),
+                    stamp,
+                },
+            ));
             if in_r {
                 events.push((0, token(run)));
             }
-            events.push((0, Event::VideoRefused));
+            events.push((0, Event::VideoRefused { stamp }));
             events
         });
     }
@@ -2932,7 +3692,13 @@ fn probes() {
     probe(Run::reach(StateKind::A), &|run| {
         let mut events = Vec::new();
         for lap in 0..5 {
-            events.push((0, Event::SocketLost { code: Some(1006) }));
+            events.push((
+                0,
+                Event::SocketLost {
+                    code: Some(1006),
+                    stamp,
+                },
+            ));
             events.push((0, token(run)));
             events.push((BACKOFF_MAX_MS, Event::Tick));
             if lap < 4 {
@@ -2946,13 +3712,25 @@ fn probes() {
     probe(Run::reach(StateKind::A), &|run| {
         let mut events = Vec::new();
         for _ in 0..2 {
-            events.push((0, Event::NotAssigned { code: Some(4409) }));
+            events.push((
+                0,
+                Event::NotAssigned {
+                    code: Some(4409),
+                    stamp,
+                },
+            ));
             events.push((0, running()));
             events.push((0, token(run)));
             events.push((BACKOFF_MAX_MS, Event::Tick));
             events.push((0, attached.clone()));
         }
-        events.push((0, Event::NotAssigned { code: Some(4409) }));
+        events.push((
+            0,
+            Event::NotAssigned {
+                code: Some(4409),
+                stamp,
+            },
+        ));
         events
     });
     // The admission deadline, with a refusal to show.
@@ -2967,6 +3745,7 @@ fn probes() {
                 record: record(RecordState::Running),
             };
             let token = Event::MintToken {
+                id: ID.to_owned(),
                 token: run.token(TokenKind::Signaling),
             };
             let attached = Event::Attached {
