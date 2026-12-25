@@ -142,6 +142,7 @@ and 3.5 hold with those codes.
 | 4.12 | capture again: Home during a session, back, then a click of 4.8's mouse on the picture (`ev 1,272,1`, `ev 1,272,0`) | that click sends no `mb`, then `dumpsys input` shows the pointer capture and `ev 2,0,10` sends `mm`. The same after 4.2, and with the HUD open, which closes |
 | 4.13 | after Home and back, tap the picture with a finger | touch works as in 1.8 |
 | 4.14 | a key held through Home: with 4.11's keyboard `ev 1,17,1`, Home, `ev 1,17,0`, back | `k` 17 goes up on leaving; nothing is held on return, and the next `ev 1,17,1` after 4.12's click sends one press |
+| 4.15 | on the sign-in form against `fake-quasar` (`photon-build.sh android --fake-quasar`), type the password on the on-screen keyboard and at once click Sign in with 4.8's mouse; again with a controller's A on the focused button | the whole password is sent each time: what was typed is delivered before the click and before the controller |
 
 ## 5. Say what happened
 
