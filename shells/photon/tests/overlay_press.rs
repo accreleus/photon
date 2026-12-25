@@ -1,0 +1,485 @@
+//! A press on a layer that floats over the page is that layer's alone (#323): the end summary, the
+//! toasts, and Couch mode's on-screen keyboard. gpui runs a click listener for every hovered
+//! hitbox, not only the topmost, so a layer that does not keep its presses also opens the tile
+//! behind it, or starts the game when that tile's Play disc is there.
+//!
+//! Each card is tried where the same press on the page alone opens a tile, and where it starts a
+//! game: the window is resized and the page scrolled until the card's control lies over one, and
+//! the page without the card is pressed there first, so a case cannot pass with nothing behind it.
+//!
+//! Needs `--features snapshots` (gpui's `test-support`). A plain `main`, one process per case, as
+//! `tests/keyboard.rs` does and for the same reasons.
+
+// A test harness: printing its report is the point.
+#![allow(clippy::print_stdout, clippy::print_stderr)]
+#![cfg(all(photon_macos, feature = "snapshots"))]
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::{
+    point, px, size, AnyWindowHandle, App, AppContext as _, Bounds, Context, HeadlessAppContext,
+    IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Platform as _, PlatformInput, Point, Render, ScrollDelta, ScrollWheelEvent, TouchPhase, Window,
+};
+use gpui_ui_kit::Button;
+use photon::elements;
+use photon::fixtures;
+use photon::model::keyboard::KeyboardView;
+use photon::screens::{self, Actions, Focus, Frame, Page, Ring, Screen, Ui};
+
+struct View {
+    screen: Screen,
+    ui: Ui,
+}
+
+impl Render for View {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        photon::theme::forget_placed();
+        screens::render(&self.screen, &self.ui, cx)
+    }
+}
+
+/// What a rig reports for `Actions::pointer_used`.
+const POINTER: &str = "pointer used";
+
+/// The frame the fixture `name` draws.
+fn frame_of(name: &str) -> Frame {
+    let fixture = fixtures::all()
+        .into_iter()
+        .find(|fixture| fixture.name == name)
+        .unwrap_or_else(|| panic!("no fixture {name}"));
+    match fixture.screen {
+        Screen::Frame(frame) => frame,
+        _ => panic!("{name} is not a frame"),
+    }
+}
+
+/// The library with every game of the fake server, and nothing over it.
+fn library() -> Frame {
+    let frame = Frame {
+        toast: None,
+        ..frame_of("frame-toast")
+    };
+    assert!(matches!(frame.page, Page::Library(_)), "the library's page");
+    assert!(frame.summary.is_none(), "nothing over the page");
+    frame
+}
+
+/// Home, and nothing over it.
+fn home() -> Frame {
+    let frame = Frame {
+        summary: None,
+        ..frame_of("frame-summary")
+    };
+    assert!(matches!(frame.page, Page::Home(_)), "Home's page");
+    assert!(frame.toast.is_none(), "nothing over the page");
+    frame
+}
+
+/// `page` under the summary or the toast of the fixture `name`.
+fn under_card_of(name: &str, page: fn() -> Frame) -> Frame {
+    let from = frame_of(name);
+    assert!(
+        from.summary.is_some() || from.toast.is_some(),
+        "{name} has a card"
+    );
+    Frame {
+        summary: from.summary,
+        toast: from.toast,
+        ..page()
+    }
+}
+
+struct Rig {
+    cx: HeadlessAppContext,
+    window: AnyWindowHandle,
+    /// Every press the screen reported: an element's id, or `route:` and the destination.
+    seen: Rc<RefCell<Vec<String>>>,
+}
+
+fn rig(frame: Frame, keyboard: Option<KeyboardView>) -> Rig {
+    rig_on(frame, keyboard, screens::Chrome::macos(), Ring::none())
+}
+
+fn rig_on(
+    frame: Frame,
+    keyboard: Option<KeyboardView>,
+    chrome: screens::Chrome,
+    ring: Ring,
+) -> Rig {
+    gpui_ui_kit::input::clear_all_input_states();
+    let platform = gpui_macos::MacPlatform::new(true);
+    let text_system = platform.text_system();
+    drop(platform);
+    let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || Ok(None));
+    cx.update(|app| {
+        photon::theme::install(app);
+        screens::bind_keys(app);
+    });
+    let seen: Rc<RefCell<Vec<String>>> = Default::default();
+    let (pressed, routes, pointer) = (Rc::clone(&seen), Rc::clone(&seen), Rc::clone(&seen));
+    let window = cx
+        .open_window(size(px(1120.0), px(700.0)), move |_, app: &mut App| {
+            let mut actions = Actions::inert();
+            actions.activate = Rc::new(move |id, _, _| pressed.borrow_mut().push(id.to_owned()));
+            actions.navigate = Rc::new(move |route, _, _| {
+                routes.borrow_mut().push(format!("route:{route:?}"));
+            });
+            actions.pointer_used = Rc::new(move |_, _| {
+                pointer.borrow_mut().push(POINTER.to_owned());
+            });
+            let ui = Ui {
+                actions,
+                focus: Focus::new(app),
+                chrome,
+                form: photon::device::Form::Mac,
+                ring,
+                art: Default::default(),
+                keyboard,
+            };
+            app.new(|_| View {
+                screen: Screen::Frame(frame),
+                ui,
+            })
+        })
+        .unwrap()
+        .into();
+    let mut rig = Rig { cx, window, seen };
+    rig.draw();
+    rig
+}
+
+impl Rig {
+    fn draw(&mut self) {
+        self.cx
+            .update_window(self.window, |_, window, app| {
+                window.refresh();
+                let _ = window.draw(app);
+            })
+            .unwrap();
+    }
+
+    fn resize(&mut self, width: f32, height: f32) {
+        self.cx
+            .simulate_window_resize(self.window, size(px(width), px(height)));
+        self.draw();
+    }
+
+    fn send(&mut self, event: PlatformInput) {
+        self.cx
+            .update_window(self.window, |_, window, app| {
+                window.dispatch_event(event, app);
+            })
+            .unwrap();
+        self.cx.run_until_parked();
+        self.draw();
+    }
+
+    /// A person's click at `at`, through gpui's hit test, and what the screen reported of it.
+    fn click(&mut self, at: Point<Pixels>) -> Vec<String> {
+        self.seen.borrow_mut().clear();
+        let modifiers = Modifiers::default();
+        self.send(PlatformInput::MouseMove(MouseMoveEvent {
+            position: at,
+            pressed_button: None,
+            modifiers,
+        }));
+        self.send(PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        }));
+        self.send(PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers,
+            click_count: 1,
+        }));
+        self.seen.borrow().clone()
+    }
+
+    fn scroll(&mut self, at: Point<Pixels>, down: f32) {
+        self.send(PlatformInput::ScrollWheel(ScrollWheelEvent {
+            position: at,
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-down))),
+            modifiers: Modifiers::default(),
+            touch_phase: TouchPhase::Moved,
+        }));
+    }
+}
+
+fn placed(id: &str) -> Bounds<Pixels> {
+    photon::theme::placed(id).unwrap_or_else(|| panic!("{id} was not drawn"))
+}
+
+/// Whether the element `id` was drawn with `at` inside it in the last frame.
+fn lies_at(id: &str, at: Point<Pixels>) -> bool {
+    photon::theme::placed(id).is_some_and(|bounds| bounds.contains(&at))
+}
+
+/// The ids of the tiles of `frame`'s page.
+fn tiles_of(frame: Frame) -> Vec<String> {
+    elements::elements(&Screen::Frame(frame))
+        .into_iter()
+        .map(|element| element.id)
+        .filter(|id| id.ends_with(".open"))
+        .collect()
+}
+
+/// Press the card of fixture `name` at `spot`, over a tile and over a tile's Play disc: the
+/// screen reports `expected` and nothing else.
+fn presses_only_the_card(
+    name: &str,
+    page: fn() -> Frame,
+    spot: fn() -> Point<Pixels>,
+    expected: &[&str],
+) {
+    let tiles = tiles_of(page());
+    let mut card = rig(under_card_of(name, page), None);
+    let mut page = rig(page(), None);
+    let (mut over_tile, mut over_play) = (false, false);
+    // On the page, clear of the card.
+    let wheel = point(px(120.0), px(300.0));
+    for width in (600..=1300).step_by(20) {
+        for rig in [&mut card, &mut page] {
+            rig.resize(width as f32, 700.0);
+            rig.scroll(wheel, -10_000.0);
+        }
+        for step in 0..18 {
+            if step > 0 {
+                card.scroll(wheel, 24.0);
+                page.scroll(wheel, 24.0);
+            }
+            card.draw();
+            let at = spot();
+            if !tiles.iter().any(|id| lies_at(id, at)) {
+                continue;
+            }
+            let behind = page.click(at);
+            let [behind] = behind.as_slice() else {
+                continue;
+            };
+            let done = if behind.ends_with(".launch") {
+                &mut over_play
+            } else if behind.ends_with(".open") {
+                &mut over_tile
+            } else {
+                continue;
+            };
+            if std::mem::replace(done, true) {
+                continue;
+            }
+            assert_eq!(
+                card.click(at),
+                expected,
+                "{name} at {at:?}, {width} wide, over {behind}"
+            );
+            if over_tile && over_play {
+                return;
+            }
+        }
+    }
+    panic!("{name}: never lay over a tile ({over_tile}) and over its Play ({over_play})");
+}
+
+fn dismiss_summary_presses_nothing_behind_it() {
+    presses_only_the_card(
+        "frame-summary",
+        library,
+        || placed(elements::SUMMARY_DISMISS).center(),
+        &[elements::SUMMARY_DISMISS],
+    );
+}
+
+fn the_summary_s_text_presses_nothing() {
+    presses_only_the_card(
+        "frame-summary",
+        library,
+        || placed(elements::SUMMARY_DISMISS).origin + point(px(60.0), px(-40.0)),
+        &[],
+    );
+}
+
+fn the_toast_s_close_presses_nothing_behind_it() {
+    presses_only_the_card(
+        "frame-toast",
+        // The library's grid ends where the × begins: only a tile's edge is ever under it.
+        home,
+        || placed(elements::TOAST_DISMISS).center(),
+        &[elements::TOAST_DISMISS],
+    );
+}
+
+fn the_toast_s_text_presses_nothing() {
+    presses_only_the_card(
+        "frame-toast",
+        library,
+        || placed(elements::TOAST_DISMISS).center() - point(px(150.0), px(0.0)),
+        &[],
+    );
+}
+
+fn the_toast_s_details_press_nothing_behind_them() {
+    presses_only_the_card(
+        "frame-toast",
+        library,
+        || placed(elements::TOAST_DETAILS).center(),
+        &[elements::TOAST_DETAILS],
+    );
+}
+
+fn the_toast_s_action_presses_nothing_behind_it() {
+    presses_only_the_card(
+        "frame-toast",
+        library,
+        || placed(elements::TOAST_ACTION).center(),
+        &[elements::TOAST_ACTION],
+    );
+}
+
+/// What the frame does with every press it still does with one on a card: on touch the field being
+/// typed in loses focus, so the software keyboard goes, and the ring a pad left goes.
+fn a_press_on_a_card_still_ends_typing_and_hides_the_ring() {
+    for (name, control) in [
+        ("frame-summary", elements::SUMMARY_DISMISS),
+        ("frame-toast", elements::TOAST_DISMISS),
+    ] {
+        let chrome = screens::Chrome {
+            tap_blurs: true,
+            ..screens::Chrome::macos()
+        };
+        let ring = Ring::on(elements::NAV_HOME);
+        let mut rig = rig_on(under_card_of(name, library), None, chrome, ring);
+        rig.cx
+            .update_window(rig.window, |_, window, app| {
+                let field = Button::focus_handle_for(elements::NAV_HOME, app);
+                window.focus(&field, app);
+                assert!(window.focused(app).is_some());
+            })
+            .unwrap();
+        rig.draw();
+        // The card's own text, beside its control.
+        let at = if name == "frame-toast" {
+            placed(control).center() - point(px(150.0), px(0.0))
+        } else {
+            placed(control).origin + point(px(60.0), px(-40.0))
+        };
+        assert_eq!(rig.click(at), [POINTER], "{name}");
+        let focused = rig
+            .cx
+            .update_window(rig.window, |_, window, app| window.focused(app).is_some())
+            .unwrap();
+        assert!(!focused, "{name}: the press ends typing");
+    }
+}
+
+/// The wheel over a card still scrolls the page under it.
+fn the_page_scrolls_under_a_card() {
+    for (name, control) in [
+        ("frame-summary", elements::SUMMARY_DISMISS),
+        ("frame-toast", elements::TOAST_DISMISS),
+    ] {
+        let mut rig = rig(under_card_of(name, library), None);
+        rig.resize(1120.0, 560.0);
+        let first = elements::app_open(fixtures::fake_id(2));
+        let (before, card) = (placed(&first).origin.y, placed(control));
+        rig.scroll(card.center(), 60.0);
+        assert!(
+            placed(&first).origin.y < before,
+            "{name}: the page scrolled"
+        );
+        assert_eq!(placed(control), card, "{name}: the card stayed");
+    }
+}
+
+/// Couch mode's keyboard covers the screen: a mouse press on a key or beside the keys does
+/// nothing to the page behind it.
+fn the_on_screen_keyboard_presses_nothing_behind_it() {
+    let view = fixtures::keyboard("sign-in-keyboard").expect("the keyboard fixture");
+    let mut keyboard = rig(library(), Some(view));
+    let mut page = rig(library(), None);
+    let mut tried = 0;
+    for y in (120..=680).step_by(40) {
+        for x in (40..=1080).step_by(80) {
+            let at = point(px(x as f32), px(y as f32));
+            if page.click(at).is_empty() {
+                continue;
+            }
+            assert_eq!(keyboard.click(at), [] as [&str; 0], "at {at:?}");
+            tried += 1;
+        }
+    }
+    assert!(tried > 4, "the page has things to press: {tried}");
+    let strip = placed(elements::NAV_HOME).center();
+    assert_eq!(page.click(strip).len(), 1, "the strip's Home");
+    assert_eq!(keyboard.click(strip), [] as [&str; 0], "the strip");
+}
+
+const CASES: &[(&str, fn())] = &[
+    (
+        "dismiss_summary_presses_nothing_behind_it",
+        dismiss_summary_presses_nothing_behind_it,
+    ),
+    (
+        "the_summary_s_text_presses_nothing",
+        the_summary_s_text_presses_nothing,
+    ),
+    (
+        "the_toast_s_close_presses_nothing_behind_it",
+        the_toast_s_close_presses_nothing_behind_it,
+    ),
+    (
+        "the_toast_s_text_presses_nothing",
+        the_toast_s_text_presses_nothing,
+    ),
+    (
+        "the_toast_s_details_press_nothing_behind_them",
+        the_toast_s_details_press_nothing_behind_them,
+    ),
+    (
+        "the_toast_s_action_presses_nothing_behind_it",
+        the_toast_s_action_presses_nothing_behind_it,
+    ),
+    (
+        "a_press_on_a_card_still_ends_typing_and_hides_the_ring",
+        a_press_on_a_card_still_ends_typing_and_hides_the_ring,
+    ),
+    (
+        "the_page_scrolls_under_a_card",
+        the_page_scrolls_under_a_card,
+    ),
+    (
+        "the_on_screen_keyboard_presses_nothing_behind_it",
+        the_on_screen_keyboard_presses_nothing_behind_it,
+    ),
+];
+
+fn main() {
+    let mut args = std::env::args()
+        .skip(1)
+        .filter(|arg| !arg.starts_with("--"));
+    if let Some(name) = args.next() {
+        let case = CASES
+            .iter()
+            .find(|(n, _)| *n == name)
+            .expect("unknown case");
+        (case.1)();
+        return;
+    }
+    let exe = std::env::current_exe().unwrap();
+    let mut failed = 0;
+    for (name, _) in CASES {
+        let status = std::process::Command::new(&exe).arg(name).status().unwrap();
+        println!(
+            "test {name} ... {}",
+            if status.success() { "ok" } else { "FAILED" }
+        );
+        failed += u32::from(!status.success());
+    }
+    println!("\n{} passed; {failed} failed", CASES.len() as u32 - failed);
+    std::process::exit(i32::from(failed > 0));
+}

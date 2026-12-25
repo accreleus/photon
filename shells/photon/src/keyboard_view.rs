@@ -64,6 +64,8 @@ pub(super) fn keyboard(view: &KeyboardView, ui: &Ui, _cx: &mut App) -> AnyElemen
         .id("osk")
         .absolute()
         .inset_0()
+        // Modal, as its keys are: a mouse in Couch mode presses nothing on the screen behind it.
+        .block_mouse_except_scroll()
         .flex()
         .flex_col()
         .justify_end()
