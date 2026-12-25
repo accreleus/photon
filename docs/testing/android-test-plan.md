@@ -45,7 +45,7 @@ start a debug build with them: debug builds are not for distribution.
 | Search, typing with Gboard: letters, delete, glide, and a suggestion picked for the word being typed | each edit lands once, and the pick replaces the word | seen before the rewrite; owed (below) |
 | Stop the app and start it again | Home, still signed in | seen with the first version of the secret storage; owed (below) |
 | The toolkit's unit tests (below) | all pass, 10 ignored | 131 passed before the rewrite; owed (below) |
-| Tablet, rotation, a catalogue of thousands, slow or failing artwork | as on iOS | not run |
+| Tablet and rotation (below, `walk-first-look.md` 7), a catalogue of thousands, slow or failing artwork | as on iOS | not run |
 | Failure scenarios (`POST /__fake/scenario`) | as in the macOS `failures-offline` plan | not run |
 
 **Where the launch stops.** Create, poll and end go to the server over HTTPS. The fake engine then
@@ -204,6 +204,24 @@ they went; none has on Android 9.
 | With `--fake-quasar`, open a server on another machine | its capability report names no codec, and the log says that none is claimed to it. Play may still be offered; do not press it |
 | Hold Back from a game's page (`adb shell input keyevent --longpress 4`), in the library and in a session | one page back, the session's menu opened once; the app is never left |
 | Volume keys, and volume or media keys of an on-screen keyboard that has them | the volume changes |
+
+### The first look
+
+Nothing of it has run on Android; the rules are tested on a host. The steps are in
+[`walk-first-look.md`](../../shells/photon/android/tests/walk-first-look.md), on Android 15 (a phone and a
+tablet) and again on Android 9 to 11, which take other calls.
+
+| Step | Expect |
+|---|---|
+| Install; the home screen, the app list, a themed home screen (walk 1.1 to 1.3) | Photon's icon in the launcher's shape, whole, and one the launcher tints |
+| Start, with the system light and dark (walk 1.4 to 1.7) | the dark launch screen, then the first frame on the same colour: no white and no home screen between |
+| The bars, the cutout and the home gesture, both ways up (walk 2.1 to 2.4) | the page runs under them, and nothing to read or press does |
+| Sign-in with the keyboard up (walk 2.5, 2.6) | the field and its button are above it |
+| A session (walk 3) | the whole display; a swipe from an edge shows the bars for a moment; the bars come back with the library |
+| Where taps, TalkBack's frames and the video land (walk 4) | on what is drawn |
+| Semibold and medium text (walk 5) | heavier than regular, on Android 15 as on Android 11 |
+| Font size, "Remove animations", "High contrast text", dark theme and "Display size" while the app runs (walk 6) | each is followed at once, the session goes on |
+| A phone and a tablet, both ways up (walk 7) | each its own layout, the same both ways |
 
 ### The build with NDK r29
 
