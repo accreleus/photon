@@ -102,7 +102,9 @@ jobs:
           cargo install cargo-about --locked --features cli --version "$CARGO_ABOUT_VERSION"
           bash packaging/flatpak/photon-flatpak.sh notices
       - name: Build the Flatpak
-        run: dbus-run-session -- bash packaging/flatpak/photon-flatpak.sh build
+        run: |
+          set -euo pipefail
+          dbus-run-session -- bash packaging/flatpak/photon-flatpak.sh build 2>&1 | tee "$RUNNER_TEMP/build.log"
       - name: The build has the recorded plugins and licences
         run: scripts/release/check-flatpak-runtime.sh "$PHOTON_FLATPAK_DIR/build/files"
       - name: What is in the package
@@ -152,3 +154,5 @@ jobs:
           dbus-run-session -- bash packaging/flatpak/photon-flatpak.sh runtime
       - name: The bundled media's source can be fetched as pinned
         run: bash packaging/flatpak/photon-flatpak.sh sources "$RUNNER_TEMP/source"
+      - name: The source notices are those of every file that was compiled
+        run: python3 scripts/release/gstreamer_linux_notices.py check "$RUNNER_TEMP/source" "$RUNNER_TEMP/build.log"

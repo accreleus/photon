@@ -1,7 +1,7 @@
 # package	version	SPDX license	source (archive, or git repository#tag)	SHA256, or git commit
 gstreamer	1.28.10	LGPL-2.0-or-later AND LGPL-2.1-or-later AND BSD-3-Clause AND MPL-2.0	https://gstreamer.freedesktop.org/src/gstreamer/gstreamer-1.28.10.tar.xz	041320e1889a998af84084546dbc4028d977727c4b9e247e67b6716dc0e597f8
-gst-plugins-base	1.28.10	LGPL-2.0-or-later AND LGPL-2.1-or-later AND MIT	https://gstreamer.freedesktop.org/src/gst-plugins-base/gst-plugins-base-1.28.10.tar.xz	b8794b37bf24ab961444a32e4584d80718ef46f6172b5894a1cff472703520ab
-gst-plugins-good	1.28.10	LGPL-2.0-or-later AND LGPL-2.1-or-later	https://gstreamer.freedesktop.org/src/gst-plugins-good/gst-plugins-good-1.28.10.tar.xz	1d5b4eadb355abebc73007431040802697331f50800b301369dcdbe1435ecd80
-libnice	0.1.24	LGPL-2.1-or-later OR MPL-1.1	https://libnice.freedesktop.org/releases/libnice-0.1.24.tar.gz	cfb5e8e778534f2f5b3c6f4958a1eb057c6b95c537c0f100817a537cf5d64fcc
+gst-plugins-base	1.28.10	LGPL-2.0-or-later AND LGPL-2.1-or-later AND MIT AND BSD-3-Clause	https://gstreamer.freedesktop.org/src/gst-plugins-base/gst-plugins-base-1.28.10.tar.xz	b8794b37bf24ab961444a32e4584d80718ef46f6172b5894a1cff472703520ab
+gst-plugins-good	1.28.10	LGPL-2.0-or-later AND LGPL-2.1-or-later AND BSD-3-Clause	https://gstreamer.freedesktop.org/src/gst-plugins-good/gst-plugins-good-1.28.10.tar.xz	1d5b4eadb355abebc73007431040802697331f50800b301369dcdbe1435ecd80
+libnice	0.1.24	(LGPL-2.1-or-later OR MPL-1.1) AND BSD-3-Clause	https://libnice.freedesktop.org/releases/libnice-0.1.24.tar.gz	cfb5e8e778534f2f5b3c6f4958a1eb057c6b95c537c0f100817a537cf5d64fcc
 gst-plugins-bad	1.28.10	LGPL-2.0-or-later AND LGPL-2.1-or-later AND MIT AND BSD-2-Clause AND BSD-3-Clause	https://gstreamer.freedesktop.org/src/gst-plugins-bad/gst-plugins-bad-1.28.10.tar.xz	d1f977b31a955f2e4056bf76e4140aedb6514dd4ac6cf827677053b6778b37ae
 gst-plugin-rtp	0.15.4	MPL-2.0	https://gitlab.freedesktop.org/gstreamer/gst-plugins-rs.git#gstreamer-1.28.10	d0857091eee3c8f8628e2769bee753c23b66f62c
