@@ -61,6 +61,7 @@ first).
 and libnice. `generate-gstreamer-sbom.sh`, `validate-gstreamer-compliance.sh`,
 `verify-gstreamer-release-toolchain.sh` and `test-gstreamer-compliance.sh` produce and check the
 licence-compliance record; `test-package-macos-layout.sh` checks a packaged app's layout.
+`test-gstreamer-sbom-licences.sh` tests `generate-gstreamer-sbom.sh`'s licence-file finder.
 
 **`lib/`: sourced by other scripts, not run directly**
 

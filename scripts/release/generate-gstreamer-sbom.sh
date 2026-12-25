@@ -9,6 +9,13 @@
 # comparator is ever revived and ships in a bundle.
 set -euo pipefail
 
+licence_texts() {
+    local prefix="$1"
+    find -L "$prefix" -maxdepth 5 -type f \( -iname 'COPYING*' -o -iname 'LICEN[CS]E*' \) | sort
+}
+
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
+
 if [[ $# -ne 1 ]]; then
     echo "usage: $0 <Photon.app>" >&2
     exit 2
@@ -97,7 +104,7 @@ while IFS=$'\t' read -r package expected license source_url source_sha256; do
         [[ -n "$license_file" ]] || continue
         cp "$license_file" "$NOTICE_DIR/${package//\//_}-$(basename "$license_file")"
         copied=$((copied + 1))
-    done < <(find -L "$prefix" -maxdepth 5 -type f \( -iname 'COPYING*' -o -iname 'LICENSE*' \) | sort)
+    done < <(licence_texts "$prefix")
     if [[ "$copied" -eq 0 && "$package" == glib ]]; then
         # Both are LGPL-2.1-or-later; Homebrew's GLib bottle omits a standalone copy.
         cp "$(brew --prefix gstreamer)/LICENSE" "$NOTICE_DIR/glib-LGPL-2.1.txt"
