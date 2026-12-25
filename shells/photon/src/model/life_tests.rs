@@ -1323,3 +1323,67 @@ fn end_summary_carries_presented_fps_next_to_decoded_fps() {
         "{figures:?}"
     );
 }
+
+/// A session that is still published after a sign-out can leave an end summary. A summary
+/// ends with its sign-in.
+#[test]
+fn a_summary_recorded_after_a_sign_out_ends_with_its_sign_in() {
+    let store = Store::new();
+    let (mut rig, runtime) = playing_home_rig(&store, session_state(1, PlaybackPhase::Playing));
+    rig.model.tick();
+    rig.clock.advance(Duration::from_secs(45));
+    rig.model.tick();
+    rig.model.sign_out();
+    assert!(rig.model.summary().is_none(), "the sign-out leaves none");
+    // Still published; then the game closes by itself.
+    rig.model.tick();
+    rig.clock.advance(Duration::from_secs(5));
+    rig.model.tick();
+    let mut ended = session_state(1, PlaybackPhase::Stopped);
+    ended.session_end_reason = Some(SessionEndReason::AppExited);
+    runtime.publish(ended);
+    rig.model.tick();
+    assert!(
+        rig.model.summary().is_some(),
+        "the case: a summary recorded after the sign-out"
+    );
+    // The next sign-in.
+    rig.model.email_changed("other@example.com");
+    rig.model.password_changed("made-up-password");
+    rig.model.sign_in();
+    assert!(
+        rig.model.summary().is_none(),
+        "a summary ends with its sign-in"
+    );
+}
+
+/// A reload's rejoin is for the account whose page played the session. The stored sign-in could
+/// not be restored and another account signs in on the page: the rejoin is not tried, and
+/// no card tells of it. The same account rejoins as before.
+#[test]
+fn a_reloads_rejoin_is_for_the_account_that_played_and_for_no_other() {
+    use crate::model::platform::Clock as _;
+    // The account `home_state` is signed in to, and another.
+    for (played_by, rejoined) in [(uuid::Uuid::nil(), 1), (uuid::Uuid::from_u128(7), 0)] {
+        let store = Store::new();
+        let mut signing_in = home_state(&NAMES);
+        signing_in.authentication = quasar_client_core::player::AuthenticationState::SigningIn;
+        let (mut rig, runtime) = playing_home_rig(&store, signing_in);
+        let left = rig.clock.unix_ms() - 2_000;
+        rig.model.resume_after_reload(
+            uuid::Uuid::from_u128(SESSION),
+            uuid::Uuid::from_u128(3),
+            left,
+        );
+        rig.model.rejoin_only_as(Some(played_by.to_string()));
+        rig.model.reset_loading();
+        rig.model.tick();
+        assert_eq!(reattached(&runtime), 0, "not before the sign-in lands");
+        runtime.publish(home_state(&NAMES));
+        rig.model.tick();
+        assert_eq!(reattached(&runtime), rejoined, "played by {played_by}");
+        rig.model.tick();
+        assert_eq!(reattached(&runtime), rejoined, "played by {played_by}");
+        assert!(!rig.model.failure_held(), "played by {played_by}");
+    }
+}

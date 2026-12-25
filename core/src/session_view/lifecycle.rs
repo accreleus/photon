@@ -1060,6 +1060,12 @@ impl Life {
         self.reload = Some((session_id, app_id, left_unix_ms));
     }
 
+    /// Forget a pending reload rejoin: the account that is signed in is not the one whose page
+    /// played that session.
+    pub fn forget_reload(&mut self) {
+        self.reload = None;
+    }
+
     /// Promote a pending reload rejoin into a returned suspended session once `signed_in`.
     pub fn follow_reload(&mut self, signed_in: bool) {
         if !signed_in {
