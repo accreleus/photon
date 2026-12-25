@@ -61,6 +61,7 @@ use std::sync::{
 use super::{AndroidKeyEvent, Bounds, DevicePixels, Pixels, Point, Size, TouchPoint};
 use crate::lifecycle::{active_state_changed, restore_taken_value};
 use crate::momentum::{MomentumScroller, VelocityTracker};
+use crate::text_input::{FieldEdit, field_edits};
 
 /// Lightweight, owned window handle for wgpu surface creation.
 /// Stores the raw ANativeWindow pointer and implements the traits
@@ -1452,10 +1453,51 @@ struct ImeJniCache {
 struct MainThreadInputHandler(Option<PlatformInputHandler>);
 
 // SAFETY: AndroidWindow invokes request-frame callbacks only on the native
-// GPUI main thread. Other threads can enqueue plain ImeEvent values but never
+// GPUI main thread. Other threads can queue plain edits in TEXT_INPUT but never
 // access this handler. This wrapper exists solely because AndroidWindow's
 // callback registry uses a Send bound for all callbacks.
 unsafe impl Send for MainThreadInputHandler {}
+
+fn apply_field_edit(handler: &mut PlatformInputHandler, edit: FieldEdit) {
+    match edit {
+        FieldEdit::Replace(range, text) => {
+            handler.replace_text_in_range(range, &text);
+            handler.unmark_text();
+        }
+        // No selection of its own: the field leaves the cursor after the text.
+        FieldEdit::Compose(range, text) => {
+            handler.replace_and_mark_text_in_range(range, &text, None);
+        }
+        FieldEdit::Unmark => handler.unmark_text(),
+        FieldEdit::Select(range) => select_in_field(handler, range),
+    }
+}
+
+/// Select `range`. A field has no call for that, but an edit leaves a selection:
+/// one that puts back the text that is there.
+fn select_in_field(handler: &mut PlatformInputHandler, range: std::ops::Range<usize>) {
+    if range.is_empty() {
+        handler.replace_text_in_range(Some(range), "");
+        return;
+    }
+    let mut adjusted = None;
+    let Some(text) = handler.text_for_range(range.clone(), &mut adjusted) else {
+        return;
+    };
+    let range = adjusted.unwrap_or(range);
+    // Fields differ in what the new selection counts from: the start of the
+    // field's text, or of the text put in.
+    for selected in [range.clone(), 0..range.len()] {
+        handler.replace_and_mark_text_in_range(Some(range.clone()), &text, Some(selected));
+        handler.unmark_text();
+        if handler
+            .selected_text_range(true)
+            .is_some_and(|selection| selection.range == range)
+        {
+            return;
+        }
+    }
+}
 
 /// The GPUI main (event-loop) thread, pinned by the first confined
 /// callback construction (all `PlatformWindow::on_*` registrations run
@@ -1660,7 +1702,6 @@ impl PlatformWindow for AndroidPlatformWindow {
 
     fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
         self.input_handler.lock().0 = Some(input_handler);
-        crate::android::jni::reset_ime_shadow();
     }
 
     fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {
@@ -1758,29 +1799,17 @@ impl PlatformWindow for AndroidPlatformWindow {
 
         self.window.on_request_frame(move || {
             {
-                let events = crate::drain_ime_events();
+                let events = crate::TEXT_INPUT.lock().take();
                 if !events.is_empty()
                     && let Some(handler) = input_handler.lock().0.as_mut()
                 {
                     for event in events {
-                        use crate::text_input::{FieldEdit, field_edit};
                         let marked = handler.marked_text_range();
                         let selection = handler
                             .selected_text_range(true)
                             .map(|selection| selection.range);
-                        match field_edit(event, marked, selection) {
-                            Some(FieldEdit::Replace(range, text)) => {
-                                handler.replace_text_in_range(range, &text);
-                                handler.unmark_text();
-                            }
-                            // No selection of its own: the field leaves the
-                            // cursor after the new text, and fields differ in
-                            // what such a selection is relative to.
-                            Some(FieldEdit::Compose(range, text)) => {
-                                handler.replace_and_mark_text_in_range(range, &text, None);
-                            }
-                            Some(FieldEdit::Unmark) => handler.unmark_text(),
-                            None => {}
+                        for edit in field_edits(event, marked, selection) {
+                            apply_field_edit(handler, edit);
                         }
                     }
                 }

@@ -70,6 +70,10 @@ pub fn show_keyboard() {
     show_keyboard_with_type(KeyboardType::Default);
 }
 
+/// Raise the software keyboard for the text field that has focus. Call it with
+/// every change of the focused field, also between two of one type, and when a
+/// tap moves the cursor within one: it starts a new input connection, and what
+/// was typed for the field before does not reach the new one.
 pub fn show_keyboard_with_type(keyboard_type: KeyboardType) {
     #[cfg(target_os = "android")]
     {
@@ -81,6 +85,7 @@ pub fn show_keyboard_with_type(keyboard_type: KeyboardType) {
     }
 }
 
+/// Dismiss the software keyboard: no text field has focus.
 pub fn hide_keyboard() {
     #[cfg(target_os = "android")]
     {
@@ -91,34 +96,16 @@ pub fn hide_keyboard() {
 #[cfg(target_os = "android")]
 use parking_lot::Mutex;
 use std::cell::RefCell;
-#[cfg(target_os = "android")]
-use std::collections::VecDeque;
-#[cfg(target_os = "android")]
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 type TextInputCallbackFn = Box<dyn FnMut(&str)>;
 
 pub static TEXT_INPUT_DIRTY: AtomicBool = AtomicBool::new(false);
 
+/// The input connection and its queue. The UI thread adds to it, GPUI's takes.
 #[cfg(target_os = "android")]
-static IME_EVENTS: LazyLock<Mutex<VecDeque<text_input::ImeEvent>>> =
-    LazyLock::new(|| Mutex::new(VecDeque::new()));
-
-#[cfg(target_os = "android")]
-pub(crate) fn enqueue_ime_event(event: text_input::ImeEvent) {
-    IME_EVENTS.lock().push_back(event);
-    TEXT_INPUT_DIRTY.store(true, Ordering::Release);
-}
-
-#[cfg(target_os = "android")]
-pub(crate) fn drain_ime_events() -> Vec<text_input::ImeEvent> {
-    let mut events = IME_EVENTS.lock();
-    if events.is_empty() {
-        return Vec::new();
-    }
-    events.drain(..).collect()
-}
+pub(crate) static TEXT_INPUT: Mutex<text_input::TextInput> =
+    Mutex::new(text_input::TextInput::new());
 
 thread_local! {
     static TEXT_INPUT_CALLBACK: RefCell<Option<TextInputCallbackFn>> = RefCell::new(None);
