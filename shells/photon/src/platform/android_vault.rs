@@ -71,6 +71,10 @@ pub enum Look<T> {
 /// `None` for "not stored", and makes a new key in place of whatever has the name, so a Keystore that
 /// is out for a moment must never come out as `None`. Where absence is no proof, the Keystore first
 /// has to work for a key of its own ([`prove_working`]), and the real one is then looked for again.
+///
+/// That narrows the gap and does not close it, and no public call can: the Keystore may fail between
+/// the probe and the second look, and Android 11 also says "absent" when it cannot read that one key's
+/// file while others work. Either would still be taken for "none".
 fn with_key<T>(
     keystore: &dyn Keystore,
     naming: &VaultNaming,

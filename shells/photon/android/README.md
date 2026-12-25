@@ -99,6 +99,8 @@ has the design and its limits.
 
 ### Checking the secret storage
 
+[`tests/walk-storage.md`](tests/walk-storage.md) is the whole check on an emulator, step by step. In short:
+
 The file format and the rules are tested on any machine: `cargo test --lib platform::android_vault`
 in `shells/photon`. The Keystore itself needs an emulator with the app installed:
 
