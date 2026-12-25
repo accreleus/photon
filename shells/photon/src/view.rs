@@ -265,6 +265,82 @@ pub fn install_palette_escape<V: ModelView>(window: &Window, cx: &mut Context<V>
     })
 }
 
+/// Whether something lies over `frame`'s page that has keys of its own.
+fn covered(frame: &crate::screens::Frame) -> bool {
+    use crate::screens::Page;
+    frame.palette.is_some()
+        || frame.account_menu
+        || frame.couch_leave
+        || match &frame.page {
+            Page::Game(game) => game.options_open,
+            Page::Account(account) => account.dialog.is_some(),
+            _ => false,
+        }
+}
+
+/// Keys on a host whose focus follows touch (#367): nothing has the focus there after a start, after
+/// a tap on an empty place, or once a tap has opened another page, and GPUI then sends a key to the
+/// window's root, where no context binds it. Install it once per window and keep the subscription on
+/// the view.
+///
+/// On the frame, with nothing over its page, Tab gives the lit navigation item the focus, and an arrow or
+/// a shortcut does the same and then goes on from there. On a form, Tab goes to its first control. Every
+/// other key stays unused: Return and Space have nothing to press, and Escape has its own rule
+/// ([`install_palette_escape`]). In a session the keys are the game's.
+#[must_use = "it lives as long as this subscription: keep it on the view"]
+pub fn install_keys_without_focus<V: ModelView>(
+    window: &Window,
+    cx: &mut Context<V>,
+) -> Subscription {
+    let target = window.window_handle();
+    let view = cx.weak_entity();
+    cx.intercept_keystrokes(move |event, window, cx| {
+        // No context: no control that is drawn has the focus. `window.focused` also answers with one
+        // that is gone.
+        if window.window_handle() != target || !window.context_stack().is_empty() {
+            return;
+        }
+        let (key, held) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
+        let shortcut = held.platform || held.control || held.alt;
+        let tab = key == "tab" && !shortcut;
+        let arrow = matches!(key, "up" | "down" | "left" | "right");
+        if !(tab || arrow || shortcut) || matches!(key, "escape" | "enter" | "space") {
+            return;
+        }
+        let Ok(screen) = view.update(cx, |view, _| view.model().screen()) else {
+            return;
+        };
+        match &screen {
+            Screen::Frame(frame) if !covered(frame) => {
+                let lit = crate::elements::nav_item(frame.route.destination());
+                let handle = gpui_ui_kit::Button::focus_handle_for(SharedString::from(lit), cx);
+                window.focus(&handle, cx);
+                // Not drawn: sent on, the key would come back here.
+                if window.context_stack().is_empty() {
+                    return;
+                }
+                cx.stop_propagation();
+                if !tab {
+                    // GPUI has chosen this dispatch's path already.
+                    let keystroke = event.keystroke.clone();
+                    window.defer(cx, move |window, cx| {
+                        window.dispatch_keystroke(keystroke, cx);
+                    });
+                }
+            }
+            Screen::Servers(_) | Screen::AddServer(_) | Screen::SignIn(_) if tab => {
+                cx.stop_propagation();
+                if held.shift {
+                    window.focus_prev(cx);
+                } else {
+                    window.focus_next(cx);
+                }
+            }
+            _ => {}
+        }
+    })
+}
+
 /// The screens' actions, each a call on `model`'s methods. Launch and End session hold the live
 /// runtime as it is now (`AppModel::runtime_actions`); the video region reports its layout
 /// through `AppModel::video_hook`, which a layout may call.

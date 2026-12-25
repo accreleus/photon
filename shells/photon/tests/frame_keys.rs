@@ -880,7 +880,7 @@ mod palette_rig {
     use photon::model::fixture::{FixtureRuntimes, TableReviewer};
     use photon::model::library::PaletteCommand;
     use photon::model::platform::{
-        Device, Host, Job, NoGameInput, Rect, SystemClock, VideoSurface,
+        Device, Host, Job, NoGameInput, Rect, RuntimeFactory, SystemClock, VideoSurface,
     };
     use photon::model::{AppModel, Lifecycle, Platform};
     use photon::view::{self, ModelView};
@@ -889,7 +889,7 @@ mod palette_rig {
     use quasar_client_core::timing::Duration;
     use std::any::Any;
 
-    const SERVER: &str = "https://quasar.example:8443";
+    pub const SERVER: &str = "https://quasar.example:8443";
 
     struct InlineHost;
     impl Host for InlineHost {
@@ -966,23 +966,28 @@ mod palette_rig {
         }
     }
 
+    /// The model's platform here, over `runtimes`.
+    pub fn platform(runtimes: Rc<dyn RuntimeFactory>) -> Platform {
+        Platform {
+            host: Rc::new(InlineHost),
+            clock: Arc::new(SystemClock),
+            runtimes,
+            reviewer: Arc::new(TableReviewer::default().offering(SERVER, 1)),
+            video: Rc::new(NoVideo),
+            input: Rc::new(NoGameInput),
+            device: Rc::new(Mac),
+            lifecycle: Lifecycle::MACOS,
+            dev_login: false,
+            artwork: None,
+            audio: Arc::new(photon::model::audio::FakeAudio::default()),
+            present: Default::default(),
+        }
+    }
+
     /// A model signed in to the fake server, on the frame.
     pub fn signed_in_model() -> AppModel {
         let mut model = AppModel::new(
-            Platform {
-                host: Rc::new(InlineHost),
-                clock: Arc::new(SystemClock),
-                runtimes: Rc::new(FixtureRuntimes),
-                reviewer: Arc::new(TableReviewer::default().offering(SERVER, 1)),
-                video: Rc::new(NoVideo),
-                input: Rc::new(NoGameInput),
-                device: Rc::new(Mac),
-                lifecycle: Lifecycle::MACOS,
-                dev_login: false,
-                artwork: None,
-                audio: Arc::new(photon::model::audio::FakeAudio::default()),
-                present: Default::default(),
-            },
+            platform(Rc::new(FixtureRuntimes)),
             Err(StoreError("no storage in this test".into())),
         );
         model.address_changed(SERVER);
@@ -2102,7 +2107,152 @@ fn account_picker_button_pin() {
     assert!(rig.seen.activated.borrow().is_empty());
 }
 
+/// A hardware keyboard on a phone or a tablet, where nothing has the focus until something is touched
+/// (#367): Tab shows the lit navigation item, an arrow and a shortcut go on from it, and Return, Space and
+/// a letter do nothing. What lies over the page keeps its keys, and a form's Tab finds its first control.
+fn keys_with_nothing_focused_start_at_the_lit_navigation_item() {
+    use palette_rig::{app, blur, draw, platform, press, signed_in_model, SERVER};
+    use photon::model::fixture::FixtureRuntimes;
+    use photon::model::library::PaletteCommand;
+    use photon::model::AppModel;
+    use photon::view::{self, ModelView};
+
+    struct Touched {
+        model: AppModel,
+        focus: Focus,
+        _keys: gpui::Subscription,
+    }
+    impl ModelView for Touched {
+        fn model(&mut self) -> &mut AppModel {
+            &mut self.model
+        }
+        fn focus(&self) -> Option<&Focus> {
+            Some(&self.focus)
+        }
+    }
+    impl Render for Touched {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            photon::theme::forget_placed();
+            let screen = Rc::new(self.model.screen());
+            let ui = Ui {
+                actions: view::actions(&self.model, &screen, cx),
+                focus: self.focus.clone(),
+                chrome: screens::Chrome::macos(),
+                form: self.model.form(),
+                ring: screens::Ring::none(),
+                art: Default::default(),
+                keyboard: self.model.keyboard_view(),
+            };
+            screens::render(&screen, &ui, cx)
+        }
+    }
+    let open = |cx: &mut HeadlessAppContext, model: AppModel| {
+        let slot: Rc<RefCell<Option<gpui::WeakEntity<Touched>>>> = Default::default();
+        let kept = Rc::clone(&slot);
+        let window: AnyWindowHandle = cx
+            .open_window(size(px(1120.0), px(700.0)), move |window, app: &mut App| {
+                let focus = Focus::new(app);
+                let view = app.new(|cx| Touched {
+                    _keys: view::install_keys_without_focus(window, cx),
+                    model,
+                    focus,
+                });
+                *kept.borrow_mut() = Some(view.downgrade());
+                view
+            })
+            .unwrap()
+            .into();
+        draw(cx, window);
+        blur(cx, window);
+        let view = slot.borrow().clone().unwrap();
+        (window, view)
+    };
+    let focused = |cx: &mut HeadlessAppContext, window, id: &'static str| {
+        cx.update_window(window, |_, window, app| {
+            Button::focus_handle_for(id, app).is_focused(window)
+        })
+        .unwrap()
+    };
+    let nothing = |cx: &mut HeadlessAppContext, window: AnyWindowHandle| {
+        cx.update_window(window, |_, window, app| window.focused(app).is_none())
+            .unwrap()
+    };
+
+    let mut cx = app();
+    let (window, view) = open(&mut cx, signed_in_model());
+    let home = elements::nav_item(photon::model::nav::Destination::Home);
+    for key in ["enter", "space", "f", "escape"] {
+        press(&mut cx, window, key);
+        assert!(nothing(&mut cx, window), "{key} does nothing");
+    }
+    assert!(press(&mut cx, window, "tab"), "the key is used");
+    assert!(focused(&mut cx, window, home), "Tab: the lit item");
+    press(&mut cx, window, "tab");
+    assert!(!focused(&mut cx, window, home), "and on from there");
+
+    let model = |cx: &mut HeadlessAppContext, act: &dyn Fn(&mut AppModel)| {
+        cx.update(|app| {
+            view.update(app, |view, cx| {
+                act(&mut view.model);
+                cx.notify();
+            })
+            .unwrap();
+        });
+        draw(cx, window);
+    };
+    blur(&mut cx, window);
+    press(&mut cx, window, "right");
+    let library = elements::nav_item(photon::model::nav::Destination::Library);
+    assert!(
+        focused(&mut cx, window, library),
+        "an arrow goes on from it"
+    );
+
+    // A shortcut: the palette opens. A tap in it takes its field's focus, and Tab stays out of the
+    // page behind it.
+    blur(&mut cx, window);
+    press(&mut cx, window, "cmd-k");
+    model(&mut cx, &|model| {
+        assert!(model.palette_open(), "a shortcut")
+    });
+    blur(&mut cx, window);
+    press(&mut cx, window, "tab");
+    assert!(nothing(&mut cx, window), "nothing behind the palette");
+    model(&mut cx, &|model| {
+        model.palette_command(PaletteCommand::Close)
+    });
+
+    // A tile that opened its game's page has gone with the page before, and is focused still.
+    model(&mut cx, &|model| assert!(model.navigate(Route::Library)));
+    let first = "photon-test.gone";
+    cx.update_window(window, |_, window, app| {
+        let handle = Button::focus_handle_for(first, app);
+        window.focus(&handle, app);
+    })
+    .unwrap();
+    draw(&mut cx, window);
+    press(&mut cx, window, "tab");
+    assert!(focused(&mut cx, window, library), "not from what is gone");
+
+    let mut form = AppModel::new(
+        platform(Rc::new(FixtureRuntimes)),
+        Err(quasar_client_core::storage::StoreError(
+            "no storage in this test".into(),
+        )),
+    );
+    form.address_changed(SERVER);
+    let (window, _view) = open(&mut cx, form);
+    press(&mut cx, window, "down");
+    assert!(nothing(&mut cx, window), "a form has no arrows");
+    press(&mut cx, window, "tab");
+    assert!(!nothing(&mut cx, window), "a form's first control");
+}
+
 const CASES: &[(&str, fn())] = &[
+    (
+        "keys_with_nothing_focused_start_at_the_lit_navigation_item",
+        keys_with_nothing_focused_start_at_the_lit_navigation_item,
+    ),
     (
         "escape_with_nothing_focused_closes_visible_palette_and_consumes_key",
         escape_with_nothing_focused_closes_visible_palette_and_consumes_key,

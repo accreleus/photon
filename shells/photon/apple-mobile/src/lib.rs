@@ -369,6 +369,8 @@ struct MobileView {
     _refresh: gpui::Task<()>,
     /// Escape with nothing focused closes a visible palette; drops with the view (issue #121).
     _palette_escape: gpui::Subscription,
+    /// Not on a TV, whose remote always has a focused control.
+    _keys_without_focus: Option<gpui::Subscription>,
 }
 
 impl ModelView for MobileView {
@@ -401,6 +403,8 @@ impl MobileView {
         screens::bind_keys(cx);
         // Escape with nothing focused closes a visible palette (`view::install_palette_escape`).
         let palette_escape = view::install_palette_escape(window, cx);
+        let keys_without_focus = (start.form != photon::device::Form::Tv)
+            .then(|| view::install_keys_without_focus(window, cx));
         // The accessibility settings the host pushed before creating the view; later changes
         // arrive as `Command::Accessibility`.
         cx.set_reduce_motion(platform::reduce_motion());
@@ -564,6 +568,7 @@ impl MobileView {
             _pump: pump,
             _refresh: refresh,
             _palette_escape: palette_escape,
+            _keys_without_focus: keys_without_focus,
         }
     }
 
