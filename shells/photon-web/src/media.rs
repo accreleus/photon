@@ -372,6 +372,9 @@ pub struct BrowserCandidate {
     /// The page's last cumulative media count for the video peer, for the `VideoPeerHeard`
     /// sample policy's `Playing` stall watchdog reads.
     media_count: Option<u64>,
+    /// An attach policy has not been told about yet (`CandidateEvent::AttachServed`): whether
+    /// it is served on new peer connections.
+    served: Option<bool>,
 }
 
 impl BrowserCandidate {
@@ -433,6 +436,7 @@ impl MediaCandidate for BrowserCandidate {
                 self.ladder.reset();
                 self.stall.reset();
                 self.media_count = None;
+                self.served = Some(true);
                 let attach = json!({
                     "gen": generation,
                     "url": url,
@@ -474,6 +478,8 @@ impl MediaCandidate for BrowserCandidate {
                     // New peer connections count from zero: the old peer's count is not theirs.
                     self.media_count = None;
                 }
+                // The page replaces its peer connections only when told to rebuild.
+                self.served = Some(rebuild);
                 let reattach = json!({
                     "gen": generation,
                     "url": socket_url(&signaling)?,
@@ -597,7 +603,13 @@ impl MediaCandidate for BrowserCandidate {
             (raw_events, raw_metrics, current)
         };
         let now = Instant::now();
-        let mut events = Vec::with_capacity(raw_events.len());
+        let mut events = Vec::with_capacity(raw_events.len() + 1);
+        // First, ahead of anything the page reported for it.
+        if let Some(new_peer_connections) = self.served.take() {
+            events.push(CandidateEvent::AttachServed {
+                new_peer_connections,
+            });
+        }
         let mut heard = false;
         for raw in raw_events {
             match raw {

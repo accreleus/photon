@@ -861,6 +861,14 @@ async fn drain_before_rebuild(
     }
 }
 
+/// Tell policy whether the attach just taken is served on new peer connections
+/// ([`CandidateEvent::AttachServed`]).
+fn report_attach_served(telemetry: &CandidateTelemetry, new_peer_connections: bool) {
+    telemetry.event(CandidateEvent::AttachServed {
+        new_peer_connections,
+    });
+}
+
 /// The code the outbound arm would report for the driver's queued close, taking everything
 /// queued; `None` when no close is queued.
 fn queued_driver_close(signal_rx: &mut mpsc::UnboundedReceiver<OutgoingSignal>) -> Option<u16> {
@@ -2260,6 +2268,9 @@ impl GstreamerCandidate {
         let observer = Arc::new(CandidateObserver::new(telemetry.clone()));
         observer.reattaching.store(reattach, Ordering::SeqCst);
         let shell_observer: Arc<dyn SessionObserver> = observer.clone();
+        // A new run: new peer connections. Said first, before anything this run reports, so
+        // policy stops taking what the replaced run still reports as evidence about this one.
+        report_attach_served(&telemetry, true);
         // Put the descriptor the engine is actually starting against into the record. It used to
         // be `1x1`/generation 1 placeholders (MED-12); an attach that follows a surface change
         // carries the updated size and generation, and the evidence should show which.
@@ -2424,6 +2435,9 @@ impl MediaCandidate for GstreamerCandidate {
                     })?;
                     attached.signaling = signaling;
                     attached.webtransport = None;
+                    // The WebTransport run is replaced like any other: what it still reports is
+                    // not the WebRTC run's.
+                    self.retire_run();
                     return self.start_attached(attached, true);
                 }
                 let mut attached = self.attached.clone().ok_or_else(|| {
@@ -2476,6 +2490,10 @@ impl MediaCandidate for GstreamerCandidate {
                 attached.signaling = signaling;
                 if replaced {
                     self.attached = Some(attached);
+                    // The same run on a replacement socket: the peer connections are kept.
+                    if let Some(observer) = &self.observer {
+                        report_attach_served(&observer.telemetry, false);
+                    }
                     return Ok(());
                 }
                 // A dead engine cannot receive commands. Changed server URLs on a path that needs
@@ -3512,6 +3530,44 @@ pub(crate) mod tests {
             observer.telemetry.event(event);
         }
         assert_eq!(progress_in(&output), progress_events());
+    }
+
+    /// #213 review, M1: the engine says whether an attach is served on new peer connections.
+    /// The report is not run progress, so a run that was just started reports it whatever was
+    /// retired before it; and it reaches policy ahead of the samples a replaced run queued.
+    #[test]
+    fn a_new_run_reports_new_peer_connections_and_a_kept_one_reports_them_kept() {
+        let served = |output: &Arc<Mutex<CandidateOutput>>| -> Vec<bool> {
+            output
+                .lock()
+                .unwrap()
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    CandidateEvent::AttachServed {
+                        new_peer_connections,
+                    } => Some(*new_peer_connections),
+                    _ => None,
+                })
+                .collect()
+        };
+        let (run, output) = observer_fixture();
+        report_attach_served(&run.telemetry, true);
+        assert_eq!(served(&output), vec![true]);
+        report_attach_served(&run.telemetry, false);
+        assert_eq!(served(&output), vec![true, false]);
+        assert!(!telemetry::is_run_progress(&CandidateEvent::AttachServed {
+            new_peer_connections: true
+        }));
+        assert!(!telemetry::is_run_scoped(&CandidateEvent::AttachServed {
+            new_peer_connections: true
+        }));
+        // A rebuild: the replaced run is retired, and its report is not fenced away, since the
+        // replacement shares the queue and policy must still learn of the new run.
+        run.telemetry.retire();
+        assert_eq!(served(&output), vec![true, false]);
+        report_attach_served(&run.telemetry, true);
+        assert_eq!(served(&output), vec![true, false, true]);
     }
 
     /// #172 review: `VideoPeerHeard` says the peer connection policy holds was heard. A run
