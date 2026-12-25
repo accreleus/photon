@@ -97,18 +97,22 @@ delta against the fork.
      `input/platform_edit.rs`). The keyboard input source there was before is selected again
      when the field is left (also after a visit in which no key was typed), at once when the
      window closes or the app quits, unless the person chose another one meanwhile
-     (`input_source_to_restore`).
+     (`input_source_to_restore`). Which source the system selected for the field is read a
+     turn of the run loop after it took focus and, if it had not switched by then, at the
+     first key (`forced_source_is_settled`).
 
    For every field: when the focused text input changes, the context discards its marked
    text, so a composition is not carried from one field into another (item 5 says when it is
    told, and what is taken until then); and before a key goes
    to the system's text input, GPUI draws if it is dirty (an event that changes nothing: a
    `ModifiersChanged` with the key event's own modifiers, for which `events.rs`'s
-   `read_modifiers` is now `pub(crate)`), so the key reaches the field that has focus now.
+   `read_modifiers` is now `pub(crate)`; `function` alone is the keystroke's, which leaves
+   it out for arrow and function keys: `modifiers_before_key`), so the key reaches the field
+   that has focus now.
 
    Tests: `secure_input::tests` (the guard's counting, with the two system calls behind a
-   trait; the source; the input source to select again; the two rules for the text input
-   context). One more test, ignored by default,
+   trait; the source; the input source to select again and when it is read; the modifiers
+   before a key; the two rules for the text input context). One more test, ignored by default,
    makes the real calls. `scripts/check/check-photon-secure-fields.sh` runs them. Meant for
    upstream; nothing has been filed.
 
