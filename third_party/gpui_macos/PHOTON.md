@@ -60,8 +60,10 @@ delta against the fork.
    while the input context holds marked text, or when the text input holds no marked text any
    more while it keeps focus, the context is told `discardMarkedText` a turn of the run loop
    later (not inside the draw, with no window lock held, never after the window closed, and
-   only while the window is key: otherwise when it is key again), and
-   `insertText:`/`setMarkedText:` are not taken until it has been told. What was composed stays
+   only while the window is key: otherwise when it is key again, `Composition::tells_now`), and
+   `insertText:`/`setMarkedText:` are not taken until it has been told. A change of focus
+   that leaves no composition behind tells the context nothing. When it is told, the text
+   input's own mark is cleared with it, so the next plain key is taken. What was composed stays
    in its field; a key outside a composition is always taken. The rule is plain `std` in
    `composition.rs`, with a table test (the crate is no member of the shell's workspace, so
    cargo does not test it from there: `rustc --edition 2024 --test
@@ -93,18 +95,27 @@ delta against the fork.
    - the view's text input context follows the same rules as an `NSSecureTextField`'s,
      `allowedInputSourceLocales` among them (Roman keyboard input sources), and two rules in
      `secure_input.rs` say what it is offered and answered (`input_method_gets_key_first`,
-     `answers_text`). A keyboard layout's dead keys compose in the field (the kit's
-     `input/platform_edit.rs`). The keyboard input source there was before is selected again
+     `answers_text`). What a keyboard layout itself marks is composed by the field (the kit's
+     `input/platform_edit.rs`). A dead key pressed without Option is typed as a plain
+     character and does not reach the text input yet; one pressed with Option before the next
+     frame may still be split from its letter (#380). The keyboard input source there was before is selected again
      when the field is left (also after a visit in which no key was typed), at once when the
      window closes or the app quits, unless the person chose another one meanwhile
-     (`input_source_to_restore`). Which source the system selected for the field is read a
+     (`input_source_to_restore`). It is asked for at once when the field is left or the window
+     stops being key. It is forgotten when it is read back as selected, and otherwise when it
+     was asked for in a key window (`restores_input_source`, `forgets_input_source`): whether
+     a window that is not key would be heard was not tried on a real keyboard. Back in the same field with the source
+     still remembered, a source the person chose meanwhile is the one there is before
+     (`keeps_remembered_source`). Which source the system selected for the field is read a
      turn of the run loop after it took focus and, if it had not switched by then, at the
      first key (`forced_source_is_settled`).
 
-   For every field: when the focused text input changes, the context discards its marked
-   text, so a composition is not carried from one field into another (item 5 says when it is
-   told, and what is taken until then); and before a key goes
-   to the system's text input, GPUI draws if it is dirty (an event that changes nothing: a
+   For every field: when what the context allows changes (a secure text field takes the
+   keyboard or gives it up), the context discards its marked text, in a key window, as for
+   a composition left behind (item 5); and before a key goes
+   to the system's text input, the context is told whatever it has still to be told
+   (`input_context_is_out_of_date`), so that what the key composes is composed under the
+   rules of the field it is typed in, and GPUI draws if it is dirty (an event that changes nothing: a
    `ModifiersChanged` with the key event's own modifiers, for which `events.rs`'s
    `read_modifiers` is now `pub(crate)`; `function` alone is the keystroke's, which leaves
    it out for arrow and function keys: `modifiers_before_key`), so the key reaches the field
