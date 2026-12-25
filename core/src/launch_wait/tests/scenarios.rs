@@ -4586,6 +4586,221 @@ fn leaving_webtransport_leaves_its_peers() {
     );
 }
 
+#[test]
+fn the_record_says_which_transport_until_the_first_attach() {
+    // Amendment 120: the `200` to a repeated `POST` carries the session as GET serves it, with
+    // no tokens and a `transport` that may still be provisional. The record read later says
+    // which one the launch wants.
+    let later = |state| Event::RecordWaiting {
+        record: webtransport(state),
+    };
+    let running = |record: Record| Event::RecordRunning { record };
+    let mut run = repeating(honoured());
+    run.ev(Event::LaunchCreated {
+        record: record(RecordState::Assigned),
+        signaling: None,
+        transport: None,
+    });
+    assert_eq!(
+        (run.kind(), run.launch.want()),
+        (StateKind::H, Transport::WebRtc)
+    );
+    assert_eq!(run.ev(later(RecordState::Starting)).rule, Rule::H1);
+    assert_eq!(run.launch.want(), Transport::WebTransport);
+    assert_eq!(
+        run.ev(running(webtransport(RecordState::Running))).rule,
+        Rule::H2
+    );
+    assert_eq!(minted(&run.tick().list), Some(TokenKind::Transport));
+    // On the `running` read alone, and the other way round.
+    let mut run = Run::launch();
+    run.created(record(RecordState::Assigned));
+    run.pass(60_000);
+    run.ev(running(webtransport(RecordState::Running)));
+    assert_eq!(minted(&run.tick().list), Some(TokenKind::Transport));
+    let mut run = Run::launch();
+    run.created(webtransport(RecordState::Assigned));
+    run.pass(60_000);
+    run.ev(running(record(RecordState::Running)));
+    assert_eq!(run.launch.want(), Transport::WebRtc);
+    assert_eq!(minted(&run.tick().list), Some(TokenKind::Signaling));
+
+    // Never for a rejoin: it attaches the WebRTC tail whatever the session's transport (D7).
+    let mut run = Run::rejoin();
+    run.ev(later(RecordState::Starting));
+    run.ev(running(webtransport(RecordState::Running)));
+    assert_eq!(run.launch.want(), Transport::WebRtc);
+    assert_eq!(minted(&run.tick().list), Some(TokenKind::Signaling));
+    // Not after the first attach: what the launch attached with stands.
+    let mut run = Run::reach(StateKind::A);
+    assert_eq!(run.send(EventKind::NotAssigned).rule, Rule::A8);
+    run.ev(later(RecordState::Starting));
+    run.ev(running(webtransport(RecordState::Running)));
+    assert_eq!(run.launch.want(), Transport::WebRtc);
+    // And not once WebTransport was left for good, before any attach: M.5, then a record
+    // that still says `webtransport`.
+    let mut run = Run::launch();
+    run.created(webtransport(RecordState::Assigned));
+    run.pass(60_000);
+    run.ev(running(webtransport(RecordState::Running)));
+    run.tick();
+    run.ev(Event::MintTransportUnavailable {
+        id: ID.to_owned(),
+        error: answer(409, "transport_unavailable"),
+    });
+    assert_eq!(run.launch.want(), Transport::WebRtc);
+    assert_eq!(run.ev(later(RecordState::Starting)).rule, Rule::M6);
+    run.ev(running(webtransport(RecordState::Running)));
+    assert_eq!(run.launch.want(), Transport::WebRtc);
+    assert_eq!(fallbacks(&run).len(), 1);
+}
+
+#[test]
+fn a_repeat_answered_200_follows_the_session_and_mints_its_own_tokens() {
+    // Amendment 120: same key, same body: `200` with the session and no `signaling`. Whichever
+    // of two overlapping requests gets the `201`, either answer is `LaunchCreated`.
+    let answered_200 = |run: &mut Run, state| {
+        run.ev(Event::LaunchCreated {
+            record: record(state),
+            signaling: None,
+            transport: None,
+        })
+    };
+    let mut run = repeating(honoured());
+    assert_eq!(
+        answered_200(&mut run, RecordState::Assigned).rule,
+        Rule::P0_1
+    );
+    assert_eq!(
+        (run.kind(), run.launch.origin(), run.launch.id()),
+        (StateKind::H, Origin::Launch, Some(ID))
+    );
+    run.pass(1_000);
+    run.running();
+    assert_eq!(run.kind(), StateKind::M, "no token came with the answer");
+    assert!(plays_from_here(&mut run));
+    assert!(run.releases().is_empty());
+    // It is this Press's session: Cancel releases it.
+    let mut run = repeating(honoured());
+    answered_200(&mut run, RecordState::Starting);
+    run.ev(Event::Cancel);
+    assert_eq!(run.releases(), [ID]);
+
+    // An error answered after the insert leaves a failed record bound to the key, and the
+    // repeat reads it: the server's end with Try again. The Press is dropped (its key names a
+    // session that failed; the driver makes a new one), and nothing is released.
+    for state in [
+        RecordState::Failed,
+        RecordState::Stopped,
+        RecordState::Stopping,
+    ] {
+        let mut run = repeating(honoured());
+        answered_200(&mut run, state);
+        let ended = run.ended();
+        assert_eq!(
+            (ended.outcome, ended.cause),
+            (Outcome::ServerEnd, Cause::ServerEnd)
+        );
+        assert_eq!(run.card().actions, [CardAction::TryAgain]);
+        assert!(ended.unconfirmed.is_none() && ended.abandoned.is_none());
+        assert!(run.releases().is_empty());
+    }
+    // The player had cancelled meanwhile: K.1 releases a live session and not an ended one.
+    let mut run = Run::launch_with(honoured());
+    run.ev(Event::Cancel);
+    assert_eq!(answered_200(&mut run, RecordState::Failed).rule, Rule::K1);
+    assert_eq!(run.ended().outcome, Outcome::UserCancel);
+    assert!(run.releases().is_empty(), "nothing to release");
+    let mut run = Run::launch_with(honoured());
+    run.ev(Event::Cancel);
+    answered_200(&mut run, RecordState::Assigned);
+    assert_eq!(run.releases(), [ID]);
+}
+
+#[test]
+fn a_reused_key_is_burned_and_the_press_is_not_kept() {
+    // Amendment 120: `409 idempotency_key_reused` says the key names a different launch. The
+    // launch ends with the server's refusal, and the Press is dropped with its key: kept, every
+    // later Play of that game would reconcile and then meet the same `409`.
+    let reused = || Event::LaunchFinal {
+        refusal: answer(409, KEY_REUSED),
+    };
+    let mut run = repeating(honoured());
+    assert_eq!(run.ev(reused()).rule, Rule::P0_3);
+    assert_eq!(run.ended().outcome, Outcome::Rejected);
+    assert_eq!(run.ended().answer, Some(answer(409, KEY_REUSED)));
+    assert!(run.ended().unconfirmed.is_none());
+    // Any other final refusal of the repeat keeps it: the first `POST` may have made a session.
+    let mut run = repeating(honoured());
+    run.ev(Event::LaunchFinal {
+        refusal: answer(403, "forbidden"),
+    });
+    assert_eq!(run.ended().unconfirmed, Some(honoured()));
+    // After a Cancel too: K does not look for a session under a key that names another launch.
+    let mut run = repeating(honoured());
+    run.ev(Event::Cancel);
+    assert_eq!(run.ev(reused()).rule, Rule::K3);
+    assert_eq!(run.ended().cause, Cause::UserCancel);
+    assert!(run.ended().unconfirmed.is_none());
+}
+
+#[test]
+fn a_guess_is_no_match_where_the_server_honours_the_key() {
+    // Amendment 120: the server echoes the key on the session, so this Press's session carries
+    // it. A listed session of the same game without it may be another device's: not adopted.
+    let guess = |state| Event::Found {
+        record: record(state),
+        exact: false,
+    };
+    let exact = |state| Event::Found {
+        record: record(state),
+        exact: true,
+    };
+    let mut run = Run::launch_with(honoured());
+    run.ev(Event::LaunchUnknown);
+    let done = run.ev(guess(RecordState::Running));
+    assert_eq!((done.rule, run.kind()), (Rule::P2_2, StateKind::P2));
+    assert_eq!(run.launch.id(), None);
+    // It counts as a list with no match: after 10 s and 3 of them the `POST` goes again, which
+    // is safe with this key.
+    run.ev(guess(RecordState::Running));
+    run.pass(RECONCILE_WINDOW_MS);
+    assert_eq!(run.ev(guess(RecordState::Running)).list, [Action::Post]);
+    // The session that carries the key is this Press's.
+    let mut run = Run::launch_with(honoured());
+    run.ev(Event::LaunchUnknown);
+    assert_eq!(run.ev(exact(RecordState::Assigned)).rule, Rule::P2_1);
+    assert_eq!(
+        (run.kind(), run.launch.origin()),
+        (StateKind::H, Origin::Launch)
+    );
+    // In K the same: a guess is not offered for End session, an exact match is released.
+    let mut run = Run::launch_with(honoured());
+    run.ev(Event::Cancel);
+    run.ev(Event::LaunchUnknown);
+    let done = run.ev(guess(RecordState::Running));
+    assert_eq!((done.rule, run.kind()), (Rule::K7, StateKind::K));
+    assert_eq!(run.ev(exact(RecordState::Running)).rule, Rule::K6);
+    assert_eq!(run.releases(), [ID]);
+    // Unless it has ended already: there is nothing left to release.
+    let mut run = Run::launch_with(honoured());
+    run.ev(Event::Cancel);
+    run.ev(Event::LaunchUnknown);
+    assert_eq!(run.ev(exact(RecordState::Failed)).rule, Rule::K6);
+    assert_eq!(run.ended().outcome, Outcome::UserCancel);
+    assert!(run.releases().is_empty() && run.ended().unconfirmed.is_none());
+    // Where the key is not honoured, or the Press sends none, a guess is all there is: adopted,
+    // never released by Cancel (G2, as before).
+    for press in [unhonoured(), press(false, true)] {
+        let mut run = Run::launch_with(press);
+        run.ev(Event::LaunchUnknown);
+        assert_eq!(run.ev(guess(RecordState::Assigned)).rule, Rule::P2_1);
+        assert_eq!(run.launch.origin(), Origin::Adopted);
+        run.ev(Event::Cancel);
+        assert!(run.releases().is_empty());
+    }
+}
+
 /// Every scenario above, and the probes: the structural tests run them on one thread to record
 /// what each rule was seen to do.
 pub(super) fn every_scenario() {
@@ -4594,6 +4809,10 @@ pub(super) fn every_scenario() {
     a_reads_silence_does_not_free_the_mint();
     a_guess_taken_leaves_no_press_beside_it();
     leaving_webtransport_leaves_its_peers();
+    the_record_says_which_transport_until_the_first_attach();
+    a_repeat_answered_200_follows_the_session_and_mints_its_own_tokens();
+    a_reused_key_is_burned_and_the_press_is_not_kept();
+    a_guess_is_no_match_where_the_server_honours_the_key();
     try_again_during_the_reaps_teardown_waits_out_home_in_use();
     before_a_launch_has_a_session_no_answer_about_one_is_its_own();
     a_card_never_offers_an_action_that_does_nothing();

@@ -186,8 +186,15 @@ impl Watch {
             (Some(_), None) => true,
             (None, _) => false,
         };
+        // And a guessed match is no match for a Press whose key the server honours.
+        let honoured = before
+            .press()
+            .is_some_and(|p| p.key.is_some() && p.key_honoured);
+        let guess = matches!(event, Event::Found { exact: false, .. }) && honoured;
         let kind = if (stale.is_some() || foreign) && from != StateKind::E {
             EventKind::Stale
+        } else if guess {
+            EventKind::NotFound
         } else {
             event.kind()
         };
@@ -230,11 +237,13 @@ impl Watch {
                 }
                 (Rule::K1, Event::LaunchCreated { record, .. }) => {
                     check!(record.id == released[0], "the POST's own answer");
+                    check!(!record.state.is_ended(), "no release of an ended session");
                 }
                 (Rule::K6, Event::Found { record, exact }) => {
                     let keyed = before.press().is_some_and(|p| p.key.is_some());
                     check!(*exact && keyed, "only an exact match by key");
                     check!(record.id == released[0], "the matched session");
+                    check!(!record.state.is_ended(), "no release of an ended session");
                 }
                 _ => check!(false, "a release from a rule that may not emit one"),
             }
