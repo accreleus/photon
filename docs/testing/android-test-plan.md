@@ -182,7 +182,7 @@ on Android 15 and then on Android 9.
 
 ## The vendored toolkit's unit tests
 
-The three files that need nothing of Android's run on any host
+The four files that need nothing of Android's run on any host
 ([`PHOTON.md`](../../third_party/gpui_android/PHOTON.md), "Checking it"). The rest of
 `third_party/gpui_android`'s tests build only for Android. From `shells/photon`, with an emulator
 running and `ANDROID_HOME` set:
