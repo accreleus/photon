@@ -3811,6 +3811,11 @@ impl Player {
         let answer = request(self.control.as_mut());
         let slept = self.ms_since(started).saturating_sub(REQUEST_CHARGE_MAX_MS);
         self.slept_in_request_ms = self.slept_in_request_ms.saturating_add(slept);
+        if slept > 0 {
+            // The request is still charged its own timeout, which is longer than a stall clock's
+            // whole bound: the peer nobody could hear while the machine slept is not silent.
+            self.stall_watch.unobserved();
+        }
         answer
     }
 
@@ -5452,7 +5457,8 @@ impl Player {
     ///   the process was suspended. Charged, one refused mint after a ten-minute sleep failed
     ///   the session with its `DELETE`.
     /// - **A sleep inside a request** looks like a slow request. Each is charged at most what it
-    ///   can take by its own timeout ([`REQUEST_CHARGE_MAX_MS`]); the rest is not charged.
+    ///   can take by its own timeout ([`REQUEST_CHARGE_MAX_MS`]); the rest is not charged, and
+    ///   the stall clocks start over ([`Self::timed`]).
     fn observe_gap(&mut self, now_monotonic_ms: u64) {
         let own = std::mem::take(&mut self.own_time_ms);
         let Some(last) = self.last_heartbeat_ms.replace(now_monotonic_ms) else {
@@ -5875,8 +5881,7 @@ impl Player {
             return;
         };
         match self
-            .control
-            .report_clock_offset(session_id, offset_ms, uncertainty_ms)
+            .timed(|control| control.report_clock_offset(session_id, offset_ms, uncertainty_ms))
         {
             Ok(()) => self
                 .clock_post_gate
@@ -6633,14 +6638,14 @@ impl Player {
                 ),
             );
         }
-        self.recovery.park(self.now_monotonic_ms);
+        self.recovery.park(self.policy_now_ms());
     }
 
     /// Start a parked re-attach again: something says it may work now (`why`). Once with a bound
     /// of its own, and after that one attempt a minute for as long as something says so
     /// ([`recovery_budget::RecoveryBudget::unpark`]).
     fn unpark_stall_reattach(&mut self, why: &str) {
-        if !self.recovery.unpark(self.now_monotonic_ms) {
+        if !self.recovery.unpark(self.policy_now_ms()) {
             return;
         }
         self.diagnostics
@@ -7792,7 +7797,7 @@ impl Player {
         // from here, and a parked session that late events kept bringing here counted an
         // attempt for each of them (212 in an hour, #213 gate 3).
         if let Budget::Rung { ends_at_ms } = budget {
-            if now >= ends_at_ms {
+            if !self.recovery.take_rung_attempt(now, ends_at_ms) {
                 return self.park_stall_reattach();
             }
         }

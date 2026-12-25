@@ -20380,13 +20380,45 @@ mod stall_clocks {
         let later = mints(&rig) - asked;
         assert!((8..=10).contains(&later), "ten minutes, {later} mints");
         assert_eq!(modes(&rig), vec![]);
+        // The same with requests that take any time at all: a bound of one millisecond stood
+        // for "one attempt", and the poll of the same heartbeat had used it up.
+        for takes in [1u64, 5, 700, 10_000] {
+            let asked = mints(&rig);
+            slow_requests(&armed, takes);
+            let from = clock_ms();
+            let mut at = from;
+            while at < from + 600_000 {
+                let last = at;
+                at = after_slow(at);
+                armed.lock().unwrap().mint = Some(agent_not_connected());
+                set_clock(at);
+                // The picture moved all through the last heartbeat, however long it took.
+                for shown in (last + 250..=at).step_by(250) {
+                    feed(&rig, Feed::Frames, shown);
+                }
+                rig.tick(at);
+                invariants(&rig, at);
+            }
+            let later = mints(&rig) - asked;
+            assert!(
+                (5..=10).contains(&later),
+                "requests of {takes}: ten minutes, {later} mints"
+            );
+            armed.lock().unwrap().on_request = None;
+            armed.lock().unwrap().mint = None;
+        }
+        let now = clock_ms();
         // Not while the picture is still: nothing says the re-attach may work.
         let asked = mints(&rig);
-        run_refused(&mut rig, &armed, 900_000, 1_500_000, Feed::Heard);
+        run_refused(&mut rig, &armed, now, now + 600_000, Feed::Heard);
         assert!(mints(&rig) <= asked + 1, "nothing asks for it");
-        let at = run_until(&mut rig, 1_500_000, 1_565_000, Feed::Frames, |rig| {
-            modes(rig).len() == 1
-        });
+        let at = run_until(
+            &mut rig,
+            now + 600_000,
+            now + 665_000,
+            Feed::Frames,
+            |rig| modes(rig).len() == 1,
+        );
         rig.media.emit([KEPT, CandidateEvent::SignalingOpened]);
         beat(&mut rig, at + BEAT_MS, Feed::Frames);
         assert_eq!(rig.phase(), PlaybackPhase::Playing);
@@ -21545,6 +21577,34 @@ mod stall_clocks {
                 "{takes}: left Playing after {took}"
             );
         }
+    }
+
+    /// A sleep inside the session read, on a session that plays. The read is charged its own
+    /// timeout, 30 s, which is over the 20 s bound of the `Playing` clock: the peer was not
+    /// silent for them, the machine was asleep. The clock starts over, and a peer that stays
+    /// silent after the wake is still noticed.
+    #[test]
+    fn a_sleep_inside_the_session_read_is_not_a_silent_peer() {
+        let control = running_control();
+        let armed = control.armed.clone();
+        let mut rig = rig_on(control);
+        rig.play();
+        run(&mut rig, 1_000, 10_000, Feed::Heard);
+        slow_requests(&armed, 600_000);
+        raw_tick(&mut rig, 10_500, Feed::Silent);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing, "the waking heartbeat");
+        armed.lock().unwrap().on_request = None;
+        let woke = clock_ms();
+        assert_eq!(woke, 610_500);
+        run(&mut rig, woke, woke + STALL_MS - BEAT_MS, Feed::Silent);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing);
+        run(
+            &mut rig,
+            woke + STALL_MS - BEAT_MS,
+            woke + STALL_MS + 2_000,
+            Feed::Silent,
+        );
+        assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
     }
 
     /// The picture that starts a parked re-attach again is on the peers it was to replace: it
