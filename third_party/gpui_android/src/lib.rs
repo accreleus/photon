@@ -10,6 +10,7 @@ pub mod event_stages;
 pub mod momentum;
 pub mod packages;
 pub mod platform_view;
+pub mod raw_input;
 pub mod text_input;
 
 pub use text_input::KeyboardType;

@@ -267,6 +267,20 @@ pub fn decode_motion_slot(kind: MotionKind, pointer_index: usize, slot: usize) -
     }
 }
 
+/// `MotionEvent.FLAG_CANCELED`: Android 13's word, on one finger's lift, that
+/// the contact was never meant (a palm, a system gesture).
+pub const MOTION_FLAG_CANCELED: u32 = 0x20;
+
+/// `action` as the contact ends: a lift Android calls cancelled is a cancel,
+/// or it would tap what the palm rested on.
+pub fn lifted_or_cancelled(action: u32, flags: u32) -> u32 {
+    if action == TOUCH_ACTION_UP && flags & MOTION_FLAG_CANCELED != 0 {
+        TOUCH_ACTION_CANCEL
+    } else {
+        action
+    }
+}
+
 /// Key-event direction, independent of the NDK input types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyDirection {
@@ -464,6 +478,18 @@ mod tests {
         assert_eq!(decode_motion_slot(MotionKind::PointerUp, 2, 0), None);
         // Hover/scroll/button actions are skipped.
         assert_eq!(decode_motion_slot(MotionKind::Other, 0, 0), None);
+    }
+
+    #[test]
+    fn a_cancelled_lift_is_a_cancel() {
+        assert_eq!(
+            lifted_or_cancelled(TOUCH_ACTION_UP, 0x20),
+            TOUCH_ACTION_CANCEL
+        );
+        assert_eq!(lifted_or_cancelled(TOUCH_ACTION_UP, 0x1), TOUCH_ACTION_UP);
+        for action in [TOUCH_ACTION_DOWN, TOUCH_ACTION_MOVE, TOUCH_ACTION_CANCEL] {
+            assert_eq!(lifted_or_cancelled(action, 0x20), action);
+        }
     }
 
     #[test]

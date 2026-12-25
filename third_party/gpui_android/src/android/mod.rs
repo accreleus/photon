@@ -225,6 +225,18 @@ pub struct AndroidKeyEvent {
     pub unicode_char: u32,
 }
 
+/// One step of a mouse whose cursor shows, for GPUI (`raw_input::Mouse`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AndroidMouseEvent {
+    pub step: crate::raw_input::MouseStep,
+    /// Where the cursor is, physical pixels.
+    pub position: (f32, f32),
+    /// The buttons it holds after the step (`MotionEvent.BUTTON_*`).
+    pub buttons: u32,
+    /// Modifier bitmask (`META_SHIFT_ON`, `META_CTRL_ON`, …).
+    pub meta_state: i32,
+}
+
 /// The input tool that produced an Android motion contact.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TouchTool {
