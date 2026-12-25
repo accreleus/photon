@@ -2189,6 +2189,11 @@ fn keys_with_nothing_focused_start_at_the_lit_navigation_item() {
     };
 
     let mut cx = app();
+    // The first input there is.
+    let (window, _view) = open(&mut cx, signed_in_model());
+    press(&mut cx, window, "cmd-k");
+    assert!(focused(&mut cx, window, elements::PALETTE_SEARCH));
+
     let (window, view) = open(&mut cx, signed_in_model());
     let home = elements::nav_item(photon::model::nav::Destination::Home);
     for key in [
@@ -2206,6 +2211,11 @@ fn keys_with_nothing_focused_start_at_the_lit_navigation_item() {
     ] {
         assert!(!press(&mut cx, window, key), "{key} is not used");
         assert!(nothing(&mut cx, window), "{key} does nothing");
+    }
+    // Bound with no context, so they need no focus.
+    for key in ["cmd-q", "ctrl-cmd-c", "ctrl-cmd-f"] {
+        press(&mut cx, window, key);
+        assert!(nothing(&mut cx, window), "{key} moves no focus");
     }
     // Space as the mobile platforms name it.
     cx.update_window(window, |_, window, app| {
