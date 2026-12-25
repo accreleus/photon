@@ -84,7 +84,7 @@ static CONFIG_CHANGED_PENDING: AtomicBool = AtomicBool::new(false);
 use android_activity::{AndroidApp, MainEvent, PollEvent};
 
 use super::platform::{AndroidPlatform, SharedPlatform};
-use crate::text_input::{Outcome, Query, Request, key_request};
+use crate::text_input::{Key, Outcome, Query, Request, key_request};
 
 use jni::JavaVM;
 use jni::objects::{Global, JObject, JString, JValue};
@@ -1568,6 +1568,25 @@ pub fn hide_keyboard_android() {
     }
 }
 
+/// Have the input method open another connection to the same field, with the
+/// keyboard as it is.
+pub(crate) fn restart_text_input() {
+    let result = with_env(|env| {
+        let activity = activity(env)?;
+        env.call_method(
+            &activity,
+            jni::jni_str!("gpuiRestartInput"),
+            jni::jni_sig!("()V"),
+            &[],
+        )
+        .e()?;
+        Ok(())
+    });
+    if let Err(error) = result {
+        log::warn!("gpuiRestartInput failed: {error}");
+    }
+}
+
 pub fn notify_accessibility_changed() {
     let result = with_env(|env| {
         let activity = activity(env)?;
@@ -1662,7 +1681,8 @@ fn request_text(connection: i64, request: Request) -> u8 {
     u8::from(outcome != Outcome::Refused)
 }
 
-fn wake_for_text() {
+/// Ask for a frame, which delivers what is queued.
+pub(crate) fn wake_for_text() {
     crate::TEXT_INPUT_DIRTY.store(true, Ordering::Release);
     if let Some(platform) = PLATFORM.get() {
         platform
@@ -1846,28 +1866,27 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSetSelection(
     request_text(connection, Request::Select { start, end })
 }
 
-/// Whether a key sent through the connection is an edit (`nativeTextKey`).
+/// `InputConnection.sendKeyEvent`, for a press or a release. `unicode` is the
+/// character the key types, if any.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeIsTextKey(
-    _env: *mut std::ffi::c_void,
-    _class: *mut std::ffi::c_void,
-    key_code: i32,
-    unicode: i32,
-    shortcut: u8,
-) -> u8 {
-    u8::from(key_request(key_code, unicode, shortcut != 0).is_some())
-}
-
-/// A key press sent through the connection.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeTextKey(
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSendKey(
     _env: *mut std::ffi::c_void,
     _class: *mut std::ffi::c_void,
     connection: i64,
     key_code: i32,
+    down: u8,
+    meta: i32,
     unicode: i32,
 ) -> u8 {
-    key_request(key_code, unicode, false).map_or(0, |request| request_text(connection, request))
+    let key = Key {
+        code: key_code,
+        down: down != 0,
+        meta,
+    };
+    match key_request(key, unicode) {
+        Some(request) => request_text(connection, request),
+        None => u8::from(crate::TEXT_INPUT.lock().is_open(connection)),
+    }
 }
 
 /// `InputConnection.getTextBeforeCursor`; null from a connection that is not

@@ -5,8 +5,8 @@
 //!
 //! An edit goes: `InputConnection` (Java, UI thread) → [`Request`] →
 //! [`TextInput`], which keeps the input method's view of the text and queues an
-//! [`ImeEvent`] → GPUI's thread takes the queue at its next frame →
-//! [`field_edits`] → the field. All positions are UTF-16.
+//! [`ImeEvent`] → [`deliver`], on GPUI's thread, before anything else reaches
+//! the window → [`field_edits`] → the field. All positions are UTF-16.
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -151,18 +151,28 @@ pub enum Request {
     DeleteKey {
         forward: bool,
     },
+    /// A key that is no edit: Enter, an arrow, a shortcut.
+    Key(Key),
 }
 
-/// What a key event sent through an `InputConnection` means to a text field, or
-/// nothing when it is a key like any other (Enter, the arrows, a shortcut).
-/// Edits take one route, in the order they were made.
-pub fn key_request(key_code: i32, unicode: i32, shortcut: bool) -> Option<Request> {
+/// A key pressed or let go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Key {
+    pub code: i32,
+    pub down: bool,
+    /// `KeyEvent.getMetaState()`.
+    pub meta: i32,
+}
+
+/// What a key event sent through an `InputConnection` is to a text field.
+/// `unicode` is the character it types. Nothing for the release of a key whose
+/// press was an edit.
+pub fn key_request(key: Key, unicode: i32) -> Option<Request> {
     const KEYCODE_DEL: i32 = 67;
     const KEYCODE_FORWARD_DEL: i32 = 112;
-    if shortcut {
-        return None;
-    }
-    match key_code {
+    const META_ALT_CTRL_META: i32 = 0x02 | 0x1000 | 0x1_0000;
+    let edit = match key.code {
+        _ if key.meta & META_ALT_CTRL_META != 0 => None,
         KEYCODE_DEL => Some(Request::DeleteKey { forward: false }),
         KEYCODE_FORWARD_DEL => Some(Request::DeleteKey { forward: true }),
         // A dead key's accent has the sign bit set, and is no character.
@@ -174,6 +184,10 @@ pub fn key_request(key_code: i32, unicode: i32, shortcut: bool) -> Option<Reques
                 text: character.to_string(),
                 cursor: 1,
             }),
+    };
+    match edit {
+        Some(edit) => key.down.then_some(edit),
+        None => Some(Request::Key(key)),
     }
 }
 
@@ -225,6 +239,9 @@ pub enum Place {
     /// Over the composing text; the range is for a field that has none marked.
     Composing(Near),
     Near(Near),
+    /// Over the field's composing text, or over its selection when it has none:
+    /// from an input method whose positions no longer hold.
+    Loose,
 }
 
 /// An edit on its way to the field. Not `Debug`: it holds what was typed.
@@ -252,6 +269,15 @@ pub enum ImeEvent {
         forward: bool,
         units: usize,
     },
+    Key(Key),
+}
+
+/// What of a field shows that something other than the input method changed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldState {
+    /// A hash of the text.
+    pub text: u64,
+    pub selection: Option<Range<usize>>,
 }
 
 /// What became of a request.
@@ -272,75 +298,230 @@ pub enum Outcome {
 /// The view starts empty, whatever the field holds, and follows the input
 /// method's own edits. A password field's view is made of stand-ins only.
 ///
-/// Connections are numbered. A change of field, a hidden keyboard and a paused
-/// activity end the open one and drop what it had queued, so an edit reaches the
-/// field it was made in or none.
-pub struct TextInput {
+/// Connections are numbered, and an edit is queued with the number of its
+/// connection. `F` is GPUI's identity of a field: an edit is delivered to the
+/// field its connection was opened for, or not at all.
+///
+/// The view is only good for as long as nothing else changes the field. When
+/// something does, the open connection goes on *blind*, without a view and with
+/// no edit by position, until the input method has opened another.
+pub struct TextInput<F> {
     keyboard: Option<KeyboardType>,
     opened: i64,
     live: bool,
+    blind: bool,
     view: Vec<u16>,
     selection: Range<usize>,
     composing: Option<Range<usize>>,
-    queue: VecDeque<ImeEvent>,
+    /// The field may hold composing text of a view that is gone.
+    unfinished: bool,
+    queue: VecDeque<(i64, ImeEvent)>,
+    /// The field being edited and how it was left, once it has been drawn.
+    field: Option<F>,
+    state: Option<FieldState>,
+    changing: Option<Changing>,
+    /// A key was pressed: what follows waits for what the key does to be drawn.
+    held: bool,
+    restart: bool,
 }
 
-impl Default for TextInput {
+/// A field was given focus and has not been drawn, so which it is is not known.
+#[derive(Clone, Copy)]
+struct Changing {
+    /// Connections up to this one were to the field drawn last.
+    drawn: i64,
+    /// Those after that and up to this one were to a field never drawn.
+    passed: i64,
+}
+
+impl<F: Copy + PartialEq> Default for TextInput<F> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl TextInput {
+impl<F> TextInput<F> {
     pub const fn new() -> Self {
         TextInput {
             keyboard: None,
             opened: 0,
             live: false,
+            blind: false,
             view: Vec::new(),
             selection: 0..0,
             composing: None,
+            unfinished: false,
             queue: VecDeque::new(),
+            field: None,
+            state: None,
+            changing: None,
+            held: false,
+            restart: false,
         }
     }
+}
 
+impl<F: Copy + PartialEq> TextInput<F> {
     /// Another field has focus, or the same one with its cursor elsewhere; or,
-    /// with `None`, no field has.
+    /// with `None`, no field has. Which it is shows when it is drawn
+    /// ([`TextInput::drawn`]); no edit is delivered before that.
     pub fn focus(&mut self, keyboard: Option<KeyboardType>) {
         self.keyboard = keyboard;
-        self.end();
+        self.go_blind();
+        if keyboard.is_none() {
+            self.live = false;
+            self.unfinished = false;
+            self.queue.clear();
+            self.field = None;
+            self.state = None;
+            self.changing = None;
+            self.held = false;
+            self.restart = false;
+            return;
+        }
+        let drawn = self.changing.map_or(self.opened, |changing| changing.drawn);
+        self.queue.retain(|(connection, _)| *connection <= drawn);
+        self.changing = Some(Changing {
+            drawn,
+            passed: self.opened,
+        });
     }
 
-    /// The activity is leaving the foreground. The field keeps focus, and gets a
-    /// new connection when the activity is back.
+    /// The activity is leaving the foreground, and takes no more edits. The
+    /// field keeps focus and what was typed in it, and gets a new connection
+    /// when the activity is back.
     pub fn suspend(&mut self) {
-        self.end();
+        self.go_blind();
+        self.live = false;
     }
 
-    fn end(&mut self) {
-        self.live = false;
-        self.queue.clear();
+    fn go_blind(&mut self) {
+        self.blind = true;
         self.clear_view();
     }
 
     fn clear_view(&mut self) {
         self.view.clear();
         self.selection = 0..0;
-        self.composing = None;
+        self.unfinished |= self.composing.take().is_some();
     }
 
     /// Open a connection to the focused field, in place of the one before.
     /// Nothing without a field.
     pub fn open(&mut self) -> Option<i64> {
         self.keyboard?;
-        // The same field: what was typed before this stays typed.
-        if self.composing.is_some() {
-            self.queue.push_back(ImeEvent::FinishComposing);
-        }
         self.clear_view();
+        // The same field, for all this knows: what was typed stays typed.
+        if std::mem::take(&mut self.unfinished) {
+            self.push(ImeEvent::FinishComposing);
+        }
         self.opened += 1;
         self.live = true;
+        self.blind = false;
+        self.restart = false;
         Some(self.opened)
+    }
+
+    fn push(&mut self, event: ImeEvent) {
+        self.queue.push_back((self.opened, event));
+    }
+
+    /// Whether anything is queued.
+    pub fn is_waiting(&self) -> bool {
+        !self.queue.is_empty()
+    }
+
+    /// Whether a text field has focus.
+    pub fn has_field(&self) -> bool {
+        self.keyboard.is_some()
+    }
+
+    /// The edits for `field`, which is as `state` says, oldest first and up to
+    /// the first key.
+    pub fn take(&mut self, field: F, state: FieldState) -> Vec<ImeEvent> {
+        if self.changing.is_some() || self.held {
+            return Vec::new();
+        }
+        if self.field != Some(field) {
+            self.queue.clear();
+            return Vec::new();
+        }
+        self.notice(state);
+        let mut events = Vec::new();
+        while let Some((_, event)) = self.queue.pop_front() {
+            let key = match &event {
+                ImeEvent::Key(key) => Some(*key),
+                _ => None,
+            };
+            events.push(event);
+            if let Some(key) = key {
+                self.held = key.down;
+                break;
+            }
+        }
+        events
+    }
+
+    /// The edits taken last left the field like this.
+    pub fn applied(&mut self, state: FieldState) {
+        self.state = Some(state);
+    }
+
+    /// A frame was drawn, with this field in it. Returns whether the input
+    /// method has to open another connection.
+    pub fn drawn(&mut self, field: Option<(F, FieldState)>) -> bool {
+        self.held = false;
+        if let Some((field, state)) = field
+            && self.keyboard.is_some()
+        {
+            if let Some(changing) = self.changing.take() {
+                self.changed(changing, self.field == Some(field));
+                self.field = Some(field);
+                self.state = Some(state);
+            } else if self.field == Some(field) {
+                self.notice(state);
+            }
+        }
+        std::mem::take(&mut self.restart)
+    }
+
+    /// The field given focus was drawn, and is the `same` as before or another.
+    fn changed(&mut self, changing: Changing, same: bool) {
+        let Changing { drawn, passed } = changing;
+        self.queue
+            .retain(|(connection, _)| *connection > passed || (same && *connection <= drawn));
+        if self.opened == passed && !(same && passed == drawn) {
+            // The open connection is to a field that has lost focus.
+            self.live = false;
+        }
+    }
+
+    /// The field is as `state` says. When the input method's edits did not leave
+    /// it so, its positions hold no longer.
+    fn notice(&mut self, state: FieldState) {
+        if self.state.as_ref() == Some(&state) {
+            return;
+        }
+        self.state = Some(state);
+        self.queue.retain_mut(|(_, event)| match event {
+            ImeEvent::Select(_)
+            | ImeEvent::Insert {
+                place: Place::Near(_),
+                ..
+            } => false,
+            ImeEvent::Insert {
+                place: place @ Place::Composing(_),
+                ..
+            } => {
+                *place = Place::Loose;
+                true
+            }
+            _ => true,
+        });
+        if self.live && !self.blind {
+            self.go_blind();
+            self.restart = true;
+        }
     }
 
     /// What `EditorInfo` says of the focused field, if there is one.
@@ -348,13 +529,9 @@ impl TextInput {
         self.keyboard.map(editor_options)
     }
 
-    fn is_open(&self, connection: i64) -> bool {
+    /// Whether requests from `connection` are taken.
+    pub fn is_open(&self, connection: i64) -> bool {
         self.live && connection == self.opened
-    }
-
-    /// The edits for the field, oldest first.
-    pub fn take(&mut self) -> Vec<ImeEvent> {
-        self.queue.drain(..).collect()
     }
 
     /// The selection's start and end, for the open connection.
@@ -393,6 +570,66 @@ impl TextInput {
             return Outcome::Refused;
         }
         let queued = self.queue.len();
+        if self.blind {
+            self.request_blind(request);
+        } else {
+            self.request_seeing(request);
+        }
+        if self.queue.len() > queued {
+            Outcome::Queued
+        } else {
+            Outcome::Unchanged
+        }
+    }
+
+    /// A request from an input method whose positions no longer hold: what it
+    /// types and deletes is for where the cursor is.
+    fn request_blind(&mut self, request: Request) {
+        let event = match request {
+            Request::Commit { text, .. } => {
+                self.unfinished = false;
+                ImeEvent::Insert {
+                    place: Place::Loose,
+                    text,
+                    composing: false,
+                }
+            }
+            Request::Compose { text, .. } => {
+                let composing = !text.is_empty();
+                self.unfinished = composing;
+                ImeEvent::Insert {
+                    place: Place::Loose,
+                    text,
+                    composing,
+                }
+            }
+            Request::FinishComposing => {
+                self.unfinished = false;
+                ImeEvent::FinishComposing
+            }
+            Request::Delete { before, after } | Request::DeleteCodePoints { before, after } => {
+                let units = |asked: i32| usize::try_from(asked).unwrap_or(0);
+                let (before, after) = (units(before), units(after));
+                if before == 0 && after == 0 {
+                    return;
+                }
+                ImeEvent::DeleteAround {
+                    before,
+                    left: 0,
+                    right: 0,
+                    after,
+                }
+            }
+            Request::DeleteKey { forward } => ImeEvent::DeleteKey { forward, units: 1 },
+            Request::Key(key) => ImeEvent::Key(key),
+            Request::ComposeRegion { .. } | Request::Replace { .. } | Request::Select { .. } => {
+                return;
+            }
+        };
+        self.push(event);
+    }
+
+    fn request_seeing(&mut self, request: Request) {
         match request {
             Request::Commit { text, cursor } => {
                 let (place, range) = self.composing_place();
@@ -413,13 +650,13 @@ impl TextInput {
                 let region =
                     self.char_start(within(start.min(end)))..self.char_end(within(start.max(end)));
                 if self.composing.take().is_some() {
-                    self.queue.push_back(ImeEvent::FinishComposing);
+                    self.push(ImeEvent::FinishComposing);
                 }
                 self.composing = (!region.is_empty()).then_some(region);
             }
             Request::FinishComposing => {
                 self.composing = None;
-                self.queue.push_back(ImeEvent::FinishComposing);
+                self.push(ImeEvent::FinishComposing);
             }
             Request::Delete { before, after } => {
                 let units = |asked: i32| usize::try_from(asked).unwrap_or(0);
@@ -442,7 +679,7 @@ impl TextInput {
                     usize::try_from(start.min(end)),
                     usize::try_from(start.max(end)),
                 ) else {
-                    return Outcome::Unchanged;
+                    return;
                 };
                 let length = self.view.len();
                 let range = self.char_start(start.min(length))..self.char_end(end.min(length));
@@ -454,7 +691,7 @@ impl TextInput {
                     usize::try_from(start.min(end)),
                     usize::try_from(start.max(end)),
                 ) else {
-                    return Outcome::Unchanged;
+                    return;
                 };
                 // As Android's own fields: a selection the text has no room for
                 // is none.
@@ -475,13 +712,9 @@ impl TextInput {
                 // The field may hold text that was there before the view.
                 let units = range.len().max(1);
                 self.remove(range);
-                self.queue.push_back(ImeEvent::DeleteKey { forward, units });
+                self.push(ImeEvent::DeleteKey { forward, units });
             }
-        }
-        if self.queue.len() > queued {
-            Outcome::Queued
-        } else {
-            Outcome::Unchanged
+            Request::Key(key) => self.push(ImeEvent::Key(key)),
         }
     }
 
@@ -534,7 +767,7 @@ impl TextInput {
         };
         self.selection = end..end;
         self.composing = composing.then_some(start..end);
-        self.queue.push_back(ImeEvent::Insert {
+        self.push(ImeEvent::Insert {
             place,
             text,
             composing,
@@ -557,8 +790,7 @@ impl TextInput {
 
     fn select(&mut self, selection: Range<usize>) {
         if selection != self.selection {
-            self.queue
-                .push_back(ImeEvent::Select(self.near(&selection)));
+            self.push(ImeEvent::Select(self.near(&selection)));
             self.selection = selection;
         }
     }
@@ -585,7 +817,7 @@ impl TextInput {
         self.remove(kept.end..last);
         self.remove(first..kept.start);
         if before > 0 || after > 0 {
-            self.queue.push_back(event);
+            self.push(event);
         }
     }
 
@@ -674,6 +906,8 @@ pub fn field_edits(
                 Place::Selection => None,
                 Place::Composing(near) => Some(marked.unwrap_or_else(|| near.on(&selection))),
                 Place::Near(near) => Some(near.on(&selection)),
+                Place::Loose if marked.is_none() && text.is_empty() => return Vec::new(),
+                Place::Loose => marked,
             };
             vec![if composing {
                 FieldEdit::Compose(range, text)
@@ -710,6 +944,8 @@ pub fn field_edits(
             edits
         }
         ImeEvent::Select(near) => vec![FieldEdit::Select(near.on(&selection))],
+        // Not the field's: `deliver` hands it on.
+        ImeEvent::Key(_) => Vec::new(),
         ImeEvent::DeleteKey { forward, units } => {
             let range = if !selection.is_empty() {
                 selection
@@ -724,6 +960,87 @@ pub fn field_edits(
             vec![FieldEdit::Replace(Some(range), nothing())]
         }
     }
+}
+
+/// A window, to [`deliver`].
+pub trait Target {
+    type Field: Copy + PartialEq;
+
+    /// Locked for no longer than `f` takes.
+    fn input<R>(&mut self, f: impl FnOnce(&mut TextInput<Self::Field>) -> R) -> R;
+
+    /// The field that takes text now, and how it is.
+    fn field(&mut self) -> Option<(Self::Field, FieldState)>;
+
+    /// Do to that field what [`field_edits`] says of `event`.
+    fn edit(&mut self, event: ImeEvent);
+
+    /// Give the window a key.
+    fn key(&mut self, key: Key);
+}
+
+/// Hand on what the input method asked for, in its order. This comes before
+/// anything else that reaches the window, so that a key or a tap finds the text
+/// that was typed before it.
+pub fn deliver(target: &mut impl Target) {
+    while target.input(|input| input.is_waiting()) {
+        let Some((field, state)) = target.field() else {
+            return;
+        };
+        let events = target.input(|input| input.take(field, state));
+        if events.is_empty() {
+            return;
+        }
+        let mut edited = false;
+        for event in events {
+            if let ImeEvent::Key(key) = event {
+                // What the key does to the field is not the input method's.
+                record(target, std::mem::take(&mut edited));
+                target.key(key);
+            } else {
+                target.edit(event);
+                edited = true;
+            }
+        }
+        record(target, edited);
+    }
+}
+
+fn record(target: &mut impl Target, edited: bool) {
+    if edited && let Some((_, state)) = target.field() {
+        target.input(|input| input.applied(state));
+    }
+}
+
+/// A key from a keyboard of the device's own, after what was typed before it.
+pub fn deliver_key(target: &mut impl Target, key: Key) {
+    deliver(target);
+    target.key(key);
+}
+
+/// What a window does after a frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AfterFrame {
+    /// Have the input method open another connection.
+    pub restart: bool,
+    /// Draw another frame: edits that waited for this one can go to the field.
+    pub again: bool,
+}
+
+/// A frame was drawn.
+pub fn frame_drawn(target: &mut impl Target) -> AfterFrame {
+    if !target.input(|input| input.has_field()) {
+        return AfterFrame {
+            restart: false,
+            again: false,
+        };
+    }
+    let field = target.field();
+    let drawn = field.is_some();
+    target.input(|input| AfterFrame {
+        restart: input.drawn(field),
+        again: drawn && input.is_waiting(),
+    })
 }
 
 #[cfg(test)]
@@ -836,37 +1153,108 @@ mod tests {
         }
     }
 
-    /// An input method, its connection and the field behind it.
+    /// An input method, its connection, and a window with fields in it.
     struct Session {
-        input: TextInput,
+        input: TextInput<u32>,
         connection: i64,
         field: Field,
+        /// Which field that is; the others are in `others`.
+        id: u32,
+        others: Vec<(u32, Field)>,
+        /// What the field held when a key other than an edit reached the window.
+        keys: Vec<(i32, String)>,
     }
+
+    impl Target for Session {
+        type Field = u32;
+
+        fn input<R>(&mut self, f: impl FnOnce(&mut TextInput<u32>) -> R) -> R {
+            f(&mut self.input)
+        }
+
+        fn field(&mut self) -> Option<(u32, FieldState)> {
+            let text = self.field.text.iter().fold(7u64, |hash, unit| {
+                hash.wrapping_mul(0x100_0000_01b3) ^ u64::from(*unit)
+            });
+            let selection = Some(self.field.selection.clone());
+            Some((self.id, FieldState { text, selection }))
+        }
+
+        fn edit(&mut self, event: ImeEvent) {
+            self.field.receive(event);
+        }
+
+        fn key(&mut self, key: Key) {
+            if key.down {
+                self.keys.push((key.code, self.field.text()));
+            }
+        }
+    }
+
+    const ENTER: Key = Key {
+        code: 66,
+        down: true,
+        meta: 0,
+    };
 
     impl Session {
         fn on(keyboard: KeyboardType, field: Field) -> Self {
-            let mut input = TextInput::new();
-            input.focus(Some(keyboard));
-            let connection = input.open().expect("a field has focus");
-            Session {
-                input,
-                connection,
+            let mut session = Session {
+                input: TextInput::new(),
+                connection: 0,
                 field,
-            }
+                id: 1,
+                others: Vec::new(),
+                keys: Vec::new(),
+            };
+            session.input.focus(Some(keyboard));
+            session.draw();
+            session.reopen();
+            session
         }
 
         fn new() -> Self {
             Session::on(KeyboardType::Default, Field::default())
         }
 
-        fn ask(&mut self, request: Request) {
-            assert_ne!(
-                self.input.request(self.connection, request),
-                Outcome::Refused
-            );
-            for event in self.input.take() {
-                self.field.receive(event);
+        fn reopen(&mut self) {
+            self.connection = self.input.open().expect("a field has focus");
+        }
+
+        /// Give field `id` focus, and draw it.
+        fn go_to(&mut self, id: u32, keyboard: KeyboardType) {
+            self.input.focus(Some(keyboard));
+            self.show(id);
+            self.draw();
+        }
+
+        fn show(&mut self, id: u32) {
+            if id != self.id {
+                let at = self.others.iter().position(|(other, _)| *other == id);
+                let field = at.map_or_else(Field::default, |at| self.others.remove(at).1);
+                let left = std::mem::replace(&mut self.field, field);
+                self.others.push((self.id, left));
+                self.id = id;
             }
+        }
+
+        fn draw(&mut self) -> AfterFrame {
+            frame_drawn(self)
+        }
+
+        /// A request that waits for the next frame.
+        fn send(&mut self, request: Request) -> Outcome {
+            self.input.request(self.connection, request)
+        }
+
+        /// A request, and the frame after it.
+        fn ask(&mut self, request: Request) {
+            assert_ne!(self.send(request), Outcome::Refused);
+            deliver(self);
+            assert!(
+                !self.draw().restart,
+                "only the input method changed the field"
+            );
         }
 
         fn commit(&mut self, text: &str) {
@@ -977,57 +1365,271 @@ mod tests {
 
     // --- which field an edit reaches --------------------------------------
 
-    #[test]
-    fn an_edit_made_before_a_change_of_field_is_dropped() {
-        for change in [
-            (|input| input.focus(Some(KeyboardType::EmailAddress))) as fn(&mut TextInput),
-            // The same kind of field is another field all the same.
-            |input| input.focus(Some(KeyboardType::Password)),
-            |input| input.focus(None),
-            |input| input.suspend(),
-        ] {
-            let mut input = TextInput::new();
-            input.focus(Some(KeyboardType::Password));
-            let old = input.open().unwrap();
-            let typed = |text: &str| Request::Commit {
-                text: text.to_owned(),
-                cursor: 1,
-            };
-            assert_eq!(input.request(old, typed("hunter2")), Outcome::Queued);
-            change(&mut input);
-            assert_eq!(input.take(), [], "queued before the change");
-            // The old connection goes on until the input method has a new one.
-            assert_eq!(input.request(old, typed("3")), Outcome::Refused);
-            let new = input.open();
-            assert_eq!(input.request(old, typed("4")), Outcome::Refused);
-            for query in QUERIES {
-                assert_eq!(input.query(old, query), None);
-                if let Some(new) = new {
-                    assert_eq!(input.query(new, query).as_deref(), Some(""));
-                }
-            }
-            assert_eq!(input.selection(old), None);
-            assert_eq!(input.take(), []);
+    fn typed(text: &str) -> Request {
+        Request::Commit {
+            text: text.to_owned(),
+            cursor: 1,
         }
     }
 
     #[test]
-    fn a_new_connection_to_the_same_field_loses_nothing() {
+    fn an_edit_never_reaches_another_field() {
+        // The same kind of field is another field all the same.
+        for keyboard in [KeyboardType::EmailAddress, KeyboardType::Password] {
+            let mut session = Session::on(KeyboardType::Password, Field::default());
+            let old = session.connection;
+            let _ = session.send(typed("hunter2"));
+            session.input.focus(Some(keyboard));
+            // The old connection goes on until the input method has a new one.
+            let _ = session.send(typed("3"));
+            // Not even while the field before is the one that takes text.
+            deliver(&mut session);
+            assert_eq!(session.field.text(), "");
+            session.show(2);
+            session.draw();
+            assert_eq!(session.send(typed("4")), Outcome::Refused);
+            session.reopen();
+            assert_eq!(session.input.request(old, typed("5")), Outcome::Refused);
+            for query in QUERIES {
+                assert_eq!(session.input.query(old, query), None);
+                assert_eq!(session.query(query), "");
+            }
+            assert_eq!(session.input.selection(old), None);
+            session.commit("x");
+            assert_eq!(session.field.text(), "x");
+            assert_eq!(session.others[0].1.text(), "");
+        }
+    }
+
+    #[test]
+    fn an_edit_for_the_new_field_waits_until_it_is_drawn() {
         let mut session = Session::new();
-        let request = Request::Compose {
-            text: "nig".to_owned(),
+        let _ = session.send(typed("old"));
+        session.input.focus(Some(KeyboardType::Default));
+        session.reopen();
+        let _ = session.send(typed("new"));
+        deliver(&mut session);
+        assert_eq!(session.field.text(), "", "the field before is still there");
+        session.show(2);
+        session.draw();
+        deliver(&mut session);
+        assert_eq!(session.field.text(), "new");
+        // By way of a field that was never drawn.
+        session.input.focus(Some(KeyboardType::Default));
+        session.reopen();
+        let _ = session.send(typed("passed"));
+        session.input.focus(Some(KeyboardType::Default));
+        let _ = session.send(typed("too"));
+        session.draw();
+        deliver(&mut session);
+        assert_eq!(session.field.text(), "new");
+    }
+
+    #[test]
+    fn a_field_that_was_not_announced_gets_nothing() {
+        let mut session = Session::new();
+        let _ = session.send(typed("a"));
+        session.show(2);
+        deliver(&mut session);
+        session.draw();
+        deliver(&mut session);
+        assert_eq!(session.field.text(), "");
+        assert_eq!(session.others[0].1.text(), "");
+    }
+
+    #[test]
+    fn without_a_field_nothing_is_kept() {
+        let mut session = Session::new();
+        let _ = session.send(typed("a"));
+        session.input.focus(None);
+        assert_eq!(session.send(typed("b")), Outcome::Refused);
+        assert!(!session.input.is_waiting());
+        session.go_to(1, KeyboardType::Default);
+        deliver(&mut session);
+        assert_eq!(session.field.text(), "");
+    }
+
+    #[test]
+    fn a_tap_in_the_same_field_loses_nothing() {
+        let mut session = Session::new();
+        session.commit("ab");
+        let _ = session.send(typed("c"));
+        // The tap finds the text typed before it.
+        deliver(&mut session);
+        session.field.selection = 0..0;
+        let _ = session.send(typed("d"));
+        session.input.focus(Some(KeyboardType::Default));
+        let _ = session.send(typed("e"));
+        session.draw();
+        let _ = session.send(typed("f"));
+        session.reopen();
+        let _ = session.send(typed("g"));
+        deliver(&mut session);
+        assert_eq!(session.field.text(), "defgabc");
+    }
+
+    #[test]
+    fn a_pause_loses_nothing_and_takes_nothing_more() {
+        let mut session = Session::new();
+        session.compose("nig");
+        let _ = session.send(Request::Compose {
+            text: "nigh".to_owned(),
             cursor: 1,
-        };
-        let _ = session.input.request(session.connection, request);
-        session.connection = session.input.open().unwrap();
-        session.commit("ht");
+        });
+        session.input.suspend();
+        assert_eq!(session.send(typed("x")), Outcome::Refused);
+        for query in QUERIES {
+            assert_eq!(session.input.query(session.connection, query), None);
+        }
+        session.reopen();
+        let _ = session.send(typed("t"));
+        deliver(&mut session);
         assert_eq!(session.field.text(), "night");
         assert_eq!(session.field.marked, None);
     }
 
     #[test]
+    fn a_new_connection_to_the_same_field_loses_nothing() {
+        let mut session = Session::new();
+        let _ = session.send(Request::Compose {
+            text: "nig".to_owned(),
+            cursor: 1,
+        });
+        session.reopen();
+        session.commit("ht");
+        assert_eq!(session.field.text(), "night");
+        assert_eq!(session.field.marked, None);
+    }
+
+    // --- keys, and what else changes a field ------------------------------
+
+    #[test]
+    fn enter_finds_the_text_typed_before_it_and_not_what_comes_after() {
+        let mut session = Session::new();
+        let _ = session.send(typed("hunter2"));
+        let _ = session.send(Request::Key(ENTER));
+        let _ = session.send(typed("x"));
+        deliver(&mut session);
+        assert_eq!(session.keys, [(66, "hunter2".to_owned())]);
+        assert_eq!(
+            session.field.text(),
+            "hunter2",
+            "the key's frame comes first"
+        );
+        assert!(session.draw().again, "there is more for it");
+        deliver(&mut session);
+        assert_eq!(session.field.text(), "hunter2x");
+        // A key of the device's own.
+        let _ = session.send(typed("y"));
+        deliver_key(&mut session, ENTER);
+        assert_eq!(session.keys[1], (66, "hunter2xy".to_owned()));
+    }
+
+    #[test]
+    fn what_follows_a_key_that_changes_the_field_is_not_for_the_next() {
+        let mut session = Session::new();
+        let _ = session.send(Request::Key(ENTER));
+        let _ = session.send(typed("x"));
+        deliver(&mut session);
+        session.go_to(2, KeyboardType::Default);
+        deliver(&mut session);
+        assert_eq!(session.field.text(), "");
+    }
+
+    #[test]
+    fn an_ended_connection_sends_no_keys() {
+        for end in [
+            (|session| session.go_to(2, KeyboardType::Default)) as fn(&mut Session),
+            |session| session.input.focus(None),
+            |session| session.input.suspend(),
+            |session| {
+                let _ = session.input.open();
+            },
+        ] {
+            let mut session = Session::new();
+            end(&mut session);
+            assert_eq!(session.send(Request::Key(ENTER)), Outcome::Refused);
+            deliver(&mut session);
+            assert_eq!(session.keys, []);
+        }
+    }
+
+    #[test]
+    fn a_change_by_anything_else_starts_a_new_connection() {
+        for (change, after) in [
+            // The app clears the field, a key deletes, an arrow moves.
+            ((|field| *field = Field::default()) as fn(&mut Field), "x"),
+            (|field| *field = Field::holding("nigh", 4..4), "nighx"),
+            (|field| field.selection = 0..0, "xnight"),
+        ] {
+            let mut session = Session::new();
+            session.commit("night");
+            change(&mut session.field);
+            assert!(session.draw().restart, "the view is out of date");
+            assert!(!session.draw().restart, "asked for once");
+            // Until then positions are refused, and typing goes on.
+            for query in QUERIES {
+                assert_eq!(session.query(query), "");
+            }
+            for request in [
+                Request::Replace {
+                    start: 0,
+                    end: 5,
+                    text: "might".to_owned(),
+                    cursor: 1,
+                },
+                Request::Select { start: 0, end: 5 },
+                Request::ComposeRegion { start: 0, end: 5 },
+            ] {
+                assert_eq!(session.send(request), Outcome::Unchanged);
+            }
+            session.commit("x");
+            assert_eq!(session.field.text(), after);
+            session.reopen();
+            session.commit("y");
+            assert_eq!(session.query(Query::All), "y");
+        }
+    }
+
+    #[test]
+    fn an_edit_queued_before_such_a_change_goes_by_the_field() {
+        let mut session = Session::new();
+        session.commit("night");
+        let _ = session.send(Request::Replace {
+            start: 0,
+            end: 5,
+            text: "might".to_owned(),
+            cursor: 1,
+        });
+        let _ = session.send(Request::Delete {
+            before: 1,
+            after: 0,
+        });
+        session.field = Field::holding("rally", 5..5);
+        deliver(&mut session);
+        assert_eq!(session.field.text(), "rall", "nothing by position");
+        assert!(session.draw().restart);
+    }
+
+    #[test]
+    fn composing_goes_on_over_such_a_change() {
+        let mut session = Session::new();
+        session.compose("nig");
+        session.field.text.insert(0, u16::from(b'a'));
+        session.field.selection = 4..4;
+        session.field.marked = Some(1..4);
+        assert!(session.draw().restart);
+        session.compose("nigh");
+        assert_eq!(session.field.text(), "anigh");
+        session.compose("");
+        assert_eq!(session.field.text(), "a");
+        session.compose("");
+        assert_eq!(session.field.text(), "a");
+    }
+
+    #[test]
     fn a_connection_says_what_the_focused_field_is() {
-        let mut input = TextInput::new();
+        let mut input = TextInput::<u32>::new();
         assert_eq!(input.open(), None, "no field yet");
         assert_eq!(input.editor_options(), None);
         input.focus(Some(KeyboardType::EmailAddress));
@@ -1073,6 +1675,7 @@ mod tests {
                 cursor: 1,
             },
             Request::DeleteKey { forward: false },
+            Request::Key(ENTER),
         ] {
             let mut session = Session::new();
             let asked = format!("{request:?}");
@@ -1164,7 +1767,7 @@ mod tests {
         session.compose("");
         assert_eq!(session.field.text(), "a ");
         assert_eq!(session.field.marked, None);
-        session.field.selection = 0..1;
+        session.ask(Request::Select { start: 0, end: 1 });
         session.compose("");
         assert_eq!(session.field.text(), "a ", "nothing was composed: no edit");
     }
@@ -1303,19 +1906,30 @@ mod tests {
                 cursor: 1,
             })
         };
-        assert_eq!(
-            key_request(67, 0, false),
-            Some(Request::DeleteKey { forward: false })
-        );
-        assert_eq!(
-            key_request(112, 0, false),
-            Some(Request::DeleteKey { forward: true })
-        );
-        assert_eq!(key_request(29, 'a' as i32, false), commit("a"));
-        assert_eq!(key_request(66, '\n' as i32, false), None, "Enter");
-        assert_eq!(key_request(21, 0, false), None, "an arrow");
-        assert_eq!(key_request(29, 'a' as i32, true), None, "a shortcut");
-        assert_eq!(key_request(1, i32::MIN | 0x301, false), None, "an accent");
+        let press = |code, meta| Key {
+            code,
+            down: true,
+            meta,
+        };
+        let release = |key| Key { down: false, ..key };
+        let delete = |forward| Some(Request::DeleteKey { forward });
+        assert_eq!(key_request(press(67, 0), 0), delete(false));
+        assert_eq!(key_request(press(112, 0), 0), delete(true));
+        assert_eq!(key_request(press(29, 0), 'a' as i32), commit("a"));
+        assert_eq!(key_request(press(29, 1), 'A' as i32), commit("A"), "Shift");
+        assert_eq!(key_request(release(press(29, 0)), 'a' as i32), None);
+        for (key, unicode) in [
+            (ENTER, '\n' as i32),
+            (release(ENTER), '\n' as i32),
+            (press(21, 0), 0),
+            // Ctrl-A, Alt-Delete.
+            (press(29, 0x1000), 'a' as i32),
+            (press(67, 0x02), 0),
+            // A dead key.
+            (press(1, 0), i32::MIN | 0x301),
+        ] {
+            assert_eq!(key_request(key, unicode), Some(Request::Key(key)));
+        }
     }
 
     /// Whatever an input method asks, in whatever order, its view of the text

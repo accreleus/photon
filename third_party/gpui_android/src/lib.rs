@@ -104,7 +104,7 @@ pub static TEXT_INPUT_DIRTY: AtomicBool = AtomicBool::new(false);
 
 /// The input connection and its queue. The UI thread adds to it, GPUI's takes.
 #[cfg(target_os = "android")]
-pub(crate) static TEXT_INPUT: Mutex<text_input::TextInput> =
+pub(crate) static TEXT_INPUT: Mutex<text_input::TextInput<Option<gpui::FocusId>>> =
     Mutex::new(text_input::TextInput::new());
 
 thread_local! {
