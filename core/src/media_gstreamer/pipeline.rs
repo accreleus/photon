@@ -102,19 +102,22 @@ pub(super) struct PeerPipeline {
 /// TCP and never over TLS: `add-turn-server` takes a `turns://` URI, but the ICE library behind
 /// `webrtcbin` then speaks plain TURN over TCP. The media is DTLS-SRTP on every path.
 ///
-/// `webrtcbin` takes one `stun-server` and any number of relays.
-pub(super) fn configure_ice_servers(webrtc: &gst::Element, plan: &crate::relay::IcePlan) {
+/// `webrtcbin` takes one `stun-server` and any number of relays. A relay it refuses (one without a
+/// login, say) leaves the plan and its counts.
+pub(super) fn configure_ice_servers(webrtc: &gst::Element, plan: &mut crate::relay::IcePlan) {
     if let Some(stun) = &plan.stun {
         webrtc.set_property("stun-server", stun);
     }
-    for relay in &plan.relays {
-        if !webrtc.emit_by_name::<bool>("add-turn-server", &[&relay.uri]) {
+    plan.keep_relays(|relay| {
+        let accepted = webrtc.emit_by_name::<bool>("add-turn-server", &[&relay.uri]);
+        if !accepted {
             crate::log_line!(
                 "photon-gstreamer: the media stack refused a {:?} relay",
                 relay.transport
             );
         }
-    }
+        accepted
+    });
 }
 
 /// The plan for the served `servers` on the runtime that loaded, under the person's setting.
@@ -169,12 +172,14 @@ impl PeerPipeline {
         pipeline.add(&webrtc)?;
         // Both peer connections use the same STUN/TURN config (signaling.md #509); ICE gathering
         // runs in parallel for both, each against its own `webrtcbin`.
-        let plan = plan_ice_servers(&terms.ice_servers, terms.udp_relays_only);
+        let mut plan = plan_ice_servers(&terms.ice_servers, terms.udp_relays_only);
         if peer == PeerConnectionId::Video {
             log_ice_plan(&plan);
+        }
+        configure_ice_servers(&webrtc, &mut plan);
+        if peer == PeerConnectionId::Video {
             report_relays(telemetry.as_ref(), &plan);
         }
-        configure_ice_servers(&webrtc, &plan);
 
         // MED-07: errors and EOS reach the engine on the posting thread, not up to a second
         // later on a poll. The sync handler must stay allocation-light and must never call back
@@ -1262,10 +1267,7 @@ impl PeerPipeline {
                     telemetry.as_ref(),
                     selected_ice_path(&parse_selected_ice_pair(stats)),
                 ) {
-                    let changed = ice_path
-                        .lock()
-                        .is_ok_and(|mut last| last.replace(path) != Some(path));
-                    if changed {
+                    if is_new_path(&ice_path, path) {
                         telemetry.event(CandidateEvent::IcePathObserved {
                             peer: candidate_peer(peer),
                             path,
@@ -1310,17 +1312,22 @@ impl PeerPipeline {
             .emit_by_name::<()>("get-stats", &[&None::<gst::Pad>, &promise]);
     }
 
-    /// Take in relays added to a running peer connection; what it holds now, all told.
-    pub(super) fn note_relays(
-        &self,
-        added: crate::relay::RelaySummary,
-    ) -> crate::relay::RelaySummary {
-        let mut tracker = self
-            .ice_pair_log
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        tracker.relays = tracker.relays.with(added);
-        tracker.relays
+    /// Add the servers of `plan` to a running peer connection, for any later gather. They are only
+    /// ever added, so the ones already there still count in what the video peer reports.
+    pub(super) fn add_ice_servers(&self, mut plan: crate::relay::IcePlan) {
+        configure_ice_servers(&self.webrtc, &mut plan);
+        if self.peer != PeerConnectionId::Video {
+            return;
+        }
+        {
+            let mut tracker = self
+                .ice_pair_log
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            tracker.relays = tracker.relays.with(plan.summary);
+            plan.summary = tracker.relays;
+        }
+        report_relays(self.telemetry.as_ref(), &plan);
     }
 
     /// The video branch's counts, once it has attached (#42).
@@ -2230,7 +2237,7 @@ mod tests {
     #[test]
     fn empty_ice_servers_leaves_webrtcbin_untouched() {
         let webrtc = bare_webrtcbin();
-        configure_ice_servers(&webrtc, &plan_ice_servers(&[], false));
+        configure_ice_servers(&webrtc, &mut plan_ice_servers(&[], false));
         assert_eq!(webrtc.property::<Option<String>>("stun-server"), None);
     }
 
@@ -2244,7 +2251,7 @@ mod tests {
             username: None,
             credential: None,
         }];
-        configure_ice_servers(&webrtc, &plan_ice_servers(&servers, false));
+        configure_ice_servers(&webrtc, &mut plan_ice_servers(&servers, false));
         let applied = webrtc
             .property::<Option<String>>("stun-server")
             .expect("a stun: URL must set stun-server");
@@ -2271,7 +2278,7 @@ mod tests {
                 credential: None,
             },
         ];
-        configure_ice_servers(&webrtc, &plan_ice_servers(&servers, false));
+        configure_ice_servers(&webrtc, &mut plan_ice_servers(&servers, false));
         let applied = webrtc.property::<Option<String>>("stun-server").unwrap();
         assert!(applied.contains("first.example.com"), "got {applied}");
     }
@@ -2293,7 +2300,7 @@ mod tests {
                 credential: None,
             },
         ];
-        configure_ice_servers(&webrtc, &plan_ice_servers(&servers, false));
+        configure_ice_servers(&webrtc, &mut plan_ice_servers(&servers, false));
         assert!(webrtc
             .property::<Option<String>>("stun-server")
             .unwrap()
@@ -2334,6 +2341,132 @@ mod tests {
                 "{:?} refused",
                 relay.transport
             );
+        }
+    }
+
+    /// A relay `webrtcbin` refuses is not one the session has, and a list it refuses whole is of no
+    /// use.
+    #[test]
+    fn a_relay_webrtcbin_refuses_is_not_counted() {
+        use crate::relay::{PlannedRelay, RelayTransport};
+        let webrtc = bare_webrtcbin();
+        // A transport it does not know, which no served URL can bring here.
+        let refused = PlannedRelay {
+            uri: "turn://alice:s3cret@turn.example.com?transport=sctp".into(),
+            transport: RelayTransport::Udp,
+        };
+        let servers = [crate::player::IceServerConfig {
+            urls: vec!["turn:turn.example.com?transport=udp".into()],
+            username: Some("alice".into()),
+            credential: Some("s3cret".into()),
+        }];
+        let mut plan = plan_ice_servers(&servers, false);
+        plan.relays.push(refused.clone());
+        plan.summary.udp += 1;
+        configure_ice_servers(&webrtc, &mut plan);
+        assert_eq!(plan.summary.udp, 1, "{plan:?}");
+        assert!(!plan.summary.unusable);
+
+        plan.relays = vec![refused];
+        configure_ice_servers(&webrtc, &mut plan);
+        assert_eq!(plan.summary.udp, 0, "{plan:?}");
+        assert!(plan.relays.is_empty() && plan.summary.unusable);
+    }
+
+    /// The person's setting reaches the plan. Which of the two reasons is given depends on the
+    /// runtime that loaded, and with one that uses such relays only the setting leaves them out.
+    #[test]
+    fn the_setting_reaches_the_plan() {
+        initialize_gstreamer().unwrap();
+        let servers = [crate::player::IceServerConfig {
+            urls: vec!["turns:turn.example.com".into()],
+            username: Some("alice".into()),
+            credential: Some("s3cret".into()),
+        }];
+        for (udp_only, allowed) in [(false, true), (true, false)] {
+            let expected = crate::relay::TcpRelays {
+                libnice: loaded_libnice(),
+                allowed,
+            }
+            .off();
+            let summary = plan_ice_servers(&servers, udp_only).summary;
+            assert_eq!(summary.skipped, expected, "{udp_only}");
+            assert_eq!(summary.tcp, usize::from(expected.is_none()), "{udp_only}");
+        }
+    }
+
+    /// The relays a re-attach brings are added to the ones the peer connection has, and the video
+    /// peer reports them all told. The audio peer takes them in and reports nothing.
+    #[test]
+    fn the_relays_of_a_reattach_are_added_to_the_ones_there() {
+        use crate::relay::{RelaySummary, TcpRelaysOff};
+        initialize_gstreamer().unwrap();
+        let server = |url: &str| crate::player::IceServerConfig {
+            urls: vec![url.into()],
+            username: Some("alice".into()),
+            credential: Some("s3cret".into()),
+        };
+        let plan = |url: &str, allowed: bool| {
+            crate::relay::IcePlan::new(
+                &[server(url)],
+                crate::relay::TcpRelays {
+                    libnice: Some([0, 1, 24]),
+                    allowed,
+                },
+            )
+        };
+        for peer in [PeerConnectionId::Video, PeerConnectionId::Audio] {
+            let (observer, output) = crate::media_gstreamer::tests::observer_fixture();
+            let (signal_tx, _signal_rx) = mpsc::unbounded_channel();
+            let (fatal_tx, _fatal_rx) = mpsc::unbounded_channel();
+            let telemetry = observer.telemetry.clone();
+            let pipeline = PeerPipeline::base(
+                peer,
+                signal_tx,
+                fatal_tx,
+                observer,
+                Some(telemetry),
+                crate::media_candidate::CandidateConfig::default(),
+                &SessionTerms {
+                    ice_servers: vec![server("turn:one.example?transport=udp")],
+                    udp_relays_only: true,
+                    ..SessionTerms::default()
+                },
+            )
+            .unwrap();
+            pipeline.add_ice_servers(plan("turns:two.example", false));
+            pipeline.add_ice_servers(plan("turns:two.example", true));
+            pipeline.add_ice_servers(plan("not an address", true));
+            // Statistics polls read the same counts.
+            assert_eq!(
+                pipeline.ice_pair_log.lock().unwrap().relays.udp,
+                1,
+                "{peer:?}"
+            );
+            let reported: Vec<_> = output
+                .lock()
+                .unwrap()
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    CandidateEvent::RelaysConfigured { relays } => Some(*relays),
+                    _ => None,
+                })
+                .collect();
+            let one = RelaySummary {
+                udp: 1,
+                ..Default::default()
+            };
+            let skipped = RelaySummary {
+                skipped: Some(TcpRelaysOff::Setting),
+                ..one
+            };
+            let both = RelaySummary { tcp: 1, ..skipped };
+            let expected = match peer {
+                PeerConnectionId::Video => vec![one, skipped, both, both],
+                PeerConnectionId::Audio => Vec::new(),
+            };
+            assert_eq!(reported, expected, "{peer:?}");
         }
     }
 

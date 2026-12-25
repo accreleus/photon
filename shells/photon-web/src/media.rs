@@ -15,6 +15,7 @@
 use std::collections::VecDeque;
 use std::sync::PoisonError;
 
+use quasar_client_core::browser_page::{self, PageOrder};
 use quasar_client_core::ice_recovery::{IceRecoveryAction, IceRecoveryLadder};
 use quasar_client_core::media_candidate::{
     CandidateCommand, CandidateEvent, CandidateFailure, CandidateIdentity, CandidateKind,
@@ -22,11 +23,11 @@ use quasar_client_core::media_candidate::{
     MediaCandidate, MetricName, MetricSample, PeerConnection, ReattachMode, SdpRole, TrackKind,
 };
 use quasar_client_core::media_silence::{media_count_advanced, StallRecovery};
-use quasar_client_core::player::{IceServerConfig, SignalingCoordinates};
+use quasar_client_core::player::SignalingCoordinates;
 use quasar_client_core::sync::Mutex;
 use quasar_client_core::timing::{Duration, Instant};
 use quasar_client_core::wire::{normalize_sdp, SignalingErrorCode};
-use serde_json::{json, Value};
+use serde_json::Value;
 use wasm_bindgen::prelude::wasm_bindgen;
 
 #[wasm_bindgen]
@@ -326,22 +327,19 @@ pub fn photon_media_event(json: &str) {
     }
 }
 
-fn ice_servers(servers: &[IceServerConfig]) -> Value {
-    Value::Array(
-        servers
-            .iter()
-            .map(|server| {
-                let mut entry = json!({ "urls": server.urls });
-                if let Some(username) = &server.username {
-                    entry["username"] = json!(username);
-                }
-                if let Some(credential) = &server.credential {
-                    entry["credential"] = json!(credential);
-                }
-                entry
-            })
-            .collect(),
-    )
+/// Log what `order` left out and hand its summary to the next drain, as if the page of
+/// `generation` had sent it; the message itself, for the page.
+fn page_message(generation: u32, order: PageOrder) -> String {
+    for line in &order.log {
+        quasar_client_core::log_line!("photon-web: {line}");
+    }
+    let mut bridge = BRIDGE.lock().unwrap_or_else(PoisonError::into_inner);
+    if generation == bridge.generation {
+        bridge
+            .events
+            .push_back((generation, BridgeEvent::Candidate(order.relays)));
+    }
+    order.message.to_string()
 }
 
 fn socket_url(signaling: &SignalingCoordinates) -> Result<String, CandidateFailure> {
@@ -450,31 +448,8 @@ impl MediaCandidate for BrowserCandidate {
                 self.served = Some(true);
                 self.fallback_awaiting_signaling = false;
                 self.frame_sample_span = Duration::ZERO;
-                let attach = json!({
-                    "gen": generation,
-                    "url": url,
-                    "iceServers": ice_servers(&session.signaling.ice_servers),
-                    "playout0Ms": session.stream.playout0_ms,
-                    // Coordinates minted for a session already launched: ask for offers on open
-                    // (CONNECT-SPEC step 8), as the web client does.
-                    "offers": if session.reattach {
-                        json!({ "video": true, "audio": true })
-                    } else {
-                        Value::Null
-                    },
-                    // Planned onto WebTransport (and claimed by this browser): the page connects
-                    // there first and falls back to the signaling above on its own (`web/wt.js`).
-                    "wt": session.webtransport.as_ref().map(|wt| json!({
-                        "url": wt.url,
-                        "token": wt.token,
-                        "sessionId": session.session_id.to_string(),
-                        "certHashes": wt.cert_hashes.iter().map(|(algorithm, value)| json!({
-                            "algorithm": algorithm,
-                            "value": value,
-                        })).collect::<Vec<_>>(),
-                    })),
-                });
-                queue(PageCommand::Attach(attach.to_string()));
+                let order = browser_page::attach(generation, &url, &session);
+                queue(PageCommand::Attach(page_message(generation, order)));
             }
             CandidateCommand::Reattach { signaling, mode } => {
                 let Some(generation) = self.generation() else {
@@ -497,19 +472,9 @@ impl MediaCandidate for BrowserCandidate {
                     self.media_count = None;
                 }
                 self.served = Some(new_peer_connections);
-                let reattach = json!({
-                    "gen": generation,
-                    "url": socket_url(&signaling)?,
-                    "iceServers": ice_servers(&signaling.ice_servers),
-                    "rebuild": rebuild,
-                    // Only the peers core names (`signaling.md`: a peer whose media never stopped
-                    // is not asked again); `Reattached` comes only when video stays in place.
-                    "offers": {
-                        "video": video_offer,
-                        "audio": audio_offer,
-                    },
-                });
-                queue(PageCommand::Reattach(reattach.to_string()));
+                let url = socket_url(&signaling)?;
+                let order = browser_page::reattach(generation, &url, &signaling.ice_servers, mode);
+                queue(PageCommand::Reattach(page_message(generation, order)));
             }
             CandidateCommand::SendInput(payload) => {
                 if let (Some(generation), Ok(text)) =

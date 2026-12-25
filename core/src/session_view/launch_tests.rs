@@ -325,8 +325,8 @@ fn a_failed_connection_says_that_relays_were_left_out() {
 
     state.connection.relays = RelaySummary {
         udp: 1,
-        tcp: 0,
         skipped: Some(TcpRelaysOff::Runtime),
+        ..Default::default()
     };
     assert_eq!(message(&state, false), plain, "it did not fail to connect");
     state.connection.failed = true;
@@ -341,6 +341,15 @@ fn a_failed_connection_says_that_relays_were_left_out() {
     );
     state.connection.relays.skipped = None;
     assert_eq!(message(&state, false), plain);
+    state.connection.relays.unusable = true;
+    assert_eq!(
+        message(&state, false),
+        format!(
+            "{plain} None of the connection addresses the server gave could be used, and some \
+             networks need one."
+        )
+    );
+    state.connection.relays.unusable = false;
 
     state.connection.relays.skipped = Some(TcpRelaysOff::Setting);
     state.problem = Some(problem(ProblemKind::HostLost, "gone"));

@@ -1,7 +1,8 @@
 //! How a session reaches its host, in words: the HUD's connection details, and the sentence a
 //! failure card adds when relays were left out.
 //!
-//! A relay is named from what this client configured ([`crate::relay::RelaySummary::label`]).
+//! A relay is named by the transport in use where the media stack tells it, and otherwise from what
+//! this client configured ([`crate::relay::RelaySummary::label`]).
 //! No text here may suggest that only a relay's login is exposed on a leg without TLS: the
 //! network in between also sees the addresses and the connection set-up (erratum on relay URLs,
 //! merged at 2936ae5c0, not yet pinned).
@@ -12,19 +13,24 @@ use crate::relay::{ConnectionDetails, IcePath, TcpRelaysOff};
 /// What the "Use relays over TCP" setting says under it.
 pub const TCP_RELAYS_HINT: &str = "Some networks let the stream through only this way. The \
     stream itself is encrypted; network addresses and connection set-up are visible to the \
-    network in between. Takes effect from the next session.";
+    network in between. Some versions of Photon cannot use these relays yet, and then this \
+    changes nothing. Takes effect from the next session.";
 
 /// The path in use: `direct`, or the relay by how it is reached. `None` until it is known.
 pub fn path_text(connection: &ConnectionDetails) -> Option<&'static str> {
     Some(match connection.path? {
         IcePath::Direct => "direct",
-        IcePath::Relay => connection.relays.label(),
+        IcePath::Relay(over) => connection.relays.label(over),
         IcePath::HostRelay => "relay on the host's side",
     })
 }
 
-/// Why relays over TCP were left out, when the server named some.
+/// What the server named and this client does not use, and why: relays over TCP, or a list with
+/// nothing of use in it.
 pub fn skipped_text(connection: &ConnectionDetails) -> Option<&'static str> {
+    if connection.relays.unusable {
+        return Some("None of the connection addresses the server gave could be used");
+    }
     Some(match connection.relays.skipped? {
         TcpRelaysOff::Runtime => "TCP relays are disabled on this build's media runtime",
         TcpRelaysOff::Setting => "TCP relays are disabled by your setting",
@@ -56,7 +62,7 @@ pub fn failure_note(state: &PlayerState) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::relay::RelaySummary;
+    use crate::relay::{RelaySummary, RelayTransport};
 
     const TCP: &str = "relay (TCP, not TLS-protected; media remains encrypted)";
 
@@ -66,24 +72,37 @@ mod tests {
             relays: RelaySummary {
                 udp,
                 tcp,
-                skipped: None,
+                ..Default::default()
             },
             failed: false,
         }
     }
 
     #[test]
-    fn the_path_is_named_by_what_was_configured() {
+    fn the_path_is_named_by_what_is_in_use_or_was_configured() {
         for (path, udp, tcp, text) in [
             (None, 1, 1, None),
             (Some(IcePath::Direct), 1, 1, Some("direct")),
-            (Some(IcePath::Relay), 2, 0, Some("relay (UDP)")),
-            (Some(IcePath::Relay), 0, 1, Some(TCP)),
+            (Some(IcePath::Relay(None)), 2, 0, Some("relay (UDP)")),
+            (Some(IcePath::Relay(None)), 0, 1, Some(TCP)),
             // Either may be the one in use: the less protected name.
-            (Some(IcePath::Relay), 1, 1, Some(TCP)),
-            (Some(IcePath::Relay), 5, 1, Some(TCP)),
+            (Some(IcePath::Relay(None)), 1, 1, Some(TCP)),
+            (Some(IcePath::Relay(None)), 5, 1, Some(TCP)),
+            // Unless the media stack says which.
+            (
+                Some(IcePath::Relay(Some(RelayTransport::Udp))),
+                1,
+                1,
+                Some("relay (UDP)"),
+            ),
+            (
+                Some(IcePath::Relay(Some(RelayTransport::Tcp))),
+                1,
+                1,
+                Some(TCP),
+            ),
             // A relay nobody configured is never given the better name.
-            (Some(IcePath::Relay), 0, 0, Some(TCP)),
+            (Some(IcePath::Relay(None)), 0, 0, Some(TCP)),
             (
                 Some(IcePath::HostRelay),
                 1,
@@ -117,15 +136,25 @@ mod tests {
             lines(&connection),
             ["TCP relays are disabled by your setting"]
         );
+        connection.relays = RelaySummary {
+            unusable: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            lines(&connection),
+            ["None of the connection addresses the server gave could be used"]
+        );
         assert!(lines(&ConnectionDetails::default()).is_empty());
     }
 
-    /// The setting's explanation says what stays visible, not only what is protected.
+    /// The setting's explanation says what stays visible, not only what is protected, and that the
+    /// setting may change nothing.
     #[test]
     fn the_settings_explanation_names_what_the_network_sees() {
         assert!(TCP_RELAYS_HINT.contains("The stream itself is encrypted"));
         assert!(TCP_RELAYS_HINT
             .contains("network addresses and connection set-up are visible to the network"));
+        assert!(TCP_RELAYS_HINT.contains("Some versions of Photon cannot use these relays yet"));
         assert!(!TCP_RELAYS_HINT.contains("  "), "{TCP_RELAYS_HINT}");
     }
 }

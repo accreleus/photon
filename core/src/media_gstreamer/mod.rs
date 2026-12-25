@@ -1086,13 +1086,10 @@ where
                     // typically) for any later gather. `add-turn-server` adds; the running ICE
                     // session keeps the pair it already has.
                     if let Some(servers) = ice_servers {
-                        let mut plan = plan_ice_servers(&servers, udp_relays_only);
+                        let plan = plan_ice_servers(&servers, udp_relays_only);
                         log_ice_plan(&plan);
-                        // Servers are only ever added, so the ones already there still count.
-                        plan.summary = video.note_relays(plan.summary);
-                        report_relays(telemetry.as_ref(), &plan);
-                        configure_ice_servers(&video.webrtc, &plan);
-                        configure_ice_servers(&audio.webrtc, &plan);
+                        video.add_ice_servers(plan.clone());
+                        audio.add_ice_servers(plan);
                     }
                     connecting = Some(connect_socket(connect_url, trust));
                     reattach = true;
@@ -2982,6 +2979,27 @@ pub(crate) mod tests {
         })
     }
 
+    /// What an engine is given of its session, for both peers and every offer, is the session's own.
+    #[test]
+    fn the_engines_terms_are_the_sessions() {
+        let CandidateCommand::Attach(mut session) = pacing_test_attach(0) else {
+            unreachable!("an attach");
+        };
+        session.signaling.ice_servers = vec![crate::player::IceServerConfig {
+            urls: vec!["turn:turn.example.com".into()],
+            username: None,
+            credential: None,
+        }];
+        for (hevc, udp_relays_only) in [(false, true), (true, false)] {
+            session.advertised_codecs.hevc = hevc;
+            session.udp_relays_only = udp_relays_only;
+            let terms = SessionTerms::of(&session);
+            assert_eq!(terms.udp_relays_only, udp_relays_only);
+            assert_eq!(terms.advertised_codecs, session.advertised_codecs);
+            assert_eq!(terms.ice_servers, session.signaling.ice_servers);
+        }
+    }
+
     /// A present sink for tests that are entirely about signaling (offers, answers, ICE,
     /// restart hints) and never about what gets displayed. `PresentSink` itself is a different
     /// type per platform -- Apple's `MetalSink` has real present/rebind/diagnostics methods,
@@ -3387,7 +3405,7 @@ pub(crate) mod tests {
     }
 
     /// A telemetry sink and the output it writes into, with nothing else attached.
-    fn observer_fixture() -> (Arc<CandidateObserver>, Arc<Mutex<CandidateOutput>>) {
+    pub(super) fn observer_fixture() -> (Arc<CandidateObserver>, Arc<Mutex<CandidateOutput>>) {
         let output = Arc::new(Mutex::new(CandidateOutput::default()));
         let telemetry = CandidateTelemetry {
             output: output.clone(),

@@ -3035,11 +3035,11 @@ fn hud_at(level: Level, tab: Option<HudTab>, dock: Dock) -> crate::model::hud::H
     view.rows = hud::stat_rows(&readout);
     view.connection = quasar_client_core::session_view::connection::lines(
         &quasar_client_core::relay::ConnectionDetails {
-            path: Some(quasar_client_core::relay::IcePath::Relay),
+            path: Some(quasar_client_core::relay::IcePath::Relay(None)),
             relays: quasar_client_core::relay::RelaySummary {
                 udp: 1,
                 tcp: 1,
-                skipped: None,
+                ..Default::default()
             },
             failed: false,
         },

@@ -4850,11 +4850,20 @@ fn home_retries_a_library_that_failed() {
 
 /// A rig that can play, signed in, with `state` published.
 fn playing_home_rig(store: &Store, state: PlayerState) -> (Rig, Rc<ScriptedRuntime>) {
-    let mut rig = Rig::playing_with(
+    playing_home_rig_on(store, state, Form::Phone)
+}
+
+fn playing_home_rig_on(
+    store: &Store,
+    state: PlayerState,
+    form: Form,
+) -> (Rig, Rc<ScriptedRuntime>) {
+    let mut rig = Rig::assembled(
         store,
         TableReviewer::default().offering(A, 1),
-        true,
-        Decoders::VideoToolbox,
+        form,
+        TEST_LIFECYCLE,
+        (true, Decoders::VideoToolbox),
     );
     rig.add(A);
     rig.runtime(0).sign_in_state();
