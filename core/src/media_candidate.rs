@@ -263,6 +263,9 @@ pub struct CandidateConfig {
     /// it is a property of the *server*, not of one minted session: a reattach to the same server
     /// must not be able to arrive with different trust.
     pub trust: TrustPolicy,
+    /// [`crate::player::LaunchPolicy::server_driven_wait`], the gate of ADR-0007, for the engine's
+    /// part of it. No engine reads it yet.
+    pub server_driven_wait: bool,
 }
 
 impl Default for CandidateConfig {
@@ -276,6 +279,7 @@ impl Default for CandidateConfig {
             // The strict default. A candidate nobody configured trusts the public roots and
             // refuses unencrypted signaling.
             trust: TrustPolicy::default(),
+            server_driven_wait: false,
         }
     }
 }

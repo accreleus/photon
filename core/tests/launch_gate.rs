@@ -12,9 +12,9 @@ use quasar_client_core::control::{
 };
 use quasar_client_core::media_candidate::{
     CandidateCommand, CandidateConfig, CandidateEvent, CandidateFailure, CandidateIdentity,
-    CandidateKind, CandidateOutput, CandidateRuntime, MediaCandidate, TrustPolicy,
+    CandidateKind, CandidateOutput, CandidateRuntime, MediaCandidate, PeerConnection, TrustPolicy,
 };
-use quasar_client_core::player::{Player, PlayerAction};
+use quasar_client_core::player::{LaunchPolicy, PlaybackPhase, Player, PlayerAction, PlayerState};
 use quasar_client_core::server_player::{build_player, PlayerSetup};
 use serde_json::{json, Value};
 
@@ -238,4 +238,113 @@ fn the_wire_of_a_launch_is_byte_for_byte_what_it_was_before_the_gate() {
     let mut player = player(&server, &engine);
     a_launch(&mut player, &engine);
     assert_eq!(server.requests(), golden());
+}
+
+fn gated(on: bool) -> LaunchPolicy {
+    LaunchPolicy {
+        server_driven_wait: on,
+        ..LaunchPolicy::default()
+    }
+}
+
+/// D9: off unless a test turns it on, in every place that carries it.
+#[test]
+fn the_gate_is_off_by_default_everywhere() {
+    assert!(!LaunchPolicy::default().server_driven_wait);
+    assert!(!PlayerState::default().server_driven_wait);
+    assert!(!CandidateConfig::default().server_driven_wait);
+    let server = Server::reading([read("running")]);
+    let engine = Engine::default();
+    let mut player = player(&server, &engine);
+    a_launch(&mut player, &engine);
+    assert!(!player.state().server_driven_wait);
+    let configured = engine.configured.lock().unwrap();
+    assert!(!configured.is_empty());
+    assert!(configured.iter().all(|config| !config.server_driven_wait));
+}
+
+/// One switch, in `LaunchPolicy`; the engine and the snapshot carry copies of it, and a change of
+/// trust or of surface keeps the engine's.
+#[test]
+fn the_gate_reaches_the_engine_and_the_snapshot() {
+    let server = Server::reading([read("running")]);
+    let engine = Engine::default();
+    let mut player = player(&server, &engine).with_launch_policy(gated(true));
+    assert!(player.state().server_driven_wait);
+    player.update_trust(TrustPolicy {
+        allow_insecure_http: true,
+        ..TrustPolicy::system_roots_only()
+    });
+    a_launch(&mut player, &engine);
+    assert!(player.state().server_driven_wait, "sign-out keeps it");
+    let configured = engine.configured.lock().unwrap();
+    assert!(!configured.is_empty());
+    assert!(configured.iter().all(|config| config.server_driven_wait));
+}
+
+/// The phase, and the problem's retryability, after a read of a playing session came back `200`
+/// with half a body, and then again after a good read.
+fn a_lost_body_while_playing(gate: bool) -> [(PlaybackPhase, Option<bool>); 2] {
+    let lost = HttpResponse::new(200, b"{\"session\":{\"id\":".to_vec());
+    let server = Server::reading([read("running"), read("running"), lost, read("running")]);
+    let engine = Engine::default();
+    let mut player = player(&server, &engine).with_launch_policy(gated(gate));
+    player.dispatch(PlayerAction::SignIn {
+        email: "p@example.invalid".into(),
+        password: "pw".into(),
+    });
+    player.dispatch(PlayerAction::Launch {
+        app_id: APP.parse().unwrap(),
+        profile_id: None,
+        microphone: false,
+    });
+    engine.events.lock().unwrap().extend([
+        CandidateEvent::PeerConnected {
+            peer: PeerConnection::Video,
+        },
+        CandidateEvent::InputChannelReady {
+            ordered: true,
+            reliable: true,
+        },
+        CandidateEvent::FirstFrame,
+    ]);
+    let seen = |player: &Player| {
+        let state = player.state();
+        (
+            state.session.as_ref().expect("a session").phase,
+            state.problem.as_ref().map(|problem| problem.retryable),
+        )
+    };
+    tick(&mut player, 500);
+    tick(&mut player, 1_000);
+    assert_eq!(seen(&player), (PlaybackPhase::Playing, None), "sanity");
+    tick(&mut player, 1_500);
+    let after = seen(&player);
+    tick(&mut player, 2_000);
+    [after, seen(&player)]
+}
+
+/// C5: an answer that says nothing is not a dead end, after the first frame either. The next
+/// good read withdraws it.
+#[test]
+fn a_lost_body_while_playing_is_not_a_dead_end() {
+    assert_eq!(
+        a_lost_body_while_playing(true),
+        [
+            (PlaybackPhase::Playing, Some(true)),
+            (PlaybackPhase::Playing, None)
+        ]
+    );
+}
+
+/// With the gate off it stays what it was: a problem nothing withdraws.
+#[test]
+fn with_the_gate_off_a_lost_body_is_what_it_was() {
+    assert_eq!(
+        a_lost_body_while_playing(false),
+        [
+            (PlaybackPhase::Playing, Some(false)),
+            (PlaybackPhase::Playing, Some(false))
+        ]
+    );
 }
