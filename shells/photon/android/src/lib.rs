@@ -41,6 +41,8 @@ compile_error!("the `seed` feature (fixture capabilities) is for debug builds on
 #[path = "../../apple-mobile/src/seed.rs"]
 mod seed;
 
+mod taps;
+
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::ffi::CStr;
@@ -409,11 +411,10 @@ impl AndroidView {
     /// Raise the software keyboard the focused text field asks for, or dismiss it when none has
     /// focus. Asked of the activity only when the field or its kind changed (two fields of one kind
     /// are two fields: each has its own input connection), or after a tap that left a field with
-    /// focus: the person may have dismissed the keyboard themselves, which nothing here is told,
-    /// and tapped the field to have it back.
+    /// focus (`taps::asks`).
     fn follow_keyboard(&mut self, wanted: Option<(String, Keyboard)>) {
         let tapped = std::mem::take(&mut self.tapped);
-        if self.keyboard == wanted && !(tapped && wanted.is_some()) {
+        if !taps::asks(&self.keyboard, &wanted, tapped) {
             return;
         }
         self.keyboard = wanted;
@@ -559,14 +560,16 @@ impl Render for AndroidView {
             Some((id, keyboard))
         });
         self.follow_keyboard(field);
-        // Every tap, before it reaches what it lands on (`follow_keyboard`). A tap outside the
-        // field takes its focus first, so only one on a field finds a field with focus.
-        gpui::div()
-            .size_full()
-            .capture_any_mouse_down(cx.listener(|view, _, _, cx| {
+        // Every tap, before it reaches what it lands on (`follow_keyboard`). On a page, a tap
+        // outside the field takes its focus first (`tap_blurs`), so only one on a field finds a
+        // field with focus. Over the search palette or a dialog nothing takes it, so a tap beside
+        // the field brings the keyboard back too.
+        let view = cx.entity().downgrade();
+        taps::watched(screens::render(&screen, &ui, cx), move |_, cx| {
+            let _ = view.update(cx, |view, cx| {
                 view.tapped = true;
                 cx.notify();
-            }))
-            .child(screens::render(&screen, &ui, cx))
+            });
+        })
     }
 }
