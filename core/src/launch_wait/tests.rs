@@ -256,7 +256,7 @@ impl Run {
 
     /// A mint that got no status line.
     pub fn mint_unanswered(&mut self, cause: SilenceCause, sent_ago: Ms) -> Actions {
-        self.silent(Asked::Mint, cause, sent_ago)
+        self.silent(Asked::Mint(self.launch.want().token()), cause, sent_ago)
     }
 
     fn silent(&mut self, of: Asked, cause: SilenceCause, sent_ago: Ms) -> Actions {

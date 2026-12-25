@@ -663,7 +663,14 @@ fn make(rng: &mut Rng, run: &Run, kind: EventKind) -> Event {
         },
         K::Unanswered => Event::Unanswered {
             id: ID.to_owned(),
-            of: pick(rng, &[Asked::Read, Asked::Mint]),
+            of: pick(
+                rng,
+                &[
+                    Asked::Read,
+                    Asked::Mint(TokenKind::Signaling),
+                    Asked::Mint(TokenKind::Transport),
+                ],
+            ),
             silence,
         },
         K::MintToken => Event::MintToken {

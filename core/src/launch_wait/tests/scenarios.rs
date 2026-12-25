@@ -816,7 +816,7 @@ fn hang(run: &mut Run) -> Ms {
             match action {
                 Action::Poll { .. } | Action::Mint { .. } => {
                     let of = match action {
-                        Action::Mint { .. } => Asked::Mint,
+                        Action::Mint { kind, .. } => Asked::Mint(kind),
                         _ => Asked::Read,
                     };
                     run.pass(REQUEST_LIMIT_MS).ev(Event::Unanswered {
@@ -4801,9 +4801,129 @@ fn a_guess_is_no_match_where_the_server_honours_the_key() {
     }
 }
 
+#[test]
+fn the_silence_of_a_mint_the_launch_left_does_not_free_the_mint_in_flight() {
+    let mints = |run: &Run, route: TokenKind| {
+        run.count(|a| matches!(a, Action::Mint { kind, .. } if *kind == route))
+    };
+    let silent = |run: &mut Run, route: TokenKind, sent_ago: Ms| {
+        let silence = Silence {
+            sent_awake_ms: run.clock.awake_ms - sent_ago,
+            cause: SilenceCause::Timeout,
+        };
+        run.ev(Event::Unanswered {
+            id: ID.to_owned(),
+            of: Asked::Mint(route),
+            silence,
+        })
+    };
+    // The transport mint gets no answer for 10 s: on that `Tick` M.16 leaves WebTransport and
+    // mints the signaling token in the same step.
+    let mut run = Run::launch();
+    run.created(webtransport(RecordState::Assigned));
+    run.pass(60_000);
+    run.running();
+    assert_eq!(minted(&run.tick().list), Some(TokenKind::Transport));
+    let turned = run.tick_after(TRANSPORT_MINT_FALLBACK_MS);
+    assert_eq!(minted(&turned.list), Some(TokenKind::Signaling));
+    // Then the transport mint's request limit reports its silence. It is a mint the launch
+    // left: the signaling mint is still out, and no second one goes.
+    assert_eq!(
+        silent(&mut run, TokenKind::Transport, TRANSPORT_MINT_FALLBACK_MS).rule,
+        Rule::M3
+    );
+    for _ in 0..8 {
+        assert!(minted(&run.tick_after(500).list).is_none());
+    }
+    assert_eq!(mints(&run, TokenKind::Signaling), 1);
+    // The signaling mint's own silence frees it.
+    silent(&mut run, TokenKind::Signaling, 4_000);
+    assert_eq!(
+        minted(&run.tick_after(BACKOFF_BASE_MS).list),
+        Some(TokenKind::Signaling)
+    );
+    assert_eq!(mints(&run, TokenKind::Signaling), 2);
+}
+
+#[test]
+fn confirming_counts_reads_of_the_record_only() {
+    // C ends after four reads. The late silence of a mint the launch left is not one of them.
+    let mut run = Run::reach(StateKind::C);
+    for _ in 0..CONFIRM_READS {
+        assert_eq!(run.mint_unanswered(SilenceCause::Timeout, 0).rule, Rule::C4);
+    }
+    run.tick_after(100);
+    assert_eq!(run.kind(), StateKind::C, "a mint's silence is not a read");
+    // Four reads that got no answer are.
+    let mut run = Run::reach(StateKind::C);
+    for _ in 0..CONFIRM_READS {
+        assert_eq!(run.unanswered(SilenceCause::Timeout, 0).rule, Rule::C4);
+    }
+    run.tick_after(100);
+    assert_eq!(run.ended().rule, Rule::C5);
+}
+
+#[test]
+fn a_kept_press_whose_session_has_ended_ends_at_p0_1_for_the_driver_to_start_afresh() {
+    // G2, the driver's duty 2. Play, Cancel while the `POST` is in flight, and its answer is
+    // lost: K.5 keeps the Press, the lists fail, and K.11 gives up at 30 s. The server finishes
+    // the keyed launch all the same; later that session ends and is reaped.
+    let mut run = Run::launch_with(honoured());
+    run.ev(Event::Cancel);
+    assert_eq!(run.ev(Event::LaunchUnknown).rule, Rule::K5);
+    let looked_from = run.clock.awake_ms;
+    while run.kind() == StateKind::K {
+        if run.tick_after(1_000).list.contains(&Action::Discover) {
+            run.ev(Event::DiscoveryFailed { silence: None });
+        }
+    }
+    assert_eq!(run.ended().rule, Rule::K11);
+    assert_eq!(run.clock.awake_ms - looked_from, CLOSING_RECONCILE_CAP_MS);
+    let kept = run.ended().unconfirmed.clone().expect("the Press is kept");
+    assert_eq!(
+        kept,
+        honoured(),
+        "with the key and the fact it was posted under"
+    );
+    // The next Play of that game reconciles: nothing is listed, so the `POST` goes with the
+    // kept key, and the `200` names the session that key made, which has ended. The machine
+    // ends as the answer says. `Ended.rule` and the reconcile start tell the driver that this
+    // is the old Press's session, not the Play just made: it starts a new Press with a new key
+    // at once instead of showing this end.
+    let mut run = Run::reconcile(kept, true);
+    nothing_found(&mut run);
+    assert_eq!((run.kind(), posts(&run)), (StateKind::P0, 1));
+    run.ev(Event::LaunchCreated {
+        record: record(RecordState::Stopped),
+        signaling: None,
+        transport: None,
+    });
+    let ended = run.ended();
+    assert_eq!(
+        (ended.outcome, ended.rule),
+        (Outcome::ServerEnd, Rule::P0_1)
+    );
+    assert!(ended.unconfirmed.is_none() && ended.abandoned.is_none());
+    assert!(run.releases().is_empty());
+    // The same when discovery still lists the ended session under the key.
+    let mut run = Run::reconcile(honoured(), true);
+    run.ev(Event::Found {
+        record: record(RecordState::Stopped),
+        exact: true,
+    });
+    assert_eq!(
+        (run.ended().outcome, run.ended().rule),
+        (Outcome::ServerEnd, Rule::P2_1)
+    );
+    assert!(run.ended().unconfirmed.is_none());
+}
+
 /// Every scenario above, and the probes: the structural tests run them on one thread to record
 /// what each rule was seen to do.
 pub(super) fn every_scenario() {
+    the_silence_of_a_mint_the_launch_left_does_not_free_the_mint_in_flight();
+    confirming_counts_reads_of_the_record_only();
+    a_kept_press_whose_session_has_ended_ends_at_p0_1_for_the_driver_to_start_afresh();
     a_refused_repeat_does_not_buy_another();
     leaving_after_an_unanswered_post_looks_for_its_session();
     a_reads_silence_does_not_free_the_mint();

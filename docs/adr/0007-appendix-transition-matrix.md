@@ -77,7 +77,7 @@ session yet (Q6).
 |---|---|---|---|
 | launch | `LaunchCreated`, `LaunchRetryable`, `LaunchFinal`, `LaunchUnknown`, `LaunchNotSent` | record and both tokens; `Retry-After`; the refusal; none; the cause | `POST /v1/sessions` (C3) |
 | any route | `Unauthorized` (`401`), `UpdateRequired` (`426`) | versions, for `426`; for `401`, the session the request was about, if any | every control answer |
-| session read | `RecordWaiting` (`pending`, `assigned`, `starting`, or a state this build does not know), `RecordRunning`, `RecordEnded` (`stopping`, `stopped`, `failed`), `Gone`, `PollForbidden`, `Stateless`, `Unanswered` | the session id on each; the record; `Retry-After` on `Stateless`; `Unanswered` carries which request it was (the session read or a mint), when it was sent (awake) and the cause (certificate, unreachable, timeout) | `GET /v1/sessions/{id}`; `Unanswered` also from a mint |
+| session read | `RecordWaiting` (`pending`, `assigned`, `starting`, or a state this build does not know), `RecordRunning`, `RecordEnded` (`stopping`, `stopped`, `failed`), `Gone`, `PollForbidden`, `Stateless`, `Unanswered` | the session id on each; the record; `Retry-After` on `Stateless`; `Unanswered` carries which request it was (the session read, or a mint and its route), when it was sent (awake) and the cause (certificate, unreachable, timeout) | `GET /v1/sessions/{id}`; `Unanswered` also from a mint |
 | mint | `MintToken`, `MintRetry`, `MintNotReconnectable`, `MintTransportUnavailable` | the session id the mint was for, on each; the token and its kind; the error, the route that answered and `Retry-After`. `MintRetry` is every error answer the row does not name otherwise: a `5xx`, a `429`, an answer that could not be read, a `403` or another `4xx`. `MintNotReconnectable` is any `409` from the signaling-token route, whatever its code, and `409 session_not_reconnectable` from the transport-token route, and says which route | the two token routes |
 | discovery | `Found`, `NotFound`, `DiscoveryFailed` | `Found`: the record and `exact` (the session's `idempotency_key` equals this Press's key). A guess, for a Press whose key the server honours, is read as `NotFound` before any rule (amendment 120). A guess that fails G2's test is `NotFound`. `DiscoveryFailed`: when no status came, when the request was sent and the cause, as `Unanswered`; nothing when the server answered | `GET /v1/sessions`, in P2 and K only |
 | driver | `Attached`, `AttachFailed` | whether a live video peer was kept, and whether a live audio peer was (D8 asks each `pc` that has none) | the engine accepted or refused the attach command |
@@ -155,10 +155,10 @@ session yet (Q6).
 |---|---|---|---|
 | M.1 | `MintToken` | R |  |
 | M.2 | `MintRetry` | M, R or E gave up | a `5xx`, a `429` or an answer that could not be read: keep the error; next try after 0.5 s doubling to 8 s, or `Retry-After`, 0.5 s at least and 60 s at most. Any other `4xx`: that mint ends at once. Signaling token: E with the error. Transport token: report the fallback (`connect_failed`), want WebRTC; signaling token usable: R, else mint signaling. From the route M is not minting on: ignored, a mint the launch left |
-| M.3 | `Unanswered` | M | a mint's: as M.2, and the silence run. A read's: the silence run only; the mint is still out |
+| M.3 | `Unanswered` | M | the silence of the mint M waits on: as M.2, and the silence run. A read's, or that of a mint on the route M has left: the silence run only; M's mint is still out |
 | M.4 | `MintNotReconnectable` | C or M | the session has ended; read the record (C says which end). From the transport-token route when M has turned to the signaling mint: ignored, a mint the launch left |
 | M.5 | `MintTransportUnavailable` | M or R | at `running` this means use WebRTC (CN-1): report the fallback (`connect_failed`), want WebRTC; signaling token usable: R, else mint signaling. M is never entered earlier, where the same `409` can be temporary. When WebRTC is already wanted: ignored. A WebTransport connection kept through a lost socket is left with it: peers dead |
-| M.6 | `RecordWaiting` | H | D1: no attach while the server is not `running`; the media deadline is kept |
+| M.6 | `RecordWaiting` | H | D1: no attach while the server is not `running`; the media deadline is kept. The record's `transport` is the one wanted, as H.1 |
 | M.7 | `RecordRunning` | M |  |
 | M.8 | `FirstFrame` | M or Playing | as H.5 |
 | M.9 | `PeersLost` | M | kept peers are dead |
@@ -179,7 +179,7 @@ session yet (Q6).
 | R.1 | `Attached` | W or A | attach count + 1. A kept video peer that is connected and alive: A, same epoch, rung Decode (Q8); video is not asked, and audio is asked if no live audio peer was kept (D8). WebTransport: a new epoch (Q7: it builds a new connection), rung Signaling, A. Otherwise a new epoch, rung Signaling, ask for offers for each `pc` with no live peer, W |
 | R.2 | `AttachFailed` | M | attach count + 1; backoff before the next attach (D5) |
 | R.3 | `Unplayable` | E gave up | no engine, or it refused the attach for good |
-| R.4 | `RecordWaiting` | H | D1 |
+| R.4 | `RecordWaiting` | H | D1. The record's `transport` is the one wanted, as H.1 |
 | R.5 | `RecordRunning` | R |  |
 | R.6 | `Unanswered` | R | silence run |
 | R.7 | `FirstFrame` | R or Playing | as H.5: a frame the fence drain found (Q3) |
@@ -246,7 +246,7 @@ session yet (Q6).
 | C.1 | `RecordRunning` | C or E gave up | a live read: kept as the last read, and C keeps reading. A lagging record is not "live" on its first read. On Check again, which is one read: E, still running, Rejoin offered |
 | C.2 | `RecordWaiting` | C or E gave up | as C.1. On Check again: E, the stalled card again |
 | C.3 | `Stateless` | C | a failed read |
-| C.4 | `Unanswered` | C | a failed read |
+| C.4 | `Unanswered` | C | a failed read. A mint's late silence is not a read and is not counted |
 | C.5 | `Tick` | C or E gave up | 2 s or 4 reads spent: E. After a signaling-token `409`: ended, Try again, whatever a lagging read said. On Check again with no record read: unknown, as before it. Otherwise as the last read said (G5): live, or unknown when no read returned a record; else poll |
 
 **K.** Default: ignore, log.
@@ -354,14 +354,14 @@ Points the tables above left open, as slice 1 implements them.
 | H.1, D4 | a ceiling runs from the first record that read its state and is not re-armed when a later record returns to it. `assigned` and an unknown state share one served bound: its clock starts when the client receives the first read that carries an integer, and while it stands the ceiling is that time plus the integer plus the margin, in either state. A null after it withdraws it; the ceiling is then 300 s from the state's first read, and not before one silence window (45 s) after the read that withdrew it. `starting` keeps the first `start_timeout_s` it was served and runs from its first `starting` read. An `assign_timeout_s` on a `pending` or `starting` read is not read. Decided: `pending` is under the admission deadline when the launch has one, and a rejoin, which has none, gets 150 s from its first `pending` record; a served `assign_timeout_s` is clamped like `start_timeout_s`, 30 s through 900 s |
 | H.7 | the no-record ceiling ends as G5's lost-contact row (Check again, Back; state unknown) with the last answer, since G5 has no row for it |
 | M.1 | the token is kept under its own kind and R reads the wanted one, so a token for a transport no longer wanted leaves R for M at R.14 |
-| M.3 | `Unanswered` says which request it answers. Only a mint's silence counts as a mint try and lets M ask again; only a read's lets H, M and the others poll again |
+| M.3 | `Unanswered` says which request it answers, and for a mint which route. Only the silence of the mint M waits on counts as a mint try and lets M ask again; only a read's lets H, M and the others poll again and counts as a read in C |
 | amendment 120 | `key_honoured` is "`GET /v1/me` advertised `launch_idempotency_v1`", false until read. The machine makes no key and stores no body: the driver does. With an honoured key the `POST` may repeat freely inside the admission deadline (P2.2, P1.1), a guess is never adopted (step order 1), and only the session that carries the key is this Press's. Without one: one repeat of a launch whose answer was lost, and a refused repeat ends it |
 | G2, K | every end before a session is found keeps the Press, the player's own included: K.11, K.9 and K.10 as well as the give-ups. A guess taken (K.6, P2.1) is a session in hand: it is followed or offered for End session, and the Press is not kept beside it |
 | M.4, X13 | M.4 takes the answer of the mint M waits on: from the signaling-token route, or from the transport-token route while M mints a transport token. X13 takes a late one in every other state that has a session, from the signaling-token route only. K never holds a session id (a session it learns of ends it in the same step), and P0, P1 and P2 have none yet, so there the event falls to the default |
 | C.1 to C.5 | every reason reads for the whole window. A read that fails after a live one does not undo it: "the last read" is the last that returned a record. X5 still ends C at once with the server's reason |
 | D6, R.14 | a transport token with under 5 s of its 55 s left is not usable: a fresh one is minted, so no attach goes out with less than 5 s to connect |
 | W.17 | the Signaling rung in W runs from the attach, whatever milestones W.11 and W.12 kept. W.1 enters A on the rung those milestones name |
-| K.11 | K's 30 s run from K.5, or from the Cancel when it arrived in P2 |
+| K.11 | K's 30 s run from where K starts to look: K.5; the Cancel when it arrived in P2, or in P1 after an unanswered `POST`; K.2 to K.4 when they act as K.5 |
 | G6 | a give-up that leaves a session behind emits a fourteenth action, `Follow` with its id, after the card |
 | entries | `keep_waiting`: on the stalled card only. H on the state last read, with a fresh window for it: 300 s for `assigned` or unknown (a served assign bound that has passed is not restarted, and a later integer is not read), the `starting` ceiling again, the admission budget again for `pending`. `check_again`: on a card that offers it for a session; C with the reason "check again", one read. A guessed match K.6 left behind becomes the launch's session with origin `Adopted`. Both leave the origin as it was, so a later Cancel releases a session this Press created and detaches a rejoin. Both do nothing once the session's release has been asked for from the card (G6). `start_reconcile`: a Play (`repost` true) or a Check again (`repost` false) that meets an unconfirmed launch starts at P2 |
 | Q6, Q7 | the machine fences, not the driver: a control answer about another session, and an engine event from a closed epoch, both become `Stale`. A launch with no session yet (P0, P1, P2, K) has asked for no read and no mint, so every answer about a session is `Stale` there; a `401` to the `POST` or to discovery names none and is its own. Within one epoch the engine still must queue nothing from a socket it retired, since an epoch is a peer generation |

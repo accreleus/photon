@@ -41,8 +41,8 @@
 //! - A `401` that the client's own credential refresh cures is not an event: the layer that
 //!   sends the request repeats it, and the machine never hears of it. Only a `401` that stands
 //!   is `Unauthorized`.
-//! - `Unanswered` says which request got no status line, the session read or a mint: only a
-//!   mint's silence lets `M` ask for the next mint.
+//! - `Unanswered` says which request got no status line, the session read or a mint, and for a
+//!   mint which route: only the silence of the mint `M` waits on lets it ask for the next.
 //! - Amendment 120: [`Press::key_honoured`] is true only when `GET /v1/me` advertised
 //!   `launch_idempotency_v1` before the launch. The driver makes one key a Press, sends it and
 //!   the same body with every repeat, and sets `Found::exact` when a listed session's
@@ -632,8 +632,8 @@ pub enum SilenceCause {
 pub enum Asked {
     /// `GET /v1/sessions/{id}`.
     Read,
-    /// A token route.
-    Mint,
+    /// A token route, and which.
+    Mint(TokenKind),
 }
 
 /// A request with no status line: when it was sent, in awake time, and why it failed.
@@ -1609,15 +1609,18 @@ pub struct Launch {
     admission: Option<Deadline>,
     admission_grace_ms: Ms,
     post_retries: u32,
-    /// A `POST` of this launch went unanswered and no session has been found since (set at P0.4,
-    /// cleared at P0.1 and P2.1): an end keeps the Press, so the next Play reconciles first.
+    /// A `POST` of this launch went unanswered and no session has been found since. Set at
+    /// P0.4, at K.5 and by `start_reconcile`; cleared where a session is found (P0.1, P2.1, K.1,
+    /// K.6) and by a `409 idempotency_key_reused`. While it stands every end keeps the Press,
+    /// so the next Play reconciles first.
     post_unanswered: bool,
     /// How often P2.2 has sent the `POST` again ([`REPOSTS`]).
     reposts: u32,
     /// The one repeat of a launch whose answer was lost was refused, and the server does not
     /// honour the key: a refused repeat buys no other, so P1.1 ends the launch unconfirmed.
     repeat_refused: bool,
-    /// WebTransport was left for good (A.15, M.2, M.5, M.16): no record brings it back.
+    /// WebTransport was left for good (A.15, A.14 once its fresh token is spent, M.2, M.5,
+    /// M.16): no record brings it back.
     left_webtransport: bool,
     /// Armed by the first `running` record; never re-armed. A video hold pauses it.
     media_deadline: Option<Deadline>,
@@ -3014,11 +3017,17 @@ impl Launch {
                 let State::M { kind, .. } = self.state else {
                     return;
                 };
-                if let Event::Unanswered {
-                    of: Asked::Read, ..
-                } = event
-                {
-                    return;
+                // Nor is the silence of a mint on the route M has left: ignored, as its error
+                // answer is below.
+                match event {
+                    Event::Unanswered {
+                        of: Asked::Read, ..
+                    } => return,
+                    Event::Unanswered {
+                        of: Asked::Mint(route),
+                        ..
+                    } if route != kind => return,
+                    _ => {}
                 }
                 let mut hint = None;
                 if let Event::MintRetry {
@@ -3497,6 +3506,13 @@ impl Launch {
             }
             // C.3, C.4: a failed read.
             Rule::C3 | Rule::C4 => {
+                // The late silence of a mint is not a read of the record.
+                if let Event::Unanswered {
+                    of: Asked::Mint(_), ..
+                } = event
+                {
+                    return;
+                }
                 if let Event::Stateless { answer, .. } = event {
                     self.last_answer = Some(answer);
                 }
