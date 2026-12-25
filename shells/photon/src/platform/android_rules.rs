@@ -42,13 +42,15 @@ pub struct LaunchIntent {
 
 /// `Intent.ACTION_MAIN`.
 const ACTION_MAIN: &str = "android.intent.action.MAIN";
-/// `Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY`: Android started the activity again from the recent
+/// `Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY`: Android started a finished task again from the recent
 /// apps, with the intent it was first started with.
 const LAUNCHED_FROM_HISTORY: i32 = 0x0010_0000;
 
-/// Whether the extras of `intent` may be read as debug test hooks (`photon.seed` and the like):
-/// only those of a start from the launcher or the build script (`am start`), never of a link or of
-/// a return from the recent apps.
+/// Whether the extras of `intent` are read as debug test hooks (`photon.seed` and the like): those of
+/// a start like the launcher's or the build script's (`am start`), not of a link, nor of a finished
+/// task that Android starts again from the recent apps. (One whose process alone went is made again
+/// with its first intent, unmarked, and is read as that one was.) It is no protection: any app on the
+/// device can start a debug build with them, and debug builds are not for distribution.
 pub fn reads_test_hooks(intent: &LaunchIntent) -> bool {
     intent.action.as_deref() == Some(ACTION_MAIN)
         && !intent.browsable
@@ -84,7 +86,7 @@ mod tests {
     }
 
     #[test]
-    fn test_hooks_are_read_only_from_the_launcher_or_the_build_script() {
+    fn test_hooks_are_not_read_from_a_link_or_the_recent_apps() {
         // What `am start -n` sends: MAIN, and FLAG_ACTIVITY_NEW_TASK.
         let script = LaunchIntent {
             action: Some(ACTION_MAIN.to_owned()),

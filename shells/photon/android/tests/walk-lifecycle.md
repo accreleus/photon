@@ -52,9 +52,9 @@ producer still on it`, and no black window for longer than a second after a retu
 | 1.3 | Home, wait 130 s, come back | the card "Couldn't rejoin your session", with Launch again focused. No `signaling-token`, no `DELETE` from the app | screenshot |
 | 1.4 | Launch again | a new session | |
 | 1.5 | Play, Home **while the loader shows**, come back | no session: the launch was ended. The log says `the session was released`, or `no session was held` | the line |
-| 1.6 | Session, Home and back within one second, five times | the session, or the loader and then the session. Never two `POST /v1/sessions` | `asked` |
+| 1.6 | Session, Home and back within one second, five times | the session, or the loader and then the session. Never two `POST /v1/sessions`, and **no `DELETE` on the server**. Expected to fail until [#304](https://github.com/accreleus/photon/issues/304) is fixed: leaving while the loader of a rejoin is up ends the session | `asked`; if there is a `DELETE`, which return it followed |
 | 1.7 | `fake -X POST https://127.0.0.1:47443/__fake/scenario -d '{"launch":"rejoin_grace_expired","fail_after_ms":600000,"rejoin_after_ms":1}'`, Play, Home, 10 s, back | the fake refuses the rejoin (`503`, then `409`): the card, not an endless loader. Then `-d '{"launch":"ok"}'` | screenshot, `asked` |
-| 1.8 | Home, and wait 60 s with nothing touched. `adb shell top -b -n 3 -d 5 -p $(adb shell pidof $P)` | near 0 % CPU: no `heartbeat` lines from the event loop faster than one in 5 s, no `display link` line | the three CPU figures |
+| 1.8 | Home, and wait 60 s with nothing touched. `adb shell top -b -n 3 -d 5 -p $(adb shell pidof $P)` | near 0 % CPU in all three. The figures decide: the loop logs its `heartbeat` at most once in 5 s however fast it spins, so those lines say nothing | the three CPU figures |
 | 1.9 | In the library, scroll with a fling, Home at once, 10 s, back | the library where it stopped, no jump | recording |
 
 ## 2. Lock, dialogs, the notification shade
@@ -85,11 +85,26 @@ producer still on it`, and no black window for longer than a second after a retu
 
 | # | Do | Expect | Record |
 |---|---|---|---|
-| 4.1 | Session, Home, 5 s, `adb shell am kill $P` (as Android does when it needs the memory), then the app | the start, Home signed in, and **Continue playing** on the stage, as on iOS after a kill: nothing rejoins by itself. Pressing it plays | screenshot, `asked` |
-| 4.2 | Session, `adb shell am force-stop $P` with the app in front, then the app | as 4.1 | |
+| 4.1 | Session, Home, 5 s, `adb shell am kill $P` (as Android does when it needs the memory), then the start line below | the start, Home signed in, and **Continue playing** on the stage, as on iOS after a kill: nothing rejoins by itself. Pressing it plays | screenshot, `asked` |
+| 4.2 | Session, `adb shell am force-stop $P` with the app in front, then the start line below | as 4.1 | |
 | 4.3 | Session, the recent apps, swipe Photon away **at once** | the log ends with `left the foreground: the session was left running`, then `the activity is gone`. No `DELETE`: the session is the server's until its grace ends | log, `asked` |
 | 4.4 | `adb shell am send-trim-memory $P RUNNING_CRITICAL` in the session; `COMPLETE` from the home screen | nothing changes, no crash | log |
-| 4.5 | Developer options, "Don't keep activities", then 1.1. Put it back | as 4.1: Android destroys the activity as it stops | log, `asked` |
+| 4.5 | Developer options, "Don't keep activities"; session, Home, 10 s, then the start line below. Put it back | as 4.1: Android destroys the activity as it stops | log, `asked` |
+
+**Starting the app again with the fake engine.** Without the `photon.fake_engine` extra the app has no
+engine and says "Streams cannot be played here yet", so 4.1, 4.2 and 4.5 start it as the build script does,
+with the line below. Other ways should differ like this; none has been tried, so record it if one does not:
+
+| Start | The extra |
+|---|---|
+| Recents, after only the process went (4.1) | still there: Android makes the activity again with its first intent, and the hook is read |
+| The icon, after only the process went | gone: the launcher's own intent takes its place |
+| Recents or the icon, after the task was finished or the app force-stopped (4.2) | not read: from Recents Android marks the intent as history, and the icon's has none |
+
+```sh
+adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER \
+    -n $P/dev.gpui.mobile.GpuiActivity --es photon.fake_engine 1
+```
 
 The fake lists sessions left running, so 4.1 works here. If it does not offer one, add it:
 `fake -X POST https://127.0.0.1:47443/__fake/live -d '{}'`.

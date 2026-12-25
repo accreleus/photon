@@ -120,8 +120,7 @@ pub fn test_hook(name: &str) -> Option<String> {
         };
         if !reads_test_hooks(&launch) {
             photon::log_line!(
-                "photon-android: {name} ignored: debug test hooks are read only from the launcher or \
-                 the build script"
+                "photon-android: {name} ignored: debug test hooks are not read from this kind of start"
             );
             return Ok(None);
         }

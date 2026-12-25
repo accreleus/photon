@@ -20,11 +20,12 @@ machine's loopback only, so without the forward the emulator cannot reach it. Fo
 fixture library instead, run `fake-quasar` itself on a port and set `PHOTON_FAKE_QUASAR_PORT`.
 
 `--fake-quasar` also sends the launch extra `photon.fake_engine` = `1`. **It is a debug-only test
-hook, never for a real server.** With it the app claims decoders it does not have, to a
-server on this machine (a loopback address) only, so that the fake engine is offered a Launch. Debug
-test hooks are read only from the launcher or the build script. The app logs
+hook, never for a real server.** With it the app claims decoders it does not have, to a server on this
+machine (a loopback address) only, so that the fake engine is offered a Launch. The app logs
 `fake engine opted in: decoder claims are synthetic` when it is on, and only a debug build with the
-`fake-engine` feature contains it. Debug builds are not for distribution.
+`fake-engine` feature contains it. The `photon.*` extras are debug test hooks. They are not read from a
+link, nor when Android starts a finished task again from the recent apps, but any app on the device can
+start a debug build with them: debug builds are not for distribution.
 
 ## Offline, on the emulator
 
@@ -194,7 +195,7 @@ three sections on Android 9 too.
 
 | Step | Expect |
 |---|---|
-| `photon-build.sh android --fake-quasar`; then the app from Recents after Android ended its process | the fake engine is on; then it is off, and the log says the hook was ignored |
+| `photon-build.sh android --fake-quasar`; Home, `adb shell am kill`, the app from Recents; the same, from its icon; then `am force-stop`, from its icon | the fake engine is on; after the kill it is still on from Recents (Android keeps the first intent) and off from the icon; after the force-stop it is off (`walk-lifecycle.md` 4) |
 | `adb shell am start -a android.intent.action.VIEW -d photon://launch/<app-id> --es photon.fake_engine 1`, app stopped | the link works, the hook is ignored |
 | With `--fake-quasar`, open a server on another machine | its capability report names no codec, and the log says that none is claimed to it. Play may still be offered; do not press it |
 | Hold Back from a game's page (`adb shell input keyevent --longpress 4`), in the library and in a session | one page back, the session's menu opened once; the app is never left |
