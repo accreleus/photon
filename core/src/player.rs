@@ -1921,11 +1921,21 @@ pub struct SignInResult {
 /// its equivalent) is a platform facility no shared policy can own, so the shell persists the token
 /// and hands it back through [`PlayerAction::RestoreSession`]. Everything *done* with it — attaching
 /// it to requests, watching it expire, dropping it on sign-out — stays in policy.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SessionToken {
     pub access_token: String,
     /// `LoginResponse.expires_at` in UNIX ms, when the server declared one.
     pub expires_at_unix_ms: Option<i64>,
+}
+
+/// Never the token.
+impl std::fmt::Debug for SessionToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionToken")
+            .field("access_token", &"[redacted]")
+            .field("expires_at_unix_ms", &self.expires_at_unix_ms)
+            .finish()
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -1972,6 +1982,16 @@ impl std::fmt::Debug for SignalingCoordinates {
 /// `url` up to its query or fragment, for a `Debug` output.
 fn url_without_query(url: &str) -> &str {
     url.split(['?', '#']).next().unwrap_or_default()
+}
+
+/// Whether a failure at `stage` can be for want of a path to the host: not one over the codec, nor
+/// the engine's own.
+fn over_the_connection(stage: LaunchStage, kind: Option<&FailureKind>) -> bool {
+    stage != LaunchStage::Engine
+        && !matches!(
+            kind,
+            Some(FailureKind::DecodeUnsupported { .. } | FailureKind::OfferRefused)
+        )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3442,6 +3462,11 @@ pub struct Player {
     /// Peer connections the engine has reported connected this attach. Both must be up before
     /// the launch is waiting on a frame rather than on negotiation.
     peers_connected: BTreeSet<PeerConnection>,
+    /// This attach's video offer was answered and its peer connection is not up yet: ICE is trying.
+    /// An attach that ends in between ended for want of a connection, which is what the relay note
+    /// is about ([`crate::relay::ConnectionDetails::failed`]); one that ended before the answer, or
+    /// once connected, did not.
+    video_ice_pending: bool,
     /// The engine has reported a decode sample (`DecodeMs` or `FrameAgeMs`) since this attach
     /// began. Cleared wherever `peers_connected` is, so a reattach never counts the previous
     /// attach's frames. `stream_health` keeps a ten-second window across a reattach, so it
@@ -3639,6 +3664,7 @@ impl Player {
             video_answer_declined: false,
             problem_is_informational: false,
             peers_connected: BTreeSet::new(),
+            video_ice_pending: false,
             decoded_this_attach: false,
             decodable: None,
             decode_heights: [0; 3],
@@ -6261,6 +6287,7 @@ impl Player {
                 self.media_recovery_in_flight[peer_slot(peer)] = false;
                 self.takeover_retry_succeeded(peer);
                 if peer == PeerConnection::Video {
+                    self.video_ice_pending = false;
                     self.peer_connections_lost = false;
                     self.media_attached = true;
                     self.clear_recovery_budget();
@@ -6543,6 +6570,8 @@ impl Player {
                         .media
                         .iter()
                         .any(|media| media.kind == "video" && media.declines_media());
+                    self.video_ice_pending = !self.video_answer_declined
+                        && !self.peers_connected.contains(&PeerConnection::Video);
                 }
                 self.apply_playback_event(PlaybackEvent::SignalingStarted);
                 self.check_offered_codecs(&signature);
@@ -6553,6 +6582,7 @@ impl Player {
                 self.takeover_retry_succeeded(peer);
                 self.peers_connected.insert(peer);
                 if peer == PeerConnection::Video {
+                    self.video_ice_pending = false;
                     if self.media_attached {
                         self.peer_connections_lost = false;
                     }
@@ -6933,7 +6963,9 @@ impl Player {
             // No number of retries puts a media engine in the binary.
             return self.fail_launch(LaunchStage::Engine, message, false);
         }
-        self.fail_active_stream(message)
+        self.fail_active_stream(message);
+        // The pipeline gave out; that is not for want of a path to the host.
+        self.state.connection.failed = false;
     }
 
     /// Which stage the launch is currently waiting on, if any.
@@ -7199,12 +7231,7 @@ impl Player {
         // to `Stopped` first, and a terminal phase absorbs everything after it — so the failure
         // the user needed to see never arrived.
         self.fail_active_stream(format!("the session could not start: {detail}"));
-        // Refused over its codec, not for want of a path to the host.
-        if matches!(
-            failure_kind,
-            Some(FailureKind::DecodeUnsupported { .. } | FailureKind::OfferRefused)
-        ) || stage == LaunchStage::Engine
-        {
+        if !over_the_connection(stage, failure_kind.as_ref()) {
             self.state.connection.failed = false;
         }
         // Attach the attribution to the problem that teardown just published.
@@ -8244,6 +8271,7 @@ impl Player {
         // Without it, a reattach inherited the previous attach's two entries and the next
         // `TrackReady` walked straight into `WaitingForFirstFrame` with nothing renegotiated.
         self.peers_connected.clear();
+        self.video_ice_pending = false;
         self.decoded_this_attach = false;
         // A first attach builds everything; a reattach re-points the *same* engine instance at
         // fresh coordinates, keeping the decoder and the presentation surface across a drop.
@@ -9139,7 +9167,10 @@ impl Player {
         retryable: bool,
         failure_kind: Option<FailureKind>,
     ) {
+        let unconnected =
+            self.video_ice_pending && over_the_connection(stage, failure_kind.as_ref());
         self.detach();
+        self.state.connection.failed = unconnected;
         let mut problem = PlayerProblem::new(
             ProblemKind::Media,
             format!("the session could not be rejoined: {detail}"),
@@ -9563,6 +9594,7 @@ impl Player {
         // its latched failure, or its memory of having played.
         self.watchdog = LaunchWatchdog::default();
         self.peers_connected.clear();
+        self.video_ice_pending = false;
         self.decoded_this_attach = false;
         // A fresh session must not inherit the previous one's sampling clock or a backoff a
         // struggling stats endpoint earned against a session that no longer exists.
@@ -9608,9 +9640,8 @@ impl Player {
 
     /// End the stream, release the server slot, and show `problem` as the reason.
     fn end_active_stream(&mut self, mut problem: PlayerProblem) {
-        // Before the teardown forgets it: nothing connected on this attach, or what did is gone.
-        self.state.connection.failed = problem.kind == ProblemKind::Media
-            && !self.peers_connected.contains(&PeerConnection::Video);
+        // Before the teardown forgets it.
+        self.state.connection.failed = problem.kind == ProblemKind::Media && self.video_ice_pending;
         self.release_held_input();
         self.shutdown_media();
         let session_id = self.state.session.as_ref().and_then(|session| session.id);

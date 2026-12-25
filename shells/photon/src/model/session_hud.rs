@@ -324,7 +324,9 @@ impl AppModel {
     }
 
     /// "Use relays over TCP" as Account shows it: `None` in the browser, which makes the
-    /// connection itself, and in a build that plays nothing.
+    /// connection itself, and in a build that plays nothing. Whether the media runtime uses such
+    /// relays (`relay::TcpRelays`) is known only once it has started, which showing a page must not
+    /// make it do, so the setting's help says what it needs.
     pub(super) fn tcp_relays_setting(&self) -> Option<bool> {
         use crate::device::Decoders;
         match self.device.decoders() {
