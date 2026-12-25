@@ -282,8 +282,18 @@ public class GpuiActivity extends NativeActivity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        applySystemBars();
+    }
+
+    @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            // Another window may have brought the bars back, or its own icons.
+            applySystemBars();
+        }
         if (hasFocus && inputView != null) {
             // onPause ended the connection, which Android may otherwise keep.
             inputView.restartInput();
@@ -754,11 +764,17 @@ public class GpuiActivity extends NativeActivity {
 
     /** The font scale comes with the configuration instead. */
     private void followSystemSettings() {
-        getContentResolver().registerContentObserver(
-                Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE),
-                false, systemSettings);
-        getContentResolver().registerContentObserver(
-                Settings.Secure.getUriFor(HIGH_CONTRAST_TEXT), false, systemSettings);
+        followSetting(Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE));
+        followSetting(Settings.Secure.getUriFor(HIGH_CONTRAST_TEXT));
+    }
+
+    private void followSetting(Uri setting) {
+        try {
+            getContentResolver().registerContentObserver(setting, false, systemSettings);
+        } catch (SecurityException error) {
+            // It is still read at start-up and with every other change.
+            android.util.Log.w("GpuiActivity", "a setting cannot be followed", error);
+        }
     }
 
     @Override
