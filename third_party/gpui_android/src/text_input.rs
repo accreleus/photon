@@ -1659,6 +1659,20 @@ mod tests {
         assert_eq!(session.field.text(), "");
     }
 
+    /// `GpuiActivity` is a text editor to Android as long as there is a field.
+    #[test]
+    fn there_is_a_field_from_its_focus_to_the_loss_of_it() {
+        let mut input = TextInput::<u32>::new();
+        assert!(!input.has_field() && input.open().is_none(), "at the start");
+        input.focus(Some(KeyboardType::Password));
+        assert!(input.has_field() && input.open().is_some());
+        // Off screen it keeps its focus, and is there again on the return.
+        input.suspend();
+        assert!(input.has_field() && input.open().is_some());
+        input.focus(None);
+        assert!(!input.has_field() && input.open().is_none(), "and its kind");
+    }
+
     #[test]
     fn a_tap_in_the_same_field_loses_nothing() {
         let mut session = Session::new();

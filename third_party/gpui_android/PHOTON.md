@@ -89,6 +89,10 @@ written against the pinned `gpui`, not taken from a later toolkit commit.
    - *Other changes.* When the text or the selection is not as the input method's edits left it, it is
      given another connection; until that is open, what it types goes to the cursor and nothing goes
      by position.
+   - *No field.* The activity's view was a text editor at all times, so Android gave it the focus when the
+     window opened, or at the first hardware key, and showed the keyboard over a page with no field; the
+     key could be lost. It is one, and can have the focus, only while a text field has GPUI's, and the
+     input method is told when none has.
 15. **Key events are not logged** (`src/android/jni.rs`).
 16. **Strings to and from Java** (`jni.rs`). Those a native method returns are made in the caller's
    local frame. `with_env` pushes a frame of its own and frees what was made in it before the native method
