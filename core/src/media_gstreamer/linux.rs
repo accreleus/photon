@@ -2951,7 +2951,7 @@ mod tests {
             "../../tests/fixtures/capability-report-linux.json"
         ))
         .expect("the golden report is JSON");
-        let offered = report["decode"]["h264"]["profiles"]
+        let offered = report["capabilities"]["decode"]["h264"]["profiles"]
             .as_array()
             .expect("H.264 profiles");
         // Lowest to highest, as the report lists them.
