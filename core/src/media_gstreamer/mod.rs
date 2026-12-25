@@ -90,6 +90,10 @@ pub(crate) fn bench_tap() -> Option<crate::bench::BenchTap> {
 // one thing rather than as a seam running through the middle of the engine.
 mod audio;
 
+// A device monitor that survives being stopped while it is still starting (#217): under both
+// device watches.
+mod device_watch;
+
 // Where the audio path's reported latency comes from, element by element (#225).
 mod latency_chain;
 

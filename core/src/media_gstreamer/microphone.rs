@@ -5,6 +5,7 @@
 //! sibling holds the microphone branch as one cluster -- device watch, the branch itself, and
 //! attaching it at most once per session.
 
+use super::device_watch::DeviceWatch;
 use super::telemetry::CandidateTelemetry;
 use super::*;
 
@@ -19,21 +20,15 @@ use super::*;
 /// to fall back to, but a microphone with no devices at all has nothing to re-arm to until one
 /// appears, so [`Player::apply_candidate_event`]'s `MicrophoneDeviceAvailable` handling needs to
 /// hear about a device showing up, not just one going away.
-pub(super) struct MicrophoneInputWatch {
-    pub(super) monitor: gst::DeviceMonitor,
-    pub(super) bus: gst::Bus,
-}
+pub(super) struct MicrophoneInputWatch(DeviceWatch);
 
 impl MicrophoneInputWatch {
     pub(super) fn start() -> Option<Self> {
-        let monitor = gst::DeviceMonitor::new();
-        monitor.add_filter(Some("Audio/Source"), None)?;
-        let bus = monitor.bus();
-        if monitor.start().is_err() {
+        let watch = DeviceWatch::start("Audio/Source");
+        if watch.is_none() {
             crate::log_line!("photon-gstreamer: microphone input device monitor unavailable");
-            return None;
         }
-        Some(Self { monitor, bus })
+        watch.map(Self)
     }
 
     /// UIDs removed and UIDs added since the last call, in that order. Non-blocking; drains
@@ -41,7 +36,7 @@ impl MicrophoneInputWatch {
     pub(super) fn removed_and_added_uids(&self) -> (Vec<String>, Vec<String>) {
         let mut removed = Vec::new();
         let mut added = Vec::new();
-        while let Some(message) = self.bus.timed_pop(gst::ClockTime::ZERO) {
+        while let Some(message) = self.0.next_message() {
             match message.view() {
                 gst::MessageView::DeviceRemoved(event) => {
                     if let Some(device) = audio_device_from(&event.device()) {
@@ -57,12 +52,6 @@ impl MicrophoneInputWatch {
             }
         }
         (removed, added)
-    }
-}
-
-impl Drop for MicrophoneInputWatch {
-    fn drop(&mut self) {
-        self.monitor.stop();
     }
 }
 
