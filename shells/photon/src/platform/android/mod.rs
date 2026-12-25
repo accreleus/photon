@@ -16,15 +16,18 @@
 //! slice that brings it (ADR-0008's A2 to A6) replaces it in this file:
 //!
 //! - video: no surface ([`Video`]), and no media engine, so nothing decodes
-//!   ([`DeviceInfo::decoders`]) and the library offers no Launch outside a `fake-engine` build;
+//!   ([`DeviceInfo::decoders`]) and the library offers no Launch outside a seeded `fake-engine`
+//!   run;
 //! - game input: none ([`Input`]), so the on-screen pad and touch on the picture reach no game;
 //! - gamepads: none ([`Gamepads`], [`connected_gamepads`]);
-//! - secure storage: in memory for the life of the process, with a logged warning
-//!   ([`secure_vault`]), so a sign-in is not kept between runs;
+//! - secure storage: tokens, passwords and the device key are refused ([`secure_vault`]), so no
+//!   sign-in is kept and the screens say so;
 //! - audio and mic devices: no choice of either ([`audio`]);
 //! - the wake assertion: refused ([`WakeAssertion`]), so the display sleeps as usual;
 //! - accessibility settings: the defaults ([`reduce_motion`], [`high_contrast`],
 //!   [`system_text_scale`]);
+//! - split screen, and a window that changes form: the activity is not resizable (`gradle/`'s
+//!   manifest), so the display and the form are read once, when the window opens;
 //! - menus: none ([`install_menus`]);
 //! - glass: no blur, so every surface is `glass-fallback`, the plain tint ([`blur_available`]);
 //! - the PyroWave decoder: none, so WebRTC only ([`pyrowave_decoder`]).
@@ -48,7 +51,6 @@ use crate::model::{Device, Rect, VideoSurface};
 /// pads, and a hardware keyboard and mouse.
 pub use crate::model::platform::NoGameInput as Input;
 
-pub use super::memory_vault::MemoryVault as SecureVault;
 pub use super::unix_fs as fs;
 
 /// The backend's name, for logs.
@@ -131,30 +133,28 @@ impl VideoSurface for Video {
 
 // --- device facts --------------------------------------------------------------------------------
 
-/// The smallest width, in density-independent pixels, Android itself calls a tablet (the `sw600dp`
-/// resource qualifier).
-const TABLET_SMALLEST_WIDTH_DP: f32 = 600.0;
-
-/// What the screens call a device whose display is `width` by `height` density-independent pixels,
-/// whichever way it is held: a tablet from `sw600dp` up, else a phone. An unknown size (zero) is a
-/// phone.
-pub fn form_for(width: f32, height: f32) -> Form {
-    if width.min(height) >= TABLET_SMALLEST_WIDTH_DP {
-        Form::Pad
-    } else {
-        Form::Phone
-    }
-}
+pub use super::android_rules::form_for;
 
 /// What the host read of the device, and what the screens call it.
 pub struct DeviceInfo {
     facts: DeviceFacts,
     form: Form,
+    seeded: bool,
 }
 
 impl DeviceInfo {
     pub fn new(facts: DeviceFacts, form: Form) -> Self {
-        DeviceInfo { facts, form }
+        DeviceInfo {
+            facts,
+            form,
+            seeded: false,
+        }
+    }
+
+    /// The model is over fixture capabilities (a debug seed): nothing this device says of itself
+    /// leaves the process.
+    pub fn seeded(self, seeded: bool) -> Self {
+        DeviceInfo { seeded, ..self }
     }
 }
 
@@ -163,20 +163,11 @@ impl Device for DeviceInfo {
         Some(self.facts.clone())
     }
 
-    /// Nothing: no media engine is linked on Android yet, so core offers no Launch and the report
-    /// claims no codec.
-    ///
-    /// Debug builds with the fake engine (`fake-engine`) say VideoToolbox, as iOS's do, so a
-    /// Launch is offered: the fake engine plays whatever it is assigned with synthetic frames, and
-    /// with a seed the report only reaches the canned control plane.
+    /// Nothing, but in a seeded run of a fake-engine build (`android_rules::decoders` says why).
     ///
     /// TODO(Android, A5): MediaCodec through core's GStreamer engine (`gstreamer-android`).
     fn decoders(&self) -> Decoders {
-        if cfg!(feature = "fake-engine") {
-            Decoders::VideoToolbox
-        } else {
-            Decoders::Nothing
-        }
+        super::android_rules::decoders(cfg!(feature = "fake-engine"), self.seeded)
     }
 
     fn pyrowave_decoder(&self) -> PyroWaveDecoder {
@@ -209,17 +200,21 @@ pub fn connected_gamepads() -> usize {
 
 // --- secure storage -----------------------------------------------------------------------------
 
-/// Secrets in memory for the life of the process, said once in the log: nothing is written to
-/// disk, so nothing weaker than the Keystore ever holds a token, and the person signs in again
-/// after a restart.
+/// Secure storage: none yet, and it says so. The device key, tokens and passwords are refused, so
+/// core keeps no sign-in and the screens say it will not be remembered; nothing is written to disk,
+/// so nothing weaker than the Keystore ever holds a secret. The trust given to a server lasts as
+/// long as the process.
+pub type SecureVault = super::android_rules::NoSecrets<super::memory_vault::MemoryVault>;
+
+/// This build's vault, with one line in the log saying what it does not keep.
 ///
 /// TODO(Android, A3): a private file whose key is wrapped by the Android Keystore.
 pub fn secure_vault(naming: VaultNaming) -> SecureVault {
     crate::log_line!(
-        "photon: WARNING: Android has no secure storage yet; secrets are kept in memory only and \
-         sign-ins are forgotten when the app stops"
+        "photon: WARNING: Android has no secure storage yet; no sign-in or password is \
+         kept"
     );
-    super::memory_vault::secure_vault(naming)
+    SecureVault::over(super::memory_vault::secure_vault(naming))
 }
 
 // --- the rest: not yet --------------------------------------------------------------------------

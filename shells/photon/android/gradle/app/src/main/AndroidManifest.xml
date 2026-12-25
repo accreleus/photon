@@ -26,13 +26,16 @@
         android:supportsRtl="true"
         android:theme="@style/PhotonTheme"
         tools:ignore="MissingApplicationIcon">
+        <!-- Not resizable, so no split screen yet: the display's size and whether this is a phone or
+             a tablet are read once, when the window opens (platform/android/mod.rs). -->
         <!-- Every change the activity can take in place is listed: a recreated activity would end
              the process (android/src/lib.rs) and any session with it. -->
         <activity
             android:name="dev.gpui.mobile.GpuiActivity"
-            android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+            android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|grammaticalGender|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
             android:exported="true"
             android:launchMode="singleTask"
+            android:resizeableActivity="false"
             android:screenOrientation="unspecified">
             <meta-data
                 android:name="android.app.lib_name"

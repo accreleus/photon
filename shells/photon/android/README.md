@@ -56,3 +56,7 @@ with its HUD and no picture. Without a seed the app starts as a new install woul
   activity takes in place, so a rotation or a font-size change does not get there.
 - **Back** is Escape: it closes what is open or goes back a screen. At the first screen it does
   nothing yet (A3).
+- **Split screen** is not offered yet: the activity is not resizable, because the display's size and
+  the phone or tablet form are read once, when the window opens.
+- **Signing in** lasts as long as the process: without the Keystore (A3) no token or password is
+  kept, and the app says so.

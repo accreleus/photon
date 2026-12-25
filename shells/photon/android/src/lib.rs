@@ -148,7 +148,7 @@ fn os_version() -> String {
 }
 
 /// What this device is, for the capability report and the screens' words. The window is the whole
-/// display (the activity is not resizable by the person on a phone or an emulator).
+/// display: the activity is not resizable (`gradle/`'s manifest). Read once, as the window opens.
 fn device(window: &Window) -> platform::DeviceInfo {
     let scale = window.scale_factor();
     let size = window.viewport_size();
@@ -210,6 +210,8 @@ struct AndroidView {
     safe_area: Edges<Pixels>,
     /// The software keyboard as last asked for: the focused field's, or none.
     keyboard: Option<Keyboard>,
+    /// There was a tap since the last frame.
+    tapped: bool,
     /// The focus map of the screen last drawn (`ModelView::drawn_map`).
     drawn_map: Arc<FocusMap>,
     /// The display kept awake while a stream plays (`photon::awake`; the backend refuses for now).
@@ -258,7 +260,24 @@ impl AndroidView {
             cx.notify();
         });
 
-        let device = device(window);
+        // Which seed, before the device: only a seeded run claims decoders.
+        let asked = if cfg!(debug_assertions) {
+            host::launch_intent_string_extra(SEED_EXTRA)
+        } else {
+            None
+        };
+        #[cfg(feature = "seed")]
+        let seed = asked.as_deref().and_then(seed::Seed::named);
+        #[cfg(feature = "seed")]
+        let seeded = seed.is_some();
+        #[cfg(not(feature = "seed"))]
+        let seeded = false;
+        #[cfg(not(feature = "seed"))]
+        if let Some(name) = asked {
+            photon::log_line!("photon-android: seed {name} ignored: this build has no seeds");
+        }
+
+        let device = device(window).seeded(seeded);
         photon::platform::keys::show_chords(photon::model::Device::form(&device).shows_chords());
         let platform = Platform {
             host: Rc::new(GpuiHost::in_window(window, cx)),
@@ -275,17 +294,6 @@ impl AndroidView {
             present: Default::default(),
         };
 
-        let asked = if cfg!(debug_assertions) {
-            host::launch_intent_string_extra(SEED_EXTRA)
-        } else {
-            None
-        };
-        #[cfg(feature = "seed")]
-        let seed = asked.as_deref().and_then(seed::Seed::named);
-        #[cfg(not(feature = "seed"))]
-        if let Some(name) = asked {
-            photon::log_line!("photon-android: seed {name} ignored: this build has no seeds");
-        }
         #[cfg(feature = "seed")]
         let mut model = match &seed {
             Some(seed) => {
@@ -357,6 +365,7 @@ impl AndroidView {
             focus,
             safe_area: safe_area(),
             keyboard: None,
+            tapped: false,
             drawn_map: Arc::default(),
             awake,
             #[cfg(feature = "seed")]
@@ -372,9 +381,12 @@ impl AndroidView {
     }
 
     /// Raise the software keyboard the focused text field asks for, or dismiss it when none has
-    /// focus. Asked of the activity only when that changed.
+    /// focus. Asked of the activity only when that changed, or after a tap that left a field with
+    /// focus: the person may have dismissed the keyboard themselves, which nothing here is told,
+    /// and tapped the field to have it back.
     fn follow_keyboard(&mut self, wanted: Option<Keyboard>) {
-        if self.keyboard == wanted {
+        let tapped = std::mem::take(&mut self.tapped);
+        if self.keyboard == wanted && !(tapped && wanted.is_some()) {
             return;
         }
         self.keyboard = wanted;
@@ -517,6 +529,14 @@ impl Render for AndroidView {
         let field = view::focused_text_field(&screen, &self.focus, window, cx)
             .and_then(|id| photon::elements::keyboard_for(&screen, &id));
         self.follow_keyboard(field);
-        screens::render(&screen, &ui, cx)
+        // Every tap, before it reaches what it lands on (`follow_keyboard`). A tap outside the
+        // field takes its focus first, so only one on a field finds a field with focus.
+        gpui::div()
+            .size_full()
+            .capture_any_mouse_down(cx.listener(|view, _, _, cx| {
+                view.tapped = true;
+                cx.notify();
+            }))
+            .child(screens::render(&screen, &ui, cx))
     }
 }

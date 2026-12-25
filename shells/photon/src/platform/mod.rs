@@ -32,7 +32,7 @@
 //! | pointer capture and raw input | `Input: model::GameInput` | `NSEvent` monitor, cursor lock, core's router | core's router for pads only; touch, keyboard and pointer not yet | not yet: none (`NoGameInput`) | our own `wl_pointer`/`wl_keyboard` from the seat, pointer constraints and relative pointer, core's router (Wayland; X11 not yet) | none (`NoGameInput`) |
 //! | gamepad backend | `Gamepads::poll`, `connected_gamepads` | GameController (`apple_gamepad`) | GameController (`apple_gamepad`, shared); tvOS's UIKit navigation left to UIKit | not yet: none | gilrs over evdev (`linux::gamepad`) | none |
 //! | audio and mic devices | `audio()` | AVFoundation permission, core's device provider | no choice (`NoAudio`); the host's `AVAudioSession` (`.playback`); iOS mic not yet | not yet: no choice (`NoAudio`) | core's device provider (PipeWire or PulseAudio); no mic permission exists to ask | none (`NoAudio`) |
-//! | secure storage | `SecureVault: SecretVault`, `secure_vault` | login keychain | the app's Keychain | not yet: in memory (`memory_vault`), warned in the log | the Secret Service (oo7), or a warned 0600 file under `$XDG_DATA_HOME` | in memory (`memory_vault`) |
+//! | secure storage | `SecureVault: SecretVault`, `secure_vault` | login keychain | the app's Keychain | not yet: secrets are refused, so no sign-in is kept (`android_rules::NoSecrets`) | the Secret Service (oo7), or a warned 0600 file under `$XDG_DATA_HOME` | in memory (`memory_vault`) |
 //! | list file I/O | `fs::{open_list, create_private_dir, create_new_private, rename_exclusive}` | `unix_fs` | `unix_fs` | `unix_fs`, in the app's private files directory | `unix_fs` | `portable_fs` (`std::fs`) |
 //! | wake/sleep assertion | `WakeAssertion: awake::AssertionApi` | IOKit display-sleep assertion | `UIApplication.isIdleTimerDisabled` through the host's `PhotonSystem` (counted holds) | not yet: refused | `org.freedesktop.ScreenSaver.Inhibit`, else the portal's idle `Inhibit` (each take a hold) | refused |
 //! | app menus | `install_menus` | the menu bar | not yet: none | none: reached in the window | none, by design: the command palette covers them | none: reach them in the window |
@@ -88,7 +88,7 @@ pub mod apple_gamepad;
 #[cfg(photon_stub)]
 pub mod portable_fs;
 
-/// The in-memory vault: the stub's secure storage, and Android's until it has the Keystore.
+/// The in-memory vault: the stub's secure storage, and where Android's keeps a server's trust.
 #[cfg(any(photon_android, photon_stub))]
 pub mod memory_vault;
 
@@ -104,6 +104,10 @@ use macos as backend;
 pub mod apple_mobile;
 #[cfg(photon_apple_mobile)]
 use apple_mobile as backend;
+
+/// What the Android backend decides without Android, tested on every target.
+#[cfg(any(photon_android, test))]
+mod android_rules;
 
 #[cfg(photon_android)]
 pub mod android;
