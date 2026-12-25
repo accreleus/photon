@@ -236,7 +236,8 @@ lost) and the input channel's ping/pong (input round trip).
   the page did not ask for (the window's button, the browser's own shortcut) releases the capture
   through core's policy, as Escape does (#197); the HUD's own full-screen button does not.
 - Controllers (the Gamepad API): core's router has them in a session; outside one they move focus,
-  press and go back, as in the native shells, while the page has the focus (#186).
+  press and go back, as in the native shells, while the page has the focus (#186). Their Home
+  button does not turn Couch mode on here; Account does.
 - Not yet: the microphone (reported as unavailable), WebTransport
   (`MediaSession.webtransport` is not taken: the session plays WebRTC).
 

@@ -248,6 +248,12 @@ impl GameInput for WebInput {
     fn read_ui_pads(&self) -> Vec<GamepadSnapshot> {
         if !self.window_key.get() {
             return Vec::new();
+    /// Home is the browser's or the system's here, and Couch mode asks for full screen, which a pad
+    /// cannot give a page: Account turns it on.
+    fn home_enters_couch(&self) -> bool {
+        false
+    }
+
         }
         browser_gamepads(&crate::media::js_gamepads())
     }

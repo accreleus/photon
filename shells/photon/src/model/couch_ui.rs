@@ -203,7 +203,9 @@ impl AppModel {
         }
         match couch::guide(&self.couch, self.frame_showing(), self.device_is_tv()) {
             Guide::Enter => {
-                self.set_couch(true);
+                if self.live.input.home_enters_couch() {
+                    self.set_couch(true);
+                }
             }
             Guide::GoHome => {
                 self.couch_prompt = false;

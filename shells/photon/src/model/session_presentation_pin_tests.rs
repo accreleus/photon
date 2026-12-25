@@ -157,6 +157,7 @@ fn playing_home_rig_at(
         interval: Cell::new(None),
         polls: Cell::new(0),
         ui_pads: RefCell::new(None),
+        home_couch: Cell::new(true),
         captured: Cell::new(false),
         hint_recall: Cell::new(false),
         physical: Cell::new(0),
