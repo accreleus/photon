@@ -5,8 +5,8 @@ The same app model and screens as every other platform, in a GPUI window on a `N
 
 | Piece | Where |
 |---|---|
-| The window host: `android_main`, the view, the software keyboard, the safe area | `src/lib.rs` |
-| The activity's own calls, the Keystore's JNI | `src/activity.rs`, `src/keystore.rs` |
+| The window host: `android_main`, the view, the software keyboard, the safe area, Back | `src/lib.rs` |
+| `photon://` links, the activity's own calls, the Keystore's JNI | `src/links.rs`, `src/activity.rs`, `src/keystore.rs` |
 | The platform backend, and the list of what Android does not have yet | `../src/platform/android/` |
 | GPUI's Android backend and its Java activity, vendored | `../../../third_party/gpui_android/` |
 | The APK, and the Keystore's Java (`KeystoreVault`) | `gradle/` |
@@ -76,6 +76,10 @@ checked this way and what still needs a real server or a device.
   activity takes in place, so a rotation or a font-size change does not get there.
 - **Back** is Escape: it closes what is open or goes back a screen. At the first screen it does
   nothing yet.
+- **`photon://launch/<app-id>`** starts the app, or comes to the one running, and launches the game,
+  by the same rules as on macOS ([`frontend-integration.md`](../../../docs/design/frontend-integration.md)).
+  Reopening the app from Recents does not open its link again. The log shows a link's scheme and host
+  only.
 - **Split screen** is not offered yet: the activity is not resizable, because the display's size and
   the phone or tablet form are read once, when the window opens.
 
