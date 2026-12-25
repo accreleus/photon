@@ -366,14 +366,12 @@ impl platform::App for AndroidView {
         self.awake.borrow_mut().release();
     }
 
-    fn see_keyboard(&mut self) {
-        self.keyboards.left_front(|asked| {
-            platform::keyboard_was_closed(asked, host::keyboard_gone(), Instant::now())
-        });
+    fn keyboard(&self) -> (Option<Instant>, Option<Instant>) {
+        (self.keyboards.asked(), host::keyboard_gone())
     }
 
-    fn forget_keyboard(&mut self) {
-        self.keyboards.forget();
+    fn ask_for_keyboard_again(&mut self) {
+        self.keyboards.ask_again();
     }
 }
 
@@ -899,7 +897,7 @@ impl Render for AndroidView {
         }
         // Only a window with the focus is given a keyboard, so a frame without it asks for nothing;
         // after a return, for which the keyboard may have gone, the first one with it asks
-        // again, unless the person had closed it ([`platform::App::forget_keyboard`]).
+        // again, unless the person had closed it ([`platform::App::ask_for_keyboard_again`]).
         if platform::foreground().is_active() {
             self.keyboards.follow(
                 &screen,

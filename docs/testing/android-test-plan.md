@@ -186,7 +186,7 @@ three sections on Android 9 too.
 | Home while a launch is on its way (walk 1.5) | the launch is ended |
 | Home or lock before the first frame of a launch (walk 1.9) | the app is there on the return, never a blank window |
 | The on-screen pad after a return, Launch again, a link and a kill (walk 1.11) | no control under the menu's pill, without a rotation |
-| A keyboard closed, or left open, and then Home (walk 3.8 to 3.12) | closed it stays away, open it is back |
+| A keyboard closed, or left open, and then Home (walk 3.8 to 3.13) | closed it stays away, open it is back |
 | The notification shade, a dialog (walk 2.3 to 2.5) | the session goes on and is drawn; what is held is let go |
 | A minute off screen (walk 1.8) | near no CPU; the display sleeps as usual |
 | Rotation, lost surfaces, the video probe (walk 3.1 to 3.3) | the picture and the text come back |

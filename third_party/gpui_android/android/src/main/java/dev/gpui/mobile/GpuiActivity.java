@@ -319,9 +319,11 @@ public class GpuiActivity extends NativeActivity {
      * Whether the keyboard comes only when the app asks for it, as it is to while
      * a text field has GPUI's focus.
      *
-     * <p>NativeActivity leaves the window's soft input state unspecified. A window
+     * <p>NativeActivity.onCreate sets SOFT_INPUT_STATE_UNSPECIFIED and
+     * SOFT_INPUT_ADJUST_RESIZE on the window, on every Android this runs on. The
+     * second is kept here; the first is what changes. Under it a window
      * that comes forward with a text editor focused, as from the home screen, is
-     * then given the keyboard by the system, though its user had closed it. With
+     * given the keyboard by the system, though its user had closed it. With
      * SOFT_INPUT_STATE_HIDDEN it is not, and the app says whether it comes back.
      * Without a field the unspecified state is the right one: it takes away a
      * keyboard that another window left.</p>

@@ -764,9 +764,9 @@ fn only_a_tap_on_its_field_asks_android_for_the_keyboard() {
     }
 }
 
-/// Android: back from another app, a field that still has the focus gets the keyboard again if it had
-/// it as the app left. One the person had closed stays away, until a tap on the field.
-fn only_a_keyboard_left_open_comes_back_to_android() {
+/// Android, back in the app (`Foreground` decides whether the keyboard is asked for again): the field that
+/// still has the focus gets it, once. A page that has lost its field meanwhile gives it up, either way.
+fn a_return_asks_android_for_the_fields_keyboard_or_for_none() {
     let mut rig = AndroidRig::new(fixture("library-search"));
     let field = rig
         .cx
@@ -774,26 +774,34 @@ fn only_a_keyboard_left_open_comes_back_to_android() {
         .unwrap()
         .expect("the field is drawn");
     let (x, y) = (f32::from(field.center().x), f32::from(field.center().y));
-    for closed in [false, true, false] {
-        assert_eq!(rig.tap(x, y), [Some(Keyboard::Text)]);
+    let back = |rig: &mut AndroidRig, again: bool, blur: bool| {
         let before = rig.asked.borrow().len();
         rig.cx
-            .update_window(rig.window, |view, _, app| {
+            .update_window(rig.window, |view, window, app| {
+                if blur {
+                    window.blur(app);
+                }
                 let view = view.downcast::<AndroidKeyboard>().expect("the view");
                 view.update(app, |view, cx| {
-                    view.keyboards.left_front(|asked| {
-                        assert!(asked.is_some(), "it was asked for");
-                        closed
-                    });
-                    view.keyboards.forget();
+                    assert!(view.keyboards.asked().is_some(), "it was asked for");
+                    if again {
+                        view.keyboards.ask_again();
+                    }
                     cx.notify();
                 });
             })
             .unwrap();
         rig.draw();
         rig.draw();
-        let again: &[Option<Keyboard>] = if closed { &[] } else { &[Some(Keyboard::Text)] };
-        assert_eq!(rig.asked.borrow()[before..], *again, "closed: {closed}");
+        rig.asked.borrow()[before..].to_vec()
+    };
+    for again in [true, false] {
+        assert_eq!(rig.tap(x, y), [Some(Keyboard::Text)]);
+        let asked: &[Option<Keyboard>] = if again { &[Some(Keyboard::Text)] } else { &[] };
+        assert_eq!(back(&mut rig, again, false), asked, "the field: {again}");
+        assert_eq!(rig.tap(x, y), [Some(Keyboard::Text)]);
+        assert_eq!(back(&mut rig, again, true), [None], "no field: {again}");
+        assert_eq!(back(&mut rig, again, false), [], "still none: {again}");
     }
 }
 
@@ -837,8 +845,8 @@ const CASES: &[(&str, fn())] = &[
         a_session_keeps_the_input_method_out_and_has_no_field,
     ),
     (
-        "only_a_keyboard_left_open_comes_back_to_android",
-        only_a_keyboard_left_open_comes_back_to_android,
+        "a_return_asks_android_for_the_fields_keyboard_or_for_none",
+        a_return_asks_android_for_the_fields_keyboard_or_for_none,
     ),
     (
         "only_a_tap_on_its_field_asks_android_for_the_keyboard",
