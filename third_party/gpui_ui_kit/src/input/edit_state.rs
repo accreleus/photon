@@ -115,6 +115,9 @@ impl EditState {
     /// call this, so undo returns to the previous text edit rather than a
     /// navigation position.
     pub(super) fn begin_text_edit(&mut self) {
+        // Photon delta 7 (#283): an edit ends the composition, so that the platform's next
+        // replacement goes to the selection and not to where the marked text used to be.
+        self.marked_range = None;
         if self.undo_stack.len() == Self::MAX_UNDO_HISTORY {
             // Recycle the evicted snapshot's text allocation. Once the
             // bounded history is warm, routine edits must not allocate just
