@@ -15,6 +15,7 @@ import {
   buildDeviceFacts,
   fallbackStickyForError,
   dropHeldKeys,
+  startAnewWhenRestored,
 } from "./startup.js";
 import { CLASSIC_KEY } from "./routes.js";
 
@@ -399,4 +400,95 @@ test("the bootstrap drops held keys before the page listens to any", () => {
   };
   assert.ok(at("dropHeldKeys(globalThis);") < at("media.install(glue);"));
   assert.ok(at("media.install(glue);") < at("await glue.default("));
+});
+
+/** A page as [startAnewWhenRestored] sees it: what was done, in order, and whether it is drawn. */
+function leftPage({ leavingThrows = false, hideThrows = false } = {}) {
+  const target = new EventTarget();
+  const page = { done: [], hidden: false };
+  startAnewWhenRestored(target, {
+    leaving: () => {
+      page.done.push("leaving");
+      if (leavingThrows) throw new Error("made-up failure");
+    },
+    hide: () => {
+      page.done.push("hide");
+      if (hideThrows) throw new Error("made-up failure");
+      page.hidden = true;
+    },
+    reload: () => page.done.push("reload"),
+  });
+  // What the module adds later: its own record for a reload.
+  target.addEventListener("pagehide", () => page.done.push("record"));
+  const send = (type, persisted) =>
+    target.dispatchEvent(Object.assign(new Event(type), { persisted }));
+  return { page, send };
+}
+
+test("a page that goes away ends its forms, is taken off the screen, then writes its record", () => {
+  for (const persisted of [false, true]) {
+    const { page, send } = leftPage();
+    send("pagehide", persisted);
+    assert.deepEqual(page.done, ["leaving", "hide", "record"]);
+    assert.equal(page.hidden, true);
+  }
+});
+
+test("a kept page that is shown again loads itself anew, and does not show itself before that", () => {
+  const { page, send } = leftPage();
+  send("pagehide", true);
+  send("pageshow", true);
+  assert.deepEqual(page.done, ["leaving", "hide", "record", "reload"]);
+  assert.equal(page.hidden, true, "the page did not show itself again");
+});
+
+test("a page shown for the first time changes nothing", () => {
+  const { page, send } = leftPage();
+  send("pageshow", false);
+  assert.deepEqual(page.done, []);
+  assert.equal(page.hidden, false);
+  // Nor one whose event says nothing about being kept.
+  send("pageshow", undefined);
+  assert.deepEqual(page.done, []);
+});
+
+test("a page shown after it went away loads itself anew, whatever the event says", () => {
+  // It was hidden as it went: no hidden page may stay, also where the browser does not say
+  // that it kept the page.
+  for (const persisted of [false, undefined]) {
+    const { page, send } = leftPage();
+    send("pagehide", persisted);
+    send("pageshow", persisted);
+    assert.deepEqual(page.done, ["leaving", "hide", "record", "reload"]);
+    assert.equal(page.hidden, true);
+  }
+  // A page the browser says it kept, though no `pagehide` was seen: anew as well.
+  const { page, send } = leftPage();
+  send("pageshow", true);
+  assert.deepEqual(page.done, ["reload"]);
+});
+
+test("each step of a page that goes away runs whatever the one before it did", () => {
+  const forms = leftPage({ leavingThrows: true });
+  forms.send("pagehide", true);
+  assert.deepEqual(forms.page.done, ["leaving", "hide", "record"]);
+  assert.equal(forms.page.hidden, true);
+  const canvas = leftPage({ hideThrows: true });
+  canvas.send("pagehide", true);
+  assert.deepEqual(canvas.page.done, ["leaving", "hide", "record"]);
+});
+
+test("the bootstrap listens for a page that goes away before the module starts", () => {
+  const bootstrap = readFileSync(new URL("./bootstrap.js", import.meta.url), "utf8");
+  const at = (call) => {
+    const found = bootstrap.indexOf(call);
+    assert.notEqual(found, -1, call);
+    return found;
+  };
+  assert.ok(at("startAnewWhenRestored(globalThis, {") < at("await glue.default("));
+  assert.ok(at('new Event("photon:leaving")') < at('style.visibility = "hidden"'));
+  // A page that went away goes nowhere else and changes nothing stored from then on.
+  at('  hide: () => {\n    leaving = true;\n    document.documentElement.style.visibility = "hidden";\n  },');
+  assert.ok(at('style.visibility = "hidden"') < at("location.reload()"));
+  assert.equal(bootstrap.includes('visibility = "visible"'), false, "nothing shows it again");
 });
