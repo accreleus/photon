@@ -661,15 +661,35 @@ public class GpuiActivity extends NativeActivity {
     /** Longest the launch screen stays for a frame that does not come. */
     private static final long FIRST_FRAME_WAIT_MS = 2000;
 
+    private static native void nativeSurfaceNumber(int number);
+
+    /** The present surface's: a frame may be heard of after its surface went. */
+    private int surfaceNumber;
     /** The window's surface has a frame of GPUI's on it. */
     private boolean frameShown;
+    /** The activity is on screen. Off it GPUI draws nothing, and there is nothing to wait for. */
+    private boolean started;
     /** Tells the system that the window is drawn. */
     private Runnable windowDrawn;
     private final Runnable stopWaiting = this::reportWindowDrawn;
 
     @Override
+    protected void onStart() {
+        started = true;
+        super.onStart();
+    }
+
+    @Override
+    protected void onStop() {
+        started = false;
+        reportWindowDrawn();
+        super.onStop();
+    }
+
+    @Override
     public void surfaceCreated(SurfaceHolder holder) {
         frameShown = false;
+        nativeSurfaceNumber(++surfaceNumber);
         super.surfaceCreated(holder);
     }
 
@@ -682,7 +702,7 @@ public class GpuiActivity extends NativeActivity {
     public void surfaceRedrawNeededAsync(SurfaceHolder holder, Runnable drawingFinished) {
         surfaceRedrawNeeded(holder);
         reportWindowDrawn();
-        if (frameShown) {
+        if (frameShown || !started) {
             drawingFinished.run();
             return;
         }
@@ -696,9 +716,12 @@ public class GpuiActivity extends NativeActivity {
         super.surfaceDestroyed(holder);
     }
 
-    /** Called by Rust, for each surface once: a frame was drawn on it. */
-    public void gpuiFirstFrame() {
+    /** Called by Rust, for each surface once: a frame was drawn on surface {@code number}. */
+    public void gpuiFirstFrame(int number) {
         runOnUiThread(() -> {
+            if (number != surfaceNumber) {
+                return;
+            }
             frameShown = true;
             reportWindowDrawn();
         });

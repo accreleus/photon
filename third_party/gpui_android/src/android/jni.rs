@@ -43,7 +43,7 @@ use std::{
     ffi::c_void,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicI32, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -135,6 +135,11 @@ pub fn keyboard_gone() -> Option<Instant> {
 /// What covers the window's edges, as the activity last reported.
 static WINDOW_INSETS: parking_lot::Mutex<Option<crate::insets::WindowInsets>> =
     parking_lot::Mutex::new(None);
+
+/// The activity's number for the window's present surface. It is set before the glue
+/// hears of the surface, and does not change while one is being taken over: the UI
+/// thread waits for that.
+static SURFACE_NUMBER: AtomicI32 = AtomicI32::new(0);
 
 /// The person's settings, as the activity last reported.
 static SYSTEM_SETTINGS: parking_lot::Mutex<Option<SystemSettings>> = parking_lot::Mutex::new(None);
@@ -988,6 +993,7 @@ fn apply_init_window(app: &AndroidApp, attempted_existing_window_init: &mut bool
 
                 // Trigger GPUI resize so layout adapts to new dimensions.
                 existing.handle_resize();
+                existing.expect_first_frame(SURFACE_NUMBER.load(Ordering::Relaxed));
                 // Another "Display size" while the app was off screen.
                 existing.set_scale_factor(scale_factor);
 
@@ -996,6 +1002,7 @@ fn apply_init_window(app: &AndroidApp, attempted_existing_window_init: &mut bool
                 match platform.open_window(native_window, scale_factor, false) {
                     Ok(win) => {
                         with_startup(Startup::surface_bound);
+                        win.expect_first_frame(SURFACE_NUMBER.load(Ordering::Relaxed));
                         log::info!(
                             "window opened — id={:#x} scale={:.1}",
                             win.id(),
@@ -1161,6 +1168,8 @@ fn maybe_run_init_callbacks(iteration: u64) {
     platform.flush_main_thread_tasks();
     if let Some(win) = platform.primary_window() {
         win.request_frame();
+        // Here, not with the next frame: there may be none for a while.
+        tell_first_frame(&win);
     }
 }
 
@@ -1193,9 +1202,7 @@ fn pump_frame_if_needed(
     platform.flush_main_thread_tasks();
     if let Some(win) = platform.primary_window() {
         win.request_frame();
-        if win.take_first_frame() {
-            tell_first_frame();
-        }
+        tell_first_frame(&win);
     }
 
     // Drain lifecycle events that arrived during rendering
@@ -1885,9 +1892,16 @@ pub fn set_system_bars(dark_icons: bool, hidden: bool) {
     );
 }
 
-/// The window's new surface has something on it: the launch screen can go.
-fn tell_first_frame() {
-    tell_activity(jni::jni_str!("gpuiFirstFrame"), jni::jni_sig!("()V"), &[]);
+/// Tells the activity of a surface that has just got its first frame: the launch
+/// screen can go. Call it after every frame.
+fn tell_first_frame(win: &super::window::AndroidWindow) {
+    if let Some(number) = win.take_first_frame() {
+        tell_activity(
+            jni::jni_str!("gpuiFirstFrame"),
+            jni::jni_sig!("(I)V"),
+            &[JValue::Int(number)],
+        );
+    }
 }
 
 /// Where the text cursor is, for the input method's own window: in the window's
@@ -1947,6 +1961,16 @@ fn wake_event_loop() {
             .foreground_executor()
             .dispatch_on_main_thread(|| {});
     }
+}
+
+/// The window has a new surface, `number`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSurfaceNumber(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    number: i32,
+) {
+    SURFACE_NUMBER.store(number, Ordering::Relaxed);
 }
 
 /// The window's insets changed: `WindowInsets::from_report`'s numbers.

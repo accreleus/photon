@@ -262,7 +262,9 @@ Type-checked, and their rules tested on a host; no Android has run them yet.
    `gpuiFirstFrame`; `src/android/window.rs`: `take_first_frame`; `src/android/jni.rs`:
    `tell_first_frame`). `NativeActivity` says that the window is drawn as soon as it is asked, and the
    system then took the launch screen away from an empty surface. For a new surface the answer now waits
-   for GPUI's first frame, 2 s at most.
+   for GPUI's first frame, 2 s at most, and not at all once the activity has stopped. Surfaces are numbered
+   (`src/lifecycle.rs`: `FirstFrame`, tested on any host), so a frame on one that has gone does not answer
+   for the next.
 42. **The person's settings**
    (`android/src/main/java/dev/gpui/mobile/GpuiActivity.java`: `reportSystemSettings`;
    `src/android/jni.rs`: `system_settings`, `observe_system_settings`): the font scale, the animators'
