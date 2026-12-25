@@ -1000,6 +1000,30 @@ fn account_single_field_rename_dialog_never_traps_tab() {
     );
 }
 
+/// #208 review: a disabled field is not a Tab stop. While a password change is in progress the
+/// three fields are disabled, and Tab from the section list goes past them (as it already skips
+/// the disabled Update button), not onto greyed-out inputs.
+fn account_busy_password_fields_are_not_tab_stops() {
+    use photon::model::account::{PASSWORD_CONFIRM, PASSWORD_CURRENT, PASSWORD_NEW};
+    let screen = photon::fixtures::all()
+        .into_iter()
+        .find(|fixture| fixture.name == "account-password-busy")
+        .expect("account-password-busy fixture")
+        .screen;
+    let mut rig = rig(screen);
+    let sessions = rig.button("account.section.sessions");
+    let fields = [PASSWORD_CURRENT, PASSWORD_NEW, PASSWORD_CONFIRM];
+    rig.focus(&sessions);
+    for _ in 0..4 {
+        rig.press("tab");
+        assert_eq!(
+            rig.focused_among(&fields),
+            None,
+            "Tab must not land on a disabled password field"
+        );
+    }
+}
+
 /// Pin 4 (#181): the sequence of focused element ids walked by Tab matches the on-screen
 /// top-to-bottom, left-to-right visual order read from `photon::theme::placed(id)`.
 fn account_field_tab_order_matches_visual_order() {
@@ -1169,6 +1193,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "account_field_tab_order_matches_visual_order",
         account_field_tab_order_matches_visual_order,
+    ),
+    (
+        "account_busy_password_fields_are_not_tab_stops",
+        account_busy_password_fields_are_not_tab_stops,
     ),
 ];
 
