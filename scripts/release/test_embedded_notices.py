@@ -51,6 +51,8 @@ def old_output(*, web: bool = False) -> str:
         "sotf-refineable 0.1.0",
     ]
     good = ["sotf-gpui-toolkit-gpui-macros 0.1.0", "sotf-gpui-toolkit-scheduler 0.1.0"]
+    if web:
+        good.append(f"{mod.WEB_CRATE} 0.1.0")
     # /play compiles the copy in third_party/gpui_wgpu, whose licence file is repaired.
     (good if web else bare).append("sotf-gpui-toolkit-gpui-wgpu 0.1.3")
     return document(
@@ -69,7 +71,7 @@ def every_crate(rows: list[mod.Row]) -> tuple[str, frozenset[tuple[str, str]]]:
     bare = sorted({f"{c} {v} {FORK}" for c, v, _, kind in keys if kind == "licence"})
     rest = {f"{c} {v} <https://x.invalid>" for c, v, _, _ in keys if (c, v) not in linked}
     rest -= {f"{c} {v} <https://x.invalid>" for c, v, _, kind in keys if kind == "licence"}
-    zed = [f"{c} {FORK}" for c in ("sotf-gpui-toolkit-scheduler 0.1.0",)]
+    zed = [f"{c} {FORK}" for c in ("sotf-gpui-toolkit-scheduler 0.1.0", f"{mod.WEB_CRATE} 0.1.0")]
     zed += [c for c in sorted(rest) if c.split()[0] in mod.ZED_CRATES]
     text = (LICENSES / "vendor/zed-1.25.2/LICENSE-APACHE").read_text(encoding="utf-8")
     return (
@@ -133,6 +135,28 @@ class EmbeddedNoticesTest(unittest.TestCase):
         # gpui-windows is in no output Photon ships.
         required = set(mod.EMBEDDED_LINES)
         self.assertEqual(with_rows | {"sotf-gpui-toolkit-gpui-windows"}, required)
+
+    def test_a_web_row_is_for_play_only(self) -> None:
+        web_rows = [r for r in self.rows if r.web_only]
+        self.assertEqual({r.crate for r in web_rows}, set(mod.WEB_LINES))
+        for web in (False, True):
+            with self.subTest(web=web):
+                new = mod.apply_rows(old_output(web=web), self.rows)
+                self.assertEqual("Project: gpui-mobile, " in new, web)
+                without = [r for r in self.rows if not r.web_only]
+                errors = mod.find_missing(mod.apply_rows(old_output(web=web), without))
+                self.assertEqual(len(errors), len(web_rows) if web else 0, errors)
+        # The linked standard library marks /play too, should that crate be listed under another name.
+        version = next(r.version for r in self.rows if r.crate == "rust-std-wasm32")
+        linked = frozenset({("rust-std-wasm32", version)})
+        for crate in ("renamed-web", "exr"):
+            doc = old_output(web=True).replace(f"{mod.WEB_CRATE} ", f"{crate} ")
+            self.assertIn("Project: gpui-mobile, ", mod.apply_rows(doc, self.rows, linked))
+            self.assertIn("Project: gpui-mobile, ", "\n".join(mod.find_missing(doc, linked)))
+        # The crate that tells the two apart is in the one lock file and not in the other.
+        for shell, found in (("photon", False), ("photon-web", True)):
+            lock = (REPO_ROOT / "shells" / shell / "Cargo.lock").read_text(encoding="utf-8")
+            self.assertEqual(f'name = "{mod.WEB_CRATE}"\n' in lock, found, shell)
 
     def test_a_version_without_the_lines_is_named_and_no_other_passes(self) -> None:
         for crate, without in sorted(mod.WITHOUT_LINES):

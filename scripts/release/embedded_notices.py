@@ -19,7 +19,7 @@ no crate, the Rust standard library. `--also` names such code and the version th
 - a crate copied from Zed is listed without Zed's copyright line;
 - any other gpui crate is listed under an Apache-2.0 text without a copyright line;
 - a crate that contains code of another project (`EMBEDDED_LINES`) is listed and that project's notice
-  is not there for the listed version;
+  is not there for the listed version (`WEB_LINES`: only in the notices of /play);
 - the notices of the standard library are not there for the version `--also` gives;
 - with `--lock`, a crate from git is locked at another commit than the one the rows were compared with.
 
@@ -299,6 +299,15 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
     "zmij": ("Copyright (c) 2025 Victor Zverovich",),
 }
 
+# Either name marks the notices of /play: the crate that only that build lists, and the standard library
+# that `--also` names for it.
+WEB_CRATE = "sotf-gpui-toolkit-gpui-web"
+WEB_NAMES = (WEB_CRATE, "rust-std-wasm32")
+# The lines that are needed there only: `embedded-web` rows. gpui-mobile's file has no copyright line.
+WEB_LINES: dict[str, tuple[str, ...]] = {
+    "gpui-ui-kit": ("Project: gpui-mobile, https://github.com/itsbalamurali/gpui-mobile",),
+}
+
 # Versions of those crates whose source was read and has none of the lines. The lock files have these
 # beside, or instead of, a version that has them.
 WITHOUT_LINES = frozenset(
@@ -336,6 +345,7 @@ class Row:
     source: str
     preface: str = ""  # stands above the text instead of the "Notice from" line
     lineno: int = 0
+    web_only: bool = False  # an "embedded-web" row
 
 
 @dataclass
@@ -429,10 +439,13 @@ def load_rows(path: Path) -> list[Row]:
         if len(parts) not in (8, 10) or not all(parts):
             raise ValueError(f"{path}:{lineno}: expected 8 or 10 non-empty tab-separated columns")
         kind, crate, version, spdx_id, rel_path, expected_sha, covers, source = parts[:8]
-        if kind not in ("licence", "embedded", "holder"):
+        if kind not in ("licence", "embedded", "embedded-web", "holder"):
             raise ValueError(
-                f"{path}:{lineno}: kind {kind!r} is not 'licence', 'embedded', 'holder' or 'commit'"
+                f"{path}:{lineno}: kind {kind!r} is not 'licence', 'embedded', 'embedded-web', "
+                "'holder' or 'commit'"
             )
+        web_only = kind == "embedded-web"
+        kind = kind.removesuffix("-web")
         key = (kind, crate, version, rel_path if kind != "holder" else covers)
         if key in seen:
             raise ValueError(f"{path}:{lineno}: duplicate entry for {key}")
@@ -442,7 +455,9 @@ def load_rows(path: Path) -> list[Row]:
             continue
         text = _read_vendored(path, lineno, rel_path, expected_sha)
         preface = _read_vendored(path, lineno, *parts[8:]) if len(parts) == 10 else ""
-        rows.append(Row(kind, crate, version, spdx_id, text, covers, source, preface, lineno))
+        rows.append(
+            Row(kind, crate, version, spdx_id, text, covers, source, preface, lineno, web_only)
+        )
     return rows
 
 
@@ -579,6 +594,8 @@ def apply_rows(text: str, rows: list[Row], also: frozenset[tuple[str, str]] = fr
         if section is not None
         for crate, version, _ in section.crates()
     } | also
+    if not any(crate in WEB_NAMES for crate, _ in present):
+        rows = [r for r in rows if not r.web_only]
     parts = _apply_licence_rows(parts, rows)
     # Photon's own licence stays the last section. A second run finds its own sections and adds none.
     at = len(parts) - 1 if parts and parts[-1].startswith("Photon (") else len(parts)
@@ -605,7 +622,7 @@ def _what_to_do(crate: str, version: str, line: str, rows: list[Row]) -> str:
         )
     ]
     if not has:
-        return "\n    No row has it. See EMBEDDED_LINES in embedded_notices.py and add a row."
+        return "\n    No row has it. See EMBEDDED_LINES and WEB_LINES in embedded_notices.py and add a row."
     row = has[-1]
     if row.version in (version, "*"):
         return f"\n    Line {row.lineno} of embedded-notices.tsv has it: apply the rows again."
@@ -614,7 +631,8 @@ def _what_to_do(crate: str, version: str, line: str, rows: list[Row]) -> str:
         f"\n    Line {row.lineno} of embedded-notices.tsv has it for {crate} {row.version}: {where}"
         f"\n    Look at that code in {crate} {version}. Still there: compare the notice with its source "
         f"({row.source}) and set the row's version to {version}. Gone: remove the row and the line in "
-        f"EMBEDDED_LINES, or, if the lock file keeps {row.version} too, add {version} to WITHOUT_LINES."
+        f"EMBEDDED_LINES or WEB_LINES, or, if the lock file keeps {row.version} too, add {version} to "
+        "WITHOUT_LINES."
     )
 
 
@@ -664,10 +682,11 @@ def find_missing(
                         "copyright line"
                     )
 
+    web = any(crate in WEB_NAMES for crate, _ in listed)
     for crate, version in dict.fromkeys(listed):
         if (crate, version) in WITHOUT_LINES:
             continue
-        for line in EMBEDDED_LINES.get(crate, ()):
+        for line in EMBEDDED_LINES.get(crate, ()) + (WEB_LINES.get(crate, ()) if web else ()):
             if not any(have.startswith(line) for have in contained.get((crate, version), ())):
                 errors.append(
                     f"{crate} {version} contains code of another project, and its notice "

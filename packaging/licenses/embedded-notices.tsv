@@ -10,6 +10,8 @@
 #              mention. The verbatim vendored file is added in a section of its own.
 #              <covers> is the code it is for.
 #
+#   embedded-web - the same, for the notices of /play only.
+#
 #   holder   - a holder named only in a source file of the crate, whose licence text is in the notices
 #              without that name. <vendor-path> and <sha256> are "-", <covers> is "file: line". All of
 #              them share one section.
@@ -21,6 +23,8 @@
 #
 # An embedded row may have two more columns, <preface-path><TAB><sha256>: a file that stands above the
 # text instead of the "Notice from" line, where a notice needs more than that line.
+#
+# A notice is carried for a build when its code is in that build, or when that cannot be ruled out.
 #
 # <locked-version> "*" is for Photon's own crates, whose version moves with every release. rust-std and
 # rust-std-wasm32 are no crates: they are the standard library of the toolchain that builds the app or
@@ -237,3 +241,4 @@ holder	lock_api	0.4.14	MIT or Apache-2.0	-	-	src/rwlock.rs: Copyright 2016 Amani
 holder	pulldown-cmark	0.13.6	MIT	-	-	src/parse.rs: Copyright 2017 Google Inc. All rights reserved.	https://crates.io/crates/pulldown-cmark/0.13.6:src/parse.rs
 holder	harfrust	0.5.2	Unicode-3.0	-	-	src/hb/unicode_emoji_table.rs, data of Unicode: © 2025 Unicode®, Inc.	https://crates.io/crates/harfrust/0.5.2:src/hb/unicode_emoji_table.rs
 holder	harfrust	0.12.0	Unicode-3.0	-	-	src/hb/unicode_emoji_table.rs, data of Unicode: © 2025 Unicode®, Inc.	https://crates.io/crates/harfrust/0.12.0:src/hb/unicode_emoji_table.rs
+embedded-web	gpui-ui-kit	0.11.1	Apache-2.0	vendor/gpui-mobile-1d3ec2a1/LICENSE-2.0.txt	cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30	src/mobile/momentum.rs, modified from src/momentum.rs of gpui-mobile 0.1.0	https://www.apache.org/licenses/LICENSE-2.0.txt; https://github.com/itsbalamurali/gpui-mobile@1d3ec2a1d14a63b74d1f4269340441d4eeada27a:LICENSE-APACHE (SHA-256 ab07d6742de2a566c3d54ab9a2944161ab2c1cbe7f3f8b684cb7e8b0302e2b2d) is the same licence, cut off after section 4	vendor/gpui-mobile-1d3ec2a1/PREFACE.txt	630b3fc5b6acee65f61d10198813aa94064df351cdfe87108a8cbf3c2bca8d9a
