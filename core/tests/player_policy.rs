@@ -11342,14 +11342,18 @@ fn exhausted_recovery_names_the_last_close_code_in_the_failure() {
     let mut rig = Rig::signed_in(running_control());
     rig.play();
 
+    // Heartbeats a second apart: time policy observes. (A ten-second jump between two is a
+    // suspend, and is charged to no budget.)
     let mut now = 2_000u64;
-    for _ in 0..200 {
+    'closes: for _ in 0..200 {
         rig.media
             .emit([CandidateEvent::CloseObserved { code: 1006 }]);
-        now += 10_000;
-        rig.tick(now);
-        if rig.phase().is_terminal() {
-            break;
+        for _ in 0..10 {
+            now += 1_000;
+            rig.tick(now);
+            if rig.phase().is_terminal() {
+                break 'closes;
+            }
         }
     }
     assert_eq!(rig.phase(), PlaybackPhase::Failed);

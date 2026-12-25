@@ -5245,6 +5245,7 @@ impl Player {
     /// alternative — refusing every future launch forever — is strictly worse for the user, and
     /// the engine's own resources are released when the `Player` is dropped.
     fn force_drop_media(&mut self) {
+        self.recovery.detached();
         self.media_started = false;
         self.media_attached = false;
         self.media_ready = false;
@@ -6235,6 +6236,7 @@ impl Player {
             CandidateEvent::Stopped => {
                 self.signaling_only_recovery = false;
                 self.media_recovery_in_flight = [false; 2];
+                self.recovery.detached();
                 self.media_attached = false;
                 self.media_ready = false;
                 self.awaiting_video_after_recovery = false;
@@ -6477,7 +6479,14 @@ impl Player {
              peer connections",
         );
         self.clear_recovery_budget();
-        self.recovery.engine_exhausted(self.now_monotonic_ms);
+        // The back-off of the re-attach grows with the exhaustions of this outage: an engine
+        // that exhausts half a second after every attach was otherwise rebuilt, with a mint,
+        // every half second for the whole bound (#213 gate 3). An attach that held a stable
+        // minute before it exhausted starts the count afresh (the hold rule).
+        let exhaustions = self.recovery.engine_exhausted(self.now_monotonic_ms);
+        if let Some(session) = self.state.session.as_mut() {
+            session.reconnect_attempt = exhaustions.saturating_sub(1);
+        }
         self.peer_connections_lost = true;
         self.begin_full_drop();
     }
@@ -8030,6 +8039,7 @@ impl Player {
                 // "started" would make the next attempt send `Reattach` to an engine that never
                 // attached in the first place.
                 let _ = lock(&self.media).execute(CandidateCommand::Stop);
+                self.recovery.detached();
                 self.media_started = false;
                 self.media_attached = false;
                 self.engine_run_ended = false;
@@ -9077,6 +9087,7 @@ impl Player {
                 }
             }
         }
+        self.recovery.detached();
         self.media_attached = false;
         self.media_ready = false;
         self.awaiting_video_after_recovery = false;
@@ -9126,6 +9137,7 @@ impl Player {
         let _ = lock(&self.media).drain();
         self.pending_signaling = None;
         self.media_started = false;
+        self.recovery.detached();
         self.media_attached = false;
         self.media_ready = false;
         self.awaiting_video_after_recovery = false;
