@@ -3,7 +3,7 @@
   "gstreamer_version": "1.28.6",
   "libnice_version": "0.1.23",
   "runtime_manifest_sha256": "c505e6c1ee7d0ff101d1fd49e475fc338d0a40adabef82b8d0ac465b34566b0f",
-  "release_lock_sha256": "255bc0febeb4bbf52a34b21e5ccbaf2ae07f11fa3734df9fe94af6e9040cbf3c",
+  "release_lock_sha256": "7e80ce79a018e80a1c00edc75772a154c6d463651d8117da5817b643a6548375",
   "reviewer": "",
   "approved_at": "",
   "distribution_scope": "public_worldwide",
