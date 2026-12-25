@@ -3,7 +3,7 @@
 
 Usage:
   scripts/release/embedded_notices.py --apply <embedded-notices.tsv> \\
-      [--also <name>=<version>]... <notices-file>
+      [--also <name>=<version>]... [--lock <Cargo.lock>] <notices-file>
   scripts/release/embedded_notices.py <notices-file>
 
 cargo-about reads one licence file per crate of the lock file. That misses three things: a crate from
@@ -17,7 +17,8 @@ no crate, the Rust standard library. `--also` names such code and the version th
 - any other gpui crate is listed under an Apache-2.0 text without a copyright line;
 - a crate that contains code of another project (`EMBEDDED_LINES`) is listed and that project's notice
   is not there for the listed version;
-- the notices of the standard library are not there for the version `--also` gives.
+- the notices of the standard library are not there for the version `--also` gives;
+- with `--lock`, a crate from git is locked at another commit than the one the rows were compared with.
 
 The check does not read the TSV, so a deleted or outdated row fails too. No network access.
 """
@@ -376,7 +377,7 @@ def load_rows(path: Path) -> list[Row]:
     rows: list[Row] = []
     seen: set[tuple[str, ...]] = set()
     for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        if not raw.strip() or raw.startswith("#"):
+        if not raw.strip() or raw.startswith(("#", "commit\t")):  # load_commits reads those
             continue
         parts = [p.strip() for p in raw.split("\t")]
         if len(parts) not in (8, 10) or not all(parts):
@@ -384,7 +385,7 @@ def load_rows(path: Path) -> list[Row]:
         kind, crate, version, spdx_id, rel_path, expected_sha, covers, source = parts[:8]
         if kind not in ("licence", "embedded", "holder"):
             raise ValueError(
-                f"{path}:{lineno}: kind {kind!r} is not 'licence', 'embedded' or 'holder'"
+                f"{path}:{lineno}: kind {kind!r} is not 'licence', 'embedded', 'holder' or 'commit'"
             )
         key = (kind, crate, version, rel_path if kind != "holder" else covers)
         if key in seen:
@@ -397,6 +398,46 @@ def load_rows(path: Path) -> list[Row]:
         preface = _read_vendored(path, lineno, *parts[8:]) if len(parts) == 10 else ""
         rows.append(Row(kind, crate, version, spdx_id, text, covers, source, preface, lineno))
     return rows
+
+
+def load_commits(path: Path) -> dict[tuple[str, str], str]:
+    """The TSV's `commit` rows: `(crate or "*", repository)` -> the commit the rows were compared with."""
+    commits: dict[tuple[str, str], str] = {}
+    for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if raw.split("\t")[0].strip() != "commit":
+            continue
+        parts = [p.strip() for p in raw.split("\t")]
+        if len(parts) != 4 or not all(parts) or not re.fullmatch(r"[0-9a-f]{40}", parts[3]):
+            raise ValueError(f"{path}:{lineno}: expected commit, crate, repository and a full SHA-1")
+        if (parts[1], parts[2]) in commits:
+            raise ValueError(f"{path}:{lineno}: duplicate commit row for {parts[1]} of {parts[2]}")
+        commits[parts[1], parts[2]] = parts[3]
+    return commits
+
+
+def check_commits(lock: str, commits: dict[tuple[str, str], str]) -> list[str]:
+    """Return one error for each git commit in a Cargo.lock that is not the one in `commits`."""
+    crates: dict[tuple[str, str, str], list[str]] = {}
+    for package in lock.split("[[package]]")[1:]:
+        source = re.search(r'^source = "git\+([^?#"]+)[^#"]*#([0-9a-f]+)"$', package, re.MULTILINE)
+        name = re.search(r'^name = "([^"]+)"$', package, re.MULTILINE)
+        if source is None or name is None:
+            continue
+        repository, locked = source[1].removesuffix(".git"), source[2]
+        known = commits.get((name[1], repository)) or commits.get(("*", repository), "")
+        if locked != known:
+            crates.setdefault((repository, locked, known), []).append(name[1])
+    return [
+        f"{', '.join(sorted(names))}: locked at {locked} of {repository}, "
+        + (
+            f"but the rows were compared with {known}. Compare the two commits ({repository}/compare/"
+            f"{known}...{locked}): code of other projects that came or went, licence files, sources of "
+            "the rows. Then set the commit row."
+            if known
+            else "which has no commit row. Look for code of other projects in it, then add one."
+        )
+        for (repository, locked, known), names in crates.items()
+    ]
 
 
 def _same_text(a: str, b: str) -> bool:
@@ -598,11 +639,16 @@ def main(argv: list[str] | None = None) -> int:
         metavar="NAME=VERSION",
         help="linked code that is no crate of the lock file, such as rust-std=1.100.0",
     )
+    parser.add_argument(
+        "--lock", type=Path, metavar="CARGO_LOCK", help="with --apply: check the commits of git crates"
+    )
     parser.add_argument("notices_file", type=Path)
     args = parser.parse_args(argv)
     also = frozenset((name, version) for name, _, version in (a.partition("=") for a in args.also))
     if not all(name and version for name, version in also):
         parser.error("--also takes NAME=VERSION")
+    if args.lock is not None and args.apply is None:
+        parser.error("--lock needs --apply")
 
     rows: list[Row] | None = None
     try:
@@ -613,6 +659,8 @@ def main(argv: list[str] | None = None) -> int:
             text = apply_rows(text, rows, also)
             args.notices_file.write_bytes(text.encode("utf-8"))
         errors = find_missing(text, also, rows)
+        if args.lock is not None:
+            errors += check_commits(args.lock.read_text(encoding="utf-8"), load_commits(args.apply))
     except (OSError, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

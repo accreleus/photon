@@ -14,6 +14,11 @@
 #              without that name. <vendor-path> and <sha256> are "-", <covers> is "file: line". All of
 #              them share one section.
 #
+#   commit   - the commit of a git repository that the rows were compared with, in four columns:
+#              commit<TAB><crate, or * for each crate of the repository><TAB><repository><TAB><commit>.
+#              The lock file must have exactly that commit. A crate from git can change without a new
+#              version, so the version alone does not show that its rows still fit.
+#
 # An embedded row may have two more columns, <preface-path><TAB><sha256>: a file that stands above the
 # text instead of the "Notice from" line, where a notice needs more than that line.
 #
@@ -46,6 +51,9 @@
 #   gaussian-ipol-87: the page that resvg names is gone; this is a later publication of the author.
 #   microsoft-terminal-1283c0f5: the commit the comments in gpui name. The file has CRLF line
 #     endings; the notices carry it with LF.
+commit	*	https://github.com/pierreaubert/sotf-3rdparties	233ef4e2dccd42e50ed1d5d63c729cbfe8506722
+commit	block	https://github.com/pierreaubert/sotf-3rdparties	5a4634af0916b5f53effa5ef6340efd90af32285
+commit	*	https://github.com/pierreaubert/gpui-toolkit	eb292cf5b114b190cd0bd053203d8fa9b44e75c6
 licence	sotf-collections	0.1.0	Apache-2.0	vendor/zed-1.25.2/LICENSE-APACHE	752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a	crates/collections	https://github.com/pierreaubert/sotf-3rdparties@233ef4e2dccd42e50ed1d5d63c729cbfe8506722:gpui/UPSTREAM_ZED_LICENSE-APACHE
 licence	sotf-derive_refineable	0.1.0	Apache-2.0	vendor/zed-1.25.2/LICENSE-APACHE	752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a	crates/refineable/derive_refineable	https://github.com/pierreaubert/sotf-3rdparties@233ef4e2dccd42e50ed1d5d63c729cbfe8506722:gpui/UPSTREAM_ZED_LICENSE-APACHE
 licence	sotf-gpui-toolkit-gpui	0.2.4	Apache-2.0	vendor/zed-1.25.2/LICENSE-APACHE	752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a	crates/gpui	https://github.com/pierreaubert/sotf-3rdparties@233ef4e2dccd42e50ed1d5d63c729cbfe8506722:gpui/UPSTREAM_ZED_LICENSE-APACHE

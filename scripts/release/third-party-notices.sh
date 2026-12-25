@@ -61,8 +61,11 @@ version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$REPO_ROOT/core/Cargo.toml" | he
 # Notices that a crate's own licence file leaves out: Zed's copyright line, and code of other projects
 # inside a crate (#63). Stops here when one is missing. The Rust standard library is linked in too and
 # is no crate: its notices are for the version of the toolchain that the build script of this output
-# uses, and there must be some for exactly that version.
+# uses, and there must be some for exactly that version. A crate from git must be at the commit that the
+# rows were compared with: its version does not change with every commit.
 linked=()
+crate_dir="$REPO_ROOT/shells/photon"
+[[ "$MODE" == web ]] && crate_dir="$REPO_ROOT/shells/photon-web"
 if [[ "$MODE" == native || "$MODE" == web ]]; then
     build_script="$REPO_ROOT/scripts/build/photon-macos-app.sh"
     [[ "$MODE" == web ]] && build_script="$REPO_ROOT/scripts/web/build-play.sh"
@@ -74,7 +77,8 @@ if [[ "$MODE" == native || "$MODE" == web ]]; then
     [[ "$MODE" == web ]] && linked+=(--also "rust-std-wasm32=$rust_version")
 fi
 python3 "$REPO_ROOT/scripts/release/embedded_notices.py" \
-    --apply "$CONFIG_DIR/embedded-notices.tsv" ${linked[@]+"${linked[@]}"} "$body"
+    --apply "$CONFIG_DIR/embedded-notices.tsv" --lock "$crate_dir/Cargo.lock" \
+    ${linked[@]+"${linked[@]}"} "$body"
 {
     echo "Photon $version: third-party notices"
     echo
@@ -109,8 +113,6 @@ python3 "$CHECKER" \
 # Holders that a crate of ours names in a file cargo-about did not take (#63). cargo-about has fetched
 # every source this reads.
 if [[ "$MODE" == native || "$MODE" == web ]]; then
-    crate_dir="$REPO_ROOT/shells/photon"
-    [[ "$MODE" == web ]] && crate_dir="$REPO_ROOT/shells/photon-web"
     (cd "$crate_dir" && cargo metadata --locked --offline --format-version 1) \
         | python3 "$REPO_ROOT/scripts/release/notice_sweep.py" --metadata - \
             --audited "$CONFIG_DIR/no-upstream-copyright.tsv" \
