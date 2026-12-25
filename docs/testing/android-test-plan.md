@@ -152,6 +152,7 @@ are in [`walk-input.md`](../../shells/photon/android/tests/walk-input.md).
 | Touch and the on-screen pad, phone and tablet, both ways up (walk 1) | the game's events; leaving the app lets everything go |
 | Back and Escape, in and out of a session (walk 2) | Back opens and closes the session's menu; Escape is the game's while it has the keyboard; at Home both leave the app |
 | A controller, two, unplugged and back, and a TV remote (walk 3) | the right buttons and axes, core's numbers, nothing left held |
+| A mouse plugged in during a session, and the first hardware key of one (walk 3a) | no cursor and no on-screen keyboard over the picture, and the key reaches the game |
 | A hardware keyboard and a mouse (walk 4) | keys by their place, the pointer capture and its return after a click, the volume keys left to Android |
 | Text and then a click or a controller's A at once (walk 4.15) | the whole text is sent |
 
