@@ -2135,6 +2135,7 @@ mod tests {
     // ── clipboard ─────────────────────────────────────────────────────────────
 
     #[test]
+    #[ignore = "the clipboard needs an activity"]
     fn clipboard_round_trip() {
         let p = headless();
         assert!(p.read_from_clipboard().is_none());
@@ -2143,6 +2144,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "the clipboard needs an activity"]
     fn clipboard_overwrite() {
         let p = headless();
         p.write_to_clipboard("first".to_string());
@@ -2153,6 +2155,7 @@ mod tests {
     // ── credentials ───────────────────────────────────────────────────────────
 
     #[test]
+    #[ignore = "the credential store needs an activity"]
     fn credentials_round_trip() {
         let p = headless();
         p.write_credentials("svc", "user", b"pass123").unwrap();
@@ -2161,6 +2164,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "the credential store needs an activity"]
     fn credentials_delete() {
         let p = headless();
         p.write_credentials("svc", "user", b"pass").unwrap();
@@ -2169,6 +2173,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "the credential store needs an activity"]
     fn credentials_missing_returns_none() {
         let p = headless();
         assert!(
