@@ -68,18 +68,24 @@ written against the pinned `gpui`, not taken from a later toolkit commit.
    that cannot pass are ignored, each with its reason: the clipboard and credential tests of
    `android::platform` need an activity, and five of `android::display` expect a size that
    `AndroidDisplay::headless` ignores.
-14. **The text input bridge** (`text_input::{TextInput, field_edits}`, tested on any host; `jni.rs`,
-   `window.rs`, `lib.rs`, `GpuiActivity.java`). The input method's view of the field is kept in Rust:
-   the Java `InputConnection` holds a number and passes every call and query on, and the shadow
-   buffer and `InputShadowBufferPolicy.java` are gone. The view follows the input method's own
-   edits, positions included (`newCursorPosition`, `setSelection`, `setComposingRegion`, and
-   `replaceText`, by which Android 14 and later replace a word with a picked suggestion and which did
-   nothing before), in checked UTF-16. Each connection is numbered. `show_keyboard_with_type`,
-   `hide_keyboard` and a paused activity end the open one with what it had queued, so an edit reaches
-   the field it was made in or none; call `show_keyboard_with_type` with every change of field.
-   Composing and committed text take the place of the composing text. Deleting around a selection
-   leaves the selection. Delete and character keys sent through the connection are edits like the
-   others, in their order. Every queued edit wakes the event loop.
+14. **The text input bridge** (`src/text_input.rs`: `TextInput`, `deliver`, `field_edits`, tested on
+   any host; `jni.rs`, `window.rs`, `lib.rs`, `GpuiActivity.java`). The input method's view of the
+   field is kept in Rust: the Java `InputConnection` holds a number and passes every call and query
+   on, and the shadow buffer and `InputShadowBufferPolicy.java` are gone.
+   - *Positions.* The view follows the input method's own edits (`newCursorPosition`, `setSelection`,
+     `setComposingRegion`, and `replaceText`, by which Android 14 and later replace a word with a
+     picked suggestion and which did nothing before), in checked UTF-16. Composing and committed text
+     take the place of the composing text. Deleting around a selection leaves the selection.
+   - *Order.* Every key sent through the connection is queued with the edits. The queue is delivered
+     before each key, each touch and each frame, so Enter and a tap find the text typed before them.
+     What follows a key waits for the frame that shows what the key did.
+   - *Fields.* Edits are queued with the number of their connection and delivered to the field, by
+     GPUI's `focus_id`, that the connection was opened for, or not at all. An ended connection is
+     refused. A tap in the same field and a pause lose nothing. Call `show_keyboard_with_type` with
+     every change of field.
+   - *Other changes.* When the text or the selection is not as the input method's edits left it, it is
+     given another connection; until that is open, what it types goes to the cursor and nothing goes
+     by position.
 15. **Key events are not logged** (`src/android/jni.rs`).
 16. **Strings returned to Java** (`jni.rs`, `returned_string`) are made in the caller's local
    frame. `with_env` pushes a frame of its own and frees what was made in it before the native method
@@ -89,8 +95,7 @@ Not changed, and known: every motion event is a touch and every key is consumed,
 included (ADR-0008, A2); the safe area comes from the activity's content rectangle, which needs
 Android 15's edge-to-edge opt-out (A3); Android 15 ships its system font as one variable file, of
 which only the regular weight is drawn, so semibold body text looks regular; the system's emoji font
-(COLR v1) is not drawn; keys of a hardware keyboard edit the field directly, and an
-open input connection is not told.
+(COLR v1) is not drawn; `InputMethodManager.updateSelection` is not called.
 
 ## Checking it
 
