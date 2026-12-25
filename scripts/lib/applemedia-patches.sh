@@ -6,8 +6,8 @@
 # under us is a patch nobody reviewed.
 # shellcheck disable=SC2034  # read by the scripts that source this file
 
-APPLEMEDIA_GST_VERSION="1.28.6"
-APPLEMEDIA_TARBALL_SHA256="6636f2c2289ceda52c4aba971338c81e2b5780d3381bd3673c1c116ec87587c3"
+APPLEMEDIA_GST_VERSION="1.28.10"
+APPLEMEDIA_TARBALL_SHA256="d1f977b31a955f2e4056bf76e4140aedb6514dd4ac6cf827677053b6778b37ae"
 
 APPLEMEDIA_PATCHES=(
     "0001-vtdec-derive-hevc-dpb-from-sps.patch feca82528bcbe65bcdaa34286b067472410590ba7794926ad6f369a3b19ee502"

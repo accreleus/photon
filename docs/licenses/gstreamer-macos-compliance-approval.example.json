@@ -1,9 +1,9 @@
 {
   "status": "pending",
-  "gstreamer_version": "1.28.6",
-  "libnice_version": "0.1.23",
-  "runtime_manifest_sha256": "c505e6c1ee7d0ff101d1fd49e475fc338d0a40adabef82b8d0ac465b34566b0f",
-  "release_lock_sha256": "255bc0febeb4bbf52a34b21e5ccbaf2ae07f11fa3734df9fe94af6e9040cbf3c",
+  "gstreamer_version": "1.28.10",
+  "libnice_version": "0.1.24",
+  "runtime_manifest_sha256": "794b59615e8f01e24fe798ca334d63fe7d421645b71d16802f10bde9ce2d9974",
+  "release_lock_sha256": "77015cbfa82d0998d31e476b4133666a3b0a5b716e686987ae40bda93753b63b",
   "reviewer": "",
   "approved_at": "",
   "distribution_scope": "public_worldwide",

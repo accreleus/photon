@@ -32,8 +32,8 @@ NICE_PREFIX="$(brew --prefix libnice-gstreamer)"
 GST_PLUGINS="$GST_PREFIX/lib/gstreamer-1.0"
 NICE_PLUGIN="$NICE_PREFIX/libexec/gstreamer-1.0/libgstnice.dylib"
 GST_SCANNER="$GST_PREFIX/libexec/gstreamer-1.0/gst-plugin-scanner"
-EXPECTED_GSTREAMER_VERSION="1.28.6"
-EXPECTED_LIBNICE_VERSION="0.1.23"
+EXPECTED_GSTREAMER_VERSION="1.28.10"
+EXPECTED_LIBNICE_VERSION="0.1.24"
 
 PKG_CONFIG_PATH="$GST_PREFIX/lib/pkgconfig:$(brew --prefix libnice)/lib/pkgconfig"
 export PKG_CONFIG_PATH
