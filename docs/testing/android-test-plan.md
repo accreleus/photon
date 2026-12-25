@@ -132,7 +132,11 @@ again on Android 11.
 | Look for the password, the token and the pin in the files and in logcat (walk 6) | none |
 | Backup (walk 7) | refused, and the app starts with the backup rules |
 | `photon://launch/<app-id>`: app stopped, app running, malformed, and reopened from Recents | the game is launched, once each; a malformed one is refused; Recents does not open it again |
-| Back at Home and at the first screen, then the app from Recents | the app leaves the screen, keeps running and comes back as it was |
+| Tap a tile and press Back at once; the same from the library and from Account (walk 3.3) | one page back for each press |
+| Back with the search palette, the account menu, the launch options or an Account dialog open (walk 3.4) | that closes, and the page behind it stays |
+| Back on a form and on the loader: the certificate dialog, the sign-in, a game that is starting | the dialog closes; the form before; the launch is cancelled and its page is back |
+| Back at Home after visiting other pages (walk 3.5) | the page before, as on tvOS; the app stays |
+| Back at Home with no page to go back to, and at the first screen, then the app from Recents (walk 3.6) | the app leaves the screen, keeps running and comes back as it was |
 | Play for longer than the screen's timeout, then end the session | the display stays on while the stream plays, and sleeps as usual afterwards |
 
 ## The vendored toolkit's unit tests
