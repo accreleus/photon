@@ -21,11 +21,11 @@ touches:
 ## Decided
 - `core/src/player/stall_watch.rs` holds two clocks for a session that has played. `Playing` with the video peer unheard for 20 s returns to `Reconnecting` owing a frame. A session waiting for a frame for 20 s (attached, no video recovery in flight) gets a full drop, then a rebuild, then nothing.
 - Neither clock ends a session by itself, and the ladder a rung starts is kept from doing it for them. Which budget bounds a re-attach is answered in one place, `core/src/player/recovery_budget.rs` (`RecoveryBudget::applies`): a pending rung, then an open in-place episode, then failures after a rung, then the attempt count.
+  - Two forgiveness rules are written once in that type, over all its clocks (`Clock::ALL`), never at a call site. Hold: an attach that held 60 s before a failure or an exhaustion makes it a new outage, every clock restarts and the counts too. Gap: a heartbeat gap over 5 s is charged to no clock, and is not a hold.
   - A rung's own re-attach spends no attempt budget. It is asked for 120 s from the rung; then it is parked: the session is left live and out of `Playing`, with no `DELETE`. A parked re-attach is started again once if the picture comes back (2 s of frames) or the engine asks for signaling.
-  - A transport failure after a rung, in place or a full drop, is retried for 120 s from the first failure. A rung restarts that budget; so does an attach that then held for 60 s, and with it the attempt count. Failures closer together than that share one budget, which is what still ends a dead path.
+  - A transport failure after a rung, in place or a full drop, is retried for 120 s from the first failure. A rung restarts that budget. Failures closer together than that share one budget, which is what still ends a dead path.
   - Host loss during any of it starts its failover with the attempt count at zero.
-  - The engine's `RecoveryExhausted` ends its run: nothing is attached after it (`engine_run_ended`). During a stall recovery it is answered with new peer connections each time, until 120 s after the first rung, then parked.
-  - Time a heartbeat gap over 5 s did not observe is not charged to these budgets.
+  - The engine's `RecoveryExhausted` ends its run: nothing is attached after it (`engine_run_ended`). During a stall recovery it is answered with new peer connections each time, on a growing back-off, until 120 s after the first rung, then parked. An exhaustion with no rung before it is not: it takes the ordinary path and ends the session after five rebuilds (#232).
 - A session still ends on a real failure past those bounds, on the 12-episode cap, and when the server says it is gone. On the signaling-token mint any `409` says so, whatever its code (released control planes answer `conflict`); a `404` and any other `4xx` end it at once too, and only a network error, an unreadable answer, a `5xx` or a `429` is retried (`ControlFailure::from_signaling_mint`, that route only). A `401` there keeps the sign-in problem and sends no `DELETE`.
 - After a rung and before a frame, a re-attach's socket closing with `1000` or `4404` is a failed attach, not the session ending.
 - The `Playing` clock reads `MetricName::VideoPeerHeard`, emitted where each engine's own stall watch counts media. GStreamer reports it only once a pong has been seen. It is off until the engine reports it, and again after any attach that may be on new peer connections.
@@ -34,7 +34,10 @@ touches:
 - A played session that falls back from WebTransport owes a frame like any video that stopped. A fresh `Attach` after a host-lost failover is not timed by the frame deadline until its first frame.
 - `Seen::host_producing_video` is the input left for a served "host is producing video" fact. `None` everywhere today.
 
+- What the alert says past the grace reads `ActiveSession::recovery` (`RecoveryStand`), not whether an attempt is scheduled: read from the schedule, it said "isn't coming back on its own" between two re-attaches a minute apart.
+
 ## Tried and ruled out
+- Applying the hold and gap rules where a clock is started or read: five rounds each found the next clock one of them had missed (the last: the in-place episode's, by both).
 - Timing decoded frames while `Playing`: a static screen sends no RTP (`protocol/signaling.md` amendment 110).
 - `InputRttMs` as the liveness signal: in the browser `media.js` falls back to the candidate pair's `currentRoundTripTime`, which stays readable on a dead path.
 - A `RestartIce` from policy on a stall: `IceRecoveryLadder::on_policy_restart` resets the engine ladder's attempts.
@@ -49,9 +52,9 @@ touches:
 - Bounds under 15 s: the GStreamer silence rung is 15 s for a lab reason; policy must speak after it.
 
 ## Watch out
-- `rig.tick(ms)` in `core/tests/player_policy.rs` is the absolute clock, and the stall clocks restart across any gap over 5 s between ticks.
+- `rig.tick(ms)` in `core/tests/player_policy.rs` is the absolute clock, and the stall clocks restart across any gap over 5 s between ticks. The recovery budgets do not run across one either: a test that jumps ten seconds at a time never spends a budget.
 - The `stall_clocks` test module runs on a manual measurement clock set by `beat`: a sample fed with a stop is as old as the stop. Tests outside it run on the system clock, where a sample stamped with tick time is always newer than any stop.
-- The policy rig's candidate is silent: it answers no command. A test of an outage uses the engine doubles in the `stall_clocks` module (`Engine`, `stalled_on`), which report as the real engines do: GStreamer sends `Reattached` with the first frame when video was asked for (at socket open only when it was kept), and reports nothing after `RecoveryExhausted` until the next `Reattach`. A hand-written event list that had it exhaust eight times and then show a frame hid a High for three rounds. No engine sends `Interrupted` for video.
+- The policy rig's candidate is silent: it answers no command. A test of an outage uses the engine doubles in the `stall_clocks` module (`Engine`, `stalled_on`), which report as the real engines do: GStreamer sends `Reattached` with the first frame when video was asked for (at socket open only when it was kept), and reports nothing after `RecoveryExhausted` until the next `Reattach`. A hand-written event list that had it exhaust eight times and then show a frame hid a High for three rounds. No engine sends `Interrupted` for video. The browser double runs the real `StallRecovery` and `IceRecoveryLadder`; a hand-written one that said nothing after a re-attach hid the in-place path a real page takes 6 s after every attach.
 - Every loop in a test is bounded: a mutant turned an unbounded `while mints(..) < n` into a hang that cost two mutation batches.
 - `cargo test --lib <filter> --test x` applies the filter to every target: a mutation run through it tested nothing.
 - `core/src/media_gstreamer` only compiles with `--features gstreamer-macos`, and its WebTransport tests only with `webtransport-agent` as well; the root workspace gates build neither.
