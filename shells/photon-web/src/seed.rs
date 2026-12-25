@@ -141,7 +141,11 @@ impl SignInPort for WebSignIn {
     }
 
     fn revoke(&mut self) {
-        // Never revoke the web app's token: it is the person's sign-in in the other document.
+        // Storage asks this of a sign-in it was handed and could not keep. The token is the web
+        // app's, in use by this page and perhaps by other tabs, and that is no reason to end
+        // it. It is revoked where its account's sign-in ends: by a sign-out inside the page
+        // (core's `sign_out`), and by the bootstrap when an open page ends because of the
+        // stored sign-in and its own token is the stored one no more (`web/routes.js`).
     }
 }
 

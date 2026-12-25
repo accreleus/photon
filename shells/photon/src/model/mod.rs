@@ -630,6 +630,9 @@ pub struct AppModel {
     clock_seen_ms: i64,
     /// The view's wake-up, handed to every runtime this model installs ([`Runtime::set_wake`]).
     wake: Option<crate::wake::Wake>,
+    /// Called as the person signs out, before anything is asked of the server
+    /// ([`Self::on_sign_out`]).
+    sign_out_told: Option<Rc<dyn Fn(&str)>>,
     /// How many times the model itself changed what it shows (an event acted on, the loader,
     /// the HUD or the capture followed, another runtime): half of [`Self::revision`].
     edits: u64,
@@ -1088,6 +1091,7 @@ impl AppModel {
             seen_changes: 0,
             clock_seen_ms: 0,
             wake: None,
+            sign_out_told: None,
             edits: 0,
             sign_in_edge: SignInEdge::default(),
             pending_launch: None,
@@ -1882,6 +1886,41 @@ impl AppModel {
         self.wake = Some(wake);
     }
 
+    /// Call `told`, with the server's address, as the person signs out of a server
+    /// ([`Self::sign_out`]) or removes one, which removes its sign-in
+    /// ([`Self::confirm_remove`]): on this thread, at the press, before anything is asked of
+    /// the server or of storage. For a shell whose sign-in is also kept outside the app (a
+    /// browser's page beside its web app): what is kept there ends then, and not when the
+    /// server has answered, which may be much later or never. Not called while a stream is on
+    /// screen, where core refuses the sign-out. Change server is no sign-out.
+    pub fn on_sign_out(&mut self, told: impl Fn(&str) + 'static) {
+        self.sign_out_told = Some(Rc::new(told));
+    }
+
+    /// Tell the shell that the sign-in for `server` ends now ([`Self::on_sign_out`]).
+    fn tell_sign_out(&self, server: Option<String>) {
+        if let (Some(told), Some(server)) = (&self.sign_out_told, server) {
+            told(&server);
+        }
+    }
+
+    /// The address of the open server, as it is saved or was typed.
+    fn open_server_url(&self) -> Option<String> {
+        match self.current.as_ref()? {
+            Current::Saved(id) => self.saved_server_url(*id),
+            Current::New(new) => Some(new.url.clone()),
+            Current::Unsaved => None,
+        }
+    }
+
+    /// The address a saved server is kept under.
+    fn saved_server_url(&self, id: ServerId) -> Option<String> {
+        self.saved_servers()
+            .into_iter()
+            .find(|server| server.id == id)
+            .map(|server| server.url)
+    }
+
     /// A cheap stand-in for "what the screen shows may have changed": it moves when the model
     /// acted on an event or followed a change of its own ([`Self::drain`], [`Self::tick`]), or
     /// when the live runtime published a state different from the last (a heartbeat that changed
@@ -2573,6 +2612,9 @@ impl AppModel {
         let (Some(id), Some(storage)) = (self.confirm_remove.take(), self.storage.clone()) else {
             return;
         };
+        // Its sign-in is removed with it: a sign-out of that server, told before storage is
+        // asked ([`Self::on_sign_out`]).
+        self.tell_sign_out(self.saved_server_url(id));
         let sender = self.event_sender.clone();
         // On the storage thread, not a pool task: quitting right after must not lose it.
         let queued = self.local.run(move || {
@@ -2764,6 +2806,16 @@ impl AppModel {
         let Some(runtime) = self.runtime() else {
             return;
         };
+        // Told first, before the revoke is queued: the server may take long to answer, or never
+        // answer. Not while a stream is on screen, where core refuses the sign-out ("stop the
+        // active stream before signing out") and nobody has signed out. Judged by what the model
+        // shows, here, before it forgets it: a session the person has ended is off the screen at
+        // once, while the worker still winds it down and its end is not published. Core may
+        // refuse that press too; the account then goes on showing, and a second press signs out.
+        let streaming = self.session_shown(&runtime.snapshot().state).is_some();
+        if !streaming {
+            self.tell_sign_out(self.open_server_url());
+        }
         // No launch, toast or failure card of this sign-in outlives it.
         self.reset_loading();
         // Recorded now, on this thread and without the Keychain: from here on nothing in flight

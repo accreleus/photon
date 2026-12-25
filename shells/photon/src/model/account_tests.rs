@@ -2054,3 +2054,52 @@ fn an_ipads_account_split_reads_its_width_in_token_points() {
 
 #[path = "account_described_tests.rs"]
 mod described;
+
+/// A changed password signs out, and the shell is told of that sign-out once: after the server's
+/// answer, not at the press ([`AppModel::on_sign_out`]).
+#[test]
+fn a_changed_password_tells_of_its_sign_out_once_after_the_answer() {
+    let store = Store::new();
+    let (mut rig, runtime) = account_rig(&store);
+    let told = Rc::new(Cell::new(0));
+    let seen = Rc::clone(&told);
+    rig.model.on_sign_out(move |_| seen.set(seen.get() + 1));
+    rig.model.activate(&Section::Password.id()).unwrap();
+    rig.model
+        .account_field_changed(account::PASSWORD_CURRENT, "the-old-password");
+    rig.model
+        .account_field_changed(account::PASSWORD_NEW, "a-brand-new-password");
+    rig.model
+        .account_field_changed(account::PASSWORD_CONFIRM, "a-brand-new-password");
+    runtime.player.borrow_mut().account.password_change = PasswordChangeState::Changed;
+    rig.model.activate(account::PASSWORD_SUBMIT).unwrap();
+    assert_eq!(told.get(), 0, "at the press, the server has not answered");
+    runtime.run_jobs();
+    rig.model.drain();
+    assert_eq!(told.get(), 1, "after the server's yes, and once");
+}
+
+/// A wrong current password is no sign-out: nobody is told of one.
+#[test]
+fn a_wrong_current_password_tells_of_no_sign_out() {
+    let store = Store::new();
+    let (mut rig, runtime) = account_rig(&store);
+    let told = Rc::new(Cell::new(0));
+    let seen = Rc::clone(&told);
+    rig.model.on_sign_out(move |_| seen.set(seen.get() + 1));
+    rig.model.activate(&Section::Password.id()).unwrap();
+    rig.model
+        .account_field_changed(account::PASSWORD_CURRENT, "not-the-password");
+    rig.model
+        .account_field_changed(account::PASSWORD_NEW, "a-brand-new-password");
+    rig.model
+        .account_field_changed(account::PASSWORD_CONFIRM, "a-brand-new-password");
+    runtime.player.borrow_mut().account.password_change = PasswordChangeState::Failed {
+        reason: PasswordChangeFailure::CurrentPasswordRejected,
+        problem: problem(ProblemKind::Authentication, "wrong"),
+    };
+    rig.model.activate(account::PASSWORD_SUBMIT).unwrap();
+    runtime.run_jobs();
+    rig.model.drain();
+    assert_eq!(told.get(), 0);
+}

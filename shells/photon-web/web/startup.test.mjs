@@ -490,16 +490,17 @@ test("the bootstrap listens for a page that goes away before the module starts",
     < at("  hide: () => {\n    leaving = true;\n    hidePage();\n  },"));
   assert.ok(at("    hidePage();\n  },") < at("reload: () => location.reload(),"));
   at('const hidePage = () => { document.documentElement.style.visibility = "hidden"; };');
-  assert.equal(bootstrap.includes('visibility = "visible"'), false, "nothing shows it again");
+  assert.equal(bootstrap.includes('visibility = "visible"'), false, "the page does not show itself again");
 });
 
 test("a page that leaves for the sign-in page is off the screen before it goes", () => {
   const bootstrap = readFileSync(new URL("./bootstrap.js", import.meta.url), "utf8");
-  const from = bootstrap.indexOf("function signIn(");
+  const from = bootstrap.indexOf("function leave(to) {");
   const body = bootstrap.slice(from, bootstrap.indexOf("\n}\n", from));
   assert.notEqual(from, -1);
   assert.ok(body.indexOf("hidePage();") !== -1, "it hides the page");
-  assert.ok(body.indexOf("hidePage();") < body.indexOf("location.replace(loginPath(here()));"));
+  assert.ok(body.indexOf("hidePage();") < body.indexOf("location.replace(to);"));
+  assert.notEqual(body.indexOf("location.replace(to);"), -1);
 });
 
 test("a page that comes back loads itself anew, also when the stores hold the sign-in it started with", async () => {

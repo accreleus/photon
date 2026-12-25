@@ -742,3 +742,30 @@ fn a_form_that_stays_keeps_what_is_typed_through_what_does_not_end_it() {
         }
     }
 }
+
+/// Removing a saved server removes its sign-in: the shell is told of that sign-out at the
+/// confirm, with the server's address, before storage is asked ([`AppModel::on_sign_out`]).
+/// Change server alone is no sign-out, and neither is the question.
+#[test]
+fn removing_a_server_is_told_as_the_sign_out_it_is() {
+    let store = Store::new();
+    let a = store.save(A, pinned(1));
+    let mut rig = Rig::new(&store, TableReviewer::default().offering(A, 1));
+    let told = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&told);
+    rig.model
+        .on_sign_out(move |server| seen.borrow_mut().push(server.to_owned()));
+    rig.background();
+    rig.worker(0);
+
+    rig.model.change_server();
+    assert!(told.borrow().is_empty(), "Change server");
+    rig.model.ask_remove(a);
+    assert!(told.borrow().is_empty(), "asked, not confirmed");
+    rig.model.confirm_remove();
+    assert_eq!(told.borrow().len(), 1, "at the confirm: {:?}", told.borrow());
+    assert!(told.borrow()[0].contains("a.example"), "{:?}", told.borrow());
+    // Nothing more once storage has done it.
+    rig.local();
+    assert_eq!(told.borrow().len(), 1);
+}
