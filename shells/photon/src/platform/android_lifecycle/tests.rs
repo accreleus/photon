@@ -64,6 +64,9 @@ impl Clock for TestClock {
     }
 }
 
+/// What there was when the app was left ([`Player::left`]).
+type Left = Option<(Uuid, Option<PlaybackPhase>)>;
+
 /// Core's player, as far as a session's life goes. It is on one stream at most: it refuses a launch
 /// over a live one, as core does (Play may be pressed twice), and a rejoin over one is a double start
 /// that nobody asked for. A session that was ended stays, stopped; one it let go
@@ -75,11 +78,17 @@ struct Player {
     starts: u64,
     /// Launches and rejoins taken on, those cancelled too (core's `launches_started`).
     taken: u64,
+    /// Actions that start or pick up a session, done, whatever came of them (core's
+    /// `starts_finished`).
+    finished: u64,
+    /// Which of those built the session it has (core's `LaunchProgress::start`).
+    built_by: u64,
     /// A launch the worker has not come to was cancelled.
     cancelled: bool,
     problem: Option<&'static str>,
-    /// When the app was last left: the session there that had played, and the live stream's phase.
-    left: Option<(Uuid, Option<PlaybackPhase>)>,
+    /// When the app was left: the session there that had played, and the live stream's phase. While
+    /// the worker does a job, as it was at the leaving that asked for that job.
+    left: Left,
 }
 
 impl Player {
@@ -117,6 +126,7 @@ impl Player {
         assert_eq!(self.live(), None, "started over a live stream");
         self.starts += 1;
         self.taken += 1;
+        self.built_by = self.finished + 1;
         self.problem = None;
         self.attached = Some((id, PlaybackPhase::Connecting));
     }
@@ -134,6 +144,7 @@ impl Player {
                 let id = Uuid::from_u128(0x5e55_0000 + self.server.made);
                 if std::mem::take(&mut self.cancelled) {
                     self.taken += 1;
+                    self.built_by = self.finished + 1;
                     self.attached = Some((id, PlaybackPhase::Stopped));
                     return;
                 }
@@ -179,6 +190,7 @@ impl Player {
             session.id = Some(id);
             session.phase = phase;
             session.progress.launch = self.taken;
+            session.progress.start = self.built_by;
             session.progress.attaches = 1;
             session.progress.first_frame = phase != PlaybackPhase::Connecting;
             session
@@ -238,6 +250,7 @@ impl SignInPort for Player {
 impl WorkerPlayer for Player {
     fn dispatch(&mut self, action: PlayerAction) {
         self.act(&action);
+        self.finished += u64::from(action.starts_session());
     }
     fn release_session(&mut self, _: Duration) -> SessionRelease {
         let had_session = self.live().is_some();
@@ -260,7 +273,9 @@ impl WorkerPlayer for Player {
 
 enum Work {
     Act(Box<PlayerAction>),
-    Job(WorkerJob),
+    /// With what there was when it was asked for: the worker may come to it only after the app was
+    /// back and left again, and what it does is right or wrong by the leaving it was asked for at.
+    Job(Left, WorkerJob),
 }
 
 /// A runtime whose worker does one thing when the test says so.
@@ -277,11 +292,16 @@ struct TestRuntime {
 }
 
 impl TestRuntime {
+    /// The state, and with it how many starts are done by it, as the real worker publishes them.
     fn publish(&self) {
-        let state = self.player.borrow().state();
+        let (state, finished) = {
+            let player = self.player.borrow();
+            (player.state(), player.finished)
+        };
         let mut published = self.published.borrow_mut();
         published.publishes += 1;
         published.changes += u64::from(*published.state != state);
+        published.starts_finished = finished;
         published.state = Arc::new(state);
     }
 
@@ -290,11 +310,13 @@ impl TestRuntime {
         let next = self.work.borrow_mut().pop_front();
         match next {
             None => return false,
-            Some(Work::Act(action)) => {
-                self.player.borrow_mut().act(&action);
-                self.published.borrow_mut().starts_finished += u64::from(action.starts_session());
+            Some(Work::Act(action)) => self.player.borrow_mut().dispatch(*action),
+            Some(Work::Job(left, job)) => {
+                let mut player = self.player.borrow_mut();
+                let last = std::mem::replace(&mut player.left, left);
+                job(&mut *player);
+                player.left = last;
             }
-            Some(Work::Job(job)) => job(&mut *self.player.borrow_mut()),
         }
         self.publish();
         true
@@ -349,7 +371,8 @@ impl Runtime for TestRuntime {
             .push_back(Work::Act(Box::new(action)));
     }
     fn with_player(&self, job: WorkerJob) {
-        self.work.borrow_mut().push_back(Work::Job(job));
+        let left = self.player.borrow().left;
+        self.work.borrow_mut().push_back(Work::Job(left, job));
     }
     fn report_capabilities(&self, _: DeviceFacts, _: Decoders) {}
     fn last_transport_failure(&self) -> Option<TransportFailure> {
@@ -553,6 +576,8 @@ impl Rig {
                 attached: None,
                 starts: 0,
                 taken: 0,
+                finished: 0,
+                built_by: 0,
                 cancelled: false,
                 problem: None,
             }),
@@ -947,6 +972,34 @@ fn a_launch_on_its_way_is_ended() {
     rig.android(&FRONT);
     rig.settle();
     assert_ne!(rig.life(), State::Playing, "nobody asked for it again");
+}
+
+/// Play pressed after End session waits until the ended session has gone. The app is left before
+/// that: nobody sees that launch, so it is dropped as one on its way is ended, and no stream starts
+/// behind. `stopped`: the server had ended the session when Play was pressed, and the app had not
+/// taken it in yet.
+#[test]
+fn a_play_that_waits_for_the_last_session_is_not_sent_from_behind() {
+    for stopped in [false, true] {
+        let mut rig = Rig::playing();
+        let starts = rig.starts();
+        rig.view.model.end_session();
+        if stopped {
+            rig.runtime.work();
+        }
+        assert!(rig.launch(), "the press waits");
+        rig.android(&HOME);
+        rig.settle();
+        assert_eq!(rig.starts(), starts, "launched from behind ({stopped})");
+        rig.assert_quiet();
+        rig.android(&FRONT);
+        rig.settle();
+        assert_eq!(rig.starts(), starts, "nobody asked for it again");
+        // The next press is a launch like any other.
+        assert!(rig.launch());
+        rig.settle();
+        assert_eq!(rig.life(), State::Playing);
+    }
 }
 
 /// Swiped away, or the activity made again: the quit waits for the detach, or closing the runtime
