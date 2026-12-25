@@ -688,6 +688,56 @@ fn a_live_holder_is_a_refusal() {
     assert!(waits(&home_in_use(Some(SESSION), None, None), &rejoined).is_err());
 }
 
+/// Amendment 124: a home whose last session has not finished closing clears by itself. Any other
+/// conflict over a home, an unknown reason included, does not.
+#[test]
+fn a_home_that_is_still_being_torn_down_is_waited_for() {
+    let conflict = |reason: Option<&str>| {
+        let mut error = json!({ "code": "home_conflict", "message": "server words" });
+        if let Some(reason) = reason {
+            error["reason"] = json!(reason);
+        }
+        json_answer(409, json!({ "error": error }))
+    };
+    let nothing_known = EndingSessions::default();
+    match posted(&conflict(Some("teardown_pending"))).event {
+        Event::LaunchRetryable {
+            refusal,
+            retry_after_ms: None,
+        } => {
+            assert_eq!(refusal.code.as_deref(), Some("home_conflict"));
+            assert_eq!(refusal.message.as_deref(), Some("server words"));
+        }
+        other => panic!("{other:?}"),
+    }
+    for reason in [None, Some("solar_flare")] {
+        assert!(
+            waits(&conflict(reason), &nothing_known).is_err(),
+            "{reason:?}"
+        );
+    }
+    // Only that code has the reason: it buys a `home_in_use` nothing.
+    assert!(waits(
+        &home_in_use(None, Some("teardown_pending"), None),
+        &nothing_known
+    )
+    .is_err());
+}
+
+/// Amendment 124: near the end of a teardown the server's wait shrinks to one second. It goes to
+/// the machine as it was served.
+#[test]
+fn a_closing_holders_retry_after_is_kept_as_served() {
+    for (served, wait) in [("2", 2_000), ("1", 1_000)] {
+        match posted(&home_in_use(Some(SESSION), None, Some(served))).event {
+            Event::LaunchRetryable { retry_after_ms, .. } => {
+                assert_eq!(retry_after_ms, Some(wait));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
 /// The answer drives the machine: the launch waits in P1 and posts again.
 #[test]
 fn the_machine_waits_out_a_closing_holder_and_posts_again() {
@@ -865,6 +915,15 @@ fn a_record_is_waiting_running_or_ended() {
             Some("idle: transport never established")
         )
     );
+    // Amendment 124: a teardown the control plane cut off. `state_detail` says so and decides
+    // nothing; the reason is still the one that ended the session.
+    for detail in [json!(null), json!("teardown_timed_out"), json!("anything")] {
+        let cut_off = with(
+            session_body("stopped"),
+            json!({ "end_reason": "idle_timeout", "state_detail": detail }),
+        );
+        assert_eq!(ends(cut_off), stopping);
+    }
     // A reason this build does not know is kept as it was served.
     let unknown = ends(with(
         session_body("stopped"),
