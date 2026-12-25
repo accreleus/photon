@@ -69,6 +69,7 @@ crate_dir="$REPO_ROOT/shells/photon"
 if [[ "$MODE" == native || "$MODE" == web ]]; then
     build_script="$REPO_ROOT/scripts/build/photon-macos-app.sh"
     [[ "$MODE" == web ]] && build_script="$REPO_ROOT/scripts/web/build-play.sh"
+    # shellcheck disable=SC2016 # sed looks for this text, ${...} included; nothing is to expand here.
     toolchain="${PHOTON_RUST_TOOLCHAIN:-$(sed -n \
         's/^TOOLCHAIN="${PHOTON_RUST_TOOLCHAIN:-\(.*\)}"$/\1/p' "$build_script")}"
     [[ -n "$toolchain" ]] || { echo "ERROR: no toolchain found in $build_script" >&2; exit 1; }
