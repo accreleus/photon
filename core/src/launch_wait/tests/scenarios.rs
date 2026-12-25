@@ -2410,6 +2410,119 @@ fn the_follow_starts_from_the_last_read() {
     assert_eq!(abandoned.followed, Followed::Live { running: false });
 }
 
+#[test]
+fn failed_idle_timeout_is_the_same_end_as_stopped_idle_timeout() {
+    // A session no client connected to ends as `stopped` on today's servers and as `failed`
+    // with the failure code `client_never_connected` on coming ones, both with
+    // `end_reason: idle_timeout`. It is one end: the server's, shown as "nothing connected" with
+    // Try again; not a host fault, nothing retried, nothing released, nothing followed.
+    let with_code = |code: &str| {
+        let [_, mut failed] = super::abandoned::never_connected();
+        if let Some(end) = &mut failed.end {
+            end.failure_code = Some(code.to_owned());
+        }
+        failed
+    };
+    let [stopped, failed] = super::abandoned::never_connected();
+    let forms = [stopped, failed, with_code("a_code_from_the_future")];
+    let id_states = [
+        StateKind::H,
+        StateKind::M,
+        StateKind::R,
+        StateKind::W,
+        StateKind::A,
+        StateKind::C,
+    ];
+    for kind in id_states {
+        let mut seen = Vec::new();
+        for form in &forms {
+            let mut run = Run::reach(kind);
+            let before = run.actions.len();
+            let done = run.ev(Event::RecordEnded {
+                record: form.clone(),
+            });
+            assert_eq!(done.rule, Rule::X5, "{}", kind.name());
+            let ended = run.ended();
+            let end = ended.server.as_ref().expect("the server's end");
+            assert!(end.nobody_connected());
+            assert!(ended.abandoned.is_none() && !ended.released);
+            // What the step did, apart from the failure code it carries for the card's detail.
+            seen.push((
+                ended.outcome,
+                ended.cause,
+                end.end_reason.clone(),
+                run.card().clone(),
+                run.actions[before..].to_vec(),
+            ));
+        }
+        assert_eq!(seen[0].0, Outcome::ServerEnd);
+        assert_eq!(seen[0].1, Cause::ServerEnd);
+        assert_eq!(seen[0].3.actions, [CardAction::TryAgain]);
+        assert_eq!(seen[0].3.claim, Claim::Ended);
+        assert!(seen[0].4.iter().all(|a| !matches!(
+            a,
+            Action::Post
+                | Action::Mint { .. }
+                | Action::Attach { .. }
+                | Action::Release { .. }
+                | Action::Follow { .. }
+        )));
+        assert_eq!(seen[0], seen[1], "{}: stopped and failed", kind.name());
+        assert_eq!(seen[0], seen[2], "{}: an unknown failure code", kind.name());
+    }
+    // The same in the answers that first name a session: the `POST`'s and discovery's.
+    for form in &forms {
+        let mut run = Run::launch();
+        run.created(form.clone());
+        assert_eq!(run.ids(), "P0.1");
+        assert_eq!(run.ended().outcome, Outcome::ServerEnd);
+        assert!(run
+            .ended()
+            .server
+            .as_ref()
+            .is_some_and(ServerEnd::nobody_connected));
+        assert_eq!(run.count(|a| *a == Action::Post), 1, "nothing is retried");
+        let mut run = Run::reach(StateKind::P2);
+        run.ev(Event::Found {
+            record: form.clone(),
+            exact: false,
+        });
+        assert_eq!(run.ended().outcome, Outcome::ServerEnd);
+        assert_eq!(run.card().actions, [CardAction::TryAgain]);
+    }
+    // Keyed on `end_reason` alone: `failed` with another reason, or with only a code this build
+    // does not know, is still the server's end with Try again, and is not "nothing connected".
+    for (reason, code) in [
+        (Some("host_error"), Some("gpu_lost")),
+        (None, Some("a_code_from_the_future")),
+        (None, None),
+    ] {
+        let mut run = Run::reach(StateKind::H);
+        run.ev(Event::RecordEnded {
+            record: Record {
+                end: Some(ServerEnd {
+                    end_reason: reason.map(str::to_owned),
+                    failure_code: code.map(str::to_owned),
+                    message: None,
+                }),
+                ..record(RecordState::Failed)
+            },
+        });
+        assert_eq!(run.ended().outcome, Outcome::ServerEnd);
+        assert_eq!(run.card().actions, [CardAction::TryAgain]);
+        assert!(!run
+            .ended()
+            .server
+            .as_ref()
+            .is_some_and(ServerEnd::nobody_connected));
+    }
+    assert!(ServerEnd {
+        end_reason: Some("client_disconnected".to_owned()),
+        ..ServerEnd::default()
+    }
+    .nobody_connected());
+}
+
 /// Every scenario above, and the probes: the structural tests run them on one thread to record
 /// what each rule was seen to do.
 pub(super) fn every_scenario() {
@@ -2464,6 +2577,7 @@ pub(super) fn every_scenario() {
     a_hold_keeps_the_rung_time_already_spent();
     peers_reported_lost_in_w_are_dead();
     the_follow_starts_from_the_last_read();
+    failed_idle_timeout_is_the_same_end_as_stopped_idle_timeout();
     probes();
 }
 

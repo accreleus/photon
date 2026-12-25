@@ -514,12 +514,26 @@ pub enum Served {
     Unplayable,
 }
 
-/// Why the server says a session ended (X5).
+/// Why the server says a session ended (X5). The card is keyed on `end_reason`, never on the
+/// record's `state` and never on `failure_code`: a code this build does not know is carried for
+/// the card's detail and decides nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ServerEnd {
     pub end_reason: Option<String>,
     pub failure_code: Option<String>,
     pub message: Option<String>,
+}
+
+impl ServerEnd {
+    /// The session ended because nothing connected to it (`idle_timeout`, `client_disconnected`):
+    /// not a host fault and not something to retry by itself. A server may serve that end as
+    /// `stopped`, or as `failed` with the failure code `client_never_connected`; both are this.
+    pub fn nobody_connected(&self) -> bool {
+        matches!(
+            self.end_reason.as_deref(),
+            Some("idle_timeout" | "client_disconnected")
+        )
+    }
 }
 
 /// CN-9, when a server sends it: whether a device is attached, and whether it is this one.
