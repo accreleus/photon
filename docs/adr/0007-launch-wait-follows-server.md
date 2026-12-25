@@ -13,14 +13,16 @@ give-up ends on this device, shows why, and leaves the session to the server. 0.
 automatic release (ACC-41) goes when this ships.
 
 Proposed 2026-12-25 for Photon 0.6.9 (#113), revised after the reviews of `49e5088c` and
-`7098421d` (§7). Design only. It amends ADR-0006 decision 6 and is a separate ADR because ADR-0006
-records who owns what. The rules and the state by event grid are in
+`7098421d` and after the review of slice 1 (§7). It amends ADR-0006 decision 6 and is a separate
+ADR because ADR-0006 records who owns what. The rules and the state by event grid are in
 [the appendix](0007-appendix-transition-matrix.md), which is part of this decision and is what
-slice 1 implements.
+slice 1 implements as `core/src/launch_wait.rs`.
 
-Contract basis: the pinned protocol (`8f35715`) plus amendment 117 (merged 2026-12-25, not yet
-pinned), a clarification that changes no shape, status code or server behaviour. The lead decided
-the design builds on it now, with no submodule bump (§10).
+Contract basis: the pinned protocol (`8f35715`) plus amendments 117 and 118 and the amendment 111
+erratum (merged, not yet pinned). 117 is a clarification that changes no shape, status code or
+server behaviour; the others add `budgets.assign_timeout_s` and settle what a `409` from the
+signaling-token mint means. The lead decided the design builds on them now, with no submodule
+bump (§10).
 
 ## Why
 
@@ -56,16 +58,33 @@ left a state and event pair undefined or doubly defined. So the decision is now 
   and no release.
 - **D4. Ceilings, one per state, none shared, all in awake time from the first record that
   reads that state.** `pending` keeps the admission budget. `starting` gets `start_timeout_s`
-  (clamped to 30 s through 900 s, 90 s when absent) plus 60 s. `assigned` gets
-  `budgets.assign_timeout_s` plus 60 s once a server sends it, and 300 s while it is absent or
-  null. A state this build does not know gets the `assigned` ceiling. A launch with no record at
-  all (a rejoin that has not been answered yet) gets 30 s. So 85 s in `assigned` and 45 s in
-  `starting` are both waited out. The server's start watchdog runs from the agent's start ack,
-  so its `start_timed_out` end can arrive while the record still reads `assigned`, and X5 takes
-  it in any state. A host that must first build or pull its image can hold `assigned` for up to
-  15 min with a null bound. At 300 s that launch gives up locally with no release, the card says
-  the server is still preparing and offers Keep waiting, and G6 turns that into Rejoin when the
-  record reads `running`.
+  (clamped to 30 s through 900 s, 90 s when absent) plus 60 s; the first value a `starting` read
+  serves is kept. A launch with no record at all (a rejoin that has not been answered yet) gets
+  30 s. So 85 s in `assigned` and 45 s in `starting` are both waited out. The server's start
+  watchdog runs from the agent's start ack, so its `start_timed_out` end can arrive while the
+  record still reads `assigned`, and X5 takes it in any state.
+
+  `assigned` has two clocks, and a state this build does not know is held the same way.
+  `budgets.assign_timeout_s` is an integer only while the assign itself is in progress. Before
+  that it is null or absent, for example while the host builds or pulls its image, which can
+  take 15 min; then the local ceiling applies: 300 s from the client's first `assigned` read.
+  The served bound's clock starts when the client receives the first read that serves an
+  integer. From then on the ceiling is that time plus the integer plus 60 s. Later reads never
+  restart or replace it: a different integer does not move it, and a null after an integer does
+  not bring the 300 s back (the contract says no integer returns for a session after such a
+  null). So null for 200 s and then 110 is held until 370 s.
+
+  A session still `assigned` when the bound and the client's margin have both passed is not
+  failed by the server, and the contract lets the client end it with `DELETE`. Lead decision:
+  the automatic give-up still does not. The launch ends locally, the card says the server is
+  still preparing and offers Keep waiting and End session, and G6 turns that into Rejoin when
+  the record reads `running`. The cost is stated on the card: an abandoned `assigned` session
+  holds the player's quota until the player ends it or a server reap applies; the 2 min idle
+  reap starts only at `running`.
+
+  Decided for slice 1 (review of `50c8ddb3`): a rejoin has no admission deadline, so a rejoin
+  that reads `pending` gets 150 s from its first such read; and a served `assign_timeout_s` is
+  clamped like `start_timeout_s`, to 30 s through 900 s.
 - **D5. After `running`.** One media deadline of 180 s is armed by the first `running` record,
   wherever it arrives (P0.1, P2.1, H.2). It survives every return to a held state and is paused
   only by a video takeover hold. The rungs keep their sizes (signaling 30 s, decode 20 s,
@@ -76,7 +95,9 @@ left a state and event pair undefined or doubly defined. So the decision is now 
   end and this bound is the backstop. A transport-token mint that has not answered with a token
   in 10 s falls back to WebRTC.
 - **D6. WebTransport** gets 15 s, or what is left of its token's 55 s if that is less, to reach
-  `hello_ack`. Retries of `session_not_ready` are inside that and are not counted. Past it the
+  `hello_ack`. A transport token with under 5 s of its 55 s left is not attached with at all: a
+  fresh one is minted, because a handshake that cannot finish would cost the launch WebTransport
+  for good. Retries of `session_not_ready` are inside the 15 s and are not counted. Past it the
   engine closes WebTransport and the launch falls back to WebRTC with a fresh Signaling rung,
   under the same media deadline.
 - **D7. A rejoin** (Continue playing, the return from the background, Rejoin on a card) runs
@@ -88,7 +109,8 @@ left a state and event pair undefined or doubly defined. So the decision is now 
   at once for each `pc` that has no live peer, as the machine's `AskForOffer` action. Amendment
   117 makes that safe on a first attach. A `pc` whose kept peer still carries media is never
   asked, because `signaling.md` says a client MUST NOT send `restart_ice` on that attach; a
-  reattach that keeps a connected video peer goes straight to A. Otherwise the launch waits in W.
+  reattach that keeps a connected video peer goes straight to A, asking for audio alone if its
+  audio peer did not survive. Otherwise the launch waits in W.
   W's 10 s start when the socket opens, since the engine's own dial limit is also 10 s, and
   their expiry is a counted reattach, not an end. One gap is written into the contract: an offer
   made for `restart_ice` carries none of the host's earlier candidates, so after a control-plane
@@ -105,10 +127,12 @@ left a state and event pair undefined or doubly defined. So the decision is now 
 
 ### 2. The machine
 
-`core/src/player/launch_wait.rs` is sans-IO, like `core/src/webtransport/machine.rs`:
+`core/src/launch_wait.rs` is sans-IO, like `core/src/webtransport/machine.rs`:
 `step(state, event, clock) -> (state, actions)`, where `clock` carries awake time (Q1) and the
 client's wall time (D2 only). `player.rs` turns IO into events and performs the actions. It
-holds no policy. A launch enters at `start_launch()` (P0, `Post`) or `start_rejoin(id)` (D7).
+holds no policy. A launch enters at `start_launch(press, clock)` (P0, `Post`) or
+`start_rejoin(id, clock)` (D7). (Slice 1 put the module beside `player.rs` instead of under it;
+slice 7 may move it when it wires it.)
 
 | State | Meaning |
 |---|---|
@@ -139,8 +163,8 @@ or matches twice, on a live state with no bounded exit, and on a cycle edge that
 |---|---|---|---|---|
 | X1 | `Stale` | every live state | same | ignore; log the epoch |
 | X2 | `Minor` | every live state | same | none. Audio never gates a launch (Q8) |
-| X3 | `UpdateRequired` | live except K | E gave up | update required; no release (the same gate would refuse it) |
-| X4 | `Unauthorized` | live except K | E gave up | sign in; no release |
+| X3 | `UpdateRequired` | live except K | E gave up | update required; no release (the same gate would refuse it). A session the launch has is kept as unknown and followed (G6) |
+| X4 | `Unauthorized` | live except K | E gave up | sign in; no release. A session the launch has is kept as unknown and followed, so the Play after the sign-in rejoins it (G6) |
 | X5 | `RecordEnded` | H, M, R, W, A, C | E server end | the server's `end_reason`, `failure_code`, message |
 | X6 | `Gone` | H, M, R, W, A, C | E server end | "no longer exists on the server" |
 | X7 | `TakenOver` | H, M, R, W, A, C | E taken over | no reconnect, no release (as today) |
@@ -153,7 +177,8 @@ or matches twice, on a live state with no bounded exit, and on a cycle edge that
 The events with their payloads, the launch's data, the state rules (P0.1 through K.11), the
 bound on each state, the cycle edges and the full grid are in the appendix. Actions are `Post`,
 `Poll`, `Mint`, `Discover`, `Attach`, `AskForOffer`, `StopEngine`, `HoldVideoRestarts`,
-`RequestVideoOffer`, `ReportFallback`, `Release`, `Detach` and `Publish`.
+`RequestVideoOffer`, `ReportFallback`, `Release`, `Detach`, `Publish` and `Follow` (G6: keep
+reading the session a give-up left behind).
 
 The path of a healthy launch is P0.1, H.1 (repeated), H.2, R.14, R.1, W.2, W.1, A.1, A.2, A.3.
 
@@ -197,27 +222,34 @@ The path of a healthy launch is P0.1, H.1 (repeated), H.2, R.14, R.1, W.2, W.1, 
 
 | End | The card says | Actions | Session claimed live? |
 |---|---|---|---|
-| update required; sign in | as today | Update; Sign in | no claim |
+| update required; sign in | as today | Update; Sign in | no claim; a session the launch had is followed as unknown (G6) |
 | rejected | the server's refusal (toast, as today) | as today | none exists |
 | server end with `end_reason` | keyed on `end_reason`, never on `state`. `idle_timeout` and `client_disconnected` in the app's words: nobody connected, so the server closed it | Try again | ended |
 | server end with no reason, or `404` | "The server stopped this session before it started", or "no longer exists" | Try again | ended |
 | lost contact; certificate | the cause; "it may still be starting" | Check again, Back | unknown |
-| server stalled (D4 ceiling) | still preparing on the server | Keep waiting, End session | live at last read |
+| server stalled (D4 ceiling) | still preparing on the server; while it is `assigned` it holds your quota until you end it | Keep waiting, End session | live at last read |
 | could not connect (rung, media deadline, mint, ladder, no offer, `4409`) | the stage and the last error | Rejoin, End session | live at last read |
 | unplayable here | the codec or engine | End session, Back | live at last read |
 | takeover refused or abandoned | the host would not hand it over | Rejoin, Back | live |
-| host closed; reconnect refused (from C) | what the read said | Rejoin if live, else Check again | as read |
+| host closed (from C: a `bye`, `4404`, `session_ended`) | what the last read said | Rejoin if live, else Check again | as read |
+| reconnect refused (from C: a `409` on the signaling-token mint) | the session has ended | Try again | ended, whatever a lagging read said |
 | access refused (`403`) | this account cannot open this session | Back | no claim |
 | launch unconfirmed (P2) | could not confirm that the launch started | Check again, Back | unknown |
 | taken over | as today | Take back, Leave | on another device |
 
 The server ends a session nobody connects to about 120 s after `running`, or 120 s after the
 last failed transport (amendment 117). The card states that and shows no countdown. The rejoin
-window is whatever the follow in G6 reads.
+window is whatever the follow in G6 reads. That reap does not cover a session still `assigned`:
+one abandoned there stays, and holds quota, until the player ends it or a reap for it applies
+(D4). Its card says so.
 
 - **G6. The abandoned launch.** After a give-up core keeps the session id, app, cause and last
   known state, and follows it by id with `GET /v1/sessions/{id}`: every 5 s while its card is up
-  or a Play waits on it, every 30 s otherwise. A failed read marks it unknown, never gone.
+  or a Play waits on it, every 30 s otherwise. A failed read marks it unknown, never gone. The
+  app is the record's: a rejoin starts with an id alone and learns its game from every record it
+  reads, and the follow does the same, or "same game" below could not be told. A launch ended by
+  a `401` or a `426` keeps its session too, as unknown, and it is followed once the player has
+  signed in or updated; otherwise the next Play would make a second session.
   Discovery cannot do this job. It drops `stopping` and terminal records, empties its list on an
   error, and runs only while Home or a game page is showing.
 
@@ -232,7 +264,10 @@ window is whatever the follow in G6 reads.
 End-and-replace is one release, then a Queued Play that waits for the by-id follow to read ended
 or `404`. It waits 45 s at most, then sends the Play anyway and shows what the server says. A
 newer Press replaces the queued Play. Cancelling the queued Play drops it and leaves the release
-standing. A late `running` on the abandoned record makes Rejoin the card's primary action. A
+standing. Once that release is out the session is leaving: every Play queues behind it, nothing
+rejoins it or asks about it again, and its card offers no Rejoin, even if a late read still says
+`running`. Before that, a late `running` on the abandoned record makes Rejoin the card's primary
+action. A
 coming amendment (decided, not merged) adds a field that says whether a device is attached and
 whether it is this one. When a record carries it, the prompt names the other device. The prompt
 is shown either way.
@@ -249,12 +284,19 @@ is shown either way.
 |---|---|---|---|---|---|---|---|
 | `POST /v1/sessions` | `LaunchCreated` | `LaunchUnknown` | `LaunchFinal` (the contract makes it terminal here) | `LaunchFinal` | holder closing: `LaunchRetryable`; else `LaunchFinal` | per `launch_outcome` | request written: `LaunchUnknown`; else `LaunchNotSent` |
 | `GET /v1/sessions/{id}` | a `Record…` event | `Stateless` | `PollForbidden` | `Gone` | `Stateless` | `Stateless` | `Unanswered` |
-| signaling or transport token | `MintToken` | `MintRetry` (the lost token is unused and expires) | `MintRetry` | `Gone` | `MintNotReconnectable`, `MintTransportUnavailable`, else `MintRetry` | `MintRetry`, `503 agent_not_connected` included | `Unanswered` |
+| signaling token | `MintToken` | `MintRetry` (the lost token is unused and expires) | `MintRetry` | `Gone` | `MintNotReconnectable`, whatever the code | `MintRetry`, `503 agent_not_connected` included | `Unanswered` |
+| transport token | `MintToken` | `MintRetry` | `MintRetry` | `Gone` | `session_not_reconnectable`: `MintNotReconnectable`; `transport_unavailable`: `MintTransportUnavailable`; else `MintRetry` | `MintRetry` | `Unanswered` |
 | `GET /v1/sessions` (P2, K) | `Found` or `NotFound` | `DiscoveryFailed` | `DiscoveryFailed` | `DiscoveryFailed` | `DiscoveryFailed` | `DiscoveryFailed` | `DiscoveryFailed` |
 
   On every route `401` is `Unauthorized` and `426` is `UpdateRequired`. The release route is the
   executor's and keeps today's handling, where a `426` on a release replaces a standing sign-in
-  problem.
+  problem. Any `409` from the signaling-token mint means the session has ended, whatever its code
+  (older control planes send `conflict`) and whichever mint it answers, a late answer of an
+  abandoned mint included. M.4 takes it to C, which reads for its 2 s and, with no end read, ends
+  as "ended, Try again": one lagging `running` read must not offer Rejoin. In another state the
+  late answer is ignored and the next read or the attach's own close says the same. The
+  transport-token route keeps its own codes: `409 transport_unavailable` is temporary while
+  `assigned`, and means "use WebRTC" at or after `running` (M.5).
 - **C4.** The native transport reports a body lost after the status as an answer. The browser
   transport is a synchronous XHR that reports status 0 for every send failure, so for a `POST`
   it cannot tell "never sent" from "sent" and maps both to `LaunchUnknown`. Slice 2 covers both
@@ -371,7 +413,7 @@ is rejected.
 | # | Finding | Closed by |
 |---|---|---|
 | 1 | no state for the first mint | M, with an outcome for every answer (M.1 to M.5, M.16) |
-| 2 | five fast `503`s spend the ladder in 15.5 s | mints are bounded by time, 120 s; M.2 keeps the error |
+| 2 | five fast `503`s spend the ladder in 15.5 s | mints are bounded by time, 150 s; M.2 keeps the error |
 | 3 | unbounded `4409` cycle | A.8: fresh record required, three per launch, one media deadline (D5) |
 | 4 | takeover is not a complete state | a video hold is an overlay on A (A.10, A.11, A.19); audio is `Minor` (Q8) |
 | 5 | slow `session_not_ready` loses to the Signaling rung | D6; stale events are X1 |
@@ -421,6 +463,31 @@ passed and was run again on this revision (appendix, last section).
 | L | slice 7 too big | §9: split into 7 and 8 |
 | L | P0 has no `Tick` rule | P0.6 |
 
+**Review of slice 1 at `50c8ddb3`.** The gate seat confirmed the structure with its own parser
+(12 and 100 rules, 517 pairs, 197 explicit, no double, no grid mismatch) and 60,000 random walks
+with no invariant broken, and found these. None is rejected. Tests are in
+`core/src/launch_wait/tests/`.
+
+| # | Finding | Closed by | Test |
+|---|---|---|---|
+| H1 | a null `assign_timeout_s` for 200 s then 110 gave up at 200 s; a later null or a later integer replaced the bound | D4, H.1: one bound, set at the first integer, clocked from its receipt | `an_assign_bound_runs_from_the_first_read_that_serves_it_and_is_never_replaced` |
+| H2 | a kept video peer with a dead audio peer was asked for nothing | D8, R.1 | `a_kept_video_peer_with_dead_audio_asks_for_audio_only` |
+| H3 | a rejoin never learned its app, so Play on the same game asked to end it | G6, H.1, H.2 | `a_rejoin_learns_its_game_from_the_record` |
+| M1 | a signaling-mint `409 conflict` was retried; one lagging `running` read in C offered Rejoin | C3, M.4, C.1, C.2, C.5 | `a_signaling_mint_409_means_the_session_ended_whatever_a_lagging_read_says` |
+| M2 | "the server ends it in about 2 min" is false for `assigned` | D4, G5, Consequences | text |
+| M3 | after End-and-replace a late `running` still rejoined or asked again | G6 | `end_and_replace_asks_first` |
+| M4 | a `401` or `426` kept no session, so the next Play made a second one | X3, X4, G6 | `a_401_or_a_426_keeps_the_session_to_follow_after_sign_in` |
+| M5 | after a host `bye`, four `running` reads ended as unknown | C.5: as the last read | `a_close_that_said_ended_is_confirmed_by_the_record_and_releases_nothing` |
+| M6 | slice dependencies were incomplete and some rules had no owner slice | §9 | text |
+| L | a refusal was lost behind an unsent `POST` | P1.1, `last_refusal` | `a_refusal_survives_a_post_that_could_not_be_sent` |
+| L | P2.2 could send a `POST` after the admission deadline | P2.2 | `no_post_goes_out_after_the_admission_deadline` |
+| L | M.16 quoted a poll's `502`; an old `502` reached a Decode card | C7: `mint_error`, and a record withdraws `last_answer` | `a_card_quotes_the_last_mint_error_and_no_withdrawn_poll_error` |
+| L | M.5 and M.16 minted although a launch token was usable; M.5 reported no fallback | M.5, M.16 | `a_usable_launch_token_is_used_when_the_transport_mint_is_given_up` |
+| L | a 54.5 s old transport token attached with 500 ms to connect | D6 | `a_transport_token_with_under_5_s_left_is_not_attached` |
+| L | agent-side `session_ended` with a lagging record read "live" at once | C.1 | as M5 |
+| L | stale text: the module path, the missing `Follow`, "120 s" | §2, §7 | text |
+| also | nine mutants survived the 54 tests | pinned, one test each | H.7 order, X12 certificate count, W.1 milestone, D2 at 55 s, P1.1 with no refusal, W.3 backoff, A.10 across a hold, W.13, the follow's last read |
+
 ### 8. Amendment 106 audit (#161)
 
 Pinned text: `transport-webtransport.md` §Hello. Native is `core/src/webtransport/session.rs`
@@ -453,17 +520,26 @@ with the `Playing` stall watchdog (#172/#159), judged from those issues' text: `
 | # | Slice | Gate read from | Needs | Before #172/#159 merges? |
 |---|---|---|---|---|
 | 1 | `launch_wait.rs` from the appendix: `step`, clocks, constants, the generated matrix test. Not wired | none | none | yes |
-| 2 | C3, C4: route answers, lost bodies, sent or not sent, the response's `Date`, both transports | transport configuration; the new fields are data | none | yes |
-| 3 | Plumbing, no policy: event queue times, epochs as peer generations, clock mapping | `CandidateConfig` | none | engine side yes; `drain_media_events` after |
+| 2 | C3, C4, C5: route answers, lost bodies, sent or not sent, the response's `Date`, both transports. Parses `budgets.assign_timeout_s` (int or null) and the CN-8 and CN-9 fields when a server sends them | transport configuration; the new fields are data | none | yes |
+| 3 | Plumbing, no policy: event queue times (Q4), epochs as peer generations (Q7), clock mapping | `CandidateConfig` | none | engine side yes; `drain_media_events` after |
 | 4 | WebTransport inputs: transport-token route, token receipt time and one deadline in both handshakes, native close codes, `connect_timeout` | `CandidateConfig` | none | yes |
-| 5 | Suspend evidence from the shells into core (Q1) | `PlayerState` | 1 | shell side yes |
-| 6 | G5, G6 in the session presentation model: outcome cards, follow by id, Rejoin, End-and-replace, Queued Play rules | `PlayerState` | 2 | `session_view` and shell yes |
-| 7 | Driver, part 1: Q3 heartbeat order; P0, P1, P2, K and H; G1 to G4 | `LaunchPolicy` | 1, 2, 5, 6 | **no** |
-| 8 | Driver, part 2: M, R and C | `LaunchPolicy` | 7 | **no** |
+| 5 | Suspend evidence from the shells into core (Q1), and Q2's detection of a discontinuity in the driver's clock | `PlayerState` | 1 | shell side yes |
+| 6 | G5, G6 in the session presentation model: outcome cards, follow by id, Rejoin, End-and-replace, Queued Play rules; C7's one problem at the end; CN-9's device in the prompt | `PlayerState` | 1, 2 | `session_view` and shell yes |
+| 7 | Driver, part 1: Q3 heartbeat order; P0, P1, P2, K and H; G1 to G4; CN-8's key on the `POST`; Q10 in `check_invariants` | `LaunchPolicy` | 1, 2, 3, 5, 6 | **no** |
+| 8 | Driver, part 2: M, R and C | `LaunchPolicy` | 3, 4, 7 | **no** |
 | 9 | Driver, part 3: W and A, holds, reattach, fallback through policy in both engines, D7 | `LaunchPolicy`, `CandidateConfig` | 3, 4, 8 | **no** |
-| 10 | Backgrounding and quit per state and origin; `kept_through_background` needs the first frame | `LaunchPolicy` | 7 | **no** |
+| 10 | Backgrounding and quit per state and origin; `kept_through_background` needs the first frame | `LaunchPolicy` | 7, 9 | **no** |
 | 11 | #138 and #130 item 1. Not gated: two fixes for other issues | none | none | yes |
 | 12 | Flip the gate; delete the old path and ACC-41's release; ADR accepted; ADR-0006 decision 6 and CONTEXT.md | all | all | **no** |
+
+Slice 7 needs 3 because Q3's fence, Q4's queue times and H.5's kept-peer frame all read epochs.
+Slice 8 needs 3 for the same fence in R and 4 for the transport-token route M mints on. Slice 10
+covers every state, so it needs 9.
+
+Between slices 7 and 9 the driver does not drive every state: with the gate on, R can reach a W
+or an A that nothing steps. Decided: until slice 9 the gate is switched on in tests only. A
+driver that meets a state it does not drive yet ends the launch locally, with a visible failure
+and no `DELETE`, and a test pins that in each of slices 7 and 8.
 
 Slice 6 comes before 7 so that a give-up always has somewhere to land. Slice 4 comes before 9
 so that neither engine still attaches a fallback itself when the grace goes. Slice 6 is the
@@ -471,19 +547,15 @@ first whose code a player could see, and only with the gate on.
 
 ### 10. Contract needs
 
-Answered by amendment 117 (merged 2026-12-25, not yet pinned):
+Answered by amendments 117 and 118 and the amendment 111 erratum (merged, not yet pinned):
 
 | # | Answer | Rule it sets |
 |---|---|---|
 | CN-1 | Hold every first attach (signaling connect and `hello`) until `running`, on every launch. Nothing waits for a client. The control plane keeps the host's offers for the first attach. An unredeemed token is harmless. `409 transport_unavailable` from the transport-token route is temporary while `assigned`; ask again at `starting` or `running` before giving up on WebTransport | D1, D2, M.5. The open-socket alternative is dropped |
 | CN-10 | A late attach asks for offers with `restart_ice` for each `pc`, at once. After a control-plane restart that offer lacks the host's earlier candidates (known gap, fix planned for 0.6.9) | D8, R.1, W.17 |
-| CN-2 | No single clock for `assigned`: assign ack 10 s, start ack 10 s, then the 90 s start watchdog, which is armed at the start ack. Before those, an image build or pull of up to 15 min. `start_timeout_s` runs from the start ack. A coming amendment, not merged, adds `budgets.assign_timeout_s` (optional, int or null) | D4. The served value replaces the 300 s when present; absent or null keeps it |
+| CN-2 | No single clock for `assigned`: assign ack 10 s, start ack 10 s, then the 90 s start watchdog, which is armed at the start ack. Before those, an image build or pull of up to 15 min. `start_timeout_s` runs from the start ack. `budgets.assign_timeout_s` (optional, int or null) is an integer only while the assign is in progress; no integer returns for a session after a null that follows one. A session still `assigned` when the bound and the client's margin have both passed is not failed by the server; the client may stop waiting and end it with `DELETE` | D4. The bound's clock starts when the client receives the first read that serves an integer and is never restarted or replaced; until then the 300 s ceiling runs from the first `assigned` read. The automatic give-up does not `DELETE` (lead decision) |
+| CN-11 | Any `409` from the signaling-token mint means the session has ended, whatever its code (older control planes send `conflict`), whichever mint it answers, a late answer of an abandoned mint included. The transport-token route keeps its own codes | C3, M.4, C.5 |
 | CN-3 | The agent's idle reap ends an unattached `running` session after 120 s, from `running` or from the last failed transport: `stopped`, `end_reason: idle_timeout`, no message. It may later be served as `failed` | G5 keys on `end_reason` |
-| CN-4 | A second `POST` creates a second session. Only quota and capacity limit it | G2, G6: rejoin by id is required |
-| CN-5 | Any client may attach the WebRTC tail without a `hello`, PyroWave included. A client that cannot use WebTransport asks for `webrtc` and reports nothing | D7, G3 |
-| CN-6 | A passed connect deadline or a spent `session_not_ready` budget reports `connect_timeout` | A.15, slice 4 |
-| CN-7 | The session read never answers `403` to the owner. It is final for that account | X8 |
-| also | An early `hello` gets `session_not_ready` only while its token is valid, then `auth_failed` | D6, A.14 |
 
 Decided as additive amendments, not merged. The defaults below hold until a server sends the
 field, and the served field replaces them when present.
@@ -553,8 +625,10 @@ Rows that need a real host. None was run for this document.
 - A launch the server is still working on is never failed by a client clock. The attach starts
   up to one poll (500 ms) after `running`, plus a mint when the launch token has expired. L1
   measures it.
-- A given-up launch stays on the server until the server ends it (about 2 min unattached) or the
-  player ends, rejoins or replaces it. The card says so.
+- A given-up launch stays on the server until the server ends it or the player ends, rejoins
+  or replaces it. A `running` session nobody attaches to is reaped in about 2 min. A session
+  abandoned while still `assigned` is not: it holds the player's quota until the player ends it
+  or a reap for it applies. The card says which.
 - Continue playing no longer relaunches by itself when the session cannot be reached, and a
   different game never ends an abandoned session without asking.
 - Nothing changes for a player until slice 12, apart from slice 11's two fixes. Until then
