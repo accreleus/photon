@@ -301,15 +301,15 @@ fn the_hud_summons_changes_the_display_syncs_its_dock_and_switches_game() {
     rig.sign_in(&fake);
     let apps = fake.app_ids();
     rig.launch_and_play(&apps[0]);
-    let state = until(&mut rig, "a HUD at rest", |state| {
-        hud(state)["level"] == json!("pill")
+    // The HUD is up with the defaults (dock `bottom`) until the read is answered, so wait for the
+    // fake's stored presentation (fixtures/fake-quasar) rather than look once.
+    until(&mut rig, "a HUD at rest, docked as stored", |state| {
+        hud(state)["level"] == json!("pill") && hud(state)["prefs"]["dock"] == json!("top")
     });
     assert!(
         !requests(&fake, "GET", "/v1/me/ui-preferences").is_empty(),
         "the presentation is read for the session"
     );
-    // The fake's stored presentation (fixtures/fake-quasar), read rather than the defaults.
-    assert_eq!(hud(&state)["prefs"]["dock"], json!("top"));
 
     let summoned = rig.ok(json!({"cmd": "act", "kind": "hud"}));
     assert_eq!(summoned["hud"], json!("bar"), "{summoned}");
