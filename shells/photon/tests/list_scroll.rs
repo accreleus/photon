@@ -24,9 +24,9 @@ use gpui::{
 };
 use photon::device::Form;
 use photon::elements;
-use photon::model::account::account_layout;
+use photon::model::account::{account_layout, AccountLayout};
 use photon::model::touch::Posture;
-use photon::screens::{self, Actions, Chrome, Focus, Page, Palette, Ring, Screen, Ui};
+use photon::screens::{self, Actions, Chrome, Focus, Frame, Page, Palette, Ring, Screen, Ui};
 use photon::theme::Layout;
 
 struct View {
@@ -458,6 +458,56 @@ fn the_chosen_section_is_shown_and_the_finger_may_leave_it() {
     }
 }
 
+/// What the list was scrolled for does not outlive the list: after a session that was drawn in
+/// between, and after the window was so narrow that the list stood alone, the chosen section is
+/// shown again, wherever the list was left.
+fn the_chosen_section_is_shown_again_after_the_list_was_gone() {
+    let low = LOW_BESIDE_THE_CARD[0];
+    let session = photon::fixtures::all()
+        .into_iter()
+        .map(|fixture| fixture.screen)
+        .find(Screen::is_session)
+        .expect("a session's fixture");
+    let (mut account, ids) = account_screen(low.1);
+    let last = ids.last().unwrap();
+    choose(&mut account, last);
+    let mut alone = account.clone();
+    if let Screen::Frame(Frame {
+        page: Page::Account(account),
+        ..
+    }) = &mut alone
+    {
+        account.layout = AccountLayout::List;
+    }
+    for (name, between) in [("a session", session), ("the list alone", alone)] {
+        let mut rig = rig(account.clone(), low.0, low.1);
+        let list = rig.focus.account_nav_scroll.clone();
+        assert!(ring_in_view(&list, last), "{name}: open on {last}");
+        rig.scroll(&list, -10_000.0);
+        *rig.screen.borrow_mut() = between;
+        rig.draw();
+        list.set_offset(point(px(0.0), px(0.0)));
+        *rig.screen.borrow_mut() = account.clone();
+        rig.draw();
+        assert!(ring_in_view(&list, last), "{name}: shown again");
+    }
+}
+
+/// The ring is on a section that the wheel has moved out of view, and Return chooses it: a card with
+/// nothing to focus leaves the ring there, and the list shows the row.
+fn choosing_the_row_with_the_ring_shows_it() {
+    for low in LOW_BESIDE_THE_CARD {
+        let (mut rig, list, ids) = sections_rig(low);
+        let last = ids.last().unwrap();
+        rig.ring_on(Some(last));
+        rig.scroll(&list, -10_000.0);
+        assert_eq!(offset(&list), 0.0, "{low:?}: scrolled away");
+        choose(&mut rig.screen.borrow_mut(), last);
+        rig.draw();
+        assert!(ring_in_view(&list, last), "{low:?}: chosen, and shown");
+    }
+}
+
 /// The ring goes from a row far down the list, as when a mouse is taken after the keys: the list
 /// stays where it is, whatever is chosen. A click that lands then is on the row it was aimed at.
 fn the_list_stays_when_the_ring_goes() {
@@ -563,6 +613,14 @@ const CASES: &[(&str, fn())] = &[
     (
         "the_chosen_section_is_shown_and_the_finger_may_leave_it",
         the_chosen_section_is_shown_and_the_finger_may_leave_it,
+    ),
+    (
+        "the_chosen_section_is_shown_again_after_the_list_was_gone",
+        the_chosen_section_is_shown_again_after_the_list_was_gone,
+    ),
+    (
+        "choosing_the_row_with_the_ring_shows_it",
+        choosing_the_row_with_the_ring_shows_it,
     ),
     (
         "the_list_stays_when_the_ring_goes",
