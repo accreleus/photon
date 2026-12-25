@@ -1,5 +1,5 @@
-//! When the software keyboard is asked for ([`Keyboards`]), and the taps that decides on
-//! ([`watched`]). It names nothing of Android, so `shells/photon/tests/touch.rs` runs this file on
+//! When the software keyboard is asked for ([`Keyboards`]), the taps that decides on ([`watched`]),
+//! and when the input method is kept out altogether ([`InputMethod`]). It names nothing of Android, so `shells/photon/tests/touch.rs` runs this file on
 //! the host.
 
 use gpui::{canvas, div, prelude::*, App, Context, DispatchPhase, Div, MouseDownEvent, Window};
@@ -40,6 +40,24 @@ impl Keyboards {
         }
         self.shown = wanted;
         ask(self.shown.as_ref().map(|(_, keyboard)| *keyboard));
+    }
+}
+
+/// Whether the window has to do with the input method at all. In a session it has not: Android offers
+/// every hardware key to the input method first, which can keep it, and a game has to get them all.
+/// No session's screen has a text field.
+#[derive(Default)]
+pub struct InputMethod {
+    kept_out: bool,
+}
+
+impl InputMethod {
+    /// Once a frame; `set` is called when it changes.
+    pub fn follow(&mut self, screen: &Screen, set: impl FnOnce(bool)) {
+        let keep_out = screen.is_session();
+        if std::mem::replace(&mut self.kept_out, keep_out) != keep_out {
+            set(keep_out);
+        }
     }
 }
 
