@@ -1676,7 +1676,7 @@ fn dispatch_key(key: Key, dispatch: &mut dyn FnMut(gpui::PlatformInput)) -> Opti
     dispatch(if key.down {
         gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
             keystroke,
-            is_held: false,
+            is_held: key.repeat,
             prefer_character_input: key.character().is_some(),
         })
     } else {
@@ -2536,7 +2536,7 @@ impl PlatformWindow for AndroidPlatformWindow {
                     slot: &input_handler,
                     dispatch: &mut dispatch,
                 };
-                text_input::hand_on(&mut text, key);
+                text_input::deliver_key(&mut text, key);
             });
         }
     }
