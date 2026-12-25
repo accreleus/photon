@@ -433,6 +433,10 @@ struct WindowState {
     /// draws after the return has to have the same one.
     parked_renderer: Option<WgpuRenderer>,
 
+    /// How often giving the parked renderer the current surface has failed, and
+    /// when to try again. `None` when nothing has failed.
+    recovery: Option<(u32, std::time::Instant)>,
+
     /// Cached display geometry.
     width: i32,
     height: i32,
@@ -581,6 +585,7 @@ impl AndroidWindow {
             gpu_context,
             renderer: Some(renderer),
             parked_renderer: None,
+            recovery: None,
             width,
             height,
             scale_factor,
@@ -619,6 +624,7 @@ impl AndroidWindow {
             gpu_context: Rc::new(RefCell::new(None)),
             renderer: None,
             parked_renderer: None,
+            recovery: None,
             width,
             height,
             scale_factor,
@@ -661,54 +667,28 @@ impl AndroidWindow {
         let mut state = self.state.lock();
         let transparent = state.transparent;
 
-        // The previous renderer, parked by `term_window` or (a surface replaced
-        // without one) still in place, gets a surface on the new window. It
-        // keeps its sprite atlas, which GPUI's window took when it was opened
-        // and rasterises glyphs into; a new renderer would have an empty one of
-        // its own, and draw no text.
-        let previous = state
-            .renderer
-            .take()
-            .or_else(|| state.parked_renderer.take());
-        let recovered = previous.and_then(|mut renderer| {
+        // Every renderer after the first is the first: parked by `term_window`,
+        // or (a surface replaced without one) still in place. It keeps its
+        // sprite atlas, which GPUI's window took when it was opened and
+        // rasterises glyphs into; a new renderer would have an empty one of its
+        // own, and draw no text.
+        if let Some(mut renderer) = state.renderer.take() {
             renderer.destroy();
-            match renderer.recover(&Self::raw_window(&native_window)) {
-                Ok(()) => Some(renderer),
-                Err(error) => {
-                    log::error!("renderer not recovered on the new surface: {error:#}");
-                    None
-                }
-            }
-        });
-        let renderer = match recovered {
-            Some(mut renderer) => {
-                // The surface was configured at the size of the last one.
-                renderer.update_drawable_size(gpui::size(
-                    gpui::DevicePixels(width),
-                    gpui::DevicePixels(height),
-                ));
-                renderer
-            }
-            None => {
-                let ctx = if state.gpu_context.borrow().is_some() {
-                    Rc::clone(&state.gpu_context)
-                } else {
-                    // Use the context from the platform; store it in our state too.
-                    state.gpu_context = Rc::clone(&gpu_context);
-                    gpu_context
-                };
-                Self::create_renderer(&native_window, ctx, width, height, transparent)?
-            }
-        };
-        state.renderer = Some(renderer);
-        self.render_all
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        self.scheduled_frame.schedule();
-        log::info!(
-            "AndroidWindow::init_window — renderer ready {}×{}",
-            width,
-            height
-        );
+            state.parked_renderer = Some(renderer);
+        }
+        state.recovery = None;
+        if state.parked_renderer.is_none() {
+            let ctx = if state.gpu_context.borrow().is_some() {
+                Rc::clone(&state.gpu_context)
+            } else {
+                // Use the context from the platform; store it in our state too.
+                state.gpu_context = Rc::clone(&gpu_context);
+                gpu_context
+            };
+            let renderer = Self::create_renderer(&native_window, ctx, width, height, transparent)?;
+            state.renderer = Some(renderer);
+            log::info!("AndroidWindow::init_window — created renderer {width}×{height}");
+        }
 
         // Store the new native window (drops previous one if any).
         state.native_window = Some(native_window);
@@ -717,8 +697,64 @@ impl AndroidWindow {
         state.is_active = true;
         self.active
             .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.recover_parked(&mut state);
+        // The first frame on this surface, or the next attempt at having one.
+        self.render_all
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.scheduled_frame.schedule();
 
         Ok(())
+    }
+
+    /// Gives the parked renderer the current surface, when there are both and
+    /// the last failure is long enough ago. A renderer that cannot be recovered
+    /// stays parked for the next attempt (`request_frame` makes them): a new
+    /// one in its place would draw without text for good.
+    fn recover_parked(&self, state: &mut WindowState) {
+        let now = std::time::Instant::now();
+        if state.recovery.is_some_and(|(_, due)| now < due) {
+            return;
+        }
+        let Some(raw) = state.native_window.as_ref().map(Self::raw_window) else {
+            return;
+        };
+        let Some(mut renderer) = state.parked_renderer.take() else {
+            return;
+        };
+        match renderer.recover(&raw) {
+            Ok(()) => {
+                // The surface was configured at the size of the last one.
+                renderer.update_drawable_size(gpui::size(
+                    gpui::DevicePixels(state.width),
+                    gpui::DevicePixels(state.height),
+                ));
+                state.renderer = Some(renderer);
+                state.recovery = None;
+                log::info!(
+                    "AndroidWindow — renderer recovered {}×{}",
+                    state.width,
+                    state.height
+                );
+            }
+            Err(error) => {
+                let failures = state.recovery.map_or(1, |(failures, _)| failures + 1);
+                let wait = crate::event_stages::recovery_backoff(failures);
+                state.recovery = Some((failures, now + wait));
+                state.parked_renderer = Some(renderer);
+                log::error!(
+                    "renderer not recovered on the new surface (failure {failures}, again in {wait:?}): {error:#}"
+                );
+            }
+        }
+    }
+
+    /// Whether a frame can be drawn now, trying a due recovery first. False only
+    /// while a recovery is outstanding: a window that never had a renderer
+    /// (headless) or has no surface now takes frames as it always did.
+    fn frame_can_be_drawn(&self) -> bool {
+        let mut state = self.state.lock();
+        self.recover_parked(&mut state);
+        state.parked_renderer.is_none() || state.native_window.is_none()
     }
 
     /// Called when `APP_CMD_TERM_WINDOW` fires and the surface is about to be
@@ -996,6 +1032,11 @@ impl AndroidWindow {
     }
 
     pub fn request_frame(&self) {
+        if !self.frame_can_be_drawn() {
+            // The demand stays, so the event loop keeps coming back.
+            self.scheduled_frame.schedule();
+            return;
+        }
         // Delivering a frame consumes the scheduled demand; a callback
         // that re-schedules (continuous animation) sets it again below.
         self.scheduled_frame.take();

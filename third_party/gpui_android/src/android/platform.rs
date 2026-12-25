@@ -1539,7 +1539,10 @@ impl Platform for AndroidPlatform {
     fn open_url(&self, url: &str) {
         // A full implementation would call startActivity with an ACTION_VIEW
         // Intent via JNI.  For now, log the request.
-        log::info!("AndroidPlatform::open_url({url}) — Intent launch not yet implemented");
+        log::info!(
+            "AndroidPlatform::open_url({}) — Intent launch not yet implemented",
+            crate::event_stages::url_for_log(url)
+        );
     }
 
     fn on_open_urls(&self, callback: Box<dyn FnMut(Vec<String>)>) {

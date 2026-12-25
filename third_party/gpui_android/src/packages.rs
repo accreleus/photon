@@ -49,7 +49,10 @@ pub mod deeplink {
         if let Some(handler) = HANDLER.lock().unwrap().as_ref() {
             handler(url.to_string());
         } else {
-            log::debug!("deeplink: no handler registered, dropping {url:?}");
+            log::debug!(
+                "deeplink: no handler registered, dropping {}",
+                crate::event_stages::url_for_log(url)
+            );
         }
     }
 

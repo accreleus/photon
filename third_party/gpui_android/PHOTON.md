@@ -34,7 +34,10 @@ written against the pinned `gpui`, not taken from a later toolkit commit.
    with and went on rasterising glyphs into that one: after the first return from the background no
    text was drawn. `term_window` now parks the renderer with its surface released, and
    `init_window` gives it the new surface with `WgpuRenderer::recover`, which keeps the atlas; the
-   next frame renders every view again (`render_all`).
+   next frame renders every view again (`render_all`). A recovery that fails leaves the renderer
+   parked and is tried again from the frame pump, after 100 ms and then ever more rarely up to 5 s
+   (`event_stages::recovery_backoff`, tested); nothing is drawn meanwhile, and no other renderer
+   takes its place.
 5. **No busy polling before a timer** (`event_stages::frame_poll_timeout_with_interval`). The looper
    takes whole milliseconds and the glue truncates, so the last fraction before a delayed task was
    polled as zero, hundreds of times over. It is rounded up. Test:
@@ -49,6 +52,8 @@ written against the pinned `gpui`, not taken from a later toolkit commit.
 9. **No platform views, no lookup** (`src/android/jni.rs`). Every pause and resume looked for
    `GpuiPlatformView`, a class the crate does not ship, and logged a Java exception. It is asked for
    only when a platform view is registered. `event_loop_poll_timeout` is compiled for tests only.
+10. **URLs are logged as scheme and host** (`event_stages::url_for_log`, tested): a deep link, a
+   dropped one and `open_url` were logged whole, path and query included.
 
 Not changed, and known: every motion event is a touch and every key is consumed, the volume keys
 included (ADR-0008, A2); the safe area comes from the activity's content rectangle, which needs
@@ -64,7 +69,7 @@ only for Android; `src/event_stages.rs` stands alone and its tests run anywhere:
 
 ## Upstream
 
-Items 2 to 9 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
+Items 2 to 10 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
 pushed there. The patch is the diff of this directory against `crates/gpui-android` at eb292cf,
 minus the manifest (item 1).
 
