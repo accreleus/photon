@@ -290,8 +290,10 @@ Type-checked, and their rules tested on a host; no Android has run them yet.
    `src/android/{jni,window,mod,keyboard,foreign_parent}.rs`). `is_held` was always false. It is set as on
    macOS and Linux, which hand every repeat on; but the widgets do not look at it, so Enter or Space held on
    a button pressed it again and again, and a shortcut ran again. Here a repeat goes on only for a character in
-   a text field, Backspace, Delete, Tab, the arrows, Home, End and the page keys. A host's raw-input
-   consumer still gets every event.
+   a text field, Backspace, Delete, Tab, the arrows, Home, End and the page keys. A character goes on only
+   if its press typed too (`TextInput::lets_through`): Space held on a button that opens a field does not
+   fill the field, nor does a key still held when the activity is back, which Android goes on repeating. A
+   host's raw-input consumer still gets every event.
 47. **The layout of the key's own keyboard** (`src/key_layout.rs`, new, tested on any host; `src/lib.rs`;
    `src/android/jni.rs`: `layout_character`). Characters came from Android's virtual keyboard, so every
    keyboard typed as an American one. They come from the `KeyCharacterMap` of the event's device, asked for
@@ -312,8 +314,7 @@ Not changed, and known: a captured touchpad moves the pointer with one finger an
 two; a mouse's click is always a single click to GPUI; the system's emoji font
 (COLR v1 from Android 13) is not drawn, since `swash` reads COLR v0 and bitmaps only, and the bitmap font
 that Android 15's `fonts.xml` still names (`NotoColorEmojiLegacy.ttf`) is not in its system image;
-`InputMethodManager.updateSelection` is not called;
-a character key held while the focus moves into a text field types there from its next repeat.
+`InputMethodManager.updateSelection` is not called.
 
 ## Checking it
 

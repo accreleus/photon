@@ -2567,6 +2567,7 @@ impl PlatformWindow for AndroidPlatformWindow {
                     dispatch: &mut dispatch,
                 };
                 let key = Key {
+                    device: key_event.device,
                     code: key_event.key_code,
                     down,
                     repeat: key_event.repeat,
@@ -3002,6 +3003,7 @@ mod tests {
         });
 
         w.handle_key_event(AndroidKeyEvent {
+            device: -1,
             key_code: 29, // KEYCODE_A
             action: 0,
             repeat: false,

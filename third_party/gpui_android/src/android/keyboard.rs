@@ -393,6 +393,7 @@ mod tests {
 
     fn keystroke(code: i32, meta: i32, unicode: u32) -> Option<Keystroke> {
         android_key_to_keystroke(Key {
+            device: -1,
             code,
             down: true,
             repeat: false,
@@ -531,6 +532,7 @@ mod tests {
     fn keystroke_goes_by_the_layout() {
         // Ctrl-Z on the key a German layout has it on, whatever its code.
         let ks = android_key_to_keystroke(Key {
+            device: -1,
             code: AKEYCODE_Y,
             down: true,
             repeat: false,

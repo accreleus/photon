@@ -884,6 +884,7 @@ fn process_input_events(app: &AndroidApp) {
 
                             let repeat = key_event.repeat_count() > 0;
                             let key_event = crate::android::AndroidKeyEvent {
+                                device,
                                 key_code: key_code as i32,
                                 action,
                                 repeat,
@@ -2399,6 +2400,7 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSendKey(
     _env: *mut std::ffi::c_void,
     _class: *mut std::ffi::c_void,
     connection: i64,
+    device: i32,
     key_code: i32,
     down: u8,
     repeat: u8,
@@ -2415,6 +2417,7 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSendKey(
         KeyRoute::App => {}
     }
     let key = Key {
+        device,
         code: key_code,
         down: down != 0,
         repeat: repeat != 0,
@@ -2596,6 +2599,7 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeInputDeviceGone
     id: i32,
 ) {
     KEY_LAYOUTS.changed(id);
+    crate::TEXT_INPUT.lock().device_gone(id);
     report_raw_input(crate::raw_input::RawInput::DeviceGone(id));
 }
 

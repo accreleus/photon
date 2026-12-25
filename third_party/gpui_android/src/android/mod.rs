@@ -214,6 +214,8 @@ impl std::fmt::Display for AndroidBackend {
 /// Maps the subset of Android `KeyEvent` fields that GPUI needs.
 #[derive(Clone, Debug)]
 pub struct AndroidKeyEvent {
+    /// The keyboard it is on (`getDeviceId()`).
+    pub device: i32,
     /// Android key-code (`android.view.KeyEvent.KEYCODE_*`).
     pub key_code: i32,
     /// `ACTION_DOWN = 0`, `ACTION_UP = 1`.
