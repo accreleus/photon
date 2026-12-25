@@ -88,6 +88,13 @@ path = "tests/library_launch.rs"
 harness = false
 required-features = ["snapshots"]
 
+# A list that outgrows its room scrolls, stays there, and follows the selection.
+[[test]]
+name = "list_scroll"
+path = "tests/list_scroll.rs"
+harness = false
+required-features = ["snapshots"]
+
 # Every fixture screen drawn offscreen: the element ids drawn are the ids `elements()` lists.
 [[test]]
 name = "element_ids"
