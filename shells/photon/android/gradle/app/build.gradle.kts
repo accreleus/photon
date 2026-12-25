@@ -49,6 +49,9 @@ android {
     sourceSets {
         getByName("main") {
             jniLibs.srcDirs("build/rust/jniLibs")
+            // The vendored UI crates' licence texts, which photon-build.sh writes here and then
+            // looks for in the APK (scripts/release/mobile_backend_licences.py).
+            assets.srcDir("build/licences")
             // The toolkit's NativeActivity host, vendored with the Rust half of the same crate.
             java.srcDir(repository.resolve("third_party/gpui_android/android/src/main/java"))
         }

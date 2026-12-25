@@ -5,6 +5,47 @@ the `rev` `shells/photon/apple-mobile/Cargo.toml` pins), used through
 `[patch."https://github.com/pierreaubert/gpui-toolkit"]` in `shells/photon/Cargo.toml`. `src/` and
 the toolkit's `LICENSE` (ISC) are copied as they were; this file is Photon's delta.
 
+## Origin and licences
+
+Part of this crate derives from `itsbalamurali/gpui-mobile`, and part of that from Zed.
+
+- **Commit:** a range, by file content: `2fde001c0e831c4880fd029f738e1286ad5a82b8` (2026-03-12) to
+  `d5227c1eccb6c3f5cc07326b3b6577228c5b394b` (2026-04-05). The best match is
+  `f75068f0e036c82fb10436549537d8daea83ef06` (2026-03-31). `LICENSE-APACHE` is the same file in all
+  three, and in the commit `third_party/gpui_android/PHOTON.md` names.
+- **Licence taken:** Apache-2.0. gpui-mobile's manifest offers
+  `GPL-3.0-or-later OR AGPL-3.0-or-later OR Apache-2.0`; Photon uses these files under Apache-2.0.
+- **Notices:** gpui-mobile has no NOTICE file and no copyright line at those commits. Its manifest
+  names the author, Balamurali Pandranki.
+- **Files that derive from it**, all changed since (in the toolkit, then as "Delta" lists):
+  `src/{lib,momentum,platform_view}.rs`;
+  `src/ios/{dispatcher,display,events,mod,platform,text_input,window}.rs`;
+  `src/ios/ffi/{app_callback_cell,consts,gpui_mod,ios_app_state,misc,set,take,window_list_wrapper}.rs`;
+  `src/ios/text_system/{font,ios_text_system,ios_text_system_state,misc,string_index_converter}.rs`;
+  `src/ios/window/{consts,fallback_atlas,foreign_parent,handle,ios_window,register,renderer,touch,types}.rs`;
+  `src/platform_view/{platform_view_factory,platform_view_id,platform_view_registry,swift_platform_view,types}.rs`.
+- **Treated the same**, with only a small part in common: `src/haptics.rs`,
+  `src/ios/{document_picker,text_system}.rs`, `src/ios/text_system/{tests,types}.rs`,
+  `src/ios/window/ios_raw_handles.rs` and
+  `src/platform_view/{native_platform_view_host,swift_platform_view_factory}.rs`.
+- The other 23 files under `src/` have nothing recognisable from it.
+- **The Zed layer.** gpui-mobile's `src/ios/` follows Zed pull request 43655 ("gpui: Add iOS platform
+  support", head `2a988a97e5e911fe6cf11e68dd6ff6c0c8f5fc3c`), whose text system is adapted from Zed's
+  macOS one. That code is in the files above under `src/ios/`. It is in Zed's `crates/gpui`, whose
+  manifest at that commit says `license = "Apache-2.0"`. Copyright 2022 - 2025 Zed Industries, Inc.
+
+The licence files here:
+
+| File | What it is | SHA-256 |
+|---|---|---|
+| `LICENSE` | ISC, the toolkit's file | `acacb8c452576ce69f408c9c00785b90133acb3b9859db7e605d89fb066bb2d9` |
+| `LICENSE-APACHE` | The Apache License 2.0, from `https://www.apache.org/licenses/LICENSE-2.0.txt` | `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30` |
+| `LICENSE-APACHE-gpui-mobile` | `LICENSE-APACHE` of gpui-mobile, verbatim, from `https://raw.githubusercontent.com/itsbalamurali/gpui-mobile/1d3ec2a1d14a63b74d1f4269340441d4eeada27a/LICENSE-APACHE` | `ab07d6742de2a566c3d54ab9a2944161ab2c1cbe7f3f8b684cb7e8b0302e2b2d` |
+| `LICENSE-APACHE-zed` | `LICENSE-APACHE` of Zed, verbatim, from `https://raw.githubusercontent.com/zed-industries/zed/2a988a97e5e911fe6cf11e68dd6ff6c0c8f5fc3c/LICENSE-APACHE` | `752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a` |
+
+`scripts/release/mobile_backend_licences.py` puts these texts into the iOS and tvOS apps and checks that
+they are there.
+
 ## Delta
 
 1. **Manifest.** The workspace-inherited package fields and dependencies are written out with the

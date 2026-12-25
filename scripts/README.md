@@ -64,6 +64,9 @@ and libnice. `generate-gstreamer-sbom.sh`, `validate-gstreamer-compliance.sh`,
 `verify-gstreamer-release-toolchain.sh` and `test-gstreamer-compliance.sh` produce and check the
 licence-compliance record; `test-package-macos-layout.sh` checks a packaged app's layout.
 
+`mobile_backend_licences.py` puts the licence texts of the vendored UI crates into the iOS, tvOS and
+Android builds and fails a build without them (`test_mobile_backend_licences.py` tests it).
+
 **`lib/`: sourced by other scripts, not run directly**
 
 `log.sh` (the logging above), `applemedia-patches.sh` (the pinned gst-plugins-bad source and hash-checked patch list shared by the macOS and tvOS plugin builds), `macos-bundle-rpath.sh` (runtime paths inside a staged app).
