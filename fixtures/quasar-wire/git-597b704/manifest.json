@@ -2,11 +2,11 @@
   "schema_version": 1,
   "compatibility": "current",
   "protocol": {
-    "label": "git-8f35715",
-    "revision": "8f3571568527ff5da9619dfe6bf521b433ded328"
+    "label": "git-597b704",
+    "revision": "597b70476501302ffffcba7d6e425b225cef56d3"
   },
   "quasar": {
-    "revision": "9474865c635a7a8f7ec9897c76b9f56f7dcce52b"
+    "revision": "9801e179b171f9fd701464fd5ce3bb9db05fe46d"
   },
   "derived_from": [
     "protocol/control-api.md",
