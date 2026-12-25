@@ -88,11 +88,19 @@ impl Default for AdvertisedCodecs {
 pub struct OfferRefused {
     /// `video` or `audio`.
     pub media: &'static str,
-    /// The codecs it did name, as written.
+    /// The codecs it did name. Empty when it could not be read.
     pub offered: Vec<String>,
 }
 
 impl OfferRefused {
+    /// The refusal of an offer that does not read back as it was written.
+    pub fn unreadable(media: &'static str) -> Self {
+        Self {
+            media,
+            offered: Vec::new(),
+        }
+    }
+
     /// The refusal of a single declared `codec` (a WebTransport stream's, a pad's).
     pub fn codec(media: &'static str, codec: &str) -> Self {
         Self {
@@ -104,15 +112,18 @@ impl OfferRefused {
 
 impl std::fmt::Display for OfferRefused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.offered.is_empty() {
+            return write!(
+                f,
+                "the host offered {} in a form this device could not read",
+                self.media
+            );
+        }
         write!(
             f,
             "the host offered {} as {}, which this device did not offer to play",
             self.media,
-            if self.offered.is_empty() {
-                "no codec".to_owned()
-            } else {
-                self.offered.join(", ")
-            }
+            self.offered.join(", ")
         )
     }
 }
@@ -782,6 +793,10 @@ mod tests {
         assert_eq!(
             OfferRefused::codec("video", "H265").to_string(),
             "the host offered video as H265, which this device did not offer to play"
+        );
+        assert_eq!(
+            OfferRefused::unreadable("video").to_string(),
+            "the host offered video in a form this device could not read"
         );
     }
 }
