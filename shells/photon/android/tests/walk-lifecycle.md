@@ -49,13 +49,14 @@ producer still on it`, and no black window for longer than a second after a retu
 |---|---|---|---|
 | 1.1 | In the session, Home; wait 10 s; the app again, from its icon | the loader at once, **never Home first**, then the session. `asked` has one `POST …/signaling-token` after the return, no `DELETE`, no second `POST /v1/sessions` | the log lines above, `asked` |
 | 1.2 | As 1.1, from the recent apps | the same | the same |
-| 1.3 | Home, wait 130 s, come back | the card "Couldn't rejoin your session", with Launch again focused. No `signaling-token`, no `DELETE` from the app | screenshot |
+| 1.3 | Home, wait 130 s, come back | the card "Couldn't rejoin your session", with Launch again on it. No `signaling-token`, no `DELETE` from the app | screenshot |
 | 1.4 | Launch again | a new session | |
 | 1.5 | Play, Home **while the loader shows**, come back | no session: the launch was ended. The log says `the session was released`, or `no session was held` | the line |
 | 1.6 | Session, Home and back within one second, five times | the session, or the loader and then the session. Never two `POST /v1/sessions`, and **no `DELETE` on the server**. Expected to fail until [#304](https://github.com/accreleus/photon/issues/304) is fixed: leaving while the loader of a rejoin is up ends the session | `asked`; if there is a `DELETE`, which return it followed |
 | 1.7 | `fake -X POST https://127.0.0.1:47443/__fake/scenario -d '{"launch":"rejoin_grace_expired","fail_after_ms":600000,"rejoin_after_ms":1}'`, Play, Home, 10 s, back | the fake refuses the rejoin (`503`, then `409`): the card, not an endless loader. Then `-d '{"launch":"ok"}'` | screenshot, `asked` |
 | 1.8 | Home, and wait 60 s with nothing touched. `adb shell top -b -n 3 -d 5 -p $(adb shell pidof $P)` | near 0 % CPU in all three. The figures decide: the loop logs its `heartbeat` at most once in 5 s however fast it spins, so those lines say nothing | the three CPU figures |
-| 1.9 | In the library, scroll with a fling, Home at once, 10 s, back | the library where it stopped, no jump | recording |
+| 1.9 | `adb shell am force-stop $P`, start it from its icon and press Home at once, before anything is drawn; 5 s; back. Ten times, a little later each time. The same with the lock in place of Home | the app each time, never a window that stays blank | recording; the log of any blank one |
+| 1.10 | In the library, scroll with a fling, Home at once, 10 s, back | the library where it stopped, no jump | recording |
 
 ## 2. Lock, dialogs, the notification shade
 
@@ -64,10 +65,17 @@ producer still on it`, and no black window for longer than a second after a retu
 | 2.1 | In the session, lock; 10 s; unlock | as 1.1 | log |
 | 2.2 | Lock, wait 130 s, unlock | as 1.3 | screenshot |
 | 2.3 | Session, pull the notification shade down, wait 5 s, close it | `Deactivated` and `Activated` with **no** `Hidden`; the session goes on, `asked` is empty. With the shade half open the HUD under it is still drawn | log |
-| 2.4 | Hold a control of the on-screen pad and pull the shade down (start the app with `--es photon.input_trace 1`, `walk-input.md` 0) | the game gets the release at once | the `gp` line at rest |
+| 2.4 | Hold a control of the on-screen pad and pull the shade down (start the app with the command below) | the game gets the release at once | the `gp` line at rest |
 | 2.5 | A system dialog over the session: hold the power key for the power menu, dismiss it | as 2.3 | log |
 | 2.6 | A mouse captured by the session (`walk-input.md` 4), then Home and back | the pointer is free on the home screen; back, a click captures it again | |
 | 2.7 | Session for longer than the screen's timeout; then Home, and the timeout again | the display stays on in the session, and sleeps on the home screen | `adb shell dumpsys window \| grep -i KEEP_SCREEN_ON` in both |
+
+For 2.4, the input trace on the same fake server and sign-in; then Play again:
+
+```sh
+adb shell am start -S -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER \
+    -n $P/dev.gpui.mobile.GpuiActivity --es photon.fake_engine 1 --es photon.input_trace 1
+```
 
 ## 3. The surface, rotation, the keyboard
 
