@@ -96,12 +96,16 @@ pub fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-/// [`rename_exclusive`](self) on Android, whose C library has `renameat2` only from API 30 (the app
-/// runs from 28): `to` is first reserved with a file of our own (`O_CREAT|O_EXCL`, so anything
+/// Rename `from` to `to`, failing rather than replacing anything already at `to`.
+#[cfg(target_os = "android")]
+pub use self::rename_reserving as rename_exclusive;
+
+/// [`rename_exclusive`] on Android, whose C library has `renameat2` only from API 30 (the app runs
+/// from 28); compiled for any target's tests. `to` is first reserved with a file of our own (`O_CREAT|O_EXCL`, so anything
 /// already there fails the call and is left alone), which the rename then replaces. The directory
 /// is the app's own and private (0700), so nothing else can take the name in between.
-#[cfg(target_os = "android")]
-pub fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
+#[cfg(any(target_os = "android", test))]
+pub fn rename_reserving(from: &Path, to: &Path) -> io::Result<()> {
     drop(create_new_private(to)?);
     fs::rename(from, to).inspect_err(|_| {
         let _ = fs::remove_file(to);
@@ -167,6 +171,40 @@ mod tests {
             .filter(|name| name.ends_with(".tmp") && name != "servers.json.tmp")
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Android's exclusive rename moves a file to a free name, leaves both alone when the name is
+    /// taken (by a dangling symlink too), and leaves no reservation behind when it fails.
+    #[test]
+    fn the_reserving_rename_never_replaces_and_leaves_nothing_behind() {
+        let dir = scratch();
+        let (from, to) = (dir.join("servers.json"), dir.join("aside"));
+        fs::write(&from, b"list").unwrap();
+        super::rename_reserving(&from, &to).unwrap();
+        assert!(!from.exists());
+        assert_eq!(fs::read(&to).unwrap(), b"list");
+
+        fs::write(&from, b"newer").unwrap();
+        let taken = super::rename_reserving(&from, &to).unwrap_err();
+        assert_eq!(taken.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            fs::read(&to).unwrap(),
+            b"list",
+            "the taken name was replaced"
+        );
+        assert_eq!(fs::read(&from).unwrap(), b"newer");
+        let link = dir.join("link");
+        std::os::unix::fs::symlink("nowhere", &link).unwrap();
+        assert!(super::rename_reserving(&from, &link).is_err());
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+
+        let free = dir.join("free");
+        assert!(super::rename_reserving(&dir.join("missing"), &free).is_err());
+        assert!(!free.exists(), "the reservation was left behind");
         fs::remove_dir_all(dir).unwrap();
     }
 

@@ -208,9 +208,13 @@ impl Form {
     /// "this Mac", "this computer", "this iPhone", "this iPad", "this Apple TV"; on Android "this
     /// phone" and "this tablet".
     pub fn noun(self) -> &'static str {
+        self.noun_on(crate::platform::android())
+    }
+
+    fn noun_on(self, android: bool) -> &'static str {
         match self {
-            Form::Phone if crate::platform::android() => "this phone",
-            Form::Pad if crate::platform::android() => "this tablet",
+            Form::Phone if android => "this phone",
+            Form::Pad if android => "this tablet",
             Form::Mac => "this Mac",
             Form::Desktop => "this computer",
             Form::Phone => "this iPhone",
@@ -221,9 +225,13 @@ impl Form {
 
     /// [`Form::noun`] at the start of a sentence: "This Mac".
     pub fn noun_capitalised(self) -> &'static str {
+        self.noun_capitalised_on(crate::platform::android())
+    }
+
+    fn noun_capitalised_on(self, android: bool) -> &'static str {
         match self {
-            Form::Phone if crate::platform::android() => "This phone",
-            Form::Pad if crate::platform::android() => "This tablet",
+            Form::Phone if android => "This phone",
+            Form::Pad if android => "This tablet",
             Form::Mac => "This Mac",
             Form::Desktop => "This computer",
             Form::Phone => "This iPhone",
@@ -235,8 +243,12 @@ impl Form {
     /// The system this form runs, in the screens' words ("{os} asks for permission"): "macOS",
     /// "iOS", "iPadOS", "tvOS", "Android", and "the system" on a desktop that is not a Mac.
     pub fn os_name(self) -> &'static str {
+        self.os_name_on(crate::platform::android())
+    }
+
+    fn os_name_on(self, android: bool) -> &'static str {
         match self {
-            Form::Phone | Form::Pad if crate::platform::android() => "Android",
+            Form::Phone | Form::Pad if android => "Android",
             Form::Mac => "macOS",
             Form::Desktop => "the system",
             Form::Phone => "iOS",
@@ -398,6 +410,24 @@ mod tests {
         for key in ["webtransport", "webcodecs"] {
             assert!(gpu_value.get(key).is_none(), "{key} claimed: {gpu_value}");
         }
+    }
+
+    /// Android's phones and tablets are not iPhones and iPads; every other form, and every form
+    /// anywhere else, keeps its words.
+    #[test]
+    fn android_names_its_own_devices() {
+        assert_eq!(Form::Phone.noun_on(true), "this phone");
+        assert_eq!(Form::Pad.noun_on(true), "this tablet");
+        assert_eq!(Form::Phone.noun_capitalised_on(true), "This phone");
+        assert_eq!(Form::Pad.noun_capitalised_on(true), "This tablet");
+        assert_eq!(Form::Phone.os_name_on(true), "Android");
+        assert_eq!(Form::Pad.os_name_on(true), "Android");
+        for form in [Form::Mac, Form::Desktop, Form::Tv] {
+            assert_eq!(form.noun_on(true), form.noun_on(false));
+            assert_eq!(form.os_name_on(true), form.os_name_on(false));
+        }
+        assert_eq!(Form::Phone.noun_on(false), "this iPhone");
+        assert_eq!(Form::Pad.os_name_on(false), "iPadOS");
     }
 
     /// What the model decides from (`known_codecs`) agrees with the report the worker builds from
