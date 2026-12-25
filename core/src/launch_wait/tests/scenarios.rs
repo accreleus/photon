@@ -2073,22 +2073,9 @@ fn a_host_lost_close_before_the_first_frame_is_a_reattach_with_copy() {
     assert_eq!(done.list, [Action::Publish(Notice::HostLost)]);
 }
 
-/// How long a launch (or a rejoin) is held in one waiting state while the record's
-/// `budgets.assign_timeout_s` and `start_timeout_s` change as `served` says: (from this many ms
-/// after the start, assign bound, start bound). A read arrives every second.
-fn held_while(state: RecordState, rejoin: bool, served: &[(Ms, Option<u64>, Option<u64>)]) -> Ms {
-    let at = |elapsed: Ms| {
-        let (_, assign, start) = served
-            .iter()
-            .rev()
-            .find(|(from, _, _)| elapsed >= *from)
-            .expect("a first entry from 0");
-        Record {
-            assign_timeout_s: *assign,
-            start_timeout_s: *start,
-            ..record(state)
-        }
-    };
+/// How long a launch (or a rejoin) is held while every read, one a second, is the record `at`
+/// gives for the time since the start.
+fn held_on(rejoin: bool, at: &dyn Fn(Ms) -> Record) -> Ms {
     let mut run = if rejoin { Run::rejoin() } else { Run::launch() };
     let started = run.clock.awake_ms;
     if !rejoin {
@@ -2111,41 +2098,115 @@ fn held_while(state: RecordState, rejoin: bool, served: &[(Ms, Option<u64>, Opti
     }
 }
 
+/// The same in one waiting state, while the record's `budgets.assign_timeout_s` and
+/// `start_timeout_s` change as `served` says: (from this many ms after the start, assign bound,
+/// start bound).
+fn held_while(state: RecordState, rejoin: bool, served: &[(Ms, Option<u64>, Option<u64>)]) -> Ms {
+    held_on(rejoin, &|elapsed| {
+        let (_, assign, start) = served
+            .iter()
+            .rev()
+            .find(|(from, _, _)| elapsed >= *from)
+            .expect("a first entry from 0");
+        Record {
+            assign_timeout_s: *assign,
+            start_timeout_s: *start,
+            ..record(state)
+        }
+    })
+}
+
 #[test]
 fn an_assign_bound_runs_from_the_first_read_that_serves_it_and_is_never_replaced() {
     use RecordState::{Assigned, Starting, Unknown};
-    // Null for 200 s (an image build), then 110: the bound's clock starts when the client
-    // receives the first read that serves an integer. 200 + 110 + 60, not the 300 s ceiling.
+    // Amendment 118. Null while the host builds or pulls its image, 200 s here, then 110: one
+    // clock, started by the first read that carries an integer. 200 + 110 + 60, not the local
+    // 300 s ceiling.
     let build = [(0, None, None), (200_000, Some(110), None)];
     assert_eq!(held_while(Assigned, false, &build), 370_000);
-    // Absent throughout: the local 300 s, from the first `assigned` read.
+    // Null or absent throughout (an older control plane): no bound. The local 300 s, from the
+    // first `assigned` read.
     assert_eq!(held_while(Assigned, false, &[(0, None, None)]), 300_000);
-    // An integer, then null: the integer's clock stays; the 300 s does not come back.
-    let then_null = [(0, Some(110), None), (50_000, None, None)];
-    assert_eq!(held_while(Assigned, false, &then_null), 170_000);
-    // An integer, then a different one: the first is never restarted or replaced.
+    // An integer, then a different one: the clock is never restarted and the bound not moved.
     let longer = [(0, Some(110), None), (50_000, Some(600), None)];
     assert_eq!(held_while(Assigned, false, &longer), 170_000);
     let shorter = [(0, Some(600), None), (50_000, Some(30), None)];
     assert_eq!(held_while(Assigned, false, &shorter), 660_000);
-    // The integer arrives after the 300 s would have passed? It cannot: the ceiling ended it.
+    // The integer would arrive after the 300 s: it cannot, the ceiling ended the wait.
     let late = [(0, None, None), (300_000, Some(110), None)];
     assert_eq!(held_while(Assigned, false, &late), 300_000);
+
+    // Null is no bound: an integer that turns null withdraws it. While the record still reads
+    // `assigned` the local ceiling, from the first `assigned` read, is the backstop again.
+    let withdrawn = [(0, Some(110), None), (50_000, None, None)];
+    assert_eq!(held_while(Assigned, false, &withdrawn), 300_000);
+    // Withdrawn after the bound's own ceiling would have fired? It cannot be: 170 s ended it.
+    let too_late = [(0, Some(110), None), (170_000, None, None)];
+    assert_eq!(held_while(Assigned, false, &too_late), 170_000);
+    // Withdrawn when the local ceiling is already past: the read that withdrew the bound does
+    // not give up. One silence window from that read first.
+    let past = [(0, Some(600), None), (400_000, None, None)];
+    assert_eq!(
+        held_while(Assigned, false, &past),
+        400_000 + SILENCE_GUARD_MS
+    );
+    let just = [(0, Some(600), None), (280_000, None, None)];
+    assert_eq!(
+        held_while(Assigned, false, &just),
+        280_000 + SILENCE_GUARD_MS
+    );
+    // No integer returns for the session after that: one that does is not read.
+    let returns = [
+        (0, Some(110), None),
+        (50_000, None, None),
+        (60_000, Some(600), None),
+    ];
+    assert_eq!(held_while(Assigned, false, &returns), 300_000);
+
+    // A control-plane restart: the integer, then null while still `assigned`, then `starting`.
+    // The withdrawn bound does not end the wait at 170 s, and `starting` has its own ceiling
+    // from its first read: 100 + 90 + 60.
+    let restart = |elapsed: Ms| match elapsed {
+        0..=49_999 => Record {
+            assign_timeout_s: Some(110),
+            ..record(Assigned)
+        },
+        50_000..=99_999 => record(Assigned),
+        _ => record(Starting),
+    };
+    assert_eq!(held_on(false, &restart), 250_000);
+    // And the ordinary way out of `assigned`: null once the session has left it.
+    let started = |elapsed: Ms| match elapsed {
+        0..=59_999 => Record {
+            assign_timeout_s: Some(110),
+            ..record(Assigned)
+        },
+        _ => record(Starting),
+    };
+    assert_eq!(held_on(false, &started), 60_000 + 150_000);
+
     // On a rejoin: the first read is a second in, the integer comes at 100 s.
     let rejoined = [(0, None, None), (100_000, Some(110), None)];
     assert_eq!(held_while(Assigned, true, &rejoined), 270_000);
     assert_eq!(held_while(Assigned, true, &[(0, None, None)]), 301_000);
+    let rejoin_withdrawn = [(0, Some(110), None), (50_000, None, None)];
+    assert_eq!(held_while(Assigned, true, &rejoin_withdrawn), 301_000);
     // A state this build does not know is held the same way.
     assert_eq!(held_while(Unknown, false, &build), 370_000);
     assert_eq!(held_while(Unknown, true, &rejoined), 270_000);
-    assert_eq!(held_while(Unknown, false, &then_null), 170_000);
-    // The clamp: 30 s through 900 s, then the margin.
+    assert_eq!(held_while(Unknown, false, &withdrawn), 300_000);
+    assert_eq!(
+        held_while(Unknown, false, &past),
+        400_000 + SILENCE_GUARD_MS
+    );
+    // The clamp: 30 s through 900 s, then the client's own 60 s margin, since the control
+    // plane's work between its waits is not in the bound.
     let absurd = [(0, Some(u64::MAX), None)];
     assert_eq!(held_while(Assigned, false, &absurd), 960_000);
     assert_eq!(held_while(Assigned, false, &[(0, Some(1), None)]), 90_000);
 
-    // `start_timeout_s` the same way: the first value a `starting` read served is kept, and its
-    // clock is the first `starting` read.
+    // `start_timeout_s`: the first value a `starting` read served is kept, and its clock is the
+    // first `starting` read.
     let first = [(0, None, Some(200)), (50_000, None, Some(30))];
     assert_eq!(held_while(Starting, false, &first), 260_000);
     let grows = [(0, None, Some(30)), (50_000, None, Some(u64::MAX))];
@@ -2153,7 +2214,7 @@ fn an_assign_bound_runs_from_the_first_read_that_serves_it_and_is_never_replaced
     let appears = [(0, None, None), (100_000, None, Some(200))];
     assert_eq!(held_while(Starting, false, &appears), 260_000);
     assert_eq!(held_while(Starting, false, &[(0, None, None)]), 150_000);
-    // An assign bound served on a `starting` read is not an assign in progress: not read.
+    // An assign bound on a `starting` read is not an assign in progress: not read.
     let mut run = Run::launch();
     run.created(Record {
         assign_timeout_s: Some(30),

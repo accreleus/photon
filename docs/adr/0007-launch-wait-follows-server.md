@@ -66,14 +66,27 @@ left a state and event pair undefined or doubly defined. So the decision is now 
   record still reads `assigned`, and X5 takes it in any state.
 
   `assigned` has two clocks, and a state this build does not know is held the same way.
-  `budgets.assign_timeout_s` is an integer only while the assign itself is in progress. Before
-  that it is null or absent, for example while the host builds or pulls its image, which can
-  take 15 min; then the local ceiling applies: 300 s from the client's first `assigned` read.
-  The served bound's clock starts when the client receives the first read that serves an
-  integer. From then on the ceiling is that time plus the integer plus 60 s. Later reads never
-  restart or replace it: a different integer does not move it, and a null after an integer does
-  not bring the 300 s back (amendment 118 says no integer returns for a session after such a
-  null). So null for 200 s and then 110 is held until 370 s.
+  `budgets.assign_timeout_s` (amendment 118, merged, not yet pinned) is the sum of the three
+  waits on the way out of `assigned`: assign ack, start ack and start watchdog, 110 today. It is
+  an integer only while the session is `assigned` and the control plane has reached the first of
+  those waits, and it is the same integer on every read. It is null before the assign is sent
+  (the launch response may carry null, and it stays null while the host builds or pulls its
+  image, up to 15 min today), after the session leaves `assigned`, and after a control-plane
+  restart. It is absent on older control planes, which is the same as null throughout.
+
+  Null is no bound. While it is null or absent the local ceiling applies: 300 s from the
+  client's first `assigned` read. The first read that carries an integer starts one clock, and
+  from then on the ceiling is that read's receipt time plus the integer plus 60 s. The 60 s is
+  the client's own margin, because the control plane's work between its waits is not in the
+  bound. The clock is never restarted, and a different integer later does not move it. So null
+  for 200 s and then 110 is held until 370 s.
+
+  An integer that turns null withdraws the bound, and no integer returns for that session. If
+  the record still reads `assigned`, or an unknown state, the local 300 s ceiling from the first
+  `assigned` read is the backstop again. That moment may already be past, and the read that
+  withdrew the bound must not be the one that gives up: the ceiling cannot fire before one
+  silence window, 45 s, after that read. After a control-plane restart the usual sequence is
+  the integer, then null while still `assigned`, then `starting`, which has its own ceiling.
 
   A session still `assigned` when the bound and the client's margin have both passed is not
   failed by the server, and the contract lets the client end it with `DELETE`. Lead decision:
@@ -475,7 +488,7 @@ with no invariant broken, and found these. None is rejected. Tests are in
 
 | # | Finding | Closed by | Test |
 |---|---|---|---|
-| H1 | a null `assign_timeout_s` for 200 s then 110 gave up at 200 s; a later null or a later integer replaced the bound | D4, H.1: one bound, set at the first integer, clocked from its receipt | `an_assign_bound_runs_from_the_first_read_that_serves_it_and_is_never_replaced` |
+| H1 | a null `assign_timeout_s` for 200 s then 110 gave up at 200 s; a later integer replaced the bound | D4, H.1: one bound, set at the first integer, clocked from its receipt, withdrawn by a null after it (amendment 118) | `an_assign_bound_runs_from_the_first_read_that_serves_it_and_is_never_replaced` |
 | H2 | a kept video peer with a dead audio peer was asked for nothing | D8, R.1 | `a_kept_video_peer_with_dead_audio_asks_for_audio_only` |
 | H3 | a rejoin never learned its app, so Play on the same game asked to end it | G6, H.1, H.2 | `a_rejoin_learns_its_game_from_the_record` |
 | M1 | a signaling-mint `409 conflict` was retried; one lagging `running` read in C offered Rejoin | C3, M.4, C.1, C.2, C.5 | `a_signaling_mint_409_means_the_session_ended_whatever_a_lagging_read_says` |
@@ -561,7 +574,7 @@ amendment 111 erratum. The From column says which. CN-12 is a draft erratum to 1
 |---|---|---|---|
 | CN-1 | 117 | Hold every first attach (signaling connect and `hello`) until `running`, on every launch. Nothing waits for a client. The control plane keeps the host's offers for the first attach. An unredeemed token is harmless. `409 transport_unavailable` from the transport-token route is temporary while `assigned`; ask again at `starting` or `running` before giving up on WebTransport | D1, D2, M.5. The open-socket alternative is dropped |
 | CN-10 | 117 | A late attach asks for offers with `restart_ice` for each `pc`, at once. After a control-plane restart that offer lacks the host's earlier candidates (known gap, fix planned for 0.6.9) | D8, R.1, W.17 |
-| CN-2 | 117; `assign_timeout_s`: 118 | No single clock for `assigned`: assign ack 10 s, start ack 10 s, then the 90 s start watchdog, which is armed at the start ack. Before those, an image build or pull of up to 15 min. `start_timeout_s` runs from the start ack. `budgets.assign_timeout_s` (optional, int or null) is an integer only while the assign is in progress; no integer returns for a session after a null that follows one. A session still `assigned` when the bound and the client's margin have both passed is not failed by the server; the client may stop waiting and end it with `DELETE` | D4. The bound's clock starts when the client receives the first read that serves an integer and is never restarted or replaced; until then the 300 s ceiling runs from the first `assigned` read. The automatic give-up does not `DELETE` (lead decision) |
+| CN-2 | 117; `assign_timeout_s`: 118 | No single clock for `assigned`: assign ack 10 s, start ack 10 s, then the 90 s start watchdog, which is armed at the start ack. Before those, an image build or pull of up to 15 min. `start_timeout_s` runs from the start ack. `budgets.assign_timeout_s` (integer or null; absent on older control planes, the same as null) is the sum of those three waits, 110 today, and the control plane's own work between them is not counted. It is an integer only while the session is `assigned` and the first wait has been reached, the same on every read; null before the assign is sent, after the session leaves `assigned`, and after a control-plane restart. Null is no bound: an integer that turns null withdraws it, and no integer returns for that session. The server runs no fourth clock: a session still `assigned` past the bound is not failed by it, and the client may stop waiting and `DELETE` | D4. One clock from the first read that carries an integer, never restarted or moved, plus the client's 60 s margin. While null or absent, and again after a withdrawal, the local 300 s ceiling from the first `assigned` read; after a withdrawal not before 45 s from the read that withdrew it. The automatic give-up does not `DELETE` (lead decision) |
 | CN-11 | 111 erratum, C14b | Any `409` from the signaling-token mint means the session has ended, whatever its code (older control planes send `conflict`), whichever mint it answers, a late answer of an abandoned mint included. The transport-token route keeps its own codes | C3, M.4, C.5 |
 | CN-3 | 117 | The agent's idle reap ends an unattached `running` session after 120 s, from `running` or from the last failed transport: `stopped`, `end_reason: idle_timeout`, no message. It may later be served as `failed` | G5 keys on `end_reason` |
 | CN-12 | draft erratum to 117 | From server 0.6.9 a session no client ever connected to ends as `failed`, not `stopped`, with `end_reason: idle_timeout` and the new failure code `client_never_connected`. Older servers keep `stopped` with `end_reason: idle_timeout` | X5, G5, G6: the two forms are one end. The machine, the follow and the cards key on `end_reason`, never on `state`; `failed` with `idle_timeout` is not retried and is not a host fault; an unknown failure code is tolerated on every path |

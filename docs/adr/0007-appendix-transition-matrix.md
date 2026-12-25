@@ -43,7 +43,7 @@ Kept across states:
 | `last_answer` | the latest `Stateless` read, for the card, until an applied record withdraws it (C7) |
 | `mint_error` | the latest mint error, for the mint card, until a mint answers with a token |
 | `last_refusal` | the latest retryable refusal of the `POST`, for P1.1. An unsent `POST` after it does not lose it |
-| `assign_bound` | `budgets.assign_timeout_s`: when the first read that served an integer was received (awake) and that integer. Set once: a later null or a later different integer changes nothing (D4) |
+| `assign_bound` | `budgets.assign_timeout_s` (D4): unserved; or served, with when the first read that carried an integer was received (awake) and that integer, which a later integer does not move; or withdrawn, with when the null after it was read. Withdrawn is for good: a later integer is not read |
 | `start_bound` | the first `start_timeout_s` a `starting` read served. Set once |
 | `press_list` | whether the Press saw a good session list, with its ids and its `Date` header |
 
@@ -125,7 +125,7 @@ in awake time (Q4); one from a closed epoch becomes `Stale` before any rule is t
 
 | Rule | Event | Next | Action |
 |---|---|---|---|
-| H.1 | `RecordWaiting` | H | the first record ends the no-record ceiling. A new state starts that state's ceiling (D4); a state this build does not know gets the `assigned` ceiling. The first integer `assign_timeout_s` an `assigned` or unknown read serves, and the first `start_timeout_s` a `starting` read serves, are kept and never replaced. A fresh record is now held |
+| H.1 | `RecordWaiting` | H | the first record ends the no-record ceiling. A new state starts that state's ceiling (D4); a state this build does not know gets the `assigned` ceiling. On an `assigned` or unknown read, the first integer `assign_timeout_s` starts the bound's clock and a null after it withdraws the bound. The first `start_timeout_s` a `starting` read serves is kept and never replaced. A fresh record is now held |
 | H.2 | `RecordRunning` | R or M | arm the media deadline if it is not armed (D5). Token for the wanted transport unused and usable (D2): R. Else M |
 | H.3 | `Unanswered` | H | silence run (C6) |
 | H.4 | `LegacyHostLost` | H | copy only; no attach goes out and the record decides |
@@ -331,7 +331,7 @@ Points the tables above left open, as slice 1 implements them.
 | X5, P0.1, P2.1 | an ended record is one end whatever its `state`: `stopping`, `stopped` and `failed` take the same rule and show the same card, which is keyed on `end_reason`. `failed` with `idle_timeout` is `stopped` with `idle_timeout` (CN-12); a failure code this build does not know is carried and decides nothing |
 | X12 | M's mint goes out from the `Resumed` step itself. The certificate count is not part of the silence run and is kept |
 | P0.2, P0.5 | "the retry backoff" is 0.5 s doubling to 8 s, per retry of this launch. A `Retry-After` waits 0.5 s at least and 60 s at most; the grace it adds to the admission deadline is the hint itself, 10 min at most |
-| H.1, D4 | a ceiling runs from the first record that read its state and is not re-armed when a later record returns to it. `assigned` and an unknown state share one served bound: its clock starts when the client receives the first read that serves an integer, and from then on the ceiling is that time plus the integer plus the margin, in either state. `starting` keeps the first `start_timeout_s` it was served and runs from its first `starting` read. An `assign_timeout_s` on a `pending` or `starting` read is not read. Decided: `pending` is under the admission deadline when the launch has one, and a rejoin, which has none, gets 150 s from its first `pending` record; a served `assign_timeout_s` is clamped like `start_timeout_s`, 30 s through 900 s |
+| H.1, D4 | a ceiling runs from the first record that read its state and is not re-armed when a later record returns to it. `assigned` and an unknown state share one served bound: its clock starts when the client receives the first read that carries an integer, and while it stands the ceiling is that time plus the integer plus the margin, in either state. A null after it withdraws it; the ceiling is then 300 s from the state's first read, and not before one silence window (45 s) after the read that withdrew it. `starting` keeps the first `start_timeout_s` it was served and runs from its first `starting` read. An `assign_timeout_s` on a `pending` or `starting` read is not read. Decided: `pending` is under the admission deadline when the launch has one, and a rejoin, which has none, gets 150 s from its first `pending` record; a served `assign_timeout_s` is clamped like `start_timeout_s`, 30 s through 900 s |
 | H.7 | the no-record ceiling ends as G5's lost-contact row (Check again, Back; state unknown) with the last answer, since G5 has no row for it |
 | M.1 | the token is kept under its own kind and R reads the wanted one, so a token for a transport no longer wanted leaves R for M at R.14 |
 | M.3 | every `Unanswered` in M, a poll's included |
