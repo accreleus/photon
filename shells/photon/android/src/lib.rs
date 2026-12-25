@@ -188,9 +188,9 @@ fn android_main(app: AndroidApp) {
     });
     // The activity is gone, but Android keeps the process, and gpui-android's handles to this
     // activity are set once per process: a later launch needs a fresh one. The session and the
-    // storage queue were waited for on the way out (`QuitHandle::quit`).
-    photon::log_line!("photon-android: the activity is gone; ending the process");
-    std::process::exit(0);
+    // storage queue were waited for on the way out (`QuitHandle::quit`), and nothing is left for the
+    // C library's exit handlers to do.
+    host::end_process();
 }
 
 /// Name the app's private directories to the backend. The cache directory is the files
