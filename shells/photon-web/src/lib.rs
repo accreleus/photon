@@ -22,6 +22,7 @@ mod media;
 mod page;
 mod rejoin;
 mod seed;
+mod sign_in;
 mod transport;
 mod video;
 mod wt;
