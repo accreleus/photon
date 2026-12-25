@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       cross_compile:
-        description: Also cross-check the desktop and iOS targets (macOS and Windows runners)
+        description: Also run cargo check on core, without a media engine, for the desktop and iOS targets (macOS and Windows runners)
         type: boolean
         default: false
       protocol_base:
@@ -469,7 +469,7 @@ jobs:
           --features gstreamer-linux
 
   cross-check:
-    name: cross-compile (${{ matrix.target }})
+    name: check core (${{ matrix.target }})
     runs-on: >-
       ${{ contains(matrix.target, 'apple') && 'macos-latest'
       || contains(matrix.target, 'windows') && 'windows-latest'
@@ -496,11 +496,19 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: ${{ matrix.target }}
-      # The default workspace deliberately excludes the optional, platform-only GStreamer media
-      # features. This gate validates the portable core and thin-shell scaffolds.
-      - name: check
-        if: env.IS_ANDROID != 'true'
+      # The harness, a developer tool, needs Unix signals and processes, so Windows checks core
+      # alone (#373), with the features that a shell links and without a media engine. Linux and
+      # Apple check core as the harness uses it: no HTTP client, artwork or WebTransport. Green
+      # means that `cargo check` passes for that much of core: nothing is linked or run, no Photon
+      # app is built, and there is none for Windows.
+      - name: check core and the harness
+        if: env.IS_ANDROID != 'true' && !contains(matrix.target, 'windows')
         run: cargo check --workspace --target ${{ matrix.target }}
+      - name: check core for Windows
+        if: contains(matrix.target, 'windows')
+        run: >
+          cargo check --locked -p quasar-client-core --no-default-features
+          --features http-client,artwork,webtransport --target ${{ matrix.target }}
 
       # --- Android (ADR-0008) ----------------------------------------------------------------
       - uses: Swatinem/rust-cache@98c8021b550208e191a6a3145459bfc9fb29c4c0 # v2
