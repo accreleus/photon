@@ -1844,9 +1844,10 @@ pub struct Focus {
     pub account_nav_scroll: gpui::ScrollHandle,
     /// The ⌘K palette's results (they scroll inside the panel when they outgrow the window), and
     /// what they were last scrolled for (its query and its moves): `None` while the palette is
-    /// closed, so a fresh opening starts at the top.
+    /// closed, so a fresh opening starts at the top. Shared: every frame is drawn from a copy of
+    /// this struct, and what one frame scrolled for has to reach the next (#338).
     pub palette_scroll: gpui::ScrollHandle,
-    pub palette_shown: std::cell::RefCell<Option<(String, u64)>>,
+    pub palette_shown: Rc<std::cell::RefCell<Option<(String, u64)>>>,
     /// The HUD's shelf (it scrolls down when its content is deeper than its share), the anchor
     /// on its focused control, and whether a key or pad move asked for that control to be brought
     /// into view (council round 2; a hover or a click never scrolls it).
@@ -1912,7 +1913,7 @@ impl Focus {
             options_shown: Rc::default(),
             account_nav_scroll: gpui::ScrollHandle::new(),
             palette_scroll: gpui::ScrollHandle::new(),
-            palette_shown: std::cell::RefCell::new(None),
+            palette_shown: Rc::default(),
             hud_scroll: hud_scroll.clone(),
             hud_anchor: gpui::ScrollAnchor::for_handle(hud_scroll),
             hud_reveal: Rc::default(),
