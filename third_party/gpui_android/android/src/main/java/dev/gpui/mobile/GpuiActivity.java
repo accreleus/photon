@@ -84,7 +84,7 @@ public class GpuiActivity extends NativeActivity {
     private static native boolean nativeReplaceText(
             long connection, int start, int end, String text, int cursor);
     private static native boolean nativeSetSelection(long connection, int start, int end);
-    private static native boolean nativeSendKey(
+    private static native int nativeSendKey(
             long connection, int keyCode, boolean down, boolean repeat, int metaState, int unicode);
     private static native String nativeTextBeforeCursor(long connection, int length);
     private static native String nativeTextAfterCursor(long connection, int length);
@@ -580,6 +580,10 @@ public class GpuiActivity extends NativeActivity {
      * what {@link BaseInputConnection} would answer from one has to be here too.
      */
     private static final class GpuiInputConnection extends BaseInputConnection {
+        /** What nativeSendKey answers (jni.rs); 0 is a connection that has ended. */
+        private static final int KEY_TAKEN = 1;
+        private static final int KEY_FOR_ANDROID = 2;
+
         private final long connection;
 
         GpuiInputConnection(View view, long connection) {
@@ -648,9 +652,12 @@ public class GpuiActivity extends NativeActivity {
             if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) {
                 return false;
             }
-            return nativeSendKey(connection, event.getKeyCode(),
+            int answer = nativeSendKey(connection, event.getKeyCode(),
                     action == KeyEvent.ACTION_DOWN, event.getRepeatCount() > 0,
                     event.getMetaState(), event.getUnicodeChar());
+            // Volume and the like, which some keyboards have: into the window's own key
+            // dispatch, as from hardware. The native queue leaves them to Android there.
+            return answer == KEY_FOR_ANDROID ? super.sendKeyEvent(event) : answer == KEY_TAKEN;
         }
 
         @Override
