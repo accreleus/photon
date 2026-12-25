@@ -49,6 +49,7 @@ Scripts that handle credentials (`dev/rig-dev-login.sh`, `release/`) do not log.
 | `check-protocol-contracts.sh` | The `protocol/` submodule matches `protocol.pin`. |
 | `check-protocol-pin-history.py` | Against the base branch: every commit's gitlink matches `protocol.pin`, the pin only moves forward, and a move is marked (`test_check_protocol_pin_history.py` tests it). |
 | `check-wire-fixtures.sh`, `derive-wire-fixtures.py` | The wire fixtures still derive from their sources. |
+| `check-third-party-docs.py` | Against the base branch: every `third_party/` crate has its record and licence, and `PHOTON.md` names each changed file (`test_check_third_party_docs.py` tests it). |
 
 **`codegen/`: generated Rust models**
 
