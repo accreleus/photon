@@ -540,6 +540,11 @@ impl State {
             .config
             .as_ref()
             .is_some_and(|c| c.config_id == ack.config_id && c.video == ack.video);
+        // The `hello` said whether this client decodes PyroWave. A configuration naming it
+        // anyway, at the start or on a switch, gets no receiver.
+        if ack.is_pyrowave() && !self.options.pyrowave {
+            return Err(WtClose::Protocol("PyroWave was not offered".into()));
+        }
         if !same {
             self.video = Some(if ack.is_pyrowave() {
                 let header = pyrowave_header(ack)?;
@@ -978,6 +983,49 @@ mod tests {
         .unwrap()
     }
 
+    fn pyrowave_offered() -> WtOptions {
+        WtOptions {
+            pyrowave: true,
+            ..WtOptions::default()
+        }
+    }
+
+    /// A `hello_ack` naming PyroWave is taken only by a session whose `hello` offered it, as the
+    /// first configuration or as a switch from a standard codec.
+    #[test]
+    fn pyrowave_is_configured_only_when_it_was_offered() {
+        let now = Instant::now();
+        let standard: HelloAck = serde_json::from_value(json!({
+            "wt_proto": 1,
+            "config_id": 1,
+            "video": {"codec": "h264", "description_b64": "AWQAKv/hAAA=", "width": 320,
+                      "height": 192, "fps": 60},
+        }))
+        .unwrap();
+        for first in [None, Some(&standard)] {
+            let mut st = State::new(WtOptions::default(), Duration::from_millis(5), now);
+            if let Some(first) = first {
+                st.configure(first).unwrap();
+            }
+            assert_eq!(
+                st.configure(&ack(3, 320, 192)).unwrap_err(),
+                WtClose::Protocol("PyroWave was not offered".into())
+            );
+            assert!(
+                !matches!(st.video, Some(Video::PyroWave(_))),
+                "no PyroWave receiver was built"
+            );
+            assert_ne!(st.config.as_ref().map(|c| c.config_id), Some(3));
+
+            let mut st = State::new(pyrowave_offered(), Duration::from_millis(5), now);
+            if let Some(first) = first {
+                st.configure(first).unwrap();
+            }
+            st.configure(&ack(3, 320, 192)).unwrap();
+            assert!(matches!(st.video, Some(Video::PyroWave(_))));
+        }
+    }
+
     fn layout_of(st: &State) -> (u32, u32) {
         match &st.video {
             Some(Video::PyroWave(rx)) => (rx.layout().width, rx.layout().height),
@@ -990,7 +1038,7 @@ mod tests {
     #[test]
     fn a_repeated_config_id_with_new_dimensions_reconfigures() {
         let now = Instant::now();
-        let mut st = State::new(WtOptions::default(), Duration::from_millis(5), now);
+        let mut st = State::new(pyrowave_offered(), Duration::from_millis(5), now);
         st.configure(&ack(3, 320, 192)).unwrap();
         assert_eq!(layout_of(&st), (320, 192));
         if let Some(Video::PyroWave(rx)) = &mut st.video {

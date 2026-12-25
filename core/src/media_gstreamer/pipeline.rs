@@ -23,6 +23,8 @@ pub(super) struct PeerPipeline {
     pub(super) remote_description_set: Arc<AtomicBool>,
     pub(super) pending_remote_ice: Arc<Mutex<Vec<IceCandidate>>>,
     pub(super) fatal_tx: mpsc::UnboundedSender<FatalReason>,
+    /// The video codecs this client offered to decode for the session.
+    pub(super) advertised: crate::advertised_codecs::AdvertisedCodecs,
     pub(super) recovery: RecoveryState,
     /// Jitter buffers inside webrtcbin, adopted from `deep-element-added` as it builds them.
     /// The playout controller retargets these directly; webrtcbin's own `latency` property only
@@ -184,7 +186,7 @@ impl PeerPipeline {
         observer: Arc<dyn SessionObserver>,
         telemetry: Option<CandidateTelemetry>,
         config: crate::media_candidate::CandidateConfig,
-        ice_servers: &[crate::player::IceServerConfig],
+        terms: &SessionTerms,
     ) -> anyhow::Result<Self> {
         let pipeline = gst::Pipeline::new();
         let webrtc = gst::ElementFactory::make("webrtcbin")
@@ -198,7 +200,7 @@ impl PeerPipeline {
         pipeline.add(&webrtc)?;
         // Both peer connections use the same STUN/TURN config (signaling.md #509); ICE gathering
         // runs in parallel for both, each against its own `webrtcbin`.
-        configure_ice_servers(&webrtc, ice_servers);
+        configure_ice_servers(&webrtc, &terms.ice_servers);
 
         // MED-07: errors and EOS reach the engine on the posting thread, not up to a second
         // later on a poll. The sync handler must stay allocation-light and must never call back
@@ -458,6 +460,7 @@ impl PeerPipeline {
             remote_description_set,
             pending_remote_ice,
             fatal_tx,
+            advertised: terms.advertised_codecs,
             recovery,
             jitter_buffers,
             fec_decoders,
@@ -495,7 +498,7 @@ impl PeerPipeline {
         telemetry: Option<CandidateTelemetry>,
         present_health: PresentHealth,
         config: crate::media_candidate::CandidateConfig,
-        ice_servers: &[crate::player::IceServerConfig],
+        terms: &SessionTerms,
     ) -> anyhow::Result<Self>
     where
         S: PresentSink + 'static,
@@ -507,7 +510,7 @@ impl PeerPipeline {
             observer.clone(),
             telemetry.clone(),
             config,
-            ice_servers,
+            terms,
         )?;
         let branch_attached = Arc::new(AtomicBool::new(false));
         // The present path is the platform's: on Apple it is a Metal render thread fed by a
@@ -535,6 +538,7 @@ impl PeerPipeline {
         let video_pacer = present_pacer.clone();
         let video_capture_ext_id = this.abs_capture_time_ext_id.clone();
         let video_flow = this.video_flow.clone();
+        let video_advertised = this.advertised;
         this.webrtc.connect_pad_added(move |_webrtc, pad| {
             #[cfg(debug_assertions)]
             super::audio_trace::note(&pipeline, "video", pad);
@@ -558,7 +562,6 @@ impl PeerPipeline {
                     video_observer.clone(),
                     video_telemetry.clone(),
                 )?;
-                let codec = negotiated_video_codec(pad)?;
                 // MED-17: the instrument was constructed before the signaling connect, so without
                 // this the reported "time from track attach to first frame" would also contain the
                 // WebSocket connect, offer/answer, ICE and DTLS. Move the origin here — the moment
@@ -567,10 +570,10 @@ impl PeerPipeline {
                 if let Ok(mut instrument) = latency.lock() {
                     instrument.reset_origin();
                 }
-                let flow = attach_video_branch(
+                let (codec, flow) = attach_negotiated_video_branch(
                     &pipeline,
                     pad,
-                    codec,
+                    video_advertised,
                     video_pacer.clone(),
                     VideoBranchInstrumentation {
                         latency: latency.clone(),
@@ -598,9 +601,10 @@ impl PeerPipeline {
                 }
                 Ok(())
             }) {
-                let _ = video_fatal.send(FatalReason::Pipeline(format!(
-                    "video branch failed: {error:#}"
-                )));
+                let _ = video_fatal.send(FatalReason::from_branch_error(
+                    "video branch failed",
+                    &error,
+                ));
             }
         });
 
@@ -702,7 +706,7 @@ impl PeerPipeline {
         observer: Arc<dyn SessionObserver>,
         telemetry: Option<CandidateTelemetry>,
         config: crate::media_candidate::CandidateConfig,
-        ice_servers: &[crate::player::IceServerConfig],
+        terms: &SessionTerms,
     ) -> anyhow::Result<Self> {
         let this = Self::base(
             PeerConnectionId::Audio,
@@ -711,7 +715,7 @@ impl PeerPipeline {
             observer,
             telemetry,
             config,
-            ice_servers,
+            terms,
         )?;
         let pipeline = this.pipeline.clone();
         let attached = Arc::new(AtomicBool::new(false));
@@ -899,6 +903,7 @@ impl PeerPipeline {
             signal_tx: self.signal_tx.clone(),
             driver: self.driver.clone(),
             fatal_tx: self.fatal_tx.clone(),
+            advertised: self.advertised,
             telemetry: self.telemetry.clone(),
             abs_capture_time_ext_id: self.abs_capture_time_ext_id.clone(),
             remote_description_set: self.remote_description_set.clone(),

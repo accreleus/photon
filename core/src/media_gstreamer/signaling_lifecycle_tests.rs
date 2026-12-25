@@ -42,7 +42,7 @@ async fn assert_signaling_loss_preserves_engine(abrupt: bool) {
                 ..crate::media_candidate::CandidateConfig::default()
             },
             reattach: false,
-            ice_servers: Vec::new(),
+            terms: SessionTerms::default(),
             probe: None,
         },
         signaling_test_sink(),
@@ -135,7 +135,7 @@ fn an_unknown_signaling_message_type_mid_session_does_not_end_the_engine() {
                     ..crate::media_candidate::CandidateConfig::default()
                 },
                 reattach: false,
-                ice_servers: Vec::new(),
+                terms: SessionTerms::default(),
                 probe: None,
             },
             signaling_test_sink(),
@@ -198,6 +198,7 @@ fn lifecycle_candidate(port: u16) -> GstreamerCandidate {
             },
             reattach: false,
             webtransport: None,
+            advertised_codecs: Default::default(),
         }))
         .unwrap();
     candidate
@@ -534,7 +535,7 @@ fn signaling_terminal_close_still_ends_engine() {
                         ..crate::media_candidate::CandidateConfig::default()
                     },
                     reattach: false,
-                    ice_servers: vec![],
+                    terms: SessionTerms::default(),
                     probe: None,
                 },
                 signaling_test_sink(),

@@ -601,6 +601,7 @@ impl DiagnosticsRecorder {
                     FailureKind::Pipeline => "pipeline",
                     FailureKind::Transport => "transport",
                     FailureKind::DecodeUnsupported { .. } => "decode_unsupported",
+                    FailureKind::OfferRefused => "offer_refused",
                 }
                 .to_string()
             }),

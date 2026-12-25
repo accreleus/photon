@@ -2591,6 +2591,11 @@ pub struct MediaSession {
     /// build plays it (OF2-P). The engine connects there first and falls back to `signaling` on
     /// its own (`control-api.md` §Transport fallback). `None`: WebRTC, as always.
     pub webtransport: Option<WebTransportCoordinates>,
+    /// The video codecs this device offered to decode when the session was attached: what its
+    /// capability report claimed, or the protocol's H.264 floor when this run has reported
+    /// nothing. The engine negotiates, parses and decodes nothing outside it, on either
+    /// transport and for every offer of the session.
+    pub advertised_codecs: crate::advertised_codecs::AdvertisedCodecs,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -5933,6 +5938,22 @@ impl Player {
                 // straight to the plain teardown, unchanged.
                 FailureKind::Pipeline => self.fail_media_stage(message),
                 FailureKind::Transport => self.fail_active_stream(message),
+                // The engine refused an offer that named no codec this device offered to decode.
+                // During a launch that is the signaling stage's failure, as the check on the
+                // offer's signature reports it (`check_offered_codecs`); once the stream has
+                // played it ends the session like any other loss of the media path.
+                FailureKind::OfferRefused => {
+                    if self.launch_stage().is_some() && !self.watchdog.ever_played {
+                        self.fail_launch_with_kind(
+                            LaunchStage::Signaling,
+                            message,
+                            true,
+                            Some(kind.clone()),
+                        )
+                    } else {
+                        self.fail_active_stream(message)
+                    }
+                }
             },
             // The launch ladder's middle rungs. These used to be discarded, which is why a launch
             // that stalled between "attached" and "playing" had no phase of its own and no way to
@@ -7284,6 +7305,9 @@ impl Player {
                 // Only a fresh launch's first attach connects over WebTransport; a re-attach
                 // (signaling re-minted) is WebRTC, the contract's floor.
                 webtransport: self.pending_webtransport.take().filter(|_| !reattach),
+                advertised_codecs: crate::advertised_codecs::AdvertisedCodecs::from_report(
+                    self.decodable,
+                ),
             })
         };
         let outcome = lock(&self.media).execute(command);

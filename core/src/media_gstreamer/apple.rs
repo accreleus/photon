@@ -1894,7 +1894,7 @@ pub(crate) fn start_session(
     telemetry: CandidateTelemetry,
     config: crate::media_candidate::CandidateConfig,
     reattach: bool,
-    ice_servers: Vec<crate::player::IceServerConfig>,
+    terms: super::SessionTerms,
 ) -> Result<InteractiveSession, CandidateFailure> {
     match surface.kind {
         NativeSurfaceKind::Headless => InteractiveSession::start_instrumented(
@@ -1904,7 +1904,7 @@ pub(crate) fn start_session(
             Some(telemetry),
             config,
             reattach,
-            ice_servers,
+            terms,
         ),
         NativeSurfaceKind::MetalLayer => {
             // SAFETY: NativeSurface validates a non-null CAMetalLayer handle and the harness
@@ -1918,7 +1918,7 @@ pub(crate) fn start_session(
                 Some(telemetry),
                 config,
                 reattach,
-                ice_servers,
+                terms,
             )
         }
         other => {
