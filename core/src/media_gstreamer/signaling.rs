@@ -975,6 +975,30 @@ impl MediaHeard {
         heard
     }
 
+    /// One tick's reading, reported to policy when it may be: [`Self::observe`], and a
+    /// `MetricName::VideoPeerHeard` sample for a heard tick once the input channel has answered
+    /// ([`Self::reportable`]). Policy's `Playing` stall clock reads it: it cannot time decoded
+    /// frames, which a static screen does not send.
+    pub(super) fn observe_and_report(
+        &mut self,
+        packets: Option<u64>,
+        pongs: u64,
+        recovery: &RecoveryState,
+        telemetry: Option<&CandidateTelemetry>,
+    ) -> bool {
+        let heard = self.observe(packets, pongs, recovery);
+        if heard && self.reportable() {
+            if let Some(telemetry) = telemetry {
+                telemetry.metric(
+                    MetricName::VideoPeerHeard,
+                    crate::media_candidate::MeasurementSource::CandidateInternal,
+                    1.0,
+                );
+            }
+        }
+        heard
+    }
+
     /// Whether a heard reading may be reported to policy as `MetricName::VideoPeerHeard`: only
     /// once the input channel has answered. Policy takes the report to mean that silence says
     /// something, and until a pong has been seen it does not: on a host that answers no ping a
@@ -3005,6 +3029,57 @@ mod tests {
         assert!(!heard.reportable());
         pipeline.recovery.active.store(true, Ordering::SeqCst);
         assert!(heard.may_end_recovery(&pipeline.recovery));
+    }
+
+    /// #213 review: what the engine reports to policy as the video peer heard. Nothing before
+    /// the input channel has answered once, however much RTP moves; then one sample for every
+    /// tick on which RTP or a pong moved, and none for a tick on which neither did.
+    #[test]
+    fn the_video_peer_is_reported_heard_only_once_a_pong_was_seen_and_only_when_heard() {
+        let (pipeline, _signal_rx, output) =
+            recovery_fixture(crate::media_candidate::CandidateConfig::default());
+        let telemetry = CandidateTelemetry {
+            output: output.clone(),
+            runtime: CandidateRuntime {
+                surface: crate::media_candidate::NativeSurface::headless(1280, 720),
+                clock: Arc::new(FixedClock),
+                config: crate::media_candidate::CandidateConfig::default(),
+            },
+            observed: Arc::new(ObservedTotals::default()),
+            discarded: Arc::new(AtomicU64::new(0)),
+            retired: Arc::new(AtomicBool::new(false)),
+            replaced: Arc::new(AtomicBool::new(false)),
+            displaced: Arc::new(AtomicBool::new(false)),
+        };
+        let reported = || {
+            output
+                .lock()
+                .unwrap()
+                .metrics
+                .iter()
+                .filter(|sample| sample.name == MetricName::VideoPeerHeard)
+                .count()
+        };
+        let mut heard = MediaHeard::default();
+        // RTP moves, no pong yet: heard, and not reported.
+        assert!(heard.observe_and_report(Some(500), 0, &pipeline.recovery, Some(&telemetry)));
+        assert!(heard.observe_and_report(Some(900), 0, &pipeline.recovery, Some(&telemetry)));
+        assert_eq!(reported(), 0, "reported before the input channel answered");
+        // The first pong: reported from here on.
+        assert!(heard.observe_and_report(Some(900), 1, &pipeline.recovery, Some(&telemetry)));
+        assert_eq!(reported(), 1);
+        // A static screen: no RTP, pongs keep coming.
+        assert!(heard.observe_and_report(Some(900), 2, &pipeline.recovery, Some(&telemetry)));
+        assert_eq!(reported(), 2);
+        // RTP alone, now that a pong was seen.
+        assert!(heard.observe_and_report(Some(901), 2, &pipeline.recovery, Some(&telemetry)));
+        assert_eq!(reported(), 3);
+        // Neither moves: not heard, nothing reported.
+        assert!(!heard.observe_and_report(Some(901), 2, &pipeline.recovery, Some(&telemetry)));
+        assert_eq!(reported(), 3);
+        // No telemetry (a run that has none): heard all the same.
+        assert!(heard.observe_and_report(Some(902), 2, &pipeline.recovery, None));
+        assert_eq!(reported(), 3);
     }
 
     /// #64 review: once the engine decided on new peer connections, media heard before the
