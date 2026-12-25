@@ -7701,23 +7701,21 @@ impl Player {
                 self.attach_if_possible();
             }
             Err(error) => {
-                // The in-place budget is long enough to wait out a control-plane restart, so a
-                // refusal that no wait can change must end it rather than retry for two minutes:
-                // `409 session_not_reconnectable` once the agent's grace has expired, or a session
-                // the server no longer has (`404`). Only those two: any other refusal (a proxy's
-                // `403`, a `400`, a body that would not decode) is retried within the budget,
-                // because a control plane in the middle of a restart can produce all of them.
+                // What a wait can change is retried, inside the budget of the recovery under
+                // way, and nothing else is: a network error, an answer that is empty or cannot
+                // be read, any `5xx` and a `429` (`ControlFailure::from_signaling_mint` marks
+                // exactly those retryable). A control plane in the middle of a restart produces
+                // them; the in-place budget is long enough to wait one out.
+                //
+                // Every other answer is the server's verdict, and retrying it only holds a
+                // frozen picture in front of the player:
+                // - a `409` (the session has ended or is ending, whatever its code) and a `404`
+                //   (the server has no such session) end the session;
+                // - any other `4xx` (`401`, `403`, `400`...) fails the stream at once.
                 let gone = matches!(
                     error,
                     ControlFailure::SessionGone | ControlFailure::SessionNotReconnectable
                 );
-                let final_refusal = self.signaling_episode_open && gone;
-                // The same two answers on a re-attach the frame deadline started, whose mints
-                // are otherwise retried without a bound: the server's verdict that the session
-                // is gone is not a refusal to wait out. The session ends the way a `4404` ends
-                // it: read once, and ended with the server's reason if it has one.
-                let gone_in_stall_recovery =
-                    gone && !final_refusal && (self.stall_reattach_pending || self.stall_recovery);
                 let detail = error.to_string();
                 let transient = matches!(
                     error,
@@ -7737,15 +7735,17 @@ impl Player {
                 if !self.session_phase_is_live() {
                     return;
                 }
-                if final_refusal {
-                    return self.fail_active_stream(format!(
-                        "the session can no longer be re-attached: {detail}"
-                    ));
+                if transient {
+                    return self.schedule_next_attempt();
                 }
-                if gone_in_stall_recovery {
+                // Outside an in-place episode a session the server says is gone ends the way a
+                // `4404` ends it: read once, and ended with the server's reason if it has one.
+                if gone && !self.signaling_episode_open {
                     return self.end_on_session_not_found();
                 }
-                self.schedule_next_attempt();
+                self.fail_active_stream(format!(
+                    "the session can no longer be re-attached: {detail}"
+                ));
             }
         }
     }
@@ -10753,11 +10753,32 @@ impl ControlFailure {
     /// retried until a budget ran out and the session then failed, instead of ending at once
     /// with the server's reason.
     ///
+    /// It also settles which refusals of the mint a re-attach retries (`retryable`): a network
+    /// error, an answer that is empty or cannot be read, any `5xx` and a `429`. A `404` and any
+    /// other `4xx` are not.
+    ///
     /// Only this route. A launch's `409` is `home_in_use` or another conflict with a meaning of
     /// its own, and stays what [`From<ApiError>`] makes of it.
     pub fn from_signaling_mint(error: ApiError) -> Self {
+        let message = error.to_string();
         match error {
             ApiError::Conflict { .. } => ControlFailure::SessionNotReconnectable,
+            // An empty answer, or one that cannot be read, is a control plane mid-restart or a
+            // proxy in front of it, like a network error: waited out.
+            ApiError::Decode(_) => ControlFailure::Other {
+                message,
+                retryable: true,
+                retry_after_secs: None,
+            },
+            // A status the client has no name for: a `5xx` is waited out, anything else (a
+            // `4xx` such as `405` or `422`) is a refusal no wait changes.
+            ApiError::Server { status, .. } if !(500..600).contains(&status) => {
+                ControlFailure::Other {
+                    message,
+                    retryable: false,
+                    retry_after_secs: None,
+                }
+            }
             other => map_api_error(other),
         }
     }
