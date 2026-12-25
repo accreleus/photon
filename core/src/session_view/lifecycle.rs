@@ -106,8 +106,8 @@ pub enum State {
     /// The stream dropped and is being re-attached, within [`REJOIN_GRACE_MS`].
     Rejoining,
     /// The stream has not come back within [`REJOIN_GRACE_MS`] and the session is still live:
-    /// core keeps trying, and it is the player's call now: [`StalledAction`], rejoin it or end
-    /// it.
+    /// core keeps trying, and it is the player's call now ([`StalledAction`]). The alert names
+    /// End, the one of the two a shell offers today.
     RejoinStalled,
     /// Another device took the session.
     TakenOver,
@@ -302,11 +302,13 @@ pub fn countdown(ms: u64) -> String {
 /// `media_alive`: only signaling dropped, the picture still moves.
 pub fn rejoin_alert(left_ms: u64, media_alive: bool) -> (String, String, String) {
     // Past the grace nothing counts down: core is still trying, and the alert says what the
-    // player can do instead of a time that has run out.
+    // player can do instead of a time that has run out. Only what the player can do today: End
+    // session is in the session controls. Rejoining without ending
+    // ([`StalledAction::Rejoin`]) has no control on any form yet.
     if rejoin_stalled(left_ms) && !media_alive {
         return (
             "The stream hasn't come back".to_owned(),
-            "Photon is still trying to reconnect. You can rejoin the session or end it.".to_owned(),
+            "It isn't coming back on its own. End the session and start it again.".to_owned(),
             "still trying".to_owned(),
         );
     }
