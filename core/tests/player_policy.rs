@@ -3580,6 +3580,12 @@ fn p06_013_a_refused_reattach_mint_ends_the_episode_at_once() {
         (409, Some("conflict"), "409 conflict"),
         (409, None, "409 with no code"),
         (404, Some("not_found"), "404 not_found"),
+        // Any other `4xx` is a refusal no wait changes, and is not retried behind a frozen
+        // picture either (the mint ruling, #213).
+        (401, Some("unauthorized"), "401 unauthorized"),
+        (403, Some("forbidden"), "403 forbidden"),
+        (400, Some("validation_failed"), "400 validation_failed"),
+        (422, None, "422"),
     ];
     for (status, code, label) in refusals {
         let (mut rig, armed) = armed_rig();
@@ -3611,46 +3617,40 @@ fn p06_013_a_refused_reattach_mint_ends_the_episode_at_once() {
     }
 }
 
-/// Any other refusal is retried within the in-place budget: a control plane mid-restart, or a
-/// proxy in front of it, can answer `403`, `400` or a body that will not decode.
+/// What a wait can change is retried within the in-place budget, and only that: a control plane
+/// mid-restart, or a proxy in front of it, answers `5xx` or `429`, drops the connection, or
+/// sends a body that will not decode. (Before #213 a `403` and a `400` were retried too; the
+/// contract's ruling is that every `4xx` but `429` is final.)
 #[test]
 fn p06_013_other_mint_refusals_are_retried_within_the_budget() {
-    // Not `409`: on this route every `409` is the session having ended, whatever its code
-    // (`p06_013_a_refused_reattach_mint_ends_the_episode_at_once`).
-    for status in [403_u16, 400] {
+    let waited_out = [
+        ("503", ApiError::from_status(503, ErrorDetails::default())),
+        ("502", ApiError::from_status(502, ErrorDetails::default())),
+        ("429", ApiError::from_status(429, ErrorDetails::default())),
+        (
+            "a network error",
+            ApiError::Transport("connection reset".into()),
+        ),
+        (
+            "an unreadable body",
+            ApiError::Decode("unreadable body".into()),
+        ),
+    ];
+    for (label, error) in waited_out {
         let (mut rig, armed) = armed_rig();
         rig.media
             .emit([CandidateEvent::CloseObserved { code: 1006 }]);
         rig.tick(2_000);
-        armed.lock().unwrap().mint =
-            Some(ControlFailure::from_signaling_mint(ApiError::from_status(
-                status,
-                ErrorDetails {
-                    code: Some("something_else".into()),
-                    ..ErrorDetails::default()
-                },
-            )));
+        armed.lock().unwrap().mint = Some(ControlFailure::from_signaling_mint(error));
         rig.tick(2_600);
-        assert!(!rig.phase().is_terminal(), "{status} must be retried");
+        assert!(!rig.phase().is_terminal(), "{label} must be retried");
         rig.tick(12_000);
         assert_eq!(
             rig.media.log.lock().unwrap().reattach_modes(),
             vec![ReattachMode::InPlace],
-            "{status}: the next mint re-attaches"
+            "{label}: the next mint re-attaches"
         );
     }
-    let (mut rig, armed) = armed_rig();
-    rig.media
-        .emit([CandidateEvent::CloseObserved { code: 1006 }]);
-    rig.tick(2_000);
-    armed.lock().unwrap().mint = Some(ControlFailure::from(ApiError::Decode(
-        "unreadable body".into(),
-    )));
-    rig.tick(2_600);
-    assert!(
-        !rig.phase().is_terminal(),
-        "a decode failure must be retried"
-    );
 }
 
 /// The reading of a `409` as "the session has ended" belongs to the signaling-token mint alone
@@ -19471,5 +19471,110 @@ mod stall_clocks {
         sample(&rig, MetricName::DecodeMs, 2_400);
         beat(&mut rig, 2_500, Feed::Silent);
         assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    }
+
+    /// The mint ruling, on every path that re-attaches (an in-place episode, a full drop, a
+    /// rung of the stall ladder). A refused signaling-token mint is retried after the back-off
+    /// only for what a wait can change: a network error, an answer that cannot be read, a
+    /// `5xx`, a `429`. A `404` ends the session and any other `4xx` fails it, at once: one
+    /// mint, and no more behind a frozen picture.
+    #[test]
+    fn a_reattach_mint_is_retried_only_on_what_a_wait_can_change() {
+        let cases: [(&str, fn() -> ApiError, bool); 10] = [
+            (
+                "404",
+                || ApiError::from_status(404, ErrorDetails::default()),
+                false,
+            ),
+            (
+                "401",
+                || ApiError::from_status(401, ErrorDetails::default()),
+                false,
+            ),
+            (
+                "403",
+                || ApiError::from_status(403, ErrorDetails::default()),
+                false,
+            ),
+            (
+                "400",
+                || ApiError::from_status(400, ErrorDetails::default()),
+                false,
+            ),
+            (
+                "422",
+                || ApiError::from_status(422, ErrorDetails::default()),
+                false,
+            ),
+            (
+                "429",
+                || ApiError::from_status(429, ErrorDetails::default()),
+                true,
+            ),
+            (
+                "503",
+                || ApiError::from_status(503, ErrorDetails::default()),
+                true,
+            ),
+            (
+                "500",
+                || ApiError::from_status(500, ErrorDetails::default()),
+                true,
+            ),
+            (
+                "a network error",
+                || ApiError::Transport("connection reset".into()),
+                true,
+            ),
+            (
+                "an unreadable answer",
+                || ApiError::Decode("empty body".into()),
+                true,
+            ),
+        ];
+        for path in ["in place", "full drop", "rung"] {
+            for (label, error, retried) in cases {
+                let control = running_control();
+                let armed = control.armed.clone();
+                let mut rig = rig_on(control);
+                rig.play();
+                beat(&mut rig, 1_500, Feed::Heard);
+                match path {
+                    "in place" => rig.media.emit([DROPPED]),
+                    "full drop" => rig.media.emit([CandidateEvent::Disconnected]),
+                    _ => rig.media.emit([video(attempt), video(recovered)]),
+                }
+                // The first mint of the recovery is refused.
+                let before = mints(&rig);
+                let mut at = 1_500;
+                while mints(&rig) == before {
+                    at += BEAT_MS;
+                    assert!(at < 60_000, "{path}, {label}: no mint was made");
+                    armed.lock().unwrap().mint = Some(ControlFailure::from_signaling_mint(error()));
+                    set_clock(at);
+                    feed(&rig, Feed::Heard, at);
+                    rig.tick(at);
+                }
+                armed.lock().unwrap().mint = None;
+                if retried {
+                    assert!(rig.phase().is_live(), "{path}, {label}: {:?}", rig.phase());
+                    assert_eq!(stops(&rig), 0, "{path}, {label}");
+                    let sent = modes(&rig).len();
+                    run_unchecked(&mut rig, at, at + 20_000, Feed::Heard);
+                    assert!(
+                        modes(&rig).len() > sent,
+                        "{path}, {label}: the next mint re-attaches"
+                    );
+                } else {
+                    assert!(
+                        rig.phase().is_terminal(),
+                        "{path}, {label}: {:?}",
+                        rig.phase()
+                    );
+                    run_unchecked(&mut rig, at, at + 30_000, Feed::Heard);
+                    assert_eq!(mints(&rig), before + 1, "{path}, {label}: no further mint");
+                }
+            }
+        }
     }
 }
