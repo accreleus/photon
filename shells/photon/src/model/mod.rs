@@ -674,6 +674,8 @@ pub struct AppModel {
     window_fullscreen: bool,
     /// Account > Stream quality's "Launch in full screen", kept on this Mac (U11).
     launch_fullscreen: bool,
+    /// Account > Stream quality's "Use relays over TCP", kept on this device.
+    tcp_relays: bool,
     /// What the launch did to the window's full screen (`model::window`).
     fullscreen_follow: window::FullscreenFollow,
     /// The press count (`Live::presses`) when a session left running was last rejoined with no
@@ -1101,6 +1103,7 @@ impl AppModel {
             loader_seed,
             window_fullscreen: false,
             launch_fullscreen: true,
+            tcp_relays: true,
             fullscreen_follow: window::FullscreenFollow::default(),
             rejoined_at_press: None,
             saved_window: None,
@@ -2459,6 +2462,10 @@ impl AppModel {
         runtime.dispatch(PlayerAction::SetPresentationContext(
             self.live.presentation.get(),
         ));
+        // As is the person's choice of relays; core starts from the default, on.
+        if !self.tcp_relays {
+            runtime.dispatch(PlayerAction::SetTcpRelays(false));
+        }
         if let Some(tap) = self.live.bench.borrow().clone() {
             runtime.dispatch(PlayerAction::SetBenchTap(Some(tap)));
         }

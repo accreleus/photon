@@ -1821,6 +1821,10 @@ pub enum PlayerAction {
     /// `display_refresh_hz`, and a `client.visibility_changed` trace event when `hidden` changes
     /// during a session. Send it on every change, in any state.
     SetPresentationContext(PresentationContext),
+    /// The person's "Use relays over TCP" setting (on by default). Off, the native engine leaves
+    /// such relays out from the next session on; the shell keeps the choice and sends it to every
+    /// player it makes. [`crate::relay`] owns what it means.
+    SetTcpRelays(bool),
     /// Bench mode ([`crate::bench`]): the engine reads the bench app's marker out of every
     /// decoded frame into this tap (`None`: off). The player keeps the tap's clock offset current
     /// and posts each closed window as a `bench.window` trace event. The shell reads the tap's
@@ -1889,6 +1893,7 @@ impl PlayerAction {
             | PlayerAction::ReportHealth { .. }
             | PlayerAction::ObserveRoundTrip { .. }
             | PlayerAction::SetPresentationContext(_)
+            | PlayerAction::SetTcpRelays(_)
             | PlayerAction::SetBenchTap(_)
             | PlayerAction::FocusLost
             | PlayerAction::DismissProblem
@@ -2720,6 +2725,9 @@ pub struct MediaSession {
     /// nothing. The engine negotiates, parses and decodes nothing outside it, on either
     /// transport and for every offer of the session.
     pub advertised_codecs: crate::advertised_codecs::AdvertisedCodecs,
+    /// The person turned "Use relays over TCP" off ([`PlayerAction::SetTcpRelays`]): this session
+    /// uses relays over UDP only, whatever the server names.
+    pub udp_relays_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3297,6 +3305,8 @@ pub struct Player {
     trace_started_at_ms: Option<u64>,
     /// Where the video is shown, as the shell last said ([`PlayerAction::SetPresentationContext`]).
     presentation: PresentationContext,
+    /// "Use relays over TCP" is off ([`PlayerAction::SetTcpRelays`]).
+    udp_relays_only: bool,
     /// Bench mode's meter, when it is on ([`PlayerAction::SetBenchTap`]).
     bench: Option<crate::bench::BenchTap>,
     /// The app a `SwapApp` is moving to; cleared when the engine confirms continuity.
@@ -3563,6 +3573,7 @@ impl Player {
             trace_detector: crate::trace_events::TraceDetector::default(),
             trace_started_at_ms: None,
             presentation: PresentationContext::default(),
+            udp_relays_only: false,
             bench: None,
             swapping_to: None,
             swap_announced: false,
@@ -4035,6 +4046,7 @@ impl Player {
                 telemetry,
             } => self.report_health(observed_at_unix_ms, inputs, telemetry),
             PlayerAction::SetPresentationContext(context) => self.set_presentation_context(context),
+            PlayerAction::SetTcpRelays(on) => self.udp_relays_only = !on,
             PlayerAction::SetBenchTap(tap) => self.set_bench_tap(tap),
             PlayerAction::ObserveRoundTrip { round_trip_ms } => {
                 // Rejected at the boundary, not deep in the aggregator. A NaN is never equal to
@@ -8250,6 +8262,7 @@ impl Player {
                 advertised_codecs: crate::advertised_codecs::AdvertisedCodecs::from_report(
                     self.decodable,
                 ),
+                udp_relays_only: self.udp_relays_only,
             })
         };
         let outcome = lock(&self.media).execute(command);

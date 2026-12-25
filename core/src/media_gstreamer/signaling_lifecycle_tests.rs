@@ -208,6 +208,7 @@ fn candidate_offering(
             reattach: false,
             webtransport: None,
             advertised_codecs,
+            udp_relays_only: false,
         }))
         .unwrap();
     candidate

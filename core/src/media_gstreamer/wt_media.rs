@@ -1291,6 +1291,7 @@ mod tests {
             reattach: false,
             webtransport: Some(coords),
             advertised_codecs: Default::default(),
+            udp_relays_only: false,
         }
     }
 

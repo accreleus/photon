@@ -137,6 +137,7 @@ fn this_macs_preferences_round_trip_and_garbage_reads_as_the_defaults() {
         text_size: account::TextSize::Largest,
         swap_ab: true,
         launch_fullscreen: false,
+        tcp_relays: false,
         window: Some(crate::model::window::SavedWindow {
             x: 200.0,
             y: 80.0,
@@ -158,6 +159,7 @@ fn this_macs_preferences_round_trip_and_garbage_reads_as_the_defaults() {
     // A file from before U11: launch in full screen is on, no window kept.
     let old = LocalPrefs::decode(b"theme=light\nswap_ab=false\n");
     assert!(old.launch_fullscreen);
+    assert!(old.tcp_relays, "on until turned off");
     assert_eq!(old.window, None);
     assert_eq!(LocalPrefs::decode(b"\xff\xfe"), LocalPrefs::default());
     assert_eq!(
@@ -308,6 +310,7 @@ fn page_for(ui: &AccountUi, state: &PlayerState) -> account::Account {
         hud_notice: None,
         swap_ab: false,
         launch_fullscreen: true,
+        tcp_relays: Some(true),
         form: crate::device::Form::Mac,
         couch: false,
         home_couch: true,
@@ -408,6 +411,7 @@ fn the_rename_placeholder_names_this_kind_of_device() {
             hud_notice: None,
             swap_ab: false,
             launch_fullscreen: true,
+            tcp_relays: Some(true),
             form,
             couch: false,
             home_couch: true,
@@ -960,7 +964,7 @@ fn a_save_at_finish_is_not_overwritten_by_an_older_queued_one() {
 #[test]
 fn the_theme_and_the_ab_swap_are_kept_on_this_mac() {
     let store = Store::new();
-    let (mut rig, _runtime) = account_rig(&store);
+    let (mut rig, runtime) = account_rig(&store);
     let prefs = crate::model::fixture::MemoryList::default();
     rig.model.set_preferences_store(Box::new(prefs.clone()));
     assert_eq!(rig.model.theme_choice(), ThemeChoice::Dark);
@@ -990,6 +994,34 @@ fn the_theme_and_the_ab_swap_are_kept_on_this_mac() {
     assert!(rig.model.activate(account::STREAMING_FULLSCREEN).is_err());
     rig.model.toggle_launch_fullscreen();
     assert!(!rig.model.launch_fullscreen());
+    // "Use relays over TCP" (#292) is on every form that connects itself: on until turned off,
+    // kept on the device, and told to core at once.
+    let told = || {
+        runtime
+            .dispatched
+            .borrow()
+            .iter()
+            .filter(|action| action.starts_with("SetTcpRelays"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let shown = |rig: &Rig| {
+        account_of(rig)
+            .card
+            .blocks
+            .iter()
+            .find_map(|block| match block {
+                Block::Switch { switch, .. } if switch.id == account::STREAMING_TCP_RELAYS => {
+                    Some(switch.on)
+                }
+                _ => None,
+            })
+    };
+    assert_eq!(shown(&rig), Some(true));
+    assert!(told().is_empty(), "core starts from the default");
+    rig.model.activate(account::STREAMING_TCP_RELAYS).unwrap();
+    assert_eq!(shown(&rig), Some(false));
+    assert_eq!(told(), ["SetTcpRelays(false)"]);
     rig.model.flush_local_prefs();
     let kept = LocalPrefs::decode(
         &quasar_client_core::storage::ListStore::read(&prefs)
@@ -1003,6 +1035,7 @@ fn the_theme_and_the_ab_swap_are_kept_on_this_mac() {
             text_size: account::TextSize::Largest,
             swap_ab: true,
             launch_fullscreen: false,
+            tcp_relays: false,
             window: None,
             audio_output: None,
             touch: Default::default(),
@@ -1525,6 +1558,7 @@ fn desktop_settings_and_macos_words_stay_on_the_desktop() {
             hud_notice: None,
             swap_ab: false,
             launch_fullscreen: true,
+            tcp_relays: Some(true),
             form,
             couch: false,
             home_couch: true,

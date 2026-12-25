@@ -10749,6 +10749,25 @@ fn an_attach_carries_the_codecs_the_report_claimed() {
     assert_eq!(attached(None), AdvertisedCodecs::protocol_floor());
 }
 
+/// "Use relays over TCP" is on until the shell says otherwise, and every attach carries it.
+#[test]
+fn an_attach_carries_the_relay_setting() {
+    for (told, udp_only) in [(None, false), (Some(true), false), (Some(false), true)] {
+        let mut rig = Rig::signed_in(running_control());
+        if let Some(on) = told {
+            rig.player.dispatch(PlayerAction::SetTcpRelays(on));
+        }
+        rig.launch();
+        rig.tick(100);
+        let log = rig.media.log.lock().unwrap();
+        let carried = log.commands.iter().find_map(|command| match command {
+            CandidateCommand::Attach(session) => Some(session.udp_relays_only),
+            _ => None,
+        });
+        assert_eq!(carried, Some(udp_only), "{told:?}");
+    }
+}
+
 /// The state's connection details follow the engine for the video peer, note a session that
 /// ended for want of a connection, and start afresh with the next launch.
 #[test]
