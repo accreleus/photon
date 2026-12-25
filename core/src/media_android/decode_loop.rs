@@ -17,7 +17,10 @@
 //!   [`DecodeLoop::opened`] in the same locked section that puts the codec's input side in;
 //!   `Close` takes the input side out before the codec is stopped, and is answered with
 //!   [`DecodeLoop::closed`] once the codec is deleted and a lease that is not current any more is
-//!   dropped. After `End` it lets go of everything, then calls [`DecodeLoop::let_go`].
+//!   dropped. After `End` it lets go of everything, then calls [`DecodeLoop::let_go`]. With a codec
+//!   open it must step again within [`OPEN_LIMIT`], whatever it does in between (an output, a frame
+//!   released, a wait for a lock or a log): a thread blocked for longer is reported as
+//!   [`Outcome::CodecStuck`], and the session is over even if it then goes on.
 //! - **The engine's statistics tick** (each second) calls [`DecodeLoop::overdue`], since a codec
 //!   thread that hangs inside the NDK cannot say so itself, and [`DecodeLoop::asked`] when it asks
 //!   for a keyframe of its own accord.
@@ -47,14 +50,26 @@
 //! arrives), and after [`PICTURE_LIMIT`] with no frame at all the session ends as
 //! [`Outcome::NoPicture`].
 //!
-//! **That limit never overtakes the connection's own recovery.** `telemetry::VideoWatch` restarts
-//! ICE when units arrive undecoded for about 6 s, or when nothing is heard for 15 s; before the
-//! first frame the engine does at 12 s; policy's watch (#213) reconnects at 20 s. All of those come
-//! before 25 s, and while one is in flight ([`Facts::recovering`]) the clock stands still; when it
-//! is over the clock starts again, so what it repaired has the whole time to show a picture. This
-//! does not go on for ever: the ICE ladder has three attempts, which come back only after 30 s
-//! without an outage, and policy has two rungs. What is left for the limit is what no other watch
-//! sees: a path that answers, a static screen, and no picture.
+//! **That limit comes after the connection's own recovery.** `telemetry::VideoWatch` restarts ICE
+//! when units arrive undecoded for about 6 s, or when nothing is heard for 15 s; before the first
+//! frame the engine does at 12 s; policy's watch (#213) reconnects at 20 s. All of those begin
+//! before 25 s, and while one is in flight ([`Facts::recovering`]) the clock stands still. It goes
+//! on from where it stood: only a shown picture sets it back, so recoveries that come again and
+//! again cannot put the end off for ever. A path repaired at 20 s has 5 s left, with a keyframe
+//! asked for every half second. Policy's second step, new peer connections 20 s later, is not
+//! waited for: the outcome lets the engine rebuild sooner.
+//!
+//! **A decoder that goes mute** is told from a static screen by what goes in, not by the time that
+//! passes. Every decoder may keep a few frames until more units come, so a screen that stands still
+//! for an hour with one frame kept is healthy: nothing is fed, and nothing is counted. Only units
+//! for the open codec count, and the time between them, since its last frame. More than
+//! [`MAX_KEPT`] units, which no stream lets a decoder keep, over [`MUTE_LIMIT`] is
+//! [`Outcome::CodecFailed`], at the start as in mid-stream, whether the codec took them or had no
+//! room. While a picture is owed, the keyframes `step` asks for are such units: two a second, so
+//! even a decoder that keeps [`MAX_KEPT`] frames shows one in time. This clock runs on through a
+//! recovery, for units that arrive prove the path. 10 s is after `VideoWatch`'s first ICE restart,
+//! which cannot help here and does no harm, and before the 12, 15 and 20 s above and the end of the
+//! ICE ladder (three restarts 5 s apart: 21 s at the earliest), which would blame the connection.
 //!
 //! **Parked** ([`Phase::Parked`]) and **opening** ([`Phase::Opening`]) are no stalls, so
 //! `VideoWatch` skips its keyframe rung in both. Both have ends of their own, before its ICE
@@ -81,7 +96,8 @@ pub(crate) const HELD_UNITS: usize = 3;
 /// How long units are held for a codec that is not open yet, and again until it has caught up.
 pub(crate) const HOLD_TIME: Duration = Duration::from_millis(500);
 
-/// The most bytes held for a codec that is not open yet, but for a keyframe alone.
+/// The most bytes held for a codec that is not open yet, behind the first unit: that one, the
+/// keyframe, is held whatever its size.
 pub(crate) const HOLD_BYTES: usize = 8 * 1024 * 1024;
 
 /// The least time between two keyframe requests.
@@ -93,6 +109,13 @@ pub(crate) const PARKED_LIMIT: Duration = Duration::from_secs(5);
 /// How long a picture may be owed on a visible surface with no frame coming out. After every
 /// recovery the connection has (the module docs).
 pub(crate) const PICTURE_LIMIT: Duration = Duration::from_secs(25);
+
+/// How long units may go to the open codec with no frame coming out: the decoder's fault, and told
+/// before the connection's recoveries run out (the module docs).
+pub(crate) const MUTE_LIMIT: Duration = Duration::from_secs(10);
+
+/// The most frames a decoder may keep back: H.264 and H.265 both bound its picture buffer at 16.
+pub(crate) const MAX_KEPT: u32 = 16;
 
 /// How long a codec may take to open, or the codec thread between two steps while it is open.
 pub(crate) const OPEN_LIMIT: Duration = Duration::from_secs(3);
@@ -108,6 +131,7 @@ pub(crate) const MAX_GAP: Duration = Duration::from_secs(1);
 const _: () = assert!(
     MAX_GAP.as_millis() < CLOSE_LIMIT.as_millis()
         && MAX_GAP.as_millis() < OPEN_LIMIT.as_millis()
+        && MAX_GAP.as_millis() < MUTE_LIMIT.as_millis()
         && MAX_GAP.as_millis() < PARKED_LIMIT.as_millis()
         && MAX_GAP.as_millis() < PICTURE_LIMIT.as_millis()
 );
@@ -207,10 +231,10 @@ pub(crate) enum Outcome {
     Stopped,
     /// The window was visible for [`PARKED_LIMIT`] with no surface to show the video on.
     NoSurface,
-    /// The codec failed [`MAX_FAILURES`] times; the last error.
+    /// The codec failed [`MAX_FAILURES`] times (the last error), or went mute.
     CodecFailed(String),
-    /// A picture was owed for [`PICTURE_LIMIT`]. `keyframe_came`: and the decoder made nothing of
-    /// it.
+    /// A picture was owed for [`PICTURE_LIMIT`]. `keyframe_came`: the host did its part, and the
+    /// decoder made nothing of it or did not even take it.
     NoPicture { keyframe_came: bool },
     /// The codec hangs in its own code, and keeps this surface.
     CodecStuck { on: SurfaceId, opening: bool },
@@ -227,7 +251,7 @@ impl Display for Outcome {
             Outcome::NoPicture {
                 keyframe_came: true,
             } => f.write_str("the video decoder gives no picture"),
-            Outcome::CodecFailed(error) => write!(f, "the video decoder keeps failing: {error}"),
+            Outcome::CodecFailed(error) => write!(f, "the video decoder failed: {error}"),
             Outcome::CodecStuck { opening: true, .. } => {
                 f.write_str("the video decoder does not start")
             }
@@ -359,6 +383,8 @@ pub(crate) struct DecodeLoop {
     state: State,
     /// The surface as of the last step.
     surface: Option<SurfaceId>,
+    /// Likewise.
+    visible: bool,
     /// At the newest sync point.
     format: Option<StreamFormat>,
     awaiting_key: bool,
@@ -375,8 +401,13 @@ pub(crate) struct DecodeLoop {
     owed: bool,
     /// That keyframe's timestamp and when the codec got it.
     owed_from: Option<(i64, Instant)>,
+    /// A keyframe arrived for the codec, or for the one on its way, since the picture is owed.
+    keyframe_came: bool,
     /// Runs while a picture is owed and could be shown, since the last frame.
     starved: Clock,
+    /// Units for the open codec since its last frame, and the time between them.
+    unanswered: u32,
+    mute: Clock,
     /// A unit has arrived: there is video to show.
     heard: bool,
     /// How the session ends, once its codec is closed.
@@ -399,6 +430,7 @@ impl DecodeLoop {
         DecodeLoop {
             state: State::NoCodec,
             surface: None,
+            visible: false,
             format: None,
             awaiting_key: true,
             skip_leading: false,
@@ -408,7 +440,10 @@ impl DecodeLoop {
             asked_at: None,
             owed: true,
             owed_from: None,
+            keyframe_came: false,
             starved: Clock::default(),
+            unanswered: 0,
+            mute: Clock::default(),
             heard: false,
             ending: None,
             parked: Clock::default(),
@@ -498,6 +533,12 @@ impl DecodeLoop {
             }
             Picture::Leading | Picture::Other => {}
         }
+        self.keyframe_came |= key && self.owed;
+        // Without a codec this counts for nothing: opening one starts it anew.
+        if self.visible {
+            self.unanswered = self.unanswered.saturating_add(1);
+            self.mute.look(now, true);
+        }
         if let Some(input) = input.filter(|_| self.feeds()) {
             self.pump(input, now);
             if self.held.is_empty() && self.feeds() {
@@ -539,8 +580,8 @@ impl DecodeLoop {
         if self.feeds() && !self.backlog {
             return self.held.len() < HELD_UNITS;
         }
-        let held: usize = self.held.iter().map(|unit| unit.data.len()).sum();
-        now.saturating_duration_since(since) < HOLD_TIME && held + bytes <= HOLD_BYTES
+        let behind: usize = self.held.iter().skip(1).map(|unit| unit.data.len()).sum();
+        now.saturating_duration_since(since) < HOLD_TIME && behind + bytes <= HOLD_BYTES
     }
 
     /// The codec has this unit. The first one it gets while a picture is owed is a sync point.
@@ -639,6 +680,7 @@ impl DecodeLoop {
     /// What to do next, now that the thread sees `facts`.
     pub(crate) fn step(&mut self, facts: Facts, now: Instant) -> Action {
         self.surface = facts.surface;
+        self.visible = facts.visible;
         let surface_gone = match &self.state {
             State::Running { on, .. } => facts.surface != Some(*on),
             _ => facts.surface.is_none(),
@@ -665,7 +707,7 @@ impl DecodeLoop {
             Why::Failed
         } else if !self.feeds() {
             Why::NewFormat
-        } else if let Some(outcome) = self.starves(facts, now) {
+        } else if let Some(outcome) = self.goes_mute().or_else(|| self.starves(facts, now)) {
             self.ending = Some(outcome);
             Why::Ending
         } else {
@@ -686,15 +728,17 @@ impl DecodeLoop {
         Action::Close(why)
     }
 
+    /// The end of a session whose decoder is fed and gives nothing.
+    fn goes_mute(&self) -> Option<Outcome> {
+        (self.unanswered > MAX_KEPT && self.mute.spent >= MUTE_LIMIT)
+            .then(|| Outcome::CodecFailed("no picture comes out of it".to_owned()))
+    }
+
     /// The end of a session that could show a picture, and gets none.
     fn starves(&mut self, facts: Facts, now: Instant) -> Option<Outcome> {
-        if facts.recovering {
-            self.starved = Clock::default();
-            return None;
-        }
-        let runs = self.owed && self.heard && facts.visible;
+        let runs = self.owed && self.heard && facts.visible && !facts.recovering;
         (self.starved.look(now, runs) >= PICTURE_LIMIT).then_some(Outcome::NoPicture {
-            keyframe_came: !self.awaiting_key,
+            keyframe_came: self.keyframe_came,
         })
     }
 
@@ -737,6 +781,8 @@ impl DecodeLoop {
         self.reopen_at = None;
         self.picture = None;
         self.owe();
+        self.keyframe_came = !self.held.is_empty();
+        self.hears_codec();
         self.state = State::Opening {
             on,
             format: format.clone(),
@@ -788,6 +834,12 @@ impl DecodeLoop {
         }
     }
 
+    /// The codec is new, or gave out a frame: nothing it was fed counts against it.
+    fn hears_codec(&mut self) {
+        self.unanswered = 0;
+        self.mute = Clock::default();
+    }
+
     /// What to do with what the codec gave out.
     pub(crate) fn output(&mut self, output: Output, now: Instant) -> Show {
         match output {
@@ -801,8 +853,10 @@ impl DecodeLoop {
                         self.failures = 0;
                     }
                     self.starved = Clock::default();
+                    self.hears_codec();
                     if self.owed_from.is_some_and(|(from, _)| pts_us >= from) {
                         self.owed = false;
+                        self.keyframe_came = false;
                     }
                 }
                 Show::Frame {
