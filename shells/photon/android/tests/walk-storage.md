@@ -112,6 +112,17 @@ another way, which `KeystoreVault.create` no longer accepts.
 | 3.1 | `adb shell am force-stop $P`, then `ad open $P` | Home, signed in, with nothing asked | screenshot; keep recording |
 | 3.2 | The log since then | `opening saved server https://127.0.0.1:47443`; no "can no longer be opened"; no new `PhotonKeystore` line | the lines |
 
+While the app is signed in, the system's Back. In 3.3 to 3.5 press it **right after a tap**, with no arrow
+key or Tab in between: a tap can leave no control focused, or one that is no longer drawn. It is the
+system's Back (`ad help` names the press), never a Back button that the app draws.
+
+| # | Do | Expect | Record |
+|---|---|---|---|
+| 3.3 | From Home: tap Library, tap a game, Back, Back. Then tap the avatar, Account settings, Back | the library, Home, and Home again: one page for each press, and the app stays | keep recording |
+| 3.4 | Open the search from the library, Back. The same with the account menu, with Change on a game's page, and with a picker in Account (Streaming, default profile) | what was opened closes, and the page behind it stays | any that differs |
+| 3.5 | Restart as in 3.1. Tap Library, then tap Home, Back | the library: Home has a page to go back to, as on tvOS | screenshot |
+| 3.6 | Back, to Home; Back once more; then `ad open $P` without `--relaunch` | the app leaves the screen only at the last press, and comes back on Home, signed in | screenshot |
+
 ### 4. The key is deleted
 
 | # | Do | Expect | Record |
