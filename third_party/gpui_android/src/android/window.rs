@@ -194,13 +194,13 @@ fn load_set_frame_rate_with_change_strategy() -> Option<SetFrameRateWithChangeSt
 /// Request 120 Hz refresh rate from the native window when the platform exposes the API.
 ///
 /// The NDK entry points are resolved with `dlsym` so this library still loads
-/// on pre-API-30/31 devices where the symbols do not exist.
+/// on pre-API-30/31 devices where the symbols do not exist; whether they are
+/// there is the only version check needed.
 fn request_high_frame_rate(window: &NativeWindow) {
-    let api_level = unsafe { ndk_sys::android_get_device_api_level() };
     let native_window = window.ptr().as_ptr();
 
-    let status = if api_level >= 31 {
-        load_set_frame_rate_with_change_strategy().map(|set_frame_rate| unsafe {
+    let status = if let Some(set_frame_rate) = load_set_frame_rate_with_change_strategy() {
+        Some(unsafe {
             set_frame_rate(
                 native_window,
                 HIGH_FRAME_RATE,
@@ -208,7 +208,7 @@ fn request_high_frame_rate(window: &NativeWindow) {
                 ONLY_IF_SEAMLESS,
             )
         })
-    } else if api_level >= 30 {
+    } else {
         load_set_frame_rate().map(|set_frame_rate| unsafe {
             set_frame_rate(
                 native_window,
@@ -216,14 +216,12 @@ fn request_high_frame_rate(window: &NativeWindow) {
                 DEFAULT_FRAME_RATE_COMPATIBILITY,
             )
         })
-    } else {
-        None
     };
 
     match status {
         Some(0) => log::info!("Requested 120 Hz frame rate"),
         Some(status) => log::warn!("ANativeWindow_setFrameRate* failed with status {status}"),
-        None => log::debug!("Skipping high frame rate request on API {api_level}"),
+        None => log::debug!("Skipping high frame rate request: this Android has no such call"),
     }
 }
 
