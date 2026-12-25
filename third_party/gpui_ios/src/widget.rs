@@ -232,14 +232,14 @@ mod tests {
 
     #[test]
     fn widget_snapshot_writes_image_and_timeline() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = std::env::temp_dir().join("gpui-widget-snapshot");
         let request = WidgetSnapshotRequest {
             id: "now playing".to_string(),
             kind: WidgetSnapshotKind::Widget,
             width_px: 320,
             height_px: 160,
             scale: 2,
-            app_group_dir: tmp.path().to_path_buf(),
+            app_group_dir: tmp,
             timeline: vec![WidgetTimelineEntry {
                 date_unix_seconds: 1,
                 title: "Track".to_string(),
@@ -262,14 +262,14 @@ mod tests {
 
     #[test]
     fn widget_timeline_escapes_json_strings() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = std::env::temp_dir().join("gpui-widget-timeline");
         let request = WidgetSnapshotRequest {
             id: "now\nplaying".to_string(),
             kind: WidgetSnapshotKind::LiveActivity,
             width_px: 320,
             height_px: 160,
             scale: 2,
-            app_group_dir: tmp.path().to_path_buf(),
+            app_group_dir: tmp,
             timeline: vec![WidgetTimelineEntry {
                 date_unix_seconds: 1,
                 title: "A \"quoted\" track\u{007f}".to_string(),
