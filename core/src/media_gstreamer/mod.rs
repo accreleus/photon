@@ -3531,7 +3531,32 @@ pub(crate) mod tests {
             },
             CandidateEvent::Reattached,
             CandidateEvent::SwapContinuous,
+            CandidateEvent::IcePathObserved {
+                peer: PeerConnection::Video,
+                path: crate::relay::IcePath::Direct,
+            },
         ]
+    }
+
+    /// The path a replaced run was on is not the replacement's: neither what it had queued when
+    /// the rebuild came, nor what a late statistics reply says after it.
+    #[test]
+    fn a_replaced_run_s_path_never_reaches_policy() {
+        let on = |path| CandidateEvent::IcePathObserved {
+            peer: PeerConnection::Video,
+            path,
+        };
+        let paths = |output: &Arc<Mutex<CandidateOutput>>| {
+            let mut events = output.lock().unwrap().events.clone();
+            events.retain(|event| matches!(event, CandidateEvent::IcePathObserved { .. }));
+            events
+        };
+        let (old, output) = observer_fixture();
+        old.telemetry.event(on(crate::relay::IcePath::HostRelay));
+        assert_eq!(paths(&output).len(), 1, "a run that is up reports its path");
+        old.telemetry.retire();
+        old.telemetry.event(on(crate::relay::IcePath::Direct));
+        assert_eq!(paths(&output), Vec::new());
     }
 
     fn progress_in(output: &Arc<Mutex<CandidateOutput>>) -> Vec<CandidateEvent> {

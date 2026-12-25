@@ -10968,6 +10968,131 @@ fn a_dropped_session_is_unconnected_only_after_an_answer() {
     }
 }
 
+/// A re-attach on peers that never dropped is answered and plays on its frames, with no word of a
+/// connection. The session is connected then, whichever of the frames, a `FirstFrame` and the
+/// answer comes first, and a later end is not for want of one.
+#[test]
+fn a_reattach_that_plays_on_frames_is_connected() {
+    for order in ["answer, frames", "answer, first frame", "frames, answer"] {
+        let mut rig = Rig::signed_in(running_control());
+        rig.play();
+        rig.media.emit([CandidateEvent::Disconnected]);
+        rig.tick(1_000);
+        rig.tick(5_000);
+        assert_eq!(rig.media.log.lock().unwrap().reattach_modes().len(), 1);
+        assert_ne!(rig.phase(), PlaybackPhase::Playing, "{order}");
+        // The engine kept the peer connections, so their frames are evidence.
+        rig.media.emit([CandidateEvent::AttachServed {
+            new_peer_connections: false,
+        }]);
+        let mut now = 5_000;
+        for step in order.split(", ") {
+            now += 100;
+            match step {
+                "answer" => {
+                    rig.media.emit([CandidateEvent::SdpObserved {
+                        peer: PeerConnection::Video,
+                        role: SdpRole::ClientAnswer,
+                        signature: video_signature("H264"),
+                    }]);
+                    rig.tick(now);
+                }
+                "first frame" => {
+                    rig.media.emit([CandidateEvent::FirstFrame]);
+                    rig.tick(now);
+                }
+                _ => {
+                    // As long as policy wants to see them flow.
+                    for _ in 0..50 {
+                        rig.media.emit_metrics([metric(
+                            MetricName::FramesDecoded,
+                            MeasurementSource::CandidateInternal,
+                            now,
+                            1.0,
+                        )]);
+                        rig.tick(now);
+                        if rig.phase() == PlaybackPhase::Playing {
+                            break;
+                        }
+                        now += 100;
+                    }
+                }
+            }
+            if step != "answer" {
+                assert_eq!(rig.phase(), PlaybackPhase::Playing, "{order}: {step}");
+            }
+        }
+        rig.media.emit([CandidateEvent::Failed {
+            message: "the socket closed".into(),
+            kind: FailureKind::Transport,
+        }]);
+        rig.tick(now + 100);
+        assert!(rig.phase().is_terminal(), "{order}");
+        assert!(!rig.player.state().connection.failed, "{order}");
+    }
+}
+
+/// An answer that comes while the session plays on frames settles nothing for the next attach: when
+/// those peers are lost, and the re-attach is answered and never connects, the session ended for
+/// want of a connection.
+#[test]
+fn a_session_that_played_on_frames_and_lost_its_peers_is_unconnected() {
+    let answered = || {
+        [CandidateEvent::SdpObserved {
+            peer: PeerConnection::Video,
+            role: SdpRole::ClientAnswer,
+            signature: video_signature("H264"),
+        }]
+    };
+    let reattaches = |rig: &Rig| rig.media.log.lock().unwrap().reattach_modes().len();
+    let mut rig = Rig::signed_in(running_control());
+    rig.play();
+    rig.media.emit([CandidateEvent::Disconnected]);
+    rig.tick(1_000);
+    rig.tick(5_000);
+    assert_eq!(reattaches(&rig), 1);
+    // The engine kept the peer connections, so their frames are evidence.
+    rig.media.emit([CandidateEvent::AttachServed {
+        new_peer_connections: false,
+    }]);
+    let mut now = 5_000;
+    while rig.phase() != PlaybackPhase::Playing && now < 10_000 {
+        now += 100;
+        rig.media.emit_metrics([metric(
+            MetricName::FramesDecoded,
+            MeasurementSource::CandidateInternal,
+            now,
+            1.0,
+        )]);
+        rig.tick(now);
+    }
+    assert_eq!(rig.phase(), PlaybackPhase::Playing, "on frames alone");
+    rig.media.emit(answered());
+    now += 100;
+    rig.tick(now);
+
+    rig.media.emit([CandidateEvent::RecoveryExhausted {
+        peer: PeerConnection::Video,
+        attempts: 3,
+    }]);
+    while reattaches(&rig) < 2 && now < 40_000 {
+        now += 500;
+        rig.tick(now);
+    }
+    assert_eq!(reattaches(&rig), 2, "attached again");
+    rig.media.emit(answered());
+    now += 100;
+    rig.tick(now);
+    assert_ne!(rig.phase(), PlaybackPhase::Playing);
+    rig.media.emit([CandidateEvent::Failed {
+        message: "ICE failed".into(),
+        kind: FailureKind::Transport,
+    }]);
+    rig.tick(now + 100);
+    assert!(rig.phase().is_terminal(), "{:?}", rig.phase());
+    assert!(rig.player.state().connection.failed);
+}
+
 /// A rejoin that was answered and never connected is unconnected too, and its card carries the
 /// note.
 #[test]
@@ -11176,9 +11301,9 @@ fn an_undecodable_codec_keeps_its_launch_failure() {
     );
 }
 
-/// What the engine says after an attach has ended changes nothing, while either half of that is
-/// still outstanding: the engine's stop, once the session is over, and the session's, once the
-/// engine is stopped.
+/// What the engine says of an attach that has ended changes nothing, while either half of that
+/// still stands: an engine that did not stop, under a session that is over, or a session still
+/// winding down, whose engine is stopped.
 #[test]
 fn a_late_failure_changes_nothing_while_the_other_half_is_outstanding() {
     // The session has failed; the engine refused its first stop and is still up.
@@ -11196,27 +11321,23 @@ fn a_late_failure_changes_nothing_while_the_other_half_is_outstanding() {
         .expect("a launch failure");
     assert_eq!(failure.failure_kind, Some(FailureKind::OfferRefused));
 
-    // The engine is stopped; the session waits for its release.
-    let mut control = running_control();
-    control.stop_failures = 1;
-    let mut rig = Rig::signed_in(control);
+    // The host ended the session: the engine is stopped, and the session waits for its record's
+    // end reason. The pipeline's own end comes in the same batch, and is not why it ended.
+    let mut rig = Rig::signed_in(running_control());
     rig.play();
-    rig.player.dispatch(PlayerAction::Stop);
-    assert!(!rig.phase().is_terminal(), "{:?}", rig.phase());
-    let before = (rig.phase(), rig.player.state().problem.clone());
-    rig.media.emit([CandidateEvent::Failed {
-        message: "a late end of the pipeline".into(),
-        kind: FailureKind::Pipeline,
-    }]);
-    rig.tick(2_001);
-    let problem = rig.player.state().problem.clone();
-    assert!(
-        !problem
-            .as_ref()
-            .is_some_and(|problem| problem.message.contains("a late end")),
-        "{before:?} became {problem:?}"
-    );
-    assert_ne!(rig.phase(), PlaybackPhase::Failed);
+    rig.media.emit([
+        CandidateEvent::CloseObserved { code: 1000 },
+        CandidateEvent::Failed {
+            message: "a late end of the pipeline".into(),
+            kind: FailureKind::Pipeline,
+        },
+    ]);
+    rig.tick(2_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Stopping);
+    assert_eq!(rig.player.state().problem, None);
+    rig.tick(5_000);
+    assert_eq!(rig.phase(), PlaybackPhase::Stopped);
+    assert_eq!(rig.player.state().problem, None);
 }
 
 /// An offer that could not be read names no codec, so its card promises no other codec.
