@@ -839,6 +839,21 @@ fn a_keyframe_whose_picture_came_or_that_was_given_up_leaves_the_rest_to_the_hos
     rig.lost_then().delta();
     rig.frame_of(between);
     host(rig);
+    // It waited for room while an older picture came out, which paid all that was owed or came
+    // when nothing was.
+    for owed in [true, false] {
+        let mut rig = Rig::playing();
+        if !owed {
+            rig.frame();
+        }
+        rig.codec.as_mut().unwrap().free = 0;
+        assert_eq!(rig.key(), Fed::Held);
+        rig.frame_of(1);
+        rig.codec.as_mut().unwrap().free = 9;
+        assert_eq!(rig.pump(), 1);
+        rig.lost_then().delta();
+        host(rig);
+    }
     // Held for a codec that opens too slowly, or lost its successor meanwhile.
     for slow in [true, false] {
         let mut rig = Rig::new();
@@ -1103,6 +1118,31 @@ fn a_burst_is_no_time_and_an_unseen_decoder_is_not_judged() {
 }
 
 #[test]
+fn an_answer_to_an_open_nobody_asked_for_changes_nothing() {
+    for result in [Ok(()), Err("busy".to_owned())] {
+        let mut rig = Rig::playing();
+        for _ in 0..16 {
+            rig.delta();
+        }
+        rig.step();
+        assert_eq!(rig.seconds(9), WAIT_ASK);
+        rig.video.opened(result, rig.now);
+        assert_eq!(rig.video.phase(), Phase::Decoding);
+        rig.after(1_000);
+        rig.close(Why::Ending);
+        assert_eq!(rig.step(), mute());
+    }
+    // Nor does it clear the decoder of a keyframe it has.
+    let mut rig = Rig::playing();
+    rig.step();
+    assert_eq!(rig.seconds(24), WAIT_ASK);
+    rig.video.opened(Ok(()), rig.now);
+    rig.after(1_000);
+    rig.close(Why::Ending);
+    assert_eq!(rig.step(), Action::End(Some(NO_FRAME)));
+}
+
+#[test]
 fn a_new_codec_is_not_blamed_for_the_last_one() {
     let mut rig = Rig::playing();
     rig.frame();
@@ -1152,94 +1192,189 @@ enum Fault {
     Full,
 }
 
-/// A host at `rate` units a second that answers each request with its next unit, a decoder that
-/// keeps `keeps` frames, and a codec thread that steps every 20 ms. The first codec takes `open` ms
-/// to open. From 20 s to 50 s the window is hidden if `hides`. `fault` begins at `from` ms.
+/// When a host answers a request for a keyframe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answers {
+    AtOnce,
+    /// After this many ms.
+    Late(u64),
+    Never,
+}
+
+/// A host at `rate` units a second, a decoder that keeps `keeps` frames, and a codec thread that
+/// steps every 20 ms. Each codec takes `open` ms to open. What else happens:
+///
+/// - `hides`: the window is hidden from 20 s to 50 s;
+/// - `recovers`: the connection recovers for 5 s in every 10 s;
+/// - `moves`: another surface at 12 s;
+/// - `refuses`: from 5 s on the decoder has no room for 4 s in every 8 s;
+/// - `fault`, from `from` ms on.
 #[derive(Debug, Clone, Copy)]
 struct Session {
     rate: f64,
     keeps: usize,
     open: u64,
+    answers: Answers,
     hides: bool,
+    recovers: bool,
+    moves: bool,
+    refuses: bool,
     fault: Fault,
     from: u64,
 }
 
+/// How a session's decoding ended.
+#[derive(Debug)]
+struct GivenUp {
+    /// ms since the start.
+    at: u64,
+    outcome: Outcome,
+    /// Visible ms since the codec took more than any may keep, or refused a unit: what may be held
+    /// against it.
+    against: u64,
+    /// Visible ms outside a recovery since a frame came out.
+    black: u64,
+}
+
 impl Session {
-    /// When the loop gave the decoder up, in ms, within three minutes.
-    fn given_up(self) -> Option<u64> {
+    /// `None`: it still ran after two minutes.
+    fn run(self) -> Option<GivenUp> {
         let mut rig = Rig::new();
-        let (mut sent, mut given) = (0_u64, 0);
-        let mut asked = true;
+        let (mut sent, mut given, mut fed_at_frame) = (0_u64, 0, 0);
+        let (mut against, mut black, mut refusing) = (0, 0, false);
+        let mut answer_at = Some(0);
         let mut opens_at = None;
-        for at in (0..180_000).step_by(20) {
+        for at in (0..120_000).step_by(20) {
             rig.after(20);
-            rig.facts.visible = !(self.hides && (20_000..50_000).contains(&at));
+            let visible = !(self.hides && (20_000..50_000).contains(&at));
+            let recovering = self.recovers && at % 10_000 >= 5_000;
+            rig.facts.visible = visible;
+            rig.facts.recovering = recovering;
+            if self.moves && at == 12_000 {
+                rig.new_surface(2);
+            }
+            black += if visible && !recovering { 20 } else { 0 };
+            let mut asked = false;
             // A request is answered between two units too.
             let due = (at as f64 * self.rate / 1_000.0) as u64 >= sent;
-            if due || asked {
+            let key = answer_at.is_some_and(|answer| at >= answer);
+            if due || key {
                 sent += u64::from(due);
-                let key = std::mem::take(&mut asked);
+                answer_at = answer_at.filter(|_| !key);
                 let fed = if key { rig.key() } else { rig.delta() };
                 asked |= fed == DROP_ASK;
             }
-            if let Some(opens) = opens_at {
-                if at < opens {
-                    continue;
+            let mut ended = None;
+            if opens_at.is_none_or(|opens| at >= opens) {
+                if opens_at.take().is_some() {
+                    rig.free = usize::MAX;
+                    rig.opened();
+                    (given, fed_at_frame, against, refusing) = (0, 0, 0, false);
                 }
-                opens_at = None;
-                rig.free = usize::MAX;
-                rig.opened();
+                // The step comes before the output is looked at.
+                match rig.step() {
+                    Action::Wait { ask_keyframe } => asked |= ask_keyframe,
+                    Action::Open { .. } => opens_at = Some(at + self.open),
+                    Action::Close(Why::SurfaceGone) => rig.closed(),
+                    Action::Close(why) => {
+                        assert_eq!(why, Why::Ending, "{self:?}");
+                        rig.closed();
+                        ended = Some(rig.step());
+                    }
+                    end @ Action::End(_) => ended = Some(end),
+                }
             }
-            // The step comes before the output is looked at.
-            match rig.step() {
-                Action::Wait { ask_keyframe } => asked |= ask_keyframe,
-                Action::Open { .. } => {
-                    opens_at = Some(at + self.open);
-                    continue;
-                }
-                Action::Close(why) => {
-                    assert_eq!(why, Why::Ending, "{self:?}");
-                    rig.closed();
-                    assert_eq!(rig.step(), mute(), "{self:?}");
-                    return Some(at);
-                }
-                Action::End(outcome) => panic!("{self:?}: {outcome:?}"),
+            if let Some(end) = ended {
+                let Action::End(Some(outcome)) = end else {
+                    panic!("{self:?}: {end:?}");
+                };
+                return Some(GivenUp {
+                    at,
+                    outcome,
+                    against,
+                    black,
+                });
+            }
+            if asked && answer_at.is_none() {
+                answer_at = match self.answers {
+                    Answers::AtOnce => Some(at),
+                    Answers::Late(late) => Some(at + late),
+                    Answers::Never => None,
+                };
             }
             if rig.codec.is_none() {
                 continue;
             }
             let faulty = self.fault != Fault::None && at >= self.from;
-            if faulty && self.fault == Fault::Full {
-                rig.codec.as_mut().unwrap().free = 0;
+            let busy = self.refuses && at >= 5_000 && at % 8_000 < 4_000;
+            let full = busy || (faulty && self.fault == Fault::Full);
+            rig.codec.as_mut().unwrap().free = if full { 0 } else { usize::MAX };
+            if rig.pump() > 0 {
+                (refusing, against) = (false, 0);
             }
-            rig.pump();
+            refusing |= full && !rig.video.held.is_empty();
             while !faulty && rig.fed().len() - given > self.keeps {
                 let number = rig.fed()[given];
                 rig.frame_of(number);
                 given += 1;
+                fed_at_frame = rig.fed().len();
+                (black, against, refusing) = (0, 0, false);
             }
+            let overfull = rig.fed().len() - fed_at_frame > 16;
+            against += if visible && (overfull || refusing) {
+                20
+            } else {
+                0
+            };
         }
         None
     }
 }
 
 const RATES: [f64; 9] = [0.5, 1.0, 1.6, 1.7, 2.0, 5.0, 15.0, 30.0, 60.0];
+const ANSWERS: [Answers; 3] = [Answers::AtOnce, Answers::Late(1_500), Answers::Never];
 
-#[test]
-fn a_healthy_decoder_is_never_given_up() {
-    for keeps in 0..=16 {
-        for rate in RATES {
-            for (open, hides) in [(20, false), (450, true), (2_900, true)] {
-                let show = Session {
+/// Everything that may happen to a healthy decoder.
+fn circumstances(rate: f64, keeps: usize) -> Vec<Session> {
+    let mut all = Vec::new();
+    for answers in ANSWERS {
+        for (open, hides) in [(20, false), (450, true), (2_900, true)] {
+            for bits in 0..8 {
+                all.push(Session {
                     rate,
                     keeps,
                     open,
+                    answers,
                     hides,
+                    recovers: bits & 1 != 0,
+                    moves: bits & 2 != 0,
+                    refuses: bits & 4 != 0,
                     fault: Fault::None,
                     from: 0,
+                });
+            }
+        }
+    }
+    all
+}
+
+#[test]
+fn a_healthy_decoder_is_never_given_up() {
+    let mut turn = 0;
+    for keeps in 0..=16 {
+        for rate in RATES {
+            // All of it at the corners, and a different part of it everywhere else.
+            let corner = [0, 16].contains(&keeps) && [0.5, 1.6, 60.0].contains(&rate);
+            turn += 1;
+            let sessions = circumstances(rate, keeps).into_iter().enumerate();
+            for (_, session) in sessions.filter(|(i, _)| corner || i % 24 == turn % 24) {
+                let Some(end) = session.run() else {
+                    continue;
                 };
-                assert_eq!(show.given_up(), None, "{show:?}");
+                // Only a host that leaves requests open can end it, by a window black for 25 s.
+                assert_ne!(session.answers, Answers::AtOnce, "{session:?}: {end:?}");
+                let no_picture = matches!(end.outcome, Outcome::NoPicture { .. });
+                assert!(no_picture && end.black >= 24_900, "{session:?}: {end:?}");
             }
         }
     }
@@ -1247,31 +1382,61 @@ fn a_healthy_decoder_is_never_given_up() {
 
 #[test]
 fn a_dead_decoder_is_always_given_up_in_time() {
-    for rate in RATES {
-        for fault in [Fault::Mute, Fault::Full] {
-            for (from, open, hides) in [
-                (0, 20, false),
-                (0, 2_900, false),
-                (5_000, 20, false),
-                (15_000, 450, true),
-                (30_000, 20, true),
-            ] {
-                let show = Session {
-                    rate,
-                    keeps: 1,
-                    open,
-                    hides,
-                    fault,
-                    from,
+    for session in RATES.into_iter().flat_map(|rate| circumstances(rate, 1)) {
+        if session.refuses {
+            continue;
+        }
+        for (fault, from) in [
+            (Fault::Mute, 0),
+            (Fault::Mute, 15_000),
+            (Fault::Full, 5_000),
+            (Fault::Full, 30_000),
+        ] {
+            let session = Session {
+                fault,
+                from,
+                ..session
+            };
+            let end = session.run().unwrap_or_else(|| panic!("{session:?}"));
+            // From the fault, or from the codec that opened after it.
+            let begins = if session.moves {
+                from.max(12_000)
+            } else {
+                from
+            };
+            // The time for 17 units and for one more to find no room; 1 s for the rounds between.
+            let units = (18_000.0 / session.rate) as u64;
+            let hidden = if session.hides { 30_000 } else { 0 };
+            // A new codec begins with a keyframe it has to ask for.
+            let answer = match session.answers {
+                Answers::Late(late) => late,
+                Answers::AtOnce | Answers::Never => 0,
+            };
+            let bound = begins + session.open + answer + units + hidden + 1_000;
+            if Action::End(Some(end.outcome.clone())) == mute() {
+                // The last refusal is up to one request old, and of the time between two of them
+                // no more than a second counts.
+                let limit = match (fault, session.answers) {
+                    (Fault::Full, Answers::AtOnce) => 10_700,
+                    (Fault::Full, _) => 25_000,
+                    _ => 10_100,
                 };
-                let at = show.given_up().unwrap_or_else(|| panic!("{show:?}"));
-                // The time for 17 units and 10 s, and for one more unit to find no room; 1 s for
-                // the rounds in between.
-                let units = (18_000.0 / rate) as u64;
-                let hidden = if hides { 30_000 } else { 0 };
-                let bound = from + open + units + 10_000 + 1_000 + hidden;
-                assert!(at <= bound, "{show:?}: {at} ms, not {bound}");
-                assert!(at >= from + 10_000, "{show:?}: {at} ms");
+                assert!(
+                    (9_900..=limit).contains(&end.against),
+                    "{session:?}: {end:?}"
+                );
+                assert!(end.at <= bound + limit, "{session:?}: {end:?}");
+            } else {
+                // The host was slow or silent, or the second codec had to begin again.
+                let slow = session.answers != Answers::AtOnce || session.moves;
+                assert!(slow, "{session:?}: {end:?}");
+                let no_picture = matches!(end.outcome, Outcome::NoPicture { .. });
+                assert!(no_picture && end.black >= 24_900, "{session:?}: {end:?}");
+                let recoveries = if session.recovers { 30_000 } else { 0 };
+                assert!(
+                    end.at <= bound + 25_000 + recoveries,
+                    "{session:?}: {end:?}"
+                );
             }
         }
     }

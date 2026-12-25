@@ -75,11 +75,21 @@
 //!
 //! So a dead decoder ends the session 10 s after its 17th unit: 10.3 s at 60 units a second. At the
 //! start, or after a loss, a static screen sends only the keyframes `step` asks for, two a second,
-//! and it takes 18.5 s. In mid-stream at one unit in two seconds it takes 44 s, with the last
-//! picture still there. These clocks run on through a recovery, for units that arrive prove the
-//! path. The engine's ICE restarts that come first (at 4 s and 12 s, or `VideoWatch`'s from 6 s on)
-//! cannot help here and do no harm; the end of `VideoWatch`'s ladder, three restarts 5 s apart and
-//! so 21 s at the earliest, would blame the connection.
+//! and it takes 18.5 s from the codec's opening. In mid-stream at one unit in two seconds it takes
+//! 44 s, with the last picture still there. These clocks run on through a recovery, for units that
+//! arrive prove the path. What else would end or repair such a session, and would blame the
+//! connection:
+//!
+//! - After the first frame, `VideoWatch` asks for an ICE restart 6 s into the stall and every 5 s
+//!   from there. Three attempts are the budget, so its ladder ends after 21 s if each completes at
+//!   once, and later if not.
+//! - Before the first frame, the engine asks for one 4 s after signaling opened
+//!   (`STARTUP_VIDEO_RESTART_AFTER`), and at 12, 24 and 36 s
+//!   (`CandidateConfig::first_frame_timeout`). The ladder ends at 36 s if each completes at once,
+//!   and at 43 s if none does (8 s for each attempt, 5 s and 10 s of back-off).
+//! - Policy gives the first frame 20 s from the connection (`LaunchPolicy::decode`). That is the
+//!   close one: on a static screen, a dead decoder that was also slow to open is reported by policy
+//!   first, as a launch without a picture.
 //!
 //! **Parked** ([`Phase::Parked`]) and **opening** ([`Phase::Opening`]) are no stalls, so
 //! `VideoWatch` skips its keyframe rung in both. Both have ends of their own, before its ICE
@@ -179,8 +189,10 @@ pub(crate) struct SurfaceId {
 pub(crate) struct Facts {
     /// The surface leased, while it is current.
     pub(crate) surface: Option<SurfaceId>,
-    /// The window is on the screen and the picture belongs in it. False for a session that has
-    /// nowhere to show (the harness).
+    /// The window is on the screen, the picture belongs in it, and the system takes frames from the
+    /// surface. It must be false whenever nothing does: the output then fills up, a healthy codec
+    /// gives no frame and soon has no room for a unit, and that would count against it. False too
+    /// for a session that has nowhere to show (the harness).
     pub(crate) visible: bool,
     /// The engine is repairing the connection: an ICE restart is in flight, or the signaling
     /// socket is being replaced.
@@ -821,29 +833,31 @@ impl DecodeLoop {
 
     /// [`Action::Open`] is done, or failed with an error.
     pub(crate) fn opened(&mut self, result: Result<(), String>, now: Instant) {
+        let (on, format) = match std::mem::replace(&mut self.state, State::NoCodec) {
+            State::Opening { on, format, .. } => (on, format),
+            // Given up on already: `step` answers `End`.
+            state => {
+                self.state = state;
+                return;
+            }
+        };
         // What the last codec got, or what was given up while this one opened, is not for it.
         self.keyframe_came = self.holds_key();
         self.hears_codec();
-        self.state = match (std::mem::replace(&mut self.state, State::NoCodec), result) {
-            (State::Opening { on, format, .. }, Ok(())) => {
-                if self.held_since.is_some() {
-                    self.held_since = Some(now);
-                    self.backlog = true;
-                }
-                State::Running {
-                    on,
-                    format,
-                    since: now,
-                    clock: Clock::started(now),
-                }
-            }
+        if let Err(error) = result {
             // What is held waits for the next codec.
-            (State::Opening { on, .. }, Err(error)) => {
-                self.fault = Some((on, error));
-                State::NoCodec
-            }
-            // Given up on already: `step` answers `End`.
-            (state, _) => state,
+            self.fault = Some((on, error));
+            return;
+        }
+        if self.held_since.is_some() {
+            self.held_since = Some(now);
+            self.backlog = true;
+        }
+        self.state = State::Running {
+            on,
+            format,
+            since: now,
+            clock: Clock::started(now),
         };
     }
 
@@ -890,13 +904,13 @@ impl DecodeLoop {
                     }
                     self.starved = Clock::default();
                     self.hears_codec();
-                    // Unless it has a later keyframe, or is about to get one, it did its part with
-                    // all the host sent.
                     let later = self.owed_from.is_some_and(|(from, _)| pts_us < from);
-                    self.keyframe_came = later || self.holds_key();
                     if self.owed_from.is_some() && !later {
                         self.owed = false;
                     }
+                    // Unless a picture is still owed, from a keyframe the codec has or is about to
+                    // get, it did its part with all the host sent.
+                    self.keyframe_came = self.owed && (later || self.holds_key());
                 }
                 Show::Frame {
                     index,
