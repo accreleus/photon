@@ -1337,6 +1337,18 @@ mod tests {
         })
     }
 
+    /// Policy's `Playing` stall clock and its frame deadline are backstops behind this engine's
+    /// own silence rung: this engine speaks first (its `RecoveryAttempt` leaves `Playing` and
+    /// holds the deadline), so neither may be as short as the rung. Asked for sooner, restarts
+    /// ran during a drop libnice would have ridden out (see `VIDEO_SILENT_RESTART_AFTER`).
+    #[test]
+    fn policys_stall_bounds_are_longer_than_the_engines_silence_rung() {
+        use crate::player::stall_watch::{PLAYING_STALL_AFTER_MS, RECOVERY_FRAME_DEADLINE_MS};
+        let rung = u64::try_from(VIDEO_SILENT_RESTART_AFTER.as_millis()).unwrap();
+        assert!(PLAYING_STALL_AFTER_MS > rung);
+        assert!(RECOVERY_FRAME_DEADLINE_MS > rung);
+    }
+
     /// #49, review note on #50: a sender that ignores keyframe requests gets the next rung. After
     /// five seconds of unanswered requests the watch escalates to an ICE restart, and again five
     /// seconds later while the stall lasts; a decoded frame ends it.

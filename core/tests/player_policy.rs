@@ -16734,3 +16734,945 @@ mod reattach_backoff_frame_debt {
         assert_eq!(rig.phase(), PlaybackPhase::Playing);
     }
 }
+
+/// The stall clocks (#172, #159 items 2 and 3): `Playing` with the video peer unheard returns
+/// to `Reconnecting`; a session that left `Playing` and gets no frame is escalated through the
+/// re-attach ladder; and neither ever costs a healthy session showing a static picture.
+///
+/// The bounds are `player::stall_watch`'s (crate-private), restated here so a change to them is
+/// a deliberate change to these tests.
+mod stall_clocks {
+    use super::*;
+
+    /// `PLAYING_STALL_AFTER_MS`.
+    const STALL_MS: u64 = 20_000;
+    /// `RECOVERY_FRAME_DEADLINE_MS`.
+    const DEADLINE_MS: u64 = 20_000;
+    /// The session heartbeat (`SESSION_HEARTBEAT_INTERVAL`).
+    const BEAT_MS: u64 = 500;
+
+    /// What the engine reports on each heartbeat of a [`run`].
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Feed {
+        /// Nothing: no frame, and the video peer unheard.
+        Silent,
+        /// The video peer heard and no frame: a static picture.
+        Heard,
+        /// Frames (and so the peer heard).
+        Frames,
+    }
+
+    fn sample(rig: &Rig, name: MetricName, at: u64) {
+        rig.media
+            .emit_metrics([metric(name, MeasurementSource::CandidateInternal, at, 1.0)]);
+    }
+
+    fn feed(rig: &Rig, what: Feed, at: u64) {
+        match what {
+            Feed::Silent => {}
+            Feed::Heard => sample(rig, MetricName::VideoPeerHeard, at),
+            Feed::Frames => {
+                sample(rig, MetricName::FramesDecoded, at);
+                sample(rig, MetricName::VideoPeerHeard, at);
+            }
+        }
+    }
+
+    fn invariants(rig: &Rig, at: u64) {
+        let violations = rig.player.check_invariants();
+        assert!(violations.is_empty(), "t={at}: {violations:?}");
+    }
+
+    /// One heartbeat at `at` with `what` reported, checking the invariants.
+    fn beat(rig: &mut Rig, at: u64, what: Feed) {
+        feed(rig, what, at);
+        rig.tick(at);
+        invariants(rig, at);
+    }
+
+    /// Heartbeats every `step` ms from `from` (exclusive) to `to` (inclusive).
+    fn run_every(rig: &mut Rig, step: u64, from: u64, to: u64, what: Feed) {
+        let mut at = from + step;
+        while at <= to {
+            beat(rig, at, what);
+            at += step;
+        }
+    }
+
+    fn run(rig: &mut Rig, from: u64, to: u64, what: Feed) {
+        run_every(rig, BEAT_MS, from, to, what);
+    }
+
+    /// Heartbeats from `from` until `done`, at most to `cap`: the time it came true at.
+    fn run_until(
+        rig: &mut Rig,
+        from: u64,
+        cap: u64,
+        what: Feed,
+        done: impl Fn(&Rig) -> bool,
+    ) -> u64 {
+        let mut at = from;
+        while at < cap {
+            at += BEAT_MS;
+            beat(rig, at, what);
+            if done(rig) {
+                return at;
+            }
+        }
+        panic!(
+            "not reached by t={cap}: phase {:?}, modes {:?}",
+            rig.phase(),
+            modes(rig)
+        );
+    }
+
+    fn modes(rig: &Rig) -> Vec<ReattachMode> {
+        rig.media.log.lock().unwrap().reattach_modes()
+    }
+
+    fn restarts(rig: &Rig) -> usize {
+        rig.media
+            .log
+            .lock()
+            .unwrap()
+            .count(|command| matches!(command, CandidateCommand::RestartIce(_)))
+    }
+
+    fn video(event: fn(PeerConnection) -> CandidateEvent) -> CandidateEvent {
+        event(PeerConnection::Video)
+    }
+
+    fn interrupted(peer: PeerConnection) -> CandidateEvent {
+        CandidateEvent::Interrupted { peer }
+    }
+
+    fn attempt(peer: PeerConnection) -> CandidateEvent {
+        CandidateEvent::RecoveryAttempt { peer, attempt: 1 }
+    }
+
+    fn recovered(peer: PeerConnection) -> CandidateEvent {
+        CandidateEvent::Recovered { peer }
+    }
+
+    fn connected(peer: PeerConnection) -> CandidateEvent {
+        CandidateEvent::PeerConnected { peer }
+    }
+
+    const DROPPED: CandidateEvent = CandidateEvent::CloseObserved { code: 1006 };
+
+    /// Playing at 1 s, on an engine that has reported its video peer heard (at 1.5 s).
+    fn playing() -> Rig {
+        let mut rig = Rig::signed_in(running_control());
+        rig.play();
+        beat(&mut rig, 1_500, Feed::Heard);
+        rig
+    }
+
+    fn problem_message(rig: &Rig) -> String {
+        rig.player
+            .state()
+            .problem
+            .as_ref()
+            .map(|problem| problem.message.clone())
+            .unwrap_or_default()
+    }
+
+    // --- rule 1: `Playing` is heard -------------------------------------------------
+
+    /// #172 item 2, the invariant: a `Playing` session whose video peer goes unheard returns to
+    /// `Reconnecting` at the bound, owing a frame. Nothing is asked of the engine, and the first
+    /// frame plays again.
+    #[test]
+    fn playing_with_the_video_peer_unheard_returns_to_reconnecting_at_the_bound() {
+        let mut rig = playing();
+        run(&mut rig, 1_500, 1_500 + STALL_MS - BEAT_MS, Feed::Silent);
+        assert_eq!(
+            rig.phase(),
+            PlaybackPhase::Playing,
+            "half a second short of the bound"
+        );
+        beat(&mut rig, 1_500 + STALL_MS, Feed::Silent);
+        assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+        assert_eq!(restarts(&rig), 0, "policy sends the engine no restart_ice");
+        assert_eq!(modes(&rig), vec![], "and no re-attach yet");
+
+        // `Recovered` is not what it waits for, nor a `Running` poll: a frame is.
+        rig.media.emit([video(recovered)]);
+        run(&mut rig, 1_500 + STALL_MS, 25_000, Feed::Heard);
+        assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+        beat(&mut rig, 25_500, Feed::Frames);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing);
+        assert_eq!(modes(&rig), vec![]);
+    }
+
+    /// The static picture: no frame for ten minutes, the input channel answering throughout.
+    /// It stays `Playing` and nothing is re-attached.
+    #[test]
+    fn a_static_picture_stays_playing_for_as_long_as_its_peer_is_heard() {
+        let mut rig = playing();
+        run(&mut rig, 1_500, 600_000, Feed::Heard);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing);
+        assert_eq!(modes(&rig), vec![]);
+        assert_eq!(restarts(&rig), 0);
+        assert!(rig.player.state().problem.is_none());
+    }
+
+    /// A pong every nineteen seconds is still a peer that answers.
+    #[test]
+    fn a_peer_heard_just_inside_the_bound_keeps_playing() {
+        let mut rig = playing();
+        let mut at = 1_500;
+        for _ in 0..10 {
+            run(&mut rig, at, at + STALL_MS - 2 * BEAT_MS, Feed::Silent);
+            at += STALL_MS - BEAT_MS;
+            beat(&mut rig, at, Feed::Heard);
+            assert_eq!(rig.phase(), PlaybackPhase::Playing, "t={at}");
+        }
+    }
+
+    /// An engine that reports frames but never `VideoPeerHeard` cannot tell a static picture
+    /// from a dead one, so the `Playing` clock stays off for it.
+    #[test]
+    fn an_engine_that_never_reports_the_peer_heard_is_not_timed_while_playing() {
+        let mut rig = Rig::signed_in(running_control());
+        rig.play();
+        sample(&rig, MetricName::FramesDecoded, 1_500);
+        sample(&rig, MetricName::InputRttMs, 1_500);
+        rig.tick(1_500);
+        run(&mut rig, 1_500, 300_000, Feed::Silent);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing);
+        assert_eq!(modes(&rig), vec![]);
+    }
+
+    /// A suspended process, a sleeping machine or a heartbeat blocked on the control plane: the
+    /// time policy did not observe is not charged to the stream. The clock starts over.
+    #[test]
+    fn time_the_heartbeat_did_not_observe_is_not_charged_to_the_stream() {
+        let mut rig = playing();
+        run(&mut rig, 1_500, 16_500, Feed::Silent);
+        // An hour passes between two heartbeats.
+        let resumed = 16_500 + 3_600_000;
+        beat(&mut rig, resumed, Feed::Silent);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing);
+        run(
+            &mut rig,
+            resumed,
+            resumed + STALL_MS - BEAT_MS,
+            Feed::Silent,
+        );
+        assert_eq!(
+            rig.phase(),
+            PlaybackPhase::Playing,
+            "a full bound after the resume, not the five seconds that were left"
+        );
+        beat(&mut rig, resumed + STALL_MS, Feed::Silent);
+        assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+    }
+
+    /// A picture the shell reports hidden is not watched; shown again, it gets a full bound.
+    #[test]
+    fn a_hidden_picture_is_not_watched_for_stalls() {
+        use quasar_client_core::player::PresentationContext;
+        let hide = |rig: &mut Rig, hidden: bool| {
+            rig.player
+                .dispatch(PlayerAction::SetPresentationContext(PresentationContext {
+                    hidden,
+                    display_refresh_hz: None,
+                }));
+        };
+        let mut rig = playing();
+        run(&mut rig, 1_500, 11_500, Feed::Silent);
+        hide(&mut rig, true);
+        run(&mut rig, 11_500, 120_000, Feed::Silent);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing);
+        hide(&mut rig, false);
+        run(&mut rig, 120_000, 120_000 + STALL_MS, Feed::Silent);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing);
+        beat(&mut rig, 120_500 + STALL_MS, Feed::Silent);
+        assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+    }
+
+    /// A socket lost after the stall is a re-attach that asks for the video: the stalled video
+    /// is not counted as kept.
+    #[test]
+    fn a_socket_drop_after_a_stall_asks_for_the_video_offer() {
+        let mut rig = playing();
+        run(&mut rig, 1_500, 1_500 + STALL_MS, Feed::Silent);
+        assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+        rig.media.emit([DROPPED]);
+        run(&mut rig, 21_500, 24_000, Feed::Silent);
+        assert_eq!(
+            modes(&rig),
+            vec![ReattachMode::RequestOffers {
+                video: true,
+                audio: false
+            }]
+        );
+        rig.media.emit([CandidateEvent::Reattached]);
+        beat(&mut rig, 24_500, Feed::Silent);
+        assert_ne!(rig.phase(), PlaybackPhase::Playing);
+        rig.media.emit([CandidateEvent::FirstFrame]);
+        beat(&mut rig, 25_000, Feed::Silent);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    }
+
+    // --- rule 2: a frame, or the ladder ---------------------------------------------
+
+    /// The whole ladder on a silent path: the stall, then a full drop, then new peer connections,
+    /// each a deadline apart. There it stops: the clocks end no session, however long the
+    /// silence lasts.
+    #[test]
+    fn a_stall_that_never_shows_a_frame_gets_both_recoveries_and_is_never_ended() {
+        let mut rig = playing();
+        let stalled = 1_500 + STALL_MS;
+        run(&mut rig, 1_500, stalled, Feed::Silent);
+        assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+
+        // The frame deadline counts from the heartbeat after the stall.
+        let first = stalled + BEAT_MS + DEADLINE_MS;
+        run(&mut rig, stalled, first - BEAT_MS, Feed::Silent);
+        assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+        assert_eq!(modes(&rig), vec![]);
+        beat(&mut rig, first, Feed::Silent);
+        assert_eq!(rig.phase(), PlaybackPhase::Reattaching);
+
+        let attached = run_until(&mut rig, first, first + 5_000, Feed::Silent, |rig| {
+            modes(rig).len() == 1
+        });
+        assert_eq!(modes(&rig), vec![ReattachMode::REQUEST_ALL]);
+
+        let rebuilt = run_until(
+            &mut rig,
+            attached,
+            attached + DEADLINE_MS + 5_000,
+            Feed::Silent,
+            |rig| modes(rig).len() == 2,
+        );
+        assert_eq!(
+            modes(&rig),
+            vec![ReattachMode::REQUEST_ALL, ReattachMode::Rebuild]
+        );
+        assert!(
+            rebuilt >= attached + DEADLINE_MS,
+            "a whole deadline after the re-attach: {attached} -> {rebuilt}"
+        );
+
+        // Ten more minutes of nothing at all.
+        run(&mut rig, rebuilt, rebuilt + 600_000, Feed::Silent);
+        assert!(rig.phase().is_live(), "{:?}", rig.phase());
+        assert_ne!(rig.phase(), PlaybackPhase::Playing);
+        assert_eq!(modes(&rig).len(), 2, "no third re-attach");
+        assert!(
+            rig.player.state().problem.is_none(),
+            "{}",
+            problem_message(&rig)
+        );
+
+        // The engine's own word still ends it the way it always did.
+        rig.media.emit([CandidateEvent::FirstFrame]);
+        beat(&mut rig, rebuilt + 600_500, Feed::Frames);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    }
+
+    /// #159 item 2: `Recovered` and then no frame does not stay `Reconnecting` for good. Here on
+    /// a path that is alive (the peer heard throughout, as on a static screen after an ICE
+    /// blip): it gets both recoveries, is never ended, and plays on the frame the re-attach
+    /// brings.
+    #[test]
+    fn a_frameless_recovery_on_a_heard_peer_is_escalated_and_never_ended() {
+        let mut rig = playing();
+        rig.media.emit([video(interrupted)]);
+        beat(&mut rig, 2_000, Feed::Heard);
+        rig.media.emit([video(recovered)]);
+        beat(&mut rig, 2_500, Feed::Heard);
+        assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+
+        run(&mut rig, 2_500, 2_000 + DEADLINE_MS, Feed::Heard);
+        assert_eq!(rig.phase(), PlaybackPhase::Reconnecting, "19.5 s on");
+        beat(&mut rig, 2_500 + DEADLINE_MS, Feed::Heard);
+        assert_eq!(rig.phase(), PlaybackPhase::Reattaching);
+
+        let rebuilt = run_until(&mut rig, 22_500, 60_000, Feed::Heard, |rig| {
+            modes(rig).len() == 2
+        });
+        assert_eq!(
+            modes(&rig),
+            vec![ReattachMode::REQUEST_ALL, ReattachMode::Rebuild]
+        );
+        // Ten more minutes with the peer heard and no frame: still waiting, never ended.
+        run(&mut rig, rebuilt, rebuilt + 600_000, Feed::Heard);
+        assert!(rig.phase().is_live(), "{:?}", rig.phase());
+        assert_ne!(rig.phase(), PlaybackPhase::Playing);
+        assert_eq!(modes(&rig).len(), 2, "both recoveries, once each");
+
+        rig.media.emit([CandidateEvent::FirstFrame]);
+        beat(&mut rig, rebuilt + 600_500, Feed::Heard);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    }
+
+    /// #159 item 2 on an engine with no ladder and no `VideoPeerHeard` (the fake engine): the
+    /// same two recoveries, and the session is not ended.
+    #[test]
+    fn a_frameless_recovery_on_an_engine_that_reports_nothing_is_escalated_and_never_ended() {
+        let mut rig = Rig::signed_in(running_control());
+        rig.play();
+        rig.media.emit([video(interrupted)]);
+        beat(&mut rig, 2_000, Feed::Silent);
+        rig.media.emit([video(recovered)]);
+        beat(&mut rig, 2_500, Feed::Silent);
+        let dropped = run_until(&mut rig, 2_500, 30_000, Feed::Silent, |rig| {
+            rig.phase() == PlaybackPhase::Reattaching
+        });
+        assert_eq!(dropped, 2_500 + DEADLINE_MS);
+        let rebuilt = run_until(&mut rig, dropped, 60_000, Feed::Silent, |rig| {
+            modes(rig).len() == 2
+        });
+        assert_eq!(
+            modes(&rig),
+            vec![ReattachMode::REQUEST_ALL, ReattachMode::Rebuild]
+        );
+        run(&mut rig, rebuilt, rebuilt + 300_000, Feed::Silent);
+        assert!(rig.phase().is_live(), "{:?}", rig.phase());
+        assert_eq!(modes(&rig).len(), 2);
+    }
+
+    /// The first rung is forgiven only by playing on a frame: a second frameless recovery later
+    /// in the session starts again from a full drop, not from the rebuild.
+    #[test]
+    fn playing_on_a_frame_forgives_the_rungs_already_climbed() {
+        let mut rig = playing();
+        for round in 0..2u64 {
+            let start = 2_000 + round * 100_000;
+            rig.media.emit([video(interrupted)]);
+            beat(&mut rig, start, Feed::Silent);
+            rig.media.emit([video(recovered)]);
+            beat(&mut rig, start + BEAT_MS, Feed::Silent);
+            let attached = run_until(&mut rig, start + BEAT_MS, start + 30_000, Feed::Silent, {
+                let want = round as usize + 1;
+                move |rig| modes(rig).len() == want
+            });
+            assert_eq!(
+                modes(&rig).last(),
+                Some(&ReattachMode::REQUEST_ALL),
+                "round {round}"
+            );
+            rig.media.emit([CandidateEvent::FirstFrame]);
+            beat(&mut rig, attached + BEAT_MS, Feed::Frames);
+            assert_eq!(rig.phase(), PlaybackPhase::Playing);
+            run(&mut rig, attached + BEAT_MS, start + 99_500, Feed::Frames);
+        }
+    }
+
+    /// While the engine reports a video recovery in flight, the time is its ladder's: policy
+    /// does not escalate over it. The deadline starts when the engine says it recovered.
+    #[test]
+    fn a_recovery_the_engine_has_in_flight_holds_the_frame_deadline() {
+        let mut rig = playing();
+        rig.media.emit([video(attempt)]);
+        beat(&mut rig, 2_000, Feed::Silent);
+        run(&mut rig, 2_000, 120_000, Feed::Silent);
+        assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+        assert_eq!(modes(&rig), vec![]);
+
+        rig.media.emit([video(recovered)]);
+        beat(&mut rig, 120_500, Feed::Silent);
+        run(&mut rig, 120_500, 120_000 + DEADLINE_MS, Feed::Silent);
+        assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+        beat(&mut rig, 120_500 + DEADLINE_MS, Feed::Silent);
+        assert_eq!(rig.phase(), PlaybackPhase::Reattaching);
+    }
+
+    /// The engine's own `RecoveryExhausted` still rebuilds at once, on its own trigger.
+    #[test]
+    fn the_engines_exhaustion_still_rebuilds_without_waiting_for_a_deadline() {
+        let mut rig = playing();
+        rig.media.emit([video(attempt)]);
+        beat(&mut rig, 2_000, Feed::Silent);
+        rig.media.emit([CandidateEvent::RecoveryExhausted {
+            peer: PeerConnection::Video,
+            attempts: 3,
+        }]);
+        beat(&mut rig, 2_500, Feed::Silent);
+        assert_eq!(rig.phase(), PlaybackPhase::Reattaching);
+        run(&mut rig, 2_500, 5_000, Feed::Silent);
+        assert_eq!(modes(&rig), vec![ReattachMode::Rebuild]);
+    }
+
+    /// A signaling-only re-attach keeps its video and waits for a socket, not a frame: on a
+    /// static screen it shows no frame for as long as the socket takes, and is left alone.
+    #[test]
+    fn a_signaling_only_reattach_of_a_static_picture_is_not_a_frame_wait() {
+        let mut rig = playing();
+        rig.media.emit([DROPPED]);
+        beat(&mut rig, 2_000, Feed::Heard);
+        run(&mut rig, 2_000, 90_000, Feed::Heard);
+        assert_eq!(modes(&rig), vec![ReattachMode::InPlace]);
+        assert_ne!(rig.phase(), PlaybackPhase::Playing);
+        rig.media.emit([CandidateEvent::Reattached]);
+        beat(&mut rig, 90_500, Feed::Heard);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing);
+        assert_eq!(modes(&rig), vec![ReattachMode::InPlace]);
+    }
+
+    /// A `takeover_rate_limited` window (amendment 42) lets no answer land for a minute: the
+    /// frame deadline is held while policy waits it out.
+    #[test]
+    fn a_takeover_rate_limit_wait_holds_the_frame_deadline() {
+        let mut rig = playing();
+        rig.media.emit([video(interrupted)]);
+        beat(&mut rig, 2_000, Feed::Silent);
+        rig.media.emit([video(recovered)]);
+        beat(&mut rig, 2_500, Feed::Silent);
+        rig.media.emit([CandidateEvent::SignalingError {
+            peer: PeerConnection::Video,
+            code: Some(SignalingErrorCode::TakeoverRateLimited),
+            message: "too many".into(),
+        }]);
+        beat(&mut rig, 3_000, Feed::Silent);
+        // 55 s of the 60 s window: no escalation.
+        run(&mut rig, 3_000, 58_000, Feed::Silent);
+        assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+        assert_eq!(modes(&rig), vec![]);
+    }
+
+    // --- #172: the window after the in-place attempt is sent ------------------------
+
+    /// Playing with frames, the socket dropped at 3 s, the in-place attempt sent, `Reattached`
+    /// not in yet. `what` is reported through the backoff and after; the time is 5 s.
+    fn in_place_attempt_sent(what: Feed) -> Rig {
+        let mut rig = playing();
+        run_every(&mut rig, 100, 1_500, 3_000, Feed::Frames);
+        rig.media.emit([DROPPED]);
+        beat(&mut rig, 3_000, what);
+        run_every(&mut rig, 100, 3_000, 5_000, what);
+        assert_eq!(modes(&rig), vec![ReattachMode::InPlace]);
+        assert_ne!(rig.phase(), PlaybackPhase::Playing);
+        rig
+    }
+
+    /// Emit `events` one heartbeat (100 ms) apart from 5 s, `what` reported with each.
+    fn one_per_beat(rig: &mut Rig, events: &[CandidateEvent], what: Feed) -> u64 {
+        let mut at = 5_000;
+        for event in events {
+            at += 100;
+            rig.media.emit([event.clone()]);
+            beat(rig, at, what);
+        }
+        at
+    }
+
+    /// Probes A and B (#172 item 1): video stops after the in-place attempt was sent, then
+    /// `Reattached`, then `Recovered`, frames flowing throughout. Stayed `Reconnecting` for good
+    /// (`media_attached && !media_ready`); now plays.
+    #[test]
+    fn probes_a_and_b_a_blip_before_reattached_with_frames_flowing_plays() {
+        for (probe, stop) in [("A", video(interrupted)), ("B", video(attempt))] {
+            // One event per heartbeat, and all three in one drain.
+            for together in [false, true] {
+                let mut rig = in_place_attempt_sent(Feed::Frames);
+                let events = [stop.clone(), CandidateEvent::Reattached, video(recovered)];
+                let at = if together {
+                    rig.media.emit(events);
+                    beat(&mut rig, 5_100, Feed::Frames);
+                    5_100
+                } else {
+                    one_per_beat(&mut rig, &events, Feed::Frames)
+                };
+                run_every(&mut rig, 100, at, at + 2_000, Feed::Frames);
+                assert_eq!(
+                    rig.phase(),
+                    PlaybackPhase::Playing,
+                    "probe {probe}, together={together}"
+                );
+                assert_eq!(modes(&rig), vec![ReattachMode::InPlace]);
+                // And nothing is left owed: the next drop is in place and plays on `Reattached`.
+                rig.media.emit([DROPPED]);
+                run_every(&mut rig, 100, at + 2_000, at + 6_000, Feed::Frames);
+                assert_eq!(modes(&rig), vec![ReattachMode::InPlace; 2]);
+                rig.media.emit([CandidateEvent::Reattached]);
+                beat(&mut rig, at + 6_100, Feed::Frames);
+                assert_eq!(rig.phase(), PlaybackPhase::Playing);
+            }
+        }
+    }
+
+    /// Probes C and D (#172 item 2): video stops after the in-place attempt was sent, then
+    /// `Recovered`, then `Reattached`, and no frame. Reached `Playing` with no frame; now waits
+    /// for one, and escalates at the deadline if none comes.
+    #[test]
+    fn probes_c_and_d_a_frameless_blip_before_reattached_does_not_play() {
+        for (probe, stop) in [("C", video(interrupted)), ("D", video(attempt))] {
+            for together in [false, true] {
+                let mut rig = in_place_attempt_sent(Feed::Silent);
+                let events = [stop.clone(), video(recovered), CandidateEvent::Reattached];
+                let at = if together {
+                    rig.media.emit(events);
+                    beat(&mut rig, 5_100, Feed::Silent);
+                    5_100
+                } else {
+                    one_per_beat(&mut rig, &events, Feed::Silent)
+                };
+                let case = format!("probe {probe}, together={together}");
+                assert_eq!(rig.phase(), PlaybackPhase::Reconnecting, "{case}");
+                run(&mut rig, at, at + 10_000, Feed::Silent);
+                assert_eq!(rig.phase(), PlaybackPhase::Reconnecting, "{case}");
+
+                if probe == "C" {
+                    // The frame it was waiting for.
+                    beat(&mut rig, at + 10_500, Feed::Frames);
+                    assert_eq!(rig.phase(), PlaybackPhase::Playing, "{case}");
+                } else {
+                    // None ever comes: the deadline, then a re-attach that asks for offers.
+                    run_until(&mut rig, at + 10_000, at + 30_000, Feed::Silent, |rig| {
+                        modes(rig).len() == 2
+                    });
+                    assert_eq!(
+                        modes(&rig),
+                        vec![ReattachMode::InPlace, ReattachMode::REQUEST_ALL],
+                        "{case}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The same with `PeerConnected` as the engine's word that ICE is back (no `Recovered`): it
+    /// ends the recovery in flight and proves no frame either.
+    #[test]
+    fn a_frameless_blip_ended_by_peer_connected_before_reattached_does_not_play() {
+        for stop in [video(interrupted), video(attempt)] {
+            let mut rig = in_place_attempt_sent(Feed::Silent);
+            let events = [stop, video(connected), CandidateEvent::Reattached];
+            let at = one_per_beat(&mut rig, &events, Feed::Silent);
+            assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+            run(&mut rig, at, at + 10_000, Feed::Heard);
+            assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+            beat(&mut rig, at + 10_500, Feed::Frames);
+            assert_eq!(rig.phase(), PlaybackPhase::Playing);
+        }
+    }
+
+    /// Frames that resume after a blip in that window settle the debt there and then, so the
+    /// video counts as kept: `Reattached` plays even though the picture has gone static since.
+    #[test]
+    fn frames_after_a_blip_before_reattached_settle_the_debt_for_a_static_picture() {
+        let mut rig = in_place_attempt_sent(Feed::Frames);
+        let at = one_per_beat(
+            &mut rig,
+            &[video(interrupted), video(connected)],
+            Feed::Silent,
+        );
+        beat(&mut rig, at + 100, Feed::Frames);
+        run_every(&mut rig, 100, at + 100, at + 1_000, Feed::Heard);
+        assert_ne!(
+            rig.phase(),
+            PlaybackPhase::Playing,
+            "the socket is not back"
+        );
+        rig.media.emit([CandidateEvent::Reattached]);
+        beat(&mut rig, at + 1_100, Feed::Heard);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing);
+        assert_eq!(modes(&rig), vec![ReattachMode::InPlace]);
+    }
+
+    /// The browser candidate holds `Reattached` back while its video ladder is recovering, so
+    /// `Recovered` is the last word policy gets for that attach. With frames flowing the session
+    /// plays; without, it waits for one.
+    #[test]
+    fn a_blip_before_reattached_plays_on_frames_when_reattached_never_comes() {
+        let mut rig = in_place_attempt_sent(Feed::Frames);
+        let at = one_per_beat(&mut rig, &[video(attempt), video(recovered)], Feed::Frames);
+        run_every(&mut rig, 100, at, at + 1_000, Feed::Frames);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing);
+
+        let mut rig = in_place_attempt_sent(Feed::Silent);
+        let at = one_per_beat(&mut rig, &[video(attempt), video(recovered)], Feed::Silent);
+        run(&mut rig, at, at + 10_000, Feed::Silent);
+        assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+        rig.media.emit([CandidateEvent::FirstFrame]);
+        beat(&mut rig, at + 10_500, Feed::Silent);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    }
+
+    // --- #159 item 3: what clears the debt ------------------------------------------
+
+    /// `FirstFrame` pays the debt wherever it was set, and leaves nothing owed: after it a
+    /// socket drop re-attaches in place and plays on `Reattached` alone.
+    #[test]
+    fn first_frame_pays_the_debt_in_every_window_and_leaves_nothing_owed() {
+        #[derive(Clone, Copy, Debug)]
+        enum Window {
+            Reconnecting,
+            Backoff,
+            AttemptSent,
+            AfterReattached,
+        }
+        for window in [
+            Window::Reconnecting,
+            Window::Backoff,
+            Window::AttemptSent,
+            Window::AfterReattached,
+        ] {
+            let mut rig = playing();
+            let stop = [video(interrupted), video(recovered)];
+            let at = match window {
+                Window::Reconnecting => {
+                    rig.media.emit(stop);
+                    beat(&mut rig, 2_000, Feed::Silent);
+                    2_000
+                }
+                Window::Backoff => {
+                    rig.media.emit([DROPPED]);
+                    beat(&mut rig, 2_000, Feed::Silent);
+                    rig.media.emit(stop);
+                    beat(&mut rig, 2_100, Feed::Silent);
+                    // The attempt goes out asking for the video, and is answered.
+                    run(&mut rig, 2_100, 4_000, Feed::Silent);
+                    4_000
+                }
+                Window::AttemptSent | Window::AfterReattached => {
+                    rig.media.emit([DROPPED]);
+                    beat(&mut rig, 2_000, Feed::Silent);
+                    run(&mut rig, 2_000, 4_000, Feed::Silent);
+                    rig.media.emit(stop);
+                    beat(&mut rig, 4_100, Feed::Silent);
+                    if matches!(window, Window::AfterReattached) {
+                        rig.media.emit([CandidateEvent::Reattached]);
+                        beat(&mut rig, 4_200, Feed::Silent);
+                    }
+                    4_200
+                }
+            };
+            assert_ne!(rig.phase(), PlaybackPhase::Playing, "{window:?}");
+            rig.media.emit([CandidateEvent::FirstFrame]);
+            beat(&mut rig, at + 500, Feed::Silent);
+            assert_eq!(rig.phase(), PlaybackPhase::Playing, "{window:?}");
+
+            let before = modes(&rig).len();
+            rig.media.emit([DROPPED]);
+            run(&mut rig, at + 500, at + 20_000, Feed::Silent);
+            let after = modes(&rig);
+            assert_eq!(
+                after[before..],
+                [ReattachMode::InPlace],
+                "{window:?}: nothing owed after FirstFrame"
+            );
+            rig.media.emit([CandidateEvent::Reattached]);
+            beat(&mut rig, at + 20_500, Feed::Silent);
+            assert_eq!(rig.phase(), PlaybackPhase::Playing, "{window:?}");
+        }
+    }
+
+    /// The `Reattached`/`video_kept` clear: frames that resume in the backoff settle the debt,
+    /// so the attempt goes out in place and `Reattached` alone plays, with nothing left owed.
+    /// Without those frames the same `Reattached` does not play.
+    #[test]
+    fn reattached_counts_the_video_as_kept_only_once_frames_settled_the_debt() {
+        for frames_resume in [true, false] {
+            let mut rig = playing();
+            rig.media.emit([video(interrupted), video(recovered)]);
+            beat(&mut rig, 2_000, Feed::Silent);
+            assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+            rig.media.emit([DROPPED]);
+            beat(&mut rig, 2_100, Feed::Silent);
+            assert_eq!(rig.phase(), PlaybackPhase::Reattaching);
+            if frames_resume {
+                beat(&mut rig, 2_200, Feed::Frames);
+            }
+            run(&mut rig, 2_200, 5_000, Feed::Silent);
+            rig.media.emit([CandidateEvent::Reattached]);
+            beat(&mut rig, 5_500, Feed::Silent);
+            if frames_resume {
+                assert_eq!(modes(&rig), vec![ReattachMode::InPlace]);
+                assert_eq!(rig.phase(), PlaybackPhase::Playing);
+                // The gate is clear: a `Running` poll and a later in-place drop both play.
+                rig.media.emit([DROPPED]);
+                run(&mut rig, 5_500, 9_000, Feed::Silent);
+                assert_eq!(modes(&rig), vec![ReattachMode::InPlace; 2]);
+                rig.media.emit([CandidateEvent::Reattached]);
+                beat(&mut rig, 9_500, Feed::Silent);
+                assert_eq!(rig.phase(), PlaybackPhase::Playing);
+            } else {
+                assert_eq!(
+                    modes(&rig),
+                    vec![ReattachMode::RequestOffers {
+                        video: true,
+                        audio: false
+                    }]
+                );
+                assert_ne!(rig.phase(), PlaybackPhase::Playing);
+            }
+        }
+    }
+
+    // --- adversarial orderings ------------------------------------------------------
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Report {
+        /// Video stopped: `Interrupted`, or the engine's own `RecoveryAttempt`.
+        Stop,
+        Recovered,
+        Reattached,
+        PeerConnected,
+        /// The signaling socket closes 1006.
+        Drop,
+    }
+
+    /// Every order of the four engine reports in which the stop comes before `Recovered`.
+    fn orderings() -> Vec<Vec<Report>> {
+        let reports = [
+            Report::Stop,
+            Report::Recovered,
+            Report::Reattached,
+            Report::PeerConnected,
+        ];
+        let mut out = Vec::new();
+        for a in 0..4 {
+            for b in 0..4 {
+                for c in 0..4 {
+                    for d in 0..4 {
+                        let order = [a, b, c, d];
+                        let mut seen = [false; 4];
+                        order.iter().for_each(|index| seen[*index] = true);
+                        if seen != [true; 4] {
+                            continue;
+                        }
+                        let sequence: Vec<Report> = order.iter().map(|i| reports[*i]).collect();
+                        let position =
+                            |what| sequence.iter().position(|report| *report == what).unwrap();
+                        if position(Report::Stop) < position(Report::Recovered) {
+                            out.push(sequence);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Window {
+        /// Playing, nothing dropped.
+        Playing,
+        /// The socket just dropped: the reports land across the backoff and the attempt.
+        Backoff,
+        /// The in-place attempt is out, `Reattached` not in.
+        AttemptSent,
+    }
+
+    /// Answer every `Reattach` the engine has been sent and not yet answered, as a healthy
+    /// engine does: `Reattached`, and a `FirstFrame` when the video was asked for.
+    fn answer_reattaches(rig: &Rig, answered: &mut usize) {
+        let sent = modes(rig);
+        for mode in &sent[*answered..] {
+            rig.media.emit([CandidateEvent::Reattached]);
+            if mode.requests(PeerConnection::Video) || *mode == ReattachMode::Rebuild {
+                rig.media.emit([CandidateEvent::FirstFrame]);
+            }
+        }
+        *answered = sent.len();
+    }
+
+    /// `Interrupted`, `RecoveryAttempt`, `Recovered`, `Reattached` and `PeerConnected` in every
+    /// order, in each window, with a 1006 at every position and without, with frames flowing
+    /// and without. Two things hold in all of them:
+    ///
+    /// - **No frame, no `Playing`.** Once video has stopped, the session does not read
+    ///   `Playing` until a frame arrives, whatever the engine reports.
+    /// - **Frames flowing, not stranded.** With frames flowing and an engine that answers its
+    ///   re-attaches, the session plays again.
+    #[test]
+    fn every_order_of_stop_recovered_reattached_connected_and_1006() {
+        let mut cases = 0;
+        for window in [Window::Playing, Window::Backoff, Window::AttemptSent] {
+            for ladder in [false, true] {
+                for order in orderings() {
+                    for drop_at in std::iter::once(None).chain((0..=order.len()).map(Some)) {
+                        for frames in [false, true] {
+                            let mut sequence = order.clone();
+                            if let Some(index) = drop_at {
+                                sequence.insert(index, Report::Drop);
+                            }
+                            let case =
+                                format!("{window:?} ladder={ladder} frames={frames} {sequence:?}");
+                            ordering_case(window, ladder, &sequence, frames, &case);
+                            cases += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 3 * 2 * 12 * 6 * 2);
+    }
+
+    fn ordering_case(window: Window, ladder: bool, sequence: &[Report], frames: bool, case: &str) {
+        let what = if frames { Feed::Frames } else { Feed::Silent };
+        let mut rig = playing();
+        run_every(&mut rig, 100, 1_500, 3_000, Feed::Frames);
+        let mut at = 3_000;
+        match window {
+            Window::Playing => {}
+            Window::Backoff => {
+                rig.media.emit([DROPPED]);
+                beat(&mut rig, 3_100, what);
+                at = 3_100;
+            }
+            Window::AttemptSent => {
+                rig.media.emit([DROPPED]);
+                run_every(&mut rig, 100, 3_000, 4_000, what);
+                assert_eq!(modes(&rig), vec![ReattachMode::InPlace], "{case}");
+                at = 4_000;
+            }
+        }
+
+        let mut stopped = false;
+        for report in sequence {
+            at += 100;
+            rig.media.emit([match report {
+                Report::Stop if ladder => video(attempt),
+                Report::Stop => video(interrupted),
+                Report::Recovered => video(recovered),
+                Report::Reattached => CandidateEvent::Reattached,
+                Report::PeerConnected => video(connected),
+                Report::Drop => DROPPED,
+            }]);
+            stopped |= *report == Report::Stop;
+            beat(&mut rig, at, what);
+            if stopped && !frames {
+                assert_ne!(rig.phase(), PlaybackPhase::Playing, "{case} at {report:?}");
+            }
+        }
+
+        if !frames {
+            // Three more seconds, and the engine answering the re-attaches it was sent with
+            // `Reattached` alone: still no frame, still not `Playing`.
+            let mut answered = 0;
+            let until = at + 3_000;
+            while at < until {
+                at += 100;
+                let sent = modes(&rig).len();
+                if sent > answered {
+                    rig.media.emit([CandidateEvent::Reattached]);
+                    answered = sent;
+                }
+                beat(&mut rig, at, Feed::Silent);
+                assert_ne!(rig.phase(), PlaybackPhase::Playing, "{case} t={at}");
+            }
+        }
+
+        // A healthy engine from here: frames, and every re-attach answered.
+        let mut answered = modes(&rig).len();
+        if window != Window::Playing && answered > 0 && rig.phase() != PlaybackPhase::Playing {
+            // The attach in flight when the reports ended is answered too.
+            answered -= 1;
+        }
+        let until = at + 20_000;
+        while at < until {
+            at += 100;
+            answer_reattaches(&rig, &mut answered);
+            beat(&mut rig, at, Feed::Frames);
+        }
+        assert_eq!(rig.phase(), PlaybackPhase::Playing, "{case}: stranded");
+        assert!(rig.phase().is_live());
+    }
+}
