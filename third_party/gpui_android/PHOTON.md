@@ -76,6 +76,9 @@ written against the pinned `gpui`, not taken from a later toolkit commit.
      `setComposingRegion`, and `replaceText`, by which Android 14 and later replace a word with a
      picked suggestion and which did nothing before), in checked UTF-16. Composing and committed text
      take the place of the composing text. Deleting around a selection leaves the selection.
+   - *Queries.* Each takes one native call and answers from one moment: the text around the cursor
+     with its ranges, and a new connection with its own field's `EditorInfo`. An ended connection is
+     answered null.
    - *Order.* Every key sent through the connection is queued with the edits. The queue is delivered
      before each key, each touch and each frame, so Enter and a tap find the text typed before them.
      What follows a key waits for the frame that shows what the key did.
@@ -87,15 +90,26 @@ written against the pinned `gpui`, not taken from a later toolkit commit.
      given another connection; until that is open, what it types goes to the cursor and nothing goes
      by position.
 15. **Key events are not logged** (`src/android/jni.rs`).
-16. **Strings returned to Java** (`jni.rs`, `returned_string`) are made in the caller's local
-   frame. `with_env` pushes a frame of its own and frees what was made in it before the native method
-   returns, which `nativeAccessibilitySnapshot` did not allow for.
+16. **Strings to and from Java** (`jni.rs`). Those a native method returns are made in the caller's
+   local frame. `with_env` pushes a frame of its own and frees what was made in it before the native method
+   returns, which `nativeAccessibilitySnapshot` did not allow for. Those it is given are read through
+   the caller's environment, and `get_string` gives an empty string on an error, not jni's own text.
+17. **Keys and the key bindings** (`text_input::Key`, tested on any host; `src/android/keyboard.rs`,
+   `window.rs`). `prefer_character_input` was set for every key that has a character, Enter, Tab and
+   Backspace with their control characters included, so with a text field focused their bindings never
+   ran: Enter did not submit a form. It is set for a printable character only, without Ctrl, Alt or
+   Meta, and `key_char` follows the same rule, as on Linux and macOS. AltGr types its character and is
+   not reported as Alt. The space key is named `space`, as elsewhere, where buttons look for it. A key
+   without a name here is called after its character; it was dropped. An input method that commits a
+   lone line break for its Enter key, as AOSP's does in a field with no action, sends Enter.
 
 Not changed, and known: every motion event is a touch and every key is consumed, the volume keys
 included (ADR-0008, A2); the safe area comes from the activity's content rectangle, which needs
 Android 15's edge-to-edge opt-out (A3); Android 15 ships its system font as one variable file, of
 which only the regular weight is drawn, so semibold body text looks regular; the system's emoji font
-(COLR v1) is not drawn; `InputMethodManager.updateSelection` is not called.
+(COLR v1) is not drawn; `InputMethodManager.updateSelection` is not called;
+the characters of a hardware keyboard come from Android's virtual key map and not from the keyboard's
+own layout, so a German one types as an American one does (A2).
 
 ## Checking it
 
@@ -113,7 +127,7 @@ on an emulator, ten of them ignored (item 13).
 
 ## Upstream
 
-Items 2 to 16 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
+Items 2 to 17 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
 pushed there. The patch is the diff of this directory against `crates/gpui-android` at eb292cf,
 minus the manifest (item 1).
 
