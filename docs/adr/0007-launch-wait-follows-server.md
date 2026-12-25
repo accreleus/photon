@@ -411,21 +411,34 @@ names the other device. The prompt is shown either way.
 
 | Route | readable `2xx` | unreadable `2xx` | `403` | `404` | `409` | `429`, `5xx`, other | no status |
 |---|---|---|---|---|---|---|---|
-| `POST /v1/sessions` | `LaunchCreated`, for the `201` and for the `200` a repeat with the same key gets (amendment 120; no tokens) | `LaunchUnknown` | `LaunchFinal` (the contract makes it terminal here) | `LaunchFinal` | `home_in_use` whose holder is closing, or is a session this client has just seen end or left to the idle reap (its row reads `running` until the reap's `failed` report): `LaunchRetryable`; `idempotency_key_reused`: `LaunchFinal`, and P0.3 drops the Press; else `LaunchFinal` | per `launch_outcome` | request written: `LaunchUnknown`; else `LaunchNotSent` |
-| `GET /v1/sessions/{id}` | a `Record…` event | `Stateless` | `PollForbidden` | `Gone` | `Stateless` | `Stateless` | `Unanswered` |
-| signaling token | `MintToken` | `MintRetry` (the lost token is unused and expires) | `MintRetry`; M.2 ends on it | `Gone` | `MintNotReconnectable`, whatever the code | `MintRetry`, `503 agent_not_connected` included; M.2 retries a `429` and a `5xx` and ends on any other `4xx` | `Unanswered` |
-| transport token | `MintToken` | `MintRetry` | `MintRetry`; M.2 leaves WebTransport on it | `Gone` | `session_not_reconnectable`: `MintNotReconnectable`; `transport_unavailable`: `MintTransportUnavailable`; else `MintRetry` | `MintRetry` | `Unanswered` |
+| `POST /v1/sessions` | `LaunchCreated`, for the `201` and for the `200` a repeat with the same key gets (amendment 120; no tokens) | `LaunchUnknown` | `LaunchFinal` (the contract makes it terminal here) | `LaunchFinal` | `home_in_use` whose holder is closing, or is a session this client has just seen end or left to the idle reap (its row reads `running` until the reap's `failed` report), and `home_conflict` with `reason: teardown_pending` (amendment 124): `LaunchRetryable`; `idempotency_key_reused`: `LaunchFinal`, and P0.3 drops the Press; else `LaunchFinal` | `429`: `LaunchRetryable`; a `503` that `launch_outcome` knows: as it says, `LaunchRetryable` or `LaunchFinal`; any other `5xx`: `LaunchUnknown`; any other status: `LaunchFinal`; no code: a `5xx` is `LaunchUnknown`, the rest as with one | request written: `LaunchUnknown`; else `LaunchNotSent` |
+| `GET /v1/sessions/{id}` | a `Record…` event | `Stateless` | `PollForbidden`; no code: `Stateless` | `Gone`; no code: `Stateless` | `Stateless` | `Stateless` | `Unanswered` |
+| signaling token | `MintToken` | `MintRetry` (the lost token is unused and expires) | `MintRetry`; M.2 ends on it; no code: `MintRetry`, and M.2 retries it | `Gone`; no code: `MintRetry` | `MintNotReconnectable`, whatever the code; no code: `MintRetry` | `MintRetry`, `503 agent_not_connected` included; M.2 retries a `429`, a `5xx` and an error with no code, and ends on any other `4xx` | `Unanswered` |
+| transport token | `MintToken` | `MintRetry` | `MintRetry`; M.2 leaves WebTransport on it; no code: `MintRetry`, and M.2 retries it | `Gone`; no code: `MintRetry` | `session_not_reconnectable`: `MintNotReconnectable`; `transport_unavailable`: `MintTransportUnavailable`; any other: `MintRetry`; no code: `MintRetry` | `MintRetry` | `Unanswered` |
 | `GET /v1/sessions` (P2, K) | `Found` or `NotFound` | `DiscoveryFailed` | `DiscoveryFailed` | `DiscoveryFailed` | `DiscoveryFailed` | `DiscoveryFailed` | `DiscoveryFailed` |
 
-  On every route `401` is `Unauthorized` and `426` is `UpdateRequired`. A malformed
+  Amended in the review of slice 2 (lead ruling): **an error with no readable, non-empty
+  `error.code` is not the control plane's word about a session.** The contract puts a code in
+  every error body, so one without is somebody else's: a proxy's `404 page not found` while the
+  control plane restarts, a captive portal's page. Taken for `Gone`, one such poll would end a
+  live launch as "no longer exists", and Try again would make a second session or wait 150 s on
+  the first one's home. So `Gone`, `PollForbidden` and the signaling route's
+  `MintNotReconnectable` each need a code; which code it is stays open. Without one the answer is
+  contact and nothing more: `Stateless` on a read, and on a mint a `MintRetry` that M.2 retries,
+  as the unreadable answer it is, inside the mint wait's 150 s.
+
+  On every route `401` is `Unauthorized`. `426` is `UpdateRequired` with the code
+  `client_too_old`, or with no code, since that gate can answer any request. Another code
+  (amendment 125's `media_engine_too_old`, which only the `POST` gets) is a refusal of that one
+  request, handled as any other `4xx` of its route. A malformed
   `Idempotency-Key` is the client's fault, `400 validation_failed`, and `LaunchFinal`.
   `Unanswered` says which request got no status line, the session read or a mint, and for a
   mint which route, so neither a read's silence in M nor that of a mint M has left lets a
   second mint out, and C counts only reads. The release route is the
   executor's and keeps today's handling, where a `426` on a release replaces a standing sign-in
-  problem. Any `409` from the signaling-token mint means the session has ended, whatever its code
-  (older control planes send `conflict`) and whichever mint it answers, a late answer of an
-  abandoned mint included (amendment 111 erratum, C14b). M.4 takes the answer M waits on to C,
+  problem. Any `409` with a code from the signaling-token mint means the session has ended,
+  whatever that code is (older control planes send `conflict`) and whichever mint it answers, a
+  late answer of an abandoned mint included (amendment 111 erratum, C14b). M.4 takes the answer M waits on to C,
   and X13 takes a late one there from H, R, W and A, so no state's default swallows it. C reads
   for its 2 s and, with no end read, ends as "ended, Try again": one lagging `running` read must
   not offer Rejoin. The event carries its route and the session the mint was for; one for
@@ -438,7 +451,8 @@ names the other device. The prompt is shown either way.
   Which mint failures are retried is the machine's to decide, in M.2, from the status the
   driver passes on (third erratum to amendment 111, C17c; merged at `ab8c4f39`, not yet
   pinned). A mint is retried only on a network error, an empty or unreadable answer, a `5xx`
-  or a `429`. A `409` means the session has ended. Any other failure ends that mint at once
+  or a `429`; a `4xx` with no `error.code` is an unreadable answer. A `409` means the session has
+  ended. Any other failure ends that mint at once
   with no retry, and whether the client shows the session as ended or as failed is its own
   choice: on the signaling-token route the launch ends on the could-not-connect card with the
   error; on the transport-token route the launch leaves WebTransport and goes on over WebRTC,
@@ -453,9 +467,11 @@ names the other device. The prompt is shown either way.
   On the `POST`, the driver's `launch_outcome` still says which typed refusals are retryable,
   but the waits are the machine's: P0.2's 0.5 s doubling to 8 s (or `Retry-After`) replaces
   `launch_outcome`'s 2 s to 30 s, and the admission deadline replaces the 45 s
-  `CLOSING_WAIT` as what bounds a refusal that says the holder is closing. An untyped `502` or
-  `504` from a proxy on the `POST` is not a refusal: the request may have reached the server,
-  so it must be mapped to `LaunchUnknown`, never to `LaunchRetryable`.
+  `CLOSING_WAIT` as what bounds a refusal that says the holder is closing. A `5xx` on the
+  `POST` that is not one of the refusals `launch_outcome` knows is not a refusal: an untyped one
+  is a proxy's, and the request may have reached the server; a typed one (`500 internal`) may
+  have come after the session was made. It is `LaunchUnknown`, never `LaunchRetryable` and
+  never `LaunchFinal`.
 - **C4.** The native transport reports a body lost after the status as an answer. The browser
   transport is a synchronous XHR that reports status 0 for every send failure, so for a `POST`
   it cannot tell "never sent" from "sent" and maps both to `LaunchUnknown`. Slice 2 covers both
