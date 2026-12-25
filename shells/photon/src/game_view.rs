@@ -753,9 +753,8 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
     let narrow = theme::compact(cx);
     // And a short one as well (a phone held landscape) none for the figures and the verdict
     // outside the list: they scroll with it, under its rows, and only the title and the buttons
-    // stay (#252 review). Short: the window's page is lower than the panel wants to be.
-    let page_h = theme::unscaled(ui.focus.game_scroll.bounds().size.height);
-    let short = narrow && page_h > 0.0 && page_h < PANEL_H + tokens::S6 + tokens::S6;
+    // stay (#252 review). Short: the window is lower than the panel wants to be.
+    let short = narrow && theme::viewport_height(cx) < PANEL_H + tokens::S6 + tokens::S6;
     let spec = |label: &str, value: &str| {
         div()
             .flex()

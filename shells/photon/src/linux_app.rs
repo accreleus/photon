@@ -565,7 +565,7 @@ impl Render for PhotonView {
             pilot.stage_art(self.model.stage_art_shown());
         }
         view::report_art_paints(self, window, cx);
-        photon::theme::set_viewport(photon::theme::unscaled(window.viewport_size().width), cx);
+        photon::theme::set_viewport(window.viewport_size(), cx);
         let ui = Ui {
             actions: view::actions(&self.model, &screen, cx),
             focus: self.focus.clone(),
