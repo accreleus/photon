@@ -3416,6 +3416,15 @@ fn reattach_in_place_once(rig: &mut Rig, now: &mut u64, retries: usize) {
     assert_eq!(rig.phase(), PlaybackPhase::Playing, "the episode recovered");
 }
 
+/// `ms` of heartbeats a second apart. (One jump of a minute is a suspend, and proves nothing
+/// about the socket.)
+fn observed(rig: &mut Rig, now: &mut u64, ms: u64) {
+    for _ in 0..ms / 1_000 {
+        *now += 1_000;
+        rig.tick(*now);
+    }
+}
+
 /// The web client's bound (quasar `web/src/pages/app/sessionRuntime.ts`,
 /// `MAX_SIGNALING_EPISODES = 12`): a control plane that accepts each attach and drops it again
 /// would otherwise have the client mint tokens forever, because every successful re-attach resets
@@ -3477,8 +3486,7 @@ fn p06_013_sixty_seconds_of_stable_signaling_forgives_the_episode_count() {
     for _ in 0..12 {
         reattach_in_place_once(&mut rig, &mut now, 0);
     }
-    now += 60_000;
-    rig.tick(now);
+    observed(&mut rig, &mut now, 60_000);
     assert_eq!(rig.phase(), PlaybackPhase::Playing);
 
     reattach_in_place_once(&mut rig, &mut now, 0);
@@ -3498,8 +3506,7 @@ fn p06_013_less_than_sixty_seconds_stable_is_not_forgiven() {
     for _ in 0..12 {
         reattach_in_place_once(&mut rig, &mut now, 0);
     }
-    now += 59_000;
-    rig.tick(now);
+    observed(&mut rig, &mut now, 59_000);
     rig.media
         .emit([CandidateEvent::CloseObserved { code: 1006 }]);
     now += 100;
@@ -22156,5 +22163,167 @@ mod stall_clocks {
             modes(rig).len() == 2
         });
         assert_eq!(modes(&rig)[1], ReattachMode::REQUEST_ALL);
+    }
+
+    // --- the cap on signaling episodes, and what forgives it (#213 follow-up) ------------
+
+    /// One signaling outage from `at` that is re-attached in place at once: when it plays again.
+    fn blip(rig: &mut Rig, at: u64) -> u64 {
+        let sent = modes(rig).len();
+        rig.media.emit([DROPPED]);
+        let at = run_until(rig, at, at + 10_000, Feed::Frames, |rig| {
+            modes(rig).len() == sent + 1
+        });
+        rig.media
+            .emit([CandidateEvent::SignalingOpened, CandidateEvent::Reattached]);
+        beat(rig, at + BEAT_MS, Feed::Frames);
+        assert_eq!(rig.phase(), PlaybackPhase::Playing, "t={at}");
+        at + BEAT_MS
+    }
+
+    /// `count` such outages, three seconds apart from 2 s on.
+    fn blips(count: u64) -> (Rig, Arc<Mutex<Armed>>, u64) {
+        let control = running_control();
+        let armed = control.armed.clone();
+        let mut rig = rig_on(control);
+        rig.play();
+        beat(&mut rig, 1_500, Feed::Frames);
+        beat(&mut rig, 2_000, Feed::Frames);
+        let mut at = 2_000;
+        for drop in 0..count {
+            let due = 2_000 + drop * 3_000;
+            run(&mut rig, at, due, Feed::Frames);
+            at = blip(&mut rig, due.max(at));
+        }
+        (rig, armed, at)
+    }
+
+    /// The gate seat's sequence. Eleven outages at 2 to 32 s, each recovered. Video stops at
+    /// 35 s and a twelfth 1006 with it; the replacement socket opens, no frame comes, and the
+    /// two rungs replace it (at about 57 and 78 s). ICE comes back, the peer is heard. Returns
+    /// the rig at the rebuild's open socket, and when that opened.
+    fn twelve_episodes_and_both_rungs() -> (Rig, u64) {
+        let (mut rig, _armed, at) = blips(11);
+        run(&mut rig, at, 35_000, Feed::Frames);
+        rig.media.emit([video(attempt), video(recovered)]);
+        beat(&mut rig, 35_500, Feed::Heard);
+        assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+        rig.media.emit([DROPPED]);
+        let mut at = 35_500;
+        for attach in 12..=14 {
+            at = run_until(&mut rig, at, at + 30_000, Feed::Heard, |rig| {
+                modes(rig).len() == attach
+            });
+            let served = if attach == 14 { REPLACED } else { KEPT };
+            rig.media.emit([served, CandidateEvent::SignalingOpened]);
+        }
+        assert_eq!(
+            modes(&rig)[11..],
+            [
+                ReattachMode::RequestOffers {
+                    video: true,
+                    audio: false
+                },
+                ReattachMode::REQUEST_ALL,
+                ReattachMode::Rebuild
+            ],
+            "the twelfth episode, and the two rungs"
+        );
+        assert!((76_000..80_000).contains(&at), "the rebuild at {at}");
+        beat(&mut rig, at + BEAT_MS, Feed::Heard);
+        run(&mut rig, at + BEAT_MS, at + 7_000, Feed::Heard);
+        rig.media.emit([video(attempt), video(recovered)]);
+        beat(&mut rig, at + 7_500, Feed::Heard);
+        assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+        (rig, at + BEAT_MS)
+    }
+
+    /// **The High.** The rebuild's socket has been up for 67 s when it drops. That is a stable
+    /// minute, so the row of twelve is over and this is a first outage: it is re-attached, with
+    /// a mint, and no `DELETE`. (The rung had closed the episode, so nothing timed the socket:
+    /// `Failed` on that heartbeat, as the thirteenth in a row.)
+    #[test]
+    fn a_stable_socket_after_a_rung_forgives_the_episodes_before_it() {
+        let (mut rig, opened) = twelve_episodes_and_both_rungs();
+        run(&mut rig, opened + 7_000, opened + 67_000, Feed::Heard);
+        let asked = mints(&rig);
+        rig.media.emit([DROPPED]);
+        raw_tick(&mut rig, opened + 67_500, Feed::Heard);
+        assert_eq!(
+            rig.phase(),
+            PlaybackPhase::Reattaching,
+            "{}",
+            problem_message(&rig)
+        );
+        assert_eq!(stops(&rig), 0);
+        run(&mut rig, opened + 67_500, opened + 69_500, Feed::Heard);
+        assert_eq!(mints(&rig), asked + 1);
+    }
+
+    /// Its counterpart. The same twelve, and signaling that was never up for a minute between
+    /// two losses: 20 s before the first rung, 20 s before the second, 15 s after it. The
+    /// thirteenth ends the session. Ten seconds more and the three sockets, none of which
+    /// failed, add up to a stable minute: it does not.
+    #[test]
+    fn episodes_without_a_stable_minute_between_them_still_end_the_session() {
+        for (after, ends) in [(15_000u64, true), (25_000, false)] {
+            let (mut rig, opened) = twelve_episodes_and_both_rungs();
+            run(&mut rig, opened + 7_000, opened + after, Feed::Heard);
+            rig.media.emit([DROPPED]);
+            raw_tick(&mut rig, opened + after + BEAT_MS, Feed::Heard);
+            if ends {
+                assert_eq!(rig.phase(), PlaybackPhase::Failed, "{after}");
+                assert!(
+                    problem_message(&rig).contains("signaling kept dropping"),
+                    "{}",
+                    problem_message(&rig)
+                );
+            } else {
+                assert_eq!(rig.phase(), PlaybackPhase::Reattaching, "{after}");
+                assert_eq!(stops(&rig), 0, "{after}");
+            }
+        }
+    }
+
+    /// The same on the browser double, whose page asks for nothing and opens its own sockets.
+    #[test]
+    fn a_stable_socket_after_a_rung_forgives_the_episodes_on_the_browser_too() {
+        let (mut rig, _armed, at) = blips(11);
+        run(&mut rig, at, 35_000, Feed::Frames);
+        let mut engine = Engine::stalled(EngineKind::Browser, u64::MAX);
+        engine.answered = modes(&rig).len();
+        rig.media.emit([video(attempt), video(recovered)]);
+        engine.tick(&mut rig, 35_500);
+        assert_eq!(rig.phase(), PlaybackPhase::Reconnecting);
+        engine.dropped(&rig);
+        let rebuilt = engine.run(&mut rig, 35_500, 120_000, |rig| modes(rig).len() == 14);
+        assert_eq!(modes(&rig)[13], ReattachMode::Rebuild, "by {rebuilt}");
+        let at = engine.run(&mut rig, rebuilt, rebuilt + 67_000, |_| false);
+        assert_eq!(modes(&rig).len(), 14, "nothing re-attached it meanwhile");
+        engine.dropped(&rig);
+        engine.run(&mut rig, at, at + 3_000, |_| false);
+        assert_eq!(modes(&rig).len(), 15, "re-attached");
+    }
+
+    /// The gap rule on the count. Asleep for ten minutes with the socket up, the 1006 found at
+    /// the wake: no proof that signaling was stable, and none that the control plane drops
+    /// every attach. It is not counted, and it does not forgive: the next quick one is still
+    /// the thirteenth. And a machine put to sleep over and over, never awake for a minute, is
+    /// never ended by it.
+    #[test]
+    fn a_sleep_neither_counts_nor_forgives_a_signaling_episode() {
+        const ASLEEP: u64 = 600_000;
+        let (mut rig, _armed, at) = blips(12);
+        let at = blip(&mut rig, at + ASLEEP);
+        rig.media.emit([DROPPED]);
+        raw_tick(&mut rig, at + BEAT_MS, Feed::Frames);
+        assert_eq!(rig.phase(), PlaybackPhase::Failed, "the thirteenth");
+
+        let (mut rig, _armed, mut at) = blips(1);
+        for _ in 0..20 {
+            run(&mut rig, at, at + 5_000, Feed::Frames);
+            at = blip(&mut rig, at + 5_000 + ASLEEP);
+        }
+        assert_eq!(modes(&rig).len(), 21);
     }
 }
