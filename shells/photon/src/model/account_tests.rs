@@ -790,7 +790,7 @@ fn revoking_another_device_confirms_on_cancel_and_escape_backs_out() {
 }
 
 #[test]
-fn escape_closes_a_rename_whose_field_was_cleared() {
+fn back_closes_a_rename_whose_field_was_cleared() {
     let store = Store::new();
     let (mut rig, _runtime) = account_rig(&store);
     rig.model.activate(&Section::Devices.id()).unwrap();

@@ -664,9 +664,9 @@ pub fn with_ring_room_across<E: gpui::Styled>(container: E) -> E {
 /// `container`, a scroll container whose focusable rows sit at its edges, with room round its
 /// content for the ring's line on every form (`design::ring_line_reach`), taken outside its place
 /// in the layout as [`with_ring_room`] does: the rows stay where they were, and the container's
-/// clip no longer cuts the ring. For the ring's line only: the bloom (12 pt) fades out at the edge,
-/// so the room fits in the gap beside the container. A `max_h` counts the padding
-/// ([`ring_line_room_both`]).
+/// clip no longer cuts the ring. For the ring's line only: the bloom reaches further (up to 24 pt)
+/// and is cut at this room's edge, so that the room fits in the gap beside the container. A
+/// `max_h` counts the padding ([`ring_line_room_both`]).
 pub fn with_ring_line_room<E: gpui::Styled>(container: E) -> E {
     let room = len(crate::design::ring_line_reach());
     container.m(-room).p(room)
