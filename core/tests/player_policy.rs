@@ -8573,6 +8573,7 @@ fn quick_policy() -> LaunchPolicy {
         signaling: Duration::from_secs(5),
         decode: Duration::from_secs(5),
         presentation: Duration::from_secs(2),
+        ..LaunchPolicy::default()
     }
 }
 
@@ -9539,6 +9540,7 @@ fn recovery_exhausted_before_a_first_frame_names_the_stage() {
         signaling: Duration::from_secs(3_600),
         decode: Duration::from_secs(3_600),
         presentation: Duration::from_secs(3_600),
+        ..LaunchPolicy::default()
     });
     let mut now = 1_000u64;
     for _ in 0..200 {

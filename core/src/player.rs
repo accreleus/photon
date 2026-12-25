@@ -1333,6 +1333,12 @@ pub struct LaunchPolicy {
     /// First frame decoded → the first frame is presented. Short: once frames are decoding, the
     /// render path is either working or it is not.
     pub presentation: Duration,
+    /// ADR-0007 D9's gate: the launch waits on the server's session state instead of these
+    /// clocks. Off by default, and with it off the product behaves as it did before the gate.
+    /// This is the one place it is set; [`Player::with_launch_policy`] copies it to the engine
+    /// ([`crate::media_candidate::CandidateConfig::server_driven_wait`]), to the control adapter
+    /// ([`ControlPlane::set_server_driven_wait`]) and into [`PlayerState::server_driven_wait`].
+    pub server_driven_wait: bool,
 }
 
 impl Default for LaunchPolicy {
@@ -1351,6 +1357,7 @@ impl Default for LaunchPolicy {
             // engine asks the host to renegotiate first, and that has to be allowed to work.
             decode: Duration::from_secs(20),
             presentation: Duration::from_secs(5),
+            server_driven_wait: false,
         }
     }
 }
@@ -1573,6 +1580,9 @@ pub struct PlayerState {
     /// The attached engine holds the host's sound silent ([`PlayerAction::HoldStreamAudio`]).
     /// `false` with no engine attached.
     pub stream_audio_held: bool,
+    /// [`LaunchPolicy::server_driven_wait`], for the session presentation model. Set when the
+    /// player is built and never changed.
+    pub server_driven_wait: bool,
 }
 
 impl Default for PlayerState {
@@ -1594,6 +1604,7 @@ impl Default for PlayerState {
             session_end_reason: None,
             account: AccountState::default(),
             stream_audio_held: false,
+            server_driven_wait: false,
         }
     }
 }
@@ -2368,6 +2379,9 @@ pub trait ControlPlane: Send {
     /// `DELETE`, so one request cannot outlast the time left. Defaulted to "no bound", for an
     /// adapter whose requests have no timeout to shorten.
     fn set_request_limit(&mut self, _limit: Option<Duration>) {}
+    /// [`LaunchPolicy::server_driven_wait`], told once when the player is built. Defaulted to
+    /// "nothing to change", for an adapter that reads no gate.
+    fn set_server_driven_wait(&mut self, _on: bool) {}
     /// [`Self::stop`], also handing back the session the `DELETE`'s `202` body carries, when it
     /// carried one (`control-api.md`: "`202` with the current session body"). Policy releases
     /// through this one, so a host-ended session can take its end reason from that body
@@ -3430,6 +3444,10 @@ impl Player {
     /// different tolerance; the default is the product's behaviour.
     pub fn with_launch_policy(mut self, launch_policy: LaunchPolicy) -> Self {
         self.launch_policy = launch_policy;
+        let gate = launch_policy.server_driven_wait;
+        self.runtime.config.server_driven_wait = gate;
+        self.control.set_server_driven_wait(gate);
+        self.state.server_driven_wait = gate;
         self
     }
 
@@ -9142,6 +9160,10 @@ impl<T: HttpTransport + Send + 'static> ControlPlane for ControlClient<T> {
         ControlClient::set_request_limit(self, limit);
     }
 
+    fn set_server_driven_wait(&mut self, on: bool) {
+        ControlClient::set_server_driven_wait(self, on);
+    }
+
     fn restore_session(
         &mut self,
         access_token: &str,
@@ -9359,9 +9381,25 @@ impl<T: HttpTransport + Send + 'static> ControlPlane for ControlClient<T> {
     }
 
     fn session(&mut self, session_id: Uuid) -> Result<SessionRecord, ControlFailure> {
+        let gate = self.server_driven_wait();
         self.get_session(&session_id.to_string())
             .map(project_session)
-            .map_err(map_api_error)
+            .map_err(|error| {
+                // ADR-0007 C5: a read that says nothing about the session is never final.
+                let stateless = gate && error.says_nothing_about_a_session();
+                match map_api_error(error) {
+                    ControlFailure::Other {
+                        message,
+                        retry_after_secs,
+                        ..
+                    } if stateless => ControlFailure::Other {
+                        message,
+                        retryable: true,
+                        retry_after_secs,
+                    },
+                    failure => failure,
+                }
+            })
     }
 
     fn swap_app(&mut self, session_id: Uuid, app_id: Uuid) -> Result<(), ControlFailure> {

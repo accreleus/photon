@@ -466,6 +466,8 @@ pub struct Client<T: HttpTransport> {
     /// Whether the base URL may carry a password ([`CredentialTransport`]). Required at
     /// construction, so there is no client that has not been told.
     credential_transport: CredentialTransport,
+    /// [`crate::player::LaunchPolicy::server_driven_wait`], as the player told it.
+    server_driven_wait: bool,
     /// Stats samples this client dropped before sending (over the request byte bound, or not
     /// serializable); a diagnostics counter, read with [`Client::stats_samples_dropped`].
     stats_samples_dropped: std::sync::atomic::AtomicU64,
@@ -497,6 +499,7 @@ impl<T: HttpTransport> Client<T> {
             access_token: None,
             token_expires_at: None,
             credential_transport,
+            server_driven_wait: false,
             stats_samples_dropped: std::sync::atomic::AtomicU64::new(0),
         }
     }
@@ -504,6 +507,16 @@ impl<T: HttpTransport> Client<T> {
     /// [`HttpTransport::set_request_limit`] on this client's transport.
     pub fn set_request_limit(&self, limit: Option<crate::timing::Duration>) {
         self.transport.set_request_limit(limit);
+    }
+
+    /// Take the player's gate ([`crate::player::LaunchPolicy::server_driven_wait`]).
+    pub fn set_server_driven_wait(&mut self, on: bool) {
+        self.server_driven_wait = on;
+    }
+
+    /// The player's gate, off until [`Self::set_server_driven_wait`] says otherwise.
+    pub fn server_driven_wait(&self) -> bool {
+        self.server_driven_wait
     }
 
     /// Replace the credential decision, when the shell's stored server address changes under a
