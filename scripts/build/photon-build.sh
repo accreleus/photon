@@ -283,6 +283,11 @@ build_android() {
         echo "photon-build.sh: ANDROID_HOME has no NDK $ANDROID_NDK (run: photon-build.sh doctor android)" >&2
         exit 1
     }
+    if [[ "$install" == 1 && ! -x "$ANDROID_HOME/platform-tools/adb" ]]; then
+        echo "photon-build.sh: ANDROID_HOME has no platform-tools/adb; install it" >&2
+        echo "  (run: photon-build.sh doctor android), or pass --no-install" >&2
+        exit 1
+    fi
     # Which emulator, before the long build rather than after it.
     if [[ "$install" == 1 && -z "$serial" ]]; then
         serial="$(running_emulators)"
