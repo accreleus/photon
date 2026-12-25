@@ -105,7 +105,9 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - name: The Flatpak manifest pins what the licence table records
-        run: scripts/release/check-flatpak-runtime.sh
+        run: |
+          scripts/release/check-flatpak-runtime.sh
+          scripts/release/test-flatpak-runtime-check.sh
       - name: The Flatpak and the macOS release lock name the same versions
         run: scripts/release/check-flatpak-runtime.sh --same-as-macos
 
