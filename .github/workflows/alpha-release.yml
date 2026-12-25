@@ -364,6 +364,8 @@ jobs:
           set -euo pipefail
           (cd dist && shasum -a 256 Photon-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
           {
+            echo "**DRAFT, not released.**"
+            echo
             echo "**Alpha.** Expect rough edges; please file issues."
             echo
             echo "## Downloads"
