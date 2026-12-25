@@ -20,6 +20,7 @@
 //!   captured picture, and no hint of a chord to release it.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use quasar_client_core::input::{GamepadSnapshot, InputPlatform, RawInput, VideoGeometry};
@@ -36,6 +37,13 @@ use crate::model::{GameInput, Rect};
 /// `InputDevice.SOURCE_MOUSE` and `SOURCE_MOUSE_RELATIVE`.
 const SOURCE_MOUSE: u32 = 0x2002;
 const SOURCE_MOUSE_RELATIVE: u32 = 0x2_0004;
+
+/// Whether `source` is a mouse's, captured or not.
+fn is_mouse(source: u32) -> bool {
+    [SOURCE_MOUSE, SOURCE_MOUSE_RELATIVE]
+        .iter()
+        .any(|mouse| source & mouse == *mouse)
+}
 
 /// `MotionEvent.BUTTON_PRIMARY`.
 const PRIMARY_BUTTON: u32 = 1;
@@ -99,6 +107,15 @@ impl PointerCapture {
         }
     }
 
+    /// A mouse was plugged in. Android shows its cursor for it, a capture or not, and hides one only
+    /// when a capture begins: under one that is held it would stand over the game.
+    fn mouse_came(&self) {
+        if self.wanted.get() {
+            self.ask(false);
+            self.ask(true);
+        }
+    }
+
     /// Android's answer. One that is not what is wanted now is asked about again: an answer to an
     /// earlier request, or a capture taken away while the window kept the focus. Losing the focus
     /// needs nothing here, since core gives the capture up then.
@@ -138,6 +155,8 @@ pub struct Feed<T: InputTarget> {
     touch_pad: Cell<Option<GamepadSnapshot>>,
     keyboard: RefCell<Modifiers>,
     capture: Rc<PointerCapture>,
+    /// The connected mice, by device id.
+    mice: RefCell<BTreeSet<i32>>,
     /// A mouse's primary button is down, and the press was the screens'.
     clicking: Cell<bool>,
     /// Redraw the view (the capture state changed, the HUD was asked for, a controller came).
@@ -155,6 +174,7 @@ impl<T: InputTarget> Default for Feed<T> {
             touch_pad: Cell::new(None),
             keyboard: RefCell::default(),
             capture: Rc::default(),
+            mice: RefCell::default(),
             clicking: Cell::new(false),
             notify: RefCell::default(),
             attached: RefCell::default(),
@@ -215,9 +235,14 @@ impl<T: InputTarget> Feed<T> {
     pub fn raw(&self, raw: Raw<'_>) -> bool {
         match raw {
             Raw::Device(device) => {
+                // A device is described again whenever it changes, which a capture does to a mouse.
+                if is_mouse(device.sources) && self.mice.borrow_mut().insert(device.device) {
+                    self.capture.mouse_came();
+                }
                 self.controllers_changed(with_pads(|pads| pads.describe(device)))
             }
             Raw::DeviceGone(device) => {
+                self.mice.borrow_mut().remove(&device);
                 self.controllers_changed(with_pads(|pads| pads.remove(device)))
             }
             Raw::PadMotion { device, axes } => with_pads(|pads| pads.motion(device, axes)),
@@ -240,10 +265,7 @@ impl<T: InputTarget> Feed<T> {
                 // Escape's release always goes on to core, which may still have its press on
                 // the host.
                 if code == KEYCODE_BACK || (code == KEYCODE_ESCAPE && pressed && !captured) {
-                    let from_mouse = [SOURCE_MOUSE, SOURCE_MOUSE_RELATIVE]
-                        .iter()
-                        .any(|mouse| source & mouse == *mouse);
-                    return (from_mouse && captured) || (repeat && self.slot.is_attached());
+                    return (is_mouse(source) && captured) || (repeat && self.slot.is_attached());
                 }
                 let raw = position(code, scan)
                     .and_then(|key| self.keyboard.borrow_mut().key(key, pressed, repeat, meta));
@@ -730,6 +752,45 @@ mod tests {
         assert!(rig.feed.raw(keyboard(54, true, 0x2050)));
         assert!(!rig.feed.game_has_input());
         assert_eq!(*rig.asked.borrow(), [true, false]);
+    }
+
+    /// Android shows the cursor of a mouse that is plugged in, and hides it only when a capture
+    /// begins.
+    #[test]
+    fn a_mouse_plugged_into_a_session_has_no_cursor() {
+        let mouse = |device: i32, sources: u32| {
+            Raw::Device(DeviceDescription {
+                sources,
+                face_buttons: false,
+                axes: Vec::new(),
+                ..standard(device, "mouse")
+            })
+        };
+        let rig = Rig::playing();
+        let asked = || std::mem::take(&mut *rig.asked.borrow_mut());
+        assert_eq!(asked(), [true]);
+        rig.feed.raw(mouse(21, SOURCE_MOUSE_RELATIVE));
+        assert_eq!(asked(), [false, true], "the capture begins anew");
+        // Android's two answers, and the mouse described again, as it is with every capture.
+        rig.feed.raw(Raw::PointerCapture(false));
+        rig.feed.raw(mouse(21, SOURCE_MOUSE));
+        rig.feed.raw(Raw::PointerCapture(true));
+        rig.feed.raw(mouse(21, SOURCE_MOUSE_RELATIVE));
+        assert_eq!(asked(), [true], "once, and not again and again");
+        assert!(rig.feed.game_has_input());
+        assert_eq!(rig.sent(), [], "the game notices nothing");
+        // Plugged in again, and another beside it.
+        rig.feed.raw(Raw::DeviceGone(21));
+        rig.feed.raw(mouse(21, SOURCE_MOUSE));
+        rig.feed.raw(mouse(22, SOURCE_MOUSE));
+        assert_eq!(asked(), [false, true, false, true]);
+        // No mouse; and the screens have the cursor.
+        rig.feed.raw(Raw::Device(standard(11, "pad")));
+        assert!(asked().is_empty());
+        rig.feed.with_input(|input| input.summon_hud());
+        assert_eq!(asked(), [false]);
+        rig.feed.raw(mouse(23, SOURCE_MOUSE));
+        assert!(asked().is_empty());
     }
 
     fn held(code: i32) -> Raw<'static> {

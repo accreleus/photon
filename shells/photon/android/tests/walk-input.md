@@ -122,6 +122,17 @@ The other axis convention: register with `"vid":6353,"pid":1` (no layout file of
 codes 3 and 4 by 2 and 5 for the right stick, and use 10 and 9 (brake and gas) as the triggers. 3.4
 and 3.5 hold with those codes.
 
+## 3a. Nothing of Android's over the session
+
+The mouse is 4.8's. Android's own cursor and keyboard are in a screenshot, so a picture decides these.
+
+| # | Do | Expect |
+|---|---|---|
+| 3a.1 | plug the mouse in (register it) while the session has the capture, then `ev 2,0,10` | no cursor after a second, `mm` as in 4.8. Without the fix it stands in the middle of the screen, where Android puts a new one, does not move, and goes after 15 s |
+| 3a.2 | the same with the mouse plugged in before Play; and unplugged and plugged in again in the session | no cursor either |
+| 3a.3 | in 3a.1, `adb shell dumpsys input` | `Pointer Capture Requested: true` and our window as the one that has it, now and ten seconds later: the capture is given up and taken once for each mouse, not over and over |
+| 3a.4 | open the HUD with Back, move the mouse | the cursor is there and moves |
+
 ## 4. A keyboard and a mouse
 
 `adb shell input` sends these; turn the emulator's own host keyboard on for typing by hand.
