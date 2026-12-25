@@ -82,7 +82,7 @@ checked this way and what still needs a real server or a device.
 | Touch | taps and scrolling | the on-screen pad, and the rest of the picture as a trackpad, as on iOS |
 | Controllers | move the focus and press, as elsewhere | the game's; core numbers them |
 | Hardware keyboard, Escape too | the screens' | the game's |
-| Mouse | cursor, buttons, wheel | captured: relative motion, five buttons, wheel; after a release, a click on the picture captures again |
+| Mouse | cursor, buttons, wheel | captured: relative motion, five buttons, wheel; after a release, a click on the picture captures again; after a return the session has them again if it had them |
 | Back | closes what is open or goes back a screen, and at the first one leaves the app | the session's menu: opens it, closes it a step |
 | Volume, power, media keys | Android's | Android's |
 
@@ -180,7 +180,7 @@ run them yet ([`tests/walk-lifecycle.md`](tests/walk-lifecycle.md)).
 | Pause, or the focus goes: a dialog, the notification shade, another app beside it | Input stops, and what is held is let go: pads, keys, the captured mouse, a scroll. The stream and the frames go on |
 | Stop: the home screen, another app, the lock screen | Frames, timers and the display link stop. A session playing stays on the host and its media is dropped; a launch on its way is ended. At most 5 s of work, then the wake hold is given back |
 | Start | Frames and timers again |
-| Resume, with the focus | Input again. A session left running is rejoined within 120 s of leaving, and past that the could-not-rejoin card shows. The keyboard comes back if a field has the focus, unless the person had closed it a second or more before leaving |
+| Resume, with the focus | Input again, the keyboard and the mouse too if the session had them. A session left running is rejoined within 120 s of leaving, and past that the could-not-rejoin card shows. The keyboard comes back if a field has the focus, unless the person had closed it a second or more before leaving |
 | The surface goes and comes, or changes size | The renderer is parked and recovered with its glyphs; the video view gets a new surface. It decides nothing about the session |
 | A configuration change the manifest lists (rotation, theme, font size, …) | Taken in place |
 | The activity is destroyed: swiped away, or made again for a change no manifest can list | What the stop began is finished first, so a session left running stays; then storage is drained, all within 3 s, and the process ends at once, without exit handlers (`host::end_process`): gpui-android's handles are set once per process |
