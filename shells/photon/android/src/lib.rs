@@ -71,6 +71,7 @@ use std::ffi::CStr;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use android_activity::{AndroidApp, WindowManagerFlags};
 use gpui::{
@@ -365,8 +366,14 @@ impl platform::App for AndroidView {
         self.awake.borrow_mut().release();
     }
 
+    fn see_keyboard(&mut self) {
+        self.keyboards.left_front(|asked| {
+            platform::keyboard_was_closed(asked, host::keyboard_gone(), Instant::now())
+        });
+    }
+
     fn forget_keyboard(&mut self) {
-        self.keyboards = taps::Keyboards::default();
+        self.keyboards.forget();
     }
 }
 
@@ -892,7 +899,7 @@ impl Render for AndroidView {
         }
         // Only a window with the focus is given a keyboard, so a frame without it asks for nothing;
         // after a return from off screen, which takes the keyboard away, the first one with it asks
-        // again ([`platform::App::forget_keyboard`]).
+        // again, unless the person had closed it ([`platform::App::forget_keyboard`]).
         if platform::foreground().is_active() {
             self.keyboards.follow(
                 &screen,

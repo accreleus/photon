@@ -109,7 +109,7 @@ pub use super::android_probe as probe;
 
 // --- the activity's life -------------------------------------------------------------------------
 
-pub use super::android_lifecycle::{App, Foreground, Leaving};
+pub use super::android_lifecycle::{keyboard_was_closed, App, Foreground, Leaving};
 
 /// Whether the app is on screen and in front, for the host and for what repeats here. GPUI's thread
 /// only.

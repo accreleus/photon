@@ -6,6 +6,7 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 /// What Android did to the activity, its window and its surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,6 +131,41 @@ impl ActivityQueue {
     }
 }
 
+/// The software keyboard, as the window's insets show it.
+///
+/// The app asks for the keyboard and is not told when its user closes it.
+#[derive(Debug, Default)]
+pub struct SoftwareKeyboard {
+    up: bool,
+    gone: Option<Instant>,
+}
+
+impl SoftwareKeyboard {
+    /// `const`, for a static.
+    pub const fn new() -> Self {
+        SoftwareKeyboard {
+            up: false,
+            gone: None,
+        }
+    }
+
+    /// The insets came, which they do for other reasons too. Whether the keyboard
+    /// came or went.
+    pub fn reported(&mut self, up: bool, now: Instant) -> bool {
+        if self.up == up {
+            return false;
+        }
+        self.up = up;
+        self.gone = (!up).then_some(now);
+        true
+    }
+
+    /// When it last went: none while it is up, and none if it never was.
+    pub fn gone(&self) -> Option<Instant> {
+        self.gone
+    }
+}
+
 /// Whether the window has a surface to draw on, and whether the app was started.
 ///
 /// Two facts, not one: the first surface may be gone again, or replaced, before
@@ -204,9 +240,27 @@ mod tests {
     use super::AppChange as Change;
     use super::{Activity, ActivityEvent, ActivityQueue, Startup};
 
+    use super::SoftwareKeyboard;
     use super::{active_state_changed, mark_main_thread_wake_pending, restore_taken_value};
 
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Instant;
+
+    #[test]
+    fn the_keyboard_went_when_it_was_up_and_no_later_report_changes_when() {
+        let start = Instant::now();
+        let at = |seconds| start + std::time::Duration::from_secs(seconds);
+        let mut keyboard = SoftwareKeyboard::new();
+        assert!(!keyboard.reported(false, at(0)));
+        assert_eq!(keyboard.gone(), None, "it never was up");
+        assert!(keyboard.reported(true, at(1)));
+        assert_eq!(keyboard.gone(), None);
+        assert!(keyboard.reported(false, at(2)));
+        assert!(!keyboard.reported(false, at(9)));
+        assert_eq!(keyboard.gone(), Some(at(2)));
+        keyboard.reported(true, at(10));
+        assert_eq!(keyboard.gone(), None, "up again");
+    }
 
     #[test]
     fn main_thread_dispatch_marks_a_pending_wake() {

@@ -2,6 +2,8 @@
 //! and when the input method is kept out altogether ([`InputMethod`]). It names nothing of Android, so `shells/photon/tests/touch.rs` runs this file on
 //! the host.
 
+use std::time::Instant;
+
 use gpui::{canvas, div, prelude::*, App, Context, DispatchPhase, Div, MouseDownEvent, Window};
 use photon::elements::{keyboard_for, Keyboard};
 use photon::screens::{Focus, Screen};
@@ -13,9 +15,28 @@ pub struct Keyboards {
     shown: Option<(String, Keyboard)>,
     /// Since the last frame a press landed on a control that takes focus.
     pressed: bool,
+    /// When the activity was last asked.
+    asked: Option<Instant>,
+    /// The person had closed the keyboard when the app left the front.
+    closed: bool,
 }
 
 impl Keyboards {
+    /// The app left the front. `closed` says whether the person had closed the keyboard by then, from
+    /// when it was asked for last.
+    pub fn left_front(&mut self, closed: impl FnOnce(Option<Instant>) -> bool) {
+        self.closed = closed(self.asked);
+    }
+
+    /// The keyboard went with the window. The first frame that is back asks for it again, unless the
+    /// person had closed it: then a tap on the field brings it back, or another field's focus.
+    pub fn forget(&mut self) {
+        self.pressed = false;
+        if !self.closed {
+            self.shown = None;
+        }
+    }
+
     /// Ask for the keyboard of the text field that has focus, or for none when none has. Once a
     /// frame, and `ask` is called only when the field or its kind changed (two fields of one kind
     /// are two fields: each has its own input connection), or after a tap on the field that already
@@ -39,6 +60,7 @@ impl Keyboards {
             return;
         }
         self.shown = wanted;
+        self.asked = Some(Instant::now());
         ask(self.shown.as_ref().map(|(_, keyboard)| *keyboard));
     }
 }

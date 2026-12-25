@@ -121,10 +121,22 @@ fn app_active() -> bool {
 static WINDOW_RESIZED_PENDING: AtomicBool = AtomicBool::new(false);
 static CONFIG_CHANGED_PENDING: AtomicBool = AtomicBool::new(false);
 
+/// The software keyboard, as the activity last reported it from its UI thread.
+static KEYBOARD: parking_lot::Mutex<SoftwareKeyboard> =
+    parking_lot::Mutex::new(SoftwareKeyboard::new());
+
+/// When the software keyboard last went, by its user or with the window: none while
+/// it is up, and none if it never was.
+pub fn keyboard_gone() -> Option<Instant> {
+    KEYBOARD.lock().gone()
+}
+
 use android_activity::{AndroidApp, MainEvent, PollEvent};
 
 use super::platform::{AndroidPlatform, SharedPlatform};
-use crate::lifecycle::{Activity, ActivityEvent, ActivityQueue, AppChange, Startup};
+use crate::lifecycle::{
+    Activity, ActivityEvent, ActivityQueue, AppChange, SoftwareKeyboard, Startup,
+};
 use crate::raw_input::KeyRoute;
 use crate::text_input::{Key, Outcome, Query, Request, key_request, typed_character};
 
@@ -1996,6 +2008,18 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSuspendTextInpu
     _class: *mut std::ffi::c_void,
 ) {
     crate::TEXT_INPUT.lock().suspend();
+}
+
+/// The window's insets came: whether the software keyboard shows.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeKeyboardShown(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    shown: u8,
+) {
+    if KEYBOARD.lock().reported(shown != 0, Instant::now()) {
+        log::info!("activity: the keyboard shows: {}", shown != 0);
+    }
 }
 
 /// `InputConnection.commitText`.
