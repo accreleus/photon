@@ -300,6 +300,7 @@ jobs:
   # blocking when #236 is fixed.
   photon-macos-e2e:
     name: photon GPUI shell e2e (hosted, informational)
+    if: github.event_name != 'workflow_dispatch' || inputs.macos
     runs-on: macos-15
     timeout-minutes: 60
     continue-on-error: true
