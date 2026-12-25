@@ -4,15 +4,39 @@
 //!
 //! Two inputs, both from outside. The shell reads the list (`MediaCodecList` is Java, and core has
 //! no JNI) into [`AndroidDecoderInfo`]s, in the system's order. The engine proves a decoder by
-//! decoding core's fixture through it (`h264-high-1080.h264`, `hevc-main-1080.h265`) with no
-//! surface. [`AndroidDecode::choose`] asks for a proof of one candidate after another and keeps the
-//! first that gives a picture; [`Capabilities::android_mediacodec`] reports that and nothing else.
-//! An empty result may only mean "not now", so the caller keeps it with
-//! [`super::cache_unless_empty`], and the engine opens the decoder the kept result names.
+//! decoding a fixture of core's through it with no surface ([`AndroidProof`]).
+//! [`AndroidDecode::choose`] asks for a proof of one candidate after another and keeps the first
+//! that gives a picture; [`Capabilities::android_mediacodec`] reports that and nothing else. An
+//! empty result may only mean "not now", so the caller keeps it with [`super::cache_unless_empty`],
+//! and the engine opens the decoder the kept result names.
 //!
-//! A list is what a vendor wrote. A size of nothing, a name `AMediaCodec_createCodecByName` cannot
-//! take, a profile nobody knows and an entry that comes twice are left out, and one that never ends
-//! costs [`MAX_PROOFS`] decodes for each codec.
+//! **The height is a promise of 60 pictures a second.** The server and the launch options look at a
+//! codec's height and at no rate or level, so the height reported is the tallest of [`HEIGHTS`] the
+//! device says it decodes at 60. It says so for each size as a whole (`areSizeAndRateSupported`).
+//! The limits of width and height taken one by one say less: many decoders swap the two, and most
+//! also bound the blocks of a picture.
+//!
+//! **The order departs from the approved design of #248**, which takes hardware decoders in the
+//! system's order. Vendors list a low-latency decoder as one of its own, after the plain one (the
+//! Pixel 5 does), so that order would never use it. Here it is: hardware with the low-latency
+//! feature, other hardware, and software if it is allowed; the system's order within each. A
+//! low-latency decoder therefore comes first even where another holds a taller picture.
+//!
+//! **A proof is the engine's own way of opening the decoder**, by the same name and with the
+//! `low-latency` key where [`AndroidAttempt::low_latency`] says so, for a key that a decoder does
+//! not take can fail it. A failed configure, a failed start and a decode without a picture are all
+//! a failed proof ([`AndroidProofResult`]), and the next decoder in the order is asked. So a codec
+//! counts as unsupported only after the plain decoders behind a low-latency one were asked too.
+//! What a proof cannot show is the surface: it has none. A decoder that is proved and then fails on
+//! the surface is the engine's to remember, and to answer for with a failed proof the next time.
+//!
+//! A list is what a vendor wrote. A name `AMediaCodec_createCodecByName` cannot take and a profile
+//! nobody knows are left out, a decoder and its aliases are one, and a list that never ends costs
+//! [`MAX_PROOFS`] decodes for each codec.
+//!
+//! **Owed by the engine's PR:** the fixture for 720 lines, `h264-high-720.h264`
+//! ([`AndroidProof::H264At720`]). Until it is there that proof has to fail, and a decoder that ends
+//! at 720 lines is not claimed.
 
 use std::collections::BTreeMap;
 
@@ -24,9 +48,9 @@ use super::{
 /// `metrics.render_path` of the Android engine.
 pub const RENDER_PATH_ANDROID: &str = "gstreamer+mediacodec+surfaceview";
 
-/// The tallest picture the Android client has been validated at. A device that lists more is still
-/// reported at this, as iOS and tvOS are at 1080.
-pub const ANDROID_VALIDATED_HEIGHT: u32 = 1080;
+/// The heights a report may name, tallest first, each of a 16:9 picture. 1080 is the tallest the
+/// Android client has been validated at, as on iOS and tvOS, whatever a device lists above it.
+pub const HEIGHTS: [u32; 2] = [1080, 720];
 
 /// Decoders asked for a proof, for each codec. Each is opened and decodes a fixture.
 const MAX_PROOFS: usize = 4;
@@ -37,21 +61,29 @@ const MAX_NAME_BYTES: usize = 128;
 /// The H.264 profiles a report names, in its spelling and order.
 const H264_PROFILES: [&str; 3] = ["constrained-baseline", "main", "high"];
 
+/// What a decoder says of one size.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AndroidSizeSupport {
+    /// `VideoCapabilities.isSizeSupported(width, height)`.
+    pub size: bool,
+    /// `VideoCapabilities.areSizeAndRateSupported(width, height, 60)`.
+    pub at_60: bool,
+}
+
 /// One decoder for one MIME type, as `MediaCodecList` describes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AndroidDecoderInfo {
-    /// `MediaCodecInfo.getName()`, what `AMediaCodec_createCodecByName` takes.
+    /// `MediaCodecInfo.getName()`.
     pub name: String,
+    /// `getCanonicalName()` (API 29); `None` below that. Another name than `name` makes this entry
+    /// an alias: the list has one for each older name of a decoder.
+    pub canonical_name: Option<String>,
     /// `video/avc` or `video/hevc`; any other is no codec of ours.
     pub mime: String,
     /// `isHardwareAccelerated()` (API 29); below that, the shell's reading of the name.
     pub hardware: bool,
-    /// `VideoCapabilities.getSupportedWidths().getUpper()`.
-    pub max_width: u32,
-    /// `VideoCapabilities.getSupportedHeights().getUpper()`.
-    pub max_height: u32,
-    /// `getSupportedFrameRatesFor(1920, 1080).getUpper()`, rounded down; 0 when it cannot say.
-    pub fps_at_1080: u32,
+    /// Asked for 1920x1080 and 1280x720, in the order of [`HEIGHTS`].
+    pub sizes: [AndroidSizeSupport; HEIGHTS.len()],
     /// `isFeatureSupported(FEATURE_LowLatency)` (API 30); false below it.
     pub low_latency: bool,
     /// The H.264 profiles it lists, in the report's spelling (`constrained-baseline`, `main`,
@@ -61,22 +93,76 @@ pub struct AndroidDecoderInfo {
     pub ten_bit: bool,
 }
 
+/// The decode that proves a decoder: a fixture in `core/fixtures/decode`, of the size reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AndroidProof {
+    H264At1080,
+    /// The fixture is not there yet (the module docs).
+    H264At720,
+    HevcAt1080,
+}
+
+/// One decoder to prove, as the engine would open it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AndroidAttempt<'a> {
+    /// Its canonical name, for `AMediaCodec_createCodecByName`.
+    pub decoder: &'a str,
+    pub proof: AndroidProof,
+    /// Set the `low-latency` format key.
+    pub low_latency: bool,
+}
+
+/// How a proof ended. Only a picture proves anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AndroidProofResult {
+    Picture,
+    /// `AMediaCodec_createCodecByName` or `AMediaCodec_configure` failed.
+    NotConfigured,
+    /// `AMediaCodec_start` failed.
+    NotStarted,
+    /// It ran, and no picture came out in the probe's time.
+    NoPicture,
+}
+
+impl AndroidProof {
+    pub fn fixture(self) -> &'static str {
+        match self {
+            AndroidProof::H264At1080 => "h264-high-1080.h264",
+            AndroidProof::H264At720 => "h264-high-720.h264",
+            AndroidProof::HevcAt1080 => "hevc-main-1080.h265",
+        }
+    }
+
+    fn height(self) -> u32 {
+        match self {
+            AndroidProof::H264At1080 | AndroidProof::HevcAt1080 => 1080,
+            AndroidProof::H264At720 => 720,
+        }
+    }
+
+    /// The level that holds 60 pictures a second of this size.
+    fn level(self) -> &'static str {
+        match self {
+            AndroidProof::H264At1080 => "4.2",
+            AndroidProof::H264At720 => "3.2",
+            AndroidProof::HevcAt1080 => "4.1",
+        }
+    }
+}
+
 /// What the report may say of one codec: the decoder chosen for it, after a decode proved it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AndroidCodecClaim {
-    /// The decoder the engine opens, by name.
+    /// The decoder the engine opens, by its canonical name.
     pub decoder: String,
     pub hardware: bool,
-    /// The tallest 16:9 picture the decoder lists, [`ANDROID_VALIDATED_HEIGHT`] at most.
-    pub max_height: u32,
-    /// Its listed rate at 1920x1080. The report has no field for it; it is for the log and the
-    /// launch envelope.
-    pub fps: u32,
+    /// What was decoded. The height and level reported are this proof's.
+    pub proof: AndroidProof,
     /// The engine sets the `low-latency` format key for this decoder.
     pub low_latency: bool,
     /// As reported.
     pub profiles: Vec<String>,
-    /// Listed, not proved (both fixtures are 8-bit), and so not reported.
+    /// Listed, not proved (the fixtures are 8-bit), and so not reported.
     pub ten_bit: bool,
 }
 
@@ -103,36 +189,56 @@ impl Codec {
 }
 
 impl AndroidDecoderInfo {
-    /// The tallest 16:9 picture it takes, [`ANDROID_VALIDATED_HEIGHT`] at most.
-    fn height(&self) -> u32 {
-        let by_width = u64::from(self.max_width) * 9 / 16;
-        let by_width = u32::try_from(by_width).unwrap_or(u32::MAX);
-        by_width.min(self.max_height).min(ANDROID_VALIDATED_HEIGHT)
+    /// The name of the decoder itself, which its aliases share.
+    fn decoder(&self) -> &str {
+        self.canonical_name.as_deref().unwrap_or(&self.name)
     }
 
-    fn lists_1080p60(&self) -> bool {
-        self.height() >= 1080 && self.fps_at_1080 >= 60
+    /// Whether it says it decodes a 16:9 picture of `height` lines at 60.
+    fn holds_60_at(&self, height: u32) -> bool {
+        HEIGHTS
+            .into_iter()
+            .zip(self.sizes)
+            .any(|(listed, support)| listed == height && support.size && support.at_60)
     }
 
-    /// A name the NDK takes as a C string, of a decoder that gives its pictures to anybody: a
-    /// `.secure` one is for protected content on a protected surface only.
+    /// Whether the NDK takes its name as a C string and it gives its pictures to anybody: a secure
+    /// decoder (`….decoder.secure`, `….secure.low_latency`) is for protected content on a protected
+    /// surface only. Either of its names tells.
     fn can_be_opened(&self) -> bool {
-        (1..=MAX_NAME_BYTES).contains(&self.name.len())
-            && self.name.bytes().all(|byte| byte.is_ascii_graphic())
-            && !self.name.ends_with(".secure")
+        let taken = |name: &str| {
+            (1..=MAX_NAME_BYTES).contains(&name.len())
+                && name.bytes().all(|byte| byte.is_ascii_graphic())
+                && !name.to_ascii_lowercase().contains("secure")
+        };
+        taken(&self.name) && taken(self.decoder())
     }
 
-    /// Whether to ask it for a proof.
-    fn is_candidate(&self, codec: Codec) -> bool {
-        self.mime.eq_ignore_ascii_case(codec.mime())
-            && self.can_be_opened()
-            && match codec {
-                Codec::H264 => self.height() > 0,
-                Codec::Hevc => self.lists_1080p60(),
-            }
+    /// The proof to ask it for: at the tallest size it holds 60 at. `None`: it is no candidate.
+    fn proof(&self, codec: Codec) -> Option<AndroidProof> {
+        if !self.mime.eq_ignore_ascii_case(codec.mime()) || !self.can_be_opened() {
+            return None;
+        }
+        let proofs: &[AndroidProof] = match codec {
+            Codec::H264 => &[AndroidProof::H264At1080, AndroidProof::H264At720],
+            Codec::Hevc => &[AndroidProof::HevcAt1080],
+        };
+        proofs
+            .iter()
+            .copied()
+            .find(|proof| self.holds_60_at(proof.height()))
     }
 
-    fn claim(&self, codec: Codec) -> AndroidCodecClaim {
+    /// Its place among the groups of candidates; `None`: not used.
+    fn group(&self, software_allowed: bool) -> Option<usize> {
+        match (self.hardware, self.low_latency) {
+            (true, true) => Some(0),
+            (true, false) => Some(1),
+            (false, _) => software_allowed.then_some(2),
+        }
+    }
+
+    fn claim(&self, codec: Codec, proof: AndroidProof) -> AndroidCodecClaim {
         let profiles = match codec {
             Codec::H264 => H264_PROFILES
                 .into_iter()
@@ -143,10 +249,9 @@ impl AndroidDecoderInfo {
             Codec::Hevc => vec!["main".to_string()],
         };
         AndroidCodecClaim {
-            decoder: self.name.clone(),
+            decoder: self.decoder().to_string(),
             hardware: self.hardware,
-            max_height: self.height(),
-            fps: self.fps_at_1080,
+            proof,
             low_latency: self.low_latency,
             profiles,
             ten_bit: self.ten_bit,
@@ -155,35 +260,45 @@ impl AndroidDecoderInfo {
 }
 
 impl AndroidDecode {
-    /// Choose a decoder for each codec from `listed`, and keep it only if `proved` says a decode
-    /// through it gave a picture; otherwise ask the next.
+    /// Choose a decoder for each codec from `listed`: `prove` is asked for one after another, and
+    /// the first that gives a picture is kept. H.264 first.
     ///
-    /// Hardware decoders in the system's order. Software ones only if `software_allowed` (an
-    /// emulator, in a debug build: it may have no other), and after every hardware one. H.264
-    /// first. HEVC is asked only of a decoder that lists 1080p at 60.
+    /// The order is in the module docs. Software decoders count only if `software_allowed` (an
+    /// emulator, in a debug build: it may have no other). HEVC is asked only of a decoder that
+    /// holds 1080p at 60.
     pub fn choose(
         listed: &[AndroidDecoderInfo],
         software_allowed: bool,
-        mut proved: impl FnMut(&AndroidDecoderInfo) -> bool,
+        mut prove: impl FnMut(AndroidAttempt<'_>) -> AndroidProofResult,
     ) -> Self {
         let mut pick = |codec: Codec| {
-            let of = |hardware: bool| {
-                listed.iter().filter(move |decoder| {
-                    decoder.hardware == hardware && decoder.is_candidate(codec)
-                })
-            };
-            let software = of(false).filter(|_| software_allowed);
             let mut asked: Vec<&str> = Vec::new();
-            for decoder in of(true).chain(software) {
-                if asked.contains(&decoder.name.as_str()) {
-                    continue;
-                }
-                if asked.len() == MAX_PROOFS {
-                    break;
-                }
-                asked.push(&decoder.name);
-                if proved(decoder) {
-                    return Some(decoder.claim(codec));
+            for group in 0..3 {
+                // One proof is left for a plain decoder, whatever is listed before it.
+                let limit = MAX_PROOFS - usize::from(group == 0);
+                let of_group = listed
+                    .iter()
+                    .filter(|decoder| decoder.group(software_allowed) == Some(group));
+                for listed in of_group {
+                    let decoder = listed.decoder();
+                    let Some(proof) = listed.proof(codec) else {
+                        continue;
+                    };
+                    if asked.contains(&decoder) {
+                        continue;
+                    }
+                    if asked.len() == limit {
+                        break;
+                    }
+                    asked.push(decoder);
+                    let attempt = AndroidAttempt {
+                        decoder,
+                        proof,
+                        low_latency: listed.low_latency,
+                    };
+                    if prove(attempt) == AndroidProofResult::Picture {
+                        return Some(listed.claim(codec, proof));
+                    }
                 }
             }
             None
@@ -239,16 +354,11 @@ impl Capabilities {
         let h264 = decode.h264.as_ref().filter(|_| engine);
         let hevc = decode.hevc.as_ref().filter(|_| engine);
         let any = h264.is_some() || hevc.is_some();
-        // `level` is the one that holds 1080p at 60, and is said only of a decoder that lists that.
-        let entry = |claim: &AndroidCodecClaim, level: &str| DecodeCodec {
+        let entry = |claim: &AndroidCodecClaim| DecodeCodec {
             hw: claim.hardware,
             profiles: claim.profiles.clone(),
-            levels: if claim.max_height >= 1080 && claim.fps >= 60 {
-                vec![level.to_string()]
-            } else {
-                Vec::new()
-            },
-            max_height: claim.max_height,
+            levels: vec![claim.proof.level().to_string()],
+            max_height: claim.proof.height(),
         };
         Capabilities {
             profiles: BTreeMap::new(),
@@ -269,12 +379,12 @@ impl Capabilities {
             max_decode_height: [h264, hevc]
                 .into_iter()
                 .flatten()
-                .map(|claim| claim.max_height)
+                .map(|claim| claim.proof.height())
                 .min()
                 .unwrap_or(0),
             decode: DecodeMatrix {
-                h264: h264.map(|claim| entry(claim, "4.2")),
-                hevc: hevc.map(|claim| entry(claim, "4.1")),
+                h264: h264.map(entry),
+                hevc: hevc.map(entry),
             },
             audio: AudioInfo {
                 channels: 2,

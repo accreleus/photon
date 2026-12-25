@@ -37,8 +37,8 @@ use crate::control::DeviceUpsert;
 mod android;
 #[cfg(any(target_os = "android", test))]
 pub use android::{
-    AndroidCodecClaim, AndroidDecode, AndroidDecoderInfo, ANDROID_VALIDATED_HEIGHT,
-    RENDER_PATH_ANDROID,
+    AndroidAttempt, AndroidCodecClaim, AndroidDecode, AndroidDecoderInfo, AndroidProof,
+    AndroidProofResult, AndroidSizeSupport, HEIGHTS as ANDROID_HEIGHTS, RENDER_PATH_ANDROID,
 };
 
 /// Append-only schema version of this report (`native-client.md` §Versioning). `1` for the
