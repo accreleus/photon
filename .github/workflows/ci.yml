@@ -229,7 +229,9 @@ jobs:
   # every photon PR (fmt, clippy, tests with and without `snapshots`, the offscreen snapshots, and a
   # dev Photon.app whose bundled GStreamer must build every decode branch). GStreamer and
   # libnice come from the release lock's homebrew/core commit, as in macos-gstreamer above: the
-  # gate refuses any other version, so it tests what ships. GitHub's Apple Silicon
+  # gate refuses any other version. It compares versions and Homebrew revisions, not bottles: this
+  # job runs on macOS 15 and pours the sequoia bottles, while the lock pins the tahoe ones a release
+  # bundles. Those are installed and compared by macos-gstreamer above. GitHub's Apple Silicon
   # runners have a paravirtual Metal device, which the snapshot renderer needs; their VMs have no
   # hardware decoder, so the bundle's probe builds pipelines but decodes nothing.
   photon-macos:
