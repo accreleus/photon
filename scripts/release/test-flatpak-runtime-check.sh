@@ -159,6 +159,8 @@ refuses "an app built by another compiler" "standard library of Rust commit $oth
     "printf '/rustc/$other/library/std/src/lib.rs /rust/deps/gimli-0.34.0/' >$APP"
 refuses "an app that names no crate in the standard library" "no crate inside its standard library" \
     "tr '\\0' '\\n' <$APP | grep -v 'gimli\|memchr' >new; mv new $APP"
+refuses "an app with a crate in a form of path that is not known" "does not know: /rust/vendor/gimli-0.99.0/src/lib.rs" \
+    "printf '/rust/vendor/gimli-0.99.0/src/lib.rs' >>$APP"
 refuses "app notices without the standard library" "the app's notices are not for the Rust standard library" \
     "drop $APP_NOTICES rust-std"
 refuses "no app notices" "missing licence text or record: THIRD-PARTY-NOTICES.txt" "rm $APP_NOTICES"

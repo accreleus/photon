@@ -181,7 +181,8 @@ rust() {
 
 # The notices the Flatpak must carry beside the binary: the Rust crates' (cargo-about, which needs
 # the network and the host's cargo, so it runs here rather than inside the build) and the bundled
-# fonts' OFL texts. They ask the SDK for its Rust, so it has to be installed. The manifest installs whatever is in packaging/flatpak/generated/.
+# fonts' OFL texts. They ask the SDK for its Rust, so it has to be installed. The manifest installs
+# whatever is in packaging/flatpak/generated/.
 notices() {
   local out="$HERE/generated"
   local root

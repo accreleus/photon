@@ -21,7 +21,7 @@ SEP = "=" * 80
 CARGO = """#!/usr/bin/env bash
 case "$1 $2" in
     "about --version") ;;
-    "about generate") while [[ "$1" != -o ]]; do shift; done; cp "$STAND_IN/crates.txt" "$2" ;;
+    "about generate") touch "$STAND_IN/generated"; while [[ "$1" != -o ]]; do shift; done; cp "$STAND_IN/crates.txt" "$2" ;;
     "metadata --locked") cat "$STAND_IN/metadata.json" ;;
     *) echo "stand-in cargo: $*" >&2; exit 1 ;;
 esac
@@ -78,7 +78,8 @@ class ThirdPartyNoticesTest(unittest.TestCase):
         package = {"name": "quiet", "version": "1.0.0", "source": None}
         package["manifest_path"] = str(crate / "Cargo.toml")
         (self.dir / "metadata.json").write_text(json.dumps({"packages": [package]}), encoding="utf-8")
-        env = {k: v for k, v in os.environ.items() if k != "PHOTON_RUST_TOOLCHAIN"}
+        env = {k: v for k, v in os.environ.items() if k not in ("PHOTON_RUST_TOOLCHAIN", "RUSTC", "CARGO_BUILD_RUSTC")}
+        env["CARGO_HOME"] = str(self.dir / "cargo-home")
         env |= {"PATH": f"{self.dir}:{env['PATH']}", "STAND_IN": str(self.dir), "SDK_RUST": "1.100.1"}
         env |= more
         return subprocess.run(
@@ -159,6 +160,43 @@ class ThirdPartyNoticesTest(unittest.TestCase):
         done = self.run_script(quiet=False, PHOTON_RUST_TOOLCHAIN="1.99.1")
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("no notices for the standard library of Rust 1.99.1", done.stderr)
+
+    def test_a_compiler_that_cargo_takes_instead_of_the_toolchains_stops(self) -> None:
+        (self.dir / "cargo-home").mkdir()
+        config = self.dir / "cargo-home" / "config.toml"
+        for build, options in OURS.items():
+            for name in ("RUSTC", "CARGO_BUILD_RUSTC", "config", "RUSTC_WRAPPER"):
+                with self.subTest(build=build, name=name):
+                    config.write_text('[build]\nrustc = "/other/rustc"\n' if name == "config" else "", encoding="utf-8")
+                    env = {} if name == "config" else {name: "/other/rustc"}
+                    done = self.run_script(*options, quiet=False, **env)
+                    # The Flatpak is built in a sandbox, where none of these are.
+                    if build == "flatpak" or name == "RUSTC_WRAPPER":
+                        self.assertEqual(done.returncode, 0, done.stderr)
+                        self.out.unlink()
+                        continue
+                    self.assertNotEqual(done.returncode, 0)
+                    self.assertIn("cargo takes that compiler", done.stderr)
+                    self.assertFalse(self.out.exists())
+
+    def test_the_browser_build_stops_before_cargo_about_without_its_own_rows(self) -> None:
+        # 1.100.1 has the rows that every output needs, and none for wasm32.
+        done = self.run_script("--web", quiet=False, PHOTON_RUST_TOOLCHAIN="1.100.1")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("rust-std-wasm32", done.stderr)
+        self.assertFalse((self.dir / "generated").exists())
+
+    def test_the_workflows_gather_the_flatpaks_notices_with_a_session_bus(self) -> None:
+        """The step runs a program of the SDK, and a runner has no session bus of its own."""
+        found = {}
+        for file in sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml")):
+            for line in file.read_text(encoding="utf-8").splitlines():
+                if re.search(r"^[^#]*photon-flatpak\.sh notices", line):
+                    found.setdefault(file.name, []).append(line.strip().removeprefix("run: "))
+        self.assertEqual(set(found), {"alpha-release.yml", "photon-portable.yml"})
+        for name, lines in found.items():
+            for line in lines:
+                self.assertTrue(line.startswith("dbus-run-session -- "), f"{name}: {line}")
 
     def test_the_flatpak_script_asks_for_the_flatpaks_notices(self) -> None:
         text = (REPO_ROOT / "packaging" / "flatpak" / "photon-flatpak.sh").read_text(encoding="utf-8")

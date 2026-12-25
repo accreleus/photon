@@ -59,6 +59,55 @@ class RustStdTest(unittest.TestCase):
         self.assertEqual(mod.inside(binary(self.commit, own)), set())
         self.assertIn("names no crate inside its standard library", self.problems(binary(self.commit, own)))
 
+    def test_a_form_of_path_that_is_not_known_fails_beside_one_that_is(self) -> None:
+        known = ("/rust/deps/gimli-0.34.0/src/lib.rs", "/x/registry/src/index.crates.io-1/evil-0.1.0/src/lib.rs")
+        self.assertEqual(self.problems(binary(self.commit, *known)), "")
+        for path in ("/rust/vendor/gimli-0.99.0/src/lib.rs", "/rust/vendor/gimli-0.99.0/"):
+            with self.subTest(path):
+                found = self.problems(binary(self.commit, *known, path))
+                self.assertIn(f"in a form that this check does not know: {path}", found)
+
+    def test_a_version_line_that_the_record_does_not_have_fails(self) -> None:
+        good = binary(self.commit, "/rust/deps/gimli-0.34.0/src/lib.rs")
+        line = mod.named(self.version, self.commit)
+        for version, message in (
+            ("1.999.0", "no notices for the standard library of Rust 1.999.0"),
+            # Another version's name on this one's commit.
+            (VERSIONS[0], f"Rust {VERSIONS[0]} is commit {mod.commit_of(VERSIONS[0], ROWS)} in the record"),
+        ):
+            with self.subTest(version):
+                text = self.notices.replace(line, mod.named(version, self.commit))
+                self.assertIn(message, self.problems(good, text))
+
+    def test_a_compiler_that_cargo_takes_instead_is_found(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            crate, home = root / "repo" / "shells" / "photon", root / "home"
+            crate.mkdir(parents=True)
+            home.mkdir()
+
+            def found(**env: str) -> str:
+                return mod.other_compiler({"CARGO_HOME": str(home), **env}, crate) or ""
+
+            self.assertEqual(found(), "")
+            self.assertEqual(found(RUSTC_WRAPPER="sccache", CARGO_BUILD_RUSTC_WRAPPER="sccache"), "")
+            for name in ("RUSTC", "CARGO_BUILD_RUSTC"):
+                self.assertIn(name, found(**{name: "/other/rustc"}))
+            for file in (crate / ".cargo/config.toml", root / "repo/.cargo/config", home / "config.toml"):
+                file.parent.mkdir(exist_ok=True)
+                for text, other in (
+                    ('[build]\nrustc-wrapper = "sccache"\njobs = 4\n[env]\nrustc = "x"\n', False),
+                    ('# build.rustc = "x"\n[build]\n# rustc = "x"\n', False),
+                    ('[build]\njobs = 4\nrustc = "/other/rustc"\n', True),
+                    ('build.rustc = "/other/rustc"\n', True),
+                    ('build = { jobs = 4, rustc = "/other/rustc" }\n', True),
+                    ('[ "build" ] # x\n"rustc"="/other/rustc"\n', True),
+                ):
+                    with self.subTest(file=file.relative_to(root), text=text):
+                        file.write_text(text, encoding="utf-8")
+                        self.assertEqual(str(file) in found(), other)
+                file.unlink()
+
     def test_the_notices_are_for_the_compiler_that_built_it(self) -> None:
         std = "/cargo/registry/25cdd57fae9f0462/gimli-0.34.0/src/lib.rs"
         for data, message in (
