@@ -10,7 +10,7 @@
 //!   `move_followup_pin_tests::microphone_launch_sets_microphone_true_across_server_default_and_profile_choices`.
 //! - Item 3 first half (cancelling a queued press):
 //!   `session_presentation_pin_tests::cancel_of_queued_press_drops_it_without_extra_stop_and_never_launches_later`.
-//! - Item 4 (`problem_at_press` / `stale` not taken as launch answer):
+//! - Item 4 (the problem and session at the press not taken as launch answer):
 //!   `launch_caller_pin_tests::problem_present_at_press_is_not_treated_as_launch_answer` and
 //!   `launch_caller_pin_tests::stale_session_at_press_answers_on_refusal_and_ignores_stale_republish`.
 //! - Item 5 `pending_loader` path across 5 launches:

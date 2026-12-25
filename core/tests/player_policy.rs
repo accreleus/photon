@@ -1811,27 +1811,51 @@ fn capabilities_before_sign_in_are_refused_rather_than_posted() {
     assert_eq!(rig.problem_kind(), Some(ProblemKind::InvalidAction));
 }
 
-/// A shell tells a refusal of this launch from the one still on record: the same words raised again
-/// count, a heartbeat in between does not.
+/// Every action that starts or picks up a session is counted once when it is done, whatever came of
+/// it, and nothing else is; the count is not part of the state.
 #[test]
-fn a_problem_raised_again_is_newer_and_one_still_on_record_is_not() {
+fn a_session_start_is_counted_once_however_it_ends() {
+    let resume = |rig: &mut Rig, action: fn(Uuid) -> PlayerAction, id: Uuid| {
+        let before = rig.player.starts_finished();
+        rig.player.dispatch(PlayerAction::DiscoverSessions);
+        assert_eq!(rig.player.starts_finished(), before);
+        rig.player.dispatch(action(id));
+        assert_eq!(rig.player.starts_finished(), before + 1);
+    };
+    // Invalid, and again in the same words: the state is the same, the count is not.
     let mut rig = Rig::new(FakeControl::new());
     rig.launch();
-    let first = rig.player.state().clone();
-    let newer = |rig: &Rig| {
-        rig.player
-            .state()
-            .problem_since(first.problem.as_ref(), first.problems_raised)
-    };
-    assert!(first.problem_since(None, 0));
-    rig.tick(1_000);
-    assert_eq!(rig.player.state().problem, first.problem);
-    assert!(!newer(&rig));
+    assert_eq!(rig.problem_kind(), Some(ProblemKind::InvalidAction));
+    let refused = rig.player.state().clone();
     rig.launch();
-    assert_eq!(rig.player.state().problem, first.problem, "the same words");
-    assert!(newer(&rig));
+    assert_eq!(rig.player.state(), &refused);
+    assert_eq!(rig.player.starts_finished(), 2);
+
+    // Two rejoins of a session that is gone, refused in the same words (#304).
+    let mut rig = Rig::signed_in(FakeControl::new());
+    let gone = Uuid::from_u128(0x9);
+    resume(&mut rig, PlayerAction::RejoinTo, gone);
+    let words = rig.player.state().problem.clone().expect("refused");
+    resume(&mut rig, PlayerAction::RejoinTo, gone);
+    assert_eq!(rig.player.state().problem.as_ref(), Some(&words));
+    resume(&mut rig, PlayerAction::ReattachTo, gone);
+
+    // A session built; heartbeats, a refusal for it, a stop, a dismissal.
+    let before = rig.player.starts_finished();
+    rig.launch();
+    assert_eq!(rig.player.starts_finished(), before + 1);
+    rig.tick(1_000);
+    rig.player.dispatch(PlayerAction::SwapApp {
+        app_id: Uuid::from_u128(0xb),
+    });
+    rig.player.dispatch(PlayerAction::Stop);
     rig.player.dispatch(PlayerAction::DismissProblem);
-    assert!(!newer(&rig), "none on record");
+    assert_eq!(rig.player.starts_finished(), before + 1);
+
+    // Dropped unrun once shutdown has begun.
+    rig.player.cancellation().begin_shutdown();
+    rig.launch();
+    assert_eq!(rig.player.starts_finished(), before + 2);
 }
 
 #[test]
@@ -3925,6 +3949,16 @@ fn a_second_launch_while_one_is_live_is_refused() {
         "one Photon process presents one stream; the second launch must not reach the server"
     );
     assert_eq!(rig.phase(), PlaybackPhase::Playing);
+    // Nor the engine, which has the first one's stream up.
+    assert_eq!(
+        rig.media
+            .log
+            .lock()
+            .unwrap()
+            .count(|c| matches!(c, CandidateCommand::Stop)),
+        0,
+        "the stream that is up goes on"
+    );
 }
 
 #[test]

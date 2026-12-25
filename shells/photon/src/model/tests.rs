@@ -427,6 +427,8 @@ struct ScriptedRuntime {
     presents: RefCell<Vec<&'static str>>,
     /// Refuse this many `set_present_pacing(true)` calls before accepting one.
     refuse_pacing: Cell<usize>,
+    /// Actions that start a session, sent so far.
+    starts_sent: Cell<u64>,
 }
 
 impl ScriptedRuntime {
@@ -455,7 +457,15 @@ impl ScriptedRuntime {
         true
     }
 
+    /// The worker publishes `state`, with everything it was sent done.
     fn publish(&self, state: PlayerState) {
+        self.publish_meanwhile(state);
+        self.published.borrow_mut().starts_finished = self.starts_sent.get();
+    }
+
+    /// The worker publishes `state` (a heartbeat, another action's outcome) before it has run any
+    /// session start sent since the last [`Self::publish`].
+    fn publish_meanwhile(&self, state: PlayerState) {
         let mut published = self.published.borrow_mut();
         if *published.state != state {
             published.changes += 1;
@@ -477,7 +487,12 @@ impl Runtime for ScriptedRuntime {
         self.published.borrow().clone()
     }
     fn dispatch(&self, action: PlayerAction) {
+        self.starts_sent
+            .set(self.starts_sent.get() + u64::from(action.starts_session()));
         self.dispatched.borrow_mut().push(format!("{action:?}"));
+    }
+    fn starts_sent(&self) -> u64 {
+        self.starts_sent.get()
     }
     fn with_player(&self, job: WorkerJob) {
         self.jobs.borrow_mut().push_back(job);
@@ -605,6 +620,7 @@ impl RuntimeFactory for ScriptedRuntimes {
                 state: Arc::new(PlayerState::default()),
                 publishes: 0,
                 changes: 0,
+                starts_finished: 0,
                 at: quasar_client_core::timing::Instant::now(),
                 steps_at: Default::default(),
                 advertised: None,
@@ -620,6 +636,7 @@ impl RuntimeFactory for ScriptedRuntimes {
             launch_cancels: Cell::new(0),
             presents: RefCell::default(),
             refuse_pacing: Cell::new(0),
+            starts_sent: Cell::new(0),
         });
         self.made.borrow_mut().push(Rc::clone(&runtime));
         Ok(runtime)

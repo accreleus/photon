@@ -1604,9 +1604,6 @@ pub struct PlayerState {
     pub sessions_list: SessionsList,
     pub session: Option<ActiveSession>,
     pub problem: Option<PlayerProblem>,
-    /// How many problems have been raised so far: a problem raised again in the same words is a
-    /// new one, and one still on record, published again, is not ([`Self::problem_since`]).
-    pub problems_raised: u64,
     pub compatibility_warning: Option<String>,
     /// Most recent measured round-trip time over the input channel, for a latency HUD.
     pub round_trip_ms: Option<f64>,
@@ -1640,7 +1637,6 @@ impl Default for PlayerState {
             sessions_list: SessionsList::Unread,
             session: None,
             problem: None,
-            problems_raised: 0,
             compatibility_warning: None,
             round_trip_ms: None,
             session_end_reason: None,
@@ -1652,13 +1648,6 @@ impl Default for PlayerState {
 }
 
 impl PlayerState {
-    /// Whether the problem on record is newer than an earlier state's, which had `problem` on
-    /// record and `raised` of them raised ([`Self::problems_raised`]).
-    pub fn problem_since(&self, problem: Option<&PlayerProblem>, raised: u64) -> bool {
-        self.problem.is_some()
-            && (self.problems_raised != raised || self.problem.as_ref() != problem)
-    }
-
     /// How long a shell's runtime waits before the next [`PlayerAction::Synchronize`]:
     /// [`SESSION_HEARTBEAT_INTERVAL`] whenever a session exists, whatever its phase, otherwise
     /// [`IDLE_HEARTBEAT_INTERVAL`]. The cadence the shared Apple runtime used
@@ -1859,6 +1848,22 @@ pub enum PlayerAction {
     /// The account pages' and the HUD's resources: profile, password, devices, preferences,
     /// play and session history, the Steam warm heartbeat and the live display (P06-097).
     Account(AccountAction),
+}
+
+impl PlayerAction {
+    /// This action starts a session or picks one up: each is answered once
+    /// ([`Player::starts_finished`]). A swap is not: it changes the app of the session that is up.
+    pub fn starts_session(&self) -> bool {
+        matches!(
+            self,
+            PlayerAction::ReattachTo(_)
+                | PlayerAction::RejoinTo(_)
+                | PlayerAction::Launch { .. }
+                | PlayerAction::LaunchPyroWave { .. }
+                | PlayerAction::LaunchWithCodec { .. }
+                | PlayerAction::LaunchManual { .. }
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3310,6 +3315,9 @@ pub struct Player {
     launch_attempt: u32,
     /// Launches this player has started, for [`LaunchProgress::launch`].
     launches_started: u64,
+    /// How many dispatched actions that start or pick up a session have finished
+    /// ([`Player::starts_finished`]).
+    starts_finished: u64,
     /// When the previous session was first seen still closing, for the [`CLOSING_WAIT`] bound.
     closing_since_ms: Option<u64>,
     /// The typed outcome of the most recent refused launch.
@@ -3527,6 +3535,7 @@ impl Player {
             launch_retry: None,
             launch_attempt: 0,
             launches_started: 0,
+            starts_finished: 0,
             closing_since_ms: None,
             last_launch_outcome: None,
             retry_jitter_seed: None,
@@ -3846,9 +3855,11 @@ impl Player {
     fn perform(&mut self, action: PlayerAction) -> PlayerState {
         // Once shutdown has begun only the teardown runs: an action queued behind it (a launch
         // the person clicked a moment earlier, a capability report, the heartbeat) is dropped.
+        let starts = action.starts_session();
         if self.cancel.is_shutting_down()
             && !matches!(action, PlayerAction::Stop | PlayerAction::Cancel)
         {
+            self.starts_finished += u64::from(starts);
             // Dropped unrun, but a password it carries is still wiped.
             if let PlayerAction::SignIn { mut password, .. } = action {
                 wipe_password(&mut password);
@@ -3994,7 +4005,20 @@ impl Player {
             PlayerAction::Detach => self.detach(),
             PlayerAction::Account(action) => self.dispatch_account(action),
         }
+        self.starts_finished += u64::from(starts);
         self.finish_dispatch()
+    }
+
+    /// How many dispatched actions that start or pick up a session
+    /// ([`PlayerAction::starts_session`]) have finished: once each, however it ended (a session,
+    /// a refusal, a cancel, nothing at all). A launch the policy makes by itself is none.
+    ///
+    /// Actions finish in the order they are dispatched, so a shell that counts what it sends
+    /// knows that its n-th has been answered once this reaches n, and that nothing published
+    /// before says anything about it. Not part of [`PlayerState`]: it changes nothing a shell
+    /// draws. Publish it with the state the same dispatch returned.
+    pub fn starts_finished(&self) -> u64 {
+        self.starts_finished
     }
 
     /// Reconcile, record and publish. The tail of every dispatch, including the ones that return
@@ -4990,6 +5014,11 @@ impl Player {
         }
         if !self.state.authentication.is_signed_in() {
             return self.invalid("sign in before launching");
+        }
+        // Before anything below touches the engine: a launch that comes late never stops the
+        // stream that is up. A session already being ended is finished off further down.
+        if self.session_phase_is_live() {
+            return self.invalid("one Photon process may present only one active stream");
         }
         // There is no refresh endpoint, so a token that expires mid-stream cannot be renewed and
         // the session dies with it. Refusing an expired token is obvious; refusing to *start* on
@@ -9861,7 +9890,6 @@ impl Player {
 
     fn set_problem(&mut self, problem: PlayerProblem) {
         self.state.problem = Some(problem);
-        self.state.problems_raised += 1;
         self.problem_is_informational = false;
         // Any problem set from here on is not the failed poll's or a prior host-loss's: only
         // those branches remember it again, after this (#38, #136).

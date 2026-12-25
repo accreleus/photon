@@ -216,7 +216,7 @@ fn end_session_while_a_different_app_is_followed_leaves_its_loader() {
     rig.model.activate(elements::HOME_HERO_LAUNCH).unwrap();
     rig.model.tick();
     // ... while core's session on screen is Night Train's (app 3).
-    runtime.publish(loading_state(
+    runtime.publish_meanwhile(loading_state(
         3,
         PlaybackPhase::Playing,
         all_signals_launch(1),

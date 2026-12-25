@@ -80,7 +80,7 @@ use quasar_client_core::control_http::{CertificateReview, ReviewError};
 use quasar_client_core::media_candidate::TrustPolicy;
 use quasar_client_core::player::{
     AfterSignIn, HostHold, LibraryState, PacingArm, PacingKey, PlaybackPhase, PlayerAction,
-    PlayerProblem, PlayerState, PresentPacing, SignInEdge,
+    PlayerState, PresentPacing, SignInEdge,
 };
 use quasar_client_core::server_url;
 use quasar_client_core::storage::{
@@ -199,7 +199,7 @@ struct Live {
     /// A launch is out: asked for, and not answered since (at most [`LAUNCH_OUT_MAX`]). A second
     /// launch is refused meanwhile (a double press on Play). Read from the runtime's snapshot at
     /// the press, so an answer published between two refreshes counts at once.
-    launching: RefCell<Option<LaunchOut>>,
+    launching: Cell<Option<LaunchOut>>,
     /// The launch/resume press not yet absorbed into [`loading::LoadingUi`], any launch queued
     /// behind a winding-down session, and whether a cancelled or ended session is winding down
     /// (`quasar_client_core::session_view::launch::PendingLaunches`).
@@ -265,26 +265,29 @@ impl Live {
         );
     }
 
-    /// A launch goes out now, with `published` what the runtime had said before it.
-    fn launch_sent(&self, published: &crate::runtime::Published) {
-        self.launching.replace(Some(LaunchOut::over(published)));
+    /// A launch goes out now, after `sent_before` other session starts on this runtime.
+    fn launch_sent(&self, sent_before: u64) {
+        self.launching.set(Some(LaunchOut {
+            asked: Instant::now(),
+            sent_before,
+        }));
     }
 
     /// No launch is out any more: cancelled, or its runtime is gone.
     fn launch_over(&self) {
-        self.launching.replace(None);
+        self.launching.set(None);
     }
 
-    /// Whether a launch is still out at this publish. One that has been answered, or has had its
-    /// time, is let go here.
-    fn launch_out(&self, state: &PlayerState, publishes: u64) -> bool {
-        let mut launching = self.launching.borrow_mut();
-        if launching.as_ref().is_some_and(|out| {
-            out.answered(state, publishes) || out.asked.elapsed() > LAUNCH_OUT_MAX
-        }) {
-            *launching = None;
-        }
-        launching.is_some()
+    /// Whether a launch is still out once `finished` session starts are done
+    /// (`Published::starts_finished`): core has not finished its own yet, whatever else has been
+    /// published. One that is answered, or has had its time, is let go here.
+    fn launch_out(&self, finished: u64) -> bool {
+        let out = self
+            .launching
+            .get()
+            .filter(|out| finished <= out.sent_before && out.asked.elapsed() <= LAUNCH_OUT_MAX);
+        self.launching.set(out);
+        out.is_some()
     }
 
     /// Tell core's player whether the host's sound is held, once per change and runtime.
@@ -1016,7 +1019,7 @@ impl AppModel {
             launch_held: Cell::new(false),
             audio_hold: Cell::new(None),
             runtime_id: Cell::new(0),
-            launching: RefCell::new(None),
+            launching: Cell::new(None),
             pending: RefCell::new(Default::default()),
             room: RefCell::new(room::RoomMotion::default()),
             room_frame: Cell::new(room::RoomFrame::STILL),
@@ -1373,19 +1376,20 @@ impl AppModel {
                 if !can_play {
                     return false;
                 }
-                if let Some(refused) = launch_refusal(&launch_live, launch_runtime.as_ref()) {
-                    // A cancelled session still ending holds the screen for a moment: the press
-                    // waits for it rather than doing nothing.
-                    if refused == SESSION_ON_SCREEN
-                        && launch_live
-                            .pending
-                            .borrow_mut()
-                            .queue_if_winding_down(id, choice)
-                    {
-                        launch_live.launched.set(true);
-                        launch_live.presses.set(launch_live.presses.get() + 1);
-                        return true;
-                    }
+                let refused = launch_refusal(&launch_live, launch_runtime.as_ref());
+                // A cancelled launch or session still ending, on screen or not yet published: the
+                // press waits until it has gone, so nothing of it is taken for this one's.
+                if refused.is_none_or(|refused| refused == SESSION_ON_SCREEN)
+                    && launch_live
+                        .pending
+                        .borrow_mut()
+                        .queue_if_winding_down(id, choice.clone())
+                {
+                    launch_live.launched.set(true);
+                    launch_live.presses.set(launch_live.presses.get() + 1);
+                    return true;
+                }
+                if let Some(refused) = refused {
                     crate::log_line!("photon: app {id} not launched: {refused}");
                     return false;
                 }
@@ -1395,12 +1399,13 @@ impl AppModel {
                 // Nothing the app plays under the loader is heard (the web client's holdAudio).
                 launch_live.hold_stream_audio(&launch_runtime, true);
                 let snapshot = launch_runtime.snapshot();
-                launch_live.launch_sent(&snapshot);
+                let sent_before = launch_runtime.starts_sent();
+                launch_live.launch_sent(sent_before);
                 let action = launch_live.pending.borrow_mut().press_launch(
                     id,
                     choice,
                     microphone,
-                    snapshot.publishes,
+                    sent_before,
                     &snapshot.state,
                 );
                 launch_runtime.dispatch(action);
@@ -1886,11 +1891,11 @@ impl AppModel {
         self.absorb_asked();
         self.steam_warm_tick(&published.state);
         self.discover_tick();
-        let loading = self.follow_loading(&published.state, published.publishes);
+        let loading = self.follow_loading(&published.state, published.starts_finished);
         let hud = self.follow_hud(&published.state, published.publishes);
         self.follow_stream_audio(&runtime, &published.state);
         let capture = self.follow_capture();
-        let life = self.follow_life(&published.state);
+        let life = self.follow_life(&published);
         let audio = self.audio_tick(&published.state);
         if resumed || loading || hud || capture || life || audio {
             self.edits += 1;
@@ -1985,7 +1990,7 @@ impl AppModel {
         self.sync_input(state);
         self.ensure_gamepad_poll();
         self.ensure_ui_pad_poll();
-        self.follow_library(state, published.publishes);
+        self.follow_library(state, published.publishes, published.starts_finished);
         self.follow_home(state);
         self.follow_game(published.publishes);
         self.follow_account(published.publishes);
@@ -3007,7 +3012,7 @@ const SESSION_ON_SCREEN: &str = "a session is on screen";
 
 fn launch_refusal(live: &Live, runtime: &dyn Runtime) -> Option<&'static str> {
     let published = runtime.snapshot();
-    if live.launch_out(&published.state, published.publishes) {
+    if live.launch_out(published.starts_finished) {
         return Some("a launch is already out");
     }
     if published.state.session_on_screen().is_some() {
@@ -3019,44 +3024,12 @@ fn launch_refusal(live: &Live, runtime: &dyn Runtime) -> Option<&'static str> {
 /// The longest a launch holds Play without showing a session or a problem.
 const LAUNCH_OUT_MAX: Duration = Duration::from_secs(180);
 
-/// A launch that is out, and what the runtime had published when it was asked for: what was there
-/// already is no answer to it, however often it is published again.
+/// A launch that is out: when it was asked for, and how many session starts had been sent before it
+/// (`Runtime::starts_sent`).
+#[derive(Clone, Copy)]
 struct LaunchOut {
     asked: Instant,
-    publishes: u64,
-    /// Core's number (`LaunchProgress::launch`) of the launch whose session was on record.
-    launch: Option<u64>,
-    problem: Option<PlayerProblem>,
-    problems_raised: u64,
-}
-
-impl LaunchOut {
-    fn over(published: &crate::runtime::Published) -> Self {
-        LaunchOut {
-            asked: Instant::now(),
-            publishes: published.publishes,
-            launch: launch_number(&published.state),
-            problem: published.state.problem.clone(),
-            problems_raised: published.state.problems_raised,
-        }
-    }
-
-    /// Core has answered: a session of a newer launch, or a problem raised since, in the same
-    /// words as the last one or not (as core's `launch_answered`).
-    fn answered(&self, state: &PlayerState, publishes: u64) -> bool {
-        if publishes <= self.publishes {
-            return false;
-        }
-        let newer = launch_number(state).is_some_and(|number| Some(number) != self.launch);
-        newer || state.problem_since(self.problem.as_ref(), self.problems_raised)
-    }
-}
-
-fn launch_number(state: &PlayerState) -> Option<u64> {
-    state
-        .session
-        .as_ref()
-        .map(|session| session.progress.launch)
+    sent_before: u64,
 }
 
 /// A launch with no profile (the dev launch): the server starts its own pick, with a microphone

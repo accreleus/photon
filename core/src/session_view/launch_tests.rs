@@ -167,132 +167,82 @@ fn app_name_reads_ready_library_and_falls_back_to_the_game() {
     }
 }
 
+/// Until core has finished the press's own action nothing in the state answers it; from then on it
+/// is over unless a live session came of it.
 #[test]
-fn launch_answered_handles_publish_gate_stale_sessions_terminal_sessions_and_problems() {
-    let mut stale = pending_session(app(1));
-    stale.progress.launch = 3;
-    stale.phase = PlaybackPhase::Failed;
-
-    let old_problem = problem(ProblemKind::Media, "old");
-    let new_problem = problem(ProblemKind::NoHost, "busy");
-
-    // Nothing published after the press yet.
-    let mut state = PlayerState {
-        session: Some(stale.clone()),
-        problem: Some(new_problem.clone()),
-        ..PlayerState::default()
+fn launch_answered_only_once_its_own_action_has_finished() {
+    let of = |n: u128, launch: u64, phase: PlaybackPhase| {
+        session_for(app(n), None, phase, launch, LaunchProgress::default())
     };
-    assert!(!launch_answered(
-        app(1),
-        5,
-        Some(&stale),
-        Some(&old_problem),
-        0,
-        &state,
-        5
-    ));
-    assert!(!launch_answered(
-        app(1),
-        5,
-        Some(&stale),
-        Some(&old_problem),
-        0,
-        &state,
-        4
-    ));
-
-    // Stale session still on record: only a *different* problem counts as an answer.
-    state.problem = None;
-    assert!(!launch_answered(
-        app(1),
-        5,
-        Some(&stale),
+    let stale = of(1, 3, PlaybackPhase::Failed);
+    let refused = Some(problem(ProblemKind::NoHost, "busy"));
+    let answered = |session: &Option<ActiveSession>, problem: &Option<PlayerProblem>, finished| {
+        let state = PlayerState {
+            session: session.clone(),
+            problem: problem.clone(),
+            ..PlayerState::default()
+        };
+        launch_answered(app(1), 5, Some(&stale), &state, finished)
+    };
+    let live = Some(of(1, 4, PlaybackPhase::Launching));
+    let over = [
         None,
-        0,
-        &state,
-        6
-    ));
-    state.problem = Some(old_problem.clone());
-    assert!(!launch_answered(
-        app(1),
-        5,
-        Some(&stale),
-        Some(&old_problem),
-        0,
-        &state,
-        6
-    ));
-    state.problem = Some(new_problem.clone());
-    assert!(launch_answered(
-        app(1),
-        5,
-        Some(&stale),
-        Some(&old_problem),
-        0,
-        &state,
-        6
-    ));
-
-    // Fresh launch session: answered only when terminal and for this app.
-    let mut fresh = pending_session(app(1));
-    fresh.progress.launch = 4;
-    fresh.phase = PlaybackPhase::Connecting;
-    state.session = Some(fresh.clone());
-    assert!(!launch_answered(
-        app(1),
-        5,
-        Some(&stale),
-        Some(&old_problem),
-        0,
-        &state,
-        6
-    ));
-    fresh.phase = PlaybackPhase::Failed;
-    state.session = Some(fresh.clone());
-    assert!(launch_answered(
-        app(1),
-        5,
-        Some(&stale),
-        Some(&old_problem),
-        0,
-        &state,
-        6
-    ));
-    assert!(!launch_answered(
-        app(2),
-        5,
-        Some(&stale),
-        Some(&old_problem),
-        0,
-        &state,
-        6
-    ));
-
-    // No session published: a problem is the answer; no problem is not.
-    state.session = None;
-    state.problem = None;
-    assert!(!launch_answered(app(1), 5, None, None, 0, &state, 6));
-    state.problem = Some(new_problem.clone());
-    assert!(launch_answered(app(1), 5, None, None, 0, &state, 6));
-
-    // One that was there at the press is none, published again; raised again, it is.
-    state.problems_raised = 2;
-    for session in [None, Some(stale.clone())] {
-        state.session = session;
-        for (raised_at_press, answered) in [(2, false), (1, true)] {
-            assert_eq!(
-                launch_answered(
-                    app(1),
-                    5,
-                    Some(&stale),
-                    Some(&new_problem),
-                    raised_at_press,
-                    &state,
-                    6
-                ),
-                answered
-            );
+        // The one the press saw: core refused before it built another.
+        Some(stale.clone()),
+        Some(of(1, 4, PlaybackPhase::Stopped)),
+        Some(of(1, 4, PlaybackPhase::Failed)),
+        // Another app's, up already: this launch was refused for it.
+        Some(of(2, 4, PlaybackPhase::Playing)),
+    ];
+    for problem in [None, refused] {
+        for session in over.iter().chain([&live]) {
+            for finished in [0, 4, 5] {
+                assert!(!answered(session, &problem, finished), "{session:?}");
+            }
         }
+        for session in &over {
+            assert!(answered(session, &problem, 6), "{session:?}");
+            assert!(answered(session, &problem, 7), "{session:?}");
+        }
+        assert!(!answered(&live, &problem, 6), "it is starting");
+    }
+}
+
+/// Two rejoins in a row refused in the same words, the ended session still on record: each is
+/// answered by its own action (#304).
+#[test]
+fn two_equal_refusals_in_a_row_both_answer() {
+    let mut state = signed_in_library(&[(1, "Rally Forever")]);
+    state.session = Some(session_for(
+        app(1),
+        Some(Uuid::from_u128(0x50)),
+        PlaybackPhase::Stopped,
+        1,
+        LaunchProgress::default(),
+    ));
+    let mut pending = PendingLaunches::default();
+    let mut launches = Launches::<&'static str>::default();
+    for sent_before in [1, 2] {
+        let _ = pending.press_resume(
+            Uuid::from_u128(0x50),
+            app(1),
+            Resume::Rejoin,
+            sent_before,
+            &state,
+        );
+        let press = pending.take_press().unwrap();
+        assert_eq!(press.sent_before, sent_before);
+        launches.absorb(press, Some(&state), "home", 100, 7, 250);
+        let before = launches.follow(&state, sent_before, 200, 7, 250, || "", |_, _| true);
+        assert_eq!(before.held, None, "still out");
+        assert!(launches.loader_up());
+        state.problem = Some(problem(
+            ProblemKind::InvalidAction,
+            "that session is no longer available to resume",
+        ));
+        let after = launches.follow(&state, sent_before + 1, 300, 7, 250, || "", |_, _| true);
+        assert!(matches!(after.held, Some(Ending::Card(_))), "{after:?}");
+        assert!(!launches.loader_up());
     }
 }
 
@@ -446,9 +396,8 @@ fn press_follow<O>(
     app_id: Uuid,
     origin: O,
     resume: bool,
-    since: u64,
+    sent_before: u64,
     stale: Option<ActiveSession>,
-    problem_at_press: Option<PlayerProblem>,
 ) -> Follow<O> {
     Follow::from_press(
         FollowPress {
@@ -456,10 +405,8 @@ fn press_follow<O>(
             choice: LaunchChoice::ServerDefault,
             resume,
             origin,
-            since,
+            sent_before,
             stale,
-            problem_at_press,
-            raised_at_press: 0,
             started_ms: 1_000,
             now_ms: 1_000,
             seed: 42,
@@ -472,7 +419,7 @@ fn press_follow<O>(
 #[test]
 fn follow_walks_pending_bound_revealed_handoff_over_and_ended() {
     let sid = Uuid::from_u128(0x5e55);
-    let mut follow = press_follow(app(1), "game:1", false, 5, None, None);
+    let mut follow = press_follow(app(1), "game:1", false, 5, None);
 
     assert_eq!(follow.state(), FollowState::Pending);
     assert!(follow.is_pending());
@@ -625,10 +572,8 @@ fn follow_zero_handoff_ms_reaches_handoff_over_on_reveal() {
             choice: LaunchChoice::ServerDefault,
             resume: false,
             origin: (),
-            since: 0,
+            sent_before: 0,
             stale: None,
-            problem_at_press: None,
-            raised_at_press: 0,
             started_ms: 100,
             now_ms: 100,
             seed: 1,
@@ -704,21 +649,13 @@ fn follow_from_session_starts_bound_and_ends_when_session_disappears() {
 }
 
 #[test]
-fn follow_owns_and_answered_enforce_publish_gate_stale_launch_and_identity() {
+fn follow_owns_and_answered_wait_for_their_own_action_and_check_identity() {
     let mut stale = pending_session(app(1));
     stale.progress.launch = 3;
-    let old_problem = problem(ProblemKind::Media, "old");
     let new_problem = problem(ProblemKind::NoHost, "busy");
-    let follow = press_follow(
-        app(1),
-        "origin",
-        false,
-        5,
-        Some(stale.clone()),
-        Some(old_problem.clone()),
-    );
+    let follow = press_follow(app(1), "origin", false, 5, Some(stale.clone()));
 
-    // Same publish count: neither owned nor answered.
+    // Its action has not finished: neither owned nor answered.
     let fresh_session = session_for(
         app(1),
         Some(Uuid::from_u128(10)),
@@ -734,22 +671,15 @@ fn follow_owns_and_answered_enforce_publish_gate_stale_launch_and_identity() {
     assert!(follow.owns(&state_at_press, 5).is_none());
     assert!(!follow.answered(&state_at_press, 5));
 
-    // Stale launch number after press: not owned; answered only on a new problem.
-    let stale_same_problem = PlayerState {
-        session: Some(stale.clone()),
-        problem: Some(old_problem),
-        ..PlayerState::default()
-    };
-    assert!(follow.owns(&stale_same_problem, 6).is_none());
-    assert!(!follow.answered(&stale_same_problem, 6));
-
-    let stale_new_problem = PlayerState {
+    // The session of the press after it: not owned, and the answer.
+    let refused = PlayerState {
         session: Some(stale),
-        problem: Some(new_problem.clone()),
+        problem: Some(new_problem),
         ..PlayerState::default()
     };
-    assert!(follow.owns(&stale_new_problem, 6).is_none());
-    assert!(follow.answered(&stale_new_problem, 6));
+    assert!(follow.owns(&refused, 6).is_none());
+    assert!(!follow.answered(&refused, 5));
+    assert!(follow.answered(&refused, 6));
 
     // Different app: not owned.
     let other_app = PlayerState {
@@ -774,7 +704,7 @@ fn follow_owns_and_answered_enforce_publish_gate_stale_launch_and_identity() {
 
 #[test]
 fn follow_keep_waiting_and_toggle_details_act_on_active_stall_and_rearm_budget() {
-    let mut follow = press_follow(app(1), "game:1", false, 0, None, None);
+    let mut follow = press_follow(app(1), "game:1", false, 0, None);
     let empty = PlayerState::default();
 
     // Not stalled yet: both are no-ops.
@@ -829,7 +759,7 @@ fn follow_keep_waiting_and_toggle_details_act_on_active_stall_and_rearm_budget()
 #[test]
 fn follow_cancel_returns_plan_and_tracks_binding_through_wind_down() {
     // Resume launch: detach_only is true.
-    let mut resume_follow = press_follow(app(1), "home:continue", true, 2, None, None);
+    let mut resume_follow = press_follow(app(1), "home:continue", true, 2, None);
     assert_eq!(
         resume_follow.cancel(),
         Some(CancelPlan {
@@ -892,7 +822,7 @@ fn follow_cancel_returns_plan_and_tracks_binding_through_wind_down() {
     assert!(resume_follow.is_ended());
 
     // Fresh launch cancelled while bound: detach_only is false, terminal session ends it.
-    let mut launch_follow = press_follow(app(2), "library:tile:2", false, 0, None, None);
+    let mut launch_follow = press_follow(app(2), "library:tile:2", false, 0, None);
     let starting_2 = PlayerState {
         session: Some(session_for(
             app(2),
@@ -942,7 +872,7 @@ fn follow_cancel_returns_plan_and_tracks_binding_through_wind_down() {
 
 #[test]
 fn follow_mark_cancelled_winds_down_after_handoff_and_blocks_cancel() {
-    let mut follow = press_follow(app(1), "game:1", false, 0, None, None);
+    let mut follow = press_follow(app(1), "game:1", false, 0, None);
     let playing = PlayerState {
         session: Some(session_for(
             app(1),
@@ -969,10 +899,11 @@ fn follow_mark_cancelled_winds_down_after_handoff_and_blocks_cancel() {
 
 // --- #84 PR 4 characterisation pins -------------------------------------------------------------
 
-/// C17: a pending launch cancelled, then observed with no session, holds no view and no loader.
+/// C17: a pending launch cancelled, then observed with no session, holds no view and no loader,
+/// and is over once core is done with it.
 #[test]
 fn follow_cancelled_pending_observed_with_no_session_holds_no_view() {
-    let mut follow = press_follow(app(1), "game:1", false, 5, None, None);
+    let mut follow = press_follow(app(1), "game:1", false, 5, None);
     assert!(follow.loader_up());
     assert_eq!(
         follow.cancel(),
@@ -983,20 +914,20 @@ fn follow_cancelled_pending_observed_with_no_session_holds_no_view() {
     );
 
     let empty = PlayerState::default();
-    for (publishes, now_ms) in [
-        (5, 1_100),
-        (6, 1_200),
-        (7, 1_000 + loader::LaunchPhase::Host.stall_ms()),
+    for (finished, now_ms, ended) in [
+        (4, 1_100, false),
+        (5, 1_000 + loader::LaunchPhase::Host.stall_ms(), false),
+        (6, 200_000, true),
     ] {
         assert_eq!(
-            follow.observe(&empty, publishes, "Rally Forever", now_ms),
+            follow.observe(&empty, finished, "Rally Forever", now_ms),
             FollowUpdate {
-                changed: false,
-                ended: false,
+                changed: ended,
+                ended,
             },
-            "publishes {publishes}"
+            "finished {finished}"
         );
-        assert_eq!(follow.state(), FollowState::Cancelled { bound: false });
+        assert!(follow.is_cancelled());
         assert_eq!(follow.view(), None);
         assert!(!follow.loader_up());
         assert!(!follow.covers_launch());
@@ -1007,7 +938,7 @@ fn follow_cancelled_pending_observed_with_no_session_holds_no_view() {
 #[test]
 fn follow_mark_cancelled_while_pending_or_bound_drops_the_view() {
     // Pending.
-    let mut pending = press_follow(app(1), "game:1", false, 0, None, None);
+    let mut pending = press_follow(app(1), "game:1", false, 0, None);
     assert_eq!(pending.state(), FollowState::Pending);
     assert!(pending.view().is_some());
     assert!(pending.mark_cancelled());
@@ -1019,7 +950,7 @@ fn follow_mark_cancelled_while_pending_or_bound_drops_the_view() {
 
     // Bound.
     let sid = Uuid::from_u128(0xb0);
-    let mut bound = press_follow(app(1), "game:1", false, 0, None, None);
+    let mut bound = press_follow(app(1), "game:1", false, 0, None);
     let starting = PlayerState {
         session: Some(session_for(
             app(1),
@@ -1055,7 +986,7 @@ fn follow_mark_cancelled_while_pending_or_bound_drops_the_view() {
 fn follow_bound_owns_only_its_own_session_id() {
     let own = Uuid::from_u128(0xa1);
     let other = Uuid::from_u128(0xa2);
-    let mut follow = press_follow(app(1), "game:1", false, 0, None, None);
+    let mut follow = press_follow(app(1), "game:1", false, 0, None);
     let state_of = |id: Uuid, launch: u64| PlayerState {
         session: Some(session_for(
             app(1),
@@ -1089,7 +1020,7 @@ fn follow_bound_owns_only_its_own_session_id() {
     assert_eq!(follow.state(), FollowState::Bound);
 }
 
-/// C16: `observe` with a problem and no session ends the launch once published after the press.
+/// C16: `observe` with a problem and no session ends the launch once its action has finished.
 #[test]
 fn follow_observe_with_a_problem_and_no_session_ends_the_launch() {
     let answer = PlayerState {
@@ -1097,8 +1028,8 @@ fn follow_observe_with_a_problem_and_no_session_ends_the_launch() {
         ..PlayerState::default()
     };
 
-    // At the press's own publish: not this launch's answer yet; the pending view stays.
-    let mut follow = press_follow(app(1), "game:1", false, 5, None, None);
+    // Its action has not finished: another's problem; the pending view stays.
+    let mut follow = press_follow(app(1), "game:1", false, 5, None);
     assert_eq!(
         follow.observe(&answer, 5, "Rally Forever", 1_000),
         FollowUpdate {
@@ -1109,7 +1040,7 @@ fn follow_observe_with_a_problem_and_no_session_ends_the_launch() {
     assert_eq!(follow.state(), FollowState::Pending);
     assert!(follow.loader_up());
 
-    // Published after the press: ended, not cancelled, view dropped.
+    // Finished: ended, not cancelled, view dropped.
     assert_eq!(
         follow.observe(&answer, 6, "Rally Forever", 1_100),
         FollowUpdate {
@@ -1124,7 +1055,7 @@ fn follow_observe_with_a_problem_and_no_session_ends_the_launch() {
     assert_eq!(follow.session_id(), None);
 
     // The same answer after a cancel ends it as cancelled.
-    let mut cancelled = press_follow(app(1), "game:1", false, 5, None, None);
+    let mut cancelled = press_follow(app(1), "game:1", false, 5, None);
     assert!(cancelled.cancel().is_some());
     assert_eq!(
         cancelled.observe(&answer, 6, "Rally Forever", 1_100),
@@ -1139,7 +1070,7 @@ fn follow_observe_with_a_problem_and_no_session_ends_the_launch() {
 
 // --- Launches<O> owner tests ---------------------------------------------------------------------
 
-fn make_press(app_id: Uuid, since: u64, now_ms: u64, seed: u64) -> FollowPress<&'static str> {
+fn make_press(app_id: Uuid, sent_before: u64, now_ms: u64, seed: u64) -> FollowPress<&'static str> {
     FollowPress {
         app_id,
         choice: LaunchChoice::Profile {
@@ -1149,10 +1080,8 @@ fn make_press(app_id: Uuid, since: u64, now_ms: u64, seed: u64) -> FollowPress<&
         },
         resume: false,
         origin: "home",
-        since,
+        sent_before,
         stale: None,
-        problem_at_press: None,
-        raised_at_press: 0,
         started_ms: now_ms,
         now_ms,
         seed,
@@ -1619,9 +1548,7 @@ fn pending_launches_press_launch_and_resume_return_dispatches_and_capture_stale(
         3,
         LaunchProgress::default(),
     );
-    let old_problem = problem(ProblemKind::Media, "old crash");
     state.session = Some(old_session.clone());
-    state.problem = Some(old_problem.clone());
 
     let choice = LaunchChoice::Profile {
         profile_id: "1080p60".into(),
@@ -1642,9 +1569,8 @@ fn pending_launches_press_launch_and_resume_return_dispatches_and_capture_stale(
     let press = pending.press().expect("recorded launch press");
     assert_eq!(press.app_id, app(2));
     assert_eq!(press.choice, choice);
-    assert_eq!(press.publishes, 10);
+    assert_eq!(press.sent_before, 10);
     assert_eq!(press.stale.as_ref(), Some(&old_session));
-    assert_eq!(press.problem_at_press.as_ref(), Some(&old_problem));
     assert_eq!(press.shown_ms.get(), None);
     assert_eq!(press.resume, None);
 
@@ -1663,7 +1589,7 @@ fn pending_launches_press_launch_and_resume_return_dispatches_and_capture_stale(
     assert_eq!(resume_press.choice, LaunchChoice::ServerDefault);
     assert_eq!(resume_press.resume, Some(sid));
     assert_eq!(resume_press.stale.as_ref(), Some(&old_session));
-    assert_eq!(resume_press.problem_at_press.as_ref(), Some(&old_problem));
+    assert_eq!(resume_press.sent_before, 11);
 
     let rejoin_actions = pending.press_resume(sid, app(1), Resume::Rejoin, 12, &state);
     assert_eq!(
@@ -1716,6 +1642,12 @@ fn pending_launches_queue_wind_down_cancel_and_reset() {
         })
     );
     assert_eq!(pending.take_ready_queued(), None);
+
+    // A Continue playing takes the place of what was winding down.
+    let state = signed_in_library(&[(1, "Rally Forever")]);
+    pending.begin_wind_down();
+    let _ = pending.press_resume(app(9), app(1), Resume::Continue, 0, &state);
+    assert!(!pending.is_winding_down());
 
     // Reset clears press, queued, and winding_down.
     let state = signed_in_library(&[(1, "Rally Forever")]);
@@ -1867,7 +1799,7 @@ fn pending_loader_ending_now_and_card_shown_respect_signed_in_queued_and_stale()
         .pending_loader(&pending, &signed_out, 2, 100, base_seed, |_, _| false)
         .is_none());
 
-    // Signed in with stale session + problem_at_press: re-publishing them is NOT an answer.
+    // Signed in, the press's action not finished: what is on record is no answer.
     let mut stale_state = signed_in_library(&[(2, "Orbital Garden")]);
     stale_state.session = Some(session_for(
         app(2),
@@ -1879,16 +1811,16 @@ fn pending_loader_ending_now_and_card_shown_respect_signed_in_queued_and_stale()
     stale_state.problem = Some(problem(ProblemKind::Media, "earlier failure"));
     let _ = pending.press_launch(app(2), LaunchChoice::ServerDefault, false, 5, &stale_state);
     assert!(launches
-        .ending_now(&pending, &stale_state, 6, |_, _| false)
+        .ending_now(&pending, &stale_state, 5, |_, _| false)
         .is_none());
     assert!(launches
-        .card_shown(&pending, &stale_state, 6, |_, _| false)
+        .card_shown(&pending, &stale_state, 5, |_, _| false)
         .is_none());
     assert!(launches
-        .pending_loader(&pending, &stale_state, 6, 500, base_seed, |_, _| false)
+        .pending_loader(&pending, &stale_state, 5, 500, base_seed, |_, _| false)
         .is_some());
 
-    // A distinct new failure answers the unabsorbed press -> card_shown returns it, pending_loader hides.
+    // Finished with a failure: the answer to the unabsorbed press -> card_shown returns it, pending_loader hides.
     let mut new_fail = stale_state.clone();
     new_fail.problem = Some(problem(ProblemKind::Media, "brand new failure"));
     let card = launches

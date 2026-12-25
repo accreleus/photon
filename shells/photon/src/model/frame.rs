@@ -353,11 +353,12 @@ impl AppModel {
         let Some(runtime) = self.runtime() else {
             return false;
         };
-        let state = runtime.snapshot().state;
+        let published = runtime.snapshot();
+        let state = &published.state;
         matches!(state.authentication, AuthenticationState::SignedIn { .. })
-            && self.session_shown(&state).is_none()
-            && self.card_shown(&state).is_none()
-            && self.pending_loader(&state).is_none()
+            && self.session_shown(state).is_none()
+            && self.card_shown(&published).is_none()
+            && self.pending_loader(&published).is_none()
     }
 
     // --- activating an element by id ---------------------------------------------------------
