@@ -7,11 +7,18 @@ the commits (nothing is checked out) and fails when:
   a. any commit in base..head has a `protocol` gitlink that disagrees with its protocol.pin
      (a rebase merge puts every one of those commits into the base branch's history);
   b. the gitlink at head is neither the base branch's revision nor a descendant of it;
-  c. head changes the gitlink since the merge base and the pull request is not a marked pin move.
+  c. head changes the gitlink since the merge base, to something other than the base's revision,
+     and the pull request is not a marked pin move.
 
 Run it by hand:
 
-    scripts/check/check-protocol-pin-history.py --base public/develop [--head REV] [--pin-move]
+    scripts/check/check-protocol-pin-history.py [--base public/develop] [--head REV] [--pin-move]
+
+Without a base (a dispatched CI run, or by hand) it takes the merge base with the nearest of
+origin/develop, origin/main and origin/integration/*: the one with the fewest commits in
+candidate..head, then the first by ref name in byte order. It prints which one as a ::notice::.
+A head that one of those branches already contains has no commits to check. On a pull_request
+event the base is the event's base sha and is never guessed.
 
 The marker is a pull request title of the form `chore(protocol): ...` (or `--title`; without a
 title, `--pin-move` says the same). A title, not a label: it is the form every pin move so far has
@@ -28,6 +35,9 @@ new label for the same revision does not move the protocol (the head check valid
 In CI the values come from the environment (PROTOCOL_BASE, PROTOCOL_HEAD, PR_TITLE,
 PROTOCOL_PIN_MOVE), never from text expanded into a shell script: a title is untrusted input.
 
+KNOWN_INCOHERENT lists commits that rule (a) lets through. It names full shas of commits already
+in a shared branch's history; rules (b) and (c) have no exceptions.
+
 Exit status: 0 pass, 1 a rule is broken, 2 the check could not run (no base, missing history).
 """
 from __future__ import annotations
@@ -41,6 +51,12 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MARKER = re.compile(r"chore\(protocol\)!?: ")
+BASE_REFS = ("refs/remotes/origin/develop", "refs/remotes/origin/main", "refs/remotes/origin/integration")
+KNOWN_INCOHERENT = {
+    # Moved the gitlink by accident and was restored by the next commit (82a732fe). Both reached
+    # integration/0.6.9 before this check existed, and that history is not rewritten (#291).
+    "c20f6458a1c052d782e9ceb2b8a8cc3ec1096e4e",
+}
 
 
 class CannotCheck(Exception):
@@ -49,7 +65,10 @@ class CannotCheck(Exception):
 
 def git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
     env = {**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"}
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=env)
+    # A commit subject or protocol.pin need not be UTF-8.
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], capture_output=True, encoding="utf-8", errors="replace", env=env
+    )
 
 
 def git_out(repo: Path, *args: str) -> str:
@@ -68,6 +87,37 @@ def resolve(repo: Path, rev: str) -> str:
     raise CannotCheck(f"revision {rev!r} is not in this clone; fetch it (CI needs fetch-depth: 0)")
 
 
+def require_full_clone(repo: Path) -> None:
+    if git_out(repo, "rev-parse", "--is-shallow-repository") != "false":
+        raise CannotCheck("this clone is shallow; run git fetch --unshallow (CI needs fetch-depth: 0)")
+
+
+def guess_base(repo: Path, head: str) -> tuple[str, str]:
+    """The merge base with the nearest long-lived branch, and a sentence saying how it was chosen."""
+    require_full_clone(repo)
+    head = resolve(repo, head)
+    candidates = []
+    for ref in git_out(repo, "for-each-ref", "--format=%(refname)", *BASE_REFS).split():
+        res = git(repo, "merge-base", ref, head)
+        if res.returncode == 1:  # unrelated history
+            continue
+        if res.returncode != 0:
+            raise CannotCheck(f"no merge base with {ref}; history is missing: {res.stderr.strip()}")
+        distance = int(git_out(repo, "rev-list", "--count", f"{ref}..{head}"))
+        candidates.append((distance, ref, res.stdout.strip()))
+    if not candidates:
+        raise CannotCheck(
+            "no base given, and no origin/develop, origin/main or origin/integration/* shares history "
+            "with the head. Fetch them, or name the base: --base, or the protocol_base input"
+        )
+    distance, ref, base = min(candidates)
+    name = ref.removeprefix("refs/remotes/")
+    return base, (
+        f"base {base} is the merge base with {name}, the nearest of {len(candidates)} candidate "
+        f"branch(es): {distance} commit(s) in {name}..head"
+    )
+
+
 def gitlink(repo: Path, commit: str) -> str | None:
     fields = git_out(repo, "ls-tree", commit, "--", "protocol").split()
     return fields[2] if fields and fields[0] == "160000" else None
@@ -76,11 +126,13 @@ def gitlink(repo: Path, commit: str) -> str | None:
 def coherence_error(repo: Path, commit: str) -> str | None:
     link = gitlink(repo, commit)
     res = git(repo, "show", f"{commit}:protocol.pin")
+    subject = git_out(repo, "show", "-s", "--format=%h %s", commit)
+    if "\ufffd" in res.stdout:
+        return f"commit {subject}: protocol.pin is not UTF-8 text"
     fields = res.stdout.split() if res.returncode == 0 else []
     pinned = fields[1] if len(fields) == 2 and re.fullmatch(r"[0-9a-f]{40}", fields[1]) else None
     if link is not None and link == pinned:
         return None
-    subject = git_out(repo, "show", "-s", "--format=%h %s", commit)
     return (
         f"commit {subject}: protocol gitlink ({link or 'missing'}) does not match "
         f"protocol.pin ({pinned or 'missing or malformed'})"
@@ -103,9 +155,9 @@ def is_descendant(repo: Path, older: str, newer: str) -> bool:
     return False
 
 
-def run_check(repo: Path, base: str, head: str, pin_move: bool) -> tuple[list[str], str]:
-    if git_out(repo, "rev-parse", "--is-shallow-repository") != "false":
-        raise CannotCheck("this clone is shallow; run git fetch --unshallow (CI needs fetch-depth: 0)")
+def run_check(repo: Path, base: str, head: str, pin_move: bool) -> tuple[list[str], list[str], str]:
+    """Return the broken rules, the exceptions used, and a one line summary."""
+    require_full_clone(repo)
     base, head = resolve(repo, base), resolve(repo, head)
     res = git(repo, "merge-base", "--all", base, head)
     if res.returncode != 0:
@@ -113,7 +165,13 @@ def run_check(repo: Path, base: str, head: str, pin_move: bool) -> tuple[list[st
     merge_bases = res.stdout.split()
 
     commits = git_out(repo, "rev-list", "--reverse", f"{base}..{head}").split()
-    errors = [error for commit in commits if (error := coherence_error(repo, commit))]
+    errors, notes = [], []
+    for commit in commits:
+        error = coherence_error(repo, commit)
+        if error and commit in KNOWN_INCOHERENT:
+            notes.append(f"known exception used, rule (a) not applied: {error}")
+        elif error:
+            errors.append(error)
 
     base_link, head_link = gitlink(repo, base), gitlink(repo, head)
     if base_link is None or head_link is None:
@@ -126,14 +184,15 @@ def run_check(repo: Path, base: str, head: str, pin_move: bool) -> tuple[list[st
                 f"protocol at head ({head_link}) is not the base revision ({base_link}) "
                 f"or a descendant of it{advice}"
             )
-        if moved and not pin_move:
+        # A head with the base's revision moves nothing, whatever an older merge base recorded.
+        if moved and head_link != base_link and not pin_move:
             errors.append(
                 f"this branch changes the protocol gitlink (to {head_link}) without the pin move "
                 "marker: restore it, or title the pull request `chore(protocol): ...`"
             )
 
     summary = f"{len(commits)} commit(s), base {base[:12]}, head {head[:12]}, pin move: {pin_move}"
-    return errors, summary
+    return errors, notes, summary
 
 
 def main() -> int:
@@ -147,16 +206,18 @@ def main() -> int:
 
     try:
         if not args.base:
-            raise CannotCheck(
-                "no base to compare with. Locally: --base <remote>/<branch>. "
-                "Dispatched CI: set the protocol_base input to the branch this work merges into"
-            )
+            if os.environ.get("GITHUB_EVENT_NAME") == "pull_request":
+                raise CannotCheck("this pull_request run has no base sha; it is not guessed")
+            args.base, how = guess_base(args.repo, args.head)
+            print(f"::notice title=Protocol pin base::{how}")
         pin_move = args.pin_move or MARKER.match(args.title) is not None
-        errors, summary = run_check(args.repo, args.base, args.head, pin_move)
+        errors, notes, summary = run_check(args.repo, args.base, args.head, pin_move)
     except CannotCheck as error:
         print(f"error: protocol pin history not checked: {error}", file=sys.stderr)
         return 2
 
+    for note in notes:
+        print(note)
     for error in errors:
         print(f"error: {error}", file=sys.stderr)
     print(f"protocol pin history {'FAILED' if errors else 'ok'}: {summary}")
