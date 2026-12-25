@@ -5,7 +5,7 @@
 #   photon-flatpak.sh install          install (or reinstall) the build for this user
 #   photon-flatpak.sh run [ARGS...]    preflight the sandbox's decoders, then run the app
 #   photon-flatpak.sh bundle           write a single-file photon.flatpak
-#   photon-flatpak.sh preflight        only the decoder check
+#   photon-flatpak.sh preflight        only the check of the runtime's GStreamer and decoders
 #   photon-flatpak.sh notices          gather the licence notices the build ships (needs cargo-about)
 #
 # State, build tree, repo and bundle live outside the repository, under
@@ -47,6 +47,7 @@ install_app() {
 preflight() {
   flatpak run --user --command=sh "$APP_ID" -c '
     missing=0
+    echo "GStreamer:      $(gst-inspect-1.0 --version | sed -n "s/^GStreamer //p") (the runtime'"'"'s)"
     for element in webrtcbin nicesrc dtlssrtpdec sctpdec opusdec pulsesink; do
       gst-inspect-1.0 --exists "$element" || { echo "MISSING: $element"; missing=1; }
     done
