@@ -489,6 +489,7 @@ impl AssertionApi for Hold {
 struct View {
     model: AppModel,
     awake: KeepAwake<Hold>,
+    keyboards_seen: usize,
     keyboards_forgotten: usize,
 }
 
@@ -498,6 +499,9 @@ impl App for View {
     }
     fn release_wake(&mut self) {
         self.awake.release();
+    }
+    fn see_keyboard(&mut self) {
+        self.keyboards_seen += 1;
     }
     fn forget_keyboard(&mut self) {
         self.keyboards_forgotten += 1;
@@ -607,6 +611,7 @@ impl Rig {
             view: View {
                 model,
                 awake: KeepAwake::new(Hold),
+                keyboards_seen: 0,
                 keyboards_forgotten: 0,
             },
             runtime,
@@ -781,6 +786,7 @@ fn a_dialog_or_a_split_screen_keeps_the_stream_and_stops_input() {
         rig.settle();
         assert!(rig.input.get());
         assert_eq!((rig.starts(), rig.ended()), (starts, 0));
+        assert_eq!(rig.view.keyboards_seen, 1);
         assert_eq!(rig.view.keyboards_forgotten, 0);
     }
 }
@@ -795,9 +801,46 @@ fn home_keeps_the_session_and_drops_its_media() {
     rig.assert_quiet();
     assert_eq!(rig.links.get(), 0, "the display link runs");
     assert_eq!(rig.ended(), 0, "the session was ended");
+    assert_eq!(rig.view.keyboards_seen, 1);
     assert_eq!(rig.view.keyboards_forgotten, 1);
     rig.settle();
     rig.assert_quiet();
+}
+
+/// The keyboard a person closed stays closed over a return; one that went with the app does not,
+/// whichever of the two Android reports first.
+#[test]
+fn only_a_keyboard_the_person_closed_stays_away() {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let left = at(60_000);
+    for (what, asked, gone, closed) in [
+        ("closed long before", Some(at(0)), Some(at(5_000)), true),
+        (
+            "closed a second before",
+            Some(at(0)),
+            Some(at(59_000)),
+            true,
+        ),
+        (
+            "gone just before the app",
+            Some(at(0)),
+            Some(at(59_800)),
+            false,
+        ),
+        ("gone after the app", Some(at(0)), Some(at(60_020)), false),
+        ("still up", Some(at(0)), None, false),
+        (
+            "asked for again since",
+            Some(at(9_000)),
+            Some(at(5_000)),
+            false,
+        ),
+        ("never asked for", None, Some(at(5_000)), false),
+        ("nothing known", None, None, false),
+    ] {
+        assert_eq!(keyboard_was_closed(asked, gone, left), closed, "{what}");
+    }
 }
 
 #[test]
