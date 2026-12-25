@@ -4136,6 +4136,11 @@ fn framed(frame: &Frame, ui: &Ui, cx: &mut App) -> AnyElement {
         // strip comes last, so its stops get a tab group that sorts before the page's.
         .tab_index(STRIP_TAB_GROUP)
         .tab_group()
+        // A press on the strip is the strip's: what Home or a game's page has scrolled under it
+        // never starts a click. Not `block_mouse_except_scroll`: the strip prepaints first, so its
+        // hitbox is under the page's and would block nothing. It paints last, so its listeners run
+        // first.
+        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
     };
     let mut notices: Vec<AnyElement> = Vec::new();
     notices.extend(frame.not_remembered.clone().map(|message| {
@@ -4360,6 +4365,8 @@ fn faded_strip(frame: &Frame, ui: &Ui) -> AnyElement {
         .left_0()
         .right_0()
         .h(strip_height(ui))
+        // The strip under it is drawn as nothing: a mouse in Couch mode does not press it there.
+        .block_mouse_except_scroll()
         .pt(ui.chrome.safe_area.top)
         .pl(left)
         .flex()
