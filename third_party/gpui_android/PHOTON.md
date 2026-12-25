@@ -215,6 +215,9 @@ Type-checked, and its rules tested on a host; no Android has run it yet.
    that asks for it again after a return has to know. The window's insets say it, by type from Android 11
    and by what they are over the bars' before that. A view has one insets listener: whatever else reads
    the decor view's insets has to report the keyboard from the same one.
+36. **The process ends without exit handlers** (`jni::end_process`). A host has to end it once the
+   activity is gone, and `std::process::exit` runs the C library's handlers and static destructors while
+   binder and driver threads still run: one crash at address 0 in a binder thread was seen 16 ms after it.
 
 Not changed, and known: a captured touchpad moves the pointer with one finger and does nothing with
 two; a mouse's click is always a single click to GPUI; the safe area comes from the activity's content rectangle, which needs
@@ -240,7 +243,7 @@ on an emulator, ten of them ignored (item 13).
 
 ## Upstream
 
-Items 2 to 35 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
+Items 2 to 36 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
 pushed there. The patch is the diff of this directory against `crates/gpui-android` at eb292cf,
 minus the manifest (item 1).
 

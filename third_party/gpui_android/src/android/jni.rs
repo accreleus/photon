@@ -1511,6 +1511,20 @@ pub fn poll_events(timeout_ms: i32) -> bool {
 
 // ── public init / run helpers ─────────────────────────────────────────────────
 
+/// End the process, after the event loop returned because the activity is gone.
+///
+/// Without the C library's exit handlers and static destructors. The process has
+/// Android's binder threads and the graphics driver's, which go on until its last
+/// moment and may use what a destructor has just taken down. Nothing of a host's is
+/// done by them: whatever has to be written, it writes before.
+pub fn end_process() -> ! {
+    // To logcat from this thread. A line on stderr goes through another one, which
+    // may not come to it any more.
+    log::info!("the activity is gone; ending the process");
+    // SAFETY: it takes nothing and does not return.
+    unsafe { libc::_exit(0) }
+}
+
 /// Install a panic hook that routes panic messages to logcat.
 ///
 /// Call this early in `android_main` so that any subsequent panic is
