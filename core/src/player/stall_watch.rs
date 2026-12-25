@@ -23,7 +23,9 @@
 //!
 //! - A **frame**: `CandidateEvent::FirstFrame`, or a per-frame video metric
 //!   (`player::is_video_frame_metric`: `FramesDecoded`, `FramesPresented`, a present interval,
-//!   `DecodeMs`, `FrameAgeMs`).
+//!   `DecodeMs`, `FrameAgeMs`) observed after video last stopped. A frame from before the stop,
+//!   or from peer connections a rebuild replaced, proves nothing about the video now
+//!   (`Player::drain_media_events`).
 //! - **Heard**: a frame, or a `MetricName::VideoPeerHeard` sample, the engine's own count of
 //!   what the video peer receives (RTP, replies on the input channel, and in a browser the
 //!   host's RTCP sender reports).
@@ -34,10 +36,11 @@
 //! Rule 2 does time frames: there the session has already left `Playing` because video stopped
 //! or was asked for again, and only a frame proves it is back (#151: ICE reconnecting, and so
 //! the peer being heard, was not proof). A frame can be legitimately absent there too (the
-//! static screen again, or a browser tab in the background, which may present nothing and does
-//! not tell policy it is hidden), which is why being frameless costs at most the two
-//! recoveries and never the session. A path that is really dead still ends the way it did
-//! before: the engine's `RecoveryExhausted`, and the re-attach ladder's attempt budget.
+//! static screen again), which is why being frameless costs at most the two recoveries and
+//! never the session: not directly, and not through the ladder either, whose attempt budget
+//! the deadline's re-attaches do not spend (`Player::stall_reattach_pending`). A path that is
+//! really dead still ends the way it did before: the engine's `RecoveryExhausted`, and the
+//! re-attach ladder's budget for the transport failures that follow it.
 //!
 //! ## What holds the clocks
 //!
@@ -50,6 +53,32 @@
 //! - **Any change of what is watched** restarts the clock: a hidden picture, an app swap, a
 //!   recovery the engine reports in flight and a `takeover_rate_limited` wait are all
 //!   [`Watched::Off`] (see `Player::stall_watch_mode`).
+//! - **A replaced peer** ([`StallWatch::peer_replaced`]): new peer connections have a new input
+//!   channel, which has to answer before its silence means anything again. The rungs already
+//!   climbed are kept.
+//!
+//! ## The limit of "heard", and the input left for it
+//!
+//! A host that stops producing video while the connection stays up answers its pings like a
+//! host showing a static screen: with no interruption reported, rule 1 cannot tell the two
+//! apart. Telling them apart takes the host saying whether it is producing video, which no
+//! contract carries today. [`Seen::host_producing_video`] is the input for that fact and is
+//! `None` everywhere: with `None` rule 1 is exactly the peer-heard rule above. Once a served
+//! signal sets it:
+//!
+//! - `Some(true)`: the host is producing video, so a frame is expected. Rule 1 then times
+//!   frames, not the peer: heard with no frame for [`PLAYING_STALL_AFTER_MS`] is
+//!   [`StallVerdict::PlayingStalled`], the frame-owed path. It needs no `VideoPeerHeard` to
+//!   arm, since the host's own word is the proof that silence means something.
+//! - `Some(false)`: the host is producing none (the static screen, said outright). No frame is
+//!   expected, and rule 1 is the peer-heard rule.
+//!
+//! ## Frames while a recovery is in flight
+//!
+//! [`FrameFlow`] answers one question for `Player::drain_media_events`: have fresh frames kept
+//! arriving for [`FLOWING_FRAMES_PROOF_MS`]? While the engine reports a video recovery in
+//! flight, one frame proves little (a buffered frame can still drain), but two seconds of them
+//! is video flowing, whatever completion event is missing.
 
 /// How long a `Playing` session's video peer may go unheard before policy takes the picture as
 /// stalled. Longer than every engine's own stall bound, so an engine that notices the stall
@@ -69,6 +98,15 @@ pub(crate) const RECOVERY_FRAME_DEADLINE_MS: u64 = 20_000;
 /// The longest gap between two ticks that still counts as observed time. The session heartbeat
 /// is 500 ms (`SESSION_HEARTBEAT_INTERVAL`); ten of them missed is not a slow tick.
 pub(crate) const STALL_CLOCK_MAX_GAP_MS: u64 = 5_000;
+
+/// How long fresh frames must keep arriving, while the engine still reports a video recovery in
+/// flight, before policy takes the video as flowing without the engine's `Recovered`. Longer
+/// than any receive buffer holds, so frames draining from before the stop cannot fill it.
+pub(crate) const FLOWING_FRAMES_PROOF_MS: u64 = 2_000;
+
+/// The longest pause between two frames that still counts as the same flow. Three heartbeats:
+/// a stream at one frame a second still flows.
+pub(crate) const FLOWING_FRAMES_MAX_GAP_MS: u64 = 1_500;
 
 /// What the session is waiting on, as far as these clocks care.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +137,49 @@ pub(crate) enum StallVerdict {
     FrameOverdue(Escalation),
 }
 
+/// What was reported since the last tick.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Seen {
+    /// A `VideoPeerHeard` sample: the engine reports its video peer, and heard it.
+    pub(crate) heard: bool,
+    /// A video frame. It counts as the peer heard, but not as the engine reporting the peer.
+    pub(crate) frame: bool,
+    /// The session reads `Playing` on a frame it was just shown, watched or not (a hidden
+    /// picture plays too): what forgives the rungs already climbed.
+    pub(crate) played_on_frame: bool,
+    /// Whether the host says it is producing video. `None`: nothing says (every engine today).
+    /// See the module's "limit of heard".
+    pub(crate) host_producing_video: Option<bool>,
+}
+
+/// Whether fresh frames have kept arriving ([`FLOWING_FRAMES_PROOF_MS`]).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FrameFlow {
+    since_ms: Option<u64>,
+    last_ms: Option<u64>,
+}
+
+impl FrameFlow {
+    /// Video stopped, or the engine was attached again: frames from before prove nothing.
+    pub(crate) fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// A fresh frame at `now_ms`. Whether frames have now flowed, without a pause over
+    /// [`FLOWING_FRAMES_MAX_GAP_MS`], for [`FLOWING_FRAMES_PROOF_MS`].
+    pub(crate) fn frame(&mut self, now_ms: u64) -> bool {
+        let continues = self
+            .last_ms
+            .is_some_and(|last| now_ms >= last && now_ms - last <= FLOWING_FRAMES_MAX_GAP_MS);
+        if !continues {
+            self.since_ms = Some(now_ms);
+        }
+        self.last_ms = Some(now_ms);
+        self.since_ms
+            .is_some_and(|since| now_ms.saturating_sub(since) >= FLOWING_FRAMES_PROOF_MS)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StallWatch {
     /// The engine has reported `VideoPeerHeard` on this session, so its silence means something.
@@ -117,23 +198,35 @@ impl StallWatch {
         *self = Self::default();
     }
 
-    /// Advance to `now_ms`. `heard` and `frame` are what the engine reported since the last
-    /// tick: a `VideoPeerHeard` sample, and a frame. A frame counts as the peer heard, but only
-    /// `heard` says the engine reports the peer at all.
+    /// The peer connections were replaced (a rebuild). What the old peer proved about being
+    /// heard says nothing of the new one: until the new one is reported heard, rule 1 is off
+    /// again. The rungs climbed are kept: they count this stall, not this peer.
+    pub(crate) fn peer_replaced(&mut self) {
+        self.reports_heard = false;
+        self.watched = None;
+    }
+
+    /// Advance to `now_ms` with what was reported since the last tick.
     pub(crate) fn tick(
         &mut self,
         now_ms: u64,
         watched: Watched,
-        heard: bool,
-        frame: bool,
+        seen: Seen,
     ) -> Option<StallVerdict> {
+        let Seen {
+            heard,
+            frame,
+            played_on_frame,
+            host_producing_video,
+        } = seen;
         self.reports_heard |= heard;
         let unobserved = self
             .last_tick_ms
             .is_some_and(|last| now_ms.saturating_sub(last) > STALL_CLOCK_MAX_GAP_MS);
         self.last_tick_ms = Some(now_ms);
-        // The picture came back and the session plays on it: a later stall is a new one.
-        if watched == Watched::Playing && frame {
+        // The picture came back and the session plays on it: a later stall is a new one. Shown
+        // or hidden: a rung spent is forgiven by the playback, not by who was looking.
+        if played_on_frame {
             self.escalations = 0;
         }
         if self.watched != Some(watched) || unobserved {
@@ -145,7 +238,14 @@ impl StallWatch {
         match watched {
             Watched::Off => None,
             Watched::Playing => {
-                if heard || frame || !self.reports_heard {
+                // The host says it is producing video: a frame is expected, and only a frame
+                // restarts the clock. Otherwise the peer being heard does, on an engine that
+                // reports the peer.
+                let alive = match host_producing_video {
+                    Some(true) => frame,
+                    Some(false) | None => heard || frame || !self.reports_heard,
+                };
+                if alive {
                     self.since_ms = now_ms;
                     return None;
                 }
@@ -182,6 +282,27 @@ mod tests {
 
     const STEP_MS: u64 = 500;
 
+    /// One tick with no word from the host, as every engine reports today. A frame seen while
+    /// `Playing` is the session playing on it.
+    fn tick(
+        watch: &mut StallWatch,
+        now: u64,
+        watched: Watched,
+        heard: bool,
+        frame: bool,
+    ) -> Option<StallVerdict> {
+        watch.tick(
+            now,
+            watched,
+            Seen {
+                heard,
+                frame,
+                played_on_frame: watched == Watched::Playing && frame,
+                host_producing_video: None,
+            },
+        )
+    }
+
     /// Tick every 500 ms from `from` (exclusive) to `to` (inclusive) and collect the verdicts
     /// with the time each came at.
     fn run(
@@ -195,7 +316,7 @@ mod tests {
         let mut out = Vec::new();
         let mut now = from + STEP_MS;
         while now <= to {
-            if let Some(verdict) = watch.tick(now, watched, heard, frame) {
+            if let Some(verdict) = tick(watch, now, watched, heard, frame) {
                 out.push((now, verdict));
             }
             now += STEP_MS;
@@ -224,8 +345,8 @@ mod tests {
     /// A watch on a `Playing` session whose engine has reported the peer heard, last at `at`.
     fn playing_heard_at(at: u64) -> StallWatch {
         let mut watch = StallWatch::default();
-        watch.tick(at - STEP_MS, Watched::Playing, false, false);
-        watch.tick(at, Watched::Playing, true, false);
+        tick(&mut watch, at - STEP_MS, Watched::Playing, false, false);
+        tick(&mut watch, at, Watched::Playing, true, false);
         watch
     }
 
@@ -269,7 +390,13 @@ mod tests {
             vec![]
         );
         assert_eq!(
-            watch.tick(quiet_until + STEP_MS, Watched::Playing, true, false),
+            tick(
+                &mut watch,
+                quiet_until + STEP_MS,
+                Watched::Playing,
+                true,
+                false
+            ),
             None
         );
         let verdicts = run(
@@ -294,7 +421,7 @@ mod tests {
     #[test]
     fn an_engine_that_never_reports_the_peer_heard_does_not_arm_the_playing_rule() {
         let mut watch = StallWatch::default();
-        watch.tick(500, Watched::Playing, false, true);
+        tick(&mut watch, 500, Watched::Playing, false, true);
         let verdicts = run(&mut watch, 500, 300_000, Watched::Playing, false, false);
         assert_eq!(verdicts, vec![]);
     }
@@ -305,7 +432,10 @@ mod tests {
         let mut watch = playing_heard_at(1_000);
         run(&mut watch, 1_000, 15_000, Watched::Playing, false, false);
         let resumed = 15_000 + 3_600_000;
-        assert_eq!(watch.tick(resumed, Watched::Playing, false, false), None);
+        assert_eq!(
+            tick(&mut watch, resumed, Watched::Playing, false, false),
+            None
+        );
         let verdicts = run(
             &mut watch,
             resumed,
@@ -329,7 +459,7 @@ mod tests {
         let mut fired = None;
         while fired.is_none() && now < 100_000 {
             now += STALL_CLOCK_MAX_GAP_MS;
-            fired = watch.tick(now, Watched::Playing, false, false);
+            fired = tick(&mut watch, now, Watched::Playing, false, false);
         }
         assert_eq!(fired, Some(StallVerdict::PlayingStalled));
         assert_eq!(now, 1_000 + PLAYING_STALL_AFTER_MS);
@@ -359,8 +489,8 @@ mod tests {
     fn a_frame_wait_gets_both_recoveries_a_deadline_apart_and_no_third_rung() {
         for (reports, heard) in [(true, true), (true, false), (false, false)] {
             let mut watch = StallWatch::default();
-            watch.tick(500, Watched::Off, reports, false);
-            watch.tick(1_000, Watched::AwaitingFrame, false, false);
+            tick(&mut watch, 500, Watched::Off, reports, false);
+            tick(&mut watch, 1_000, Watched::AwaitingFrame, false, false);
             let verdicts = run(
                 &mut watch,
                 1_000,
@@ -391,7 +521,7 @@ mod tests {
     #[test]
     fn rungs_are_kept_across_a_held_clock_and_forgiven_only_by_playing_on_a_frame() {
         let mut watch = StallWatch::default();
-        watch.tick(1_000, Watched::AwaitingFrame, false, false);
+        tick(&mut watch, 1_000, Watched::AwaitingFrame, false, false);
         let first = run(
             &mut watch,
             1_000,
@@ -430,7 +560,7 @@ mod tests {
         );
         // It plays on a frame: the next stall starts from the first rung.
         run(&mut watch, 51_000, 52_000, Watched::Off, false, false);
-        watch.tick(52_500, Watched::Playing, true, true);
+        tick(&mut watch, 52_500, Watched::Playing, true, true);
         run(&mut watch, 52_500, 60_000, Watched::Off, false, false);
         let third = run(
             &mut watch,
@@ -452,5 +582,205 @@ mod tests {
         watch.reset();
         let verdicts = run(&mut watch, 1_000, 100_000, Watched::Playing, false, false);
         assert_eq!(verdicts, vec![], "the next engine has not reported yet");
+    }
+
+    /// One tick while `Playing` with the host's word on whether it is producing video.
+    fn tick_with_host(
+        watch: &mut StallWatch,
+        now: u64,
+        heard: bool,
+        frame: bool,
+        host_producing_video: Option<bool>,
+    ) -> Option<StallVerdict> {
+        watch.tick(
+            now,
+            Watched::Playing,
+            Seen {
+                heard,
+                frame,
+                played_on_frame: frame,
+                host_producing_video,
+            },
+        )
+    }
+
+    /// Heartbeats while `Playing`, the peer heard on each and no frame: when rule 1 fired.
+    fn heard_and_frameless(host_producing_video: Option<bool>, armed: bool) -> Vec<u64> {
+        let mut watch = StallWatch::default();
+        tick_with_host(&mut watch, 500, armed, false, host_producing_video);
+        let mut fired = Vec::new();
+        let mut now = 500;
+        while now < 500 + 3 * PLAYING_STALL_AFTER_MS {
+            now += STEP_MS;
+            if tick_with_host(&mut watch, now, armed, false, host_producing_video).is_some() {
+                fired.push(now);
+            }
+        }
+        fired
+    }
+
+    /// The input left for a served "host is producing video" fact, absent: exactly the
+    /// peer-heard rule. A peer that is heard and shows no frame never stalls.
+    #[test]
+    fn with_no_word_from_the_host_a_heard_peer_without_frames_never_stalls() {
+        assert_eq!(heard_and_frameless(None, true), Vec::<u64>::new());
+        // And said outright that it is producing none: the same.
+        assert_eq!(heard_and_frameless(Some(false), true), Vec::<u64>::new());
+    }
+
+    /// Present and true: the host is producing video, so a frame is expected. Heard and
+    /// frameless for the bound is the stall, the frame-owed path, once per bound.
+    #[test]
+    fn a_host_producing_video_makes_a_heard_peer_without_frames_stall_at_the_bound() {
+        assert_eq!(
+            heard_and_frameless(Some(true), true),
+            vec![
+                500 + PLAYING_STALL_AFTER_MS,
+                500 + 2 * PLAYING_STALL_AFTER_MS,
+                500 + 3 * PLAYING_STALL_AFTER_MS
+            ]
+        );
+        // It needs no `VideoPeerHeard` to arm: the host's word is the proof.
+        assert_eq!(
+            heard_and_frameless(Some(true), false).first(),
+            Some(&(500 + PLAYING_STALL_AFTER_MS))
+        );
+    }
+
+    /// A host producing video whose frames arrive plays on, and a host that says it produces
+    /// none but goes unheard still stalls by the peer-heard rule.
+    #[test]
+    fn the_hosts_word_changes_what_is_expected_not_what_a_frame_or_silence_means() {
+        let mut watch = StallWatch::default();
+        tick_with_host(&mut watch, 500, true, true, Some(true));
+        let mut now = 500;
+        while now < 100_000 {
+            now += STEP_MS;
+            assert_eq!(
+                tick_with_host(&mut watch, now, false, true, Some(true)),
+                None
+            );
+        }
+
+        let mut watch = StallWatch::default();
+        tick_with_host(&mut watch, 500, true, false, Some(false));
+        let mut fired = None;
+        let mut now = 500;
+        while fired.is_none() && now < 100_000 {
+            now += STEP_MS;
+            fired = tick_with_host(&mut watch, now, false, false, Some(false)).map(|_| now);
+        }
+        assert_eq!(fired, Some(500 + PLAYING_STALL_AFTER_MS));
+    }
+
+    /// New peer connections: what the old peer proved about being heard is forgotten, and the
+    /// rungs climbed are kept.
+    #[test]
+    fn a_replaced_peer_must_be_heard_again_and_keeps_the_rungs_climbed() {
+        let mut watch = StallWatch::default();
+        tick(&mut watch, 1_000, Watched::AwaitingFrame, true, false);
+        let first = run(
+            &mut watch,
+            1_000,
+            21_000,
+            Watched::AwaitingFrame,
+            false,
+            false,
+        );
+        assert_eq!(
+            first,
+            vec![(21_000, StallVerdict::FrameOverdue(Escalation::FullDrop))]
+        );
+        watch.peer_replaced();
+        // The replacement shows a frame (hidden, so not `Watched::Playing`) and never answers a
+        // ping: its silence proves nothing, so the static picture is left alone.
+        watch.tick(
+            21_500,
+            Watched::Off,
+            Seen {
+                frame: true,
+                ..Seen::default()
+            },
+        );
+        assert_eq!(
+            run(&mut watch, 21_500, 200_000, Watched::Playing, false, false),
+            vec![]
+        );
+        // The rung was not forgiven by the replacement alone: the next miss is the rebuild.
+        let next = run(
+            &mut watch,
+            200_000,
+            221_000,
+            Watched::AwaitingFrame,
+            false,
+            false,
+        );
+        assert_eq!(
+            next,
+            vec![(220_500, StallVerdict::FrameOverdue(Escalation::Rebuild))]
+        );
+    }
+
+    /// Finding 7: rungs are forgiven by playing on a frame whether or not the picture is
+    /// watched. A hidden picture that plays again starts the next stall from the first rung.
+    #[test]
+    fn playing_on_a_frame_while_hidden_forgives_the_rungs() {
+        let mut watch = StallWatch::default();
+        tick(&mut watch, 1_000, Watched::AwaitingFrame, false, false);
+        let spent = run(
+            &mut watch,
+            1_000,
+            41_000,
+            Watched::AwaitingFrame,
+            false,
+            false,
+        );
+        assert_eq!(spent.len(), 2);
+        // Hidden: `Watched::Off`, but the session plays on the frame.
+        watch.tick(
+            41_500,
+            Watched::Off,
+            Seen {
+                frame: true,
+                played_on_frame: true,
+                ..Seen::default()
+            },
+        );
+        run(&mut watch, 41_500, 50_000, Watched::Off, false, false);
+        let again = run(
+            &mut watch,
+            50_000,
+            71_000,
+            Watched::AwaitingFrame,
+            false,
+            false,
+        );
+        assert_eq!(
+            again,
+            vec![(70_500, StallVerdict::FrameOverdue(Escalation::FullDrop))]
+        );
+    }
+
+    #[test]
+    fn frames_flow_only_after_two_unbroken_seconds_of_them() {
+        let mut flow = FrameFlow::default();
+        assert!(!flow.frame(1_000), "one frame is not a flow");
+        assert!(!flow.frame(1_500));
+        assert!(!flow.frame(2_500));
+        assert!(flow.frame(3_000), "two seconds without a pause");
+        assert!(flow.frame(3_500));
+
+        // A pause longer than the gap starts over.
+        assert!(!flow.frame(3_500 + FLOWING_FRAMES_MAX_GAP_MS + 1));
+        // So does a stop.
+        let mut flow = FrameFlow::default();
+        flow.frame(1_000);
+        flow.frame(2_000);
+        flow.reset();
+        assert!(!flow.frame(3_000));
+        assert!(!flow.frame(4_000));
+        assert!(flow.frame(5_000));
+        // And a clock that steps back.
+        assert!(!flow.frame(100));
     }
 }
