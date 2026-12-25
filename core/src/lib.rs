@@ -154,15 +154,21 @@ pub const CONTRACT_VERSION: &str = "git-597b704";
 /// Client semver as the wire carries it: `client_version` in the P9-01 login handshake, the
 /// `X-Quasar-Client-Version` header and the capability report. `control-api.md` makes it a strict
 /// `MAJOR.MINOR.PATCH`, with no pre-release or build suffix. A login carrying a malformed value is
-/// refused with `426` by a server that sets a version floor, so a pre-release build (`0.6.0-alpha.1`)
-/// presents its release core (`0.6.0`). The full string is [`CLIENT_BUILD_VERSION`].
-pub const CLIENT_VERSION: &str = concat!(
-    env!("CARGO_PKG_VERSION_MAJOR"),
-    ".",
-    env!("CARGO_PKG_VERSION_MINOR"),
-    ".",
-    env!("CARGO_PKG_VERSION_PATCH"),
-);
+/// refused with `426` by a server that sets a version floor.
+///
+/// It is stated here, not derived from the crate version, because a server and its operator can
+/// only tell builds apart by this value (`QUASAR_MIN_CLIENT_VERSION` is compared with it), and a
+/// pre-release series (`0.6.0-alpha.N`) would otherwise present one value for every build in it.
+/// Two rules, both held by tests below:
+///
+/// - It only moves up. Every later build presents this value or a higher one, so a floor an
+///   operator sets keeps meaning "this build or newer".
+/// - It is never below the crate's own release core (`MAJOR.MINOR.PATCH` of
+///   [`CLIENT_BUILD_VERSION`]): raise it with the crate version, or ahead of it, never behind.
+///
+/// The browser build (`shells/photon-web`) presents the same value. The full build string, for
+/// people, is [`CLIENT_BUILD_VERSION`].
+pub const CLIENT_VERSION: &str = "0.6.1";
 
 /// The crate version as built, pre-release suffix included (`0.6.0-alpha.1`). For people
 /// (diagnostics, error text), never for the wire: see [`CLIENT_VERSION`].
@@ -178,16 +184,37 @@ mod tests {
         assert!(!CLIENT_VERSION.is_empty());
     }
 
+    fn release_core(version: &str) -> [u64; 3] {
+        let core = version.split(['-', '+']).next().unwrap_or_default();
+        let parts: Vec<u64> = core.split('.').map(|p| p.parse().unwrap()).collect();
+        [parts[0], parts[1], parts[2]]
+    }
+
     #[test]
-    fn the_wire_version_is_strict_semver_and_the_build_version_extends_it() {
+    fn the_wire_version_is_strict_semver() {
         let parts: Vec<&str> = CLIENT_VERSION.split('.').collect();
         assert!(
             parts.len() == 3
-                && parts
-                    .iter()
-                    .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())),
+                && parts.iter().all(|p| {
+                    !p.is_empty()
+                        && p.chars().all(|c| c.is_ascii_digit())
+                        && (*p == "0" || !p.starts_with('0'))
+                }),
             "{CLIENT_VERSION:?} is not MAJOR.MINOR.PATCH"
         );
-        assert!(CLIENT_BUILD_VERSION.starts_with(CLIENT_VERSION));
+    }
+
+    #[test]
+    fn the_wire_version_is_never_below_the_crates_release_core() {
+        assert!(
+            release_core(CLIENT_VERSION) >= release_core(CLIENT_BUILD_VERSION),
+            "the wire version {CLIENT_VERSION} is below the build {CLIENT_BUILD_VERSION}"
+        );
+    }
+
+    /// The value only moves up: this floor is raised with it and never lowered.
+    #[test]
+    fn the_wire_version_has_not_moved_down() {
+        assert!(release_core(CLIENT_VERSION) >= [0, 6, 1]);
     }
 }
