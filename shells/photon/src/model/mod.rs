@@ -799,6 +799,21 @@ impl QuitHandle {
     }
 }
 
+/// Android's `onDestroy` waits for a quit, and part of the time may be spent already
+/// (`platform::android::Foreground::before_quit`).
+#[cfg(any(photon_android, test))]
+impl QuitHandle {
+    /// [`Self::quit`], within `budget` in place of the platform's own.
+    pub fn quit_within(&self, budget: QuitBudget) {
+        QuitHandle {
+            live: Rc::clone(&self.live),
+            local: Arc::clone(&self.local),
+            budget,
+        }
+        .quit();
+    }
+}
+
 /// What leaving the foreground left running, to be waited for off the UI thread
 /// ([`Backgrounding::wait`]) inside the platform's background task: the release of the session
 /// that was on screen, and the storage queue. Every receiver here is `Send`; nothing in it touches

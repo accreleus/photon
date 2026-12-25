@@ -17,9 +17,29 @@ use std::sync::mpsc;
 use std::task::{Poll, Waker};
 
 use quasar_client_core::thread::recv_timeout;
+use quasar_client_core::timing::{Duration, Instant};
 
 use crate::frames::Scene;
-use crate::model::{AppModel, BackgroundBudget, Backgrounded, Backgrounding};
+use crate::model::{AppModel, Backgrounded, Backgrounding, QuitBudget};
+
+/// How long a quit may hold GPUI's thread in all, while Java's `onDestroy` waits for it: what
+/// `QuitBudget::MOBILE` takes by itself.
+const QUIT_WITHIN: Duration = Duration::from_secs(3);
+
+/// What a quit has left for the sessions and the storage at the least, however long the leaving
+/// before it took.
+const QUIT_FLOOR: Duration = Duration::from_millis(300);
+
+/// `QuitBudget::MOBILE`, cut down to `left` in all. Storage has a third, as there.
+fn quit_budget(left: Duration) -> QuitBudget {
+    let whole = QuitBudget::MOBILE;
+    let storage = whole.storage.min(left / 3);
+    QuitBudget {
+        storage,
+        sessions: whole.sessions.min(left.saturating_sub(storage)),
+        ..whole
+    }
+}
 
 /// The host's view, as far as these rules reach into it.
 pub trait App {
@@ -119,9 +139,10 @@ impl Foreground {
         }
     }
 
-    /// Nothing is drawn from now on; the app was deactivated before. `task` ([`Foreground::leave`], and [`Foreground::left`] after its wait) is
-    /// handed to `queue`; a return before its turn makes it stale, and it is dropped unrun, so a
-    /// session is not let go for a stop that is over (`frames::Scene::entered_background`).
+    /// Nothing is drawn from now on; the app was deactivated before. `task` ([`Foreground::leave`],
+    /// and [`Foreground::left`] after its wait) is handed to `queue`; a return before its turn makes
+    /// it stale, and it is dropped unrun, so a session is not let go for a stop that is over
+    /// (`frames::Scene::entered_background`).
     pub fn hidden<C>(
         &self,
         queue: impl FnOnce(Box<dyn FnOnce(&mut C)>),
@@ -143,12 +164,19 @@ impl Foreground {
     /// The activity is being destroyed, which may follow its stop at once (swiped from the recent
     /// apps, or made again for a change the manifest does not list). Call it before the runtime is
     /// closed: closing drops what the worker has not come to, the detach of a session left running
-    /// included, and then ends the session. Blocks for as long as a leaving may take the session,
-    /// and not at all without one.
-    pub fn before_quit(&self) {
+    /// included, and then ends the session. Blocks while a leaving is under way, and not at all
+    /// without one. What it answers is what the quit has left (`QuitHandle::quit_within`), so that
+    /// the two together stay within [`QUIT_WITHIN`].
+    pub fn before_quit(&self) -> QuitBudget {
+        self.before_quit_within(QUIT_WITHIN)
+    }
+
+    fn before_quit_within(&self, whole: Duration) -> QuitBudget {
+        let started = Instant::now();
         if let Some(leaving) = self.leaving.take() {
-            let _ = recv_timeout(&leaving, BackgroundBudget::MOBILE.session);
+            let _ = recv_timeout(&leaving, whole.saturating_sub(QUIT_FLOOR));
         }
+        quit_budget(whole.saturating_sub(started.elapsed()).max(QUIT_FLOOR))
     }
 
     /// The wait is over and the stream's media is gone. No frame follows the model while the app is

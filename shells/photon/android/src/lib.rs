@@ -107,8 +107,8 @@ const FACES: [&[u8]; 6] = [
 const _: () = assert!(FACES.len() == photon::design::tokens::FONT_FILES.len());
 
 /// The launch intent's string extra that names a seed (debug builds with the `seed` feature). It and
-/// the test hooks below are read through [`activity::test_hook`]: only from the launcher or the build
-/// script.
+/// the extras below are debug test hooks, read through [`activity::test_hook`]; debug builds are not
+/// for distribution.
 #[cfg(debug_assertions)]
 const SEED_EXTRA: &str = "photon.seed";
 
@@ -666,8 +666,7 @@ impl AndroidView {
         let awake = Rc::new(RefCell::new(KeepAwake::new(platform::WakeAssertion)));
         let quit_awake = Rc::clone(&awake);
         cx.on_app_quit(move |_, _| {
-            platform::foreground().before_quit();
-            quit.quit();
+            quit.quit_within(platform::foreground().before_quit());
             quit_awake.borrow_mut().release();
             async {}
         })
