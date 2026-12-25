@@ -289,7 +289,19 @@ jobs:
           # Stock applemedia: no gst-plugins-bad source build per run. The patched plugin is
           # exercised by the local gate on the Mac mini.
           PHOTON_PATCHED_APPLEMEDIA: '0'
+          # This runner draws many screens further from the committed snapshots than the gate allows,
+          # so the pixel comparison reports instead of failing; every other snapshot check still
+          # gates. The comparison itself is enforced by the local gate.
+          PHOTON_SNAPSHOT_DIFFS: ${{ runner.temp }}/snapshot-diffs
         run: scripts/check/check-photon-macos.sh
+      - name: Upload the renders that differ from the committed snapshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hosted-snapshot-diffs
+          path: ${{ runner.temp }}/snapshot-diffs
+          if-no-files-found: ignore
+          retention-days: 7
 
   dependency-audit:
     name: dependency audit
