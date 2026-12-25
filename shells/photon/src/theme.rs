@@ -648,19 +648,6 @@ pub fn with_ring_room<E: gpui::Styled>(container: E) -> E {
     }
 }
 
-/// [`with_ring_room`] across only: for a list that scrolls its focused row into view with GPUI's
-/// `scroll_to_item`, which aligns the row with the container's edge (its padding counts as
-/// view), so room down would put a row at the bottom into what the room overhangs. The rows'
-/// own ring wrappers keep the beam inside their bounds; only the bloom meets the edge.
-pub fn with_ring_room_across<E: gpui::Styled>(container: E) -> E {
-    let room = ring_room();
-    if room == 0.0 {
-        container
-    } else {
-        container.mx(-len(room)).px(len(room))
-    }
-}
-
 /// A token length (points at scale 1.0) in window points for the frame being built.
 pub fn scaled(points: f32) -> f32 {
     let scale = layout().scale;

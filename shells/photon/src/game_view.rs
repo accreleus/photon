@@ -603,7 +603,7 @@ fn option_reveal(id: &str, ends: Option<(&str, &str)>, ui: &Ui) -> Option<impl I
 
 /// The scroll offset nearest `wanted` that shows a row laid out at `row` (its top and bottom, at
 /// the offset `now`) inside `view`: all of it, or its top where the view is lower than the row.
-fn offset_showing(
+pub(super) fn offset_showing(
     wanted: gpui::Pixels,
     now: gpui::Pixels,
     row: (gpui::Pixels, gpui::Pixels),
