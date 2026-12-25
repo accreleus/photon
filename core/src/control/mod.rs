@@ -2115,6 +2115,54 @@ mod tests {
         assert!(request.body.is_none());
     }
 
+    /// #213: every released control plane answers the signaling-token mint for an ended session
+    /// with `409 conflict`, not the contract's `409 session_not_reconnectable`. The player's
+    /// control plane reads any `409` from that route as the session having ended, and from no
+    /// other route: a launch's `409 conflict` stays an ordinary refusal.
+    #[test]
+    fn the_players_mint_reads_any_409_as_the_session_ended_and_a_launch_does_not() {
+        use crate::player::{CancellationToken, ControlFailure, ControlPlane, LaunchIntent};
+
+        for code in ["conflict", "session_not_reconnectable", "anything"] {
+            let mut client = authed_client(vec![err(409, code)]);
+            assert_eq!(
+                ControlPlane::mint_signaling(&mut client, SESSION_ID.parse().unwrap()),
+                Err(ControlFailure::SessionNotReconnectable),
+                "{code}"
+            );
+            assert_eq!(
+                client.transport.last().path,
+                format!("/v1/sessions/{SESSION_ID}/signaling-token")
+            );
+        }
+        let mut client = authed_client(vec![err(404, "not_found")]);
+        assert_eq!(
+            ControlPlane::mint_signaling(&mut client, SESSION_ID.parse().unwrap()),
+            Err(ControlFailure::SessionGone)
+        );
+
+        let mut client = authed_client(vec![err(409, "conflict")]);
+        let intent = LaunchIntent {
+            manual_dimensions: None,
+            codec: None,
+            app_id: APP_ID.parse().unwrap(),
+            profile_id: None,
+            microphone: false,
+            pyrowave: false,
+        };
+        let refused = ControlPlane::launch(&mut client, &intent, &CancellationToken::new());
+        assert!(
+            matches!(
+                refused,
+                Err(ControlFailure::Other {
+                    retryable: false,
+                    ..
+                })
+            ),
+            "{refused:?}"
+        );
+    }
+
     #[test]
     fn delete_session_accepts_202() {
         let client = authed_client(vec![HttpResponse::new(202, vec![])]);

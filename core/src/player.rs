@@ -9792,7 +9792,7 @@ impl<T: HttpTransport + Send + 'static> ControlPlane for ControlClient<T> {
     fn mint_signaling(&mut self, session_id: Uuid) -> Result<SignalingCoordinates, ControlFailure> {
         ControlClient::mint_signaling(self, &session_id.to_string())
             .map(project_signaling)
-            .map_err(map_api_error)
+            .map_err(ControlFailure::from_signaling_mint)
     }
 
     fn report_health(
@@ -10573,6 +10573,24 @@ fn drop_closed_holder(error: &mut ControlFailure) {
 impl From<ApiError> for ControlFailure {
     fn from(error: ApiError) -> Self {
         map_api_error(error)
+    }
+}
+
+impl ControlFailure {
+    /// What a refused `POST /v1/sessions/{id}/signaling-token` means. As [`From<ApiError>`], but
+    /// for one answer: on this route **any** `409` is the session having ended or ending, whatever
+    /// its code. The contract names `session_not_reconnectable`; every released control plane
+    /// answers `conflict`. Read by its code alone, that verdict was never seen: the mint was
+    /// retried until a budget ran out and the session then failed, instead of ending at once
+    /// with the server's reason.
+    ///
+    /// Only this route. A launch's `409` is `home_in_use` or another conflict with a meaning of
+    /// its own, and stays what [`From<ApiError>`] makes of it.
+    pub fn from_signaling_mint(error: ApiError) -> Self {
+        match error {
+            ApiError::Conflict { .. } => ControlFailure::SessionNotReconnectable,
+            other => map_api_error(other),
+        }
     }
 }
 

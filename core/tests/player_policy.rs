@@ -3557,8 +3557,10 @@ fn p06_013_an_in_place_reattach_gives_up_after_its_time_budget() {
     assert!(rig.media.log.lock().unwrap().reattach_modes().is_empty());
 }
 
-/// Past the agent's grace the mint answers `409 session_not_reconnectable`, which no wait can
-/// change; the in-place budget must not keep minting for two minutes after it.
+/// Past the agent's grace the mint answers `409`, which no wait can change; the in-place budget
+/// must not keep minting for two minutes after it. The contract's code is
+/// `session_not_reconnectable`; every released control plane answers `conflict`, so on this
+/// route any `409` is the verdict, whatever its code (#213).
 #[test]
 fn p06_013_a_refused_reattach_mint_ends_the_episode_at_once() {
     // Built through the production mapping from the status and body the server sends.
@@ -3568,6 +3570,8 @@ fn p06_013_a_refused_reattach_mint_ends_the_episode_at_once() {
             Some("session_not_reconnectable"),
             "409 session_not_reconnectable",
         ),
+        (409, Some("conflict"), "409 conflict"),
+        (409, None, "409 with no code"),
         (404, Some("not_found"), "404 not_found"),
     ];
     for (status, code, label) in refusals {
@@ -3576,13 +3580,14 @@ fn p06_013_a_refused_reattach_mint_ends_the_episode_at_once() {
             .emit([CandidateEvent::CloseObserved { code: 1006 }]);
         rig.tick(2_000);
         let mints_before = rig.control.lock().unwrap().mints;
-        armed.lock().unwrap().mint = Some(ControlFailure::from(ApiError::from_status(
-            status,
-            ErrorDetails {
-                code: code.map(str::to_owned),
-                ..ErrorDetails::default()
-            },
-        )));
+        armed.lock().unwrap().mint =
+            Some(ControlFailure::from_signaling_mint(ApiError::from_status(
+                status,
+                ErrorDetails {
+                    code: code.map(str::to_owned),
+                    ..ErrorDetails::default()
+                },
+            )));
         rig.tick(2_600);
         assert_eq!(
             rig.control.lock().unwrap().mints,
@@ -3603,19 +3608,21 @@ fn p06_013_a_refused_reattach_mint_ends_the_episode_at_once() {
 /// proxy in front of it, can answer `403`, `400` or a body that will not decode.
 #[test]
 fn p06_013_other_mint_refusals_are_retried_within_the_budget() {
-    for status in [403_u16, 400, 409] {
+    // Not `409`: on this route every `409` is the session having ended, whatever its code
+    // (`p06_013_a_refused_reattach_mint_ends_the_episode_at_once`).
+    for status in [403_u16, 400] {
         let (mut rig, armed) = armed_rig();
         rig.media
             .emit([CandidateEvent::CloseObserved { code: 1006 }]);
         rig.tick(2_000);
-        // A 409 that is not `session_not_reconnectable` is not final either.
-        armed.lock().unwrap().mint = Some(ControlFailure::from(ApiError::from_status(
-            status,
-            ErrorDetails {
-                code: Some("something_else".into()),
-                ..ErrorDetails::default()
-            },
-        )));
+        armed.lock().unwrap().mint =
+            Some(ControlFailure::from_signaling_mint(ApiError::from_status(
+                status,
+                ErrorDetails {
+                    code: Some("something_else".into()),
+                    ..ErrorDetails::default()
+                },
+            )));
         rig.tick(2_600);
         assert!(!rig.phase().is_terminal(), "{status} must be retried");
         rig.tick(12_000);
@@ -3636,6 +3643,53 @@ fn p06_013_other_mint_refusals_are_retried_within_the_budget() {
     assert!(
         !rig.phase().is_terminal(),
         "a decode failure must be retried"
+    );
+}
+
+/// The reading of a `409` as "the session has ended" belongs to the signaling-token mint alone
+/// (#213). The same status from a launch is `home_in_use` or another conflict with a meaning of
+/// its own, and `transport_unavailable` is a different thing again: none of them is read as the
+/// session being gone, on the route-neutral mapping every other call uses.
+#[test]
+fn a_409_from_any_other_route_is_not_the_session_having_ended() {
+    let conflict = |code: Option<&str>| {
+        ApiError::from_status(
+            409,
+            ErrorDetails {
+                code: code.map(str::to_owned),
+                ..ErrorDetails::default()
+            },
+        )
+    };
+    for code in [Some("conflict"), Some("transport_unavailable"), None] {
+        assert!(
+            !matches!(
+                ControlFailure::from(conflict(code)),
+                ControlFailure::SessionNotReconnectable | ControlFailure::SessionGone
+            ),
+            "{code:?}"
+        );
+        assert_eq!(
+            ControlFailure::from_signaling_mint(conflict(code)),
+            ControlFailure::SessionNotReconnectable,
+            "{code:?} on the signaling-token mint"
+        );
+    }
+    assert!(matches!(
+        ControlFailure::from(conflict(Some("home_in_use"))),
+        ControlFailure::SessionInUse { .. }
+    ));
+    // The mint's reading changes nothing else: a 503 is still waited out, a 404 still gone.
+    assert!(matches!(
+        ControlFailure::from_signaling_mint(ApiError::from_status(503, ErrorDetails::default())),
+        ControlFailure::Other {
+            retryable: true,
+            ..
+        }
+    ));
+    assert_eq!(
+        ControlFailure::from_signaling_mint(ApiError::from_status(404, ErrorDetails::default())),
+        ControlFailure::SessionGone
     );
 }
 
@@ -18541,6 +18595,48 @@ mod stall_clocks {
                 problem_message(&rig)
             );
             assert_eq!(mints(&rig), 1, "{gone:?}: one mint, not a retry loop");
+        }
+    }
+
+    /// The same verdict as the server words it. Every released control plane answers the mint
+    /// for an ended session with `409 conflict`, not the contract's
+    /// `409 session_not_reconnectable`: built through the mint's own mapping, either ends the
+    /// deadline re-attach after one mint.
+    #[test]
+    fn a_409_mint_of_either_code_ends_the_deadline_reattach() {
+        for code in ["conflict", "session_not_reconnectable"] {
+            let refused = || {
+                ControlFailure::from_signaling_mint(ApiError::from_status(
+                    409,
+                    ErrorDetails {
+                        code: Some(code.to_owned()),
+                        ..ErrorDetails::default()
+                    },
+                ))
+            };
+            let mut control = running_control();
+            control.mints = (0..50).map(|_| Err(refused())).collect();
+            let armed = control.armed.clone();
+            let mut rig = rig_on(control);
+            rig.play();
+            rig.media.emit([video(attempt), video(recovered)]);
+            let at = run_until(&mut rig, 1_000, 30_000, Feed::Heard, |rig| {
+                rig.phase() == PlaybackPhase::Reattaching
+            });
+            // The poll still says running, so only the mint's verdict can end it; the read it
+            // prompts finds the session gone.
+            armed.lock().unwrap().session_reads.extend([
+                Ok(record(ServerSessionState::Running)),
+                Err(ControlFailure::SessionGone),
+            ]);
+            run_unchecked(&mut rig, at, at + 2_000, Feed::Silent);
+            assert_eq!(rig.phase(), PlaybackPhase::Failed, "{code}");
+            assert!(
+                problem_message(&rig).contains("no longer available"),
+                "{code}: {}",
+                problem_message(&rig)
+            );
+            assert_eq!(mints(&rig), 1, "{code}: one mint, not a retry loop");
         }
     }
 
