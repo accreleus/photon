@@ -1385,6 +1385,21 @@ pub struct Contact {
     pub certificate_failures: u32,
 }
 
+/// `budgets.assign_timeout_s` (amendment 118): one clock, started by the first read that carries
+/// an integer and never restarted; withdrawn by a null after it, for good.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AssignBound {
+    /// Null or absent on every read so far: no bound. The local 300 s ceiling applies.
+    Unserved,
+    /// The first integer, and when the read that carried it was received. A different integer
+    /// later does not move it.
+    Served { received: Ms, bound: u64 },
+    /// Null after an integer (the session left the assign, or the control plane restarted): the
+    /// bound is withdrawn and no integer returns for this session. The local ceiling is the
+    /// backstop again, and not before one silence window after the read that withdrew it.
+    Withdrawn { at: Ms },
+}
+
 /// When a waiting state was first read, and how far wakes have pushed its ceiling (D4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Seen {
@@ -1430,9 +1445,8 @@ pub struct Launch {
     media_deadline: Option<Deadline>,
     /// Pending, assigned, starting, unknown: when each was first read.
     seen: [Option<Seen>; 4],
-    /// `budgets.assign_timeout_s`: when the first read that served an integer was received, and
-    /// that integer. Set once; a later null or a later different integer changes nothing.
-    assign_bound: Option<(Ms, u64)>,
+    /// `budgets.assign_timeout_s`, as the reads of an `assigned` session have served it.
+    assign_bound: AssignBound,
     /// The first `start_timeout_s` a `starting` record served. Set once.
     start_bound: Option<u64>,
     epoch: u64,
@@ -1592,7 +1606,7 @@ impl Launch {
             post_retries: 0,
             media_deadline: None,
             seen: [None; 4],
-            assign_bound: None,
+            assign_bound: AssignBound::Unserved,
             start_bound: None,
             epoch: 0,
             peers_alive: false,
@@ -1874,9 +1888,10 @@ impl Launch {
     /// `pending` keeps the admission deadline when the launch has one (a rejoin has none and gets
     /// the admission budget). `starting` gets the first `start_timeout_s` it was served, 90 s
     /// when none was, plus the margin. `assigned`, and a state this build does not know, get
-    /// 300 s until a read serves `budgets.assign_timeout_s` as an integer; from then on the
-    /// ceiling is that read's receipt time plus the integer plus the margin, whatever later
-    /// reads serve.
+    /// 300 s while `budgets.assign_timeout_s` is null or absent. From the first read that serves
+    /// an integer the ceiling is that read's receipt time plus the integer plus the margin, and a
+    /// later integer does not move it. A null after it withdraws the bound: the 300 s is the
+    /// backstop again, one silence window after that read at the earliest.
     fn ceiling(&self, state: RecordState) -> Option<Deadline> {
         if state == RecordState::Pending {
             if let Some(admission) = self.admission {
@@ -1893,8 +1908,12 @@ impl Launch {
                 seen.since + served(self.start_bound.unwrap_or(START_TIMEOUT_DEFAULT_S))
             }
             _ => match self.assign_bound {
-                Some((received, bound)) => received + served(bound),
-                None => seen.since + ASSIGNED_CEILING_MS,
+                AssignBound::Served { received, bound } => received + served(bound),
+                AssignBound::Unserved => seen.since + ASSIGNED_CEILING_MS,
+                // The read that withdrew the bound must not be the one that gives up.
+                AssignBound::Withdrawn { at } => {
+                    (seen.since + ASSIGNED_CEILING_MS).max(at + SILENCE_GUARD_MS)
+                }
             },
         };
         Some(Deadline {
@@ -1904,7 +1923,8 @@ impl Launch {
     }
 
     /// H.1 and every other rule that takes a waiting record: H, under that state's ceiling. No
-    /// later record re-arms a ceiling or replaces a served bound.
+    /// later record re-arms a ceiling or replaces a served bound; a null after an integer
+    /// withdraws it.
     fn hold(&mut self, record: &Record, now: Ms) {
         self.seen[seen_slot(record.state)].get_or_insert(Seen {
             since: now,
@@ -1913,8 +1933,14 @@ impl Launch {
         match record.state {
             RecordState::Starting => self.start_bound = self.start_bound.or(record.start_timeout_s),
             RecordState::Assigned | RecordState::Unknown => {
-                let served = record.assign_timeout_s.map(|bound| (now, bound));
-                self.assign_bound = self.assign_bound.or(served);
+                self.assign_bound = match (self.assign_bound, record.assign_timeout_s) {
+                    (AssignBound::Unserved, Some(bound)) => AssignBound::Served {
+                        received: now,
+                        bound,
+                    },
+                    (AssignBound::Served { .. }, None) => AssignBound::Withdrawn { at: now },
+                    (kept, _) => kept,
+                };
             }
             _ => {}
         }
