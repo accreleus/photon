@@ -94,6 +94,17 @@ jobs:
           xcrun -sdk macosx metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
           xcrun -sdk macosx metal --version
 
+      # The hosted image's brew can be older than the formulae at the locked homebrew/core commit,
+      # which it then cannot parse. This moves brew itself; the install step pins the tap after it.
+      - name: Update Homebrew itself
+        env:
+          HOMEBREW_NO_INSTALL_FROM_API: '1'
+        run: |
+          set -euo pipefail
+          brew --version
+          brew update
+          brew --version
+
       - name: Install the pinned GStreamer runtime and build tools
         env:
           HOMEBREW_NO_AUTO_UPDATE: '1'
