@@ -57,6 +57,9 @@ pub mod input;
 pub mod input_capture;
 pub mod keymap;
 pub mod launch_outcome;
+/// ADR-0007: the launch-wait machine, a sans-IO `step` from the Press to the first frame. Not
+/// wired into [`player`] yet.
+pub mod launch_wait;
 pub mod logging;
 pub mod media;
 pub mod media_candidate;
