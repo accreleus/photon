@@ -14,6 +14,10 @@ on:
         description: Also cross-check the desktop and iOS targets (macOS and Windows runners)
         type: boolean
         default: false
+      macos:
+        description: Run the macOS jobs (turn off to leave the macOS runners to others)
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -167,6 +171,7 @@ jobs:
   # its own.
   macos-shell:
     name: media compliance self-test
+    if: github.event_name != 'workflow_dispatch' || inputs.macos
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -190,6 +195,7 @@ jobs:
   macos-gstreamer:
     name: macOS gstreamer-macos (clippy + test)
     # The lock pins the `arm64_tahoe` bottles, so this is macOS 26, the release build's runner too.
+    if: github.event_name != 'workflow_dispatch' || inputs.macos
     runs-on: macos-26
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -248,6 +254,7 @@ jobs:
   # hardware decoder, so the bundle's probe builds pipelines but decodes nothing.
   photon-macos:
     name: photon GPUI shell (check-photon-macos)
+    if: github.event_name != 'workflow_dispatch' || inputs.macos
     runs-on: macos-15
     timeout-minutes: 60
     steps:
