@@ -91,89 +91,48 @@ pub(super) struct PeerPipeline {
     pub(super) answers_sent: Arc<AtomicU64>,
 }
 
-/// Configure a `webrtcbin` element's STUN/TURN servers from the coordinates the control plane
-/// minted for this session (CONNECT-SPEC step 7: "both use `ice_servers ?? []`", `signaling.md`
-/// #509). An empty list — the LAN default, and what an older control plane that predates #509
-/// sends — leaves the element untouched, so ICE gathers host candidates only, exactly as before
-/// this amendment existed.
+/// Give a `webrtcbin` the STUN server and the relays of `plan` (CONNECT-SPEC step 7: "both use
+/// `ice_servers ?? []`", `signaling.md` #509). An empty plan (the LAN default, and what an older
+/// control plane that predates #509 sends) leaves the element untouched, so ICE gathers host
+/// candidates only.
 ///
-/// `webrtcbin` takes at most one `stun-server`; the first `stun:`/`stuns:` URL wins and the rest
-/// are silently redundant (a deployment configuring more than one STUN server has no way to
-/// express "try both" here either — that is a `webrtcbin` limitation, not one this function adds).
-/// Every `turn:`/`turns:` URL is applied via `add-turn-server`, which `webrtcbin` supports calling
-/// any number of times. Malformed URLs and blank hosts are skipped rather than failing the whole
-/// session over one bad entry — connecting with the servers that did parse is strictly better
-/// than refusing to connect at all.
-pub(super) fn configure_ice_servers(
-    webrtc: &gst::Element,
-    ice_servers: &[crate::player::IceServerConfig],
-) {
-    let mut stun_set = false;
-    for server in ice_servers {
-        for raw_url in &server.urls {
-            // `stun:`/`turn:` URLs (RFC 7064/7065) are not `//`-authority URLs the way the
-            // coordinates spell them — `stun:host:port`, no slashes — so parsing them as-is with
-            // `url::Url` yields an opaque, host-less URL that cannot carry embedded credentials.
-            // Splitting the scheme off and re-adding `//` before parsing gives the authority
-            // (host, port, userinfo) parsing this needs.
-            let Some((scheme, rest)) = raw_url.split_once(':') else {
-                continue;
-            };
-            let rest = rest.trim_start_matches('/');
-            if rest.is_empty() {
-                continue;
-            }
-            match scheme {
-                "stun" | "stuns" if !stun_set => {
-                    // webrtcbin's `stun-server` property wants a `stun://host:port` URI
-                    // regardless of whether the coordinates said `stun:` or `stuns:` — GStreamer
-                    // has no separate DTLS-STUN scheme.
-                    webrtc.set_property("stun-server", format!("stun://{rest}"));
-                    stun_set = true;
-                }
-                "turn" | "turns" => {
-                    let Some(turn_url) = turn_server_uri(
-                        scheme,
-                        rest,
-                        server.username.as_deref(),
-                        server.credential.as_deref(),
-                    ) else {
-                        continue;
-                    };
-                    webrtc.emit_by_name::<bool>("add-turn-server", &[&turn_url]);
-                }
-                _ => {}
-            }
+/// What a served URL becomes is [`crate::relay`]'s decision. A relay is reached over UDP or over
+/// TCP and never over TLS: `add-turn-server` takes a `turns://` URI, but the ICE library behind
+/// `webrtcbin` then speaks plain TURN over TCP. The media is DTLS-SRTP on every path.
+///
+/// `webrtcbin` takes one `stun-server` and any number of relays.
+pub(super) fn configure_ice_servers(webrtc: &gst::Element, plan: &crate::relay::IcePlan) {
+    if let Some(stun) = &plan.stun {
+        webrtc.set_property("stun-server", stun);
+    }
+    for relay in &plan.relays {
+        if !webrtc.emit_by_name::<bool>("add-turn-server", &[&relay.uri]) {
+            crate::log_line!(
+                "photon-gstreamer: the media stack refused a {:?} relay",
+                relay.transport
+            );
         }
     }
 }
 
-/// Build the URI `webrtcbin`'s `add-turn-server` signal expects from one `turn:`/`turns:`
-/// coordinate URL and its credentials, or `None` if `scheme://rest` does not parse.
-///
-/// The scheme is passed on as served, but it buys no TLS: for a `turns://` URI the ICE library
-/// behind `webrtcbin` speaks plain TURN over TCP ([`crate::relay`]). The media is DTLS-SRTP on
-/// every path.
-///
-/// A free function rather than inlined in [`configure_ice_servers`] so the scheme-preservation
-/// contract has a seam a unit test can hit directly, without a live `webrtcbin` to introspect —
-/// `add-turn-server` is an action signal, not a readable property, so the applied URI cannot be
-/// read back off the element afterwards.
-pub(super) fn turn_server_uri(
-    scheme: &str,
-    rest: &str,
-    username: Option<&str>,
-    credential: Option<&str>,
-) -> Option<String> {
-    let mut turn_url = url::Url::parse(&format!("{scheme}://{rest}")).ok()?;
-    // `set_username`/`set_password` percent-encode the value for us, so a credential containing
-    // `@`, `:`, or `/` cannot corrupt the URI webrtcbin parses back apart.
-    if turn_url.set_username(username.unwrap_or("")).is_err()
-        || turn_url.set_password(credential).is_err()
-    {
-        return None;
+/// The plan for the served `servers` on the runtime that loaded.
+pub(super) fn plan_ice_servers(
+    servers: &[crate::player::IceServerConfig],
+) -> crate::relay::IcePlan {
+    crate::relay::IcePlan::new(
+        servers,
+        crate::relay::TcpRelays {
+            libnice: loaded_libnice(),
+            allowed: true,
+        },
+    )
+}
+
+/// Log what was decided for each served URL: its class, never its host or its credentials.
+pub(super) fn log_ice_plan(plan: &crate::relay::IcePlan) {
+    for line in &plan.log {
+        crate::log_line!("photon-gstreamer: {line}");
     }
-    Some(turn_url.into())
 }
 
 impl PeerPipeline {
@@ -198,7 +157,11 @@ impl PeerPipeline {
         pipeline.add(&webrtc)?;
         // Both peer connections use the same STUN/TURN config (signaling.md #509); ICE gathering
         // runs in parallel for both, each against its own `webrtcbin`.
-        configure_ice_servers(&webrtc, &terms.ice_servers);
+        let plan = plan_ice_servers(&terms.ice_servers);
+        if peer == PeerConnectionId::Video {
+            log_ice_plan(&plan);
+        }
+        configure_ice_servers(&webrtc, &plan);
 
         // MED-07: errors and EOS reach the engine on the posting thread, not up to a second
         // later on a poll. The sync handler must stay allocation-light and must never call back
@@ -2223,7 +2186,7 @@ mod tests {
     #[test]
     fn empty_ice_servers_leaves_webrtcbin_untouched() {
         let webrtc = bare_webrtcbin();
-        configure_ice_servers(&webrtc, &[]);
+        configure_ice_servers(&webrtc, &plan_ice_servers(&[]));
         assert_eq!(webrtc.property::<Option<String>>("stun-server"), None);
     }
 
@@ -2237,7 +2200,7 @@ mod tests {
             username: None,
             credential: None,
         }];
-        configure_ice_servers(&webrtc, &servers);
+        configure_ice_servers(&webrtc, &plan_ice_servers(&servers));
         let applied = webrtc
             .property::<Option<String>>("stun-server")
             .expect("a stun: URL must set stun-server");
@@ -2264,7 +2227,7 @@ mod tests {
                 credential: None,
             },
         ];
-        configure_ice_servers(&webrtc, &servers);
+        configure_ice_servers(&webrtc, &plan_ice_servers(&servers));
         let applied = webrtc.property::<Option<String>>("stun-server").unwrap();
         assert!(applied.contains("first.example.com"), "got {applied}");
     }
@@ -2286,41 +2249,48 @@ mod tests {
                 credential: None,
             },
         ];
-        configure_ice_servers(&webrtc, &servers);
+        configure_ice_servers(&webrtc, &plan_ice_servers(&servers));
         assert!(webrtc
             .property::<Option<String>>("stun-server")
             .unwrap()
             .contains("stun.example.com"));
     }
 
-    /// A `turn:`/`turns:` URL with credentials must reach `add-turn-server` without panicking —
-    /// `webrtcbin` accepts it any number of times, one call per configured TURN server.
+    /// Every relay a plan names is one `webrtcbin` accepts, credentials and all, for each class of
+    /// served URL; and the version the policy rests on can be read from the runtime that loaded.
     #[test]
-    fn turn_url_with_credentials_is_applied_without_panicking() {
+    fn every_planned_relay_is_accepted_by_webrtcbin() {
         let webrtc = bare_webrtcbin();
+        assert!(
+            loaded_libnice().is_some(),
+            "the nice plugin says its version"
+        );
         let servers = [crate::player::IceServerConfig {
-            urls: vec!["turn:turn.example.com:3478".into()],
+            urls: [
+                "turn:turn.example.com:3478",
+                "turn:[2001:db8::7]?transport=udp",
+                "turns:turn.example.com:443?transport=tcp",
+            ]
+            .map(str::to_owned)
+            .into(),
             username: Some("alice".into()),
-            credential: Some("s3cret/needs+escaping".into()),
+            credential: Some("s3cret/needs+escaping@odd:chars".into()),
         }];
-        configure_ice_servers(&webrtc, &servers);
-    }
-
-    /// `turns:` keeps its scheme: the two differ in transport and default port.
-    #[test]
-    fn turns_scheme_is_kept_distinct_from_turn() {
-        let turn = turn_server_uri("turn", "turn.example.com:3478", None, None)
-            .expect("a turn: coordinate parses");
-        let turns = turn_server_uri("turns", "turn.example.com:3478", None, None)
-            .expect("a turns: coordinate parses");
-        assert!(
-            turn.starts_with("turn://") && !turn.starts_with("turns://"),
-            "a turn: coordinate must stay turn://, got {turn}"
+        let plan = crate::relay::IcePlan::new(
+            &servers,
+            crate::relay::TcpRelays {
+                libnice: Some([0, 1, 24]),
+                allowed: true,
+            },
         );
-        assert!(
-            turns.starts_with("turns://"),
-            "a turns: coordinate must be preserved as turns://, not collapsed to turn://: {turns}"
-        );
+        assert_eq!(plan.relays.len(), 4);
+        for relay in &plan.relays {
+            assert!(
+                webrtc.emit_by_name::<bool>("add-turn-server", &[&relay.uri]),
+                "{:?} refused",
+                relay.transport
+            );
+        }
     }
 
     // --- #178: the retransmission policy on the video jitter buffer ------------------------

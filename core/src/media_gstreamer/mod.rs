@@ -696,6 +696,26 @@ pub fn engine_initialized() -> bool {
     GST_INIT.get().is_some()
 }
 
+/// The version of the libnice this process loaded, or `None` when it cannot be told.
+///
+/// libnice has no version call. Its GStreamer plugin is built from the same source tree and
+/// carries that tree's version, so it is read from the plugin that registered `nicesrc`: the
+/// staged bundle's or Homebrew's on macOS, the statically linked one on iOS and tvOS, the
+/// Flatpak runtime's on Linux. That describes what is running, which a version baked in at build
+/// time would not where the runtime is updated separately.
+fn loaded_libnice() -> Option<[u32; 3]> {
+    let plugin = gst::ElementFactory::find("nicesrc")?.plugin()?;
+    crate::relay::libnice_version(&plugin.version())
+}
+
+/// [`loaded_libnice`] for a log line: `0.1.24`, or `unknown`.
+pub(crate) fn libnice_label() -> String {
+    loaded_libnice().map_or_else(
+        || "unknown".to_owned(),
+        |[major, minor, patch]| format!("{major}.{minor}.{patch}"),
+    )
+}
+
 fn initialize_gstreamer() -> anyhow::Result<()> {
     let result = GST_INIT.get_or_init(|| {
         prepare_runtime_environment();
@@ -710,8 +730,9 @@ fn initialize_gstreamer() -> anyhow::Result<()> {
         // happens to attach the audio branch first.
         let depths = delay_budget().initial();
         crate::log_line!(
-            "photon-gstreamer: runtime={} webrtc_latency_ms={} decoded_video_queue_buffers={} decoded_video_queue_bytes=0 decoded_video_queue_time_ns=0 decoded_video_queue_leaky=downstream audio_queue_buffers=0 audio_queue_bytes=0 audio_queue_time_ns={} audio_queue_leaky={} {}",
+            "photon-gstreamer: runtime={} libnice={} webrtc_latency_ms={} decoded_video_queue_buffers={} decoded_video_queue_bytes=0 decoded_video_queue_time_ns=0 decoded_video_queue_leaky=downstream audio_queue_buffers=0 audio_queue_bytes=0 audio_queue_time_ns={} audio_queue_leaky={} {}",
             gst::version_string(),
+            libnice_label(),
             WEBRTC_LATENCY_MS,
             VIDEO_QUEUE_DEPTH,
             depths.queue_max_size_time_ns,
@@ -1061,8 +1082,10 @@ where
                     // typically) for any later gather. `add-turn-server` adds; the running ICE
                     // session keeps the pair it already has.
                     if let Some(servers) = ice_servers {
-                        pipeline::configure_ice_servers(&video.webrtc, &servers);
-                        pipeline::configure_ice_servers(&audio.webrtc, &servers);
+                        let plan = plan_ice_servers(&servers);
+                        log_ice_plan(&plan);
+                        configure_ice_servers(&video.webrtc, &plan);
+                        configure_ice_servers(&audio.webrtc, &plan);
                     }
                     connecting = Some(connect_socket(connect_url, trust));
                     reattach = true;
