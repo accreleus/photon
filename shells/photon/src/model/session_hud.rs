@@ -980,6 +980,7 @@ impl AppModel {
             stats_details_open: self.hud.stats_details_open,
             cards: hud::stat_cards(&readout, &self.hud.history),
             rows: hud::stat_rows(&readout),
+            connection: quasar_client_core::session_view::connection::lines(&state.connection),
             verdict: state
                 .account
                 .session_verdict

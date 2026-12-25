@@ -276,6 +276,51 @@ pub struct RelaySummary {
     pub skipped: Option<TcpRelaysOff>,
 }
 
+impl RelaySummary {
+    /// The relay in use, for a person: by the least protected transport it may be reached over,
+    /// since which of several configured relays carries the session is not known (erratum on relay
+    /// URLs, merged at 2936ae5c0, not yet pinned). It claims nothing about what else the network
+    /// can see.
+    pub fn label(self) -> &'static str {
+        if self.udp > 0 && self.tcp == 0 {
+            "relay (UDP)"
+        } else {
+            "relay (TCP, not TLS-protected; media remains encrypted)"
+        }
+    }
+
+    /// This and the relays `added` later.
+    pub fn with(self, added: Self) -> Self {
+        Self {
+            udp: self.udp.max(added.udp),
+            tcp: self.tcp.max(added.tcp),
+            skipped: added.skipped.or(self.skipped),
+        }
+    }
+}
+
+/// The kind of path a peer connection's media takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IcePath {
+    /// Between this device and the host, through no relay.
+    Direct,
+    /// Through one of the relays this client was given.
+    Relay,
+    /// Through a relay the host allocated; how the host reaches it is not known here.
+    HostRelay,
+}
+
+/// How the current or last session reaches its host ([`crate::player::PlayerState::connection`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ConnectionDetails {
+    /// The video's path, once known. `None` for a session over WebTransport.
+    pub path: Option<IcePath>,
+    pub relays: RelaySummary,
+    /// The session ended because its connection could not be made, or was lost and not regained.
+    pub failed: bool,
+}
+
 /// One relay the peer connections are given. Holds the credentials; its `Debug` does not.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PlannedRelay {

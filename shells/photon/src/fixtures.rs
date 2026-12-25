@@ -3033,6 +3033,17 @@ fn hud_at(level: Level, tab: Option<HudTab>, dock: Dock) -> crate::model::hud::H
     view.figures = hud::figures(&readout);
     view.cards = hud::stat_cards(&readout, &fake_stats_history());
     view.rows = hud::stat_rows(&readout);
+    view.connection = quasar_client_core::session_view::connection::lines(
+        &quasar_client_core::relay::ConnectionDetails {
+            path: Some(quasar_client_core::relay::IcePath::Relay),
+            relays: quasar_client_core::relay::RelaySummary {
+                udp: 1,
+                tcp: 1,
+                skipped: None,
+            },
+            failed: false,
+        },
+    );
     view.verdict = Some(VerdictLine {
         word: "Healthy".to_owned(),
         plain: "Smooth".to_owned(),
