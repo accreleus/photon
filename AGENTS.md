@@ -34,7 +34,7 @@ protected server-side, so the discipline is yours to keep:
   2026-12-06 (last at `c882d603`; `docs/legacy-shell-parity.md` lists what they did). The Quasar web client is the visual and behavioural reference, never vendored
   code. Toolkit defects are fixed and contributed upstream.
 - Phase 1 platform scope: macOS on Apple Silicon first (the proving ground), then iOS/iPadOS/tvOS
-  and Linux. **Android** was deferred, then opened by the owner on 2026-12-25 (emulator only, ADR-0007). Windows comes later.
+  and Linux. **Android** was deferred, then opened by the owner on 2026-12-25 (emulator only, ADR-0008). Windows comes later.
 - Plan of record: `docs/spec/photon-0.6-client-spec.md`, which supersedes the architecture reset
   spec where they differ.
 

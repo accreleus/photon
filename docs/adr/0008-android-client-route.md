@@ -1,4 +1,4 @@
-# ADR-0007: Android client route (GPUI on NativeActivity, GStreamer Android, core transport)
+# ADR-0008: Android client route (GPUI on NativeActivity, GStreamer Android, core transport)
 
 - Status: accepted for the 0.6.9 Android workstream (owner, 2026-12-25: "Android builds going as
   well. should be feature parity to iOS ... Just use simulators for now"; decisions delegated to
