@@ -345,6 +345,36 @@ fn a_lost_body_while_playing_is_not_a_dead_end() {
     );
 }
 
+/// C5's limits: a `403` with the gate on is as final as it was, and an answer that says nothing
+/// keeps the server's own pacing.
+#[test]
+fn a_refused_read_stays_final_and_a_paced_one_keeps_its_pace() {
+    let problem = |answer: HttpResponse| {
+        let server = Server::reading([read("running"), answer]);
+        let mut player = player(&server, &Engine::default()).with_launch_policy(gated(true));
+        player.dispatch(PlayerAction::SignIn {
+            email: "p@example.invalid".into(),
+            password: "pw".into(),
+        });
+        player.dispatch(PlayerAction::Launch {
+            app_id: APP.parse().unwrap(),
+            profile_id: None,
+            microphone: false,
+        });
+        tick(&mut player, 500);
+        tick(&mut player, 1_000);
+        let problem = player.state().problem.clone().expect("a problem");
+        (problem.retryable, problem.retry_after_secs)
+    };
+    let error = |status: u16, code: &str| {
+        answer(status, json!({ "error": { "code": code, "message": "m" } }))
+    };
+    assert_eq!(problem(error(403, "forbidden")), (false, None));
+    let mut paced = error(409, "conflict");
+    paced.headers.push(("Retry-After".into(), "7".into()));
+    assert_eq!(problem(paced), (true, Some(7)));
+}
+
 /// With the gate off it stays what it was: a problem nothing withdraws.
 #[test]
 fn with_the_gate_off_a_lost_body_is_what_it_was() {
