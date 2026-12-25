@@ -33,7 +33,7 @@ import argparse
 import hashlib
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 SECTION_SEP = "\n" + ("=" * 80) + "\n"
@@ -121,6 +121,11 @@ def load_vendored_tsv(path: Path) -> dict[tuple[str, str, str], VendoredNotice]:
                 f"expected {expected_sha}, got {actual_sha}"
             )
         key = (crate, version, spdx_id)
+        if key in entries and entries[key].mode == "replace" and mode == "prepend":
+            # A second file of the same crate, above its licence text: its AUTHORS, for example.
+            above = raw_bytes.decode("utf-8").rstrip("\n")
+            entries[key] = replace(entries[key], text=f"{above}\n\n{entries[key].text}")
+            continue
         if key in entries:
             raise ValueError(f"{path}:{lineno}: duplicate entry for {key}")
         entries[key] = VendoredNotice(

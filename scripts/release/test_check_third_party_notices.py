@@ -325,16 +325,22 @@ class CheckThirdPartyNoticesTest(unittest.TestCase):
     def test_real_manifests_load_and_verify_sha256(self) -> None:
         licenses_dir = REPO_ROOT / "packaging" / "licenses"
         audited = mod.load_audited_tsv(licenses_dir / "no-upstream-copyright.tsv")
-        self.assertEqual(
-            set(audited.keys()),
+        self.assertLessEqual(
             {
                 ("block", "0.1.6", "MIT"),
                 ("math-delaunay", "0.5.4", "ISC"),
                 ("seahash", "4.1.0", "MIT"),
             },
+            set(audited.keys()),
         )
         vendored = mod.load_vendored_tsv(licenses_dir / "vendored-notices.tsv")
-        self.assertEqual(len(vendored), 50)
+        self.assertEqual(len(vendored), 58)
+        # Two rows of one crate: its AUTHORS above its licence text.
+        accesskit = vendored[("accesskit", "0.25.2", "MIT")]
+        self.assertEqual(accesskit.mode, "replace")
+        self.assertLess(
+            accesskit.text.index("Arnold Loubriat"), accesskit.text.index("Permission is hereby")
+        )
         self.assertIn(("objc2", "0.5.3", "MIT"), vendored)
         self.assertIn(("objc2", "0.6.5", "MIT"), vendored)
         self.assertIn(("objc2-foundation", "0.2.2", "MIT"), vendored)

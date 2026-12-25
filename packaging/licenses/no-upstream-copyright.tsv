@@ -2,7 +2,7 @@
 #
 # Format: <crate><TAB><locked-version><TAB><spdx-id><TAB><authors><TAB><reason>
 #
-# Each entry below has been re-verified against both the published crate tarball and the upstream
+# Each entry of this first group has been re-verified against both the published crate tarball and the upstream
 # repository (LICENSE*, COPYING*, README*, source headers) and confirmed to carry no copyright
 # notice. For these exact locked versions only, scripts/release/third-party-notices.sh removes
 # cargo-about's generic SPDX copyright placeholder line without inventing a "Copyright" line, and
@@ -14,3 +14,128 @@
 block	0.1.6	MIT	Steven Sheldon	no LICENSE or copyright notice in tarball or upstream SSheldon/rust-block
 math-delaunay	0.5.4	ISC	Pierre F. Aubert pierre@spinorama.org	no LICENSE or copyright notice in tarball or upstream pierreaubert/math-audio
 seahash	4.1.0	MIT	ticki <ticki@users.noreply.github.com>, Tom Almeida <tom@tommoa.me>	no LICENSE or copyright notice in tarball or upstream gitlab.redox-os.org/redox-os/seahash; upstream master gained a LICENSE in 2023 (3088c5c9), also with no copyright line
+#
+# Crates whose own licence text names no holder (#63). cargo-about took that text as it is, so there is
+# no placeholder to replace and the notices stay unchanged; the row records that the crate was checked.
+# scripts/release/notice_sweep.py reads the crate's licence and notice files on every notices build and
+# fails when one of them names a holder after all, or when such a crate has no row here. Holders that
+# stand only in source headers or a README are named in the reason.
+allocator-api2	0.2.21	MIT	Zakarum <zaq.dev@icloud.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+anyhow	1.0.104	MIT	David Tolnay <dtolnay@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+async-channel	2.5.0	MIT	Stjepan Glavina <stjepang@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+async-executor	1.14.1	MIT	Stjepan Glavina <stjepang@gmail.com>, John Nunley <dev@notgull.net>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+async-fs	2.2.0	MIT	Stjepan Glavina <stjepang@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+async-io	2.6.0	MIT	Stjepan Glavina <stjepang@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+async-lock	3.5.0	MIT	Stjepan Glavina <stjepang@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+async-net	2.0.0	MIT	Stjepan Glavina <stjepang@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+async-process	2.5.0	MIT	Stjepan Glavina <stjepang@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+async-recursion	1.2.0	MIT	Robert Usher <266585+dcchut@users.noreply.github.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+async-signal	0.2.14	MIT	John Nunley <dev@notgull.net>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+async-task	4.7.1	MIT	Stjepan Glavina <stjepang@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+async-trait	0.1.92	MIT	David Tolnay <dtolnay@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+blocking	1.7.0	MIT	(none given)	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+cbindgen	0.29.4	MPL-2.0	Emilio Cobos Álvarez <emilio@crisal.io>, Jeff Muizelaar <jmuizelaar@mozilla.com>, Kartikaya Gupta <kats@mozilla.com>, Ryan Hunt <rhunt@eqrion.net>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+codespan-reporting	0.13.1	Apache-2.0	Brendan Zabarauskas <bjzaba@yahoo.com.au>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+concurrent-queue	2.5.0	MIT	Stjepan Glavina <stjepang@gmail.com>, Taiki Endo <te316e89@gmail.com>, John Nunley <dev@notgull.net>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+ctor	1.0.14	MIT	Matt Mastracci <matthew@mastracci.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+displaydoc	0.2.7	MIT	Jane Lusby <jlusby@yaah.dev>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+dyn-clone	1.0.20	MIT	David Tolnay <dtolnay@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+endi	1.1.1	MIT	Zeeshan Ali Khan <zeenix@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+enumn	0.1.14	MIT	David Tolnay <dtolnay@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+erased-serde	0.4.11	MIT	David Tolnay <dtolnay@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+event-listener	5.4.2	MIT	Stjepan Glavina <stjepang@gmail.com>, John Nunley <dev@notgull.net>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+event-listener-strategy	0.5.4	MIT	John Nunley <dev@notgull.net>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+fastrand	2.5.0	MIT	Stjepan Glavina <stjepang@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+fdeflate	0.3.7	MIT	The image-rs Developers	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+gethostname	1.1.0	Apache-2.0	Sebastian Wiesner <sebastian@swsnr.de>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder; README.md and src/lib.rs name Sebastian Wiesner
+gio-sys	0.22.9	MIT	The gtk-rs Project Developers	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+glib	0.22.10	MIT	The gtk-rs Project Developers	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder; src/lib.rs names Igor Aleksanov
+glib-macros	0.22.9	MIT	The gtk-rs Project Developers	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+glib-sys	0.22.9	MIT	The gtk-rs Project Developers	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+glow	0.17.0	MIT	Joshua Groves <josh@joshgroves.com>, Dzmitry Malyshau <kvarkus@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+gobject-sys	0.22.9	MIT	The gtk-rs Project Developers	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+gstreamer	0.25.4	MIT	Sebastian Dröge <sebastian@centricular.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+gstreamer-allocators	0.25.4	MIT	Sebastian Dröge <sebastian@centricular.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+gstreamer-allocators-sys	0.25.4	MIT	Sebastian Dröge <sebastian@centricular.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+gstreamer-app	0.25.2	MIT	Sebastian Dröge <sebastian@centricular.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+gstreamer-app-sys	0.25.4	MIT	Sebastian Dröge <sebastian@centricular.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+gstreamer-base	0.25.4	MIT	Sebastian Dröge <sebastian@centricular.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+gstreamer-base-sys	0.25.4	MIT	Sebastian Dröge <sebastian@centricular.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+gstreamer-rtp	0.25.0	MIT	Mathieu Duponchelle <mathieu@centricular.com>, Sebastian Dröge <sebastian@centricular.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+gstreamer-rtp-sys	0.25.4	MIT	Mathieu Duponchelle <mathieu@centricular.com>, Sebastian Dröge <sebastian@centricular.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+gstreamer-sdp	0.25.3	MIT	Mathieu Duponchelle <mathieu@centricular.com>, Sebastian Dröge <sebastian@centricular.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+gstreamer-sdp-sys	0.25.4	MIT	Mathieu Duponchelle <mathieu@centricular.com>, Sebastian Dröge <sebastian@centricular.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+gstreamer-sys	0.25.4	MIT	Sebastian Dröge <sebastian@centricular.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+gstreamer-video	0.25.4	MIT	Sebastian Dröge <sebastian@centricular.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+gstreamer-video-sys	0.25.4	MIT	Sebastian Dröge <sebastian@centricular.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+gstreamer-webrtc	0.25.4	MIT	Sebastian Dröge <sebastian@centricular.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+gstreamer-webrtc-sys	0.25.4	MIT	Sebastian Dröge <sebastian@centricular.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+half	2.7.1	MIT	Kathryn Long <squeeself@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+hexf-parse	0.2.1	CC0-1.0	Kang Seonghoon <public+rust@mearie.org>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+image	0.25.10	MIT	The image-rs Developers	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder; src/lib.rs names Guillaume Gomez for a doc macro
+image-webp	0.2.4	MIT	(none given)	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+inventory	0.3.25	MIT	David Tolnay <dtolnay@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+itoa	1.0.19	MIT	David Tolnay <dtolnay@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+khronos-egl	6.0.0	MIT	Timothée Haudebourg <author@haudebourg.net>, Sean Kerr <sean@metatomic.io>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+lazy_static	1.5.1	MIT	Marvin Löbel <loebel.marvin@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder; src/inline_lazy.rs names "lazy-static.rs Developers"
+link-section	0.19.4	MIT	Matt Mastracci <matthew@mastracci.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+linktime-proc-macro	0.2.3	MIT	Matt Mastracci <matthew@mastracci.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+linux-raw-sys	0.12.1	MIT	Dan Gohman <dev@sunfishcode.online>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+once_cell	1.21.4	MIT	Aleksey Kladov <aleksey.kladov@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+option-ext	0.2.0	MPL-2.0	Simon Ochsenreither <simon@ochsenreither.de>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+option-operations	0.6.1	MIT	François Laignel <fengalin@free.fr>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+ordered-stream	0.2.0	MIT	Daniel De Graaf <code@danieldg.net>, Zeeshan Ali Khan <zeeshanak@gnome.org>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+paste	1.0.15	MIT	David Tolnay <dtolnay@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+pastey	0.2.3	MIT	Aditya Kumar <git@adityais.dev>, David Tolnay <dtolnay@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+pin-project	1.1.13	MIT	(none given)	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+pin-project-internal	1.1.13	MIT	(none given)	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+pin-project-lite	0.2.17	MIT	(none given)	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+piper	0.2.5	MIT	Stjepan Glavina <stjepang@gmail.com>, John Nunley <dev@notgull.net>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+polling	3.11.0	MIT	Stjepan Glavina <stjepang@gmail.com>, John Nunley <dev@notgull.net>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+proc-macro-crate	3.5.0	MIT	Bastian Köcher <git@kchr.de>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+proc-macro2	1.0.107	MIT	David Tolnay <dtolnay@gmail.com>, Alex Crichton <alex@alexcrichton.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+quote	1.0.47	MIT	David Tolnay <dtolnay@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+raw-window-metal	1.1.0	MIT	(none given)	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+ref-cast	1.0.27	MIT	David Tolnay <dtolnay@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+ref-cast-impl	1.0.27	MIT	David Tolnay <dtolnay@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+rustc-hash	1.1.0	MIT	The Rust Project Developers	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder; src/lib.rs names The Rust Project Developers
+rustc-hash	2.1.3	MIT	The Rust Project Developers	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+rustix	1.1.6	MIT	Dan Gohman <dev@sunfishcode.online>, Jakub Konka <kubkon@jakubkonka.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+rustversion	1.0.23	MIT	David Tolnay <dtolnay@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+ryu	1.0.23	Apache-2.0	David Tolnay <dtolnay@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder; src/f2s.rs names Ulf Adams
+self_cell	1.3.0	Apache-2.0	Lukas Bergdoll <lukas.bergdoll@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+semver	1.0.28	MIT	David Tolnay <dtolnay@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+serde	1.0.229	MIT	Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+serde_bytes	0.11.19	MIT	David Tolnay <dtolnay@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+serde_core	1.0.229	MIT	Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+serde_derive	1.0.229	MIT	Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+serde_derive_internals	0.30.0	MIT	Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+serde_json	1.0.154	MIT	(none given)	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+serde_repr	0.1.21	MIT	David Tolnay <dtolnay@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+simdutf8	0.1.5	MIT	Hans Kratz <hans@appfour.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+smol	2.0.2	MIT	Stjepan Glavina <stjepang@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+smol_str	0.3.7	MIT	Aleksey Kladov <aleksey.kladov@gmail.com>, Lukas Wirth <lukastw97@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+sotf-zed-font-kit	0.14.1-zed	MIT	Patrick Walton <pcwalton@mimiga.net>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the crate in the fork names a holder; src/*.rs name The Pathfinder Project Developers
+spirv	0.4.0+sdk-1.4.341.0	Apache-2.0	Lei Zhang <antiagainst@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+syn	2.0.119	MIT	David Tolnay <dtolnay@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+syn	3.0.10	MIT	David Tolnay <dtolnay@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+sync_wrapper	1.0.2	Apache-2.0	Actyx AG <developer@actyx.io>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+system-deps	9.0.1	MIT	Guillaume Desmottes <guillaume.desmottes@collabora.com>, Josh Triplett <josh@joshtriplett.org>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+target-lexicon	0.13.5	Apache-2.0	Dan Gohman <sunfish@mozilla.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+thiserror	1.0.69	MIT	David Tolnay <dtolnay@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+thiserror	2.0.21	MIT	David Tolnay <dtolnay@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+thiserror-impl	1.0.69	MIT	David Tolnay <dtolnay@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+thiserror-impl	2.0.21	MIT	David Tolnay <dtolnay@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+tiny-keccak	2.0.2	CC0-1.0	debris <marek.kotewicz@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+typeid	1.0.3	MIT	David Tolnay <dtolnay@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+unicode-linebreak	0.1.5	Apache-2.0	Axel Forsman <axelsfor@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+utf-8	0.7.6	MIT	Simon Sapin <simon.sapin@exyr.org>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+waker-fn	1.2.0	MIT	Stjepan Glavina <stjepang@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+wasm_thread	0.3.3	MIT	Jurgis Balciunas <chemicstry@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate or of chemicstry/wasm_thread@7ec48686bb1a0d9bd42cf16e46622746e4d12ab3 names a holder; author from the published Cargo.toml
+webpki-roots	0.26.11	CDLA-Permissive-2.0	(none given)	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder; the MIT and Apache-2.0 files of its repository name one, but this crate is CDLA-Permissive-2.0 only
+webpki-roots	1.0.12	CDLA-Permissive-2.0	(none given)	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder; the MIT and Apache-2.0 files of its repository name one, but this crate is CDLA-Permissive-2.0 only
+winnow	0.7.15	MIT	(none given)	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+winnow	1.0.5	MIT	(none given)	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+zbus-lockstep	0.5.2	MIT	Luuk van der Duim <luukvanderduim@gmail.com>, Tait Hoyem<tait@tait.tech>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+zbus-lockstep-macros	0.5.2	MIT	Luuk van der Duim <luukvanderduim@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder
+zmij	1.0.23	MIT	David Tolnay <dtolnay@gmail.com>	no licence, COPYING, COPYRIGHT, NOTICE or AUTHORS file of the published crate names a holder

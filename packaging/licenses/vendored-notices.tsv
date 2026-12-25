@@ -22,6 +22,11 @@
 #   replace — replace cargo-about's generic SPDX fallback body with the verbatim vendored file.
 #   prepend — prepend the verbatim vendored upstream notice header above the SPDX permission
 #             text (placeholder copyright line stripped), for upstream header-only notices.
+#             After a `replace` row of the same crate it goes above that row's file.
+#
+# The `prepend` rows at the end are holders that a crate names in a file cargo-about did not take
+# (scripts/release/notice_sweep.py finds them). AccessKit's AUTHORS is not in the published crates;
+# its README calls it "the list of authors for copyright purposes".
 accesskit	0.25.2	MIT	vendor/accesskit-0.25.2/LICENSE-MIT	23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3	replace	https://github.com/AccessKit/accesskit@f3026222559c7f5f46d8f25cb7404de68eb149f0:LICENSE-MIT
 accesskit_atspi_common	0.21.1	MIT	vendor/accesskit_atspi_common-0.21.1/LICENSE-MIT	23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3	replace	https://github.com/AccessKit/accesskit@f3026222559c7f5f46d8f25cb7404de68eb149f0:LICENSE-MIT
 accesskit_consumer	0.39.2	MIT	vendor/accesskit_consumer-0.39.2/LICENSE-MIT	23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3	replace	https://github.com/AccessKit/accesskit@f3026222559c7f5f46d8f25cb7404de68eb149f0:LICENSE-MIT
@@ -72,3 +77,16 @@ taffy	0.15.1	MIT	vendor/taffy-0.15.1/LICENSE	f97daf1a0124413dccf399a4e6626b4b74a
 wtransport	0.7.2	MIT	vendor/wtransport-0.7.2/LICENSE-MIT	2cd08fe6d90701192ea4a85e103a5e298c006975e8c4f4cd44decfde290837ca	replace	https://github.com/BiagioFesta/wtransport@d022a6ad5f6260cb526e06d8ca42d09516ce6440:LICENSE-MIT
 wtransport-proto	0.7.2	MIT	vendor/wtransport-proto-0.7.2/LICENSE-MIT	2cd08fe6d90701192ea4a85e103a5e298c006975e8c4f4cd44decfde290837ca	replace	https://github.com/BiagioFesta/wtransport@d022a6ad5f6260cb526e06d8ca42d09516ce6440:LICENSE-MIT
 zune-inflate	0.2.54	MIT	vendor/zune-inflate-0.2.54/LICENSE.md	e870d7fd7819a9f0453c62798cb52ae95d148a8c91dc2de1d983f997143c72de	prepend	https://github.com/etemesi254/zune-image@69502ce83fdfecdd0beefd677e2abb3781b29d98:LICENSE.md
+adler2	2.0.1	MIT	vendor/adler2-2.0.1/LICENSE-0BSD	861399f8c21c042b110517e76dc6b63a2b334276c8cf17412fc3c8908ca8dc17	prepend	https://github.com/oyvindln/adler2@89a031a0f42eeff31c70dc598b398cbf31f1680f:LICENSE-0BSD
+linebender_resource_handle	0.1.1	MIT	vendor/linebender_resource_handle-0.1.1/AUTHORS	91029dd59a52bfbb49595d445d3a6cd855c080bbcbb2cd55ddfa5da8ae87530a	prepend	https://github.com/linebender/raw_resource_handle@bd8694ffca7550e8d569346c50de5fdcb5c51a7f:AUTHORS
+minimal-lexical	0.2.1	MIT	vendor/minimal-lexical-0.2.1/LICENSE.md	dbe1fff0fb1314b6af94f161511406275cf01c5a32441fbf24528a57a051d599	prepend	https://github.com/Alexhuszagh/minimal-lexical@e997c46656ebe83e696b866bd954da1fa3f64eef:LICENSE.md
+openssl	0.10.82	Apache-2.0	vendor/openssl-0.10.82/LICENSE	f3d4287b4a21c5176fea2f9bd4ae800696004e2fb8e05cbc818be513f188a941	prepend	https://github.com/rust-openssl/rust-openssl@321ba6c2877ecdd475e4a43043ea8f8f0500e37a:openssl/LICENSE
+parking	2.2.1	MIT	vendor/parking-2.2.1/LICENSE-THIRD-PARTY	9a6d7a3c1b8edcc706c4b6c37f8dae9a77f02c7f9051df603f975db136b55419	prepend	https://github.com/smol-rs/parking@0ece32dbfd6cd1bc1510ede6ed56acb772edf83f:LICENSE-THIRD-PARTY
+siphasher	1.0.4	MIT	vendor/siphasher-1.0.4/COPYING	c962ee4d1d05ddc138b202b2540219ebc57893fcf97b364852094a9a94ce1365	prepend	https://github.com/jedisct1/rust-siphash@ed028f01a16205b0819fa83b0cdc052e2d5ac3b7:COPYING
+tinyvec	1.13.3	MIT	vendor/tinyvec-1.13.3/LICENSE-ZLIB.md	84b34dd7608f7fb9b17bd588a6bf392bf7de504e2716f024a77d89f1b145a151	prepend	https://github.com/Lokathor/tinyvec@e343bbbb5a6594c9d57de718e6f232e6c0115dcb:LICENSE-ZLIB.md
+zvariant_utils	4.2.0	MIT	vendor/zvariant_utils-4.2.0/LICENSE-MIT	260e4ff3fc493695880c90774283eb1e3d018f898fabe655bbd52dd2cbd2fcad	replace	https://github.com/z-galaxy/zbus@0f4db6980bc1566278618a46c9ffa7f5f025c18a:LICENSE-MIT
+accesskit	0.25.2	MIT	vendor/accesskit-0.25.2/AUTHORS	3bab8c36f6a85657504aaefb37c7ff34e29b8c917290f3d28a1f0920c992e502	prepend	https://github.com/AccessKit/accesskit@f3026222559c7f5f46d8f25cb7404de68eb149f0:AUTHORS
+accesskit_atspi_common	0.21.1	MIT	vendor/accesskit-0.25.2/AUTHORS	3bab8c36f6a85657504aaefb37c7ff34e29b8c917290f3d28a1f0920c992e502	prepend	https://github.com/AccessKit/accesskit@f3026222559c7f5f46d8f25cb7404de68eb149f0:AUTHORS
+accesskit_consumer	0.39.2	MIT	vendor/accesskit-0.25.2/AUTHORS	3bab8c36f6a85657504aaefb37c7ff34e29b8c917290f3d28a1f0920c992e502	prepend	https://github.com/AccessKit/accesskit@f3026222559c7f5f46d8f25cb7404de68eb149f0:AUTHORS
+accesskit_macos	0.27.2	MIT	vendor/accesskit-0.25.2/AUTHORS	3bab8c36f6a85657504aaefb37c7ff34e29b8c917290f3d28a1f0920c992e502	prepend	https://github.com/AccessKit/accesskit@f3026222559c7f5f46d8f25cb7404de68eb149f0:AUTHORS
+accesskit_unix	0.24.1	MIT	vendor/accesskit-0.25.2/AUTHORS	3bab8c36f6a85657504aaefb37c7ff34e29b8c917290f3d28a1f0920c992e502	prepend	https://github.com/AccessKit/accesskit@f3026222559c7f5f46d8f25cb7404de68eb149f0:AUTHORS
