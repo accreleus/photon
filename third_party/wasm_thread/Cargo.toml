@@ -13,6 +13,7 @@
 edition = "2018"
 name = "wasm_thread"
 version = "0.3.3"
+authors = ["Jurgis Balciunas <chemicstry@gmail.com>"]
 description = "An std thread replacement for wasm32 target"
 homepage = "https://github.com/chemicstry/wasm_thread"
 documentation = "https://docs.rs/wasm_thread"

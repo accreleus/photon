@@ -43,4 +43,5 @@ python3 -c "import ast, sys; ast.parse(open(sys.argv[1]).read())" "$REPO_ROOT/sc
 
 echo "==> [photon-web 5] third-party notices tests"
 (cd "$REPO_ROOT" && python3 -B -m unittest "$REPO_ROOT/scripts/release/test_check_third_party_notices.py")
+(cd "$REPO_ROOT" && python3 -B -m unittest "$REPO_ROOT/scripts/release/test_embedded_notices.py")
 echo "photon-web: ok"

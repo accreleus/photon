@@ -8,9 +8,11 @@
 # cargo-about's generic SPDX copyright placeholder line without inventing a "Copyright" line, and
 # inserts one clearly labelled line carrying the authors from that version's Cargo.toml:
 #   Authors per Cargo.toml (upstream ships no copyright notice): <authors>
+# A crate that ships a licence text without any copyright line gets that line above its text.
 #
 # Any other crate — or a bumped version of one listed here — that falls back to a placeholder fails
 # scripts/release/check-third-party-notices.py.
 block	0.1.6	MIT	Steven Sheldon	no LICENSE or copyright notice in tarball or upstream SSheldon/rust-block
 math-delaunay	0.5.4	ISC	Pierre F. Aubert pierre@spinorama.org	no LICENSE or copyright notice in tarball or upstream pierreaubert/math-audio
 seahash	4.1.0	MIT	ticki <ticki@users.noreply.github.com>, Tom Almeida <tom@tommoa.me>	no LICENSE or copyright notice in tarball or upstream gitlab.redox-os.org/redox-os/seahash; upstream master gained a LICENSE in 2023 (3088c5c9), also with no copyright line
+wasm_thread	0.3.3	MIT	Jurgis Balciunas <chemicstry@gmail.com>	LICENSE-MIT has no copyright line in the tarball or upstream chemicstry/wasm_thread@7ec48686bb1a0d9bd42cf16e46622746e4d12ab3; author from the published Cargo.toml
