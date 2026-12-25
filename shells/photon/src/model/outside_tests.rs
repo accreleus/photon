@@ -6,7 +6,7 @@ use crate::elements;
 use crate::launch_link::LaunchRequest;
 use crate::model::nav::Route;
 use crate::model::outside::{HOLD_MS, OVER_STREAM_MS};
-use quasar_client_core::player::{LibraryState, SessionsList};
+use quasar_client_core::player::{ActiveSession, LibraryState, PlaybackPhase, SessionsList};
 
 const NAMES: [&str; 3] = ["Rally Forever", "Orbital Garden", "Night Train"];
 const RALLY: u128 = 1;
@@ -337,6 +337,136 @@ fn started_for_a_launch_the_named_server_opens_first() {
     rig.background();
     rig.worker(0);
     assert!(matches!(rig.model.current, Some(crate::model::Current::Saved(id)) if id == default));
+}
+
+/// `app(n)`'s session, core's launch number `launch`, stopped or playing.
+fn session(n: u128, launch: u64, phase: PlaybackPhase) -> ActiveSession {
+    let mut session = crate::model::fixture::active_session(app(n));
+    session.id = Some(app(0x5e00 + u128::from(launch)));
+    session.phase = phase;
+    session.progress.launch = launch;
+    session
+}
+
+fn with_session(session: ActiveSession) -> PlayerState {
+    PlayerState {
+        session: Some(session),
+        ..loaded()
+    }
+}
+
+/// #279: core publishes the session that ended before the launch again (its heartbeat) while the
+/// launch is still out. That is no answer to it: nothing else goes, a link's or a person's.
+#[test]
+fn an_old_session_published_again_does_not_let_a_second_launch_go() {
+    let store = Store::new();
+    store.save(A, pinned(1));
+    let (mut rig, runtime) = ready(&store);
+    let old = with_session(session(3, 1, PlaybackPhase::Stopped));
+    runtime.publish(old.clone());
+    rig.model.tick();
+    rig.model.open_link(&link(RALLY));
+    assert_eq!(launches(&runtime).len(), 1);
+    rig.model.tick();
+    for _ in 0..2 {
+        runtime.publish(old.clone());
+        rig.model.open_link(&link(2));
+        rig.model.tick();
+        assert!(rig.model.launch_refused().is_some(), "Play is held too");
+        rig.model.open_link(&link(2));
+        assert_eq!(launches(&runtime).len(), 1, "{:?}", launches(&runtime));
+        assert_eq!(
+            rig.model.notes.launch_refused().expect("said").body,
+            "Another game is already starting."
+        );
+    }
+    assert!(rig.model.loader_up());
+}
+
+/// The guard alone, for an old problem still on record: the same problem again is no answer, a
+/// new one is, and so is a session of a newer launch.
+#[test]
+fn only_something_newer_than_the_launch_answers_it() {
+    use quasar_client_core::player::{PlayerProblem, ProblemKind};
+    let store = Store::new();
+    store.save(A, pinned(1));
+    let problem = |words: &str| {
+        Some(PlayerProblem {
+            kind: ProblemKind::Control,
+            message: words.to_owned(),
+            retryable: true,
+            session_id: None,
+            retry_after_secs: None,
+            min_client_version: None,
+            latest_client_version: None,
+            launch_failure: None,
+            launch_refusal: None,
+            server_failure: None,
+            home_in_use_reason: None,
+        })
+    };
+    let mut old = with_session(session(3, 4, PlaybackPhase::Failed));
+    old.problem = problem("the old one");
+    let mut refused = old.clone();
+    refused.problem = problem("a new one");
+    for (answer, answers) in [
+        (old.clone(), false),
+        (refused, true),
+        (
+            with_session(session(RALLY, 5, PlaybackPhase::Stopped)),
+            true,
+        ),
+    ] {
+        let (rig, runtime) = ready(&store);
+        runtime.publish(old.clone());
+        (rig.model.runtime_actions().unwrap().launch)(app(RALLY));
+        assert!(rig.model.launch_refused().is_some());
+        runtime.publish(answer);
+        assert_eq!(rig.model.launch_refused().is_none(), answers);
+    }
+}
+
+/// While the loader covers a launch nothing goes from outside, whatever the guard says by then.
+#[test]
+fn a_link_under_the_loader_is_refused() {
+    let store = Store::new();
+    store.save(A, pinned(1));
+    let (mut rig, runtime) = ready(&store);
+    rig.model.tile_play(app(3)).unwrap();
+    rig.model.tick();
+    rig.model.live.launch_over();
+    assert!(rig.model.launch_refused().is_none());
+    rig.model.open_link(&link(RALLY));
+    assert_eq!(launches(&runtime).len(), 1);
+    assert_eq!(
+        rig.model.notes.launch_refused().expect("said").body,
+        "Another game is already starting."
+    );
+}
+
+/// What must still go: a link once the last launch's session has ended, and one for another game
+/// once a launch was cancelled and its session is gone.
+#[test]
+fn a_link_after_a_launch_that_is_over_goes() {
+    let store = Store::new();
+    store.save(A, pinned(1));
+    let (mut rig, runtime) = ready(&store);
+    rig.model.open_link(&link(RALLY));
+    for phase in [PlaybackPhase::Playing, PlaybackPhase::Stopped] {
+        runtime.publish(with_session(session(RALLY, 1, phase)));
+        rig.model.tick();
+    }
+    rig.model.open_link(&link(2));
+    assert_eq!(launches(&runtime).len(), 2, "after it ended");
+
+    rig.model.tick();
+    assert!(rig.model.cancel_launch());
+    runtime.publish(with_session(session(2, 2, PlaybackPhase::Stopped)));
+    rig.model.tick();
+    rig.model.open_link(&link(3));
+    let sent = launches(&runtime);
+    assert_eq!(sent.len(), 3, "after a cancel: {sent:?}");
+    assert!(sent[2].contains(&app(3).to_string()), "{sent:?}");
 }
 
 /// Review of #210, High 1: the person's own Play, waiting for a cancelled session to close, is
