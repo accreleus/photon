@@ -5,7 +5,9 @@
 #   photon-flatpak.sh install          install (or reinstall) the build for this user
 #   photon-flatpak.sh run [ARGS...]    preflight the sandbox's decoders, then run the app
 #   photon-flatpak.sh bundle           write a single-file photon.flatpak
-#   photon-flatpak.sh preflight        only the check of the runtime's GStreamer and decoders
+#   photon-flatpak.sh preflight        only the decoder check
+#   photon-flatpak.sh runtime          prove the sandbox loads only the bundled GStreamer and libnice
+#   photon-flatpak.sh size             the build's installed size, with and without the bundled media
 #   photon-flatpak.sh notices          gather the licence notices the build ships (needs cargo-about)
 #
 # State, build tree, repo and bundle live outside the repository, under
@@ -21,7 +23,7 @@ DIR=${PHOTON_FLATPAK_DIR:-$HOME/.cache/photon-flatpak}
 REMOTE=photon-local
 
 usage() {
-  sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
@@ -45,9 +47,10 @@ install_app() {
 
 # What the sandbox can decode with: the hardware decoders core may choose, and the transport.
 preflight() {
+  # shellcheck disable=SC2016 # expanded in the sandbox
   flatpak run --user --command=sh "$APP_ID" -c '
     missing=0
-    echo "GStreamer:      $(gst-inspect-1.0 --version | sed -n "s/^GStreamer //p") (the runtime'"'"'s)"
+    echo "GStreamer:      $(gst-inspect-1.0 --version | sed -n "s/^GStreamer //p")"
     for element in webrtcbin nicesrc dtlssrtpdec sctpdec opusdec pulsesink; do
       gst-inspect-1.0 --exists "$element" || { echo "MISSING: $element"; missing=1; }
     done
@@ -68,6 +71,66 @@ preflight() {
     fi
     exit $missing
   '
+}
+
+# The bundled GStreamer is the only one in play: the app and every plugin resolve GStreamer and libnice
+# to /app, every element's plugin is under /app, and the runtime's plugin directory is really there to
+# be ignored (else this proves nothing). Needs an installed build, no display and no GPU.
+runtime() {
+  local want
+  want=$(awk -F '\t' '$1 == "gstreamer" { print $2 }' "$HERE/../../docs/licenses/gstreamer-linux-runtime.tsv")
+  # shellcheck disable=SC2016 # expanded in the sandbox
+  flatpak run --user --env=WANT="$want" --command=sh "$APP_ID" -c '
+    bad=0
+    have=$(gst-inspect-1.0 --version | sed -n "s/^GStreamer //p")
+    echo "GStreamer: $have"
+    [ "$have" = "$WANT" ] || { echo "ERROR: GStreamer is $have, the package bundles $WANT"; bad=1; }
+
+    loader=$(ls /lib64/ld-linux-x86-64.so.2 /lib/ld-linux-aarch64.so.1 2>/dev/null | head -1)
+    for file in /app/bin/photon /app/lib/gstreamer-1.0/*.so; do
+      deps=$("$loader" --list "$file") || { echo "ERROR: $file does not load"; bad=1; continue; }
+      if echo "$deps" | grep "not found"; then echo "ERROR: $file misses a library"; bad=1; fi
+      outside=$(echo "$deps" | grep -E "lib(gst[a-z]*|gstreamer|nice)[-.]" | grep -v " /app/lib/" || true)
+      [ -z "$outside" ] || { echo "ERROR: $file takes from outside /app: $outside"; bad=1; }
+    done
+
+    elements=$(gst-inspect-1.0 | sed -n "s/^[^ :]*:  *\([A-Za-z0-9_-]*\): .*/\1/p" | sort -u)
+    [ -n "$elements" ] || { echo "ERROR: no GStreamer elements"; bad=1; }
+    for element in $elements; do
+      file=$(gst-inspect-1.0 "$element" 2>/dev/null | sed -n "s/^  *Filename  *//p" | head -1)
+      case "$file" in
+        /app/*|"(null)"|"") ;;
+        *) echo "ERROR: $element is from $file"; bad=1 ;;
+      esac
+    done
+    for element in webrtcbin nicesrc dtlssrtpdec srtpdec sctpdec rtpbin rtpulpfecdec rtph264depay h264parse \
+      rtph265depay h265parse rtpav1depay av1parse rtpopusdepay opusdec opusenc audioconvert audioresample \
+      pulsesink pulsesrc videotestsrc videoconvert svtav1enc appsink; do
+      gst-inspect-1.0 --exists "$element" || { echo "ERROR: missing element $element"; bad=1; }
+    done
+    others=$(find /usr/lib /usr/lib64 -name "libgstcoreelements.so" 2>/dev/null | head -1)
+    echo "elements: $(echo "$elements" | wc -l), all from /app; the runtime has its own at: ${others:-none found}"
+    exit $bad
+  '
+}
+
+# Installed bytes, and how many of them are the bundled GStreamer and libnice. Without them the package
+# is what it was when it used the runtime's. Debug symbols are a separate, optional extension.
+size() {
+  local files="$DIR/build/files" all media
+  [[ -d "$files" ]] || { echo "photon-flatpak: no build yet; run '$0 build'" >&2; exit 1; }
+  bytes() { find "$@" -path "$files/lib/debug" -prune -o -type f -printf '%s\n' | awk '{ n += $1 } END { print n + 0 }'; }
+  all=$(bytes "$files")
+  media=$(bytes "$files"/lib/libgst* "$files"/lib/libnice* "$files/lib/gstreamer-1.0" \
+    "$files/libexec/gstreamer-1.0" "$files/bin/gst-inspect-1.0" \
+    "$files/share/licenses/$APP_ID/gstreamer")
+  awk -v all="$all" -v media="$media" 'BEGIN {
+    printf "installed size:       %.1f MB\n", all / 1e6
+    printf "bundled media:        %.1f MB\n", media / 1e6
+    printf "without bundled media %.1f MB\n", (all - media) / 1e6 }'
+  if [[ -f "$DIR/bundle/photon.flatpak" ]]; then
+    awk -v n="$(stat -c %s "$DIR/bundle/photon.flatpak")" 'BEGIN { printf "download (bundle):    %.1f MB\n", n / 1e6 }'
+  fi
 }
 
 run_app() {
@@ -96,6 +159,20 @@ notices() {
   mkdir -p "$out"
   bash "$root/scripts/release/third-party-notices.sh" "$out/THIRD-PARTY-NOTICES.txt"
   cp "$root"/docs/licenses/fonts.md "$root"/docs/licenses/*-OFL.txt "$out/"
+  # The bundled GStreamer and libnice: the record, and the notices of the crates in the Rust plugin,
+  # from the source archive the manifest builds.
+  cp "$root"/docs/licenses/gstreamer-linux.md "$root"/docs/licenses/gstreamer-linux-runtime.tsv "$out/"
+  local url sha source
+  IFS=$'\t' read -r url sha < <(awk -F '\t' '$1 == "gst-plugin-rtp" { print $4 "\t" $5 }' \
+    "$root/docs/licenses/gstreamer-linux-runtime.tsv")
+  source=$(mktemp -d)
+  curl -fsSL --retry 3 -o "$source/source.tar.bz2" "$url"
+  echo "$sha  $source/source.tar.bz2" | shasum -a 256 -c - >/dev/null
+  mkdir "$source/tree"
+  tar -xjf "$source/source.tar.bz2" -C "$source/tree" --strip-components=1
+  bash "$root/scripts/release/third-party-notices.sh" --gst-plugin-rtp "$source/tree" \
+    "$out/THIRD-PARTY-NOTICES-gst-plugin-rtp.txt"
+  rm -rf "$source"
   ls "$out"
 }
 
@@ -106,6 +183,8 @@ case "${1:-}" in
   run) shift; run_app "$@" ;;
   bundle) bundle ;;
   preflight) preflight ;;
+  runtime) runtime ;;
+  size) size ;;
   -h | --help | help) usage ;;
   *) usage 2 ;;
 esac
