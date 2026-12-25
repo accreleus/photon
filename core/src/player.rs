@@ -76,6 +76,7 @@ pub mod lifecycle;
 pub(crate) mod recovery_budget;
 mod settings;
 mod shell_rules;
+pub(crate) mod signaling_episodes;
 pub(crate) mod stall_watch;
 pub use account::PasswordChangeError;
 pub use account::{
@@ -104,6 +105,7 @@ pub use shell_rules::{
     can_start_sessions, AfterSignIn, HostHold, PacingArm, PacingKey, PlayerScreen, PresentPacing,
     SignInEdge, FALLBACK_PRESENT_FPS,
 };
+use signaling_episodes::SignalingEpisodes;
 use stall_watch::{Escalation, FrameFlow, Seen, StallVerdict, StallWatch, Watched};
 
 /// How many times recovery re-attaches before the stream is declared failed.
@@ -121,15 +123,6 @@ const _: () = assert!(
     REQUEST_CHARGE_MAX_MS as u128 == crate::control_http::REQUEST_TIMEOUT.as_millis(),
     "a request's own timeout"
 );
-/// How many separate signaling outages a session re-attaches through in place before giving up
-/// (P06-013). Each successful re-attach resets the per-episode retry budget, so without this a
-/// control plane that accepts each attach and drops it again would have the client mint tokens
-/// forever. The web client's bound: `MAX_SIGNALING_EPISODES` in quasar
-/// `web/src/pages/app/sessionRuntime.ts`.
-const MAX_SIGNALING_EPISODES: u8 = 12;
-/// How long signaling has to stay up after a re-attach before the episode count is forgiven. The
-/// web client's `SIGNALING_STABLE_RESET_MS`.
-const SIGNALING_STABLE_RESET_MS: u64 = 60_000;
 /// How long one in-place re-attach episode keeps retrying before the session is ended.
 ///
 /// `control-api.md` §`POST /v1/sessions/{id}/signaling-token`: during a control-plane restart the
@@ -3187,15 +3180,12 @@ pub struct Player {
     /// new socket). Per peer connection, so the replacement asks only for the peers still
     /// recovering. Indexed by [`peer_slot`].
     media_recovery_in_flight: [bool; 2],
-    /// In-place re-attach episodes since signaling was last stable for
-    /// [`SIGNALING_STABLE_RESET_MS`]; bounded by [`MAX_SIGNALING_EPISODES`].
-    signaling_episodes: u8,
+    /// The in-place re-attach episodes since signaling was last stable, and how long the socket
+    /// in force has been up ([`signaling_episodes`]).
+    signaling: SignalingEpisodes,
     /// An in-place episode has started and its replacement socket has not come up yet. A socket
     /// loss while this is set is a retry inside the episode, not a new one.
     signaling_episode_open: bool,
-    /// When signaling was last seen to come back after an episode (in place or escalated); the
-    /// episode count is forgiven once it has stayed up for [`SIGNALING_STABLE_RESET_MS`].
-    signaling_stable_since_ms: Option<u64>,
     last_presentation_ns: Option<u64>,
     presentation_fresh_until_ms: u64,
 
@@ -3510,9 +3500,8 @@ impl Player {
             signaling_only_recovery: false,
             peer_connections_lost: false,
             media_recovery_in_flight: [false; 2],
-            signaling_episodes: 0,
+            signaling: SignalingEpisodes::default(),
             signaling_episode_open: false,
-            signaling_stable_since_ms: None,
             last_presentation_ns: None,
             presentation_fresh_until_ms: 0,
             pending_signaling: None,
@@ -5418,6 +5407,7 @@ impl Player {
     /// the engine's own resources are released when the `Player` is dropped.
     fn force_drop_media(&mut self) {
         self.recovery.detached();
+        self.signaling.socket_replaced(self.policy_now_ms());
         self.media_started = false;
         self.media_attached = false;
         self.media_ready = false;
@@ -5549,6 +5539,7 @@ impl Player {
         let gap = now_monotonic_ms.saturating_sub(last).saturating_sub(own);
         if gap > stall_watch::STALL_CLOCK_MAX_GAP_MS {
             self.recovery.unobserved(gap);
+            self.signaling.unobserved(gap);
             self.stall_watch.unobserved();
         }
     }
@@ -6413,6 +6404,7 @@ impl Player {
                 self.signaling_only_recovery = false;
                 self.media_recovery_in_flight = [false; 2];
                 self.recovery.detached();
+                self.signaling.socket_replaced(self.policy_now_ms());
                 self.media_attached = false;
                 self.media_ready = false;
                 self.awaiting_video_after_recovery = false;
@@ -6502,6 +6494,11 @@ impl Player {
                 // The replacement socket of an in-place attempt is open. A session that already
                 // plays again on frames closes its episode here; one that does not yet closes
                 // it when it does (`play_on_frames`).
+                if self.media_attached {
+                    // Whoever asked for it, and whether or not video is back: a rung closes the
+                    // episode, and the socket it opened was then timed by nothing.
+                    self.signaling.socket_up(self.policy_now_ms());
+                }
                 if self.media_attached && self.signaling_episode_open {
                     self.replacement_socket_open = true;
                     if self.is_playing() {
@@ -7625,28 +7622,20 @@ impl Player {
     /// came up is a retry inside the same episode. Retries are bounded by time,
     /// [`SIGNALING_REATTACH_BUDGET_MS`], not by the attempt count: a control-plane restart keeps
     /// the mint answering `503 agent_not_connected` until the agent reconnects, and the session's
-    /// media is flowing all the while. Episodes are bounded by [`MAX_SIGNALING_EPISODES`] and
-    /// forgiven once signaling has stayed up for [`SIGNALING_STABLE_RESET_MS`], as in the web
-    /// client.
+    /// media is flowing all the while. Episodes are bounded in number, and forgiven once
+    /// signaling has been stable ([`signaling_episodes`]).
     fn begin_signaling_reattach(&mut self, code: CloseCode) {
+        self.signaling.socket_lost(self.policy_now_ms());
         if !self.signaling_episode_open {
-            let now = self.now_monotonic_ms;
-            if self
-                .signaling_stable_since_ms
-                .take()
-                .is_some_and(|since| now.saturating_sub(since) >= SIGNALING_STABLE_RESET_MS)
-            {
-                self.signaling_episodes = 0;
-            }
-            if self.signaling_episodes >= MAX_SIGNALING_EPISODES {
+            if !self.signaling.episode_began() {
                 return self.fail_active_stream(format!(
-                    "signaling kept dropping: {MAX_SIGNALING_EPISODES} in-place re-attaches \
-                     without a minute of stable signaling between them; last close code {}",
+                    "signaling kept dropping: {} in-place re-attaches without a minute of stable \
+                     signaling between them; last close code {}",
+                    signaling_episodes::MAX_EPISODES,
                     code.as_u16()
                 ));
             }
-            self.signaling_episodes += 1;
-            self.recovery.in_place_started(now);
+            self.recovery.in_place_started(self.now_monotonic_ms);
         } else if !self.recovery.in_place_running() {
             // The episode's budget was put down when the session played again before its
             // replacement socket was confirmed (`play_on_frames`): this loss is a new outage
@@ -7689,18 +7678,15 @@ impl Player {
         }
     }
 
-    /// Signaling is back after an episode: the replacement socket is up (`Reattached`) or a frame
-    /// arrived on it. The 60 s stability window starts here, for an in-place episode and for one
-    /// that escalated to a full drop alike; otherwise blips hours apart, each escalating, would
-    /// add up to the cap.
+    /// Signaling is back: the replacement socket is up (`Reattached`) or a frame arrived on it.
+    /// Its episode, if one is open, is over. The socket is timed from here unless it was
+    /// confirmed open before (`SignalingOpened`).
     fn signaling_came_back(&mut self) {
         if self.signaling_episode_open {
             self.signaling_episode_open = false;
             self.recovery.in_place_over();
-            self.signaling_stable_since_ms = Some(self.now_monotonic_ms);
-        } else if self.signaling_stable_since_ms.is_none() && self.signaling_episodes > 0 {
-            self.signaling_stable_since_ms = Some(self.now_monotonic_ms);
         }
+        self.signaling.socket_up(self.policy_now_ms());
     }
 
     fn request_ice_restart(&mut self, peer: PeerConnection) {
@@ -7805,6 +7791,7 @@ impl Player {
             && !self.media_recovery_in_flight[peer_slot(PeerConnection::Video)]
             && !self.video_owes_frame;
         if !in_place {
+            self.signaling.socket_replaced(self.policy_now_ms());
             // An in-place episode that ends here is over; it is not a stable one. The offers this
             // recovery asks for cover any ICE restart that was in flight.
             //
@@ -8268,6 +8255,7 @@ impl Player {
                 // attached in the first place.
                 let _ = lock(&self.media).execute(CandidateCommand::Stop);
                 self.recovery.detached();
+                self.signaling.socket_replaced(self.policy_now_ms());
                 self.media_started = false;
                 self.media_attached = false;
                 // And nothing is presentable. Leaving this set after a *reattach* failed — the
@@ -8856,6 +8844,10 @@ impl Player {
         // The recovery budgets (#213). One budget applies at a time, and what its state says
         // must agree with the engine flags it was derived from.
         violations.extend(self.recovery.violations());
+        violations.extend(self.signaling.violations());
+        if self.signaling.socket_timed() && !self.media_attached {
+            violations.push("a signaling socket timed with the engine detached".into());
+        }
         if self.recovery.rung_pending() && self.media_attached {
             violations.push("a rung's re-attach is pending while the engine is attached".into());
         }
@@ -9352,6 +9344,7 @@ impl Player {
             }
         }
         self.recovery.detached();
+        self.signaling.socket_replaced(self.policy_now_ms());
         self.media_attached = false;
         self.media_ready = false;
         self.awaiting_video_after_recovery = false;
@@ -9379,10 +9372,9 @@ impl Player {
         self.host_lost_problem = None;
         self.media_recovery_in_flight = [false; 2];
         // The episode bound is per session, like the reattach budget.
-        self.signaling_episodes = 0;
+        self.signaling.reset();
         self.signaling_episode_open = false;
         self.recovery.in_place_over();
-        self.signaling_stable_since_ms = None;
         self.last_presentation_ns = None;
         self.presentation_fresh_until_ms = 0;
         // Discard whatever the candidate still has queued from the session that just ended.
@@ -9402,6 +9394,7 @@ impl Player {
         self.pending_signaling = None;
         self.media_started = false;
         self.recovery.detached();
+        self.signaling.socket_replaced(self.policy_now_ms());
         self.media_attached = false;
         self.media_ready = false;
         self.awaiting_video_after_recovery = false;

@@ -34,8 +34,8 @@
 //!
 //! The single recovery deadline that rungs, the engine's exhaustion and host loss would all
 //! read against the contract's `E` is not this: it is the amendment 111 client unit (#232).
-//! Nor is the cap on in-place episodes (`MAX_SIGNALING_EPISODES`), which `Player` still counts
-//! itself.
+//! Nor is the cap on in-place episodes ([`super::signaling_episodes`]), which counts outages
+//! and not time.
 
 /// How long a timed budget lasts (`SIGNALING_REATTACH_BUDGET_MS`).
 pub(crate) const BUDGET_MS: u64 = 120_000;
