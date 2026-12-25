@@ -208,7 +208,7 @@ pub fn ending(
         }));
     }
     let detail = || Some(problem.message.clone()).filter(|m| !m.trim().is_empty());
-    let failure = match loader::failure_card(problem) {
+    let mut failure = match loader::failure_card(problem) {
         Some(failure) if rejoin && failure.kind == CardKind::Failure => rejoin_expired(detail()),
         Some(failure) => failure,
         // A resume core refused outright (the session is no longer offered): its card, not a
@@ -216,6 +216,12 @@ pub fn ending(
         None if rejoin => rejoin_expired(detail()),
         None => return None,
     };
+    // The could-not-rejoin card says why too, when it was the codec and not the network.
+    if failure.kind == CardKind::RejoinExpired {
+        if let Some(cause) = loader::codec_cause(problem) {
+            failure.message = format!("{cause} {}", failure.message);
+        }
+    }
     // The Details (code, detail, log tail, Copy) start closed, however short the log.
     Some(Ending::Card(HeldCard {
         app_id,

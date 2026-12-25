@@ -10510,40 +10510,162 @@ fn an_attach_carries_the_codecs_the_report_claimed() {
     assert_eq!(attached(None), AdvertisedCodecs::protocol_floor());
 }
 
-/// An offer the engine refused ends a launch at signaling, as policy's own check of the offer
-/// does, and ends a session that has played like any other loss of its media.
-#[test]
-fn a_refused_offer_ends_the_launch_at_signaling_and_a_playing_session() {
-    let refused = || {
-        [CandidateEvent::Failed {
-            message: "the host offered video as H265, which this device did not offer to play"
-                .into(),
+/// What the person reads on the card a failed launch or rejoin leaves.
+fn failure_card_of(rig: &Rig, rejoin: bool) -> quasar_client_core::session_view::loader::Failure {
+    use quasar_client_core::session_view::launch::{ending, Ending};
+    match ending(
+        rig.player.state(),
+        app_id(),
+        Some(session_id()),
+        &quasar_client_core::session_view::launch::LaunchChoice::ServerDefault,
+        rejoin,
+    ) {
+        Some(Ending::Card(card)) => card.failure,
+        other => panic!("not a card: {other:?}"),
+    }
+}
+
+/// What the engine sends for an offer it refuses, in its order and in one drain: the offer it saw,
+/// the refusal, and the pipeline's own end.
+fn refused_offer_events() -> [CandidateEvent; 3] {
+    const REFUSED: &str = "the host offered video as H265, which this device did not offer to play";
+    [
+        CandidateEvent::SdpObserved {
+            peer: PeerConnection::Video,
+            role: SdpRole::HostOffer,
+            signature: video_signature("H265"),
+        },
+        CandidateEvent::Failed {
+            message: REFUSED.into(),
             kind: FailureKind::OfferRefused,
-        }]
-    };
+        },
+        CandidateEvent::Failed {
+            message: REFUSED.into(),
+            kind: FailureKind::Pipeline,
+        },
+    ]
+}
+
+const REFUSED_SENTENCE: &str =
+    "The host offered video as H265, which this device did not offer to play.";
+
+/// A refused offer ends a launch once, at signaling, with Retry and the codec named as the cause,
+/// whether or not this run has reported what it decodes; and nothing the engine says after it
+/// changes that.
+#[test]
+fn a_refused_offer_keeps_its_launch_failure() {
+    for reported in [true, false] {
+        let mut rig = Rig::signed_in(running_control());
+        if reported {
+            rig.player
+                .dispatch(PlayerAction::ReportCapabilities(Box::new(
+                    capabilities().with_hevc(false),
+                )));
+        }
+        rig.launch();
+        rig.media.emit(refused_offer_events());
+        rig.tick(1_000);
+        let problem = rig.player.state().problem.clone().expect("a problem");
+        let failure = problem.launch_failure.clone().expect("a launch failure");
+        assert_eq!(failure.stage, LaunchStage::Signaling, "{reported}");
+        assert_eq!(failure.failure_kind, Some(FailureKind::OfferRefused));
+        assert!(problem.retryable, "{reported}: the host may choose another");
+        assert_eq!(rig.control.lock().unwrap().stops, [session_id()]);
+        let card = failure_card_of(&rig, false);
+        assert_eq!(card.title, "This device cannot play the stream");
+        assert_eq!(
+            card.message,
+            format!("{REFUSED_SENTENCE} Try again: the host may choose another codec.")
+        );
+        assert!(card.retryable);
+        let (json, _) = bundle(&mut rig);
+        assert!(json["problems"]["items"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .any(|problem| problem["failure_kind"] == "offer_refused"));
+    }
+}
+
+/// The same three events on a rejoin: it stays a failed rejoin, the session is left running, and
+/// the card says why.
+#[test]
+fn a_refused_offer_keeps_its_rejoin_failure() {
+    let mut control = running_control();
+    control.listed = vec![record(ServerSessionState::Running)];
+    let mut rig = Rig::signed_in(control);
+    rig.player
+        .dispatch(PlayerAction::ReportCapabilities(Box::new(
+            capabilities().with_hevc(false),
+        )));
+    rig.player.dispatch(PlayerAction::DiscoverSessions);
+    rig.player.dispatch(PlayerAction::RejoinTo(session_id()));
+    rig.tick(100);
+    rig.media.emit(refused_offer_events());
+    rig.tick(1_000);
+    let problem = rig.player.state().problem.clone().expect("a problem");
+    assert!(
+        problem
+            .message
+            .starts_with("the session could not be rejoined: the host offered video as H265"),
+        "{}",
+        problem.message
+    );
+    let failure = problem.launch_failure.clone().expect("a stage");
+    assert_eq!(failure.stage, LaunchStage::Signaling);
+    assert!(problem.retryable);
+    assert!(rig.control.lock().unwrap().stops.is_empty(), "left running");
+    let card = failure_card_of(&rig, true);
+    assert_eq!(card.title, "Couldn't rejoin your session");
+    assert!(
+        card.message.starts_with(REFUSED_SENTENCE),
+        "{}",
+        card.message
+    );
+}
+
+/// A codec this device cannot decode is followed by the pipeline's end too, and keeps its own
+/// failure: no Retry, and the codec named.
+#[test]
+fn an_undecodable_codec_keeps_its_launch_failure() {
     let mut rig = Rig::signed_in(running_control());
     rig.launch();
-    rig.media.emit(refused());
+    rig.media.emit([
+        CandidateEvent::Failed {
+            message: "no hardware decoder".into(),
+            kind: FailureKind::DecodeUnsupported {
+                codec: "av1".into(),
+            },
+        },
+        CandidateEvent::Failed {
+            message: "no hardware decoder".into(),
+            kind: FailureKind::Pipeline,
+        },
+    ]);
     rig.tick(1_000);
-    let failure = launch_failure(&rig).expect("a refused first offer is a launch failure");
-    assert_eq!(failure.stage, LaunchStage::Signaling);
-    assert_eq!(failure.failure_kind, Some(FailureKind::OfferRefused));
-    assert!(failure.detail.contains("H265"), "{}", failure.detail);
-    let (json, _) = bundle(&mut rig);
-    assert!(json["problems"]["items"]
-        .as_array()
-        .expect("a list")
-        .iter()
-        .any(|problem| problem["failure_kind"] == "offer_refused"));
+    let problem = rig.player.state().problem.clone().expect("a problem");
+    let failure = problem.launch_failure.clone().expect("a launch failure");
+    assert_eq!(failure.stage, LaunchStage::Decode);
+    assert!(!problem.retryable);
+    let card = failure_card_of(&rig, false);
+    assert_eq!(card.title, "This device cannot play the stream");
+    assert_eq!(
+        card.message,
+        "The host sent video as AV1, which this device cannot decode."
+    );
+}
 
+/// A refused offer in a session that has played ends it, names the codec, and is no launch
+/// failure.
+#[test]
+fn a_refused_offer_ends_a_playing_session() {
     let mut rig = Rig::signed_in(running_control());
     rig.play();
-    rig.media.emit(refused());
-    rig.tick(1_000);
+    rig.media.emit(refused_offer_events());
+    rig.tick(2_000);
     assert!(rig.phase().is_terminal(), "{:?}", rig.phase());
     assert!(launch_failure(&rig).is_none(), "it had already played");
-    let problem = rig.player.state().problem.clone().expect("a problem");
-    assert!(problem.message.contains("H265"), "{}", problem.message);
+    assert_eq!(failure_card_of(&rig, false).message, REFUSED_SENTENCE);
 }
 
 /// The engine's typed verdict survives all the way into the bundle, codec and all.

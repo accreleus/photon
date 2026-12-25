@@ -5531,6 +5531,18 @@ impl Player {
         {
             return;
         }
+        // The first failure of an attach ends it, and everything the engine reports as it unwinds
+        // follows from that one: a refused offer or an undecodable codec is followed by the
+        // pipeline's own end. The first keeps the problem, its stage and its Retry.
+        if let CandidateEvent::Failed { message, .. } = &event {
+            if !self.session_is_live() || !self.media_started {
+                self.diagnostics.record_log(
+                    LogLevel::Warning,
+                    &format!("after the attach had already failed or ended: {message}"),
+                );
+                return;
+            }
+        }
         match event {
             // OF2-P: the engine left WebTransport for WebRTC on its own; policy reports it
             // (`control-api.md` §Transport fallback) and the attach carries on.
@@ -6246,26 +6258,28 @@ impl Player {
             .flat_map(|media| media.codecs.values())
             .map(|codec| codec.name.to_ascii_uppercase())
             .collect();
-        if offered.is_empty() {
+        let advertised = crate::advertised_codecs::AdvertisedCodecs::from_report(Some(decodable));
+        if offered.is_empty() || offered.iter().any(|name| advertised.allows(name)) {
             return;
         }
-        let supported = |name: &str| match name {
-            "H264" => decodable.h264,
-            "H265" | "HEVC" => decodable.hevc,
-            "AV1" => decodable.av1,
-            "VP9" => decodable.vp9,
-            // A codec this client has no opinion about at all. Not decodable by definition:
-            // nothing in the capability report claimed it.
-            _ => false,
+        // The engine refuses the same offer in the same words, just after.
+        let mut named: Vec<String> = Vec::new();
+        for name in offered {
+            let codec = name != "RTX" && !crate::advertised_codecs::is_protection(&name);
+            if codec && !named.contains(&name) {
+                named.push(name);
+            }
+        }
+        let refused = crate::advertised_codecs::OfferRefused {
+            media: "video",
+            offered: named,
         };
-        if offered.iter().any(|name| supported(name)) {
-            return;
-        }
-        let detail = format!(
-            "the offer names video codec(s) {} but this device reported none of them decodable",
-            offered.join(", ")
+        self.fail_launch_with_kind(
+            LaunchStage::Signaling,
+            refused.to_string(),
+            true,
+            Some(FailureKind::OfferRefused),
         );
-        self.fail_launch(LaunchStage::Signaling, detail, true);
     }
 
     fn apply_close_code(&mut self, code: CloseCode) {
