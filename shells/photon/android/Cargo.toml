@@ -1,0 +1,50 @@
+# Photon on Android (ADR-0008): the shared app model and screens (`photon::model`,
+# `photon::screens`) in a GPUI window on a `NativeActivity`, through the toolkit's `gpui-android`. A
+# cdylib (`libphoton_android.so`) that android-activity's glue loads and calls `android_main` in;
+# `gradle/` packages it into the APK.
+#
+# A member of the `shells/photon` workspace so it shares that `Cargo.lock`: every path to `gpui`
+# (here, the kit, and gpui-android) uses the identical no-`rev` spec, and the lock pins one commit.
+[package]
+name = "photon-android"
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/accreleus/photon"
+description = "Photon's GPUI app model and screens as an Android NativeActivity library."
+publish = false
+
+[lib]
+name = "photon_android"
+crate-type = ["cdylib"]
+
+[lints.clippy]
+all = "warn"
+# Log through `log_line!` (core's `logging`): `eprintln!` / `println!` panic when the stream cannot
+# be written, which aborts a GUI app. A binary or test that means to print allows these locally.
+print_stderr = "warn"
+print_stdout = "warn"
+
+[features]
+# The debug seeds (`photon.seed` launch extra): the model over `photon`'s fixture capabilities (a
+# canned control plane where any password signs in, a table-driven review, an in-memory vault).
+# `scripts/build/photon-build.sh android` turns it on for its debug build, and a build without
+# debug assertions refuses it, so none of it can ship.
+seed = ["photon/fixtures"]
+# Debug builds only (`photon` refuses it otherwise): every player is built with core's fake engine,
+# so a Launch goes loader -> session with synthetic frame metrics and no network (with the `launch`
+# seed). Android has no other engine yet (ADR-0008 §2).
+fake-engine = ["photon/fake-engine"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+photon = { path = "..", default-features = false }
+# Core as `photon` links it on this target, for the capability report's types.
+quasar-client-core = { path = "../../../core", default-features = false, features = ["http-client"] }
+gpui = { package = "sotf-gpui-toolkit-gpui", git = "https://github.com/pierreaubert/sotf-3rdparties", default-features = false }
+# The Android backend: NativeActivity event loop, wgpu (Vulkan, GLES) renderer, touch, keys and IME.
+# Same rev as the kit; `[patch]` in `shells/photon/Cargo.toml` points it at the vendored copy.
+gpui-android = { git = "https://github.com/pierreaubert/gpui-toolkit", rev = "eb292cf5b114b190cd0bd053203d8fa9b44e75c6" }
+# `android_main`'s argument type, as gpui-android takes it.
+android-activity = { version = "0.6", features = ["native-activity"] }
+# Android's version, from its system property. Already in the graph; no new crate is compiled.
+libc = "0.2"

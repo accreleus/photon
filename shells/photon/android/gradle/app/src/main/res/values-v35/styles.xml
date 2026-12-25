@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- As in values/. Android 15 draws an app that targets it edge to edge, and then the content
+         rectangle gpui-android reads the safe area from no longer leaves the system's bars out.
+         TODO(Android, A3): read WindowInsets in the host and drop the opt-out (API 36 ignores it). -->
+    <style name="PhotonTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:statusBarColor">@android:color/black</item>
+        <item name="android:navigationBarColor">@android:color/black</item>
+        <item name="android:windowOptOutEdgeToEdgeEnforcement">true</item>
+    </style>
+</resources>
