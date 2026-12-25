@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use android_activity::ndk_sys;
+use android_activity::{ndk_sys, WindowManagerFlags};
 use gpui::{
     canvas, div, prelude::*, px, rgb, rgba, AnyElement, Context, IntoElement, MouseButton, Render,
     Role, SharedString, Window,
@@ -32,7 +32,7 @@ use ndk::media::media_format::MediaFormat;
 use ndk::native_window::NativeWindow;
 use photon::log_line;
 use photon::model::{room, VideoSurface as _};
-use photon::platform::android::probe::{bars_row, Clip, Feeder, Mode};
+use photon::platform::android::probe::{bars_row, knows_low_latency, Clip, Feeder, Mode};
 use photon::platform::android::{AndroidSurfaceTarget, Lease, Video};
 use quasar_client_core::media_candidate::NativeSurface;
 
@@ -211,9 +211,10 @@ fn decode(lease: &Lease, stats: &Stats, clip: &Clip, feeder: &mut Feeder) -> Res
     format.set_i32("height", FIXTURE_SIZE.1 as i32);
     format.set_buffer("csd-0", &clip.sps);
     format.set_buffer("csd-1", &clip.pps);
-    // `KEY_LOW_LATENCY`, API 30.
-    // SAFETY: no arguments, API 24.
-    let low_latency = unsafe { ndk_sys::android_get_device_api_level() } >= 30;
+    // Not `android_get_device_api_level`: libc exports it only from API 29, and a library that
+    // names a symbol Android 9 does not have does not load there. For the same reason the format's
+    // keys are written out: some of the NDK's constants for them are newer symbols too.
+    let low_latency = knows_low_latency(&crate::system_property(c"ro.build.version.sdk"));
     if low_latency {
         format.set_i32("low-latency", 1);
     }
@@ -315,6 +316,7 @@ pub struct ProbeView {
     session: bool,
     narrow: bool,
     keyboard: bool,
+    awake: bool,
     producer: Option<Producer>,
     /// Producers told to stop, each with the target it was given, until its thread has ended.
     retired: Vec<(Producer, Option<Box<dyn Any>>)>,
@@ -345,6 +347,7 @@ impl ProbeView {
             session: true,
             narrow: false,
             keyboard: false,
+            awake: false,
             producer: None,
             retired: Vec::new(),
             ticks: 0,
@@ -386,6 +389,25 @@ impl ProbeView {
         } else {
             gpui_android::hide_keyboard();
         }
+    }
+
+    /// Set or clear a window flag, as holding the screen on while a stream plays will: any one
+    /// pushes the window's attributes again, its format with them.
+    fn switch_awake(&mut self) {
+        self.awake = !self.awake;
+        let (flag, none) = (
+            WindowManagerFlags::KEEP_SCREEN_ON,
+            WindowManagerFlags::empty(),
+        );
+        let (add, remove) = if self.awake {
+            (flag, none)
+        } else {
+            (none, flag)
+        };
+        if let Some(app) = gpui_android::android::jni::android_app() {
+            app.set_window_flags(add, remove);
+        }
+        log_line!("photon-android: video probe: keep-screen-on {}", self.awake);
     }
 
     /// The region was laid out here: what `model::Live::place_video` does.
@@ -526,6 +548,16 @@ impl Render for ProbeView {
                         "Keyboard",
                         cx,
                         ProbeView::switch_keyboard,
+                    ))
+                    .child(button(
+                        "probe.awake",
+                        if self.awake {
+                            "Awake: on"
+                        } else {
+                            "Awake: off"
+                        },
+                        cx,
+                        ProbeView::switch_awake,
                     )),
             )
             .child(

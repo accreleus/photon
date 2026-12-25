@@ -30,6 +30,12 @@ impl Mode {
     }
 }
 
+/// Whether a device whose `ro.build.version.sdk` is `sdk` knows the `low-latency` format key
+/// (`KEY_LOW_LATENCY`, API 30). Not one that does not say.
+pub fn knows_low_latency(sdk: &str) -> bool {
+    sdk.trim().parse::<u32>().is_ok_and(|level| level >= 30)
+}
+
 const START_CODE: [u8; 4] = [0, 0, 0, 1];
 
 /// H.264 NAL unit types (`nal_unit_type`).
@@ -232,6 +238,15 @@ mod tests {
         assert_eq!(Mode::from_extra("0"), None);
         assert_eq!(Mode::from_extra(""), None);
         assert_eq!(Mode::Bars.other().other(), Mode::Bars);
+    }
+
+    #[test]
+    fn the_low_latency_key_is_for_api_30_and_later() {
+        assert!(!knows_low_latency("28"));
+        assert!(!knows_low_latency("29"));
+        assert!(knows_low_latency("30"));
+        assert!(knows_low_latency("35"));
+        assert!(!knows_low_latency(""), "the property is missing");
     }
 
     #[test]
