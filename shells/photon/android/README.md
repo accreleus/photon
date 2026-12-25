@@ -77,6 +77,7 @@ checked this way and what still needs a real server or a device.
 - **Back** is Escape: it closes what is open or goes back a screen. At the first screen, or at Home
   with nothing to go back to, it leaves the app, which stays in Recents and keeps running. In a
   session it does neither yet (A2): the game is not left by a stray Back.
+- **The display** stays on while a stream plays (`FLAG_KEEP_SCREEN_ON`).
 - **`photon://launch/<app-id>`** starts the app, or comes to the one running, and launches the game,
   by the same rules as on macOS ([`frontend-integration.md`](../../../docs/design/frontend-integration.md)).
   Reopening the app from Recents does not open its link again. The log shows a link's scheme and host
