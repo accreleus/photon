@@ -106,7 +106,7 @@ pub use super::android_probe as probe;
 
 // --- device facts --------------------------------------------------------------------------------
 
-pub use super::android_rules::{form_for, shows_video};
+pub use super::android_rules::{form_for, reads_test_hooks, shows_video, LaunchIntent};
 
 /// What the host read of the device, and what the screens call it.
 pub struct DeviceInfo {

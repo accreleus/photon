@@ -353,7 +353,9 @@ build_android() {
         extras+=(--es photon.fake_engine 1)
     fi
     # -S: a running Photon is stopped first, so the new build (and the seed) is what starts.
-    "${adb[@]}" shell am start -S -W -n dev.accreleus.photon.debug/dev.gpui.mobile.GpuiActivity \
+    # As the launcher starts it: the app reads the extras from no other intent.
+    "${adb[@]}" shell am start -S -W -a android.intent.action.MAIN \
+        -c android.intent.category.LAUNCHER -n dev.accreleus.photon.debug/dev.gpui.mobile.GpuiActivity \
         ${extras[@]+"${extras[@]}"}
     echo "==> installed and launched on $serial"
     [[ "$fake" == 1 ]] || return 0

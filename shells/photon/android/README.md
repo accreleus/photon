@@ -48,7 +48,8 @@ without debug assertions), so every screen can be reached with no server and no 
 PHOTON_ANDROID_SEED=library scripts/build/photon-build.sh android
 ```
 
-`photon.seed` is a string extra on the launch intent. The names are the iOS host's
+`photon.seed` is a string extra on the launch intent. This and the other debug test hooks
+(`photon.*` extras) are read only from the launcher or the build script. The names are the iOS host's
 (`../apple-mobile/src/seed.rs`, the same file): `sign-in`, `library`, `home`, `game`, `search`,
 `account`, and `launch`, which plays the first game with the fake engine: the loader, then a session
 with its HUD and no picture. Without a seed the app starts as a new install would.
