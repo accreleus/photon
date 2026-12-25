@@ -54,10 +54,11 @@ optimised builds when it exceeds **2.5 MiB (2,621,440 bytes)**. Compression uses
 when available, falling back to Python's `brotli` module, and fails upfront if neither is
 installed.
 
-**Vendored crate gate.** `scripts/check/check-photon-web.sh` runs
-`scripts/check/check-third-party-docs.py`, which fails if any vendored crate under
-`third_party/<crate>/` lacks a non-empty `PHOTON.md` or licence file, or changes relative to the
-merge-base with `develop` without updating its `PHOTON.md` in the same diff.
+**Vendored crate gate.** `scripts/check/check-photon-web.sh` first runs
+`scripts/check/check-third-party-docs.py` (`check-photon-macos.sh` does too), which fails if any
+vendored crate under `third_party/<crate>/` lacks a non-empty `PHOTON.md` or licence file, or if a
+file of a crate changes without its `PHOTON.md` changing and naming that file. It compares with the
+branch the change merges into; the script's docstring has the rules and how it picks that base.
 
 **CI workflow.** `.github/workflows/play-web.yml` runs on every pull request that touches what the
 bundle is built from (its `paths` filter: `shells/photon-web`, the `photon` shell it compiles, `design/`, the web
