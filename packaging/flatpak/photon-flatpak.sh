@@ -77,10 +77,11 @@ preflight() {
 # to /app, every element's plugin is under /app, and the runtime's plugin directory is really there to
 # be ignored (else this proves nothing). Needs an installed build, no display and no GPU.
 runtime() {
-  local want
-  want=$(awk -F '\t' '$1 == "gstreamer" { print $2 }' "$HERE/../../docs/licenses/gstreamer-linux-runtime.tsv")
+  local table="$HERE/../../docs/licenses/gstreamer-linux-runtime.tsv" want want_nice
+  want=$(awk -F '\t' '$1 == "gstreamer" { print $2 }' "$table")
+  want_nice=$(awk -F '\t' '$1 == "libnice" { print $2 }' "$table")
   # shellcheck disable=SC2016 # expanded in the sandbox
-  flatpak run --user --env=WANT="$want" --command=sh "$APP_ID" -c '
+  flatpak run --user --env=WANT="$want" --env=WANT_NICE="$want_nice" --command=sh "$APP_ID" -c '
     bad=0
     have=$(gst-inspect-1.0 --version | sed -n "s/^GStreamer //p")
     echo "GStreamer: $have"
@@ -93,6 +94,20 @@ runtime() {
       outside=$(echo "$deps" | grep -E "lib(gst[a-z]*|gstreamer|nice)[-.]" | grep -v " /app/lib/" || true)
       [ -z "$outside" ] || { echo "ERROR: $file takes from outside /app: $outside"; bad=1; }
     done
+
+    # Named and printed, because libnice is half of the point: the file the nice plugin and GStreamer'"'"'s
+    # WebRTC library take it from, and the plugin'"'"'s own version.
+    for file in /app/lib/gstreamer-1.0/libgstnice.so /app/lib/libgstwebrtcnice-1.0.so.0; do
+      nice=$("$loader" --list "$file" | sed -n "s/^.*libnice\.so[^ ]* => \([^ ]*\) .*/\1/p")
+      echo "libnice for ${file##*/}: ${nice:-none} -> $(readlink -f "${nice:-/nonexistent}")"
+      case "$nice" in
+        /app/lib/*) ;;
+        *) echo "ERROR: ${file##*/} does not take libnice from /app"; bad=1 ;;
+      esac
+    done
+    have=$(gst-inspect-1.0 nice | sed -n "s/^  *Version  *//p" | head -1)
+    echo "nice plugin: $have"
+    [ "$have" = "$WANT_NICE" ] || { echo "ERROR: the nice plugin is $have, the package bundles $WANT_NICE"; bad=1; }
 
     elements=$(gst-inspect-1.0 | sed -n "s/^[^ :]*:  *\([A-Za-z0-9_-]*\): .*/\1/p" | sort -u)
     [ -n "$elements" ] || { echo "ERROR: no GStreamer elements"; bad=1; }
