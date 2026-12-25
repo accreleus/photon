@@ -30,6 +30,17 @@ use std::collections::BTreeMap;
 
 use crate::control::DeviceUpsert;
 
+/// Android's report (`Capabilities::android_mediacodec`), from what its decoders say and a decode
+/// proved. Nothing calls it yet: until the engine plays, an Android build reports no decoders
+/// ([`Capabilities::macos_videotoolbox`]).
+#[cfg(any(target_os = "android", test))]
+mod android;
+#[cfg(any(target_os = "android", test))]
+pub use android::{
+    AndroidCodecClaim, AndroidDecode, AndroidDecoderInfo, ANDROID_VALIDATED_HEIGHT,
+    RENDER_PATH_ANDROID,
+};
+
 /// Append-only schema version of this report (`native-client.md` §Versioning). `1` for the
 /// first native producer.
 pub const REPORT_VERSION: u32 = 1;
