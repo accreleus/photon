@@ -910,6 +910,7 @@ impl ScenarioControl for LiveControl {
                         reattach: false,
                         webtransport: None,
                         advertised_codecs: self.advertised_codecs,
+                        udp_relays_only: false,
                     });
                 }
                 "failed" | "stopped" | "expired" => {

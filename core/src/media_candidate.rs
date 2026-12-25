@@ -1041,6 +1041,7 @@ mod tests {
                 reattach: false,
                 webtransport: None,
                 advertised_codecs: Default::default(),
+                udp_relays_only: false,
             }))
             .expect_err("an absent engine must refuse to attach");
         assert!(matches!(failure, CandidateFailure::Unavailable(_)));

@@ -117,15 +117,16 @@ pub(super) fn configure_ice_servers(webrtc: &gst::Element, plan: &crate::relay::
     }
 }
 
-/// The plan for the served `servers` on the runtime that loaded.
+/// The plan for the served `servers` on the runtime that loaded, under the person's setting.
 pub(super) fn plan_ice_servers(
     servers: &[crate::player::IceServerConfig],
+    udp_relays_only: bool,
 ) -> crate::relay::IcePlan {
     crate::relay::IcePlan::new(
         servers,
         crate::relay::TcpRelays {
             libnice: loaded_libnice(),
-            allowed: true,
+            allowed: !udp_relays_only,
         },
     )
 }
@@ -168,7 +169,7 @@ impl PeerPipeline {
         pipeline.add(&webrtc)?;
         // Both peer connections use the same STUN/TURN config (signaling.md #509); ICE gathering
         // runs in parallel for both, each against its own `webrtcbin`.
-        let plan = plan_ice_servers(&terms.ice_servers);
+        let plan = plan_ice_servers(&terms.ice_servers, terms.udp_relays_only);
         if peer == PeerConnectionId::Video {
             log_ice_plan(&plan);
             report_relays(telemetry.as_ref(), &plan);
@@ -2229,7 +2230,7 @@ mod tests {
     #[test]
     fn empty_ice_servers_leaves_webrtcbin_untouched() {
         let webrtc = bare_webrtcbin();
-        configure_ice_servers(&webrtc, &plan_ice_servers(&[]));
+        configure_ice_servers(&webrtc, &plan_ice_servers(&[], false));
         assert_eq!(webrtc.property::<Option<String>>("stun-server"), None);
     }
 
@@ -2243,7 +2244,7 @@ mod tests {
             username: None,
             credential: None,
         }];
-        configure_ice_servers(&webrtc, &plan_ice_servers(&servers));
+        configure_ice_servers(&webrtc, &plan_ice_servers(&servers, false));
         let applied = webrtc
             .property::<Option<String>>("stun-server")
             .expect("a stun: URL must set stun-server");
@@ -2270,7 +2271,7 @@ mod tests {
                 credential: None,
             },
         ];
-        configure_ice_servers(&webrtc, &plan_ice_servers(&servers));
+        configure_ice_servers(&webrtc, &plan_ice_servers(&servers, false));
         let applied = webrtc.property::<Option<String>>("stun-server").unwrap();
         assert!(applied.contains("first.example.com"), "got {applied}");
     }
@@ -2292,7 +2293,7 @@ mod tests {
                 credential: None,
             },
         ];
-        configure_ice_servers(&webrtc, &plan_ice_servers(&servers));
+        configure_ice_servers(&webrtc, &plan_ice_servers(&servers, false));
         assert!(webrtc
             .property::<Option<String>>("stun-server")
             .unwrap()

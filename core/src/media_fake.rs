@@ -899,6 +899,7 @@ mod tests {
             reattach: false,
             webtransport: None,
             advertised_codecs: Default::default(),
+            udp_relays_only: false,
         }
     }
 
