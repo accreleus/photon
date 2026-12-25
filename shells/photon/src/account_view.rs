@@ -122,6 +122,10 @@ fn section_scroll(
     if !account.sections.iter().any(|row| ui.ring.shows_on(&row.id)) {
         ui.focus.account_nav_shown.borrow_mut().ring = None;
     }
+    // No row is marked as chosen in a list that stands alone: beside the card again, it shows it.
+    if drill {
+        ui.focus.account_nav_shown.borrow_mut().chosen = None;
+    }
     let (across, down) = section_ring_room();
     section_list(account, drill, ui, cx)
         .id("account.sections.scroll")
@@ -137,7 +141,7 @@ fn section_scroll(
 
 /// Brings the section row `id` into the list's view, with its ring, when the ring gets to it, and
 /// the `chosen` one when Account opens on it or the choice changes (#352); both also when the list's
-/// height changes (a window resized, a phone turned). A ring in the list (`ringed`) goes before the
+/// height changes (a window resized, a phone turned). A ring on another row (`ringed`) goes before the
 /// choice. While neither changes, the list is left to the wheel or the finger, also when the ring
 /// goes: that is a click or a touch beginning, and nothing may move under it. Read once the
 /// list is laid out, so in the same frame.
@@ -163,7 +167,7 @@ fn section_reveal(id: &str, chosen: bool, ringed: bool, ui: &Ui) -> Option<impl 
                 if new_ring {
                     shown.ring = now;
                 }
-                new_ring || (new_choice && !ringed)
+                new_ring || (new_choice && (ring || !ringed))
             };
             if !new {
                 return;

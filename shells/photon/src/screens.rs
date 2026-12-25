@@ -2433,6 +2433,10 @@ pub fn render(screen: &Screen, ui: &Ui, cx: &mut App) -> AnyElement {
 }
 
 fn render_screen(screen: &Screen, ui: &Ui, cx: &mut App) -> AnyElement {
+    // The frame looks after it while it is drawn (`framed`).
+    if !matches!(screen, Screen::Frame(_)) {
+        ui.focus.account_nav_shown.take();
+    }
     let content = match screen {
         Screen::Servers(screen) => servers(screen, ui, cx),
         Screen::AddServer(screen) => add_server(screen, ui, cx),
