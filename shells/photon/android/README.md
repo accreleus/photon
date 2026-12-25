@@ -48,8 +48,10 @@ without debug assertions), so every screen can be reached with no server and no 
 PHOTON_ANDROID_SEED=library scripts/build/photon-build.sh android
 ```
 
-`photon.seed` is a string extra on the launch intent. This and the other debug test hooks
-(`photon.*` extras) are read only from the launcher or the build script. The names are the iOS host's
+`photon.seed` is a string extra on the launch intent. The `photon.*` extras are debug test hooks: only
+debug builds read them, and not from a link, nor when Android starts a finished task again from the recent
+apps. Any app on the device can start a debug build with them; debug builds are not for distribution. The
+names are the iOS host's
 (`../apple-mobile/src/seed.rs`, the same file): `sign-in`, `library`, `home`, `game`, `search`,
 `account`, and `launch`, which plays the first game with the fake engine: the loader, then a session
 with its HUD and no picture. Without a seed the app starts as a new install would.
@@ -181,7 +183,7 @@ run them yet ([`tests/walk-lifecycle.md`](tests/walk-lifecycle.md)).
 | Resume, with the focus | Input again. A session left running is rejoined within 120 s of leaving, and past that the could-not-rejoin card shows. The keyboard comes back if a field has the focus |
 | The surface goes and comes, or changes size | The renderer is parked and recovered with its glyphs; the video view gets a new surface. It decides nothing about the session |
 | A configuration change the manifest lists (rotation, theme, font size, …) | Taken in place |
-| The activity is destroyed: swiped away, or made again for a change no manifest can list | What the stop began is finished first, so a session left running stays. Storage is drained and the process exits: gpui-android's handles are set once per process |
+| The activity is destroyed: swiped away, or made again for a change no manifest can list | What the stop began is finished first, so a session left running stays; then storage is drained, all within 3 s, and the process exits: gpui-android's handles are set once per process |
 | The process is killed, then started | Home offers the live session as Continue playing. Nothing rejoins by itself, as on iOS |
 | Memory is short | Nothing, as on iOS: decoded artwork has a budget of its own, and off screen the surface and the stream are gone |
 
@@ -191,7 +193,12 @@ run them yet ([`tests/walk-lifecycle.md`](tests/walk-lifecycle.md)).
   platform. A callback here would need a new input to core, shared by all of them.
 - **Not covered.** Android may cut the network of an app that is off screen within those 5 s, which can
   lose the `DELETE` of a launch being ended; the server's own limits end it then. Leaving again while a
-  rejoin is still on its way ends the session, on iOS too: the shared model takes it for a launch.
+  rejoin is still on its way ends the session, on iOS too: the shared model takes it for a launch
+  ([#304](https://github.com/accreleus/photon/issues/304)).
+- **Known: Java is let go before the renderer.** The glue tells Android the surface is free as soon as the
+  event loop has read that it goes; the renderer gives it up just after, on GPUI's thread. The renderer
+  holds a reference on the window, so its memory stays valid, and no frame is drawn in between. The same
+  held before the app followed the life cycle.
 - **Back** is Escape: it closes what is open or goes back a screen, one step per press, whether or
   not a control has focus. At the first screen, or at Home with nothing to go back to, it leaves the
   app, which stays in Recents and keeps running; at Home with a history it goes to the page before,
