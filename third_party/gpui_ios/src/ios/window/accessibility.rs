@@ -36,6 +36,7 @@ pub(super) fn accessibility_traits_for_node(
             }
             IosAccessibilityRole::StaticText => UIAccessibilityTraitStaticText,
             IosAccessibilityRole::TextField
+            | IosAccessibilityRole::SecureTextField
             | IosAccessibilityRole::Container
             | IosAccessibilityRole::None => 0,
         };
@@ -153,8 +154,8 @@ impl IosWindow {
                 let id = super::super::ns_string_from_str(&node.id);
                 let _: () = msg_send![element, setAccessibilityIdentifier: id];
 
-                if let Some(label) = node.label.as_deref() {
-                    let label = super::super::ns_string_from_str(label);
+                if let Some(label) = node.spoken_label() {
+                    let label = super::super::ns_string_from_str(&label);
                     let _: () = msg_send![element, setAccessibilityLabel: label];
                 }
                 if let Some(hint) = node.hint.as_deref() {
@@ -189,9 +190,9 @@ impl IosWindow {
                 };
 
                 if changes.label_changed
-                    && let Some(label) = node.label.as_deref()
+                    && let Some(label) = node.spoken_label()
                 {
-                    let label = super::super::ns_string_from_str(label);
+                    let label = super::super::ns_string_from_str(&label);
                     let _: () = msg_send![element, setAccessibilityLabel: label];
                 }
                 if changes.hint_changed
@@ -200,10 +201,12 @@ impl IosWindow {
                     let hint = super::super::ns_string_from_str(hint);
                     let _: () = msg_send![element, setAccessibilityHint: hint];
                 }
-                if changes.value_changed
-                    && let Some(value) = accessibility_value_for_node(node)
-                {
-                    let value = super::super::ns_string_from_str(&value);
+                if changes.value_changed {
+                    // No value is an empty one.
+                    let value = accessibility_value_for_node(node)
+                        .map_or(std::ptr::null_mut(), |value| {
+                            super::super::ns_string_from_str(&value)
+                        });
                     let _: () = msg_send![element, setAccessibilityValue: value];
                 }
                 if changes.frame_changed {
