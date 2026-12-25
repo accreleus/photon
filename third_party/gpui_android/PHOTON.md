@@ -83,6 +83,8 @@ written against the pinned `gpui`, not taken from a later toolkit commit.
      after a frame is drawn, to the field in that frame, and up to the first key that is pressed. A
      key, a touch or an accessibility action has such a frame drawn first when anything waits, so
      Enter and a tap find the text typed before them.
+     Before such an event one more frame shows what the text did. When no frame can be drawn, as
+     while the app is paused, an event may go before the text.
    - *Fields.* Edits are queued with the number of their connection and delivered to the field, by
      GPUI's `focus_id`, that the connection was opened for, or not at all. An ended connection is
      refused. A tap in the same field and a pause lose nothing. Call `show_keyboard_with_type` with
@@ -91,6 +93,10 @@ written against the pinned `gpui`, not taken from a later toolkit commit.
      another connection; until that is open, a composition goes on where it is, anything else goes to
      the cursor, and nothing goes by position. When the text is not, the connection ends at once,
      with what is queued: what is typed until the next one is open is refused.
+     A key of the device's own that types, deletes, pastes or undoes is no such change: the input
+     method goes on, and has another connection with the next frame, or after the word it has begun by
+     then. One that has typed nothing into its connection keeps it. What is composed for a region whose
+     place is not known goes nowhere.
    - *No field.* The activity's view was a text editor at all times, so Android gave it the focus when the
      window opened, or at the first hardware key, and showed the keyboard over a page with no field; the
      key could be lost. It is one, and can have the focus, only while a text field has GPUI's, and the

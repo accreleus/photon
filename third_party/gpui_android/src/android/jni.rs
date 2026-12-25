@@ -900,6 +900,16 @@ fn maybe_run_init_callbacks(iteration: u64) {
     }
 }
 
+/// Whether a frame may be drawn for text that waits: as [`pump_frame_if_needed`]
+/// would, and not while the app is paused.
+pub(crate) fn may_draw() -> bool {
+    INIT_WINDOW_DONE.load(Ordering::Relaxed)
+        && PLATFORM
+            .get()
+            .and_then(|platform| platform.primary_window())
+            .is_some_and(|window| window.is_active())
+}
+
 /// Render stage: pump one GPUI frame when a wake source fired.
 ///
 /// The gate decision itself (`should_pump_frame`) is pure and unit-tested in
