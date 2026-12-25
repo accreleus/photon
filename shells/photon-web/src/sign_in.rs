@@ -85,9 +85,11 @@ impl Followed {
     /// told a second time: a later word of it could stand over a sign-in the same account has
     /// made since.
     ///
-    /// Core refuses a sign-out while a session winds down. The account then goes on showing,
-    /// and stays the one that is leaving until a second press signs it out: nothing is stored
-    /// of it any more, and nothing here tells a refused sign-out from one still under way.
+    /// The model tells no sign-out while a stream is on screen, where core refuses it. Should
+    /// core refuse one that was told all the same (a launch that had started and was not
+    /// published yet), the account goes on showing and stays the one that is leaving until a
+    /// second press signs it out: nothing is stored of it any more, and nothing here tells a
+    /// refused sign-out from one still under way.
     pub(crate) fn signing_out(&mut self) {
         self.started = true;
         if let Some(account) = self.account.take() {
@@ -197,7 +199,11 @@ mod tests {
         assert_eq!(other.now(Seen::Account(ONE)), None);
         other.signing_out();
         assert_eq!(other.now(Seen::Account(TWO)), told_in(TWO));
-        assert_eq!(other.now(Seen::Account(ONE)), told_in(ONE), "no longer the one leaving");
+        assert_eq!(
+            other.now(Seen::Account(ONE)),
+            told_in(ONE),
+            "no longer the one leaving"
+        );
         // A press before the stored sign-in was restored: whoever shows after it is told.
         let mut early = Followed::started_on(Some(ONE.to_owned()));
         early.signing_out();
@@ -209,8 +215,8 @@ mod tests {
     fn a_refused_sign_out_is_signed_out_by_a_second_press() {
         let mut page = Followed::started_on(Some(ONE.to_owned()));
         assert_eq!(page.now(Seen::Account(ONE)), None);
-        // The first press, which core refuses: the account goes on showing, and is not told as
-        // a sign-in.
+        // The first press, which core refuses after all (a launch had started and was not
+        // published yet): the account goes on showing, and is not told as a sign-in.
         page.signing_out();
         for _ in 0..3 {
             assert_eq!(page.now(Seen::Account(ONE)), None);
@@ -245,8 +251,12 @@ mod tests {
         // `POST /v1/me/password` with a wrong current password: the token is as good as before.
         let wrong = br#"{ "error": { "code": "invalid_credentials", "message": "made up" } }"#;
         assert!(!token_refused(wrong));
-        assert!(!token_refused(br#"{"error":{"code":"invalid_credentials"}}"#));
-        assert!(!token_refused(br#"{"error":{"message":"m","code" : "invalid_credentials"}}"#));
+        assert!(!token_refused(
+            br#"{"error":{"code":"invalid_credentials"}}"#
+        ));
+        assert!(!token_refused(
+            br#"{"error":{"message":"m","code" : "invalid_credentials"}}"#
+        ));
         // The same request with a token that is missing, expired or revoked: the page ends.
         let dead = br#"{ "error": { "code": "unauthorized", "message": "made up" } }"#;
         assert!(token_refused(dead));

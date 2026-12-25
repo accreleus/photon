@@ -158,6 +158,9 @@ struct ControlLog {
     /// Report attempts the adapter refused because the device has no key.
     capability_attempts_without_key: usize,
     sign_outs: usize,
+    /// What reached the server of a session's end and of a sign-out, in the order it was sent:
+    /// `"trace"`, `"stop"` (the release) and `"sign_out"` (the revoke).
+    calls: Vec<&'static str>,
     /// One entry per `set_favourite` call, in order.
     favourite_calls: Vec<(Uuid, bool)>,
     /// Tokens handed back by a restore, in order.
@@ -398,6 +401,7 @@ impl ControlPlane for FakeControl {
 
     fn sign_out(&mut self) -> Result<(), ControlFailure> {
         self.log.lock().unwrap().sign_outs += 1;
+        self.log.lock().unwrap().calls.push("sign_out");
         self.token = None;
         match &self.sign_out_reply {
             Some(failure) => Err(failure.clone()),
@@ -605,6 +609,7 @@ impl ControlPlane for FakeControl {
         events: &[quasar_client_core::trace_events::TraceEvent],
     ) -> Result<(), ControlFailure> {
         self.log.lock().unwrap().trace_posts.push(events.to_vec());
+        self.log.lock().unwrap().calls.push("trace");
         Ok(())
     }
 
@@ -622,6 +627,7 @@ impl ControlPlane for FakeControl {
 
     fn stop(&mut self, session_id: Uuid) -> Result<(), ControlFailure> {
         self.log.lock().unwrap().stops.push(session_id);
+        self.log.lock().unwrap().calls.push("stop");
         if let Some(hang) = self.stop_hang {
             let limit = *self.request_limit.lock().unwrap();
             std::thread::sleep(limit.map_or(hang, |limit| limit.min(hang)));
@@ -11053,8 +11059,8 @@ fn signing_out_spends_the_release_the_session_still_owed() {
     rig.play();
 
     // A media failure ends the session terminally *and* leaves the release outstanding — the
-    // shape that let sign-out drop it. A plain `Stop` cannot reproduce it: sign-out is refused
-    // while the session is still winding down.
+    // shape that let sign-out drop it. (A plain `Stop` leaves the session `Stopping` instead,
+    // which a sign-out finishes by the same step: see the `Stopping` tests.)
     rig.media.emit([CandidateEvent::Failed {
         message: "decoder exploded".into(),
         kind: FailureKind::Pipeline,
@@ -13018,7 +13024,9 @@ mod launch_vocabulary {
     /// the release that was held back for the reason is sent, once, before the token goes.
     #[test]
     fn a_sign_out_while_a_host_ended_session_waits_for_its_reason_signs_out_and_releases() {
-        let control = running_control();
+        let mut control = running_control();
+        // The release's answer says why the session ended. Nobody waits for that any more.
+        control.stop_body = Some(Some(game_exited_record()));
         let armed = control.armed.clone();
         let mut rig = Rig::signed_in(control);
         rig.play();
@@ -13040,6 +13048,15 @@ mod launch_vocabulary {
         assert!(state.session.is_none());
         assert_eq!(rig.control.lock().unwrap().sign_outs, 1);
         assert_eq!(stops(&rig), vec![session_id()], "the DELETE is not lost");
+        assert_eq!(
+            state.session_end_reason, None,
+            "the wait for the reason ended with the sign-out"
+        );
+        {
+            let log = rig.control.lock().unwrap();
+            let at = |what| log.calls.iter().rposition(|call| *call == what);
+            assert!(at("stop") < at("sign_out"), "{:?}", log.calls);
+        }
         assert!(
             rig.player.check_invariants().is_empty(),
             "{:?}",
@@ -15039,6 +15056,93 @@ mod typed_lifecycle {
             state_detail: Some("tearing down".into()),
             ..typed(ServerSessionState::Stopping, ending)
         }
+    }
+
+    /// A session whose record says `stopping`, one heartbeat before the engine is taken down.
+    fn stopping_with_the_engine_up(control: FakeControl) -> Rig {
+        let mut control = control;
+        control.sessions.clear();
+        control.sessions.push_back(Ok(ready(1)));
+        control
+            .sessions
+            .push_back(Ok(stopping_with_reason(2, SessionEndReason::IdleTimeout)));
+        let mut rig = Rig::signed_in(control);
+        rig.play();
+        rig.tick(2_000);
+        assert_eq!(rig.phase(), PlaybackPhase::Stopping);
+        assert_eq!(engine_stops(&rig), 0, "the engine is still up");
+        rig
+    }
+
+    fn engine_stops(rig: &Rig) -> usize {
+        rig.media
+            .log
+            .lock()
+            .unwrap()
+            .count(|c| matches!(c, CandidateCommand::Stop))
+    }
+
+    /// The server's record says `stopping`, and the person signs out before the next heartbeat
+    /// has taken the engine down. The sign-out does that itself: the engine is stopped, the
+    /// session's last trace events are sent, then the release, then the revoke, in that order.
+    #[test]
+    fn a_sign_out_right_after_a_stopping_record_ends_the_engine_and_sends_what_is_owed_in_order() {
+        let mut rig = stopping_with_the_engine_up(running_control());
+        let traces = rig.control.lock().unwrap().trace_posts.len();
+
+        let state = rig.player.dispatch(PlayerAction::SignOut);
+
+        assert_eq!(state.authentication, AuthenticationState::SignedOut);
+        assert!(state.session.is_none());
+        assert_eq!(engine_stops(&rig), 1, "the engine was stopped");
+        {
+            let log = rig.control.lock().unwrap();
+            assert!(log.trace_posts.len() > traces, "the last trace events");
+            assert_eq!(log.stops.len(), 1, "one DELETE");
+            assert_eq!(log.sign_outs, 1);
+            let at = |what| log.calls.iter().rposition(|call| *call == what);
+            assert!(at("trace").is_some(), "{:?}", log.calls);
+            assert!(at("trace") < at("stop"), "{:?}", log.calls);
+            assert!(at("stop") < at("sign_out"), "{:?}", log.calls);
+        }
+        assert!(
+            rig.player.check_invariants().is_empty(),
+            "{:?}",
+            rig.player.check_invariants()
+        );
+        // The engine is not stopped a second time, and nothing more is sent for that session.
+        for now in (2_500..=6_000).step_by(500) {
+            rig.tick(now);
+        }
+        assert_eq!(engine_stops(&rig), 1);
+        assert_eq!(rig.control.lock().unwrap().stops.len(), 1);
+    }
+
+    /// The same, and the server's version gate refuses the release (`426`): the person is signed
+    /// out all the same, the release is not tried again, and no session is said to be left
+    /// behind; what can be done about it is to update.
+    #[test]
+    fn a_sign_out_right_after_a_stopping_record_whose_release_is_gated_still_signs_out() {
+        let mut rig =
+            stopping_with_the_engine_up(running_control().with_stop_reply(client_too_old()));
+
+        let state = rig.player.dispatch(PlayerAction::SignOut);
+
+        assert_eq!(state.authentication, AuthenticationState::SignedOut);
+        assert!(state.session.is_none());
+        assert_eq!(engine_stops(&rig), 1);
+        assert_eq!(rig.control.lock().unwrap().sign_outs, 1);
+        assert_eq!(rig.control.lock().unwrap().stops.len(), 1, "one DELETE");
+        let message = state.problem.map(|problem| problem.message).unwrap_or_default();
+        assert!(
+            !message.contains("may still hold") && !message.contains("attempts"),
+            "a gated release is no leak report: {message}"
+        );
+        assert!(rig.player.check_invariants().is_empty());
+        for now in (2_500..=6_000).step_by(500) {
+            rig.tick(now);
+        }
+        assert_eq!(rig.control.lock().unwrap().stops.len(), 1, "no second DELETE");
     }
 
     fn diagnostics_logs_contain(rig: &mut Rig, needle: &str) -> bool {
