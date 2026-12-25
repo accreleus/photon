@@ -1,3 +1,4 @@
+use crate::composition::Composition;
 use crate::display::WebDisplay;
 use crate::events::{
     ClickState, EventListenerHandle, TouchIds, WebEventListeners, is_mac_platform,
@@ -69,6 +70,19 @@ pub(crate) struct WebWindowInner {
     pub(crate) last_physical_size: Cell<(u32, u32)>,
     pub(crate) notify_scale: Cell<bool>,
     pub(crate) is_composing: Cell<bool>,
+    /// PHOTON (W6): the browser's composition and the text input it began in
+    /// (`composition.rs`). `is_composing` is true only while it is applied.
+    pub(crate) composition: Cell<Composition<gpui::FocusId>>,
+    /// PHOTON (W6): the text input that has focus, as GPUI said last.
+    pub(crate) text_input: Cell<Option<gpui::FocusId>>,
+    /// PHOTON (W6): the composition's last update put text into its text input.
+    pub(crate) composed_text: Cell<bool>,
+    /// PHOTON (W6): set while the hidden element gives up focus and takes it again to end a
+    /// composition: nothing it reports meanwhile is input.
+    pub(crate) restarting_input: Cell<bool>,
+    /// PHOTON (W6): a look at the composition's text input is due once the frame is done
+    /// (`schedule_in_place_check`).
+    pub(crate) in_place_check_scheduled: Cell<bool>,
     /// Set while `show_virtual_keyboard` blur/focus-cycles the hidden input.
     /// The cycle is a keyboard-visibility hint, not a real activity change;
     /// letting the focus/blur listeners report it would re-enter GPUI
@@ -224,6 +238,11 @@ impl WebWindow {
             last_physical_size: Cell::new((0, 0)),
             notify_scale: Cell::new(false),
             is_composing: Cell::new(false),
+            composition: Cell::new(Composition::Idle),
+            text_input: Cell::new(None),
+            composed_text: Cell::new(false),
+            restarting_input: Cell::new(false),
+            in_place_check_scheduled: Cell::new(false),
             suppress_focus_status_events: Cell::new(false),
             gesture_start_visual_viewport_height: Cell::new(0.0),
             touch_tap_candidate: Cell::new(None),
@@ -579,6 +598,96 @@ impl WebWindowInner {
         ))
     }
 
+    /// PHOTON (W6): the text input with focus is `focused` (`None`: there is none), said
+    /// after every frame. A composition that began in another one is dropped
+    /// (`composition.rs`); one that goes on is looked at once the frame is done, in case its
+    /// text input ended its edit where it stands. The element is put in step with the text
+    /// input that has focus: when that changes (with none, that empties it), and after every
+    /// frame for the one that has it, whose text its owner may have replaced. So the element
+    /// never holds the text of another text input or of a form that has ended.
+    pub(crate) fn text_input_is(self: &Rc<Self>, focused: Option<gpui::FocusId>) {
+        let moved = self.text_input.replace(focused) != focused;
+        let (composition, dropped) = self.composition.get().with_focus_on(focused);
+        self.composition.set(composition);
+        if dropped {
+            self.drop_composition();
+            return;
+        }
+        if matches!(composition, Composition::Running(_)) && self.composed_text.get() {
+            self.schedule_in_place_check();
+        }
+        if moved || focused.is_some() {
+            ImeMirror::schedule_sync(self);
+        }
+    }
+
+    /// PHOTON (W6): look at the composition's text input once the frame that is being drawn
+    /// is done (the app cannot be asked while it draws).
+    fn schedule_in_place_check(self: &Rc<Self>) {
+        if self.in_place_check_scheduled.replace(true) {
+            return;
+        }
+        let check = wasm_bindgen::closure::Closure::once_into_js({
+            let this = Rc::clone(self);
+            move || {
+                this.in_place_check_scheduled.set(false);
+                this.drop_composition_left_in_place();
+            }
+        });
+        self.browser_window
+            .set_timeout_with_callback(wasm_bindgen::JsCast::unchecked_ref(&check))
+            .ok();
+    }
+
+    /// PHOTON (W6): drop the running composition if its text input ended its edit while it
+    /// kept focus: the last update put text into it, and none is marked there any more
+    /// (`composition::left_in_place`). Returns whether it was dropped. With no handler to
+    /// ask, nothing is concluded.
+    pub(crate) fn drop_composition_left_in_place(self: &Rc<Self>) -> bool {
+        if !matches!(self.composition.get(), Composition::Running(_)) {
+            return false;
+        }
+        let marked = self
+            .with_input_handler(|handler| handler.marked_text_range().is_some())
+            .unwrap_or(true);
+        let left = crate::composition::left_in_place(self.composed_text.get(), marked);
+        if left {
+            self.drop_composition();
+        }
+        left
+    }
+
+    /// PHOTON (W6): the browser's composition is over for the app. Nothing of it is applied
+    /// from here on (`Composition::Dropped`), the element it is composed in is emptied, and
+    /// the element is put in step with the text input that has focus.
+    pub(crate) fn drop_composition(self: &Rc<Self>) {
+        self.composition.set(Composition::Dropped);
+        self.is_composing.set(false);
+        self.composed_text.set(false);
+        // The browser stops composing too: its composition lives in the element, which gives
+        // up focus and takes it again, with a touch keyboard as well (emptying the element
+        // alone does not end the keyboard's composition for the page). That is not a change
+        // of the window's activity, and nothing the element reports meanwhile is input.
+        let restart = self.ime_mirror.is_focused();
+        let suppressed = self.suppress_focus_status_events.replace(true);
+        let restarting = self.restarting_input.replace(true);
+        if restart {
+            self.ime_mirror.blur();
+        }
+        self.ime_mirror.clear();
+        if restart {
+            self.ime_mirror.focus();
+        }
+        self.restarting_input.set(restarting);
+        self.suppress_focus_status_events.set(suppressed);
+        ImeMirror::schedule_sync(self);
+    }
+
+    /// PHOTON (W6): the text input that has focus.
+    pub(crate) fn focused_text_input(&self) -> Option<gpui::FocusId> {
+        self.text_input.get()
+    }
+
     pub(crate) fn with_input_handler<R>(
         &self,
         f: impl FnOnce(&mut PlatformInputHandler) -> R,
@@ -783,7 +892,10 @@ impl PlatformWindow for WebWindow {
     }
 
     fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
+        let focused = input_handler.focus_id();
         self.inner.state.borrow_mut().input_handler = Some(input_handler);
+        // PHOTON (W6): GPUI installs the focused text input's handler after each frame.
+        self.inner.text_input_is(focused);
     }
 
     fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {
@@ -850,6 +962,10 @@ impl PlatformWindow for WebWindow {
     }
 
     fn text_input_state_changed(&self, change: TextInputStateChange) {
+        // PHOTON (W6): no text input has focus any more.
+        if matches!(change, TextInputStateChange::FocusLost) {
+            self.inner.text_input_is(None);
+        }
         // React to editability transitions, not each frame: manually dismissing
         // the keyboard must remain effective until another editing gesture.
         // On desktop, the DOM input remains the keyboard event receiver even

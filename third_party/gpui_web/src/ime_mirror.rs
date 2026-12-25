@@ -234,6 +234,16 @@ impl ImeMirror {
         self.element.value()
     }
 
+    /// PHOTON (W6): empty the element and what is remembered of it: what it holds was being
+    /// composed for a text input that no longer has focus.
+    pub(crate) fn clear(&self) {
+        if !self.element.value().is_empty() {
+            self.element.set_value("");
+        }
+        self.text.borrow_mut().clear();
+        self.selection.set((0, 0));
+    }
+
     pub(crate) fn selection_start(&self) -> Option<u32> {
         self.element.selection_start().ok().flatten()
     }
