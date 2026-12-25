@@ -21,11 +21,13 @@
 //!   dismissed when none has focus;
 //! - `photon://` links, the one that starts the app and any that comes later ([`links`]);
 //! - the system's Back: Escape to the screens; one step back in the app from a text field
-//!   (`photon::view::install_system_back`) and where no control used it
-//!   (`photon::view::UnclaimedEscape`); and where nothing in the app is left to go back to, out of
-//!   the app, which keeps running ([`activity::leave`]);
+//!   (`photon::view::install_system_back`) and where no control used it ([`step_on_back`]); and
+//!   where nothing in the app is left to go back to, out of the app, which keeps running
+//!   ([`activity::leave`]);
 //! - the display kept on while a stream plays (`FLAG_KEEP_SCREEN_ON`);
-//! - controllers and touch reach the game only once the backend has game input.
+//! - game input: controllers, a hardware keyboard and a mouse, offered to the backend before GPUI
+//!   sees them ([`raw_input`]), and the pointer capture it asks for;
+//! - Back and a keyboard's Escape in a session, which open its menu ([`step_on_back`]).
 //!
 //! Not here yet (ADR-0008's A6): the accessibility settings, and what leaving the foreground does to
 //! a session (the model is told that the window stopped being active, but not that the app is in the
@@ -62,10 +64,11 @@ use std::sync::Arc;
 
 use android_activity::{AndroidApp, WindowManagerFlags};
 use gpui::{
-    prelude::*, px, App, Application, Context, Edges, Pixels, Subscription, Task, Window,
-    WindowOptions,
+    prelude::*, px, App, Application, Context, Edges, InputPreference, Pixels, Subscription, Task,
+    Window, WindowOptions,
 };
 use gpui_android::android::jni as host;
+use gpui_android::raw_input::{self as raw, MouseStep, RawInput};
 use gpui_android::KeyboardType;
 use photon::awake::KeepAwake;
 use photon::device::{DeviceFacts, Form};
@@ -73,11 +76,11 @@ use photon::elements::Keyboard;
 use photon::launch_link::LaunchRequest;
 use photon::model::platform::{CoreReviewer, PlayerRuntimes, SystemClock};
 use photon::model::spatial::FocusMap;
-use photon::model::{AppModel, Lifecycle, Platform};
+use photon::model::{AppModel, GameInput as _, Lifecycle, Platform};
 use photon::platform::android as platform;
 use photon::screens::{self, Chrome, Focus, Screen, Ui};
 use photon::theme::len;
-use photon::view::{self, EscapePress, GpuiHost, ModelView, UnclaimedEscape};
+use photon::view::{self, EscapePress, GpuiHost, ModelView};
 use quasar_client_core::capability::{DisplayInfo, OsInfo};
 
 /// The bundled faces (`design::tokens::FONT_FILES`), which `theme::load_fonts` reads from files
@@ -115,6 +118,20 @@ fn fake_engine_opted_in() -> bool {
     false
 }
 
+/// The launch intent's string extra that turns the input trace on (`= 1`, debug builds): what
+/// `PHOTON_INPUT_TRACE=1` does elsewhere (`photon::input_trace`), where an app has an environment.
+#[cfg(debug_assertions)]
+const INPUT_TRACE_EXTRA: &str = "photon.input_trace";
+
+/// Turn the input trace on if this launch asked for it. Before GPUI runs and before the app starts
+/// a thread of its own: the variable is read once, at the first input.
+fn trace_input_if_asked() {
+    #[cfg(debug_assertions)]
+    if host::launch_intent_string_extra(INPUT_TRACE_EXTRA).as_deref() == Some("1") {
+        std::env::set_var("PHOTON_INPUT_TRACE", "1");
+    }
+}
+
 /// The activity's native entry point, called by android-activity on the thread that becomes GPUI's
 /// main thread. Returns only when the activity is destroyed.
 #[no_mangle]
@@ -122,6 +139,7 @@ fn android_main(app: AndroidApp) {
     host::install_panic_hook();
     links::follow_activity();
     host::init_platform(&app);
+    trace_input_if_asked();
     // After `init_platform`, which is what makes the activity reachable through JNI.
     name_directories(&app);
     platform::set_keystore(Arc::new(keystore::AndroidKeystore));
@@ -239,6 +257,118 @@ fn keyboard_type(keyboard: Keyboard) -> KeyboardType {
     }
 }
 
+// --- game input ----------------------------------------------------------------------------------
+
+/// One event gpui-android offers, to the backend in its own terms. Whether it was taken.
+fn raw_input(input: &platform::Input, event: RawInput) -> bool {
+    input.raw(match event {
+        RawInput::Device(device) => platform::Raw::Device(platform::DeviceDescription {
+            device: device.id,
+            descriptor: device.descriptor,
+            sources: device.sources,
+            keyboard_type: device.keyboard_type,
+            face_buttons: device.face_buttons,
+            axes: device
+                .axes
+                .into_iter()
+                .map(|(axis, min, max, flat)| platform::AxisRange {
+                    axis,
+                    min,
+                    max,
+                    flat,
+                })
+                .collect(),
+        }),
+        RawInput::DeviceGone(device) => platform::Raw::DeviceGone(device),
+        RawInput::PadMotion { device, axes } => {
+            return input.raw(platform::Raw::PadMotion {
+                device,
+                axes: &axes,
+            })
+        }
+        RawInput::Key {
+            device,
+            source,
+            code,
+            pressed,
+            repeat,
+            meta,
+        } => platform::Raw::Key {
+            device,
+            source,
+            code,
+            pressed,
+            repeat,
+            meta,
+        },
+        RawInput::Mouse(MouseStep::MovedTo { .. }) => platform::Raw::PointerMoved,
+        RawInput::Mouse(MouseStep::MovedBy { dx, dy }) => platform::Raw::PointerDelta { dx, dy },
+        RawInput::Mouse(MouseStep::Button { button, pressed }) => {
+            platform::Raw::PointerButton { button, pressed }
+        }
+        RawInput::Mouse(MouseStep::Scrolled { right, up }) => platform::Raw::Scroll { right, up },
+        RawInput::PointerCapture(held) => platform::Raw::PointerCapture(held),
+    })
+}
+
+/// The backend's game input, fed by the activity and redrawing the view.
+fn game_input(cx: &mut Context<AndroidView>) -> Rc<platform::Input> {
+    let input = Rc::new(platform::Input::default());
+    // A redraw asked for by game input runs as a main-thread task of its own, never inside the
+    // call that asked (as on iOS).
+    let executor = cx.foreground_executor().clone();
+    let app = cx.to_async();
+    let view = cx.weak_entity();
+    input.set_notify(Rc::new(move || {
+        let (view, mut app) = (view.clone(), app.clone());
+        executor
+            .spawn(async move {
+                let _ = view.update(&mut app, |_, cx| cx.notify());
+            })
+            .detach();
+    }));
+    input.set_pointer_capture(Rc::new(host::set_pointer_capture));
+    let fed = Rc::downgrade(&input);
+    raw::set_consumer(Some(Box::new(move |event| {
+        fed.upgrade().is_some_and(|input| raw_input(&input, event))
+    })));
+    input
+}
+
+/// The one observer of an Escape that no control used: the system's Back or a keyboard's Escape, both
+/// Escape to GPUI. In a session it closes the session's menu a step, or opens it, as a remote's Menu
+/// does on tvOS. `keys::session_menu_keys` binds none of this on Android, which it takes for Linux.
+/// Anywhere else it is one step back in the app, as `view::install_unclaimed_escape` does it, with
+/// the same guards. That one is not installed beside this: GPUI calls every observer, and one press
+/// would be two steps.
+fn step_on_back(
+    input: Rc<platform::Input>,
+    window: &Window,
+    cx: &mut Context<AndroidView>,
+) -> Subscription {
+    let target = window.window_handle();
+    cx.observe_keystrokes(move |view, event, window, cx| {
+        let unclaimed = event.action.is_none()
+            && event.input_preference == InputPreference::KeyBindings
+            && event.keystroke.key == "escape"
+            && !event.keystroke.modifiers.modified();
+        if !unclaimed || window.window_handle() != target {
+            return;
+        }
+        if !view.playing {
+            if !view.model.unclaimed_escape() {
+                return;
+            }
+        } else if !view.model.hud_escape() {
+            // Core's summon gives the keyboard, the mouse and the controllers back from the game.
+            input.summon_hud();
+            view.model.take_hud_request();
+        }
+        cx.notify();
+        cx.stop_propagation();
+    })
+}
+
 // --- the view ------------------------------------------------------------------------------------
 
 struct AndroidView {
@@ -247,6 +377,8 @@ struct AndroidView {
     safe_area: Edges<Pixels>,
     /// The software keyboard: raised for the focused text field, dismissed when none has focus.
     keyboards: taps::Keyboards,
+    /// The screen last drawn is a session's picture: past the loader, and with no failure card.
+    playing: bool,
     /// The focus map of the screen last drawn (`ModelView::drawn_map`).
     drawn_map: Arc<FocusMap>,
     /// The display kept awake while a stream plays (`photon::awake`).
@@ -260,7 +392,8 @@ struct AndroidView {
     _woken: Task<()>,
     _activation: Subscription,
     _appearance: Subscription,
-    /// The system's Back where no control on screen used it: one step back in the app.
+    /// The system's Back where no control on screen used it: the session's menu, or one step back in
+    /// the app.
     _unclaimed_escape: Subscription,
     _keys_without_focus: Subscription,
     /// The system's Back where it leaves the app, and in a text field.
@@ -288,12 +421,12 @@ impl AndroidView {
         cx.set_reduce_motion(platform::reduce_motion());
         cx.set_global(photon::theme::HighContrast(platform::high_contrast()));
         let focus = Focus::new(cx);
+        let back = leave_on_back(cx);
+        let input = game_input(cx);
         // Back has to work with no control focused, as after a tap. This closes the palette too, so
         // the palette's own fallback is not installed beside it: one press would do both.
-        let unclaimed_escape =
-            view::install_unclaimed_escape(UnclaimedEscape::Everything, window, cx);
+        let unclaimed_escape = step_on_back(Rc::clone(&input), window, cx);
         let keys_without_focus = view::install_keys_without_focus(window, cx);
-        let back = leave_on_back(cx);
         let appearance = cx.observe_window_appearance(window, |_, _, cx| cx.notify());
         let activation = cx.observe_window_activation(window, |view, window, cx| {
             let active = window.is_window_active();
@@ -332,7 +465,7 @@ impl AndroidView {
             runtimes: Rc::new(PlayerRuntimes),
             reviewer: Arc::new(CoreReviewer),
             video: Rc::new(platform::Video::new(cx)),
-            input: Rc::new(platform::Input),
+            input,
             device: Rc::new(device),
             lifecycle: Lifecycle::MOBILE,
             dev_login: false,
@@ -420,6 +553,7 @@ impl AndroidView {
             focus,
             safe_area: safe_area(),
             keyboards: taps::Keyboards::default(),
+            playing: false,
             drawn_map: Arc::default(),
             awake,
             #[cfg(feature = "seed")]
@@ -556,6 +690,11 @@ impl Render for AndroidView {
             left: points(safe.left),
         });
         let screen = Rc::new(self.model.screen());
+        self.playing = matches!(
+            screen.as_ref(),
+            Screen::Session(session)
+                if session.hud.is_some() && session.loader.is_none() && session.failure.is_none()
+        );
         if let Screen::Session(session) = screen.as_ref() {
             if session.room.frame.moving {
                 window.request_animation_frame();
