@@ -893,6 +893,7 @@ mod tests {
             },
             reattach: false,
             webtransport: None,
+            advertised_codecs: Default::default(),
         }
     }
 

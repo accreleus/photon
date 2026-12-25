@@ -101,7 +101,7 @@ async fn replay_transcript(
                 ..crate::media_candidate::CandidateConfig::default()
             },
             reattach: false,
-            ice_servers: Vec::new(),
+            terms: SessionTerms::default(),
             probe: Some(probe.clone()),
         },
         signaling_test_sink(),

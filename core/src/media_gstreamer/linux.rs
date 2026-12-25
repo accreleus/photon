@@ -2121,7 +2121,7 @@ pub(crate) fn start_session(
     telemetry: CandidateTelemetry,
     config: crate::media_candidate::CandidateConfig,
     reattach: bool,
-    ice_servers: Vec<crate::player::IceServerConfig>,
+    terms: super::SessionTerms,
 ) -> Result<InteractiveSession, CandidateFailure> {
     let wayland = match surface.kind {
         NativeSurfaceKind::Wayland => WaylandSurfaceTarget::resolve(surface.handle),
@@ -2149,7 +2149,7 @@ pub(crate) fn start_session(
                 Some(telemetry),
                 config,
                 reattach,
-                ice_servers,
+                terms,
             )
             .map_err(|error| CandidateFailure::Media(error.to_string()))
         }
@@ -2168,7 +2168,7 @@ pub(crate) fn start_session(
                 Some(telemetry),
                 config,
                 reattach,
-                ice_servers,
+                terms,
             )
             .map_err(|error| CandidateFailure::Media(error.to_string()))
         }

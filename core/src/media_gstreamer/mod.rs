@@ -379,7 +379,10 @@ impl InteractiveSession {
             None,
             config,
             reattach,
-            ice_servers,
+            SessionTerms {
+                ice_servers,
+                ..SessionTerms::default()
+            },
         )
     }
 
@@ -396,7 +399,7 @@ impl InteractiveSession {
         telemetry: Option<CandidateTelemetry>,
         config: crate::media_candidate::CandidateConfig,
         reattach: bool,
-        ice_servers: Vec<crate::player::IceServerConfig>,
+        terms: SessionTerms,
     ) -> anyhow::Result<Self>
     where
         S: PresentSink + 'static,
@@ -423,7 +426,7 @@ impl InteractiveSession {
                 telemetry,
                 config,
                 reattach,
-                ice_servers,
+                terms,
                 #[cfg(test)]
                 probe: None,
             },
@@ -752,9 +755,27 @@ struct RunEngineParams {
     telemetry: Option<CandidateTelemetry>,
     config: crate::media_candidate::CandidateConfig,
     reattach: bool,
-    ice_servers: Vec<crate::player::IceServerConfig>,
+    terms: SessionTerms,
     #[cfg(test)]
     probe: Option<Arc<EngineProbe>>,
+}
+
+/// What one session brings to the peer connections, beyond the candidate's own configuration:
+/// facts of the attach, the same for both peers and for every offer of the session.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SessionTerms {
+    pub(crate) ice_servers: Vec<crate::player::IceServerConfig>,
+    /// The video codecs this client offered to decode for the session.
+    pub(crate) advertised_codecs: crate::advertised_codecs::AdvertisedCodecs,
+}
+
+impl SessionTerms {
+    fn of(session: &CandidateMediaSession) -> Self {
+        Self {
+            ice_servers: session.signaling.ice_servers.clone(),
+            advertised_codecs: session.advertised_codecs,
+        }
+    }
 }
 
 /// The most frames a rebuild's stop takes in from the old socket ([`drain_before_rebuild`]).
@@ -867,7 +888,7 @@ where
         telemetry,
         config,
         reattach,
-        ice_servers,
+        terms,
         #[cfg(test)]
         probe,
     } = params;
@@ -896,7 +917,7 @@ where
         telemetry.clone(),
         present_health.clone(),
         config.clone(),
-        &ice_servers,
+        &terms,
     )?;
     let (audio_fatal_tx, mut audio_fatal_rx) = mpsc::unbounded_channel::<FatalReason>();
     let mut audio_failed_reported = false;
@@ -906,7 +927,7 @@ where
         observer.clone(),
         telemetry.clone(),
         config.clone(),
-        &ice_servers,
+        &terms,
     )?;
     #[cfg(test)]
     let (video, audio) = (
@@ -2123,6 +2144,7 @@ impl GstreamerCandidate {
             shell_observer,
             telemetry,
             runtime.config,
+            attached.advertised_codecs,
         )?;
         if let Some(paced) = self.present_paced {
             media.set_present_pacing(paced);
@@ -2253,7 +2275,7 @@ impl GstreamerCandidate {
             telemetry,
             runtime.config,
             reattach,
-            attached.signaling.ice_servers.clone(),
+            SessionTerms::of(&attached),
         )?;
         // Pacing the shell asked for before this session existed (#330).
         if let Some(paced) = self.present_paced {
@@ -2667,6 +2689,9 @@ pub(crate) enum FatalReason {
         error: crate::wire::AnswerFingerprintError,
         message: String,
     },
+    /// An offer, or the pad it produced, named no codec this client offered to decode. Nothing
+    /// was answered or built for it.
+    OfferRefused(String),
 }
 
 impl FatalReason {
@@ -2675,6 +2700,7 @@ impl FatalReason {
             FatalReason::Pipeline(message) => message,
             FatalReason::DecodeUnsupported { reason, .. } => reason,
             FatalReason::AnswerFingerprint { message, .. } => message,
+            FatalReason::OfferRefused(message) => message,
         }
     }
 
@@ -2688,6 +2714,17 @@ impl FatalReason {
                     codec: codec.clone(),
                 }
             }
+            FatalReason::OfferRefused(_) => crate::media_candidate::FailureKind::OfferRefused,
+        }
+    }
+
+    /// The reason a failed offer or branch ends the peer with: the refusal itself when `error`
+    /// is one, so policy hears a refused offer as that and not as a pipeline fault, and
+    /// otherwise a pipeline error under `context`.
+    pub(super) fn from_branch_error(context: &str, error: &anyhow::Error) -> Self {
+        match error.downcast_ref::<crate::advertised_codecs::OfferRefused>() {
+            Some(refused) => FatalReason::OfferRefused(refused.to_string()),
+            None => FatalReason::Pipeline(format!("{context}: {error:#}")),
         }
     }
 }
@@ -2887,6 +2924,7 @@ pub(crate) mod tests {
             },
             reattach: false,
             webtransport: None,
+            advertised_codecs: Default::default(),
         })
     }
 
@@ -3146,6 +3184,7 @@ pub(crate) mod tests {
                     },
                     reattach: false,
                     webtransport: None,
+                    advertised_codecs: Default::default(),
                 }))
                 .unwrap_or_else(|error| panic!("cycle {cycle}: attach failed: {error}"));
 
@@ -3917,7 +3956,7 @@ pub(crate) mod tests {
                     telemetry: Some(telemetry.clone()),
                     config,
                     reattach: false,
-                    ice_servers: Vec::new(),
+                    terms: SessionTerms::default(),
                     probe: None,
                 },
                 signaling_test_sink(),
@@ -4006,7 +4045,7 @@ pub(crate) mod tests {
                     telemetry: Some(telemetry.clone()),
                     config,
                     reattach: false,
-                    ice_servers: Vec::new(),
+                    terms: SessionTerms::default(),
                     probe: Some(probe),
                 },
                 signaling_test_sink(),
@@ -4069,7 +4108,7 @@ pub(crate) mod tests {
                     telemetry: None,
                     config,
                     reattach: false,
-                    ice_servers: Vec::new(),
+                    terms: SessionTerms::default(),
                     probe: None,
                 },
                 signaling_test_sink(),
@@ -4117,7 +4156,7 @@ pub(crate) mod tests {
                     telemetry: None,
                     config,
                     reattach: false,
-                    ice_servers: Vec::new(),
+                    terms: SessionTerms::default(),
                     probe: None,
                 },
                 signaling_test_sink(),
@@ -4169,7 +4208,7 @@ pub(crate) mod tests {
                     telemetry: None,
                     config,
                     reattach: true,
-                    ice_servers: Vec::new(),
+                    terms: SessionTerms::default(),
                     probe: None,
                 },
                 signaling_test_sink(),
@@ -4219,7 +4258,7 @@ pub(crate) mod tests {
             Arc::new(SilentObserver),
             None,
             crate::media_candidate::CandidateConfig::default(),
-            &[],
+            &SessionTerms::default(),
         )
         .unwrap();
 
@@ -4254,6 +4293,7 @@ pub(crate) mod tests {
 
     // Last, because it uses the helpers and `skip_without_element!` defined above.
     include!("repeated_offer_tests.rs");
+    include!("offered_codec_tests.rs");
 }
 
 #[cfg(any(

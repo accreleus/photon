@@ -90,6 +90,8 @@ struct PumpContext {
     /// The standard-codec branch's fatal errors: a decoder that cannot go on falls back.
     fatal_rx: Option<mpsc::UnboundedReceiver<FatalReason>>,
     audio_held: Arc<AtomicBool>,
+    /// The standard codecs this client offered to decode over WebTransport for the session.
+    advertised: crate::advertised_codecs::AdvertisedCodecs,
 }
 
 /// A standard-codec stream that decodes nothing for this long after its first access unit has a
@@ -179,6 +181,7 @@ struct GpuDone {
 
 impl WtMedia {
     /// Starts the connection and the present path on `surface`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn start(
         coords: &WebTransportCoordinates,
         session_id: uuid::Uuid,
@@ -187,6 +190,7 @@ impl WtMedia {
         observer: Arc<dyn SessionObserver>,
         telemetry: CandidateTelemetry,
         config: crate::media_candidate::CandidateConfig,
+        advertised: crate::advertised_codecs::AdvertisedCodecs,
     ) -> Result<Self, crate::media_candidate::CandidateFailure> {
         use crate::media_candidate::CandidateFailure;
         let cert_hashes = crate::webtransport::trust::decode_cert_hashes(
@@ -255,6 +259,7 @@ impl WtMedia {
             max_pixels,
             fatal_rx: Some(fatal_rx),
             audio_held: audio_held.clone(),
+            advertised: advertised.for_webtransport(),
         };
         let pump = std::thread::Builder::new()
             .name("photon-webtransport".into())
@@ -700,6 +705,14 @@ impl Branches {
 
     /// The `appsrc ! parse ! vtdec ! present tail` branch for `ack`'s codec.
     fn ensure_video(&mut self, ack: &HelloAck, ctx: &PumpContext) -> Result<(), String> {
+        // The stream declares its codec, at the start and again on a codec switch. One this
+        // client did not offer gets no caps, parser or decoder: the session falls back.
+        if !ctx.advertised.allows(&ack.video.codec) {
+            return Err(
+                crate::advertised_codecs::OfferRefused::codec("video", &ack.video.codec)
+                    .to_string(),
+            );
+        }
         let caps = Self::video_caps(ack)?;
         if let Some((src, codec)) = &self.video {
             if *codec == ack.video.codec {
@@ -1184,6 +1197,7 @@ mod health_tests {
 mod tests {
     use crate::timing::Duration;
 
+    use crate::advertised_codecs::{AdvertisedCodecs, OfferRefused};
     use crate::media_candidate::{
         CandidateCommand, CandidateRuntime, MediaCandidate, NativeSurface,
     };
@@ -1234,6 +1248,7 @@ mod tests {
             },
             reattach: false,
             webtransport: Some(coords),
+            advertised_codecs: Default::default(),
         }
     }
 
@@ -1417,6 +1432,7 @@ mod tests {
             observer,
             telemetry,
             runtime.config.clone(),
+            Default::default(),
         )
         .unwrap();
         // Long enough for the 2 KiB window to run dry and the session to be mid-write.
@@ -1467,6 +1483,143 @@ mod tests {
                 reason.as_deref(),
                 Some("decoder_unsupported" | "decode_error")
             ),
+            "{events:?}"
+        );
+        c.execute(CandidateCommand::Stop).unwrap();
+    }
+
+    /// The pump's context for a session that offered `advertised`, with nothing presenting.
+    fn pump_context(advertised: AdvertisedCodecs) -> PumpContext {
+        let output = Arc::new(Mutex::new(
+            crate::media_candidate::CandidateOutput::default(),
+        ));
+        let (fatal_tx, fatal_rx) = mpsc::unbounded_channel();
+        PumpContext {
+            telemetry: CandidateTelemetry {
+                output,
+                runtime: CandidateRuntime {
+                    surface: NativeSurface::headless(320, 192),
+                    clock: Arc::new(crate::media_gstreamer::tests::FixedClock),
+                    config: Default::default(),
+                },
+                observed: Default::default(),
+                discarded: Default::default(),
+                retired: Default::default(),
+                replaced: Default::default(),
+                displaced: Default::default(),
+            },
+            pacer: PresentPacer::default(),
+            latency: Arc::new(Mutex::new(LatencyInstrument::new())),
+            native_surface_supported: true,
+            fatal_tx,
+            outcome: Default::default(),
+            stop: Default::default(),
+            max_pixels: 320 * 192,
+            fatal_rx: Some(fatal_rx),
+            audio_held: Default::default(),
+            advertised: advertised.for_webtransport(),
+        }
+    }
+
+    fn declares(codec: &str) -> HelloAck {
+        serde_json::from_value(serde_json::json!({
+            "wt_proto": 1,
+            "config_id": 1,
+            "video": {"codec": codec, "description_b64": "AWQAKv/hAAA=", "width": 320,
+                      "height": 192, "fps": 60},
+        }))
+        .unwrap()
+    }
+
+    /// A stream whose declared codec this client did not offer gets no element, at the start or
+    /// on a switch from one it did. AV1 is never offered on this transport.
+    #[test]
+    fn a_stream_is_built_only_for_a_codec_this_client_offered() {
+        crate::media_gstreamer::initialize_gstreamer().unwrap();
+        let all = AdvertisedCodecs {
+            h264: true,
+            hevc: true,
+            av1: true,
+        };
+        for (codec, advertised) in [
+            ("h264", AdvertisedCodecs { h264: false, ..all }),
+            ("h265", AdvertisedCodecs { hevc: false, ..all }),
+            ("hevc", AdvertisedCodecs { hevc: false, ..all }),
+            ("av1", all),
+        ] {
+            let ctx = pump_context(advertised);
+            let mut branches = Branches::new();
+            assert_eq!(
+                branches.ensure_video(&declares(codec), &ctx),
+                Err(OfferRefused::codec("video", codec).to_string()),
+                "{codec}"
+            );
+            assert!(branches.video.is_none(), "{codec}");
+            assert!(branches.pipeline.children().is_empty(), "{codec}");
+        }
+        // The codecs it did offer get past the check. What VideoToolbox then makes of them is
+        // the machine's business, so only the refusal is ruled out.
+        for (codec, other) in [("h264", "h265"), ("h265", "h264")] {
+            let ctx = pump_context(AdvertisedCodecs {
+                h264: codec == "h264",
+                hevc: codec == "h265",
+                av1: false,
+            });
+            let mut branches = Branches::new();
+            if let Err(error) = branches.ensure_video(&declares(codec), &ctx) {
+                assert_ne!(error, OfferRefused::codec("video", codec).to_string());
+            }
+            let built = branches.pipeline.children().len();
+            assert_eq!(
+                branches.ensure_video(&declares(other), &ctx),
+                Err(OfferRefused::codec("video", other).to_string()),
+                "a switch from {codec} to {other}"
+            );
+            assert_eq!(branches.pipeline.children().len(), built);
+        }
+    }
+
+    /// The whole attach: a host that declares H.265 to a session that offered H.264 is left for
+    /// WebRTC, where the same codecs hold, and no decoder is reported.
+    #[test]
+    fn a_declared_codec_this_client_did_not_offer_falls_back() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut script = AgentScript::new(
+            TOKEN,
+            &uuid::Uuid::nil().to_string(),
+            AgentVideo::Standard {
+                codec: "h265".into(),
+                frames: vec![vec![0x5a; 2000]],
+                width: 320,
+                height: 192,
+            },
+        );
+        script.audio = false;
+        let agent = agent::start(rt.handle(), script, 0).unwrap();
+        let mut c = candidate();
+        c.execute(CandidateCommand::Attach(session(WebTransportCoordinates {
+            url: agent.url(),
+            token: TOKEN.into(),
+            cert_hashes: vec![("sha-256".into(), agent.cert_hash_b64())],
+        })))
+        .unwrap();
+        let events = drain_until(&mut c, Duration::from_secs(12), |ev| {
+            ev.iter()
+                .any(|e| matches!(e, CandidateEvent::TransportFallback { .. }))
+        });
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                CandidateEvent::TransportFallback { reason, cause, .. }
+                    if reason == "decoder_unsupported"
+                        && *cause == OfferRefused::codec("video", "h265").to_string()
+            )),
+            "{events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, CandidateEvent::DecoderObserved { .. })),
             "{events:?}"
         );
         c.execute(CandidateCommand::Stop).unwrap();

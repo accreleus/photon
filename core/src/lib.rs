@@ -36,6 +36,8 @@ compile_error!("the `test-hold-rebuild` feature is for debug builds only (debug_
 
 /// The add-server trust flow: address, review, pin, LAN acknowledgement, what is stored (#332).
 pub mod add_server;
+/// The video codecs this client offered to decode for a session, and the check against them.
+pub mod advertised_codecs;
 pub mod api;
 /// The art-derived accent (Photon design language §3.1): one hue per image, for the beam and the
 /// canvas glow. Pure arithmetic over decoded pixels.

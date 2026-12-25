@@ -218,6 +218,7 @@ pub fn fake_session(microphone: bool) -> MediaSession {
         stream: fake_stream(microphone),
         reattach: false,
         webtransport: None,
+        advertised_codecs: Default::default(),
     }
 }
 
