@@ -22,7 +22,7 @@ The Rust plugin has its own list, THIRD-PARTY-NOTICES-gst-plugin-rtp.txt: its cr
 and the standard library of the compiler that built it, RUST-STD-NOTICES.txt beside the file above. `rust`
 compares that list with the built library. Its strings (panic messages keep the paths of the sources) name
 the compiler's commit, crates of the plugin and crates inside the standard library, and it fails when the
-list is for another commit or lacks one of them. A library that names no commit or no crate fails too.
+list is for another commit or lacks one of them. A library that names none of one kind fails too.
 
 Standard library only, no network access.
 """
@@ -254,12 +254,13 @@ def named(text: str, sources: Files) -> set[tuple[str, str]]:
     return names
 
 
-# What the strings of a Rust library name: "/rustc/<commit>/library/...", "/rust/deps/<crate>-<version>/"
-# for a crate inside the standard library, "registry/src/<index>/<crate>-<version>/" for one of its own,
-# and "git/checkouts/<repository>/<commit>/<directory>/src/" for one from git.
+# What the strings of a Rust library name: "/rustc/<commit>/library/..."; for a crate inside the standard
+# library "/cargo/registry/<hash>/<crate>-<version>/", as Rust's own Linux builds have it, or
+# "/rust/deps/<crate>-<version>/"; "registry/src/<index>/<crate>-<version>/" for a crate of the library's
+# own, and "git/checkouts/<repository>/<commit>/<directory>/src/" for one from git.
 CRATE = rb"([A-Za-z0-9_-]+?)-(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?)/"
 RUSTC_RE = re.compile(rb"/rustc/([0-9a-f]{40})/")
-STD_CRATE_RE = re.compile(rb"/(?:cargo|rust)/deps/" + CRATE)
+STD_CRATE_RE = re.compile(rb"/(?:(?:cargo|rust)/deps|cargo/registry/[0-9a-f]{16})/" + CRATE)
 OWN_CRATE_RE = re.compile(rb"registry/src/[A-Za-z0-9._-]+/" + CRATE)
 GIT_CRATE_RE = re.compile(rb"git/checkouts/[A-Za-z0-9._-]+/[0-9a-f]+/((?:[A-Za-z0-9_-]+/)+?)src/")
 # How the list names them.
@@ -291,6 +292,9 @@ def rust_problems(library: bytes, listed: str) -> tuple[list[str], str]:
         )
     if not own:
         problems.append("the library names no crate, so the list cannot be compared with it")
+    if not inside:
+        # It has the backtrace code at least. More likely the paths have a new form.
+        problems.append("the library names no crate inside its standard library, so those cannot be compared")
     for crate, version in sorted(inside - set(LISTED_STD_RE.findall(listed))):
         problems.append(f"the library has {crate} {version} in its Rust standard library, which the list lacks")
     for crate, version in sorted(own - listed_crates):
