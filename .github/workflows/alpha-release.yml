@@ -318,11 +318,7 @@ jobs:
           # As for macOS above: LGPL-2.1 section 4, from the same place as the binaries.
           SRC="$RUNNER_TEMP/Photon-$VERSION-linux-gstreamer-source"
           mkdir -p "$SRC"
-          while IFS=$'\t' read -r package _ _ url sha; do
-            [[ -n "$package" && "$package" != \#* ]] || continue
-            curl -fsSL --retry 3 "$url" -o "$SRC/$(basename "$url")"
-            echo "$sha  $SRC/$(basename "$url")" | sha256sum -c -
-          done < docs/licenses/gstreamer-linux-runtime.tsv
+          bash packaging/flatpak/photon-flatpak.sh sources "$SRC"
           cp packaging/flatpak/com.accreleus.Photon.yml docs/licenses/gstreamer-linux-runtime.tsv \
             docs/licenses/gstreamer-linux.md "$SRC/"
           tar -C "$RUNNER_TEMP" -cf "$SRC.tar" "$(basename "$SRC")"

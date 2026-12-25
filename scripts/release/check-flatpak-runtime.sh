@@ -6,7 +6,7 @@
 #                                                          <build dir>/files)
 #
 # 1. Every source in docs/licenses/gstreamer-linux-runtime.tsv is in the Flatpak manifest with the
-#    same URL and SHA-256, and every archive the manifest pins is in the table.
+#    same URL and SHA-256 (or git tag and commit), and every one the manifest pins is in the table.
 # 2. The build holds exactly the plugins below: one more would ship without a record, one fewer
 #    would leave a codec or a sound path out.
 # 3. The licence texts and the records are in the build.
@@ -21,11 +21,12 @@ TABLE="$REPO_ROOT/docs/licenses/gstreamer-linux-runtime.tsv"
 failures=0
 fail() { echo "ERROR: $*" >&2; failures=$((failures + 1)); }
 
-pinned="$(awk '$1 == "url:" { url = $2 } $1 == "sha256:" { print url "\t" $2 }' "$MANIFEST" | sort)"
+pinned="$(awk '$1 == "url:" { url = $2 } $1 == "sha256:" { print url "\t" $2 }
+    $1 == "tag:" { url = url "#" $2 } $1 == "commit:" { print url "\t" $2 }' "$MANIFEST" | sort)"
 recorded="$(awk -F '\t' '!/^#/ && NF == 5 { print $4 "\t" $5 }' "$TABLE" | sort)"
-[[ -n "$pinned" ]] || fail "no pinned archives found in $MANIFEST"
+[[ -n "$pinned" ]] || fail "no pinned sources found in $MANIFEST"
 if [[ "$pinned" != "$recorded" ]]; then
-    fail "the manifest and $(basename "$TABLE") do not pin the same archives:"
+    fail "the manifest and $(basename "$TABLE") do not pin the same sources:"
     diff <(echo "$recorded") <(echo "$pinned") >&2 || true
 fi
 
