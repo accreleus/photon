@@ -118,7 +118,8 @@ else
   for entry in glib-2.0 gobject-2.0 gio-2.0 gmodule-2.0 gstreamer-1.0 gstreamer-base-1.0 \
     gstreamer-app-1.0 gstreamer-sdp-1.0 gstreamer-video-1.0 gstreamer-webrtc-1.0 gstreamer-rtp-1.0; do
     version="$gst_version"
-    case "$entry" in glib*|gobject*|gio*|gmodule*) version=2.86.3;; esac
+    case "$entry" in glib*|gobject*|gio*|gmodule*) version=2.82.4;; # cerbero's glib.recipe at the 1.28.10 tag
+    esac
     cat > "$pc/$entry.pc" <<PCFILE
 Name: $entry
 Description: Official GStreamer $platform monolithic archive
