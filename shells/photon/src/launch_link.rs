@@ -9,6 +9,7 @@
 use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
+use std::fs::File;
 use std::io::Read as _;
 use std::path::Path;
 
@@ -37,12 +38,12 @@ pub struct LaunchRequest {
 /// Why a request was refused before anything was looked up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkError {
-    /// Not `photon://launch/<app-id>`, with at most a `server` id after it.
+    /// Not `photon://launch/<app-id>`, with at most a `server` id after it. The one error for a
+    /// launcher file too, whatever is wrong with it: the answer to a path says nothing of what is
+    /// there.
     NotALaunchLink,
     BadAppId,
     BadServerId,
-    /// The launcher file is missing, not a file, too long or not text.
-    UnreadableFile,
     /// A flag with no value, given twice, or that needs another one.
     BadArguments,
 }
@@ -54,7 +55,6 @@ impl LinkError {
             LinkError::NotALaunchLink => "this is not a Photon launch link",
             LinkError::BadAppId => "the app id is not valid",
             LinkError::BadServerId => "the server id is not valid",
-            LinkError::UnreadableFile => "the launcher file could not be read",
             LinkError::BadArguments => {
                 "use --launch <app-id> [--server <saved-server-id>], or --launch-file <path>"
             }
@@ -109,22 +109,30 @@ impl LaunchRequest {
     }
 }
 
-/// The request a launcher file holds: one link, with at most a line ending after it.
+/// The request the launcher file at `path` holds. It is opened without following a symlink at
+/// `path` and without waiting on a named pipe.
 pub fn read_launcher_file(path: &Path) -> Result<LaunchRequest, LinkError> {
-    // Looked at before it is opened: opening a named pipe would wait for a writer.
-    let is_file = std::fs::metadata(path).is_ok_and(|meta| meta.is_file());
-    if !is_file {
-        return Err(LinkError::UnreadableFile);
+    crate::platform::fs::open_list(path)
+        .ok()
+        .and_then(request_in)
+        .ok_or(LinkError::NotALaunchLink)
+}
+
+/// The request an open launcher file holds: one link, with at most a line ending after it. What
+/// the file is (a regular one, and short) is asked of the open file, not of its path.
+pub(crate) fn request_in(file: File) -> Option<LaunchRequest> {
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_FILE {
+        return None;
     }
     let mut text = String::new();
-    std::fs::File::open(path)
-        .and_then(|file| file.take(MAX_FILE + 1).read_to_string(&mut text))
-        .map_err(|_| LinkError::UnreadableFile)?;
+    // It may have grown since.
+    file.take(MAX_FILE + 1).read_to_string(&mut text).ok()?;
     if text.len() as u64 > MAX_FILE {
-        return Err(LinkError::UnreadableFile);
+        return None;
     }
     let line = text.strip_suffix('\n').unwrap_or(&text);
-    parse_link(line.strip_suffix('\r').unwrap_or(line))
+    parse_link(line.strip_suffix('\r').unwrap_or(line)).ok()
 }
 
 /// The request the command line makes, `None` when it makes none. Arguments that are not about
@@ -364,7 +372,7 @@ mod tests {
             ),
             (
                 vec!["--launch-file", "/nonexistent/x.photon"],
-                LinkError::UnreadableFile,
+                LinkError::NotALaunchLink,
             ),
         ] {
             assert_eq!(args(&list), Err(error), "{list:?}");
@@ -392,11 +400,20 @@ mod tests {
                 .app_id,
             uuid(APP)
         );
-        assert!(read(format!("{link}\n{link}\n").as_bytes()).is_err());
-        assert!(read(b"").is_err());
-        assert_eq!(read(&[0xff; 40]), Err(LinkError::UnreadableFile));
-        assert_eq!(read(&[b'a'; 4_096]), Err(LinkError::UnreadableFile));
-        assert_eq!(read_launcher_file(&dir), Err(LinkError::UnreadableFile));
+        // One answer, whatever is wrong with it.
+        let mut long = link.clone().into_bytes();
+        long.resize(usize::try_from(MAX_FILE).unwrap() + 1, b'\n');
+        for bytes in [
+            format!("{link}\n{link}\n").as_bytes(),
+            b"",
+            b"photon://launch/not-an-id",
+            &[0xff; 40],
+            &[b'a'; 4_096],
+            &long,
+        ] {
+            assert_eq!(read(bytes), Err(LinkError::NotALaunchLink));
+        }
+        assert_eq!(read_launcher_file(&dir), Err(LinkError::NotALaunchLink));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
