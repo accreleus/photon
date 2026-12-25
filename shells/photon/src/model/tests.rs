@@ -218,6 +218,8 @@ struct FakeInput {
     polls: Cell<usize>,
     /// The pads the UI reads (`read_ui_pads`); `None`: this platform reads none for the UI.
     ui_pads: RefCell<Option<Vec<quasar_client_core::input::GamepadSnapshot>>>,
+    /// A controller's Home turns Couch mode on (`home_enters_couch`; tests clear it).
+    pub(super) home_couch: Cell<bool>,
     /// Keyboard and mouse go to the game (tests set it).
     captured: Cell<bool>,
     /// The capture chord's modifiers were held (tests set it; taken once).
@@ -261,6 +263,9 @@ impl GameInput for FakeInput {
     }
     fn reads_ui_pads(&self) -> bool {
         self.ui_pads.borrow().is_some()
+    }
+    fn home_enters_couch(&self) -> bool {
+        self.home_couch.get()
     }
     fn set_pads_to_ui(&self, on: bool) {
         self.log.borrow_mut().push(format!("input.pads_to_ui {on}"));
@@ -917,6 +922,7 @@ impl Rig {
             interval: Cell::new(None),
             polls: Cell::new(0),
             ui_pads: RefCell::new(None),
+            home_couch: Cell::new(true),
             captured: Cell::new(false),
             hint_recall: Cell::new(false),
             physical: Cell::new(0),

@@ -161,6 +161,27 @@ fn the_home_button_enters_couch_mode_then_goes_home() {
     assert_eq!(rig.model.route(), Route::Home);
 }
 
+/// Where Home does not turn Couch mode on (the browser build), it changes nothing on any page: no
+/// layout, no full screen, no route. Couch mode turned on in Account still has its Home.
+#[test]
+fn the_home_button_leaves_couch_mode_off_where_the_platform_says_so() {
+    let store = Store::new();
+    let mut rig = framed_rig(&store);
+    rig.runtime(0).publish(home_state(&["Rally Forever"]));
+    rig.model.tick();
+    rig.input.home_couch.set(false);
+    rig.model.set_window_fullscreen(false);
+    let game = Route::Game(uuid::Uuid::from_u128(1));
+    assert!(rig.model.navigate(game));
+    rig.model.ui_input(UiInput::Guide);
+    assert!(!rig.model.couch_on());
+    assert!(!rig.model.follow_fullscreen(false), "no full screen asked");
+    assert_eq!(rig.model.route(), game);
+    assert!(rig.model.set_couch(true));
+    rig.model.ui_input(UiInput::Guide);
+    assert_eq!(rig.model.route(), Route::Home);
+}
+
 /// Back at Home's root in Couch mode offers "Leave Couch mode" (focused), modal; Back again or
 /// Stay closes it; Leave Couch mode leaves. Outside Couch mode Back there does nothing.
 #[test]
