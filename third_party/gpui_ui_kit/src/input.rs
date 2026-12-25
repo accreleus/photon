@@ -99,6 +99,7 @@ thread_local! {
 }
 
 mod cleanup;
+mod close;
 #[cfg(not(feature = "bench"))]
 mod edit_state;
 #[cfg(feature = "bench")]
@@ -108,6 +109,7 @@ mod misc;
 mod types;
 
 pub use cleanup::{cleanup_input_state, cleanup_stale_input_states};
+pub use close::close_input_edit;
 use edit_state::EditState;
 pub use input_size::InputSize;
 use misc::keystroke_to_char;
@@ -1975,9 +1977,13 @@ impl RenderOnce for Input {
         FOCUS_SUBS.with(|subs| {
             let mut subs = subs.borrow_mut();
             if !subs.contains_key(&id) {
-                let entity_weak = entity.downgrade();
+                // Photon delta 6 (`close.rs`): the field that is drawn now commits, whichever
+                // entity draws it; a field that is gone ends its edit.
+                let focus_out_id = id.clone();
+                let focus_out_handle = focus_handle.clone();
                 let sub = window.on_focus_out(&focus_handle, cx, move |_event, window, cx| {
-                    if let Some(entity) = entity_weak.upgrade() {
+                    let still_focused = focus_out_handle.is_focused(window);
+                    if let Some(entity) = close::focus_left(&focus_out_id, still_focused) {
                         entity.update(cx, |model, cx| {
                             model.commit_edit(window, cx);
                         });
@@ -1987,6 +1993,15 @@ impl RenderOnce for Input {
             }
         });
 
+        // Photon delta 6 (`close.rs`): a field that was away starts from its owner's value.
+        close::note_drawn(
+            &id,
+            &entity,
+            &edit_state,
+            self.password,
+            &self.value,
+            focus_handle.is_focused(window),
+        );
         entity.update(cx, |model, _cx| {
             edit_state
                 .borrow_mut()
