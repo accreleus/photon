@@ -297,6 +297,55 @@ pub fn decode_key_action(action: i32) -> Option<KeyDirection> {
     }
 }
 
+/// `KeyEvent.KEYCODE_BACK`.
+const KEYCODE_BACK: i32 = 4;
+
+/// A press of the system's Back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackPress {
+    /// A repeat of a Back that is held down, not a press of its own.
+    pub held: bool,
+}
+
+thread_local! {
+    static BACK_PRESS: std::cell::Cell<Option<BackPress>> = const { std::cell::Cell::new(None) };
+}
+
+/// The press of the system's Back that is being dispatched now, on this thread.
+///
+/// GPUI has one name for Back and for a keyboard's Escape. A host for which
+/// they differ asks this from a keystroke interceptor or observer: it answers
+/// for the time the key's GPUI event is dispatched, and `None` at any other.
+///
+/// Only a key of the native input queue counts. The input method is offered
+/// those first and takes the Back that hides it, so while this answers, no
+/// on-screen keyboard was there to hide.
+pub fn back_press() -> Option<BackPress> {
+    BACK_PRESS.get()
+}
+
+/// Says what key is being dispatched, until it is dropped ([`back_press`]).
+#[must_use = "the key is dispatched while this lives"]
+pub struct KeyDispatch(());
+
+impl KeyDispatch {
+    /// The key `code`, which goes in `direction`; `repeat_count` is
+    /// `KeyEvent.getRepeatCount()`.
+    pub fn begin(code: i32, direction: KeyDirection, repeat_count: i32) -> Self {
+        let back = code == KEYCODE_BACK && direction == KeyDirection::Press;
+        BACK_PRESS.set(back.then_some(BackPress {
+            held: repeat_count > 0,
+        }));
+        KeyDispatch(())
+    }
+}
+
+impl Drop for KeyDispatch {
+    fn drop(&mut self) {
+        BACK_PRESS.set(None);
+    }
+}
+
 /// Decide whether an IME cursor-anchor update must be sent to Java.
 ///
 /// Returns `true` on the first update (`last` is `None`) or when the caret
@@ -479,6 +528,25 @@ mod tests {
         // ACTION_MULTIPLE and garbage are unhandled.
         assert_eq!(decode_key_action(2), None);
         assert_eq!(decode_key_action(-1), None);
+    }
+
+    #[test]
+    fn back_is_told_from_escape_while_it_is_dispatched() {
+        const KEYCODE_ESCAPE: i32 = 111;
+        let during = |code, direction, repeat_count| {
+            let _key = KeyDispatch::begin(code, direction, repeat_count);
+            back_press()
+        };
+        assert_eq!(back_press(), None);
+        for (repeat_count, held) in [(0, false), (1, true), (7, true)] {
+            assert_eq!(
+                during(KEYCODE_BACK, KeyDirection::Press, repeat_count),
+                Some(BackPress { held })
+            );
+            assert_eq!(back_press(), None, "over with the dispatch");
+        }
+        assert_eq!(during(KEYCODE_BACK, KeyDirection::Release, 0), None);
+        assert_eq!(during(KEYCODE_ESCAPE, KeyDirection::Press, 0), None);
     }
 
     #[test]
