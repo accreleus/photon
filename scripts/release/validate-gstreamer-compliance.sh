@@ -24,8 +24,8 @@ if ! jq -e \
     --arg manifest_sha256 "$expected_manifest_sha256" \
     --arg release_lock_sha256 "$expected_release_lock_sha256" '
     .status == "approved" and
-    .gstreamer_version == "1.28.6" and
-    .libnice_version == "0.1.23" and
+    .gstreamer_version == "1.28.10" and
+    .libnice_version == "0.1.24" and
     .runtime_manifest_sha256 == $manifest_sha256 and
     .release_lock_sha256 == $release_lock_sha256 and
     (.reviewer | type == "string" and length > 0) and
