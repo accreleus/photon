@@ -1504,6 +1504,8 @@ pub struct AccountInput<'a> {
     pub form: Form,
     /// Couch mode is on (Appearance's switch; `model::couch`).
     pub couch: bool,
+    /// A controller's Home turns Couch mode on here (`GameInput::home_enters_couch`).
+    pub home_couch: bool,
     pub now_ms: i64,
     /// A stream is live on this Mac (a password change is refused then).
     pub stream_live: bool,
@@ -2395,12 +2397,20 @@ fn appearance(input: &AccountInput) -> Vec<Block> {
             "Couch mode",
             input.couch,
             true,
-            Some(crate::chord_text!(
-                "The TV layout, full screen and dark, for a controller from the sofa. Also \
+            Some(if input.home_couch {
+                crate::chord_text!(
+                    "The TV layout, full screen and dark, for a controller from the sofa. Also \
                      View > Couch Mode ({}) or a controller's Home button. Back on Home leaves \
                      it.",
-                Couch
-            )),
+                    Couch
+                )
+            } else {
+                crate::chord_text!(
+                    "The TV layout, full screen and dark, for a controller from the sofa. Also \
+                     View > Couch Mode ({}). Back on Home leaves it.",
+                    Couch
+                )
+            }),
         ));
     }
     blocks

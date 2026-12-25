@@ -909,7 +909,7 @@ fn window_actions(cx: &mut Context<PhotonView>) {
     app.on_action(move |_: &Zoom, cx| on_window(cx, &|window, _| window.zoom_window()));
     app.on_action(move |_: &ShowShortcuts, cx| {
         on_window(cx, &|window, cx| {
-            let sheet = photon::screens::shortcut_sheet();
+            let sheet = photon::screens::shortcut_sheet(true);
             // The sheet's one button closes it; its answer is not needed.
             drop(window.prompt(
                 gpui::PromptLevel::Info,
