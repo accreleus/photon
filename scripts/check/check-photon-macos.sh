@@ -92,8 +92,9 @@ fi
 
 step=0
 started="$(date +%s)"
+# `run <title> <command...>`. --e2e-only picks its step by the command, `check_e2e`, not the title.
 run() {
-    if [[ "$E2E_ONLY" == 1 && "$1" != "offline e2e "* ]]; then
+    if [[ "$E2E_ONLY" == 1 && "$2" != check_e2e ]]; then
         return 0
     fi
     step=$((step + 1))
@@ -234,12 +235,14 @@ check_committed_snapshots() {
         return 1
     fi
     if [[ "$differ" != 0 ]]; then
+        SNAPSHOTS_DIFFER="$differ of $count"
         echo "    $SNAPSHOT_DIR: $differ of $count committed PNGs differ from this machine's render ($near more within ±1 per channel): NOT a pass of the comparison, reported only (PHOTON_SNAPSHOT_DIFFS); every key screen committed"
         return 0
     fi
     echo "    $SNAPSHOT_DIR: all $count committed PNGs match the render ($near within ±1 per channel, the rest byte-identical), every key screen committed"
 }
 
+SNAPSHOTS_DIFFER=""
 run "snapshots" check_snapshots
 
 check_shell_scripts() {
@@ -311,10 +314,17 @@ fi
 
 echo ""
 if [[ "$E2E_ONLY" == 1 ]]; then
+    if [[ "$step" == 0 ]]; then
+        echo "ERROR: --e2e-only matched no step: nothing ran" >&2
+        exit 1
+    fi
     echo "==> check-photon-macos --e2e-only: every other step was left out; this is not the gate"
 fi
 if [[ "$E2E_SKIPPED" == 1 ]]; then
     echo "==> check-photon-macos: $step steps in $(($(date +%s) - started)) s; the offline e2e step was SKIPPED (no GUI session)"
 else
     echo "==> check-photon-macos: all $step steps passed in $(($(date +%s) - started)) s"
+fi
+if [[ -n "$SNAPSHOTS_DIFFER" ]]; then
+    echo "==> snapshot pixel comparison reported only: NOT a snapshot pass ($SNAPSHOTS_DIFFER committed screens differ)"
 fi

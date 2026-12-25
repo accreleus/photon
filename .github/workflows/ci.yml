@@ -305,9 +305,10 @@ jobs:
           retention-days: 7
 
   # The gate's offline e2e plans, which open a real window. Informational: four `smoke-offline`
-  # scenarios do not pass on this runner (#236), so a failure here does not fail the run. Read the
-  # job's log or its bundle; the plans are enforced by the local gate. Make this blocking when #236
-  # is fixed.
+  # scenarios do not pass on this runner (#236), so a failure here does not fail the run: read the
+  # job's log or its bundle. No CI job enforces these plans. Only a full local gate with e2e does,
+  # which the release lead runs once on the integration head before it goes to `develop`. Make this
+  # blocking when #236 is fixed.
   photon-macos-e2e:
     name: photon GPUI shell e2e (hosted, informational)
     runs-on: macos-15
