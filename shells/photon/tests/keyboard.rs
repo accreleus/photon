@@ -44,6 +44,7 @@ struct Counts {
     sign_in: Rc<Cell<u32>>,
     back: Rc<Cell<u32>>,
     form_back: Rc<Cell<u32>>,
+    go_back: Rc<Cell<u32>>,
     trust: Rc<Cell<u32>>,
     quit: Rc<Cell<u32>>,
     remember: Rc<Cell<u32>>,
@@ -93,6 +94,7 @@ fn rig(screen: Screen) -> Rig {
             actions.sign_in = count(&c.sign_in);
             actions.back = count(&c.back);
             actions.form_back = count(&c.form_back);
+            actions.go_back = count(&c.go_back);
             actions.cancel_remove = count(&c.cancel_remove);
             let record = |list: &Rc<RefCell<Vec<String>>>| {
                 let list = Rc::clone(list);
@@ -188,6 +190,19 @@ impl Rig {
             self.draw();
             self.cx.run_until_parked();
         }
+    }
+
+    /// Draw `screen` from now on in the same window, as a change of the model does.
+    fn show(&mut self, screen: Screen) {
+        self.cx
+            .update_window(self.window, |root, _, app| {
+                root.downcast::<View>().unwrap().update(app, |view, cx| {
+                    view.screen = screen;
+                    cx.notify();
+                });
+            })
+            .unwrap();
+        self.draw();
     }
 
     fn focused(&mut self, handle: &FocusHandle) -> bool {
@@ -1024,6 +1039,55 @@ fn account_busy_password_fields_are_not_tab_stops() {
     }
 }
 
+/// #224: in the rename dialog, Escape in the name field clears it, and Escape in the then empty
+/// field is the frame's Back, which closes the dialog (`AppModel::go_back`, as from its buttons).
+/// A field of the page itself keeps Escape: empty, it never goes back.
+fn escape_clears_the_rename_field_then_leaves_the_dialog() {
+    use photon::model::account::{PASSWORD_CURRENT, RENAME_CANCEL, RENAME_FIELD};
+    let mut rig = rig(account_rename_screen_with_draft("Old"));
+    let field = rig.button(RENAME_FIELD);
+    rig.focus(&field);
+    rig.press("escape");
+    assert_eq!(
+        *rig.counts.account_field_edits.borrow(),
+        [(RENAME_FIELD.to_owned(), String::new())],
+        "the first Escape clears the field"
+    );
+    assert_eq!(rig.counts.go_back.get(), 0, "and keeps the dialog open");
+
+    rig.show(account_rename_screen_with_draft(""));
+    assert!(rig.focused(&field), "the cleared field keeps focus");
+    rig.press("escape");
+    assert_eq!(
+        rig.counts.go_back.get(),
+        1,
+        "Escape in the empty field leaves the dialog"
+    );
+    assert_eq!(
+        rig.counts.account_field_edits.borrow().len(),
+        1,
+        "with nothing left to clear"
+    );
+    let cancel = rig.button(RENAME_CANCEL);
+    rig.focus(&cancel);
+    rig.press("escape");
+    assert_eq!(
+        rig.counts.go_back.get(),
+        2,
+        "the same way as Escape on Cancel"
+    );
+
+    let mut rig = self::rig(account_password_screen());
+    let current = rig.button(PASSWORD_CURRENT);
+    rig.focus(&current);
+    rig.press("escape");
+    assert_eq!(
+        rig.counts.go_back.get(),
+        0,
+        "Escape in an empty field of the page never goes back"
+    );
+}
+
 /// Pin 4 (#181): the sequence of focused element ids walked by Tab matches the on-screen
 /// top-to-bottom, left-to-right visual order read from `photon::theme::placed(id)`.
 fn account_field_tab_order_matches_visual_order() {
@@ -1189,6 +1253,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "account_single_field_rename_dialog_never_traps_tab",
         account_single_field_rename_dialog_never_traps_tab,
+    ),
+    (
+        "escape_clears_the_rename_field_then_leaves_the_dialog",
+        escape_clears_the_rename_field_then_leaves_the_dialog,
     ),
     (
         "account_field_tab_order_matches_visual_order",

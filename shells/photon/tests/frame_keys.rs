@@ -1422,6 +1422,12 @@ fn search_queries_flow_into_library_and_palette_filters() {
         restored_count, all_count,
         "clearing LIBRARY_SEARCH restores all library items"
     );
+    press(&mut cx, "escape");
+    assert_eq!(
+        cx.update(|app| view.read(app).model.route()),
+        Route::Search,
+        "Escape in an empty LIBRARY_SEARCH never leaves the page"
+    );
 
     // 2. Command palette (`PALETTE_SEARCH`): typing filters palette rows; Escape closes palette.
     cx.update(|app| {
