@@ -126,6 +126,7 @@ fi
 
 run "the media runtime is the release lock's" check_gstreamer_lock
 run "GStreamer lock self-test" bash "$REPO_ROOT/scripts/check/test-gstreamer-lock.sh"
+run "GStreamer installer self-test" bash "$REPO_ROOT/scripts/check/test-install-locked-gstreamer.sh"
 run "rustfmt" cargo_photon fmt --all -- --check
 run "clippy (default features)" cargo_photon clippy --locked --all-targets -- -D warnings
 run "clippy (snapshots)" cargo_photon clippy --locked --all-targets --features snapshots -- -D warnings
@@ -269,6 +270,7 @@ check_shell_scripts() {
         scripts/check/check-photon-macos.sh scripts/check/check-photon-portable.sh \
         scripts/build/install-locked-gstreamer.sh \
         scripts/check/test-gstreamer-lock.sh scripts/lib/gstreamer-lock.sh \
+        scripts/check/test-install-locked-gstreamer.sh \
         scripts/lib/macos-media-probe.sh scripts/lib/macos-url-scheme.sh \
         scripts/dev/photon-snapshots-regen.sh)
 }

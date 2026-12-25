@@ -507,7 +507,8 @@ should keep closing it. F11 goes to the game while captured, as ⌃⌘F does tod
 
 Needs Homebrew GStreamer (`pkg-config` finds `/opt/homebrew`) at the release lock's version, 1.28.10
 (`docs/licenses/gstreamer-macos-release-lock.json`). `scripts/build/install-locked-gstreamer.sh`
-installs that runtime. Another 1.28.x builds, but the gate refuses it.
+lists what differs, and with `--yes` installs that runtime; it says first what that leaves behind in
+Homebrew and how to go back. Another 1.28.x builds, but the gate refuses it.
 
 ```sh
 cd shells/photon

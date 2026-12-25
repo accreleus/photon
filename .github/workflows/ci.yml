@@ -162,6 +162,8 @@ jobs:
         run: scripts/release/test-gstreamer-compliance.sh
       - name: GStreamer lock self-test
         run: scripts/check/test-gstreamer-lock.sh
+      - name: GStreamer installer self-test
+        run: scripts/check/test-install-locked-gstreamer.sh
 
   # BLD-02: neither macOS media feature was ever built, clippy'd, or tested by CI on a PR --
   # `lint-test` above runs default-features-only on ubuntu-latest, and `macos-shell` never
