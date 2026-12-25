@@ -585,9 +585,9 @@ packaging/flatpak/photon-flatpak.sh size      # installed size, with and without
 It bundles its own GStreamer and libnice (`docs/licenses/gstreamer-linux.md`) and does not use the
 runtime's. `photon-portable.yml` builds it on a hosted runner with the `flatpak` input.
 
-The preflight lists the sandbox's VA decoders with their render nodes, and any NVIDIA ones, which
-the Wayland video surface never uses (nvcodec cannot export dmabufs; core picks the VA decoder on
-the compositor's GPU). A release Flatpak has no `PHOTON_DEV_*` hooks, no automation and no fake
+The preflight lists the sandbox's VA decoders with their render nodes. The package has no NVIDIA
+decoder: the Wayland video surface cannot use one (nvcodec cannot export dmabufs; core picks the VA
+decoder on the compositor's GPU). A release Flatpak has no `PHOTON_DEV_*` hooks, no automation and no fake
 engine. The manifest's `finish-args` say why each permission is there;
 `docs/research/linux-packaging-spike.md` has what was verified.
 
