@@ -18924,7 +18924,9 @@ mod stall_clocks {
         rig.media.emit([DROPPED]);
         let mut now = at + BEAT_MS;
         beat(&mut rig, now, Feed::Heard);
+        let limit = now + 60_000;
         while attempts(&rig) < 7 {
+            assert!(now < limit, "the refused mints were not retried");
             run_refused(&mut rig, &armed, now, now + BEAT_MS, Feed::Heard);
             now += BEAT_MS;
         }
@@ -18957,7 +18959,9 @@ mod stall_clocks {
         rig.media.emit([DROPPED]);
         let mut now = at + BEAT_MS;
         beat(&mut rig, now, Feed::Heard);
+        let limit = now + 60_000;
         while attempts(&rig) < 8 {
+            assert!(now < limit, "the refused mints were not retried");
             run_refused(&mut rig, &armed, now, now + BEAT_MS, Feed::Heard);
             now += BEAT_MS;
         }
@@ -19204,7 +19208,9 @@ mod stall_clocks {
         let exhausted = gstreamer_exhausts(&mut rig, at + BEAT_MS);
         let mut now = exhausted;
         let before = mints(&rig);
+        let limit = now + 60_000;
         while mints(&rig) < before + 5 {
+            assert!(now < limit, "the exhaustion started no rebuild");
             run_refused(&mut rig, &armed, now, now + BEAT_MS, Feed::Silent);
             now += BEAT_MS;
         }
