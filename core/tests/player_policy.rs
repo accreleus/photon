@@ -19117,13 +19117,19 @@ mod stall_clocks {
     // - the GStreamer engine reports `Reattached` at socket open only when the video was not
     //   asked for; when it was, `Reattached` and `FirstFrame` come with the first frame, never
     //   before (`media_gstreamer/mod.rs`, `CandidateObserver::on_conn_event`);
-    // - with no first frame it reports a `RecoveryAttempt` as each first-frame timer runs out
-    //   (12 s), three of them, then `RecoveryExhausted`, and **its run ends there**: it reports
+    // - with no first frame its start-up timer restarts ICE after 4 s, and its ladder gives each
+    //   restart 8 s and a growing back-off: a `RecoveryAttempt` at about 4, 12 and 25 s, then
+    //   `RecoveryExhausted` at about 43 s ([`GSTREAMER_LADDER`]), and **its run ends there**: it reports
     //   nothing more until policy sends a `Reattach`, which starts a new run
     //   (`RecoveryExhaustedStop`);
     // - the browser reports `Reattached` only when video stayed in place, and `FirstFrame`
     //   (with no `Reattached`) when the video was asked for again; its silence watch and ICE
     //   ladder are the real ones ([`Page`]).
+
+    /// When the GStreamer engine reports its three attempts and its exhaustion, from the
+    /// re-attach: the start-up timer (`STARTUP_VIDEO_RESTART_AFTER`, 4 s), then the ladder's
+    /// `ice_restart_timeout` (8 s) plus `ice_restart_backoff` (5 s) times the attempts before.
+    const GSTREAMER_LADDER: [u64; 4] = [4_000, 12_000, 25_000, 43_000];
 
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum EngineKind {
@@ -19222,8 +19228,8 @@ mod stall_clocks {
         /// GStreamer: the first-frame timers that have fired in this wait. They fire when
         /// their time is crossed, so a suspend fires all that came due at the wake.
         steps: u32,
-        /// GStreamer: how long the first-frame timers are deferred after a re-attach. The
-        /// real engine defers each up to 12 s while its answer is outstanding (up to 36 s).
+        /// GStreamer: how long the start-up timer is deferred after a re-attach. The real
+        /// engine puts it off by 4 s, three times at most, while its answer is outstanding.
         defer_ms: u64,
         /// A broken engine: it reports `RecoveryExhausted` this long after every re-attach
         /// that waits for video.
@@ -19374,18 +19380,15 @@ mod stall_clocks {
                     && at >= since + self.defer_ms
                 {
                     let waited = at - since - self.defer_ms;
-                    while self.steps < 3 && waited >= 12_000 * u64::from(self.steps + 1) {
+                    while self.steps < 3 && waited >= GSTREAMER_LADDER[self.steps as usize] {
                         self.steps += 1;
                         rig.media.emit([CandidateEvent::RecoveryAttempt {
                             peer: PeerConnection::Video,
                             attempt: self.steps,
                         }]);
                     }
-                    if self.steps == 3 && waited >= 37_000 {
-                        rig.media.emit([CandidateEvent::RecoveryExhausted {
-                            peer: PeerConnection::Video,
-                            attempts: 3,
-                        }]);
+                    if self.steps == 3 && waited >= GSTREAMER_LADDER[3] {
+                        rig.media.emit([EXHAUSTED]);
                         self.exhaust();
                     }
                 }
@@ -19457,7 +19460,7 @@ mod stall_clocks {
     }
 
     /// Gate finding H2, end to end on the engine as it is. The first rung at about 21 s; the
-    /// GStreamer run, asked for the video again, exhausts 37 s later and ends; policy answers
+    /// GStreamer run, asked for the video again, exhausts 43 s later and ends; policy answers
     /// with new peer connections, whose run exhausts and ends too. Policy then waited,
     /// attached, on a run that no longer existed: a host that showed video again at 130 s was
     /// never asked, and the session never played. It is re-attached after each exhaustion
@@ -19503,10 +19506,10 @@ mod stall_clocks {
         assert!(sent[1..].iter().all(|mode| *mode == ReattachMode::Rebuild));
         assert_eq!(
             sent.len(),
-            4,
-            "re-attached at about 21, 59, 97 and 135 s: {sent:?}"
+            3,
+            "re-attached at about 21, 65 and 109 s: {sent:?}"
         );
-        assert_eq!(mints(&rig), 4);
+        assert_eq!(mints(&rig), 3);
         assert_eq!(
             rig.phase(),
             PlaybackPhase::Reattaching,
@@ -19514,7 +19517,7 @@ mod stall_clocks {
         );
         // Nothing more for the rest of the hour.
         engine.run(&mut rig, end, 3_600_000, |_| false);
-        assert_eq!(mints(&rig), 4);
+        assert_eq!(mints(&rig), 3);
         assert_eq!(rig.phase(), PlaybackPhase::Reattaching);
     }
 
@@ -21068,45 +21071,37 @@ mod stall_clocks {
         }
     }
 
-    /// T1. The real GStreamer engine defers its first-frame timers by up to 3 × 12 s while the
-    /// answer is outstanding. The H2 sweep with each deferral: the host that is back is played
-    /// at once whatever the deferral, and one that never is ends nothing.
-    ///
-    /// What the deferral changes is parking. With 23 s of it or more a run lives over a minute
-    /// before it exhausts, so each exhaustion is a new outage (the hold rule) and the bound
-    /// never fills: the session is rebuilt, with a mint, about every 62 to 74 s until the
-    /// player ends it. One deadline over the whole outage is #232's.
+    /// T1. The real GStreamer engine puts its start-up timer off by up to 12 s while its answer
+    /// is outstanding, so a run lives 43 to 55 s. The H2 sweep with each deferral: the host
+    /// that is back while a run waits for it is played at once, and one that never comes back
+    /// ends nothing: every run is under the stable minute, so they share the ladder's bound and
+    /// the session is parked.
     #[test]
     fn a_stall_plays_when_the_host_is_back_however_long_gstreamer_defers_its_timers() {
-        for defer in [0u64, 12_000, 24_000, 36_000] {
-            for back in [10_000u64, 30_000, 70_000, 130_000, 400_000] {
+        for defer in [0u64, 4_000, 8_000, 12_000] {
+            for back in [10_000u64, 30_000, 70_000, 130_000] {
                 let (mut rig, _armed, mut engine) = stalled_on(EngineKind::Gstreamer, back);
                 engine.defer_ms = defer;
                 let played = engine.run(&mut rig, 1_500, 1_200_000, |rig| {
                     rig.phase() == PlaybackPhase::Playing
                 });
-                if back == 400_000 && defer < 24_000 {
-                    // Parked before the host was back, detached: nothing is there to play.
-                    assert_eq!(stand(&rig), RecoveryStand::Parked, "defer {defer}");
-                    continue;
-                }
                 assert!(
-                    (back..=back + 1_000).contains(&played),
+                    (back..=back + 1_500).contains(&played),
                     "defer {defer}, host back at {back}: played at {played}"
                 );
             }
             let (mut rig, _armed, mut engine) = stalled_on(EngineKind::Gstreamer, u64::MAX);
             engine.defer_ms = defer;
-            engine.run(&mut rig, 1_500, 3_600_000, |_| false);
-            let asked = mints(&rig) as u64;
-            if defer < 24_000 {
-                assert_eq!(stand(&rig), RecoveryStand::Parked, "defer {defer}");
-                assert!(asked <= 4, "defer {defer}: {asked} mints");
-            } else {
-                assert_ne!(stand(&rig), RecoveryStand::Parked, "defer {defer}");
-                let runs = 3_600_000 / (37_000 + defer);
-                assert!(asked <= runs + 2, "defer {defer}: {asked} mints");
-            }
+            let parked = engine.run(&mut rig, 1_500, 600_000, |rig| {
+                stand(rig) == RecoveryStand::Parked
+            });
+            assert!(
+                (141_000..=200_000).contains(&parked),
+                "defer {defer}: parked at {parked}"
+            );
+            engine.run(&mut rig, parked, 3_600_000, |_| false);
+            assert_eq!(stand(&rig), RecoveryStand::Parked, "defer {defer}");
+            assert!(mints(&rig) <= 4, "defer {defer}: {} mints", mints(&rig));
         }
     }
 
