@@ -4466,8 +4466,29 @@ impl Player {
     }
 
     fn sign_out(&mut self) {
-        if self.has_live_session() {
+        // A stream that is running is not ended by a sign-out. A session that is already ending
+        // is another matter: the person stopped it and its release is still being retried, or
+        // the host ended it and the release waits for the reason. Nothing plays, and Sign out
+        // was pressed: the sign-out is carried out, as it is where no session is open.
+        let ending = self
+            .state
+            .session
+            .as_ref()
+            .is_some_and(|session| session.phase == PlaybackPhase::Stopping);
+        if self.has_live_session() && !ending {
             return self.invalid("stop the active stream before signing out");
+        }
+        if ending {
+            // Finished here as far as it can be: no more waiting for the host's reason (as after
+            // the person's own stop), the engine down if a heartbeat had not got to it yet, and
+            // the release owed until it has been sent, whether or not an attempt has failed
+            // already. It is spent below, once, with the token that is about to be revoked.
+            self.end_reason_wait = None;
+            self.shutdown_media();
+            if !self.stop_sent {
+                self.server_cleanup_pending = true;
+            }
+            self.cancel.reset();
         }
         // A session that has gone terminal can still owe the server a `DELETE`: the release is
         // retried on the heartbeat, and until it is acknowledged the session holds an encode
