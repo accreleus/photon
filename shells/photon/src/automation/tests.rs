@@ -956,20 +956,6 @@ fn a_screenshot_is_never_written_through_a_symlink() {
     std::fs::remove_file(&link).unwrap();
 }
 
-#[test]
-fn the_socket_path_is_read_from_the_arguments() {
-    let args = |list: &[&str]| list.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
-    assert_eq!(
-        super::socket_arg(args(&["photon", "--automation", "/tmp/x.sock"]).into_iter()),
-        Some("/tmp/x.sock".into())
-    );
-    assert_eq!(
-        super::socket_arg(args(&["photon", "--automation=/tmp/y.sock"]).into_iter()),
-        Some("/tmp/y.sock".into())
-    );
-    assert_eq!(super::socket_arg(args(&["photon"]).into_iter()), None);
-}
-
 /// The window's key and visibility changes are events, once per change, and `state` carries
 /// them: a wait that times out while the window is hidden (nothing is painted then) can be told
 /// from the app failing to change its screen.

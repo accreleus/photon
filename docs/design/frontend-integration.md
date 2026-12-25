@@ -64,7 +64,8 @@ Any web page or program can open a link, so a link may do only what a click on a
 
 The message is a toast on the signed-in pages, a line on the screens before them, and a timed
 banner over a playing stream; under the launch loader it waits until the loader goes. A bad command
-line prints to standard error and exits with code 2 without opening a window.
+line, one with an argument that is not text included, prints to standard error and exits with code 2
+without opening a window; the message never repeats an argument.
 
 ## Photon already running
 
@@ -84,9 +85,9 @@ Otherwise it starts normally and holds the request. Limits:
   `scripts/build/photon-macos-app.sh` takes it out of a dev bundle, so that one cannot compete with
   the installed Photon for links. GPUI's `on_open_urls` receives the links; it is set before the
   app runs, because a link that starts Photon arrives during start-up.
-- **Linux and Windows:** later. Parsing, holding and refusing are portable. Linux still needs the
-  arguments read in its `main`, a `.desktop` file with `x-scheme-handler/photon`, and its own
-  hand-over to a running Photon.
+- **Linux and Windows:** later. Parsing, holding and refusing are portable. The Linux binary reads
+  the same arguments and logs that `--launch` is ignored; it still needs a `.desktop` file with
+  `x-scheme-handler/photon`, and its own hand-over to a running Photon.
 
 ## Export
 
