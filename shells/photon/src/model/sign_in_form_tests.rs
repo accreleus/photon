@@ -763,9 +763,41 @@ fn removing_a_server_is_told_as_the_sign_out_it_is() {
     rig.model.ask_remove(a);
     assert!(told.borrow().is_empty(), "asked, not confirmed");
     rig.model.confirm_remove();
-    assert_eq!(told.borrow().len(), 1, "at the confirm: {:?}", told.borrow());
-    assert!(told.borrow()[0].contains("a.example"), "{:?}", told.borrow());
+    assert_eq!(
+        told.borrow().len(),
+        1,
+        "at the confirm: {:?}",
+        told.borrow()
+    );
+    assert!(
+        told.borrow()[0].contains("a.example"),
+        "{:?}",
+        told.borrow()
+    );
     // Nothing more once storage has done it.
     rig.local();
     assert_eq!(told.borrow().len(), 1);
+}
+
+/// After a sign-out the form offers the address that was signed in. A shell whose form is
+/// one sign-in's own says otherwise ([`AppModel::forget_email_at_sign_out`]): there
+/// the form is empty, the address that was typed for that sign-in included.
+#[test]
+fn the_form_is_empty_after_a_sign_out_where_the_shell_says_so() {
+    let (_store, mut rig) = submitted(Attempt::SignedIn);
+    rig.runtime(0).sign_in_state();
+    rig.model.tick();
+    rig.model.sign_out();
+    assert_eq!(rig.model.fields.email, "alex@example.com");
+
+    let (_store, mut rig) = submitted(Attempt::SignedIn);
+    rig.model.forget_email_at_sign_out();
+    rig.runtime(0).sign_in_state();
+    rig.model.tick();
+    assert_eq!(
+        rig.model.fields.email, "alex@example.com",
+        "while signed in"
+    );
+    rig.model.sign_out();
+    assert_eq!(rig.model.fields.email, "");
 }

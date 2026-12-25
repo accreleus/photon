@@ -144,7 +144,7 @@ impl Followed {
 
 #[cfg(test)]
 mod tests {
-    use super::{Followed, Seen, Told, token_refused};
+    use super::{token_refused, Followed, Seen, Told};
 
     const ONE: &str = "made-up-account-1";
     const TWO: &str = "made-up-account-2";

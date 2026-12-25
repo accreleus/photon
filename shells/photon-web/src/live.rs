@@ -159,6 +159,9 @@ impl LiveView {
         let mut model = AppModel::new(platform, Ok(storage));
         let wake = photon::wake::Wake::default();
         model.set_wake(wake.clone());
+        // A page's sign-in form is one sign-in's own: after a sign-out it starts empty, the
+        // address included.
+        model.forget_email_at_sign_out();
         // The address names the page to open on; it never launches anything.
         let here = page::entry();
         let address = AddressBar::new(&here.address, here.state.as_deref());

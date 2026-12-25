@@ -15621,7 +15621,10 @@ mod typed_lifecycle {
         assert_eq!(engine_stops(&rig), 1);
         assert_eq!(rig.control.lock().unwrap().sign_outs, 1);
         assert_eq!(rig.control.lock().unwrap().stops.len(), 1, "one DELETE");
-        let message = state.problem.map(|problem| problem.message).unwrap_or_default();
+        let message = state
+            .problem
+            .map(|problem| problem.message)
+            .unwrap_or_default();
         assert!(
             !message.contains("may still hold") && !message.contains("attempts"),
             "a gated release is no leak report: {message}"
@@ -15630,7 +15633,11 @@ mod typed_lifecycle {
         for now in (2_500..=6_000).step_by(500) {
             rig.tick(now);
         }
-        assert_eq!(rig.control.lock().unwrap().stops.len(), 1, "no second DELETE");
+        assert_eq!(
+            rig.control.lock().unwrap().stops.len(),
+            1,
+            "no second DELETE"
+        );
     }
 
     fn diagnostics_logs_contain(rig: &mut Rig, needle: &str) -> bool {

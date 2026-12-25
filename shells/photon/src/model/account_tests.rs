@@ -989,7 +989,10 @@ fn the_password_form_ends_when_what_shows_it_goes_away() {
     let ends = rig.model.form_ends();
     rig.model.end_forms();
     assert_eq!(password_drafts(&rig), ["", "", ""]);
-    assert!(!rig.model.keyboard_open(), "the keyboard goes with the form");
+    assert!(
+        !rig.model.keyboard_open(),
+        "the keyboard goes with the form"
+    );
     assert!(rig.model.form_ends() > ends, "the fields' own edits end");
 }
 
