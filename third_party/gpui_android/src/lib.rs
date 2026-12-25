@@ -20,6 +20,8 @@ mod accessibility;
 #[cfg(target_os = "android")]
 pub mod android;
 #[cfg(any(target_os = "android", test))]
+mod font_weight;
+#[cfg(any(target_os = "android", test))]
 pub mod lifecycle;
 
 #[cfg(target_os = "android")]
