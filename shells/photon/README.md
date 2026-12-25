@@ -2449,7 +2449,9 @@ shortcuts, arrows, Return and Tab), `tests/touch.rs`
 (taps on the phone's form with the keyboard up and down), `tests/library_launch.rs` (Launch drawn
 and focused only when the build can play), `tests/list_scroll.rs` (a list that outgrows its room
 scrolls and follows the selection), `tests/stats_depth.rs` (the connection
-line of the detailed statistics takes no room of its own and is never cut, at every text size), `tests/capture.rs`, `tests/overlay_press.rs` (a press on
+line of the detailed statistics on a top or bottom dock, at every text size: in a 1120 x 700 window it
+takes no room of its own and needs no scrolling; there, in narrow windows, on a pad and on a phone with
+side insets it ends inside the HUD's width), `tests/capture.rs`, `tests/overlay_press.rs` (a press on
 a floating layer never reaches the page behind it), `tests/element_ids.rs` (the
 element ids drawn are the ids `elements()` lists) and `tests/a11y_tree.rs` (VoiceOver evidence, below).
 

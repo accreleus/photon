@@ -211,7 +211,7 @@ fn docked(hud: &HudView, room: &super::SessionRoom, ui: &Ui, cx: &mut App) -> An
     let bar = bar
         .flex_none()
         .when(open && dock.horizontal(), |bar| bar.w_full());
-    let shelf = open.then(|| shelf(hud, room.frame.grow, ui, cx));
+    let shelf = open.then(|| shelf(hud, laid_width(hud, room, ui), room.frame.grow, ui, cx));
     // One surface: the bar and the shelf share the glass, the radius only on the inward corners
     // (`REST_RADIUS`), none open on the docked edge.
     let r = len(m::RADIUS);
@@ -990,6 +990,18 @@ fn action(hud: &HudView, id: &str, ui: &Ui, cx: &mut App) -> (AnyElement, &'stat
     (button, tip)
 }
 
+/// How wide the box is that a top or bottom HUD spans, window points: the region less the safe area
+/// at its sides. A pane's width (a screen folded upright, or the pad's when split) is inside the
+/// safe area already.
+fn laid_width(hud: &HudView, room: &super::SessionRoom, ui: &Ui) -> Option<gpui::Pixels> {
+    let region = px(hud.region_w? as f32);
+    if room.hud_span.is_some() || hud.below {
+        return Some(region);
+    }
+    let safe = super::overlay_safe(ui.form, ui.chrome.safe_area);
+    Some(region - safe.left - safe.right)
+}
+
 /// The shelf: one section at a time (`Shelf.tsx`), as deep as its content on a top or bottom dock
 /// (council round 2: a fixed depth cut the Display help, the menu's layout row and the stats
 /// verdict), at most its share of the region (`room::hud_depth_fit`); the content is measured as
@@ -997,13 +1009,19 @@ fn action(hud: &HudView, id: &str, ui: &Ui, cx: &mut App) -> (AnyElement, &'stat
 /// a short note on the leading side, its controls beside them; on a side dock they stack. The
 /// shelf sits straight on the HUD's glass (no inner panel: with the picture out from under the
 /// HUD, a second tint only darkened it); content that does not fit scrolls. `grow` fades it in as
-/// the picture makes room for it.
-fn shelf(hud: &HudView, grow: f32, ui: &Ui, cx: &mut App) -> gpui::Div {
+/// the picture makes room for it; `width` is [`laid_width`].
+fn shelf(
+    hud: &HudView,
+    width: Option<gpui::Pixels>,
+    grow: f32,
+    ui: &Ui,
+    cx: &mut App,
+) -> gpui::Div {
     let dock = hud.dock();
     let content = match hud.tab {
         Some(HudTab::Games) => games(hud, ui, cx),
         Some(HudTab::Input) => input(hud, ui, cx),
-        Some(HudTab::Stats) => stats(hud, ui, cx),
+        Some(HudTab::Stats) => stats(hud, width, ui, cx),
         Some(HudTab::Display) => display(hud, ui, cx),
         None => div(),
     };
@@ -1542,7 +1560,8 @@ fn switch_row(
 
 /// Stats (`StatsPane`): Simple (four cards and the plain verdict) or Detailed (every reading, in
 /// columns, and the server's verdict beside them). The lead holds the Simple/Detailed choice.
-fn stats(hud: &HudView, ui: &Ui, cx: &mut App) -> gpui::Div {
+/// `width`: [`laid_width`].
+fn stats(hud: &HudView, width: Option<gpui::Pixels>, ui: &Ui, cx: &mut App) -> gpui::Div {
     let dock = hud.dock();
     let segments = super::kit::segmented(
         &[
@@ -1639,24 +1658,28 @@ fn stats(hud: &HudView, ui: &Ui, cx: &mut App) -> gpui::Div {
             readings = readings.child(rows(chunk).flex_none());
         }
         // How the session reaches its host, under the readings and over their whole width: beside
-        // the verdict's explanation it made the shelf taller, and its end was cut (#356). In a region
+        // the verdict's explanation it made the shelf taller, and its end was cut (#356). On a HUD
         // too narrow for the readings, which run past its edge, the text wraps in what shows.
         let mut around = tokens::S4 + tokens::S4;
         if beside(hud) {
             around += m::SHELF_COL_W + tokens::S4;
         }
-        let shows = hud
-            .region_w
+        let shows = width
             .filter(|_| dock.horizontal())
-            .map(|width| (px(width as f32) - len(around)).max(px(0.0)));
+            .map(|width| (width - len(around)).max(px(0.0)));
         let connection = (!hud.connection.is_empty()).then(|| {
             let mut lines = div()
                 .flex()
                 .flex_wrap()
                 .gap_x(len(tokens::S5))
                 .when_some(shows, |lines, width| lines.max_w(width));
-            for line in &hud.connection {
-                lines = lines.child(note(line.clone()).min_w_0());
+            for text in &hud.connection {
+                let line = note(text.clone()).min_w_0();
+                #[cfg(any(feature = "automation", feature = "snapshots"))]
+                let line = line
+                    .relative()
+                    .child(theme::place_marker(&elements::hud_connection(text)));
+                lines = lines.child(line);
             }
             lines
         });
