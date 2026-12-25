@@ -1051,6 +1051,8 @@ fn pump(
                         // counter differenced between two stats.
                         WtEvent::Pong { rtt, .. } => {
                             ctx.telemetry.metric(MetricName::InputRttMs, MeasurementSource::CandidateInternal, rtt.as_secs_f64() * 1000.0);
+                            // A reply on the control stream: the session's transport was heard.
+                            ctx.telemetry.metric(MetricName::VideoPeerHeard, MeasurementSource::CandidateInternal, 1.0);
                         }
                         WtEvent::Stats(stats) => {
                             let now = Instant::now();

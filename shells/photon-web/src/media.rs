@@ -21,7 +21,7 @@ use quasar_client_core::media_candidate::{
     CandidateOutput, CandidateRuntime, FailureKind, MeasurementClock, MeasurementSource,
     MediaCandidate, MetricName, MetricSample, PeerConnection, ReattachMode, SdpRole, TrackKind,
 };
-use quasar_client_core::media_silence::StallRecovery;
+use quasar_client_core::media_silence::{media_count_advanced, StallRecovery};
 use quasar_client_core::player::{IceServerConfig, SignalingCoordinates};
 use quasar_client_core::sync::Mutex;
 use quasar_client_core::timing::{Duration, Instant};
@@ -369,6 +369,9 @@ pub struct BrowserCandidate {
     stall: StallRecovery,
     /// The page's last word on whether the picture is watched.
     watched: bool,
+    /// The page's last cumulative media count for the video peer, for the `VideoPeerHeard`
+    /// sample policy's `Playing` stall watchdog reads.
+    media_count: Option<u64>,
 }
 
 impl BrowserCandidate {
@@ -589,6 +592,7 @@ impl MediaCandidate for BrowserCandidate {
         };
         let now = Instant::now();
         let mut events = Vec::with_capacity(raw_events.len());
+        let mut heard = false;
         for raw in raw_events {
             match raw {
                 BridgeEvent::Candidate(event) => {
@@ -648,6 +652,10 @@ impl MediaCandidate for BrowserCandidate {
                 }
                 BridgeEvent::Media { count, watched } => {
                     self.watched = watched;
+                    // The same count, reported to policy: RTP, the host's RTCP sender reports
+                    // and input replies. Hidden or not: the count moves either way.
+                    heard |= media_count_advanced(self.media_count, count);
+                    self.media_count = Some(count);
                     let actions = self.stall.media(&mut self.ladder, count, now);
                     self.apply_ladder_actions(actions, &mut events);
                 }
@@ -664,7 +672,7 @@ impl MediaCandidate for BrowserCandidate {
             self.apply_ladder_actions(actions, &mut events);
         }
         let at = self.clock.as_ref().map_or(0, |clock| clock.now_ns());
-        let metrics = raw_metrics
+        let mut metrics: Vec<MetricSample> = raw_metrics
             .into_iter()
             .map(|(_, name, value, arrived, before)| {
                 let age = now.saturating_duration_since(arrived) + before;
@@ -676,6 +684,14 @@ impl MediaCandidate for BrowserCandidate {
                 }
             })
             .collect();
+        if heard {
+            metrics.push(MetricSample {
+                name: MetricName::VideoPeerHeard,
+                source: MeasurementSource::CandidateInternal,
+                observed_at_ns: at,
+                value: 1.0,
+            });
+        }
         CandidateOutput { events, metrics }
     }
 }

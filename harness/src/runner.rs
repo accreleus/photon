@@ -1529,6 +1529,8 @@ fn allowed_sources(name: MetricName) -> &'static [MeasurementSource] {
         MetricName::InputRttMs => &[CandidateInternal],
         // The clock estimate rides the same pongs, so it has the same author.
         MetricName::ClockOffsetMs | MetricName::ClockOffsetUncertaintyMs => &[CandidateInternal],
+        // The engine's own count of what the video peer receives.
+        MetricName::VideoPeerHeard => &[CandidateInternal],
         MetricName::CpuPercent | MetricName::GpuPercent => &[HostTelemetry],
         // Glass-to-glass is now an in-band measurement: the sender's always-on `abs-capture-time`
         // RTP header extension read against `CAMetalDrawable.presentedTime`. That is a real

@@ -309,3 +309,24 @@ fn a_smaller_count_is_a_new_baseline_not_media() {
         "six seconds from the last increase: {stalled:?}"
     );
 }
+
+/// The rule a candidate's `MetricName::VideoPeerHeard` sample follows, shared with the watch:
+/// only an increase of the count is media.
+#[test]
+fn a_media_count_is_heard_only_when_it_increases() {
+    assert!(!media_count_advanced(None, 0), "no media yet");
+    assert!(
+        media_count_advanced(None, 3),
+        "the first reading above zero"
+    );
+    assert!(media_count_advanced(Some(3), 4));
+    assert!(
+        !media_count_advanced(Some(4), 4),
+        "a static count is silence"
+    );
+    assert!(
+        !media_count_advanced(Some(4), 1),
+        "a smaller count is a new counter (a rebuilt peer connection), a baseline"
+    );
+    assert!(media_count_advanced(Some(1), 2));
+}

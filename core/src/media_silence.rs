@@ -36,6 +36,19 @@ pub const MEDIA_STALL_AFTER: Duration = Duration::from_secs(6);
 /// native engine's `HOST_ICE_LOST_AFTER` (25 s), a little under the host's measured 29 s.
 pub const HOST_ICE_LOST_AFTER: Duration = Duration::from_secs(25);
 
+/// Whether a cumulative media count moved since the reading `before` it. Only an increase is
+/// media. A smaller count is a new counter (a rebuilt peer connection, or a report that went
+/// away): a new baseline, not media.
+///
+/// One rule for the watch below and for the `MetricName::VideoPeerHeard` sample a candidate
+/// reports to policy from the same count.
+pub fn media_count_advanced(before: Option<u64>, count: u64) -> bool {
+    match before {
+        Some(before) => count > before,
+        None => count > 0,
+    }
+}
+
 /// What the watch reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SilenceSignal {
@@ -131,12 +144,7 @@ impl MediaSilenceWatch {
     /// The page's cumulative media count (RTP packets on the video peer, the host's RTCP sender
     /// reports and input-channel replies).
     pub fn observe(&mut self, count: u64, now: Instant) -> Option<SilenceSignal> {
-        // Only an increase is media. A smaller count is a new counter (a rebuilt peer
-        // connection, or a report that went away): a new baseline, not media.
-        let advanced = match self.count {
-            Some(before) => count > before,
-            None => count > 0,
-        };
+        let advanced = media_count_advanced(self.count, count);
         self.count = Some(count);
         if !advanced || self.last_media.is_none() {
             return None;
