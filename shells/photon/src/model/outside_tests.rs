@@ -454,39 +454,77 @@ fn an_old_session_published_again_does_not_let_a_second_launch_go() {
     assert!(rig.model.loader_up());
 }
 
-/// The guard alone, for an old problem still on record: the same problem again is no answer, a
-/// new one is, and so is a session of a newer launch.
+/// A problem with `words`, as core's launch refusals have.
+fn problem(words: &str) -> quasar_client_core::player::PlayerProblem {
+    quasar_client_core::player::PlayerProblem {
+        kind: quasar_client_core::player::ProblemKind::Control,
+        message: words.to_owned(),
+        retryable: true,
+        session_id: None,
+        retry_after_secs: None,
+        min_client_version: None,
+        latest_client_version: None,
+        launch_failure: None,
+        launch_refusal: None,
+        server_failure: None,
+        home_in_use_reason: None,
+    }
+}
+
+/// The same with no session on record, only a problem from before the launch: published again it
+/// answers nothing and ends no loader. Raised again, in the same words, it is the answer.
 #[test]
-fn only_something_newer_than_the_launch_answers_it() {
-    use quasar_client_core::player::{PlayerProblem, ProblemKind};
+fn an_old_problem_published_again_does_not_let_a_second_launch_go() {
     let store = Store::new();
     store.save(A, pinned(1));
-    let problem = |words: &str| {
-        Some(PlayerProblem {
-            kind: ProblemKind::Control,
-            message: words.to_owned(),
-            retryable: true,
-            session_id: None,
-            retry_after_secs: None,
-            min_client_version: None,
-            latest_client_version: None,
-            launch_failure: None,
-            launch_refusal: None,
-            server_failure: None,
-            home_in_use_reason: None,
-        })
+    let (mut rig, runtime) = ready(&store);
+    let old = PlayerState {
+        problem: Some(problem("sign in again")),
+        problems_raised: 1,
+        ..loaded()
     };
+    runtime.publish(old.clone());
+    rig.model.tick();
+    rig.model.open_link(&link(RALLY));
+    assert_eq!(launches(&runtime).len(), 1);
+    rig.model.tick();
+    for _ in 0..2 {
+        runtime.publish(old.clone());
+        rig.model.open_link(&link(2));
+        rig.model.tick();
+        rig.model.open_link(&link(2));
+        assert_eq!(launches(&runtime).len(), 1, "{:?}", launches(&runtime));
+        assert!(rig.model.launch_refused().is_some(), "Play is held too");
+        assert!(rig.model.loader_up());
+    }
+    runtime.publish(PlayerState {
+        problems_raised: 2,
+        ..old
+    });
+    rig.model.tick();
+    assert!(!rig.model.loader_up());
+    rig.model.open_link(&link(2));
+    assert_eq!(launches(&runtime).len(), 2, "the first was refused");
+}
+
+/// The guard alone, with the last launch's session and problem still on record.
+#[test]
+fn only_something_newer_than_the_launch_answers_it() {
+    let store = Store::new();
+    store.save(A, pinned(1));
     let mut old = with_session(session(3, 4, PlaybackPhase::Failed));
-    old.problem = problem("the old one");
-    let mut refused = old.clone();
-    refused.problem = problem("a new one");
+    old.problem = Some(problem("the old one"));
+    old.problems_raised = 1;
+    let mut again = old.clone();
+    again.problems_raised = 2;
+    let mut refused = again.clone();
+    refused.problem = Some(problem("a new one"));
+    let newer = with_session(session(RALLY, 5, PlaybackPhase::Stopped));
     for (answer, answers) in [
         (old.clone(), false),
+        (again, true),
         (refused, true),
-        (
-            with_session(session(RALLY, 5, PlaybackPhase::Stopped)),
-            true,
-        ),
+        (newer, true),
     ] {
         let (rig, runtime) = ready(&store);
         runtime.publish(old.clone());

@@ -168,13 +168,15 @@ pub fn pending_session(app_id: Uuid) -> ActiveSession {
 }
 
 /// Whether core has answered a launch of `app_id` pressed at publish `since` (when `stale` was
-/// the session on record) with its end: a terminal session of that launch, or a problem and no
-/// session. Read straight off the published state, so it holds before a refresh takes it in.
+/// the session on record, `problem_at_press` the problem, and `raised_at_press` the problems raised)
+/// with its end: a terminal session of that launch, or a problem newer than the press and no session
+/// of it. Read straight off the published state, so it holds before a refresh takes it in.
 pub fn launch_answered(
     app_id: Uuid,
     since: u64,
     stale: Option<&ActiveSession>,
     problem_at_press: Option<&PlayerProblem>,
+    raised_at_press: u64,
     state: &PlayerState,
     publishes: u64,
 ) -> bool {
@@ -187,10 +189,10 @@ pub fn launch_answered(
         Some(session)
             if stale.is_some_and(|stale| stale.progress.launch == session.progress.launch) =>
         {
-            state.problem.is_some() && state.problem.as_ref() != problem_at_press
+            state.problem_since(problem_at_press, raised_at_press)
         }
         Some(session) => session.app_id == app_id && session.phase.is_terminal(),
-        None => state.problem.is_some(),
+        None => state.problem_since(problem_at_press, raised_at_press),
     }
 }
 
@@ -316,9 +318,11 @@ pub struct FollowPress<O> {
     pub since: u64,
     /// The session the snapshot held at the press (an earlier launch's): never this launch's.
     pub stale: Option<ActiveSession>,
-    /// The player's problem at the press: a different one while the press's session is still the
-    /// stale one is core's answer (a resume refused before it built a session).
+    /// The player's problem at the press: a newer one while there is no newer session is core's
+    /// answer (a launch or resume refused before it built a session).
     pub problem_at_press: Option<PlayerProblem>,
+    /// How many problems had been raised at the press ([`PlayerState::problems_raised`]).
+    pub raised_at_press: u64,
     /// When the loader's clock started (the first frame that drew the press, else `now_ms`).
     pub started_ms: u64,
     /// Current monotonic time (ms) at absorption.
@@ -343,6 +347,7 @@ pub struct Follow<O> {
     since: u64,
     stale: Option<ActiveSession>,
     problem_at_press: Option<PlayerProblem>,
+    raised_at_press: u64,
     handoff_ms: u64,
     state: FollowState,
     view: Option<LoaderView>,
@@ -366,6 +371,7 @@ impl<O> Follow<O> {
             since: press.since,
             stale: press.stale,
             problem_at_press: press.problem_at_press,
+            raised_at_press: press.raised_at_press,
             handoff_ms: press.handoff_ms,
             state: FollowState::Pending,
             view,
@@ -392,6 +398,7 @@ impl<O> Follow<O> {
             since: publishes.saturating_sub(1),
             stale: None,
             problem_at_press: None,
+            raised_at_press: 0,
             handoff_ms,
             state: FollowState::Bound,
             view: None,
@@ -503,6 +510,7 @@ impl<O> Follow<O> {
             self.since,
             self.stale.as_ref(),
             self.problem_at_press.as_ref(),
+            self.raised_at_press,
             state,
             publishes,
         )
@@ -674,8 +682,9 @@ pub struct Press {
     pub choice: LaunchChoice,
     pub publishes: u64,
     pub stale: Option<ActiveSession>,
-    /// The player's problem at the press ([`launch_answered`]).
+    /// The player's problem at the press, and how many had been raised ([`launch_answered`]).
     pub problem_at_press: Option<PlayerProblem>,
+    pub raised_at_press: u64,
     /// When the model first drew this press's loader (monotonic ms): the loader built when the
     /// press is absorbed starts from the same moment, so its timeline does not restart.
     pub shown_ms: Cell<Option<u64>>,
@@ -692,6 +701,7 @@ impl Press {
             publishes,
             stale: state.session.clone(),
             problem_at_press: state.problem.clone(),
+            raised_at_press: state.problems_raised,
             shown_ms: Cell::new(None),
             resume: None,
         }
@@ -705,6 +715,7 @@ impl Press {
             publishes,
             stale: state.session.clone(),
             problem_at_press: state.problem.clone(),
+            raised_at_press: state.problems_raised,
             shown_ms: Cell::new(None),
             resume: Some(session_id),
         }
@@ -735,6 +746,7 @@ impl Press {
             self.publishes,
             self.stale.as_ref(),
             self.problem_at_press.as_ref(),
+            self.raised_at_press,
             state,
             publishes,
         );
@@ -761,6 +773,7 @@ impl Press {
             since: self.publishes,
             stale: self.stale,
             problem_at_press: self.problem_at_press,
+            raised_at_press: self.raised_at_press,
             started_ms: self.shown_ms.get().unwrap_or(now_ms),
             now_ms,
             seed,

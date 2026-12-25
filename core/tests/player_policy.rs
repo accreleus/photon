@@ -1811,6 +1811,29 @@ fn capabilities_before_sign_in_are_refused_rather_than_posted() {
     assert_eq!(rig.problem_kind(), Some(ProblemKind::InvalidAction));
 }
 
+/// A shell tells a refusal of this launch from the one still on record: the same words raised again
+/// count, a heartbeat in between does not.
+#[test]
+fn a_problem_raised_again_is_newer_and_one_still_on_record_is_not() {
+    let mut rig = Rig::new(FakeControl::new());
+    rig.launch();
+    let first = rig.player.state().clone();
+    let newer = |rig: &Rig| {
+        rig.player
+            .state()
+            .problem_since(first.problem.as_ref(), first.problems_raised)
+    };
+    assert!(first.problem_since(None, 0));
+    rig.tick(1_000);
+    assert_eq!(rig.player.state().problem, first.problem);
+    assert!(!newer(&rig));
+    rig.launch();
+    assert_eq!(rig.player.state().problem, first.problem, "the same words");
+    assert!(newer(&rig));
+    rig.player.dispatch(PlayerAction::DismissProblem);
+    assert!(!newer(&rig), "none on record");
+}
+
 #[test]
 fn library_ready_carries_the_load_wall_clock_for_staleness() {
     // NCR-10 (issue #62): the shell derives a "last refreshed Nm ago" badge from this, not from

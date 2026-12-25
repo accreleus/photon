@@ -187,6 +187,7 @@ fn launch_answered_handles_publish_gate_stale_sessions_terminal_sessions_and_pro
         5,
         Some(&stale),
         Some(&old_problem),
+        0,
         &state,
         5
     ));
@@ -195,19 +196,29 @@ fn launch_answered_handles_publish_gate_stale_sessions_terminal_sessions_and_pro
         5,
         Some(&stale),
         Some(&old_problem),
+        0,
         &state,
         4
     ));
 
     // Stale session still on record: only a *different* problem counts as an answer.
     state.problem = None;
-    assert!(!launch_answered(app(1), 5, Some(&stale), None, &state, 6));
+    assert!(!launch_answered(
+        app(1),
+        5,
+        Some(&stale),
+        None,
+        0,
+        &state,
+        6
+    ));
     state.problem = Some(old_problem.clone());
     assert!(!launch_answered(
         app(1),
         5,
         Some(&stale),
         Some(&old_problem),
+        0,
         &state,
         6
     ));
@@ -217,6 +228,7 @@ fn launch_answered_handles_publish_gate_stale_sessions_terminal_sessions_and_pro
         5,
         Some(&stale),
         Some(&old_problem),
+        0,
         &state,
         6
     ));
@@ -231,6 +243,7 @@ fn launch_answered_handles_publish_gate_stale_sessions_terminal_sessions_and_pro
         5,
         Some(&stale),
         Some(&old_problem),
+        0,
         &state,
         6
     ));
@@ -241,6 +254,7 @@ fn launch_answered_handles_publish_gate_stale_sessions_terminal_sessions_and_pro
         5,
         Some(&stale),
         Some(&old_problem),
+        0,
         &state,
         6
     ));
@@ -249,6 +263,7 @@ fn launch_answered_handles_publish_gate_stale_sessions_terminal_sessions_and_pro
         5,
         Some(&stale),
         Some(&old_problem),
+        0,
         &state,
         6
     ));
@@ -256,9 +271,29 @@ fn launch_answered_handles_publish_gate_stale_sessions_terminal_sessions_and_pro
     // No session published: a problem is the answer; no problem is not.
     state.session = None;
     state.problem = None;
-    assert!(!launch_answered(app(1), 5, None, None, &state, 6));
-    state.problem = Some(new_problem);
-    assert!(launch_answered(app(1), 5, None, None, &state, 6));
+    assert!(!launch_answered(app(1), 5, None, None, 0, &state, 6));
+    state.problem = Some(new_problem.clone());
+    assert!(launch_answered(app(1), 5, None, None, 0, &state, 6));
+
+    // One that was there at the press is none, published again; raised again, it is.
+    state.problems_raised = 2;
+    for session in [None, Some(stale.clone())] {
+        state.session = session;
+        for (raised_at_press, answered) in [(2, false), (1, true)] {
+            assert_eq!(
+                launch_answered(
+                    app(1),
+                    5,
+                    Some(&stale),
+                    Some(&new_problem),
+                    raised_at_press,
+                    &state,
+                    6
+                ),
+                answered
+            );
+        }
+    }
 }
 
 #[test]
@@ -424,6 +459,7 @@ fn press_follow<O>(
             since,
             stale,
             problem_at_press,
+            raised_at_press: 0,
             started_ms: 1_000,
             now_ms: 1_000,
             seed: 42,
@@ -592,6 +628,7 @@ fn follow_zero_handoff_ms_reaches_handoff_over_on_reveal() {
             since: 0,
             stale: None,
             problem_at_press: None,
+            raised_at_press: 0,
             started_ms: 100,
             now_ms: 100,
             seed: 1,
@@ -1115,6 +1152,7 @@ fn make_press(app_id: Uuid, since: u64, now_ms: u64, seed: u64) -> FollowPress<&
         since,
         stale: None,
         problem_at_press: None,
+        raised_at_press: 0,
         started_ms: now_ms,
         now_ms,
         seed,
