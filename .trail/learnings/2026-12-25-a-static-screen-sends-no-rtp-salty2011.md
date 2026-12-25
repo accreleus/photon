@@ -21,18 +21,23 @@ touches:
 ---
 
 ## Decided
-- `core/src/player/stall_watch.rs` holds the two post-first-frame clocks: `Playing` with the video peer unheard for 20 s returns to `Reconnecting` owing a frame; a played session waiting for a frame for 20 s (attached, no video recovery in flight) gets a full drop, then a rebuild, and nothing after that. Neither clock ever ends a session.
-- The `Playing` clock reads a new engine metric, `MetricName::VideoPeerHeard`, emitted where each engine's own stall watch counts media: `MediaHeard::observe` (GStreamer: RTP or input pongs, reported only once a pong has been seen, since a host that answers no ping is silent on a static screen), the browser candidate's `media` count (RTP, RTCP sender reports, pongs), the WebTransport pong. It is off until the engine has reported the metric once.
-- The frame debt (`video_owes_frame`) is set wherever the picture is not back when video stops, and an in-place `Reattached` or `Recovered` that cannot count the video as kept leaves the attachment `media_ready` + `awaiting_video_after_recovery`, so a frame metric pays it (#172 item 1).
+- `core/src/player/stall_watch.rs` holds two clocks for a session that has played. `Playing` with the video peer unheard for 20 s returns to `Reconnecting` owing a frame. A session waiting for a frame for 20 s (attached, no video recovery in flight) gets a full drop, then a rebuild, then nothing. Neither clock ends a session, directly or through the re-attach ladder (`stall_reattach_pending` keeps the deadline's re-attaches off the attempt budget).
+- The `Playing` clock reads `MetricName::VideoPeerHeard`, emitted where each engine's own stall watch counts media. GStreamer reports it only once a pong has been seen. It is off until the engine reports it, and again after a rebuild (`peer_replaced`).
+- One settle rule in `Player::settle_on_frames`: fresh frames on the attachment that played return the session to `Playing`, whichever completion event is missing. While the engine still reports the recovery in flight they must keep flowing 2 s (`FrameFlow`).
+- A frame is evidence only if observed after video last stopped (`video_frame_fence_ns`), and nothing is evidence between a rebuild and its `FirstFrame` (`attach_unproven`).
+- `Seen::host_producing_video` is the input left for a served "host is producing video" fact. `None` everywhere today.
 
 ## Tried and ruled out
-- Timing decoded frames while `Playing`: a static screen sends no RTP (`protocol/signaling.md` amendment 110), so a healthy session decodes nothing for minutes.
-- `InputRttMs` as the liveness signal: in the browser `media.js` falls back to the candidate pair's `currentRoundTripTime` when no pong came for 3 s, which stays readable on a dead path.
+- Timing decoded frames while `Playing`: a static screen sends no RTP (`protocol/signaling.md` amendment 110).
+- `InputRttMs` as the liveness signal: in the browser `media.js` falls back to the candidate pair's `currentRoundTripTime`, which stays readable on a dead path.
 - A `RestartIce` from policy on a stall: `IceRecoveryLadder::on_policy_restart` resets the engine ladder's attempts.
-- A third rung that fails the stream: the web shell does not send `SetPresentationContext`, so a hidden tab that presents nothing (or has its page timers throttled) would be ended. Real engines already fail a dead path through `RecoveryExhausted` and the re-attach attempt budget.
-- Bounds under 15 s: the GStreamer engine's silence rung is 15 s for a lab reason (restarts asked for at 5 s ended sessions libnice would have recovered); policy must speak after it.
+- A rung that fails the stream: it ended healthy sessions (review of #213 found two `DELETE` paths even without it, through the ladder's budget and an in-place episode's 120 s budget left running under playback).
+- `Reattached` clearing the video in-flight bit: it let the frame deadline re-attach over a restart the engine was still making.
+- Bounds under 15 s: the GStreamer silence rung is 15 s for a lab reason; policy must speak after it.
 
 ## Watch out
-- `rig.tick(ms)` in `core/tests/player_policy.rs` is the absolute clock, and the stall clocks restart across any gap over 5 s between ticks: a test that wants one to run out must tick in steps of 5 s or less.
-- `core/src/media_gstreamer` only compiles with `--features gstreamer-macos`; `cargo test --workspace` at the root does not build it.
-- `Reattached` is not proof the video stayed in place: GStreamer sends `Reattached` then `FirstFrame` when the video was asked for, and the browser candidate withholds `Reattached` while its video ladder is recovering.
+- `rig.tick(ms)` in `core/tests/player_policy.rs` is the absolute clock, and the stall clocks restart across any gap over 5 s between ticks.
+- The `stall_clocks` test module runs on a manual measurement clock set by `beat`: a sample fed with a stop is as old as the stop. Tests outside it run on the system clock, where a sample stamped with tick time is always newer than any stop.
+- `cargo test --lib <filter> --test x` applies the filter to every target: a mutation run through it tested nothing.
+- `core/src/media_gstreamer` only compiles with `--features gstreamer-macos`; the root workspace gates do not build it.
+- `Reattached` is not proof the video stayed in place, and a `Reattached` or `SdpObserved` arriving while the engine is detached with a retry pending is the replaced socket's.

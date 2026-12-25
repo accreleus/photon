@@ -462,6 +462,9 @@ impl ControlPlane for FakeControl {
 struct EngineQueue {
     events: Vec<CandidateEvent>,
     metrics: Vec<MetricSample>,
+    /// The clock policy measures by, so a sample is stamped as an engine stamps it: policy
+    /// takes a frame observed before video last stopped as no proof of the video since.
+    clock: Option<Arc<SystemMeasurementClock>>,
     attached: bool,
     /// See [`Step::InputFails`].
     input_fails: bool,
@@ -478,10 +481,14 @@ impl EngineHandle {
     }
 
     fn emit_metric(&self, name: MetricName) {
-        self.0.lock().expect("engine").metrics.push(MetricSample {
+        let mut queue = self.0.lock().expect("engine");
+        let observed_at_ns = queue.clock.as_ref().map_or(0, |clock| {
+            quasar_client_core::media_candidate::MeasurementClock::now_ns(clock.as_ref())
+        });
+        queue.metrics.push(MetricSample {
             name,
             source: MeasurementSource::CandidateInternal,
-            observed_at_ns: 0,
+            observed_at_ns,
             value: 1.0,
         });
     }
@@ -578,12 +585,14 @@ impl Harness {
             ..ControlLog::default()
         }));
         let engine = EngineHandle::default();
+        let clock = Arc::new(SystemMeasurementClock::new());
+        engine.0.lock().expect("engine").clock = Some(clock.clone());
         let mut player = Player::new(
             Box::new(FakeControl::new(log.clone())),
             Box::new(FakeEngine(engine.clone())),
             CandidateRuntime {
                 surface: NativeSurface::headless(1920, 1080),
-                clock: Arc::new(SystemMeasurementClock::new()),
+                clock,
                 config: Default::default(),
             },
         );
