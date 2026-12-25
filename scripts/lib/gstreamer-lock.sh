@@ -1,67 +1,105 @@
 #!/usr/bin/env bash
-# Sourced, not executed: does the development GStreamer match the one Photon ships?
+# Sourced, not executed: is the installed Homebrew media runtime the one Photon ships?
 #
-# The local gate builds and tests against Homebrew's GStreamer, and a release bundles the version
-# in docs/licenses/gstreamer-macos-release-lock.json. When the two differ, a green gate says
-# nothing about what ships. scripts/check/test-gstreamer-lock.sh tests this file.
+# A release bundles the packages of docs/licenses/gstreamer-macos-runtime.tsv, installed from the
+# homebrew/core commit in docs/licenses/gstreamer-macos-release-lock.json. A build or a test against
+# anything else says nothing about what ships. Used by the local gate
+# (scripts/check/check-photon-macos.sh), by the release check
+# (scripts/release/verify-gstreamer-release-toolchain.sh) and by the installer
+# (scripts/build/install-locked-gstreamer.sh). Self-test: scripts/check/test-gstreamer-lock.sh.
 
-# gstreamer_lock_compare <lock.json> <gstreamer version> <libnice version>
-# Prints one line per component that is not the locked version and returns 1; silent and 0 when
-# both match. Compares upstream versions: a Homebrew revision rebuilds the same source.
-gstreamer_lock_compare() {
-    local lock="$1" gstreamer="$2" libnice="$3" want_gstreamer want_libnice differs=0
-    want_gstreamer="$(jq -er '.bottles.gstreamer.version' "$lock" 2>/dev/null)" || want_gstreamer=""
-    want_libnice="$(jq -er '.bottles["libnice-gstreamer"].version' "$lock" 2>/dev/null)" || want_libnice=""
-    if [[ -z "$want_gstreamer" || -z "$want_libnice" ]]; then
-        echo "cannot read the GStreamer and libnice versions from $lock"
+# gstreamer_lock_read <lock.json> <runtime.tsv>
+# Silent and 0 when both files can be read, are complete, and agree on GStreamer and libnice.
+# Otherwise says what is wrong with which file, and returns 1.
+gstreamer_lock_read() {
+    local lock="$1" table="$2" rows formula want
+    command -v jq >/dev/null 2>&1 || { echo "jq is not installed, and the release lock is JSON: brew install jq"; return 1; }
+    [[ -r "$lock" ]] || { echo "the release lock cannot be read: $lock"; return 1; }
+    [[ -r "$table" ]] || { echo "the runtime table cannot be read: $table"; return 1; }
+    if ! jq -e '(.homebrew_core_commit | type == "string" and test("^[0-9a-f]{40}$"))
+        and all(.bottles.gstreamer, .bottles["libnice-gstreamer"];
+            (.version | type == "string" and length > 0) and (.revision | type == "number"))' \
+        "$lock" >/dev/null 2>&1; then
+        echo "the release lock is malformed (homebrew_core_commit, or a bottle's version or revision): $lock"
         return 1
     fi
-    if [[ "$gstreamer" != "$want_gstreamer" ]]; then
-        echo "GStreamer ${gstreamer:-(not installed)} is installed, the release lock is $want_gstreamer"
-        differs=1
+    if ! rows="$(awk -F '\t' '/^#/ || /^$/ { next }
+        NF != 5 || $1 == "" || $2 == "" || $5 !~ /^[0-9a-f]+$/ || length($5) != 64 { bad = 1 }
+        { n++ } END { if (bad || n == 0) exit 1; print n }' "$table")" || [[ -z "$rows" ]]; then
+        echo "the runtime table is malformed (each row: package, version, licence, source, SHA-256): $table"
+        return 1
     fi
-    if [[ "$libnice" != "$want_libnice" ]]; then
-        echo "libnice ${libnice:-(not installed)} is installed, the release lock is $want_libnice"
+    for formula in gstreamer libnice-gstreamer; do
+        want="$(jq -r --arg f "$formula" \
+            '.bottles[$f] | .version + (if .revision == 0 then "" else "_\(.revision)" end)' "$lock")"
+        if [[ "$(awk -F '\t' -v p="$formula" '$1 == p { print $2 }' "$table")" != "$want" ]]; then
+            echo "the release lock and the runtime table disagree on $formula (the lock has $want)"
+            return 1
+        fi
+    done
+}
+
+# gstreamer_lock_compare <runtime.tsv> <output of `brew list --versions`>
+# Every row, version and Homebrew revision: one line per package that is not exactly the locked one,
+# and 1; silent and 0 when all are. Several installed versions of a package are a difference too,
+# because which of them a build finds is not in the list.
+gstreamer_lock_compare() {
+    local table="$1" installed="$2" package want have differs=0
+    while IFS=$'\t' read -r package want _; do
+        [[ -n "$package" && "$package" != \#* ]] || continue
+        have="$(awk -v p="$package" '$1 == p { $1 = ""; sub(/^ /, ""); print }' <<<"$installed")"
+        [[ "$have" == "$want" ]] && continue
+        echo "$package is ${have:-not installed}, the release lock has $want"
         differs=1
-    fi
+    done <"$table"
     return "$differs"
 }
 
-# gstreamer_lock_gate <lock.json> <gstreamer version> <libnice version>
-# The gate's decision. Returns 0 on a match. On a difference it says what differs and how to
-# install the locked version, and returns 1, unless PHOTON_ALLOW_GSTREAMER_DRIFT=1: then it warns,
-# sets GSTREAMER_LOCK_DRIFT to one line for the gate's summary, and returns 0.
+# gstreamer_lock_gate <lock.json> <runtime.tsv>
+# The local gate's decision. Returns 0 when the installed runtime is the locked one. Otherwise it says
+# what differs and how to install the locked runtime, and returns 1, unless
+# PHOTON_ALLOW_GSTREAMER_DRIFT=1: then it warns, sets GSTREAMER_LOCK_DRIFT to one line for the gate's
+# summary, and returns 0. The override accepts another runtime and nothing else: not missing tools,
+# not a lock that cannot be read, and not in GitHub Actions.
 GSTREAMER_LOCK_DRIFT=""
 gstreamer_lock_gate() {
-    local lock="$1" differences commit
+    local lock="$1" table="$2" problem differences count tool
     GSTREAMER_LOCK_DRIFT=""
-    if differences="$(gstreamer_lock_compare "$@")"; then
-        echo "    GStreamer $2 and libnice $3 are the release lock's"
+    if ! problem="$(gstreamer_lock_read "$lock" "$table")"; then
+        echo "ERROR: $problem" >&2
+        return 1
+    fi
+    for tool in brew pkg-config; do
+        command -v "$tool" >/dev/null 2>&1 && continue
+        case "$tool" in
+            brew) echo "ERROR: Homebrew is not installed, and Photon's macOS media runtime comes from it: https://brew.sh" >&2 ;;
+            pkg-config) echo "ERROR: pkg-config is not installed, and the build finds GStreamer with it: brew install pkgconf" >&2 ;;
+        esac
+        return 1
+    done
+    if differences="$(gstreamer_lock_compare "$table" "$(brew list --versions)")"; then
+        echo "    the installed media runtime is the release lock's, all $(grep -cv '^#' "$table") packages"
         return 0
     fi
-    if [[ "${PHOTON_ALLOW_GSTREAMER_DRIFT:-0}" == 1 ]]; then
+    count="$(wc -l <<<"$differences" | tr -d ' ')"
+    if [[ "${PHOTON_ALLOW_GSTREAMER_DRIFT:-0}" == 1 && -z "${GITHUB_ACTIONS:-}" ]]; then
         # shellcheck disable=SC2034 # read by the gate's summary
-        GSTREAMER_LOCK_DRIFT="${differences//$'\n'/; }"
+        GSTREAMER_LOCK_DRIFT="$count package(s): ${differences//$'\n'/; }"
         echo "    WARNING: PHOTON_ALLOW_GSTREAMER_DRIFT=1: this run does not test what ships:" >&2
         echo "      ${differences//$'\n'/$'\n'      }" >&2
         return 0
     fi
-    commit="$(jq -r '.homebrew_core_commit // "(no commit in the lock)"' "$lock" 2>/dev/null || true)"
     {
-        echo "ERROR: the development GStreamer is not the one Photon ships:"
+        echo "ERROR: the installed media runtime is not the one Photon ships ($count package(s)):"
         echo "      ${differences//$'\n'/$'\n'      }"
-        cat <<HELP
-    Install the locked version. While Homebrew still serves it:
-      brew update && brew upgrade gstreamer libnice libnice-gstreamer
-    Once Homebrew has moved on, install from the locked homebrew/core commit:
-      brew tap homebrew/core --force
-      git -C "\$(brew --repository homebrew/core)" fetch --depth=1 origin $commit
-      git -C "\$(brew --repository homebrew/core)" checkout --detach $commit
-      brew uninstall --ignore-dependencies gstreamer libnice libnice-gstreamer
-      HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 brew install gstreamer libnice-gstreamer
-    In an emergency only: PHOTON_ALLOW_GSTREAMER_DRIFT=1 runs the gate anyway and says so in its
-    last line.
-HELP
+        echo "    Install the locked one (it lists what it will replace, and changes nothing without --yes):"
+        echo "      scripts/build/install-locked-gstreamer.sh"
+        if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+            echo "    PHOTON_ALLOW_GSTREAMER_DRIFT has no effect in GitHub Actions."
+        else
+            echo "    In an emergency only: PHOTON_ALLOW_GSTREAMER_DRIFT=1 runs the gate anyway and says so"
+            echo "    in its last line."
+        fi
     } >&2
     return 1
 }

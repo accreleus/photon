@@ -506,7 +506,8 @@ should keep closing it. F11 goes to the game while captured, as ⌃⌘F does tod
 ## Build and run
 
 Needs Homebrew GStreamer (`pkg-config` finds `/opt/homebrew`) at the release lock's version, 1.28.10
-(`docs/licenses/gstreamer-macos-release-lock.json`). Another 1.28.x builds, but the gate refuses it.
+(`docs/licenses/gstreamer-macos-release-lock.json`). `scripts/build/install-locked-gstreamer.sh`
+installs that runtime. Another 1.28.x builds, but the gate refuses it.
 
 ```sh
 cd shells/photon
@@ -586,7 +587,7 @@ engine. The manifest's `finish-args` say why each permission is there;
 
 ### The gate: `scripts/check/check-photon-macos.sh`
 
-Run before every photon PR. It stops at once when the installed GStreamer or libnice is not the
+Run before every photon PR. It stops at once when any package of the installed media runtime is not the
 release lock's, and says how to install the locked one (`PHOTON_ALLOW_GSTREAMER_DRIFT=1` overrides, for
 emergencies, and the last line then says so). Then fmt, clippy (default, `snapshots`, `automation`,
 `automation,fake-engine` and the `fake-quasar` crate), the portable check (the stub platform with

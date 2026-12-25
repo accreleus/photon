@@ -21,12 +21,12 @@ if [[ "$(uname -m)" != "$expected_arch" ]]; then
     exit 1
 fi
 
-# The plain question first, in words: is the installed runtime the locked version? The checks below
-# compare the formula, its revision and its bottle, and say only that something differs.
-# PHOTON_ALLOW_GSTREAMER_DRIFT, the local gate's override, has no effect here.
-installed_version() { brew list --versions "$1" 2>/dev/null | awk '{ sub(/_[0-9]+$/, "", $NF); print $NF }'; }
-if ! differences="$(gstreamer_lock_compare "$LOCK" \
-    "$(installed_version gstreamer)" "$(installed_version libnice-gstreamer)")"; then
+# The plain question first, in words: is every package of the runtime table installed at its locked
+# version? The checks below compare two formulae, their revisions and bottles, and say only that
+# something differs. PHOTON_ALLOW_GSTREAMER_DRIFT, the local gate's override, has no effect here.
+TABLE="$REPO_ROOT/docs/licenses/gstreamer-macos-runtime.tsv"
+if ! differences="$(gstreamer_lock_read "$LOCK" "$TABLE")" \
+    || ! differences="$(gstreamer_lock_compare "$TABLE" "$(brew list --versions)")"; then
     while IFS= read -r difference; do
         if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
             echo "::error::$difference."
@@ -34,8 +34,8 @@ if ! differences="$(gstreamer_lock_compare "$LOCK" \
             echo "ERROR: $difference" >&2
         fi
     done <<<"$differences"
-    echo "       A release bundles exactly the locked runtime. Install it from homebrew/core" \
-        "$expected_core_commit; nothing was built." >&2
+    echo "       A release bundles exactly the locked runtime: scripts/build/install-locked-gstreamer.sh" \
+        "installs it. Nothing was built." >&2
     exit 1
 fi
 
