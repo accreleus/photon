@@ -40,6 +40,7 @@ pub mod metal_renderer {
 }
 
 mod platform;
+mod secure_input;
 mod window;
 mod window_appearance;
 
@@ -62,6 +63,7 @@ pub(crate) use platform::*;
 pub(crate) use window::*;
 
 pub use platform::MacPlatform;
+pub use secure_input::set_secure_text_input_source;
 
 trait BoolExt {
     fn to_objc(self) -> BOOL;

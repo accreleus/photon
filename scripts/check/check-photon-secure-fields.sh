@@ -9,9 +9,15 @@
 #
 #   1. the kit's input (`third_party/gpui_ui_kit`, `input::`): the rule for a secure field,
 #      no edit history, buffers overwritten, the flag a backend reads
+#   2. the macOS backend's secure event input guard (`third_party/gpui_macos`, `secure_input::`):
+#      every enable is given back. macOS only. One more test makes the real system calls and is
+#      ignored here: `<the gpui_macos test binary> secure_input --ignored`
+#   3. the macOS shell tells its backend how to learn that a secure text field has focus
+#      (`set_secure_text_input_source`): a backend that is never told treats every field as an
+#      ordinary one
 #
-# Step 1 builds the kit's test binary together with the shell's (its `snapshots` feature turns
-# on `gpui`'s `test-support`, which the kit's other tests need) and runs only the kit's: the
+# Steps 1 and 2 build the test binaries together with the shell's (its `snapshots` feature turns
+# on `gpui`'s `test-support`, which the kit's other tests need) and run only the two above: the
 # shell's own tests draw, and are `check-photon-macos.sh`'s.
 set -euo pipefail
 
@@ -41,9 +47,13 @@ print(found)
 ' "$1"
 }
 
-packages=(-p photon -p gpui-ui-kit)
+if [[ "$(uname -s)" == "Darwin" ]]; then
+    packages=(-p photon -p gpui-ui-kit -p sotf-gpui-toolkit-gpui-macos)
+else
+    packages=(-p photon -p gpui-ui-kit)
+fi
 
-echo "==> [secure fields 1] build the kit's unit tests"
+echo "==> [secure fields 1] build the kit's and the backend's unit tests"
 messages="$(cd "$SHELL_DIR" && cargo +"$TOOLCHAIN" test --locked "${packages[@]}" \
     --features photon/snapshots --lib --no-run --message-format=json)"
 
@@ -51,5 +61,23 @@ kit="$(test_binary gpui_ui_kit <<<"$messages")"
 [[ -x "$kit" ]] || { echo "check-photon-secure-fields: no gpui_ui_kit test binary" >&2; exit 1; }
 echo "==> [secure fields 1] the kit's input"
 "$kit" input::
+
+if [[ "$(uname -s)" == "Darwin" ]]; then
+    backend="$(test_binary gpui_macos <<<"$messages")"
+    [[ -x "$backend" ]] || { echo "check-photon-secure-fields: no gpui_macos test binary" >&2; exit 1; }
+    echo "==> [secure fields 2] the macOS backend's secure event input guard"
+    "$backend" secure_input::
+else
+    echo "==> [secure fields 2] skipped: the macOS backend is built on macOS only"
+fi
+
+echo "==> [secure fields 3] the macOS shell sets its backend's source"
+wired() {
+    grep -Eq "^[[:space:]]*$2::set_secure_text_input_source\(" "$REPO_ROOT/$1" || {
+        echo "check-photon-secure-fields: $1 does not call $2::set_secure_text_input_source" >&2
+        exit 1
+    }
+}
+wired shells/photon/src/main.rs gpui_macos
 
 echo "photon secure fields: ok"

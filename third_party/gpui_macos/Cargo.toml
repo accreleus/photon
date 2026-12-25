@@ -129,16 +129,10 @@ features = ["derive"]
 version = "1.1.2"
 features = ["v4", "v5", "v7", "serde"]
 
-[target.'cfg(target_os = "macos")'.dev-dependencies.gpui]
-package = "sotf-gpui-toolkit-gpui"
-git = "https://github.com/pierreaubert/sotf-3rdparties"
-default-features = false
-features = ["test-support"]
-
-[target.'cfg(target_os = "macos")'.dev-dependencies.gpui_apple]
-package = "sotf-gpui-toolkit-gpui-apple"
-git = "https://github.com/pierreaubert/sotf-3rdparties"
-features = ["test-support"]
+# No dev-dependencies (Photon delta 1): Cargo does not test a package outside the workspace that
+# has any. The fork's two only turned on `test-support` for `gpui` and `gpui_apple`, which the
+# `test-support` feature above does; `scripts/check/check-photon-secure-fields.sh` runs this
+# crate's unit tests with it.
 
 # objc 0.2's msg_send!/sel! macros use `cfg_attr(feature = "cargo-clippy")`;
 # without declaring that feature value, every expansion in this crate warns

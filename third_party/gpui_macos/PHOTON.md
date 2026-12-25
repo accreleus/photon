@@ -10,7 +10,11 @@ delta against the fork.
 1. **Manifest.** The workspace-inherited package fields and dependencies are written out. The
    `gpui` crates (`gpui`, `gpui_apple`, `gpui_util`, `collections`, `scheduler`) name the fork's
    git URL with no `rev`, the same spec as `shells/photon`, so they resolve to the locked commit
-   and unify with the kit's `gpui`. `examples/` is not copied.
+   and unify with the kit's `gpui`. `examples/` is not copied. In `Cargo.toml` the fork's two
+   dev-dependencies are left out: Cargo does not test a package outside the workspace that has
+   any, and they only turned on `test-support` for `gpui` and `gpui_apple`, which this crate's
+   own `test-support` feature does.
+
 2. **`src/platform.rs`, `send_event` (OF2-M).** The `sendEvent:` override (added in 233ef4e,
    "route macOS volume keys through GPUI bindings") read `[[NSApp keyWindow] firstResponder]` for
    every `NSEventTypeSystemDefined` event with no nil check. With no key window (the window
@@ -62,8 +66,44 @@ delta against the fork.
    `composition.rs`, with a table test (the crate is no member of the shell's workspace, so
    cargo does not test it from there: `rustc --edition 2024 --test
    third_party/gpui_macos/src/composition.rs -o /tmp/composition_tests &&
-   /tmp/composition_tests`). PR #285 carries a fuller form of this; this
-   item goes when that one lands.
+   /tmp/composition_tests`). The context is told by the function that tells it everything
+   else about the focused text input (`apply_secure_input_context`, item 6).
+6. **Secure text fields follow the system's secure text rules (`src/secure_input.rs`, new;
+   `src/window.rs`, `src/platform.rs`, and `src/gpui_macos.rs` for the export; 2026-12-25).** New
+   `set_secure_text_input_source(fn(WindowId) -> bool)`: the app says how the backend learns
+   that the text input with keyboard focus is a secure text field. Photon passes
+   `gpui_ui_kit::secure_text_input`; the rule is written down in the kit's `src/input/secure.rs`.
+   An app that installs an input handler with no source set is at fault: one line on standard
+   error, and a debug assertion. While the focused text input is a secure text field and the
+   window is the key window of the active app:
+   - the window holds the system's secure event input, as an `NSSecureTextField` does for
+     itself. A counted guard (`SecureInput`, `SecureInputHold`) is the only caller of the two
+     system calls, on the main thread only (neither type is `Send`, and the calls assert it).
+     The hold is given back when focus leaves the field (`set_input_handler`, the new
+     `text_input_state_changed`), when the window resigns key, closes or is freed, when the app
+     resigns active (new `applicationDidBecomeActive:` and `applicationDidResignActive:` on the
+     delegate) and at quit (`applicationWillTerminate:`; a count that does not balance there is
+     put right and said on standard error, in release builds too). A panic on the main thread
+     gives everything back first; a window that lives on takes a new hold the next time it is
+     asked. A panic on another thread changes nothing. A process that is killed, or crashes
+     outside Rust, runs none of this; the system then releases secure event input itself
+     (`CarbonEventsCore.h`);
+   - the view's text input context follows the same rules as an `NSSecureTextField`'s,
+     `allowedInputSourceLocales` among them (Roman keyboard input sources). A
+     keyboard layout's dead keys still work. The keyboard input source there was before is
+     selected again when the field is left, at once when the window closes or the app quits,
+     unless the person chose another one meanwhile.
+
+   For every field: when the focused text input changes, the context discards its marked
+   text, so a composition is not carried from one field into another (item 5 says when it is
+   told, and what is taken until then); and before a key goes
+   to the system's text input, GPUI draws if it is dirty (an event that changes nothing), so
+   the key reaches the field that has focus now.
+
+   Tests: `secure_input::tests` (the guard's counting, with the two system calls behind a
+   trait; the source; the input source to select again). One more test, ignored by default,
+   makes the real calls. `scripts/check/check-photon-secure-fields.sh` runs them. Meant for
+   upstream; nothing has been filed.
 
 ## Dropping it
 
