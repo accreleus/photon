@@ -10713,6 +10713,65 @@ fn building_a_bundle_does_not_put_it_in_the_state_snapshot() {
         .contains("a distinctive marker line"));
 }
 
+/// What an attach and a re-attach carry can be printed without a token: neither the field nor a
+/// URL's query, on either transport.
+#[test]
+fn an_attach_prints_no_token() {
+    use quasar_client_core::player::{
+        MediaSession, SignalingCoordinates, StreamDescription, WebTransportCoordinates,
+    };
+    let signaling = SignalingCoordinates {
+        url: "wss://quasar.example/v1/signal?token=in-the-query#in-the-fragment".into(),
+        token: "in-the-field".into(),
+        ice_servers: Vec::new(),
+    };
+    let session = MediaSession {
+        session_id: session_id(),
+        signaling: signaling.clone(),
+        stream: StreamDescription {
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            bitrate_kbps: 20_000,
+            codec: None,
+            microphone_granted: false,
+            rungs: Vec::new(),
+            external_resize_supported: None,
+            external_width: None,
+            external_height: None,
+            external_owner: None,
+            render_width: None,
+            render_height: None,
+            ui_scale: None,
+            playout0_ms: None,
+        },
+        reattach: false,
+        webtransport: Some(WebTransportCoordinates {
+            url: "https://host.example:4433/wt?token=in-the-query".into(),
+            token: "in-the-field".into(),
+            cert_hashes: Vec::new(),
+        }),
+        advertised_codecs: Default::default(),
+        udp_relays_only: false,
+    };
+    for printed in [
+        format!("{:?}", CandidateCommand::Attach(session)),
+        format!(
+            "{:#?}",
+            CandidateCommand::Reattach {
+                signaling,
+                mode: ReattachMode::Rebuild,
+            }
+        ),
+    ] {
+        assert!(!printed.contains("in-the-"), "{printed}");
+        assert!(
+            printed.contains("wss://quasar.example/v1/signal\""),
+            "the address stays: {printed}"
+        );
+    }
+}
+
 /// Every attach carries the video codecs this device's capability report claimed, and H.264, the
 /// protocol's floor, when this run has reported nothing.
 #[test]

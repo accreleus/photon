@@ -1951,11 +1951,27 @@ impl std::fmt::Debug for IceServerConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SignalingCoordinates {
     pub url: String,
     pub token: String,
     pub ice_servers: Vec<IceServerConfig>,
+}
+
+/// Never the token, nor the URL's query, where a token travels.
+impl std::fmt::Debug for SignalingCoordinates {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SignalingCoordinates")
+            .field("url", &url_without_query(&self.url))
+            .field("token", &"[redacted]")
+            .field("ice_servers", &self.ice_servers)
+            .finish()
+    }
+}
+
+/// `url` up to its query or fragment, for a `Debug` output.
+fn url_without_query(url: &str) -> &str {
+    url.split(['?', '#']).next().unwrap_or_default()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2193,12 +2209,23 @@ pub struct LaunchResult {
 /// Where a WebTransport session's media connects (`control-api.md` §`POST /v1/sessions` —
 /// `transport`, `transport_options.webtransport`), for the engine (OF2-P). `signaling` stays the
 /// fallback. The URL is opaque; the token is single-use with a 60 s TTL.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct WebTransportCoordinates {
     pub url: String,
     pub token: String,
     /// `(algorithm, base64 value)` per `cert_hashes` entry; empty on an edge endpoint.
     pub cert_hashes: Vec<(String, String)>,
+}
+
+/// As [`SignalingCoordinates`]: never the token, nor the URL's query.
+impl std::fmt::Debug for WebTransportCoordinates {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebTransportCoordinates")
+            .field("url", &url_without_query(&self.url))
+            .field("token", &"[redacted]")
+            .field("cert_hashes", &self.cert_hashes)
+            .finish()
+    }
 }
 
 /// Whether this build plays a session the server planned onto WebTransport: the same
