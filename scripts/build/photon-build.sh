@@ -2,13 +2,14 @@
 # The doctor's checks read `test && ok … || need …`. SC2015 warns that `need` also runs when `ok`
 # fails; `ok` is a bare printf that cannot, so the pattern is an if/else here.
 # shellcheck disable=SC2015
-# scripts/build/photon-build.sh — build Photon from source on macOS, Linux, tvOS or iOS.
+# scripts/build/photon-build.sh — build Photon from source on macOS, Linux, tvOS, iOS or Android.
 #
-#   scripts/build/photon-build.sh doctor [macos|linux|tvos|ios]   check what a build needs; installs nothing
+#   scripts/build/photon-build.sh doctor [macos|linux|tvos|ios|android]   check what a build needs; installs nothing
 #   scripts/build/photon-build.sh macos [--release] [--install]   Photon.app (Apple Silicon)
 #   scripts/build/photon-build.sh linux [--install] [--bundle]    the Flatpak (Wayland)
 #   scripts/build/photon-build.sh tvos  [--simulator] [--release] Apple TV: build, install, launch
 #   scripts/build/photon-build.sh ios   [--simulator] [--release] iPhone/iPad: build, install, launch
+#   scripts/build/photon-build.sh android [--no-install]          Android emulator: debug APK, install, launch
 #
 # A thin front door over the scripts that do the work (each documents itself):
 #   macos  scripts/build/photon-macos-app.sh. The default is a development bundle, which takes
@@ -20,6 +21,11 @@
 #   tvos   shells/photon/apple-mobile/build.sh, signed for a paired device and installed on it
 #   ios    (--install), after fetching the pinned GStreamer framework and, for tvOS, building
 #          Photon's patched decoder plugin. --simulator builds for the simulator instead.
+#   android  shells/photon/android, a debug APK with the fixture seeds and core's fake engine
+#          (Android has no media engine yet, ADR-0008), signed with the machine's debug key,
+#          installed on the running emulator and launched. --no-install stops at the APK.
+#          PHOTON_ANDROID_SERIAL picks one of several emulators, PHOTON_ANDROID_SEED launches
+#          into a seed (library, launch, … : android/README.md).
 #
 # Run `doctor` first: it prints the command for everything missing.
 set -euo pipefail
@@ -28,7 +34,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TOOLCHAIN=1.100.0
 missing=0
 
-usage() { sed -n '4,8p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit "${1:-2}"; }
+usage() { sed -n '7,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit "${1:-2}"; }
 ok() { printf '  ok       %s\n' "$1"; }
 need() { printf '  MISSING  %s\n           fix: %s\n' "$1" "$2"; missing=$((missing + 1)); }
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -111,6 +117,65 @@ doctor_linux() {
         || printf '  note     Photon runs in a Wayland session (the X11 video path is not built yet)\n'
 }
 
+# The Android SDK's packages, as `sdkmanager` names them, and the API level the library is linked
+# for (the APK's minSdk).
+ANDROID_NDK=27.2.12479018
+ANDROID_PLATFORM=android-35
+ANDROID_BUILD_TOOLS=35.0.0
+ANDROID_API=28
+ANDROID_APK="shells/photon/android/gradle/app/build/outputs/apk/debug/app-debug.apk"
+
+# The JDK's major version, or nothing.
+jdk_major() {
+    local java="java"
+    [[ -n "${JAVA_HOME:-}" ]] && java="$JAVA_HOME/bin/java"
+    "$java" -version 2>&1 | sed -n 's/^[a-z]* version "\([0-9]*\).*/\1/p' | head -1
+}
+
+# The serials of the emulators that are up (`adb` also lists devices and offline ones).
+running_emulators() {
+    "$ANDROID_HOME/platform-tools/adb" devices 2>/dev/null \
+        | awk '$1 ~ /^emulator-/ && $2 == "device" { print $1 }'
+}
+
+doctor_android() {
+    local major sdkmanager installed
+    have rustup && ok "rustup" || need "rustup" "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh"
+    if have rustup; then
+        rustup toolchain list | grep -q "^$TOOLCHAIN" && ok "Rust $TOOLCHAIN" \
+            || need "Rust $TOOLCHAIN (Photon's pinned toolchain)" "rustup toolchain install $TOOLCHAIN"
+        installed="$(rustup "+$TOOLCHAIN" target list --installed 2>/dev/null || true)"
+        grep -qx aarch64-linux-android <<<"$installed" && ok "Rust $TOOLCHAIN target aarch64-linux-android" \
+            || need "Rust $TOOLCHAIN target aarch64-linux-android" \
+                "rustup +$TOOLCHAIN target add aarch64-linux-android"
+    fi
+    have cargo-ndk && ok "cargo-ndk" || need "cargo-ndk" "cargo install cargo-ndk --locked"
+    major="$(jdk_major || true)"
+    [[ -n "$major" && "$major" -ge 17 ]] && ok "JDK $major" \
+        || need "a JDK, 17 or newer" "brew install openjdk@21, then: export JAVA_HOME=\"\$(brew --prefix openjdk@21)/libexec/openjdk.jdk/Contents/Home\""
+    if [[ -z "${ANDROID_HOME:-}" || ! -d "$ANDROID_HOME" ]]; then
+        need "the Android SDK (ANDROID_HOME)" \
+            "install the command-line tools (https://developer.android.com/studio#command-line-tools-only) into <sdk>/cmdline-tools/latest, then: export ANDROID_HOME=<sdk>"
+        return
+    fi
+    ok "Android SDK (ANDROID_HOME)"
+    sdkmanager="\"\$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager\""
+    [[ -d "$ANDROID_HOME/ndk/$ANDROID_NDK" ]] && ok "NDK $ANDROID_NDK" \
+        || need "NDK $ANDROID_NDK" "$sdkmanager \"ndk;$ANDROID_NDK\""
+    [[ -d "$ANDROID_HOME/platforms/$ANDROID_PLATFORM" ]] && ok "SDK platform $ANDROID_PLATFORM" \
+        || need "SDK platform $ANDROID_PLATFORM" "$sdkmanager \"platforms;$ANDROID_PLATFORM\""
+    [[ -d "$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS" ]] && ok "build-tools $ANDROID_BUILD_TOOLS" \
+        || need "build-tools $ANDROID_BUILD_TOOLS" "$sdkmanager \"build-tools;$ANDROID_BUILD_TOOLS\""
+    if [[ ! -x "$ANDROID_HOME/platform-tools/adb" ]]; then
+        need "platform-tools (adb)" "$sdkmanager platform-tools"
+    elif [[ -n "$(running_emulators)" ]]; then
+        ok "a running emulator ($(running_emulators | paste -sd ' ' -))"
+    else
+        need "a running emulator (not for --no-install)" \
+            "\"\$ANDROID_HOME/emulator/emulator\" -avd <name>  (list them with -list-avds; android/README.md makes one)"
+    fi
+}
+
 doctor() {
     local platform="${1:-}"
     if [[ -z "$platform" ]]; then
@@ -121,6 +186,7 @@ doctor() {
         macos) doctor_macos ;;
         linux) doctor_linux ;;
         tvos | ios) doctor_mobile "$platform" ;;
+        android) doctor_android ;;
         *) usage ;;
     esac
     if [[ "$missing" -gt 0 ]]; then
@@ -204,11 +270,57 @@ build_mobile() {
     bash "$REPO_ROOT/shells/photon/apple-mobile/build.sh" "$platform" ${args[@]+"${args[@]}"}
 }
 
+build_android() {
+    local install=1 serial="${PHOTON_ANDROID_SERIAL:-}" seed="${PHOTON_ANDROID_SEED:-}"
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --no-install) install=0 ;;
+            *) usage ;;
+        esac
+        shift
+    done
+    [[ -d "${ANDROID_HOME:-}/ndk/$ANDROID_NDK" ]] || {
+        echo "photon-build.sh: ANDROID_HOME has no NDK $ANDROID_NDK (run: photon-build.sh doctor android)" >&2
+        exit 1
+    }
+    # Which emulator, before the long build rather than after it.
+    if [[ "$install" == 1 && -z "$serial" ]]; then
+        serial="$(running_emulators)"
+        if [[ -z "$serial" ]]; then
+            echo "photon-build.sh: no emulator is running; start one, or pass --no-install" >&2
+            exit 1
+        elif [[ "$serial" == *$'\n'* ]]; then
+            echo "photon-build.sh: several emulators are running; set PHOTON_ANDROID_SERIAL to one of:" >&2
+            echo "$serial" >&2
+            exit 1
+        fi
+    fi
+    # Incremental caches roughly double a debug target directory; export CARGO_INCREMENTAL=1 to
+    # keep them.
+    : "${CARGO_INCREMENTAL:=0}"
+    export CARGO_INCREMENTAL ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ANDROID_NDK"
+    local gradle="$REPO_ROOT/shells/photon/android/gradle"
+    (cd "$REPO_ROOT/shells/photon" && cargo "+$TOOLCHAIN" ndk -t arm64-v8a -P "$ANDROID_API" \
+        -o "$gradle/app/build/rust/jniLibs" build --locked -p photon-android --features seed,fake-engine)
+    (cd "$gradle" && ./gradlew --console=plain -q assembleDebug)
+    local apk="$REPO_ROOT/$ANDROID_APK"
+    echo "==> built: $apk ($(du -h "$apk" | cut -f1 | tr -d ' '))"
+    [[ "$install" == 1 ]] || return 0
+    local adb=("$ANDROID_HOME/platform-tools/adb" -s "$serial") extras=()
+    "${adb[@]}" install -r "$apk"
+    [[ -n "$seed" ]] && extras=(--es photon.seed "$seed")
+    # -S: a running Photon is stopped first, so the new build (and the seed) is what starts.
+    "${adb[@]}" shell am start -S -W -n dev.accreleus.photon.debug/dev.gpui.mobile.GpuiActivity \
+        ${extras[@]+"${extras[@]}"}
+    echo "==> installed and launched on $serial"
+}
+
 case "${1:-}" in
     doctor) shift; doctor "$@" ;;
     macos) shift; build_macos "$@" ;;
     linux) shift; build_linux "$@" ;;
     tvos | ios) build_mobile "$@" ;;
+    android) shift; build_android "$@" ;;
     -h | --help | help) usage 0 ;;
     *) usage ;;
 esac
