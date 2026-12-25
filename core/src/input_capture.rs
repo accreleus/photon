@@ -1135,6 +1135,7 @@ impl<T: InputTarget> InputRouter<T> {
     /// the Start hold.
     pub fn gamepads(&mut self, now: Instant, pads: &[GamepadSnapshot]) -> Routed {
         let mut routed = self.sync();
+        routed.merge(self.rest_undriven_numbers());
         routed.merge(self.renumber_after_unplug(pads));
 
         let mut summon = false;
@@ -1216,23 +1217,57 @@ impl<T: InputTarget> InputRouter<T> {
                 continue;
             };
             pad.last_sent_at = Some(now);
-            routed.merge(self.send(InputEvent::Gamepad {
+            let send = self.send(InputEvent::Gamepad {
                 index: slot as u32,
                 buttons: state.0.clone(),
                 axes: state.1.clone(),
-            }));
-            // Announced only if the host got it: the record holds a pad state only once it is on
-            // the wire, so a send the sink dropped (gate closed) or failed leaves the pad
-            // unannounced and its resting first state is still sent later.
-            let on_host = self
-                .target
-                .with_held(|held| held.pad_state(slot as u32) == Some(&state));
+            });
+            let sent = send.error.is_none() && self.target.flow().open;
+            routed.merge(send);
+            // Announced only if the host got it: a send the sink dropped (gate closed) or failed
+            // leaves the pad unannounced and its resting first state is still sent later. The
+            // record alone does not say so: it may hold the same state from the controller that
+            // had this number before.
+            let on_host = sent
+                && self
+                    .target
+                    .with_held(|held| held.pad_state(slot as u32) == Some(&state));
             if let Some(pad) = self.pads[slot].as_mut() {
                 pad.announced |= on_host;
                 pad.renumbered &= !on_host;
             }
         }
         routed
+    }
+
+    /// Send again the rest the host never got: a number it holds off rest while no controller's
+    /// state goes out under it (none has the number, or its pad waits for rest, or the menu or
+    /// another window has the pads). The rest was sent when the number lost its state, and the
+    /// engine refused it or core's gate was closed; nothing else would lift it.
+    fn rest_undriven_numbers(&mut self) -> Routed {
+        let mut routed = Routed::pass();
+        let forwarding = self.window_key && !self.pads_to_ui;
+        for slot in 0..MAX_GAMEPADS {
+            let driven = forwarding
+                && self.pads[slot]
+                    .as_ref()
+                    .is_some_and(|pad| !pad.waiting_for_neutral);
+            if !driven {
+                routed.merge(self.rest_if_held(slot));
+            }
+        }
+        routed
+    }
+
+    /// Send number `slot`'s all-rest state, if and only if the host holds the number off rest.
+    fn rest_if_held(&mut self, slot: usize) -> Routed {
+        let off_rest = self
+            .target
+            .with_held(|held| held.pad_state(slot as u32).is_some_and(|s| !is_zero(s)));
+        if !off_rest {
+            return Routed::pass();
+        }
+        self.send(InputEvent::gamepad_zero_state(slot as u32))
     }
 
     /// Drop the pads missing from `pads` and keep the numbers dense (amendment 80): every number
@@ -1249,13 +1284,7 @@ impl<T: InputTarget> InputRouter<T> {
             return routed;
         };
         for slot in first_freed..MAX_GAMEPADS {
-            // A zero state is a release: sent if and only if the host holds the number off rest.
-            let engaged_on_host = self
-                .target
-                .with_held(|held| held.pad_state(slot as u32).is_some_and(|s| !is_zero(s)));
-            if engaged_on_host {
-                routed.merge(self.send(InputEvent::gamepad_zero_state(slot as u32)));
-            }
+            routed.merge(self.rest_if_held(slot));
         }
         let staying: Vec<Pad> = self.pads[first_freed..]
             .iter_mut()
@@ -3038,6 +3067,73 @@ mod router_tests {
         assert!(drain(&router).is_empty(), "core's gate is closed");
         router.target().set_flow(true, Some(SESSION));
         resumes_as_zero(&mut router, ms(now, 30), b);
+    }
+
+    #[test]
+    fn a_rest_the_host_did_not_get_is_sent_again_though_its_number_has_no_controller() {
+        // Rule 2's exception reads the record of what the host got, not of what was tried: a
+        // refused rest leaves the number held there, and with no controller left on it nothing
+        // else would ever lift it.
+        let now = t0();
+        let (mut router, b) = two_pads_second_held(now);
+        router.target().failing.set(true);
+        router.gamepads(ms(now, 20), &[b]);
+        router.target().failing.set(false);
+        router.gamepads(ms(now, 30), &[b]);
+        let mut sent = drain(&router);
+        assert_eq!(sent, vec![rest(1), gp(0, &b)], "refused by the engine");
+        router.gamepads(ms(now, 40), &[b]);
+        sent.extend(drain(&router));
+        assert_eq!(sent.len(), 2, "once each");
+
+        // Dropped at core's closed gate, after an exit burst the engine refused.
+        let (mut router, _) = two_pads_second_held(now);
+        router.target().failing.set(true);
+        router.target().exit_playback();
+        router.target().failing.set(false);
+        router.gamepads(ms(now, 20), &[]);
+        assert!(drain(&router).is_empty(), "the gate is closed");
+        router.target().set_flow(true, Some(SESSION));
+        router.gamepads(ms(now, 30), &[]);
+        assert_eq!(drain(&router), vec![rest(1)]);
+        router.gamepads(ms(now, 40), &[]);
+        assert!(drain(&router).is_empty());
+    }
+
+    #[test]
+    fn a_refused_rest_is_sent_again_though_the_moved_controller_is_held_back() {
+        // The number's new owner is not being forwarded (waiting for rest; the menu has it), so
+        // its state cannot stand in for the rest the host never got.
+        let now = t0();
+        let a = pressed(1, GamepadButton::South);
+        let b = pressed(2, GamepadButton::East);
+        for menu in [false, true] {
+            let mut router = with_pads(&[1], now);
+            router.gamepads(ms(now, 10), &[a]);
+            router.gamepads(ms(now, 20), &[a, b]);
+            assert_eq!(drain(&router), vec![gp(0, &a)]);
+            router.target().failing.set(true);
+            router.set_pads_to_ui(menu);
+            router.gamepads(ms(now, 30), &[b]);
+            router.target().failing.set(false);
+            router.gamepads(ms(now, 40), &[b]);
+            assert_eq!(drain(&router), vec![rest(0)], "menu: {menu}");
+        }
+    }
+
+    #[test]
+    fn a_refused_announcement_is_sent_again_though_the_last_owner_left_the_same_state() {
+        // Rule 3 is "even if unchanged": the record for 0 is the leaver's rest, equal to the
+        // survivor's, and must not pass for the announcement the engine refused.
+        let now = t0();
+        let mut router = with_pads(&[1, 2], now);
+        router.target().failing.set(true);
+        router.gamepads(ms(now, 10), &[pad(2)]);
+        router.target().failing.set(false);
+        router.gamepads(ms(now, 20), &[pad(2)]);
+        assert_eq!(drain(&router), vec![gp(0, &pad(2))]);
+        router.gamepads(ms(now, 30), &[pad(2)]);
+        assert!(drain(&router).is_empty(), "once");
     }
 
     #[test]
