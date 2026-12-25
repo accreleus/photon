@@ -36,7 +36,7 @@
 //! | list file I/O | `fs::{open_list, open_named, create_private_dir, create_new_private, rename_exclusive, open_lock, Folder}` | `unix_fs` | `unix_fs` | `unix_fs`, in the app's private files directory | `unix_fs` | `portable_fs` (`std::fs`) |
 //! | wake/sleep assertion | `WakeAssertion: awake::AssertionApi` | IOKit display-sleep assertion | `UIApplication.isIdleTimerDisabled` through the host's `PhotonSystem` (counted holds) | `FLAG_KEEP_SCREEN_ON` through the host's switch (counted holds); given back off screen | `org.freedesktop.ScreenSaver.Inhibit`, else the portal's idle `Inhibit` (each take a hold) | refused |
 //! | app menus | `install_menus` | the menu bar | not yet: none | none: reached in the window | none, by design: the command palette covers them | none: reach them in the window |
-//! | device facts, accessibility | `DeviceInfo: model::Device`, `reduce_motion`, `high_contrast`, `system_text_scale` | `NSProcessInfo`, `NSScreen`, `NSWorkspace`, `NSFont`; `Form::Mac` | the host's `UIDevice`/`UIScreen`; phone, pad or TV; `UIAccessibility` and (iOS) Dynamic Type, pushed by the host | the host's reading of the OS version and display; `Form::Phone` or `Form::Pad` by smallest width (`sw600dp`), named "this phone" and "this tablet"; accessibility settings not yet (defaults) | `Form::Desktop`; `/etc/os-release` and GPUI's display; the settings portal (`org.freedesktop.appearance`, GNOME's interface keys) | unknown, `Form::Desktop`, defaults |
+//! | device facts, accessibility | `DeviceInfo: model::Device`, `reduce_motion`, `high_contrast`, `system_text_scale` | `NSProcessInfo`, `NSScreen`, `NSWorkspace`, `NSFont`; `Form::Mac` | the host's `UIDevice`/`UIScreen`; phone, pad or TV; `UIAccessibility` and (iOS) Dynamic Type, pushed by the host | the host's reading of the OS version and display; `Form::Phone` or `Form::Pad` by smallest width (`sw600dp`), named "this phone" and "this tablet"; the font scale, "Remove animations" and "High contrast text", pushed by the host | `Form::Desktop`; `/etc/os-release` and GPUI's display; the settings portal (`org.freedesktop.appearance`, GNOME's interface keys) | unknown, `Form::Desktop`, defaults |
 //! | PyroWave decoder | `pyrowave_decoder` | core's Metal decoder on the WebTransport path (`macos::pyrowave`) | not yet | not yet | not yet | none |
 //! | keyboard shortcuts | [`keys`] (every backend) | ⌘ as the primary modifier | ⌘, without the Mac's app chords; none shown on a TV, phone or pad (`keys::show_chords`) | Ctrl as the primary modifier (`keys::Os::Linux`); none shown (`keys::show_chords`) | Ctrl as the primary modifier (`keys::Os::Linux`) | the target's (`keys::Os::current`) |
 //!
@@ -48,7 +48,7 @@
 //! part of the contract, since a port's host is its own. The Linux host (`linux_app.rs`) makes the
 //! window's `platform::linux::{WaylandClient, VideoHost}` and hands them to the contract's `Video`,
 //! and the Android host (`android/`) calls `platform::android::{set_directories, set_keystore,
-//! set_keep_screen_on, form_for}`, feeds its `Input` the activity's events (`Raw`), tells
+//! set_keep_screen_on, set_accessibility, form_for, system_bars}`, feeds its `Input` the activity's events (`Raw`), tells
 //! `foreground()` what becomes of the activity and hands the contract's `Video` a
 //! `platform::android::VideoView` over its Java views.
 //!
