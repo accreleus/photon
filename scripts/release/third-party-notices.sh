@@ -109,9 +109,12 @@ version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$REPO_ROOT/core/Cargo.toml" | he
 # is no crate: its notices are for the version of the toolchain that the build script of this output
 # uses, and there must be some for exactly that version.
 linked=()
+root_crate=quasar-client-core
+[[ "$MODE" == gst-plugin-rtp* ]] && root_crate=gst-plugin-rtp
 if [[ "$MODE" == native || "$MODE" == web ]]; then
     build_script="$REPO_ROOT/scripts/build/photon-macos-app.sh"
     [[ "$MODE" == web ]] && build_script="$REPO_ROOT/scripts/web/build-play.sh"
+    # shellcheck disable=SC2016 # sed looks for this text, ${...} included; nothing is to expand here.
     toolchain="${PHOTON_RUST_TOOLCHAIN:-$(sed -n \
         's/^TOOLCHAIN="${PHOTON_RUST_TOOLCHAIN:-\(.*\)}"$/\1/p' "$build_script")}"
     [[ -n "$toolchain" ]] || { echo "ERROR: no toolchain found in $build_script" >&2; exit 1; }
@@ -122,7 +125,7 @@ elif [[ "$MODE" == gst-plugin-rtp-macos ]]; then
     linked=(--also "rust-std=$PLUGIN_RUST")
 fi
 python3 "$REPO_ROOT/scripts/release/embedded_notices.py" \
-    --apply "$CONFIG_DIR/embedded-notices.tsv" ${linked[@]+"${linked[@]}"} "$body"
+    --root "$root_crate" --apply "$CONFIG_DIR/embedded-notices.tsv" ${linked[@]+"${linked[@]}"} "$body"
 {
     # The committed macOS file is not tied to a Photon version.
     if [[ "$MODE" == gst-plugin-rtp-macos ]]; then
@@ -184,7 +187,7 @@ if [[ "$MODE" != gst-plugin-rtp ]]; then
     [[ "$MODE" == web ]] && crate_dir="$REPO_ROOT/shells/photon-web"
     [[ "$MODE" == gst-plugin-rtp-macos ]] && crate_dir="$PLUGIN_SOURCE/net/rtp"
     (cd "$crate_dir" && cargo metadata --locked --offline --format-version 1) \
-        | python3 "$REPO_ROOT/scripts/release/notice_sweep.py" --metadata - \
+        | python3 "$REPO_ROOT/scripts/release/notice_sweep.py" --root "$root_crate" --metadata - \
             --audited "$CONFIG_DIR/no-upstream-copyright.tsv" \
             --vendored "$CONFIG_DIR/vendored-notices.tsv" "$assembled"
 fi

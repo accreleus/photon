@@ -3,8 +3,8 @@
 
 Usage:
   scripts/release/embedded_notices.py --apply <embedded-notices.tsv> \\
-      [--also <name>=<version>]... <notices-file>
-  scripts/release/embedded_notices.py <notices-file>
+      [--also <name>=<version>]... [--root <crate>] <notices-file>
+  scripts/release/embedded_notices.py [--root <crate>] <notices-file>
 
 cargo-about reads one licence file per crate of the lock file. That misses three things: a crate from
 git whose licence file is broken upstream is listed under a bare Apache-2.0 text without its copyright
@@ -13,6 +13,8 @@ no crate, the Rust standard library. `--also` names such code and the version th
 
 `--apply` rewrites <notices-file> with the verbatim texts in `packaging/licenses/embedded-notices.tsv`
 (format there), then checks it. Without it the file is only checked. The check fails when
+- the file's crate list cannot be read in full, or does not have the crate the build is made of
+  (`--root`, quasar-client-core by default);
 - a crate copied from Zed is listed without Zed's copyright line;
 - any other gpui crate is listed under an Apache-2.0 text without a copyright line;
 - a crate that contains code of another project (`EMBEDDED_LINES`) is listed and that project's notice
@@ -76,7 +78,7 @@ OBSERVABLE_LINE = "Copyright 2018-2021 Observable, Inc."
 SUN_LINE = "Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved."
 # Crate -> how a line begins in each notice it needs, for code of other projects inside it. Not every
 # version of a crate has such code: a new version needs a look at its source, not only a new row.
-# "crate version" is for a crate that the lock file also has in a version without such a line.
+# Any version not in WITHOUT_LINES needs them.
 EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
     "accesskit": (CHROMIUM_LINE, "Copyright 2018 The kurbo Authors."),
     "accesskit_atspi_common": (CHROMIUM_LINE,),
@@ -190,7 +192,7 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
         "Copyright (c) 2021-2022 Alexei Sibidanov.",
         "Copyright 2004 Sun Microsystems, Inc.  All Rights Reserved.",
     ),
-    "lock_api 0.4.14": ("Copyright 2018 Amanieu d'Antras", "Copyright 2016 Amanieu d'Antras"),
+    "lock_api": ("Copyright 2018 Amanieu d'Antras", "Copyright 2016 Amanieu d'Antras"),
     "lyon_geom": ("Copyright (c) 2011 - 2016, Juerg Lehni & Jonathan Puckey",),
     "math-delaunay": (OBSERVABLE_LINE,),
     "metal": ("Copyright 2016 GFX developers",),
@@ -199,8 +201,8 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
         "Copyright 2018 Stichting Organism",
         "Copyright 2018 Friedel Ziegelmayer",
     ),
-    "parking_lot 0.12.5": ("Copyright 2016 Amanieu d'Antras",),
-    "parking_lot_core 0.9.12": ("Copyright 2016 Amanieu d'Antras",),
+    "parking_lot": ("Copyright 2016 Amanieu d'Antras",),
+    "parking_lot_core": ("Copyright 2016 Amanieu d'Antras",),
     "pathfinder_geometry": ("Copyright © 2019 The Pathfinder Project Developers.",),
     "pathfinder_simd": ("Copyright © 2019 The Pathfinder Project Developers.",),
     "polycool": ("Copyright 2025 the Kurbo Authors",),
@@ -237,7 +239,7 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
         "Copyright 2015 Andrew Gallant, bluss and Nicolas Koch",
     ),
     "rust-std-wasm32": ("Copyright (c) 2014 Alex Crichton",),
-    "rustc-hash 1.1.0": ("Copyright 2015 The Rust Project Developers.",),
+    "rustc-hash": ("Copyright 2015 The Rust Project Developers.",),
     "rustls-webpki": (
         "Copyright 2023 Daniel McCarney.",
         "Copyright 2022 Rafael Fernández López.",
@@ -296,6 +298,20 @@ EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
     "zmij": ("Copyright (c) 2025 Victor Zverovich",),
 }
 
+# Versions of those crates whose source was read and has none of the lines. The lock files have these
+# beside, or instead of, a version that has them.
+WITHOUT_LINES = frozenset(
+    {
+        ("lock_api", "0.5.0"),
+        ("parking_lot", "0.13.0"),
+        ("parking_lot_core", "0.10.0"),
+        ("rustc-hash", "2.1.3"),
+    }
+)
+
+# The crate that every build of Photon links. A list without it is not the list of such a build.
+ROOT_CRATE = "quasar-client-core"
+
 # A real copyright line, "Copyright (c) Name", "Copyright 2024 Name" or "Copyright Name, 2024", also in a
 # comment. Not the Apache-2.0 appendix's "Copyright [yyyy] [name of copyright owner]", SPDX's
 # placeholders, or a line of licence prose that starts with the word.
@@ -353,6 +369,35 @@ def parse_section(text: str) -> Section | None:
         return None
     used, sep, body = rest.partition("\n\n")
     return Section(header, used.splitlines(), body) if sep else None
+
+
+def check_crate_list(text: str, root: str = ROOT_CRATE) -> list[str]:
+    """Return an error when the crates of `text` cannot all be read, or `root` is not among them.
+
+    Every other check walks that list, so an empty one would pass them all.
+    """
+    crates: set[str] = set()
+    errors: list[str] = []
+    for part in text.split(SECTION_SEP)[1:]:
+        section = parse_section(part)
+        if section is not None:
+            try:
+                crates.update(crate for crate, _, _ in section.crates())
+            except ValueError as exc:
+                errors.append(str(exc))
+            if "\n\nUsed by:\n" in section.body:
+                errors.append(f"section {section.header!r} has a second list of crates in its text")
+            continue
+        title = part.partition("\n")[0]
+        if title != HOLDER_TITLE and EMBEDDED_TITLE not in title and not title.startswith("Photon ("):
+            errors.append(f"section {title!r} has no list of crates that could be read")
+    if not crates:
+        errors.append("no crate could be read from the notices")
+    elif root not in crates:
+        errors.append(f"{root} is not among the {len(crates)} crates of the notices")
+    if errors:
+        errors.append("compare the output of cargo about with packaging/licenses/about.hbs")
+    return errors
 
 
 def _read_vendored(tsv: Path, lineno: int, rel_path: str, expected_sha: str) -> str:
@@ -528,7 +573,7 @@ def _what_to_do(crate: str, version: str, line: str, rows: list[Row]) -> str:
         f"\n    Line {row.lineno} of embedded-notices.tsv has it for {crate} {row.version}: {where}"
         f"\n    Look at that code in {crate} {version}. Still there: compare the notice with its source "
         f"({row.source}) and set the row's version to {version}. Gone: remove the row and the line in "
-        "EMBEDDED_LINES."
+        f"EMBEDDED_LINES, or, if the lock file keeps {row.version} too, add {version} to WITHOUT_LINES."
     )
 
 
@@ -579,7 +624,9 @@ def find_missing(
                     )
 
     for crate, version in dict.fromkeys(listed):
-        for line in EMBEDDED_LINES.get(crate, ()) + EMBEDDED_LINES.get(f"{crate} {version}", ()):
+        if (crate, version) in WITHOUT_LINES:
+            continue
+        for line in EMBEDDED_LINES.get(crate, ()):
             if not any(have.startswith(line) for have in contained.get((crate, version), ())):
                 errors.append(
                     f"{crate} {version} contains code of another project, and its notice "
@@ -599,6 +646,9 @@ def main(argv: list[str] | None = None) -> int:
         metavar="NAME=VERSION",
         help="linked code that is no crate of the lock file, such as rust-std=1.100.0",
     )
+    parser.add_argument(
+        "--root", default=ROOT_CRATE, metavar="CRATE", help="a crate the list must have (%(default)s)"
+    )
     parser.add_argument("notices_file", type=Path)
     args = parser.parse_args(argv)
     also = frozenset((name, version) for name, _, version in (a.partition("=") for a in args.also))
@@ -609,6 +659,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         # Bytes, not text mode: some upstream texts have CRLF line endings, which stay as they are.
         text = args.notices_file.read_bytes().decode("utf-8")
+        unreadable = check_crate_list(text, args.root)
+        if unreadable:
+            raise ValueError("\n       ".join(unreadable))
         if args.apply is not None:
             rows = load_rows(args.apply)
             text = apply_rows(text, rows, also)

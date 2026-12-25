@@ -131,16 +131,50 @@ class EmbeddedNoticesTest(unittest.TestCase):
     def test_every_embedded_row_is_required_and_has_its_own_line(self) -> None:
         with_rows = {r.crate for r in self.rows if r.kind != "licence"}
         # gpui-windows is in no output Photon ships.
-        required = {key.split()[0] for key in mod.EMBEDDED_LINES}
+        required = set(mod.EMBEDDED_LINES)
         self.assertEqual(with_rows | {"sotf-gpui-toolkit-gpui-windows"}, required)
 
-    def test_a_requirement_can_be_for_one_version(self) -> None:
-        crates = ["rustc-hash 1.1.0", "rustc-hash 2.1.3"]
-        doc = document(section("MIT License (MIT)", crates, "Copyright (c) 2020 Someone\n"))
-        errors = mod.find_missing(doc)
-        self.assertEqual(len(errors), 1)
-        self.assertIn("rustc-hash 1.1.0", errors[0])
-        self.assertEqual(mod.find_missing(mod.apply_rows(doc, self.rows)), [])
+    def test_a_version_without_the_lines_is_named_and_no_other_passes(self) -> None:
+        for crate, without in sorted(mod.WITHOUT_LINES):
+            versions = [r.version for r in self.rows if r.crate == crate]
+            crates = [f"{crate} {v}" for v in dict.fromkeys([*versions, without])]
+            with self.subTest(crate=crate):
+                self.assertNotIn(without, versions)
+                doc = document(section("MIT License (MIT)", crates, "Copyright (c) 2020 Someone\n"))
+                self.assertEqual(mod.find_missing(mod.apply_rows(doc, self.rows)), [])
+                # A new version of either one stops the build.
+                for old in (versions[0], without):
+                    bumped = doc.replace(f"  - {crate} {old}\n", f"  - {crate} 99.0.0\n")
+                    errors = mod.find_missing(mod.apply_rows(bumped, self.rows), rows=self.rows)
+                    self.assertTrue(errors)
+                    self.assertIn(f"Look at that code in {crate} 99.0.0", errors[0])
+                    self.assertIn("WITHOUT_LINES", errors[0])
+
+    def test_a_crate_list_that_cannot_be_read_fails(self) -> None:
+        core = section("MIT License (MIT)", ["quasar-client-core 0.6.0"], "Copyright (c) 2026 Photon\n")
+        other = section("ISC License (ISC)", ["untrusted 0.9.0"], ISC)
+        good = document(core, other) + f"\n{SEP}\nPhoton (MIT)\n\nMIT License\n"
+        self.assertEqual(mod.check_crate_list(good), [])
+        self.assertEqual(mod.check_crate_list(mod.apply_rows(good, self.rows)), [])
+        for name, bad, error in (
+            ("empty", "", "no crate"),
+            ("no sections", "Licences in use:\n", "no crate"),
+            ("renamed list", good.replace("Used by:", "Used in:"), "no crate"),
+            ("one list renamed", good.replace("Used by:", "Used in:", 1), "'MIT License (MIT)'"),
+            ("one list empty", good.replace("  - untrusted 0.9.0\n", ""), "'ISC License (ISC)'"),
+            ("one separator lost", good.replace(f"{SEP}\nISC", "ISC"), "second list of crates"),
+            ("other separator", good.replace(SEP, "-" * 80), "no crate"),
+            ("other build", document(other), "quasar-client-core is not among the 1 crates"),
+        ):
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                self.assertIn(error, "\n".join(mod.check_crate_list(bad)))
+                notices = Path(tmp) / "notices.txt"
+                notices.write_text(bad, encoding="utf-8")
+                for args in ([], ["--apply", str(TSV)]):
+                    with redirect_stderr(io.StringIO()):
+                        self.assertEqual(mod.main([*args, str(notices)]), 1)
+                self.assertEqual(notices.read_text(encoding="utf-8"), bad)
+        self.assertEqual(mod.check_crate_list(document(other), "untrusted"), [])
 
     def test_a_holder_line_can_say_where_its_code_is_from(self) -> None:
         crates = ["accesskit_unix 0.24.1"]
@@ -288,15 +322,16 @@ class EmbeddedNoticesTest(unittest.TestCase):
                         mod.load_rows(tsv)
 
     def test_command_line(self) -> None:
+        root = ["--root", "gpui-ui-kit"]
         with tempfile.TemporaryDirectory() as tmp:
             notices = Path(tmp) / "notices.txt"
             notices.write_bytes(old_output().encode("utf-8"))
             err = io.StringIO()
             with redirect_stderr(err):
-                self.assertEqual(mod.main([str(notices)]), 1)
+                self.assertEqual(mod.main([*root, str(notices)]), 1)
             self.assertIn("ERROR: sotf-gpui_util 0.1.0", err.getvalue())
-            self.assertEqual(mod.main(["--apply", str(TSV), str(notices)]), 0)
-            self.assertEqual(mod.main([str(notices)]), 0)
+            self.assertEqual(mod.main([*root, "--apply", str(TSV), str(notices)]), 0)
+            self.assertEqual(mod.main([*root, str(notices)]), 0)
             self.assertIn(b"Someone\r\n\r\nText\r\n", notices.read_bytes())
 
     def test_real_rows(self) -> None:
