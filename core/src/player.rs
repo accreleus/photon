@@ -5885,12 +5885,12 @@ impl Player {
                     // `Playing`, it stayed so with no frame for as long as none came, on a
                     // transport whose engine reports no `VideoPeerHeard` to time (#213 review).
                     // It owes a frame like any video that stopped, and nothing is evidence
-                    // until the new peers' `FirstFrame`.
+                    // until the new peers' `FirstFrame`: WebRTC after WebTransport is always new
+                    // peer connections, whatever is reported about how it was served.
                     if self.watchdog.ever_played && self.media_attached {
                         self.signaling_only_recovery = false;
                         self.video_stopped();
                         self.attach_unproven = true;
-                        self.attach_report_due = true;
                         self.stall_watch.peer_replaced();
                         self.apply_playback_event(PlaybackEvent::Interrupted);
                         self.require_video_frame_after_recovery();
@@ -5924,11 +5924,10 @@ impl Player {
                     return;
                 }
                 self.stall_frame_seen = true;
-                // These peer connections have shown a frame: their samples are evidence now,
-                // and nothing reported late about how they were served changes that.
+                // These peer connections have shown a frame: their samples are evidence now.
+                // (Playing on it is what ends the wait for the attach's report and the hold on
+                // a failover's first attach: `apply_playback_event`.)
                 self.attach_unproven = false;
-                self.attach_report_due = false;
-                self.fresh_attach_unframed = false;
                 self.media_ready = true;
                 self.awaiting_video_after_recovery = false;
                 self.video_owes_frame = false;
@@ -6400,7 +6399,6 @@ impl Player {
     /// end none. New peer connections if the ladder has not tried them; after that nothing
     /// more, and the session waits as it does after both rungs.
     fn stall_engine_exhausted(&mut self) {
-        self.media_recovery_in_flight[peer_slot(PeerConnection::Video)] = false;
         if !self.media_attached {
             // A rung's re-attach is already on its way: this is the path it replaces.
             return;
