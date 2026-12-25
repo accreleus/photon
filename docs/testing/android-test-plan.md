@@ -76,6 +76,9 @@ otherwise, first after `photon-build.sh android --fake-quasar`:
    password. Every attempt sends the whole password. Only typing by hand on the
    on-screen keyboard tests the order of its text and its Enter. `adb shell input text …` and
    `adb shell input keyevent 66` are a hardware keyboard to the app: try them too, for that route.
+   Enter on the last field submits the form, once: from the on-screen keyboard and from a hardware
+   one. Try it with Gboard and with AOSP's LatinIME or HeliBoard, and in Add a server and the
+   library's search too. Tab moves to the next field, and Space presses a focused button.
 6. Sign-in, change of field: type in Email, tap Password at once and go on typing; then back. Every
    letter is in the field it was typed in. On the Account page, move between the two new password
    fields, which are of one kind, by tapping and with Tab from a hardware keyboard.
