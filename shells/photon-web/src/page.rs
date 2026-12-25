@@ -218,6 +218,25 @@ pub fn write_entry(write: Write, bar: &AddressBar) {
     emit("photon:moved", "");
 }
 
+/// Tell the kit whose press each one is, before the canvas hears it: gpui hands the views a
+/// finger's tap as a mouse click, and a tile's Play disc shows only under a hovering pointer (#186).
+pub fn tell_presses() {
+    use wasm_bindgen::closure::Closure;
+    use wasm_bindgen::JsCast;
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let down = Closure::<dyn Fn(web_sys::PointerEvent)>::new(|event: web_sys::PointerEvent| {
+        photon::screens::kit::press_by_finger(event.pointer_type() == "touch");
+    });
+    let _ = window.add_event_listener_with_callback_and_bool(
+        "pointerdown",
+        down.as_ref().unchecked_ref(),
+        true,
+    );
+    down.forget();
+}
+
 /// The session this tab plays (`sessionStorage`, this tab only), and the one it played when it
 /// unloaded: a reload rejoins it within the server's peer-rejoin grace.
 const PLAYING: &str = "photon.play.playing";

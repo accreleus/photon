@@ -205,6 +205,14 @@ impl Rig {
         self.tap(x, y);
     }
 
+    /// A finger's tap as the browser's host sends one: the press said to be a finger's, then a
+    /// click made of it.
+    fn finger(&mut self, x: f32, y: f32) {
+        photon::screens::kit::press_by_finger(true);
+        self.tap(x, y);
+        photon::screens::kit::press_by_finger(false);
+    }
+
     fn focus(&mut self, id: gpui::SharedString) {
         self.cx
             .update_window(self.window, |_, window, app| {
@@ -336,7 +344,30 @@ fn a_click_on_the_heart_or_play_does_not_open_the_tile() {
     assert!(plays > 0, "the sweep never found Play");
 }
 
+/// A finger cannot hover, so the Play disc of a tile that has no focus is not on screen for it: its
+/// tap there opens the game's page (#186), as anywhere on the cover. The pointer's click plays.
+fn a_fingers_tap_on_an_unseen_play_opens_the_tile() {
+    let mut rig = rig_on(true, photon::device::Form::Desktop);
+    let id = photon::fixtures::fake_items()[0].id;
+    let (tile, play) = (
+        photon::elements::app_open(id),
+        photon::elements::app_launch(id),
+    );
+    assert_ne!(tile, first_tile().to_string(), "a tile without the ring");
+    // The disc is centred on the cover (`tile-play-at`).
+    let bounds = photon::theme::placed(&tile).expect("the tile was drawn");
+    let (x, y) = (f32::from(bounds.center().x), f32::from(bounds.center().y));
+    rig.finger(x, y);
+    assert_eq!(rig.take_activated(), [tile]);
+    rig.click(x, y);
+    assert_eq!(rig.take_activated(), [play]);
+}
+
 const CASES: &[(&str, fn())] = &[
+    (
+        "a_fingers_tap_on_an_unseen_play_opens_the_tile",
+        a_fingers_tap_on_an_unseen_play_opens_the_tile,
+    ),
     (
         "command_return_on_a_tile_plays_and_does_not_open_it",
         command_return_on_a_tile_plays_and_does_not_open_it,
