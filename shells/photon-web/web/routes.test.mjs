@@ -30,6 +30,27 @@ test("playPath inverts the mapped rows", () => {
   assert.equal(playPath("/app/account"), "/play");
 });
 
+// #186: the game page has an address on /play, written from the route on screen
+// (`Route::address` in photon's model/nav.rs) and the same as the web client's.
+test("the routes photon writes to the address are the ones mapped here", () => {
+  const nav = readFileSync(new URL("../../photon/src/model/nav.rs", import.meta.url), "utf8");
+  assert.ok(nav.includes('Route::Library => "/library".to_owned()'));
+  assert.ok(nav.includes('Route::Game(app_id) => format!("/game/{app_id}")'));
+  const page = "/play/game/5e55a1b2-0000-4000-8000-000000000001";
+  assert.equal(classicPath(page), page.replace("/play", "/app"));
+  assert.equal(classicPath(`${page}/`), classicPath(page));
+  assert.equal(loginPath(page), `/login?next=${encodeURIComponent(page)}`);
+});
+
+test("the bootstrap follows the address instead of the one it loaded at", () => {
+  const bootstrap = readFileSync(new URL("./bootstrap.js", import.meta.url), "utf8");
+  assert.match(bootstrap, /const here = \(\) => location\.pathname \+ location\.search;/);
+  assert.match(bootstrap, /const classic = \(\) => classicPath\(location\.pathname\);/);
+  assert.match(bootstrap, /addEventListener\("photon:moved", follow\)/);
+  const page = readFileSync(new URL("../src/page.rs", import.meta.url), "utf8");
+  assert.ok(page.includes('emit("photon:moved", "")'));
+});
+
 test("sign-in returns to the same /play address", () => {
   assert.equal(loginPath("/play/game/abc?x=1"), "/login?next=%2Fplay%2Fgame%2Fabc%3Fx%3D1");
 });

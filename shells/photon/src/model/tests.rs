@@ -6381,6 +6381,9 @@ fn a_controller_drives_the_summoned_hud() {
 #[path = "life_tests.rs"]
 mod life_tests;
 
+#[path = "address_tests.rs"]
+mod address_tests;
+
 #[path = "session_presentation_pin_tests.rs"]
 mod session_presentation_pin_tests;
 

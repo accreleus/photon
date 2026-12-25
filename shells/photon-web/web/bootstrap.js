@@ -27,8 +27,9 @@ const FONTS = "@FONTS@".split(" ").filter(Boolean);
 // The worker script every thread starts from; the module reads it from here.
 globalThis.photonPlay = Object.freeze({ worker: "@WORKER@" });
 
-const here = location.pathname + location.search;
-const classic = classicPath(location.pathname);
+// The address follows the route on screen (`photon:moved`), so both are read when they are used.
+const here = () => location.pathname + location.search;
+const classic = () => classicPath(location.pathname);
 const params = new URLSearchParams(location.search);
 // Fixture pages exist only in a `--fixtures` build; elsewhere the parameter means nothing.
 const fixture = "@FIXTURES@" === "1" && params.has("fixture");
@@ -63,7 +64,7 @@ function fallBack(reason, sticky = false) {
     return;
   }
   if (sticky) setClassic(String(reason), sticky);
-  location.replace(classic);
+  location.replace(classic());
 }
 
 /** Sign in, then back here. `refused`: the server refused the token, which is dropped from both
@@ -74,19 +75,21 @@ function signIn(refused = false) {
   cancelWatchdog();
   stopWatchingWorkers();
   if (refused) dropWebToken([localStorage, sessionStorage]);
-  location.replace(loginPath(here));
+  location.replace(loginPath(here()));
 }
 
 // --- the sticky flag -----------------------------------------------------------------------------
 if (checkClassicFlag(localStorage, { params, build: GLUE, fixture, key: CLASSIC_KEY })) {
   leaving = true;
-  location.replace(classic);
+  location.replace(classic());
 }
 
 // --- the classic link: a real HTML link, before the canvas ---------------------------------------
 const link = document.getElementById("classic-link");
 if (link) {
-  link.href = classic;
+  const follow = () => { link.href = classic(); };
+  follow();
+  document.addEventListener("photon:moved", follow);
   link.addEventListener("click", () => setClassic("chosen", "choice"));
 }
 

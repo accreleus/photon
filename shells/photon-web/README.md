@@ -55,8 +55,9 @@ precompressed siblings) and proxies `/v1` and `/health`; `/login` and `/app` are
 | Game input through core's router, pointer lock | `src/input.rs`, `web/media.js` |
 | Fixed screen states (`--fixtures`) | `src/fixture.rs` |
 
-The module never navigates: it emits `photon:ready`, `photon:fail` and `photon:signed-out` on
-`document`, and `gpui_web` emits `gpui:graphics-ready` / `gpui:graphics-unavailable`; the
+The module never leaves the document: it writes its own history entries (`src/page.rs`
+`write_entry`, from `photon::model::address`, so the address is the route on screen) and emits
+`photon:ready`, `photon:fail`, `photon:moved` and `photon:signed-out` on `document`, and `gpui_web` emits `gpui:graphics-ready` / `gpui:graphics-unavailable`; the
 bootstrap decides.
 
 Threads: core's player (and the artwork decoders) run on Web Workers over shared memory, through
