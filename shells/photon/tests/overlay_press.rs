@@ -341,6 +341,15 @@ fn the_toast_s_action_presses_nothing_behind_it() {
     );
 }
 
+fn a_held_launch_s_cancel_presses_nothing_behind_it() {
+    presses_only_the_card(
+        "frame-toast-held",
+        library,
+        || placed(elements::TOAST_ACTION).center(),
+        &[elements::TOAST_ACTION],
+    );
+}
+
 /// What the frame does with every press it still does with one on a card: on touch the field being
 /// typed in loses focus, so the software keyboard goes, and the ring a pad left goes.
 fn a_press_on_a_card_still_ends_typing_and_hides_the_ring() {
@@ -518,6 +527,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "the_toast_s_action_presses_nothing_behind_it",
         the_toast_s_action_presses_nothing_behind_it,
+    ),
+    (
+        "a_held_launch_s_cancel_presses_nothing_behind_it",
+        a_held_launch_s_cancel_presses_nothing_behind_it,
     ),
     (
         "a_press_on_a_card_still_ends_typing_and_hides_the_ring",
