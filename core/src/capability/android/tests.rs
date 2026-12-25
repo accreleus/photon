@@ -1,4 +1,5 @@
 use super::super::{cache_unless_empty, REPORT_BODY_LIMIT_BYTES};
+use super::AndroidProofResult::{NoPicture, NotConfigured, NotStarted, Picture};
 use super::*;
 use crate::test_rng::Rng;
 use serde_json::{json, Value};
@@ -6,14 +7,44 @@ use serde_json::{json, Value};
 const AVC: &str = "video/avc";
 const HEVC: &str = "video/hevc";
 
+/// What a decoder says of 1920x1080 and 1280x720 at 60, as `VideoCapabilities.supports` works it out
+/// (AOSP `platform/frameworks/base`, `MediaCodecInfo.java`): the size within `width` by `height`, and
+/// its blocks of `block` pixels within `blocks_per_second`.
+fn sizes(
+    (width, height): (u32, u32),
+    block: u32,
+    blocks_per_second: u32,
+) -> [AndroidSizeSupport; 2] {
+    [(1920, 1080), (1280, 720)].map(|(w, h): (u32, u32)| {
+        let size = w <= width && h <= height;
+        let blocks = w.div_ceil(block) * h.div_ceil(block);
+        AndroidSizeSupport {
+            size,
+            at_60: size && blocks * 60 <= blocks_per_second,
+        }
+    })
+}
+
+const NEITHER: AndroidSizeSupport = AndroidSizeSupport {
+    size: false,
+    at_60: false,
+};
+const AT_30: AndroidSizeSupport = AndroidSizeSupport {
+    size: true,
+    at_60: false,
+};
+const AT_60: AndroidSizeSupport = AndroidSizeSupport {
+    size: true,
+    at_60: true,
+};
+
 fn decoder(name: &str, mime: &str) -> AndroidDecoderInfo {
     AndroidDecoderInfo {
         name: name.to_string(),
+        canonical_name: Some(name.to_string()),
         mime: mime.to_string(),
         hardware: true,
-        max_width: 4096,
-        max_height: 2176,
-        fps_at_1080: 240,
+        sizes: [AT_60, AT_60],
         low_latency: false,
         profiles: if mime == AVC {
             H264_PROFILES.map(str::to_string).to_vec()
@@ -31,48 +62,83 @@ fn software(name: &str, mime: &str) -> AndroidDecoderInfo {
     }
 }
 
-/// Pixel 5, the entries of `media_codecs_c2.xml` for H.264 and HEVC in their order: AOSP
-/// `device/google/redbull`, branch `main`, blob 6ed8eda0e64e9eff804b6c84c05160967b9fd1e2
-/// (android.googlesource.com). It gives the names, the size (4096x2176), the low-latency feature
-/// and the rate: 1958400 blocks of 16x16 a second, and 1920x1080 is 8160 of them. The file names no
-/// profiles; those here are assumed.
+fn low_latency(name: &str, mime: &str) -> AndroidDecoderInfo {
+    AndroidDecoderInfo {
+        low_latency: true,
+        ..decoder(name, mime)
+    }
+}
+
+fn alias(name: &str, of: &AndroidDecoderInfo) -> AndroidDecoderInfo {
+    AndroidDecoderInfo {
+        name: name.to_string(),
+        ..of.clone()
+    }
+}
+
+/// Pixel 5: the entries for H.264 and HEVC in its `media_codecs_c2.xml` (AOSP
+/// `device/google/redbull`, branch `main`, blob 6ed8eda0e64e9eff804b6c84c05160967b9fd1e2,
+/// android.googlesource.com).
+///
+/// From the file: the names, their order, the aliases, the low-latency feature, and what the sizes
+/// follow from (4096x2176, blocks of 16x16, 1958400 of them a second). From AOSP's
+/// `android_media_MediaCodecList.cpp`: an alias is an entry of its own, right after its decoder.
+/// **Assumed**, because the file does not say: `hardware`, `profiles`, `ten_bit` (left false), and
+/// that the phone lists them in the file's order.
 fn pixel_5() -> Vec<AndroidDecoderInfo> {
     let mut all = Vec::new();
     for (codec, mime) in [("avc", AVC), ("hevc", HEVC)] {
-        for (suffix, low_latency) in [("", false), (".low_latency", true), (".secure", false)] {
-            all.push(AndroidDecoderInfo {
+        for (suffix, low_latency, aliased) in [
+            ("", false, true),
+            (".low_latency", true, false),
+            (".secure", false, true),
+        ] {
+            let one = AndroidDecoderInfo {
                 low_latency,
-                fps_at_1080: 1_958_400 / 8_160,
+                sizes: sizes((4096, 2176), 16, 1_958_400),
                 ..decoder(&format!("c2.qti.{codec}.decoder{suffix}"), mime)
-            });
+            };
+            let old = format!("OMX.qcom.video.decoder.{codec}{suffix}");
+            let old = aliased.then(|| alias(&old, &one));
+            all.push(one);
+            all.extend(old);
         }
     }
     all
 }
 
-/// Android's own software decoders, from `media_codecs_sw.xml`: AOSP `platform/frameworks/av`,
-/// `media/libstagefright/data`, branch `main` (android.googlesource.com). Its two variants differ in
-/// size and in blocks a second; HEVC counts blocks of 8x8, 32400 to a 1920x1080 picture.
+/// Android's own software decoders, from `media_codecs_sw.xml` (AOSP `platform/frameworks/av`,
+/// `media/libstagefright/data`, branch `main`, android.googlesource.com), in its two variants.
+///
+/// From the file: the names, the aliases, and what the sizes follow from (the greatest size, the
+/// block, the blocks a second). **Assumed**: `profiles` (the file names High and Main, as a
+/// comment), `ten_bit`, and no low-latency feature.
 fn android_software(slow_cpu: bool) -> Vec<AndroidDecoderInfo> {
-    let (avc_size, hevc_size, avc_blocks, hevc_blocks) = if slow_cpu {
-        (2048, 2048, 491_520, 491_520)
+    let (avc, hevc) = if slow_cpu {
+        (
+            sizes((2048, 2048), 16, 491_520),
+            sizes((2048, 2048), 8, 491_520),
+        )
     } else {
-        (4080, 4096, 1_966_080, 2_000_000)
+        (
+            sizes((4080, 4080), 16, 1_966_080),
+            sizes((4096, 4096), 8, 2_000_000),
+        )
     };
-    vec![
-        AndroidDecoderInfo {
-            max_width: avc_size,
-            max_height: avc_size,
-            fps_at_1080: avc_blocks / 8_160,
-            ..software("c2.android.avc.decoder", AVC)
-        },
-        AndroidDecoderInfo {
-            max_width: hevc_size,
-            max_height: hevc_size,
-            fps_at_1080: hevc_blocks / 32_400,
-            ..software("c2.android.hevc.decoder", HEVC)
-        },
-    ]
+    let avc = AndroidDecoderInfo {
+        sizes: avc,
+        ..software("c2.android.avc.decoder", AVC)
+    };
+    let hevc = AndroidDecoderInfo {
+        sizes: hevc,
+        ..software("c2.android.hevc.decoder", HEVC)
+    };
+    let old = [
+        alias("OMX.google.h264.decoder", &avc),
+        alias("OMX.google.hevc.decoder", &hevc),
+    ];
+    let [old_avc, old_hevc] = old;
+    vec![avc, old_avc, hevc, old_hevc]
 }
 
 /// The names chosen, and those asked for a proof, in order. `works`: whose decode gives a picture.
@@ -82,9 +148,13 @@ fn chosen(
     works: impl Fn(&str) -> bool,
 ) -> ([Option<String>; 2], Vec<String>) {
     let mut asked = Vec::new();
-    let decode = AndroidDecode::choose(listed, software_allowed, |decoder| {
-        asked.push(decoder.name.clone());
-        works(&decoder.name)
+    let decode = AndroidDecode::choose(listed, software_allowed, |attempt| {
+        asked.push(attempt.decoder.to_string());
+        if works(attempt.decoder) {
+            Picture
+        } else {
+            NoPicture
+        }
     });
     let name = |claim: Option<AndroidCodecClaim>| claim.map(|claim| claim.decoder);
     ([name(decode.h264), name(decode.hevc)], asked)
@@ -95,7 +165,7 @@ fn names(h264: Option<&str>, hevc: Option<&str>) -> [Option<String>; 2] {
 }
 
 fn all_proved(listed: &[AndroidDecoderInfo]) -> AndroidDecode {
-    AndroidDecode::choose(listed, true, |_| true)
+    AndroidDecode::choose(listed, true, |_| Picture)
 }
 
 fn os() -> OsInfo {
@@ -136,38 +206,135 @@ fn claims_nothing(report: &Value) {
 // --- which decoder -------------------------------------------------------------------------------
 
 #[test]
-fn a_pixel_5_uses_its_first_hardware_decoders() {
+fn a_pixel_5_uses_its_low_latency_decoders_though_listed_later() {
     let (chosen, asked) = chosen(&pixel_5(), false, |_| true);
-    let first = ["c2.qti.avc.decoder", "c2.qti.hevc.decoder"];
+    let first = [
+        "c2.qti.avc.decoder.low_latency",
+        "c2.qti.hevc.decoder.low_latency",
+    ];
     assert_eq!(chosen, names(Some(first[0]), Some(first[1])));
     assert_eq!(asked, first, "H.264 first, and nobody else is opened");
 }
 
 #[test]
-fn a_decoder_that_gives_no_picture_is_passed_over_for_the_next() {
-    let works = |name: &str| name.ends_with(".low_latency");
-    let (picked, asked) = chosen(&pixel_5(), false, works);
-    assert_eq!(
-        picked,
-        names(
-            Some("c2.qti.avc.decoder.low_latency"),
-            Some("c2.qti.hevc.decoder.low_latency")
-        )
-    );
-    assert_eq!(asked.len(), 4);
-    // One codec's failure says nothing of the other.
-    let (picked, _) = chosen(&pixel_5(), false, |name| name.contains("avc"));
+fn the_order_is_low_latency_then_hardware_then_software_as_listed() {
+    let listed = [
+        software("soft.quick", AVC),
+        decoder("plain.1", AVC),
+        // The feature counts, not the name.
+        decoder("plain.low_latency", AVC),
+        low_latency("quick.1", AVC),
+        low_latency("quick.2", AVC),
+    ];
+    let mut quick_software = listed[0].clone();
+    quick_software.low_latency = true;
+    let asked = |listed: &[AndroidDecoderInfo], allowed| chosen(listed, allowed, |_| false).1;
+    let hardware = ["quick.1", "quick.2", "plain.1", "plain.low_latency"];
+    assert_eq!(asked(&listed, true), hardware);
+    // Software comes last even with the feature, and only if it is allowed.
+    let few = [quick_software, listed[1].clone(), listed[3].clone()];
+    assert_eq!(asked(&few, true), ["quick.1", "plain.1", "soft.quick"]);
+    assert_eq!(asked(&few, false), ["quick.1", "plain.1"]);
+}
+
+#[test]
+fn a_low_latency_decoder_that_does_not_configure_or_start_gives_way_to_the_plain_one() {
+    for failure in [NotConfigured, NotStarted, NoPicture] {
+        let mut attempts = Vec::new();
+        let decode = AndroidDecode::choose(&pixel_5(), false, |attempt| {
+            attempts.push((attempt.decoder.to_string(), attempt.low_latency));
+            if attempt.low_latency {
+                failure
+            } else {
+                Picture
+            }
+        });
+        let own = ["avc", "hevc"].map(|codec| format!("c2.qti.{codec}.decoder"));
+        let [h264, hevc] = [decode.h264, decode.hevc].map(|claim| claim.expect("the plain one"));
+        assert_eq!([&h264.decoder, &hevc.decoder], [&own[0], &own[1]]);
+        assert!(!h264.low_latency && !hevc.low_latency);
+        // Each was opened as the engine would, with the key where it is listed.
+        let expected = own.iter().flat_map(|plain| {
+            [
+                (format!("{plain}.low_latency"), true),
+                (plain.clone(), false),
+            ]
+        });
+        assert_eq!(attempts, expected.collect::<Vec<_>>(), "{failure:?}");
+    }
+    for failure in [NotConfigured, NotStarted, NoPicture] {
+        let decode = AndroidDecode::choose(&pixel_5(), true, |_| failure);
+        assert!(decode.is_empty(), "{failure:?} proves nothing");
+    }
+}
+
+#[test]
+fn a_plain_decoder_is_asked_whatever_is_listed_before_it() {
+    let mut listed: Vec<_> = (0..9)
+        .map(|number| low_latency(&format!("quick.{number}"), AVC))
+        .collect();
+    listed.push(decoder("plain", AVC));
+    let (picked, asked) = chosen(&listed, false, |name| name == "plain");
+    assert_eq!(picked, names(Some("plain"), None));
+    assert_eq!(asked, ["quick.0", "quick.1", "quick.2", "plain"]);
+}
+
+#[test]
+fn one_codec_s_failure_says_nothing_of_the_other() {
+    let (picked, _) = chosen(&pixel_5(), false, |name| name == "c2.qti.avc.decoder");
     assert_eq!(picked, names(Some("c2.qti.avc.decoder"), None));
-    let (picked, _) = chosen(&pixel_5(), false, |name| name.contains("hevc"));
+    let (picked, _) = chosen(&pixel_5(), false, |name| name == "c2.qti.hevc.decoder");
     assert_eq!(picked, names(None, Some("c2.qti.hevc.decoder")));
 }
 
 #[test]
 fn a_secure_decoder_is_not_even_asked() {
-    let (picked, asked) = chosen(&pixel_5(), true, |name| name.ends_with(".secure"));
+    let (picked, asked) = chosen(&pixel_5(), true, |name| name.contains("secure"));
     assert_eq!(picked, names(None, None));
     assert_eq!(asked.len(), 4);
-    assert!(!asked.iter().any(|name| name.ends_with(".secure")));
+    assert!(!asked.iter().any(|name| name.contains("secure")));
+    for name in [
+        "a.decoder.secure",
+        "a.decoder.Secure",
+        "a.SECURE.low_latency",
+        "a.secure-dec",
+    ] {
+        assert!(all_proved(&[decoder(name, AVC)]).is_empty(), "{name}");
+        // Either name tells.
+        let hidden = alias("a.decoder", &decoder(name, AVC));
+        let shown = alias(name, &decoder("a.decoder", AVC));
+        assert!(all_proved(&[hidden, shown]).is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn a_decoder_and_its_aliases_are_asked_once_by_the_canonical_name() {
+    let own = decoder("own", AVC);
+    let listed = [
+        alias("old.1", &own),
+        alias("old.2", &own),
+        own.clone(),
+        alias("old.3", &own),
+        alias("old.4", &own),
+        decoder("other", AVC),
+    ];
+    let (picked, asked) = chosen(&listed, false, |name| name == "other");
+    assert_eq!(picked, names(Some("other"), None));
+    assert_eq!(asked, ["own", "other"]);
+    let (picked, _) = chosen(&listed, false, |_| true);
+    assert_eq!(
+        picked,
+        names(Some("own"), None),
+        "not the alias listed first"
+    );
+    // Below API 29 there is only the one name.
+    let mut old = decoder("old", AVC);
+    old.canonical_name = None;
+    let (picked, asked) = chosen(&[old.clone(), old], false, |name| name == "old");
+    assert_eq!(
+        (picked, asked),
+        (names(Some("old"), None), vec!["old".to_string()])
+    );
 }
 
 #[test]
@@ -176,13 +343,6 @@ fn software_decoders_count_only_when_allowed_and_after_hardware() {
     let (picked, asked) = chosen(&listed, false, |name| name.starts_with("c2.android"));
     assert_eq!(picked, names(None, None));
     assert!(!asked.iter().any(|name| name.starts_with("c2.android")));
-
-    let (picked, _) = chosen(&listed, true, |_| true);
-    assert_eq!(
-        picked,
-        names(Some("c2.qti.avc.decoder"), Some("c2.qti.hevc.decoder")),
-        "though listed later"
-    );
     let (picked, asked) = chosen(&listed, true, |name| name.starts_with("c2.android"));
     assert_eq!(
         picked,
@@ -194,43 +354,101 @@ fn software_decoders_count_only_when_allowed_and_after_hardware() {
     assert_eq!(asked[2], "c2.android.avc.decoder", "the last of three");
 }
 
+// --- the size ------------------------------------------------------------------------------------
+
+/// The proof asked for and the height reported, for a decoder of `mime` with these sizes.
+fn at(mime: &str, sizes: [AndroidSizeSupport; 2]) -> Option<(AndroidProof, u64)> {
+    let mut one = decoder("one", mime);
+    one.sizes = sizes;
+    let mut asked = None;
+    let decode = AndroidDecode::choose(&[one], false, |attempt| {
+        assert_eq!(asked.replace(attempt.proof), None, "one proof");
+        Picture
+    });
+    let report = report(&decode);
+    let codec = if mime == AVC { "h264" } else { "hevc" };
+    let height = report["max_decode_height"].as_u64().unwrap();
+    assert_eq!(asked.is_some(), report["codecs"][codec] == true);
+    asked.map(|proof| {
+        assert_eq!(report["decode"][codec]["max_height"], height);
+        (proof, height)
+    })
+}
+
 #[test]
-fn hevc_is_asked_only_of_a_decoder_that_lists_1080p_at_60() {
-    // AOSP's own numbers: 15 pictures a second on a slow CPU, 61 on another.
+fn the_height_is_the_tallest_that_holds_60_and_is_what_is_proved() {
+    let full = Some((AndroidProof::H264At1080, 1080));
+    let small = Some((AndroidProof::H264At720, 720));
+    assert_eq!(at(AVC, [AT_60, AT_60]), full);
+    assert_eq!(at(AVC, [AT_30, AT_60]), small, "1080 at 30 is not 1080");
+    assert_eq!(at(AVC, [NEITHER, AT_60]), small);
+    assert_eq!(at(AVC, [AT_30, AT_30]), None);
+    assert_eq!(at(AVC, [NEITHER, NEITHER]), None);
+    // A vendor that contradicts itself, either way.
+    assert_eq!(at(AVC, [AT_60, NEITHER]), full);
+    let rate_alone = AndroidSizeSupport {
+        size: false,
+        at_60: true,
+    };
+    assert_eq!(at(AVC, [rate_alone, AT_60]), small);
+
+    assert_eq!(
+        at(HEVC, [AT_60, AT_60]),
+        Some((AndroidProof::HevcAt1080, 1080))
+    );
+    for sizes in [[AT_30, AT_60], [NEITHER, AT_60], [rate_alone, AT_60]] {
+        assert_eq!(at(HEVC, sizes), None, "HEVC is for 1080p at 60 only");
+    }
+}
+
+#[test]
+fn a_size_is_a_fact_of_its_own_and_not_two_limits() {
+    // Width and height swap: up to 1920 each, and never 1920x1080, whose blocks are too many. The
+    // two limits alone would say 1080.
+    let blocks = 3_600 * 60;
+    let swaps = AndroidSizeSupport {
+        size: false,
+        at_60: false,
+    };
+    let small = sizes((1920, 1920), 16, blocks)[1];
+    assert_eq!(small, AT_60);
+    assert_eq!(
+        at(AVC, [swaps, small]),
+        Some((AndroidProof::H264At720, 720))
+    );
+}
+
+#[test]
+fn android_s_own_decoders_hold_what_their_file_says() {
+    // On a slow CPU 1080p is 60 pictures a second in H.264, just, and 15 in HEVC.
     let slow = android_software(true);
-    assert_eq!((slow[0].fps_at_1080, slow[1].fps_at_1080), (60, 15));
+    assert_eq!(
+        (slow[0].sizes, slow[2].sizes),
+        ([AT_60, AT_60], [AT_30, AT_30])
+    );
     let (picked, asked) = chosen(&slow, true, |_| true);
     assert_eq!(picked, names(Some("c2.android.avc.decoder"), None));
     assert_eq!(asked, ["c2.android.avc.decoder"]);
     let quick = android_software(false);
-    assert_eq!((quick[0].fps_at_1080, quick[1].fps_at_1080), (240, 61));
+    assert_eq!(
+        (quick[0].sizes, quick[2].sizes),
+        ([AT_60, AT_60], [AT_60, AT_60])
+    );
     assert!(all_proved(&quick).hevc.is_some());
+}
 
-    let with = |change: fn(&mut AndroidDecoderInfo)| {
-        [AVC, HEVC].map(|mime| {
-            let mut one = decoder("one", mime);
-            change(&mut one);
-            all_proved(&[one])
-        })
-    };
-    let least: [fn(&mut AndroidDecoderInfo); 3] = [
-        |one| one.fps_at_1080 = 60,
-        |one| one.max_height = 1080,
-        |one| one.max_width = 1920,
-    ];
-    for change in least {
-        let [h264, hevc] = with(change);
-        assert!(h264.h264.is_some() && hevc.hevc.is_some());
-    }
-    let less: [fn(&mut AndroidDecoderInfo); 3] = [
-        |one| one.fps_at_1080 = 59,
-        |one| one.max_height = 1079,
-        |one| one.max_width = 1919,
-    ];
-    for change in less {
-        let [h264, hevc] = with(change);
-        assert!(h264.h264.is_some(), "H.264 is the floor, whatever the rate");
-        assert!(hevc.hevc.is_none());
+#[test]
+fn each_proof_names_its_fixture() {
+    let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/decode");
+    for (proof, there) in [
+        (AndroidProof::H264At1080, true),
+        (AndroidProof::HevcAt1080, true),
+        // Owed by the engine's PR, which turns this to true.
+        (AndroidProof::H264At720, false),
+    ] {
+        let path = std::path::Path::new(fixtures).join(proof.fixture());
+        assert_eq!(path.is_file(), there, "{}", proof.fixture());
+        assert!(proof.fixture().contains(&proof.height().to_string()));
     }
 }
 
@@ -278,22 +496,22 @@ fn an_empty_list_claims_nothing_and_is_not_kept() {
 }
 
 #[test]
-fn an_entry_that_makes_no_sense_is_left_out() {
+fn a_name_the_ndk_cannot_take_is_left_out() {
     let long = "x".repeat(MAX_NAME_BYTES + 1);
-    for name in ["", "a b", "a\0b", "a\n", "d\u{e9}codeur", &long, "x.secure"] {
-        let listed = [decoder(name, AVC), decoder(name, HEVC)];
-        let (picked, asked) = chosen(&listed, true, |_| true);
-        assert_eq!((picked, asked.len()), (names(None, None), 0), "{name:?}");
+    for name in ["", "a b", "a\0b", "a\n", "d\u{e9}codeur", &long] {
+        let own = decoder("own", AVC);
+        for bad in [
+            decoder(name, AVC),
+            alias(name, &own),
+            alias("own", &decoder(name, AVC)),
+        ] {
+            let good = decoder("good", AVC);
+            let (picked, asked) = chosen(&[bad, good], true, |_| true);
+            assert_eq!(picked, names(Some("good"), None), "{name:?}");
+            assert_eq!(asked, ["good"]);
+        }
     }
     assert!(all_proved(&[decoder(&long[1..], AVC)]).h264.is_some());
-    for (width, height) in [(0, 0), (0, 1080), (1920, 0), (1, 1080)] {
-        let mut nothing = decoder("nothing", AVC);
-        (nothing.max_width, nothing.max_height) = (width, height);
-        let good = decoder("good", AVC);
-        let (picked, asked) = chosen(&[nothing, good], true, |_| true);
-        assert_eq!(picked, names(Some("good"), None), "{width}x{height}");
-        assert_eq!(asked, ["good"]);
-    }
 }
 
 #[test]
@@ -335,30 +553,20 @@ fn whatever_is_listed_the_claims_hold_and_the_report_fits() {
         "constrained-baseline",
     ];
     let mimes = [AVC, HEVC, "VIDEO/HEVC", "video/av01", ""];
-    let sizes = [
-        0,
-        1,
-        720,
-        1079,
-        1080,
-        1088,
-        1280,
-        1920,
-        2160,
-        4096,
-        u32::MAX,
-    ];
-    let rates = [0, 1, 30, 59, 60, 240, u32::MAX];
-    let mut claims = 0;
+    let mut claims = [0; 3];
     for _ in 0..20_000 {
         let listed: Vec<_> = (0..rng.below(8))
             .map(|_| AndroidDecoderInfo {
                 name: words[rng.below(words.len())].repeat(1 + rng.below(3) * 60),
+                canonical_name: rng
+                    .chance(2)
+                    .then(|| words[rng.below(words.len())].to_string()),
                 mime: mimes[rng.below(mimes.len())].to_string(),
                 hardware: rng.chance(2),
-                max_width: sizes[rng.below(sizes.len())],
-                max_height: sizes[rng.below(sizes.len())],
-                fps_at_1080: rates[rng.below(rates.len())],
+                sizes: [(); 2].map(|()| AndroidSizeSupport {
+                    size: rng.chance(2),
+                    at_60: rng.chance(2),
+                }),
                 low_latency: rng.chance(2),
                 profiles: (0..rng.below(40))
                     .map(|_| words[rng.below(words.len())].repeat(1 + rng.below(9)))
@@ -367,75 +575,64 @@ fn whatever_is_listed_the_claims_hold_and_the_report_fits() {
             })
             .collect();
         let software_allowed = rng.chance(2);
-        let mut proved = Vec::new();
-        let decode = AndroidDecode::choose(&listed, software_allowed, |decoder| {
-            let works = !rng.chance(3);
-            proved.extend(works.then(|| decoder.clone()));
-            works
+        let mut asked = Vec::new();
+        let decode = AndroidDecode::choose(&listed, software_allowed, |attempt| {
+            let result = [Picture, Picture, NotConfigured, NotStarted, NoPicture][rng.below(5)];
+            let AndroidAttempt {
+                decoder,
+                proof,
+                low_latency,
+            } = attempt;
+            asked.push((decoder.to_string(), proof, low_latency, result));
+            result
         });
+        assert!(asked.len() <= 2 * MAX_PROOFS);
         for (claim, mime) in [(&decode.h264, AVC), (&decode.hevc, HEVC)] {
             let Some(claim) = claim else { continue };
-            claims += 1;
-            let of = |decoder: &&AndroidDecoderInfo| {
-                decoder.name == claim.decoder && decoder.mime.eq_ignore_ascii_case(mime)
-            };
-            let source = proved.iter().find(of).expect("a decode proved it");
+            claims[claim.proof as usize] += 1;
+            let AndroidCodecClaim {
+                decoder,
+                proof,
+                low_latency,
+                ..
+            } = claim.clone();
+            assert!(asked.contains(&(decoder.clone(), proof, low_latency, Picture)));
+            let index = HEIGHTS.iter().position(|height| *height == proof.height());
+            let index = index.expect("a height of the list");
+            let source = listed.iter().find(|listed| {
+                listed.decoder() == decoder
+                    && listed.mime.eq_ignore_ascii_case(mime)
+                    && listed.low_latency == low_latency
+                    && listed.hardware == claim.hardware
+                    && listed.sizes[index] == AT_60
+            });
+            assert!(source.is_some(), "{claim:?} of {listed:?}");
             assert!(claim.hardware || software_allowed);
-            assert!((1..=1080).contains(&claim.max_height));
-            assert!(claim.max_height <= source.max_height);
-            assert!(claim.max_height <= source.max_width);
-            assert_eq!(claim.low_latency, source.low_latency);
-            assert!(mime == AVC || (claim.max_height == 1080 && claim.fps >= 60));
+            assert!(mime == AVC || proof == AndroidProof::HevcAt1080);
         }
         let body = report_with(true, &decode).into_device_report("device");
         assert!(serde_json::to_vec(&body).unwrap().len() < REPORT_BODY_LIMIT_BYTES / 4);
         claims_nothing(&report_with(false, &decode).to_value());
     }
-    assert!(claims > 1_000, "{claims} claims");
+    assert!(claims.iter().all(|times| *times > 200), "{claims:?} claims");
 }
 
 // --- what is claimed -----------------------------------------------------------------------------
 
 #[test]
-fn a_claim_says_what_the_decoder_lists_up_to_1080() {
-    let mut listed = decoder("one", AVC);
-    listed.low_latency = true;
+fn a_claim_says_what_was_opened_and_what_it_lists() {
+    let mut listed = low_latency("own", AVC);
+    listed.name = "old".to_string();
     listed.ten_bit = true;
-    let claim = all_proved(&[listed.clone()]).h264.unwrap();
     let expected = AndroidCodecClaim {
-        decoder: "one".to_string(),
+        decoder: "own".to_string(),
         hardware: true,
-        max_height: 1080,
-        fps: 240,
+        proof: AndroidProof::H264At1080,
         low_latency: true,
         profiles: H264_PROFILES.map(str::to_string).to_vec(),
         ten_bit: true,
     };
-    assert_eq!(claim, expected);
-    for ((width, height), tallest) in [
-        ((1920, 1080), 1080),
-        ((1920, 1088), 1080),
-        ((4096, 1079), 1079),
-        ((1280, 720), 720),
-        // A square of 1280 holds no picture taller than 720 at 16:9.
-        ((1280, 1280), 720),
-        ((u32::MAX, u32::MAX), 1080),
-        // Nine times this is 5 in 32 bits.
-        ((477_218_589, 2160), 1080),
-    ] {
-        (listed.max_width, listed.max_height) = (width, height);
-        let claim = all_proved(&[listed.clone()]).h264.unwrap();
-        assert_eq!(claim.max_height, tallest, "{width}x{height}");
-    }
-}
-
-#[test]
-fn the_low_latency_key_is_for_the_decoder_that_lists_it() {
-    let plain = AndroidDecode::choose(&pixel_5(), false, |_| true);
-    let quick = AndroidDecode::choose(&pixel_5(), false, |d| d.name.ends_with("low_latency"));
-    let keys = |decode: AndroidDecode| [decode.h264, decode.hevc].map(|c| c.unwrap().low_latency);
-    assert_eq!(keys(plain), [false, false]);
-    assert_eq!(keys(quick), [true, true]);
+    assert_eq!(all_proved(&[listed]).h264, Some(expected));
 }
 
 #[test]
@@ -466,7 +663,7 @@ fn only_known_profiles_are_reported_once_and_in_order() {
 
 #[test]
 fn the_report_of_a_pixel_5() {
-    let decode = AndroidDecode::choose(&pixel_5(), false, |_| true);
+    let decode = AndroidDecode::choose(&pixel_5(), false, |_| Picture);
     let controller = ControllerInfo {
         kind: "xbox_one".to_string(),
         rumble: true,
@@ -539,26 +736,15 @@ fn one_codec_alone_is_reported_alone() {
 }
 
 #[test]
-fn the_flat_height_is_the_least_and_a_level_needs_1080p_at_60() {
+fn the_flat_height_is_the_least_and_the_level_is_the_proof_s() {
     let mut small = decoder("small", AVC);
-    (small.max_width, small.max_height, small.fps_at_1080) = (1280, 720, 0);
+    small.sizes = [AT_30, AT_60];
     let small = report(&all_proved(&[small, decoder("tall", HEVC)]));
     assert_eq!(small["max_decode_height"], 720);
-    assert_eq!(small["decode"]["h264"]["levels"], json!([]));
+    assert_eq!(small["decode"]["h264"]["levels"], json!(["3.2"]));
+    assert_eq!(small["decode"]["h264"]["max_height"], 720);
     assert_eq!(small["decode"]["hevc"]["levels"], json!(["4.1"]));
     assert_eq!(small["decode"]["hevc"]["max_height"], 1080);
-    for (fps, height, levels) in [
-        (59, 1080, json!([])),
-        (60, 1080, json!(["4.2"])),
-        (60, 1079, json!([])),
-    ] {
-        let mut one = decoder("one", AVC);
-        (one.fps_at_1080, one.max_height) = (fps, height);
-        assert_eq!(
-            report(&all_proved(&[one]))["decode"]["h264"]["levels"],
-            levels
-        );
-    }
 }
 
 #[test]
