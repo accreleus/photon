@@ -57,6 +57,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SHELL_DIR="$REPO_ROOT/shells/photon"
 # shellcheck source=scripts/lib/macos-media-probe.sh
 source "$REPO_ROOT/scripts/lib/macos-media-probe.sh"
+# shellcheck source=scripts/lib/gstreamer-lock.sh
+source "$REPO_ROOT/scripts/lib/gstreamer-lock.sh"
 # shellcheck source=scripts/lib/macos-url-scheme.sh
 source "$REPO_ROOT/scripts/lib/macos-url-scheme.sh"
 
@@ -308,6 +310,10 @@ if ! "$EXECUTABLE" --probe-media-runtime >"$probe_log" 2>&1; then
     exit 1
 fi
 grep -E '^ok:|curated plugin path|applemedia' "$probe_log" | sed 's/^/    /' || true
+if ! gstreamer_lock_probe "$REPO_ROOT/docs/licenses/gstreamer-macos-release-lock.json" "$probe_log"; then
+    rm -f "$probe_log"
+    exit 1
+fi
 rm -f "$probe_log"
 BUNDLE_VERIFIED=1
 
