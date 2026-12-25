@@ -66,7 +66,7 @@ fi
 echo "==> GStreamer compliance approval checks PASSED"
 
 # The notices of the Rust crates. These tests need only Python's standard library: no Rust, no network.
-for test in test_embedded_notices test_notice_sweep test_check_third_party_notices; do
+for test in test_embedded_notices test_notice_sweep test_check_third_party_notices test_third_party_notices; do
     python3 -B "$REPO_ROOT/scripts/release/$test.py"
 done
 echo "==> Rust crate notice checks PASSED"

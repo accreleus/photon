@@ -27,7 +27,8 @@
 # (docs/licenses/gstreamer-linux.md).
 #
 # The Android target is named here and not in about.toml's `targets`, so the native output does not
-# list Android-only crates.
+# list Android-only crates. The Rust standard library links the NDK's libunwind into that build: a native
+# component, and not in this file.
 #
 # Needs cargo-about >= 0.9 with its CLI: `cargo install cargo-about --locked --features cli`.
 set -euo pipefail
@@ -96,12 +97,18 @@ version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$REPO_ROOT/core/Cargo.toml" | he
 linked=()
 crate_dir="$REPO_ROOT/shells/photon"
 [[ "$MODE" == web ]] && crate_dir="$REPO_ROOT/shells/photon-web"
-if [[ "$MODE" == native || "$MODE" == web ]]; then
+if [[ "$MODE" == android ]]; then
+    # This build script takes no other toolchain from the environment.
+    build_script="$REPO_ROOT/scripts/build/photon-build.sh"
+    toolchain="$(sed -n 's/^TOOLCHAIN=\([0-9][0-9.]*\)$/\1/p' "$build_script")"
+elif [[ "$MODE" != gst-plugin-rtp ]]; then
     build_script="$REPO_ROOT/scripts/build/photon-macos-app.sh"
     [[ "$MODE" == web ]] && build_script="$REPO_ROOT/scripts/web/build-play.sh"
     # shellcheck disable=SC2016 # sed looks for this text, ${...} included; nothing is to expand here.
     toolchain="${PHOTON_RUST_TOOLCHAIN:-$(sed -n \
         's/^TOOLCHAIN="${PHOTON_RUST_TOOLCHAIN:-\(.*\)}"$/\1/p' "$build_script")}"
+fi
+if [[ "$MODE" != gst-plugin-rtp ]]; then
     [[ -n "$toolchain" ]] || { echo "ERROR: no toolchain found in $build_script" >&2; exit 1; }
     rust_version="$(rustc +"$toolchain" --version | awk '{print $2}')"
     linked=(--also "rust-std=$rust_version")
@@ -155,8 +162,8 @@ python3 "$CHECKER" \
     --strip-audited "$CONFIG_DIR/no-upstream-copyright.tsv" \
     "$assembled"
 # Holders that a crate of ours names in a file cargo-about did not take (#63). cargo-about has fetched
-# every source this reads.
-if [[ "$MODE" == native || "$MODE" == web ]]; then
+# every source this reads. Not for the Flatpak's Rust plugin, whose crates are not ours.
+if [[ "$MODE" != gst-plugin-rtp ]]; then
     (cd "$crate_dir" && cargo metadata --locked --offline --format-version 1) \
         | python3 "$REPO_ROOT/scripts/release/notice_sweep.py" --metadata - \
             --audited "$CONFIG_DIR/no-upstream-copyright.tsv" \
