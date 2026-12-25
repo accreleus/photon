@@ -452,7 +452,13 @@ pub(crate) fn row_label(row: &OptionRow) -> String {
 /// the check. A row that cannot be picked takes no press and dims its control (the label, the
 /// tags, the check); the line under it is its reason, and the reason stays at full opacity in
 /// `text-2` (4.5:1) so it can be read (§6).
-fn option_row(row: &OptionRow, cycle: &Rc<Vec<String>>, ui: &Ui, cx: &mut App) -> gpui::Div {
+fn option_row(
+    row: &OptionRow,
+    cycle: &Rc<Vec<String>>,
+    ends: Option<(&str, &str)>,
+    ui: &Ui,
+    cx: &mut App,
+) -> gpui::Div {
     let figures = ui.form.monospace_family();
     let mixed = |text: String, ink: u32| theme::mixed(text, figures, ink, FontWeight::NORMAL);
     // Codec names are words ("Auto", "H.264"); "60 fps" and "1080p" are readings.
@@ -545,17 +551,21 @@ fn option_row(row: &OptionRow, cycle: &Rc<Vec<String>>, ui: &Ui, cx: &mut App) -
     )
     .relative()
     .w_full()
-    .children(option_reveal(&row.id, ui))
+    .children(option_reveal(&row.id, ends, ui))
 }
 
 /// Keeps the focused row in the options' view, which scrolls when its rows outgrow it (a narrow
 /// window stacks the columns): the first frame focus is on `id`, the list moves just far enough to
-/// show it. Focus that stays leaves the list to the wheel.
-fn option_reveal(id: &str, ui: &Ui) -> Option<impl IntoElement> {
+/// show it. Focus that stays leaves the list to the wheel. `ends`: the first and the last row
+/// focus can be on, in a list with the figures and the verdict under its rows; nothing there takes
+/// focus, so a key or a controller gets to them from the last row.
+fn option_reveal(id: &str, ends: Option<(&str, &str)>, ui: &Ui) -> Option<impl IntoElement> {
     let shown = Rc::clone(&ui.focus.options_shown);
     if ui.ring.focused.as_deref() != Some(id) || shown.borrow().as_deref() == Some(id) {
         return None;
     }
+    let first = ends.is_some_and(|(first, _)| first == id);
+    let last = ends.is_some_and(|(_, last)| last == id);
     let (id, scroll) = (id.to_owned(), ui.focus.options_scroll.clone());
     let place = gpui::canvas(
         move |row, window, _| {
@@ -565,7 +575,11 @@ fn option_reveal(id: &str, ui: &Ui) -> Option<impl IntoElement> {
             }
             *shown.borrow_mut() = Some(id);
             let mut offset = scroll.offset();
-            if row.top() < view.top() {
+            if first {
+                offset.y = px(0.0);
+            } else if last {
+                offset.y = -scroll.max_offset().y;
+            } else if row.top() < view.top() {
                 offset.y += view.top() - row.top();
             } else if row.bottom() > view.bottom() {
                 offset.y -= row.bottom() - view.bottom();
@@ -606,6 +620,7 @@ fn option_column(
     stacked: bool,
     first: bool,
     cycle: &Rc<Vec<String>>,
+    ends: Option<(&str, &str)>,
     ui: &Ui,
     cx: &mut App,
 ) -> gpui::Div {
@@ -629,7 +644,7 @@ fn option_column(
         })
         .child(caption(title).pb(len(tokens::S1)));
     for row in rows {
-        column = column.child(option_row(row, cycle, ui, cx));
+        column = column.child(option_row(row, cycle, ends, ui, cx));
     }
     for hint in hints {
         column = column.child(
@@ -736,6 +751,11 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
     // A narrow window (a browser's, a phone's) has no room for three columns beside each other:
     // the head's figures go under the title, the columns and the foot under each other.
     let narrow = theme::compact(cx);
+    // And a short one as well (a phone held landscape) none for the figures and the verdict
+    // outside the list: they scroll with it, under its rows, and only the title and the buttons
+    // stay (#252 review). Short: the window's page is lower than the panel wants to be.
+    let page_h = theme::unscaled(ui.focus.game_scroll.bounds().size.height);
+    let short = narrow && page_h > 0.0 && page_h < PANEL_H + tokens::S6 + tokens::S6;
     let spec = |label: &str, value: &str| {
         div()
             .flex()
@@ -788,12 +808,26 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
         .child(spec("Frame rate", &panel.spec.fps))
         .child(spec("Bitrate", &panel.spec.bitrate))
         .child(spec("Codec", &panel.spec.codec));
+    let specs = if narrow {
+        specs
+            .flex_wrap()
+            .gap_x(len(tokens::S5))
+            .gap_y(len(tokens::S2))
+    } else {
+        specs.ml_auto().gap(len(tokens::S6))
+    };
+    let (head_specs, list_specs) = if short {
+        (None, Some(specs))
+    } else {
+        (Some(specs), None)
+    };
+    let bar_y = if short { tokens::S3 } else { tokens::S4 };
     let head = div()
         .flex_none()
         .flex()
         .px(len(tokens::S6))
-        .pt(len(tokens::S5))
-        .pb(len(tokens::S4))
+        .pt(len(if short { tokens::S3 } else { tokens::S5 }))
+        .pb(len(bar_y))
         .border_b_1()
         .border_color(color(tokens::LINE_2));
     let head = if narrow {
@@ -807,20 +841,24 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
                     .child(title.flex_1())
                     .child(close),
             )
-            .child(
-                specs
-                    .flex_wrap()
-                    .gap_x(len(tokens::S5))
-                    .gap_y(len(tokens::S2)),
-            )
+            .children(head_specs)
     } else {
         head.items_end()
             .gap(len(tokens::S6))
             .child(title)
-            .child(specs.ml_auto().gap(len(tokens::S6)))
+            .children(head_specs)
             .child(close)
     };
     let columns = &panel.columns;
+    let rows = || {
+        [&columns.codec, &columns.fps, &columns.resolution]
+            .into_iter()
+            .flatten()
+            .filter(|row| row.enabled)
+    };
+    let ends = short
+        .then(|| Some((rows().next()?.id.as_str(), rows().next_back()?.id.as_str())))
+        .flatten();
     let codec_hints = [&columns.codec_hint];
     let fps_hints: Vec<&String> = columns.fps_hint.iter().collect();
     let res_hints: Vec<&String> = columns.resolution_hint.iter().collect();
@@ -840,6 +878,7 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
             narrow,
             true,
             &cycle,
+            ends,
             ui,
             cx,
         ))
@@ -851,6 +890,7 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
             narrow,
             false,
             &cycle,
+            ends,
             ui,
             cx,
         ))
@@ -862,6 +902,7 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
             narrow,
             false,
             &cycle,
+            ends,
             ui,
             cx,
         ));
@@ -905,13 +946,20 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
         .flex_col()
         .gap(len(tokens::S1))
         .child(verdict);
-    if let Some(notice) = &panel.notice {
-        words = words.child(
-            div()
-                .text_size(text_len(metrics::OPTION_NOTICE_TEXT))
-                .text_color(color(tokens::DANGER_TEXT))
-                .child(notice.clone()),
-        );
+    // Why a press on one of the foot's buttons did nothing: beside them, on a short panel too.
+    let notice = panel.notice.as_ref().map(|notice| {
+        div()
+            .text_size(text_len(metrics::OPTION_NOTICE_TEXT))
+            .text_color(color(tokens::DANGER_TEXT))
+            .child(notice.clone())
+    });
+    let mut foot_notice = None;
+    if let Some(notice) = notice {
+        if short {
+            foot_notice = Some(notice);
+        } else {
+            words = words.child(notice);
+        }
     } else if let Some(hint) = &panel.default_hint {
         words = words.child(
             div()
@@ -920,6 +968,22 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
                 .child(hint.clone()),
         );
     }
+    let (body, foot_words) = if short {
+        let under = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(len(tokens::S3))
+            .px(len(tokens::S6))
+            .py(len(tokens::S4))
+            .border_t_1()
+            .border_color(color(tokens::LINE_2))
+            .children(list_specs)
+            .child(words);
+        (body.child(under), None)
+    } else {
+        (body, Some(words))
+    };
     let foot = div()
         .flex_none()
         .flex()
@@ -931,10 +995,11 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
             }
         })
         .px(len(tokens::S6))
-        .py(len(tokens::S4))
+        .py(len(bar_y))
         .border_t_1()
         .border_color(color(tokens::LINE_2))
-        .child(words)
+        .children(foot_notice)
+        .children(foot_words)
         .child(
             div()
                 .flex_none()
