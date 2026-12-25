@@ -3,12 +3,14 @@
 #
 #   scripts/check/check-photon-web.sh
 #
+#   0. third_party/: every crate has PHOTON.md + LICENSE, and PHOTON.md names each changed file
+#      (first, so that no other failure hides it)
 #   1. rustfmt --check
 #   2. clippy -D warnings for wasm32-unknown-unknown, threaded (the shipped build: atomics, so
 #      RUSTC_BOOTSTRAP=1 for the vendored wasm_thread's feature gate) with `fixtures`
 #   3. the bootstrap's route and token tests (node --test)
 #   4. serve-play.py compiles and passes its tests
-#   5. third_party/<crate>/ has PHOTON.md + LICENSE, and crate changes update PHOTON.md
+#   5. the third-party notices check passes its tests
 # scripts/check/check-core-wasm.sh covers core and the shell's model for the same target;
 # scripts/web/build-play.sh is the full build.
 set -euo pipefail
@@ -19,6 +21,10 @@ export CARGO_INCREMENTAL
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TOOLCHAIN="${PHOTON_RUST_TOOLCHAIN:-1.100.0}"
 CRATE="$REPO_ROOT/shells/photon-web"
+
+echo "==> [photon-web 0] third_party records and licences"
+python3 -B "$REPO_ROOT/scripts/check/check-third-party-docs.py"
+python3 -B "$REPO_ROOT/scripts/check/test_check_third_party_docs.py"
 
 echo "==> [photon-web 1] rustfmt"
 (cd "$CRATE" && cargo +"$TOOLCHAIN" fmt -- --check)
@@ -35,8 +41,6 @@ python3 -c "import ast, sys; ast.parse(open(sys.argv[1]).read())" "$REPO_ROOT/sc
 python3 -c "import ast, sys; ast.parse(open(sys.argv[1]).read())" "$REPO_ROOT/scripts/web/serve-play.py"
 (cd "$REPO_ROOT" && python3 -m unittest "$REPO_ROOT/scripts/web/test_serve_play.py")
 
-echo "==> [photon-web 5] third_party provenance and licences"
-(cd "$REPO_ROOT" && python3 -B -m unittest "$REPO_ROOT/scripts/check/test_check_third_party_docs.py")
+echo "==> [photon-web 5] third-party notices tests"
 (cd "$REPO_ROOT" && python3 -B -m unittest "$REPO_ROOT/scripts/release/test_check_third_party_notices.py")
-python3 "$REPO_ROOT/scripts/check/check-third-party-docs.py"
 echo "photon-web: ok"

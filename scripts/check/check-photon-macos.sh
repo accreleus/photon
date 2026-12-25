@@ -7,7 +7,7 @@
 #   PHOTON_SOAK=1 scripts/check/check-photon-macos.sh  also the short resource soak (step 7)
 #
 # Steps, in order (each fails the script):
-#   1. rustfmt --check
+#   1. third_party/ records (`check-third-party-docs.py`), then rustfmt --check
 #   2. clippy -D warnings: default features, then `snapshots`, then `automation`, then
 #      `automation,fake-engine`, then the `fake-quasar` and `photon-e2e` crates, then the portable
 #      check (`check-photon-portable.sh`: the stub platform with the macOS backend off, its
@@ -95,6 +95,7 @@ if ! xcrun -sdk macosx metal --version >/dev/null 2>&1; then
     exit 1
 fi
 
+run "third_party records" python3 -B "$REPO_ROOT/scripts/check/check-third-party-docs.py"
 run "rustfmt" cargo_photon fmt --all -- --check
 run "clippy (default features)" cargo_photon clippy --locked --all-targets -- -D warnings
 run "clippy (snapshots)" cargo_photon clippy --locked --all-targets --features snapshots -- -D warnings
