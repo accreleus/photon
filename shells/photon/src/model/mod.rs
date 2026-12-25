@@ -633,6 +633,9 @@ pub struct AppModel {
     /// Called as the person signs out, before anything is asked of the server
     /// ([`Self::on_sign_out`]).
     sign_out_told: Option<Rc<dyn Fn(&str)>>,
+    /// The sign-in form after a sign-out is empty, where it otherwise offers the address that
+    /// was signed in ([`Self::forget_email_at_sign_out`]).
+    forgets_email: bool,
     /// How many times the model itself changed what it shows (an event acted on, the loader,
     /// the HUD or the capture followed, another runtime): half of [`Self::revision`].
     edits: u64,
@@ -1090,6 +1093,7 @@ impl AppModel {
             clock_seen_ms: 0,
             wake: None,
             sign_out_told: None,
+            forgets_email: false,
             edits: 0,
             sign_in_edge: SignInEdge::default(),
             pending_launch: None,
@@ -1892,6 +1896,13 @@ impl AppModel {
     /// screen, where core refuses the sign-out. Change server is no sign-out.
     pub fn on_sign_out(&mut self, told: impl Fn(&str) + 'static) {
         self.sign_out_told = Some(Rc::new(told));
+    }
+
+    /// After a sign-out the sign-in form starts empty, the address included: nothing typed
+    /// outlives its form. For a shell whose form is one sign-in's own (a browser's page).
+    /// Elsewhere the form offers the address again.
+    pub fn forget_email_at_sign_out(&mut self) {
+        self.forgets_email = true;
     }
 
     /// Tell the shell that the sign-in for `server` ends now ([`Self::on_sign_out`]).
@@ -2850,7 +2861,12 @@ impl AppModel {
         }
         self.notes.signed_out();
         self.library.palette = None;
-        self.fields.signed_out(account.as_deref());
+        if self.forgets_email {
+            // The form starts empty, the address included.
+            self.fields.email.clear();
+        } else {
+            self.fields.signed_out(account.as_deref());
+        }
         self.remember_password = false;
         self.want_focus = Some(FocusTarget::Email);
         self.reset_game();

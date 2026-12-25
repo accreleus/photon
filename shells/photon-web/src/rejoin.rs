@@ -41,7 +41,7 @@ pub(crate) fn writes_its_record(restored: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{REJOIN_WITHIN_MS, rejoins, voids_its_record, writes_its_record};
+    use super::{rejoins, voids_its_record, writes_its_record, REJOIN_WITHIN_MS};
 
     const LEFT: i64 = 1_800_000_000_000;
 
