@@ -51,12 +51,12 @@ Any web page or program can open a link, so a link may do only what a click on a
 - **Held:** while the server opens, its sign-in is restored, its library loads and the account's
   running sessions are read for the first time (core's `PlayerState::sessions_list`). Launching
   before that list could start a game that already runs a second time; if it cannot be read, the
-  request is refused. A request is held for at most 30 seconds.
+  request is refused. A request is held for at most 30 seconds, however late the next refresh.
 - **While held** a notice says "Starting <game> when your library loads" with Cancel; before the
   sign-in it names no game. Anything the person does instead drops the request: going to a page
   other than Home or the library, any Play, a sign-in, a sign-out, a change of server.
-- **Signed out:** refused, with a message on the sign-in, server list or add-server screen that
-  names no game. It is not kept for after the sign-in.
+- **Signed out, or while the person signs in:** refused, with a message on the sign-in, server
+  list or add-server screen that names no game. It is not kept for after the sign-in.
 - **Another request already held:** the first one wins, as with the launch guard.
 
 The message is a toast on the signed-in pages, a line on the screens before them, and a timed

@@ -538,6 +538,8 @@ fn sign_in_screen(model: &AppModel, runtime: &dyn Runtime, state: &PlayerState) 
             .chain(certificate_failure)
             .chain(model.notes.notice().map(str::to_owned))
             .chain(model.notes.launch_refused_line())
+            // For the moment between a restore's end and its publish (`model::outside`).
+            .chain(model.launch_held().then(|| screens::HELD_LAUNCH.to_owned()))
             .collect(),
     }
 }
