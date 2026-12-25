@@ -134,7 +134,9 @@ public final class KeystoreChecks extends Instrumentation {
             return KeystoreVault.open(ALIAS, AAD, before) == null
                     && Arrays.equals(SECRET, KeystoreVault.open(ALIAS, AAD, after));
         });
-        check("a key deleted while it is held is lost, by the Keystore's own error", () -> {
+        // Android 9 to 11 says it with a plain InvalidKeyException, as it does much else, so there
+        // it stays an error.
+        check("a key deleted while it is held is lost from Android 12 on", () -> {
             SecretKey held = (SecretKey) store().getKey(ALIAS, null);
             store().deleteEntry(ALIAS);
             try {
@@ -144,7 +146,8 @@ public final class KeystoreChecks extends Instrumentation {
                 return false;
             } catch (GeneralSecurityException | ProviderException error) {
                 report.append("  (").append(error.getClass().getName()).append(")\n");
-                return KeystoreVault.isLost(error);
+                return KeystoreVault.isLost(error)
+                        == (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S);
             }
         });
         check("only a corrupted or missing key is lost, not a Keystore that fails", () -> {
