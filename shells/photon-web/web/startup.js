@@ -310,3 +310,24 @@ export function startWatchdog(
     doc?.removeEventListener?.("visibilitychange", onVisibilityChange);
   };
 }
+
+/**
+ * Keep from the page the keys that were down before it opened (#186): the Enter that opened a
+ * game's link is repeated here, where the focus is on Play, and nothing was pressed. A key's
+ * repeats and its release pass only after a press this page saw. Call it before anything else
+ * listens to keys on `target`, as the page starts.
+ */
+export function dropHeldKeys(target) {
+  const pressed = new Set();
+  const stop = (event) => {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  target.addEventListener("keydown", (event) => {
+    if (!event.repeat) pressed.add(event.code);
+    else if (!pressed.has(event.code)) stop(event);
+  }, true);
+  target.addEventListener("keyup", (event) => {
+    if (!pressed.delete(event.code)) stop(event);
+  }, true);
+}

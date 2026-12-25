@@ -49,6 +49,7 @@ precompressed siblings) and proxies `/v1` and `/health`; `/login` and `/app` are
 |---|---|
 | The document, no inline script | `web/play.html` |
 | Renderer probe, sticky classic flag, `/play` ↔ `/app`, sign-in redirects | `web/bootstrap.js`, `web/routes.js` (`node --test web/routes.test.mjs`) |
+| Start-up checks; keys held since before the page opened (`dropHeldKeys`) | `web/startup.js` (`node --test web/startup.test.mjs`) |
 | A thread's worker script (a real file: the CSP allows no `blob:` worker) | `web/worker.js` |
 | Start-up, panic → classic view | `src/lib.rs`, `src/page.rs` |
 | The web app's token → in-memory storage, signed in | `src/seed.rs` |

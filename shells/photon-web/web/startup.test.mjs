@@ -1,6 +1,7 @@
 // node --test shells/photon-web/web/startup.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   WORKER_ERROR_CHANNEL,
   BUILD_FAILURE_MS,
@@ -13,6 +14,7 @@ import {
   probeRenderer,
   buildDeviceFacts,
   fallbackStickyForError,
+  dropHeldKeys,
 } from "./startup.js";
 import { CLASSIC_KEY } from "./routes.js";
 
@@ -341,4 +343,60 @@ test("fallbackStickyForError pins deterministic wasm compile/link/runtime errors
   assert.equal(fallbackStickyForError(new WebAssembly.RuntimeError("unreachable")), "build");
   assert.equal(fallbackStickyForError(new TypeError("HTTP 503")), false);
   assert.equal(fallbackStickyForError(new Error("transient")), false);
+});
+
+/** A page's keys: [dropHeldKeys] listening first, then what reaches the rest of the page. */
+function keysPage() {
+  const target = new EventTarget();
+  dropHeldKeys(target);
+  const seen = [];
+  for (const type of ["keydown", "keyup"]) {
+    target.addEventListener(type, (event) => seen.push(`${type} ${event.code}`), true);
+  }
+  const send = (type, code, repeat = false) => {
+    const event = Object.assign(new Event(type, { cancelable: true }), { code, repeat });
+    target.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  return { seen, send };
+}
+
+test("a key held since before the page opened reaches nothing, its release included", () => {
+  for (const code of ["Enter", "Space"]) {
+    const { seen, send } = keysPage();
+    assert.equal(send("keydown", code, true), true);
+    assert.equal(send("keydown", code, true), true);
+    assert.equal(send("keyup", code), true);
+    assert.deepEqual(seen, []);
+    // Pressed again on the page: the press, its repeats and its release are the page's.
+    assert.equal(send("keydown", code), false);
+    assert.equal(send("keydown", code, true), false);
+    assert.equal(send("keyup", code), false);
+    assert.deepEqual(seen, [`keydown ${code}`, `keydown ${code}`, `keyup ${code}`]);
+    // Its press is over: a second release, or repeats out of nowhere, are not.
+    assert.equal(send("keyup", code), true);
+    assert.equal(send("keydown", code, true), true);
+    assert.equal(seen.length, 3);
+  }
+});
+
+test("another key's press does not let a held one through", () => {
+  const { seen, send } = keysPage();
+  send("keydown", "Enter", true);
+  send("keydown", "ShiftLeft");
+  send("keydown", "Enter", true);
+  send("keyup", "Enter");
+  send("keyup", "ShiftLeft");
+  assert.deepEqual(seen, ["keydown ShiftLeft", "keyup ShiftLeft"]);
+});
+
+test("the bootstrap drops held keys before the page listens to any", () => {
+  const bootstrap = readFileSync(new URL("./bootstrap.js", import.meta.url), "utf8");
+  const at = (call) => {
+    const found = bootstrap.indexOf(call);
+    assert.notEqual(found, -1, call);
+    return found;
+  };
+  assert.ok(at("dropHeldKeys(globalThis);") < at("media.install(glue);"));
+  assert.ok(at("media.install(glue);") < at("await glue.default("));
 });

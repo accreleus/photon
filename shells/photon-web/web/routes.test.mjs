@@ -52,9 +52,9 @@ test("the bootstrap follows the address instead of the one it loaded at", () => 
 });
 
 // The calls between the page and the model, which only a browser runs: what each does is tested
-// where it lives (`model/address_tests.rs`, `held_keys.rs`, `tests/library_launch.rs`,
+// where it lives (`model/address_tests.rs`, `tests/library_launch.rs`,
 // `model/couch_tests.rs`); this holds that the page still makes them (#252 review).
-test("the page hands the model its address, presses, keys and pads", () => {
+test("the page hands the model its address, presses and pads", () => {
   const source = (name) => readFileSync(new URL(`../src/${name}.rs`, import.meta.url), "utf8")
     .replace(/\/\/.*$/gm, "");
   const body = (text, start) => {
@@ -75,11 +75,8 @@ test("the page hands the model its address, presses, keys and pads", () => {
 
   const start = source("lib");
   assert.match(start, /page::tell_presses\(\);/);
-  assert.match(start, /page::drop_held_keys\(\);/);
   const page = source("page");
   assert.match(page, /press_by_finger\(event\.pointer_type\(\) != "mouse"\)/);
-  assert.match(page, /keys\.down\(&event\.code\(\), event\.repeat\(\)\)/);
-  assert.match(page, /event\.stop_immediate_propagation\(\)/);
 
   const input = source("input");
   assert.match(body(input, "fn reads_ui_pads("), /\btrue\b/);

@@ -246,38 +246,6 @@ pub fn tell_presses() {
     down.forget();
 }
 
-/// Keep from the page the keys that were down before it opened ([`photon::held_keys`]): the Enter
-/// that opened a game's link must not press the Play its page puts the focus on.
-pub fn drop_held_keys() {
-    use wasm_bindgen::closure::Closure;
-    use wasm_bindgen::JsCast;
-    let Some(window) = web_sys::window() else {
-        return;
-    };
-    let keys = std::cell::RefCell::new(photon::held_keys::HeldKeys::default());
-    let heard =
-        Closure::<dyn Fn(web_sys::KeyboardEvent)>::new(move |event: web_sys::KeyboardEvent| {
-            let mut keys = keys.borrow_mut();
-            let ours = if event.type_() == "keydown" {
-                keys.down(&event.code(), event.repeat())
-            } else {
-                keys.up(&event.code())
-            };
-            if !ours {
-                event.prevent_default();
-                event.stop_immediate_propagation();
-            }
-        });
-    for kind in ["keydown", "keyup"] {
-        let _ = window.add_event_listener_with_callback_and_bool(
-            kind,
-            heard.as_ref().unchecked_ref(),
-            true,
-        );
-    }
-    heard.forget();
-}
-
 /// The session this tab plays (`sessionStorage`, this tab only), and the one it played when it
 /// unloaded: a reload rejoins it within the server's peer-rejoin grace.
 const PLAYING: &str = "photon.play.playing";
