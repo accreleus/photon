@@ -1624,6 +1624,9 @@ pub struct PlayerState {
     /// [`LaunchPolicy::server_driven_wait`], for the session presentation model. Set when the
     /// player is built and never changed.
     pub server_driven_wait: bool,
+    /// How the current session reaches its host, or the last one did. Starts afresh with each
+    /// launch or resume; [`crate::session_view::connection`] words it.
+    pub connection: crate::relay::ConnectionDetails,
 }
 
 impl Default for PlayerState {
@@ -1646,6 +1649,7 @@ impl Default for PlayerState {
             account: AccountState::default(),
             stream_audio_held: false,
             server_driven_wait: false,
+            connection: Default::default(),
         }
     }
 }
@@ -4886,6 +4890,7 @@ impl Player {
         self.launches_started += 1;
         self.legacy_reveal = LegacyReveal::default();
         self.held_revision = None;
+        self.state.connection = Default::default();
         self.state.session = Some(ActiveSession {
             id: None,
             app_id: record.app_id,
@@ -5170,6 +5175,7 @@ impl Player {
         self.launches_started += 1;
         self.legacy_reveal = LegacyReveal::default();
         self.held_revision = None;
+        self.state.connection = Default::default();
         self.state.session = Some(ActiveSession {
             id: None,
             app_id: intent.app_id,
@@ -6142,6 +6148,12 @@ impl Player {
                             );
                         }
                     }
+                }
+            }
+            CandidateEvent::RelaysConfigured { relays } => self.state.connection.relays = relays,
+            CandidateEvent::IcePathObserved { peer, path } => {
+                if peer == PeerConnection::Video {
+                    self.state.connection.path = Some(path);
                 }
             }
             CandidateEvent::DecodedCodec {
@@ -7148,6 +7160,14 @@ impl Player {
         // to `Stopped` first, and a terminal phase absorbs everything after it — so the failure
         // the user needed to see never arrived.
         self.fail_active_stream(format!("the session could not start: {detail}"));
+        // Refused over its codec, not for want of a path to the host.
+        if matches!(
+            failure_kind,
+            Some(FailureKind::DecodeUnsupported { .. } | FailureKind::OfferRefused)
+        ) || stage == LaunchStage::Engine
+        {
+            self.state.connection.failed = false;
+        }
         // Attach the attribution to the problem that teardown just published.
         // Not on an update-required problem (raised by a gated release DELETE): that state has no
         // launch stage to blame and must never offer Retry, since the same build is refused again.
@@ -9548,6 +9568,9 @@ impl Player {
 
     /// End the stream, release the server slot, and show `problem` as the reason.
     fn end_active_stream(&mut self, mut problem: PlayerProblem) {
+        // Before the teardown forgets it: nothing connected on this attach, or what did is gone.
+        self.state.connection.failed = problem.kind == ProblemKind::Media
+            && !self.peers_connected.contains(&PeerConnection::Video);
         self.release_held_input();
         self.shutdown_media();
         let session_id = self.state.session.as_ref().and_then(|session| session.id);

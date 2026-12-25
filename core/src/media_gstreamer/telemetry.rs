@@ -980,6 +980,55 @@ pub(super) fn parse_selected_ice_pair(stats: &gst::StructureRef) -> IcePairLooku
     }
 }
 
+/// The sections of a `get-stats` structure and their field names, without a single value: enough
+/// to see what a parser missed. A value may be a relay's URL.
+pub(super) fn stats_shape(stats: &gst::StructureRef) -> String {
+    stats
+        .iter()
+        .map(|(name, value)| match value.get::<gst::Structure>() {
+            Ok(entry) => format!(
+                "{name}{{{}}}",
+                entry
+                    .fields()
+                    .map(|field| field.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            Err(_) => name.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn is_relay(candidate: &IceCandidateInfo) -> bool {
+    candidate
+        .candidate_type
+        .as_deref()
+        .is_some_and(|kind| kind.eq_ignore_ascii_case("relay"))
+}
+
+/// The kind of path the selected pair is, or `None` until both ends of one are known. Only the
+/// candidates' types are read here: how a relay is reached is not the statistics' to say
+/// ([`crate::relay`]).
+pub(super) fn selected_ice_path(lookup: &IcePairLookup) -> Option<crate::relay::IcePath> {
+    use crate::relay::IcePath;
+    let IcePairLookup::Selected(pair) = lookup else {
+        return None;
+    };
+    let (local, remote) = (pair.local.as_ref()?, pair.remote.as_ref()?);
+    local
+        .candidate_type
+        .as_ref()
+        .and(remote.candidate_type.as_ref())?;
+    Some(if is_relay(local) {
+        IcePath::Relay
+    } else if is_relay(remote) {
+        IcePath::HostRelay
+    } else {
+        IcePath::Direct
+    })
+}
+
 fn format_endpoint(candidate: &IceCandidateInfo) -> String {
     match (&candidate.address, candidate.port) {
         (Some(addr), Some(port)) if addr.contains(':') => format!("[{addr}]:{port}"),
@@ -1018,8 +1067,12 @@ pub(super) fn format_selected_ice_pair(
     peer: PeerConnectionId,
     pair: &SelectedIcePair,
     ice_state: Option<gst_webrtc::WebRTCICEConnectionState>,
+    relays: crate::relay::RelaySummary,
 ) -> String {
     let local = match (&pair.local, &pair.local_id) {
+        (Some(info), _) if is_relay(info) => {
+            format!("{} {}", format_endpoint(info), relays.label())
+        }
         (Some(info), _) => format!(
             "{} {}/{}",
             format_endpoint(info),
@@ -1099,6 +1152,8 @@ pub(super) enum IcePairLogTrigger {
 /// per distinct summary rather than staying silent or spamming every tick.
 #[derive(Debug)]
 pub(super) struct IcePairLogState {
+    /// What this client configured: it, not the statistics, says how a relay is reached.
+    pub(super) relays: crate::relay::RelaySummary,
     ice_state: gst_webrtc::WebRTCICEConnectionState,
     awaiting_connected_pair: bool,
     last_pair: Option<SelectedIcePair>,
@@ -1110,6 +1165,7 @@ pub(super) struct IcePairLogState {
 impl Default for IcePairLogState {
     fn default() -> Self {
         Self {
+            relays: crate::relay::RelaySummary::default(),
             ice_state: gst_webrtc::WebRTCICEConnectionState::New,
             awaiting_connected_pair: false,
             last_pair: None,
@@ -1121,6 +1177,13 @@ impl Default for IcePairLogState {
 }
 
 impl IcePairLogState {
+    pub(super) fn for_relays(relays: crate::relay::RelaySummary) -> Self {
+        Self {
+            relays,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn note_ice_state(&mut self, state: gst_webrtc::WebRTCICEConnectionState) {
         self.ice_state = state;
         self.awaiting_connected_pair = is_ice_connected(state);
@@ -1157,7 +1220,7 @@ impl IcePairLogState {
                 self.last_unidentified_summary = None;
                 self.last_unidentified_ice_state = None;
                 if should_log {
-                    let line = format_selected_ice_pair(peer, &pair, Some(ice_state));
+                    let line = format_selected_ice_pair(peer, &pair, Some(ice_state), self.relays);
                     self.last_pair = Some(pair);
                     self.last_pair_ice_state = Some(ice_state);
                     Some(line)
@@ -1948,6 +2011,89 @@ mod tests {
 
     // --- ICE candidate-pair debug logging (`QUASAR_MEDIA_DEBUG`) ---------------------------
 
+    /// The kind of path comes from the candidates' types and a relay's name from what this client
+    /// configured. What the statistics say of the relay's own protocol changes neither.
+    #[test]
+    fn a_relay_is_named_by_configuration_and_not_by_the_statistics() {
+        use crate::relay::{IcePath, RelaySummary};
+        initialize_gstreamer().unwrap();
+        let stats = |local: &str, remote: &str| {
+            let candidate = |id: &str, kind: gst_webrtc::WebRTCStatsType, of: &str| {
+                gst::Structure::builder(id)
+                    .field("type", kind)
+                    .field("id", id)
+                    .field("address", "192.0.2.1")
+                    .field("port", 5_u32)
+                    .field("candidate-type", of)
+                    .field("protocol", "udp")
+                    .field("relay-protocol", "tls")
+                    .field("url", "turns:relay-user:s3cret@h.example")
+                    .build()
+            };
+            gst::Structure::builder("application/x-webrtc-stats")
+                .field(
+                    "l",
+                    candidate("l", gst_webrtc::WebRTCStatsType::LocalCandidate, local),
+                )
+                .field(
+                    "r",
+                    candidate("r", gst_webrtc::WebRTCStatsType::RemoteCandidate, remote),
+                )
+                .field(
+                    "p",
+                    gst::Structure::builder("p")
+                        .field("type", gst_webrtc::WebRTCStatsType::CandidatePair)
+                        .field("id", "p")
+                        .field("local-candidate-id", "l")
+                        .field("remote-candidate-id", "r")
+                        .build(),
+                )
+                .build()
+        };
+        for (local, remote, path) in [
+            ("host", "host", IcePath::Direct),
+            ("srflx", "prflx", IcePath::Direct),
+            ("relay", "host", IcePath::Relay),
+            ("relay", "relay", IcePath::Relay),
+            ("host", "relay", IcePath::HostRelay),
+        ] {
+            assert_eq!(
+                selected_ice_path(&parse_selected_ice_pair(&stats(local, remote))),
+                Some(path),
+                "{local} to {remote}"
+            );
+        }
+        let shape = stats_shape(&stats("relay", "host"));
+        assert!(shape.contains("l{type,id,address,"), "{shape}");
+        assert!(
+            !shape.contains("s3cret") && !shape.contains("192.0.2.1"),
+            "{shape}"
+        );
+        let none = gst::Structure::new_empty("application/x-webrtc-stats");
+        assert_eq!(selected_ice_path(&parse_selected_ice_pair(&none)), None);
+
+        let mut tracker = IcePairLogState::for_relays(RelaySummary {
+            udp: 1,
+            tcp: 1,
+            skipped: None,
+        });
+        let line = tracker
+            .decide(
+                PeerConnectionId::Video,
+                IcePairLogTrigger::IceStateChange,
+                Some(gst_webrtc::WebRTCICEConnectionState::Connected),
+                parse_selected_ice_pair(&stats("relay", "host")),
+            )
+            .unwrap();
+        assert!(
+            line.contains("relay (TCP, not TLS-protected; media remains encrypted)"),
+            "{line}"
+        );
+        for absent in ["tls ", "relay-user", "s3cret"] {
+            assert!(!line.contains(absent), "{absent}: {line}");
+        }
+    }
+
     /// Real GStreamer 1.24–1.28 `webrtcbin` `get-stats` shape: `transport-stats_*` points
     /// `selected-candidate-pair-id` at `ice-candidate-pair_*`, which carries only
     /// `local-candidate-id` and `remote-candidate-id` (no `nominated`/`selected`/`state` fields),
@@ -2007,6 +2153,7 @@ mod tests {
                 PeerConnectionId::Video,
                 &selected,
                 Some(gst_webrtc::WebRTCICEConnectionState::Connected),
+                Default::default(),
             ),
             "photon-gstreamer: video ice pair local=192.0.2.1:54321 host/udp remote=198.51.100.7:41234 host state=connected"
         );
@@ -2087,8 +2234,16 @@ mod tests {
                 PeerConnectionId::Audio,
                 &selected,
                 Some(gst_webrtc::WebRTCICEConnectionState::Completed),
+                crate::relay::RelaySummary {
+                    udp: 1,
+                    ..Default::default()
+                },
             ),
-            "photon-gstreamer: audio ice pair local=203.0.113.5:60000 relay/udp remote=198.51.100.20:3478 srflx state=succeeded"
+            "photon-gstreamer: audio ice pair local=203.0.113.5:60000 relay (UDP) remote=198.51.100.20:3478 srflx state=succeeded"
+        );
+        assert_eq!(
+            selected_ice_path(&IcePairLookup::Selected(selected)),
+            Some(crate::relay::IcePath::Relay)
         );
     }
 
@@ -2120,7 +2275,7 @@ mod tests {
             panic!("expected partial selected pair");
         };
         assert_eq!(
-            format_selected_ice_pair(PeerConnectionId::Video, &selected, None),
+            format_selected_ice_pair(PeerConnectionId::Video, &selected, None, Default::default()),
             "photon-gstreamer: video ice pair local=[2001:db8::1]:51000 host/? remote=unresolved(remote-missing) ? state=unknown"
         );
     }

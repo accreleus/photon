@@ -306,6 +306,47 @@ fn ending_turns_refusals_and_compatibility_into_toasts() {
     assert_eq!(compat.toast.action, None);
 }
 
+/// A connection that failed while relays were left out says so in one more sentence, on the
+/// failure card and on the could-not-rejoin card. Any other ending, and a failure with nothing
+/// left out, keep their words.
+#[test]
+fn a_failed_connection_says_that_relays_were_left_out() {
+    use crate::relay::{RelaySummary, TcpRelaysOff};
+    let choice = LaunchChoice::ServerDefault;
+    let mut state = library_state(&[(1, "Rally Forever")]);
+    state.problem = Some(problem(ProblemKind::Media, "no path to the host"));
+    let message = |state: &PlayerState, rejoin: bool| {
+        let Some(Ending::Card(card)) = ending(state, app(1), None, &choice, rejoin) else {
+            panic!("expected a card");
+        };
+        card.failure.message
+    };
+    let (plain, plain_rejoin) = (message(&state, false), message(&state, true));
+
+    state.connection.relays = RelaySummary {
+        udp: 1,
+        tcp: 0,
+        skipped: Some(TcpRelaysOff::Runtime),
+    };
+    assert_eq!(message(&state, false), plain, "it did not fail to connect");
+    state.connection.failed = true;
+    let runtime =
+        "TCP relays are disabled on this build's media runtime, and some networks need one.";
+    assert_eq!(message(&state, false), format!("{plain} {runtime}"));
+    assert_eq!(message(&state, true), format!("{plain_rejoin} {runtime}"));
+    state.connection.relays.skipped = Some(TcpRelaysOff::Setting);
+    assert_eq!(
+        message(&state, false),
+        format!("{plain} TCP relays are disabled by your setting, and some networks need one.")
+    );
+    state.connection.relays.skipped = None;
+    assert_eq!(message(&state, false), plain);
+
+    state.connection.relays.skipped = Some(TcpRelaysOff::Setting);
+    state.problem = Some(problem(ProblemKind::HostLost, "gone"));
+    assert!(!message(&state, false).contains("TCP relays"));
+}
+
 #[test]
 fn ending_turns_failures_into_cards_and_maps_rejoin_failures_appropriately() {
     let choice = LaunchChoice::ServerDefault;

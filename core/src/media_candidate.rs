@@ -793,6 +793,15 @@ pub enum CandidateEvent {
         #[serde(default)]
         needs_signaling: bool,
     },
+    /// The relays this session's peer connections were given, and whether any were left out.
+    RelaysConfigured {
+        relays: crate::relay::RelaySummary,
+    },
+    /// The kind of path `peer`'s media takes, when it is first known and when it changes.
+    IcePathObserved {
+        peer: PeerConnection,
+        path: crate::relay::IcePath,
+    },
     DecoderObserved {
         factory: String,
         hardware: bool,

@@ -1658,7 +1658,10 @@ fn stats(hud: &HudView, ui: &Ui, cx: &mut App) -> gpui::Div {
                         theme::TypeRole::GlassKicker,
                         "Server verdict",
                     ))
-                    .child(verdict),
+                    .child(verdict)
+                    // How the session reaches its host. Beside the readings, not one of them: a
+                    // relay's name is a sentence, and a row of its own would widen every column.
+                    .children(hud.connection.iter().cloned().map(note)),
             )
     } else {
         // The four cards: a row on a top or bottom dock, one column on a side one (a 2x2 grid
