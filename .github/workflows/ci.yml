@@ -3,14 +3,15 @@ name: ci
 # Manual-only while the repository is private: Actions minutes are billed, so nothing runs on
 # pull_request or push. Start a run from the Actions tab ("Run workflow") when a change needs it,
 # and run the local gates (README "Current experimental build", scripts/check/check-photon-macos.sh)
-# otherwise. The six-target cross-compile matrix is a further opt-in on top of that, because its
-# macOS and Windows runners are materially more expensive; it is not part of the required release
-# attestation. To restore automatic runs, add back `pull_request:` and `push: branches: [main]`.
+# otherwise. The desktop and iOS cross-compile targets are a further opt-in on top of that, because
+# their macOS and Windows runners are materially more expensive; they are not part of the required
+# release attestation. The two Android targets need only a Linux runner, so every run checks them.
+# To restore automatic runs, add back `pull_request:` and `push: branches: [main]`.
 on:
   workflow_dispatch:
     inputs:
       cross_compile:
-        description: Also run the six-target cross-compile matrix (macOS and Windows runners)
+        description: Also cross-check the desktop and iOS targets (macOS and Windows runners)
         type: boolean
         default: false
 
@@ -389,20 +390,27 @@ jobs:
 
   cross-check:
     name: cross-compile (${{ matrix.target }})
-    if: inputs.cross_compile
-    runs-on: ${{ matrix.os }}
+    runs-on: >-
+      ${{ contains(matrix.target, 'apple') && 'macos-latest'
+      || contains(matrix.target, 'windows') && 'windows-latest'
+      || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: ubuntu-latest,  target: x86_64-unknown-linux-gnu }
-          - { os: ubuntu-latest,  target: aarch64-linux-android }
-          - { os: macos-latest,   target: aarch64-apple-darwin }
-          - { os: macos-latest,   target: x86_64-apple-darwin }
-          - { os: macos-latest,   target: aarch64-apple-ios }
-          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+        # Android on every run; the rest only with the `cross_compile` input.
+        target: >-
+          ${{ fromJSON(inputs.cross_compile
+          && '["aarch64-linux-android", "x86_64-linux-android", "x86_64-unknown-linux-gnu",
+          "aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-apple-ios",
+          "x86_64-pc-windows-msvc"]'
+          || '["aarch64-linux-android", "x86_64-linux-android"]') }}
+    env:
+      IS_ANDROID: ${{ endsWith(matrix.target, '-linux-android') }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          # Core's tests, which the Android check compiles, include `protocol/openapi.yaml`.
+          submodules: recursive
       - name: Install pinned Rust toolchain and target
         uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable branch, pinned 2026-07-15
         with:
@@ -411,4 +419,34 @@ jobs:
       # The default workspace deliberately excludes the optional, platform-only GStreamer media
       # features. This gate validates the portable core and thin-shell scaffolds.
       - name: check
+        if: env.IS_ANDROID != 'true'
         run: cargo check --workspace --target ${{ matrix.target }}
+
+      # --- Android (ADR-0008) ----------------------------------------------------------------
+      - uses: Swatinem/rust-cache@98c8021b550208e191a6a3145459bfc9fb29c4c0 # v2
+        if: env.IS_ANDROID == 'true'
+        with:
+          key: ${{ matrix.target }}
+      # `ring` compiles C and assembly even for `cargo check`, so it needs the NDK's clang. The
+      # runner image ships the NDK. API 21 is the lowest this NDK builds for, and `cargo-ndk`'s
+      # default.
+      - name: Point cargo at the runner's NDK
+        if: env.IS_ANDROID == 'true'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          bin="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:?no NDK on the runner}}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          clang="$bin/${TARGET}21-clang"
+          "$clang" --version
+          {
+            echo "CC_${TARGET//-/_}=$clang"
+            echo "AR_${TARGET//-/_}=$bin/llvm-ar"
+          } >> "$GITHUB_ENV"
+      # `--tests` also compiles the Android-only tests; nothing here runs them. The features are
+      # those a mobile shell links, without a GStreamer feature: the GStreamer ones bring
+      # `native-tls`, and so `openssl-sys`, which has no Android OpenSSL to link.
+      - name: check core for Android
+        if: env.IS_ANDROID == 'true'
+        run: >
+          cargo check --locked -p quasar-client-core --no-default-features
+          --features http-client,artwork,webtransport --tests --target ${{ matrix.target }}
