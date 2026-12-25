@@ -1332,7 +1332,13 @@ fn server_layout_non_leading_highlights_shows_on_small_library() {
 fn built_in_home_hides_highlights_rail_on_small_library() {
     let library = small_library_without_favourites();
     let highlights = small_highlights();
-    let history = ready(fake_history());
+    let played = |n: u128, hours_ago: i64| PlayHistoryEntry {
+        app_id: fake_id(n),
+        last_played_at_unix_ms: NOW_MS - hours_ago * HOUR,
+        sessions: 1,
+        total_seconds: 600,
+    };
+    let history = ready(vec![played(2, 1), played(3, 2)]);
     let home = page_with_layout(
         &library,
         Highlights::Ready(&highlights),
@@ -1347,7 +1353,7 @@ fn built_in_home_hides_highlights_rail_on_small_library() {
     assert_eq!(featured.app_id, fake_id(1));
     assert!(
         rail(&home, RailKind::Highlights).is_none(),
-        "show_rail hides highlights rail when library is no larger than the rail"
+        "show_rail hides highlights rail when every highlighted title after the staged one is on Jump back in"
     );
     assert!(rail(&home, RailKind::Recent).is_some());
 }
@@ -1532,4 +1538,111 @@ fn server_layout_leading_highlights_keeps_show_rail_only_while_every_title_stays
     let picks = rail(&home_big, RailKind::Highlights).expect("larger library shows leading rail");
     assert_eq!(picks.id, "picks");
     assert_eq!(picks.title, "Staff picks");
+}
+
+#[test]
+fn built_in_home_small_library_keeps_highlights_rail_when_titles_are_unreachable() {
+    let library = small_library_without_favourites();
+    let highlights = small_highlights();
+    let empty_history = ready(Vec::new());
+    let pending = HashMap::new();
+
+    for (layout, expect_settled) in [
+        (HomeLayoutState::Unavailable, true),
+        (HomeLayoutState::Failed, true),
+        (HomeLayoutState::Unloaded, true),
+        (HomeLayoutState::Loading, false),
+    ] {
+        let home = page_with_layout(
+            &library,
+            Highlights::Ready(&highlights),
+            &empty_history,
+            &layout,
+            &pending,
+            None,
+        );
+        assert_eq!(home.settled, expect_settled, "layout {layout:?}");
+        let HeroPanel::Featured(featured) = &home.hero else {
+            panic!("expected featured hero for {layout:?}: {:?}", home.hero);
+        };
+        assert_eq!(featured.app_id, fake_id(1), "layout {layout:?}");
+        let picks = rail(&home, RailKind::Highlights).unwrap_or_else(|| {
+            panic!("highlights rail must stay drawn when titles 2..3 are unreachable ({layout:?})")
+        });
+        assert_eq!(picks.id, "highlights", "layout {layout:?}");
+        assert_eq!(picks.title, "Highlights", "layout {layout:?}");
+        assert_eq!(
+            picks.tiles.iter().map(|t| t.app_id).collect::<Vec<_>>(),
+            [fake_id(1), fake_id(2), fake_id(3)],
+            "layout {layout:?}"
+        );
+        assert_eq!(home.rails.len(), 1, "layout {layout:?}");
+    }
+}
+
+#[test]
+fn built_in_home_small_library_live_session_keeps_stage_title_reachable() {
+    let library = small_library_without_favourites();
+    let highlights = small_highlights();
+    let played = |n: u128, hours_ago: i64| PlayHistoryEntry {
+        app_id: fake_id(n),
+        last_played_at_unix_ms: NOW_MS - hours_ago * HOUR,
+        sessions: 1,
+        total_seconds: 600,
+    };
+    let covering = ready(vec![played(2, 1), played(3, 2)]);
+    let pending = HashMap::new();
+
+    // Live session on title 2 takes the stage; Jump back in covers 2 and 3, so title 1 has no
+    // tile on any other rail and the Highlights rail must stay drawn (first).
+    let live = LiveSession {
+        session_id: Uuid::from_u128(78),
+        app_id: fake_id(2),
+        started_at_unix_ms: Some(NOW_MS - HOUR),
+    };
+    let home = page_with_layout(
+        &library,
+        Highlights::Ready(&highlights),
+        &covering,
+        &HomeLayoutState::Unavailable,
+        &pending,
+        Some(live),
+    );
+    let HeroPanel::Featured(featured) = &home.hero else {
+        panic!("expected live featured hero: {:?}", home.hero);
+    };
+    assert_eq!(featured.app_id, fake_id(2));
+    assert!(featured.resume);
+    let kinds: Vec<RailKind> = home.rails.iter().map(|r| r.kind).collect();
+    assert_eq!(
+        kinds,
+        [RailKind::Highlights, RailKind::Recent],
+        "title 1 must stay reachable via Highlights when the live session takes the stage"
+    );
+    let picks = rail(&home, RailKind::Highlights).expect("highlights rail drawn");
+    assert_eq!(
+        picks.tiles.iter().map(|t| t.app_id).collect::<Vec<_>>(),
+        [fake_id(1), fake_id(2), fake_id(3)]
+    );
+
+    // Contrast: no live session, same history covering 2 and 3. Stage features title 1, every
+    // other highlighted title is on Jump back in, so small-library suppression hides the rail.
+    let home_no_live = page_with_layout(
+        &library,
+        Highlights::Ready(&highlights),
+        &covering,
+        &HomeLayoutState::Unavailable,
+        &pending,
+        None,
+    );
+    let HeroPanel::Featured(featured) = &home_no_live.hero else {
+        panic!("expected featured hero: {:?}", home_no_live.hero);
+    };
+    assert_eq!(featured.app_id, fake_id(1));
+    assert!(
+        rail(&home_no_live, RailKind::Highlights).is_none(),
+        "small-library suppression still hides Highlights when every other title is reachable"
+    );
+    let kinds: Vec<RailKind> = home_no_live.rails.iter().map(|r| r.kind).collect();
+    assert_eq!(kinds, [RailKind::Recent]);
 }
