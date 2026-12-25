@@ -164,6 +164,21 @@ The mouse is 4.8's. Android's own cursor and keyboard are in a screenshot, so a 
 | 4.13 | after Home and back, tap the picture with a finger | touch works as in 1.8 |
 | 4.14 | a key held through Home: with 4.11's keyboard `ev 1,17,1`, Home, `ev 1,17,0`, back | `k` 17 goes up on leaving; nothing is held on return, and the next `ev 1,17,1`, without a click, sends one press |
 | 4.15 | on the sign-in form against `fake-quasar` (`photon-build.sh android --fake-quasar`), type the password on the on-screen keyboard and at once click Sign in with 4.8's mouse; again with a controller's A on the focused button | the whole password is sent each time: what was typed is delivered before the click and before the controller |
+| 4.16 | a held key, against `fake-quasar`: a keyboard through `uinput` as in 4.11, with the keys 1, 2, 3, 14, 15, 16, 18, 26, 28, 29, 30, 42, 57, 69, 79, 100, 105 and 106. On the sign-in form with a wrong password, the focus in Password: `ev 1,28,1`, two seconds, `ev 1,28,0` | one attempt in `fake-quasar`'s log and one message |
+| 4.17 | the same with Space (57) held on a focused button that toggles something; then in Search a letter (30), Backspace (14) and Left (105) held | the button toggles once. The letter, Backspace and the arrow repeat until they are let go |
+| 4.18 | 4.16's keyboard set to French, in Search: 16; 3; Shift (42) with 3; AltGr (100) with 18 | `a`, `é`, `2`, `€` |
+| 4.19 | dead keys on it: 26 then 18; 26 then 57; 26 twice; 26 then 16 with a pause and Shift between; 26 then 28 | `ê`; `^`; `^`; `Â`; `^` and then one search |
+| 4.20 | Control (29) with 16 in Search, then a letter | all is selected and the letter replaces it: the key is A on this layout |
+| 4.21 | change the layout to German in Settings while Photon stays open, come back, and press 26 and 16 in Search | `ü` and `q`, at the first press |
+| 4.22 | the keypad's 1 (79) in Search, with Num Lock on and after 69 | `1`; then the cursor goes to the end and nothing is typed |
+| 4.23 | in Search type `ab🔑` on the on-screen keyboard, Left (105) on the hardware one and at once Backspace on the screen; then 26 and a letter on the screen | `a🔑`; then the letter alone, with no accent |
+
+The layout of such a keyboard can be chosen only by hand in Android's settings (System, Physical keyboard):
+`adb` has no command for it. **What an emulator cannot show:** the emulator's own keyboard sends the host's
+keys as an American one, so typing on the host proves nothing about layouts; a real keyboard that names its
+own country; and an on-screen keyboard's own handling of a hardware keyboard other than that of the image's.
+4.23's first part has to fall within one frame, so seeing it work once proves little: the rule is in the host
+tests (`text_input.rs`).
 
 ## 5. Say what happened
 
