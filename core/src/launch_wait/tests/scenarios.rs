@@ -27,6 +27,7 @@ fn mint_503(run: &mut Run) -> Actions {
     run.ev(Event::MintRetry {
         id: ID.to_owned(),
         error: answer(503, "agent_not_connected"),
+        route: run.launch.want().token(),
         retry_after_ms: None,
     })
 }
@@ -184,6 +185,7 @@ fn the_first_mint_after_a_long_wait_rides_out_a_503_a_timeout_and_a_truncated_20
     run.ev(Event::MintRetry {
         id: ID.to_owned(),
         error: answer(201, "unreadable"),
+        route: TokenKind::Signaling,
         retry_after_ms: None,
     });
     assert_eq!(
@@ -577,14 +579,12 @@ fn another_devices_same_game_session_is_never_adopted_for_release() {
 
 #[test]
 fn an_unanswered_post_is_never_resubmitted_blind() {
-    // Nothing to compare with: no good list and no key. Unconfirmed, at once.
+    // Nothing to compare with: no good list and no key. It ends at once, with no second
+    // `POST`, on a card that does not offer to check what cannot be found.
     let mut run = Run::launch_with(press(false, false));
     run.ev(Event::LaunchUnknown);
-    gave_up(&run, Cause::Unconfirmed);
-    assert_eq!(
-        run.card().actions,
-        [CardAction::CheckAgain, CardAction::Back]
-    );
+    gave_up(&run, Cause::NothingToCompare);
+    assert_eq!(run.card().actions, [CardAction::Back]);
     // With a list: P2 follows discovery, and only after 10 s and 3 lists with no match does the
     // POST go again.
     let mut run = Run::launch();
@@ -918,7 +918,9 @@ fn two_certificate_failures_in_a_row_are_the_trust_problem() {
         });
         run.tick_after(500);
     }
-    assert_eq!(run.ended().cause, Cause::Trust);
+    // No session was made, so the card says so; the certificate is the cause it words.
+    assert_eq!(run.ended().cause, Cause::NotSent);
+    assert_eq!(run.ended().silence, Some(SilenceCause::Certificate));
 }
 
 #[test]
@@ -996,6 +998,7 @@ fn a_401_403_404_and_426_mean_what_their_route_says() {
     let mint_403 = Event::MintRetry {
         id: ID.to_owned(),
         error: answer(403, "forbidden"),
+        route: TokenKind::Signaling,
         retry_after_ms: None,
     };
     let update = || Event::UpdateRequired {
@@ -1062,7 +1065,13 @@ fn a_401_403_404_and_426_mean_what_their_route_says() {
             Rule::X4,
             Some((O::GaveUp, C::SignIn)),
         ),
-        (S::M, mint_403, Rule::M2, None),
+        // A `403` on the signaling mint is no state a retry can mend: it fails at once.
+        (
+            S::M,
+            mint_403,
+            Rule::M2,
+            Some((O::GaveUp, C::CouldNotConnect(Stage::Mint))),
+        ),
         (
             S::M,
             Event::Gone { id: ID.to_owned() },
@@ -1755,6 +1764,7 @@ fn a_retry_after_and_any_status_are_contact_not_silence() {
     run.ev(Event::MintRetry {
         id: ID.to_owned(),
         error: answer(500, "internal"),
+        route: TokenKind::Signaling,
         retry_after_ms: None,
     });
     assert_eq!(run.launch.contact(), Contact::default());
@@ -2029,11 +2039,11 @@ fn a_late_signaling_mint_409_ends_the_wait_in_every_state_that_has_a_session() {
         assert_eq!(done.rule, Rule::X1, "{}", kind.name());
         assert_eq!(run.launch.state(), &state);
     }
-    // Before a session exists there is no mint to answer: the state's default.
+    // Before a session exists there is no mint to answer: it is another launch's (Q6).
     for kind in [StateKind::P0, StateKind::P1, StateKind::P2, StateKind::K] {
         let mut run = Run::reach(kind);
         let done = run.ev(late());
-        assert_eq!((done.rule, run.kind()), (Rule::Default(kind), kind));
+        assert_eq!((done.rule, run.kind()), (Rule::X1, kind));
     }
 }
 
@@ -2282,6 +2292,27 @@ fn a_kept_video_peer_with_dead_audio_asks_for_audio_only() {
     both.send(EventKind::SocketLost);
     both.mint_token();
     assert!(asked(&attach(&mut both, true, true).list).is_empty());
+    // R.1 does not take the engine's word alone. A video peer the machine saw die is not kept,
+    // whatever `Attached` reports: a new epoch, and its offer is asked.
+    let mut dead = Run::reach(StateKind::A);
+    connected(&mut dead);
+    dead.send(EventKind::SocketLost);
+    let stamp = dead.stamp();
+    assert_eq!(dead.ev(Event::PeersLost { stamp }).rule, Rule::M9);
+    dead.mint_token();
+    assert_eq!(asked(&attach(&mut dead, true, true).list), [Pc::Video]);
+    assert_eq!(
+        (dead.kind(), dead.launch.epoch()),
+        (StateKind::W, epoch + 1)
+    );
+    // Nor one that never connected, nor in an epoch that has no peers at all.
+    let mut fresh = Run::reach(StateKind::R);
+    assert_eq!(fresh.launch.peers(), Peers::None);
+    assert_eq!(
+        asked(&attach(&mut fresh, true, false).list),
+        [Pc::Video, Pc::Audio]
+    );
+    assert_eq!(fresh.kind(), StateKind::W);
 }
 
 #[test]
@@ -2308,9 +2339,9 @@ fn a_refusal_survives_a_post_that_could_not_be_sent() {
 }
 
 #[test]
-fn the_admission_deadline_with_no_refusal_is_lost_contact() {
+fn the_admission_deadline_with_nothing_sent_claims_no_session() {
     // One `POST` that could not be sent is not the silence guard (three requests). The
-    // admission deadline ends the launch, and with no refusal to show it is lost contact.
+    // admission deadline ends the launch, and with no refusal to show it says nothing was sent.
     let mut run = Run::launch();
     run.ev(Event::LaunchNotSent {
         cause: SilenceCause::Unreachable,
@@ -2329,13 +2360,11 @@ fn the_admission_deadline_with_no_refusal_is_lost_contact() {
     let ended = run.ended();
     assert_eq!(
         (ended.outcome, ended.cause, ended.rule),
-        (Outcome::GaveUp, Cause::LostContact, Rule::P1_1)
+        (Outcome::GaveUp, Cause::NotSent, Rule::P1_1)
     );
     assert_eq!(run.launch.contact().unanswered, 1);
-    assert_eq!(
-        run.card().actions,
-        [CardAction::CheckAgain, CardAction::Back]
-    );
+    assert_eq!(run.card().actions, [CardAction::TryAgain, CardAction::Back]);
+    assert_eq!(run.card().claim, Claim::NoSession);
     assert_eq!(ended.silence, Some(SilenceCause::Unreachable));
     assert!(ended.abandoned.is_none() && run.releases().is_empty());
 }
@@ -2730,6 +2759,7 @@ fn a_kept_peer_that_connects_after_its_socket_dropped_is_alive_in_h_m_and_r() {
     assert_eq!(connected(&mut run).rule, Rule::M17);
     assert!(run.launch.peers_alive());
     assert_eq!(decoded(&mut run).rule, Rule::M18);
+    assert!(run.launch.peers_alive());
     assert_eq!(run.first_frame().rule, Rule::M8);
     assert!(run.launch.is_playing());
     assert_eq!(run.count(|a| *a == Action::StopEngine), 0);
@@ -2737,15 +2767,24 @@ fn a_kept_peer_that_connects_after_its_socket_dropped_is_alive_in_h_m_and_r() {
     // A decode sample alone implies the connection.
     let mut run = socket_lost_while_connecting();
     decoded(&mut run);
+    assert!(run.launch.peers_alive());
     run.first_frame();
     assert!(run.launch.is_playing());
     // In R: the token came first.
     let mut run = socket_lost_while_connecting();
     run.mint_token();
     assert_eq!(connected(&mut run).rule, Rule::R15);
+    assert!(run.launch.peers_alive());
     assert_eq!(decoded(&mut run).rule, Rule::R16);
     assert_eq!(run.first_frame().rule, Rule::R7);
     assert!(run.launch.is_playing());
+    // In R on a decode sample alone: alive, so the attach keeps the peer and opens no epoch.
+    let mut run = socket_lost_while_connecting();
+    run.mint_token();
+    assert_eq!(decoded(&mut run).rule, Rule::R16);
+    assert!(run.launch.peers_alive());
+    assert!(asked(&attach(&mut run, true, true).list).is_empty());
+    assert_eq!((run.kind(), run.launch.epoch()), (StateKind::A, epoch));
     // In R with no frame yet: the attach keeps the working peer, asks it for nothing, and does
     // not open a new epoch.
     let mut run = socket_lost_while_connecting();
@@ -2759,26 +2798,30 @@ fn a_kept_peer_that_connects_after_its_socket_dropped_is_alive_in_h_m_and_r() {
     run.mint_token();
     run.ev(Event::Resumed);
     assert_eq!(connected(&mut run).rule, Rule::H8);
+    assert!(run.launch.peers_alive());
     assert_eq!(decoded(&mut run).rule, Rule::H9);
     assert_eq!(run.first_frame().rule, Rule::H5);
     assert!(run.launch.is_playing());
     let mut run = socket_lost_while_connecting();
     run.mint_token();
     run.ev(Event::Resumed);
-    decoded(&mut run);
+    assert_eq!(decoded(&mut run).rule, Rule::H9);
+    assert!(run.launch.peers_alive());
     run.first_frame();
     assert!(run.launch.is_playing());
 
-    // The control: with neither event the frame has no live peer to come from, in each state.
+    // The control: with neither event the peer is not alive, in each state, and the attach
+    // does not keep it: a new epoch, and the video offer is asked.
     let mut run = socket_lost_while_connecting();
-    run.first_frame();
-    assert_eq!(run.kind(), StateKind::M);
+    assert!(!run.launch.peers_alive());
     run.mint_token();
-    run.first_frame();
-    assert_eq!(run.kind(), StateKind::R);
+    assert!(!run.launch.peers_alive());
+    assert_eq!(asked(&attach(&mut run, true, true).list), [Pc::Video]);
+    assert_eq!((run.kind(), run.launch.epoch()), (StateKind::W, epoch + 1));
+    let mut run = socket_lost_while_connecting();
+    run.mint_token();
     run.ev(Event::Resumed);
-    run.first_frame();
-    assert_eq!(run.kind(), StateKind::H);
+    assert!(!run.launch.peers_alive());
     // A connection reported by a closed epoch is not this one's.
     let mut run = socket_lost_while_connecting();
     let old = Stamp {
@@ -2806,7 +2849,7 @@ fn a_key_the_server_does_not_echo_is_not_a_reason_to_post_again() {
     };
     let mut run = Run::launch_with(unsure.clone());
     run.ev(Event::LaunchUnknown);
-    gave_up(&run, Cause::Unconfirmed);
+    gave_up(&run, Cause::NothingToCompare);
     assert_eq!(
         (run.ids().as_str(), run.count(|a| *a == Action::Post)),
         ("P0.4", 1)
@@ -3101,6 +3144,24 @@ fn an_unconfirmed_launch_is_reconciled_before_any_new_post() {
     assert_eq!(run.clock.awake_ms - started, RECONCILE_WINDOW_MS);
     assert_eq!(run.count(|a| *a == Action::Post), 0);
     assert!(run.ended().unconfirmed.is_some());
+    // Nor when the third empty list lands after the window and before the `Tick` (Q3 steps the
+    // answer first): P2.2 itself must not send it.
+    let mut run = Run::reconcile(press(false, true), false);
+    run.ev(Event::NotFound);
+    run.ev(Event::NotFound);
+    run.pass(RECONCILE_WINDOW_MS + 200);
+    let done = run.ev(Event::NotFound);
+    assert_eq!((done.rule, run.kind()), (Rule::P2_2, StateKind::P2));
+    assert!(done.list.is_empty());
+    run.tick();
+    gave_up(&run, Cause::Unconfirmed);
+    assert_eq!(run.count(|a| *a == Action::Post), 0);
+    // The same list on a Play does send it.
+    let mut run = Run::reconcile(press(false, true), true);
+    run.ev(Event::NotFound);
+    run.ev(Event::NotFound);
+    run.pass(RECONCILE_WINDOW_MS + 200);
+    assert_eq!(run.ev(Event::NotFound).list, [Action::Post]);
 }
 
 #[test]
@@ -3136,6 +3197,7 @@ fn an_answer_about_another_session_is_not_this_launchs() {
             Event::MintRetry {
                 id: other(),
                 error: answer(503, "agent_not_connected"),
+                route: TokenKind::Signaling,
                 retry_after_ms: None,
             },
             Event::MintTransportUnavailable {
@@ -3192,6 +3254,57 @@ fn an_answer_about_another_session_is_not_this_launchs() {
         assert_eq!((run.ev(late).rule, run.kind()), (Rule::X1, kind));
         assert_eq!(run.send(EventKind::Unauthorized).rule, Rule::X4);
     }
+}
+
+#[test]
+fn before_a_launch_has_a_session_no_answer_about_one_is_its_own() {
+    // Q6. P0, P1, P2 and K ask for no session read and no mint, so every answer about a session
+    // is a late one of an earlier launch: `Stale`, whatever id it names.
+    for kind in [StateKind::P0, StateKind::P1, StateKind::P2, StateKind::K] {
+        let mut run = Run::reach(kind);
+        let before = run.launch.clone();
+        // Two certificate failures of another launch's polls are not this launch's trust
+        // problem, and they start no silence run.
+        for _ in 0..2 {
+            let done = run.unanswered(SilenceCause::Certificate, 0);
+            assert_eq!(done.rule, Rule::X1, "{}", kind.name());
+        }
+        for event in [
+            EventKind::RecordWaiting,
+            EventKind::RecordRunning,
+            EventKind::RecordEnded,
+            EventKind::Gone,
+            EventKind::PollForbidden,
+            EventKind::Stateless,
+            EventKind::MintToken,
+            EventKind::MintRetry,
+            EventKind::MintNotReconnectable,
+            EventKind::MintTransportUnavailable,
+        ] {
+            assert_eq!(run.send(event).rule, Rule::X1, "{} {event:?}", kind.name());
+        }
+        assert_eq!(run.launch, before, "{}", kind.name());
+        run.tick();
+        assert_eq!(run.kind(), kind, "{}", kind.name());
+    }
+    // And a foreign status line does not clear the launch's own silence run.
+    let mut run = Run::reach(StateKind::P2);
+    let silence = Silence {
+        sent_awake_ms: run.clock.awake_ms,
+        cause: SilenceCause::Timeout,
+    };
+    for _ in 0..2 {
+        run.ev(Event::DiscoveryFailed {
+            silence: Some(silence),
+        });
+    }
+    assert_eq!(run.launch.contact().unanswered, 2);
+    run.send(EventKind::Stateless);
+    run.send(EventKind::RecordRunning);
+    assert_eq!(run.launch.contact().unanswered, 2);
+    // Its own answer does.
+    run.ev(Event::NotFound);
+    assert_eq!(run.launch.contact().unanswered, 0);
 }
 
 #[test]
@@ -3263,6 +3376,7 @@ fn a_mint_retry_after_waits_half_a_second_at_least_and_a_minute_at_most() {
         run.ev(Event::MintRetry {
             id: ID.to_owned(),
             error: answer(429, "rate_limited"),
+            route: TokenKind::Signaling,
             retry_after_ms,
         })
     };
@@ -3389,7 +3503,7 @@ fn the_silence_guard_comes_before_the_admission_deadline_in_p1() {
     }
     assert_eq!(run.launch.contact().unanswered, 3);
     run.pass(ADMISSION_MS).tick();
-    gave_up(&run, Cause::LostContact);
+    gave_up(&run, Cause::NotSent);
     assert_eq!(run.ended().rule, Rule::P1_1);
 }
 
@@ -3406,9 +3520,688 @@ fn a_failed_attach_spends_its_token() {
     assert_eq!(run.ids(), "P0.1 R.14 R.2 M.6 H.2");
 }
 
+/// Discovery finds nothing: every list is empty until P2 is left.
+fn nothing_found(run: &mut Run) {
+    while run.kind() == StateKind::P2 {
+        if run.tick_after(1_000).list.contains(&Action::Discover) {
+            run.ev(Event::NotFound);
+        }
+    }
+}
+
+fn posts(run: &Run) -> usize {
+    run.count(|a| *a == Action::Post)
+}
+
+#[test]
+fn a_card_never_offers_an_action_that_does_nothing() {
+    // P0.4 with nothing to compare: the `POST` went unanswered, the Press saw no list and the
+    // server does not echo its key. There is nothing to check again, so the card does not say
+    // there is.
+    let mut run = Run::launch_with(Press {
+        key_echoed: false,
+        ..press(true, false)
+    });
+    run.ev(Event::LaunchUnknown);
+    gave_up(&run, Cause::NothingToCompare);
+    assert_eq!(run.card().actions, [CardAction::Back]);
+    assert_eq!(run.card().claim, Claim::Unknown);
+    assert!(run.ended().unconfirmed.is_none() && run.ended().abandoned.is_none());
+    assert!(!run.check_again() && !run.keep_waiting());
+
+    // P1 after `POST`s that were never written: the silence guard ends it, and its card claims
+    // no session and offers to try again, not to check one.
+    let not_sent = |run: &mut Run, cause| run.ev(Event::LaunchNotSent { cause });
+    let mut run = Run::launch();
+    for _ in 0..2 {
+        not_sent(&mut run, SilenceCause::Unreachable);
+        run.tick_until_moved(500, 60_000);
+        assert_eq!(run.kind(), StateKind::P0);
+    }
+    not_sent(&mut run, SilenceCause::Unreachable);
+    run.pass(SILENCE_GUARD_MS).tick();
+    gave_up(&run, Cause::NotSent);
+    assert_eq!(run.ended().rule, Rule::P1_1);
+    assert_eq!(run.card().actions, [CardAction::TryAgain, CardAction::Back]);
+    assert_eq!(run.card().claim, Claim::NoSession);
+    assert_eq!(run.ended().silence, Some(SilenceCause::Unreachable));
+    assert!(run.ended().unconfirmed.is_none() && run.ended().abandoned.is_none());
+    assert!(!run.check_again());
+    // Two certificate failures: the same card, and the cause is kept for its words.
+    let mut run = Run::launch();
+    not_sent(&mut run, SilenceCause::Certificate);
+    run.tick_until_moved(500, 60_000);
+    not_sent(&mut run, SilenceCause::Certificate);
+    run.tick();
+    gave_up(&run, Cause::NotSent);
+    assert_eq!(run.ended().silence, Some(SilenceCause::Certificate));
+    assert_eq!(run.card().claim, Claim::NoSession);
+    // After a refusal the guard says the same: a refusal made no session either.
+    let mut run = Run::reach(StateKind::P1);
+    for _ in 0..3 {
+        run.tick_until_moved(500, 60_000);
+        not_sent(&mut run, SilenceCause::Timeout);
+    }
+    run.pass(SILENCE_GUARD_MS).tick();
+    gave_up(&run, Cause::NotSent);
+
+    // Every other card that offers Check again has something to check: a session to read, or a
+    // Press to reconcile. (`Watch` asserts this on every end of every walk.)
+    let mut run = Run::reach(StateKind::P2);
+    run.pass(ADMISSION_MS).tick();
+    gave_up(&run, Cause::Unconfirmed);
+    assert!(run.card().actions.contains(&CardAction::CheckAgain));
+    assert!(run.ended().unconfirmed.is_some());
+}
+
+#[test]
+fn a_released_session_is_not_followed_or_rejoined_again() {
+    // G6: once the release is out the session is leaving, and nothing rejoins it or asks about
+    // it again. (a) The stalled card: End session, then Keep waiting must not go on to attach.
+    let (_, mut run) = held_for(record(RecordState::Assigned));
+    gave_up(&run, Cause::ServerStalled);
+    let now = run.clock.awake_ms;
+    let left = run.launch.abandoned_mut().expect("the session is followed");
+    assert!(!left.released());
+    assert_eq!(left.end_session(now), Some(ID.to_owned()));
+    assert!(left.released());
+    assert_eq!(left.released_at(), Some(now));
+    assert!(!run.keep_waiting(), "Keep waiting after End session");
+    assert!(!run.check_again());
+    assert_eq!(run.kind(), StateKind::E);
+    // The same card with no release: Keep waiting goes on.
+    let (_, mut run) = held_for(record(RecordState::Assigned));
+    assert!(run.keep_waiting());
+
+    // (b) The lost-contact card: End-and-play, then Check again must not read `running` and
+    // offer Rejoin and End session for the session a second time.
+    let lost = || {
+        let mut run = Run::reach(StateKind::H);
+        hang(&mut run);
+        assert_eq!(run.ended().cause, Cause::LostContact);
+        run
+    };
+    let mut run = lost();
+    let now = run.clock.awake_ms;
+    let left = run.launch.abandoned_mut().expect("the session is followed");
+    assert_eq!(left.end_and_replace(now), Some(ID.to_owned()));
+    assert!(!run.check_again(), "Check again after End-and-play");
+    assert_eq!(run.kind(), StateKind::E);
+    assert!(lost().check_again());
+
+    // The launch keeps the release across an end, so even an entry that did go on could not
+    // bring Rejoin or a second End session back.
+    let mut run = Run::reach(StateKind::H);
+    run.launch.released_at = Some(run.clock.awake_ms);
+    hang(&mut run);
+    let now = run.clock.awake_ms;
+    let left = run.launch.abandoned_mut().expect("the session is followed");
+    assert!(left.released());
+    left.read(FollowRead::Record(&record(RecordState::Running)));
+    assert_eq!(left.primary(), None);
+    assert_eq!(left.end_session(now), None);
+    assert_eq!(
+        left.press(NextPress::Play { app: APP }),
+        PressPlan::Queue { id: ID.to_owned() }
+    );
+    // A live launch has no abandoned session to act on.
+    assert!(Run::reach(StateKind::H).launch.abandoned_mut().is_none());
+}
+
+#[test]
+fn only_an_exact_match_of_a_keyed_press_is_this_presss_session() {
+    // P2.1, G2. The session is this Press's only when discovery matched it by this Press's key.
+    // Anything else is a guess: adopted, so Cancel detaches and never releases what may be
+    // another device's game.
+    for (keyed, exact) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut run = Run::launch_with(press(keyed, true));
+        run.ev(Event::LaunchUnknown);
+        let done = run.ev(Event::Found {
+            record: record(RecordState::Assigned),
+            exact,
+        });
+        let origin = if keyed && exact {
+            Origin::Launch
+        } else {
+            Origin::Adopted
+        };
+        assert_eq!(
+            (done.rule, run.kind(), run.launch.origin()),
+            (Rule::P2_1, StateKind::H, origin),
+            "keyed {keyed}, exact {exact}"
+        );
+        run.ev(Event::Cancel);
+        if origin == Origin::Launch {
+            assert_eq!(run.ended().outcome, Outcome::UserCancel);
+            assert_eq!(run.releases(), [ID]);
+        } else {
+            assert_eq!(run.ended().outcome, Outcome::Detached, "{keyed} {exact}");
+            assert!(run.releases().is_empty(), "keyed {keyed}, exact {exact}");
+            assert_eq!(run.count(|a| matches!(a, Action::Detach { .. })), 1);
+        }
+    }
+}
+
+#[test]
+fn nobody_connected_is_read_from_the_end_reason_never_from_the_failure_code() {
+    let end = |reason: Option<&str>, code: Option<&str>| ServerEnd {
+        end_reason: reason.map(str::to_owned),
+        failure_code: code.map(str::to_owned),
+        message: None,
+    };
+    assert!(end(Some("idle_timeout"), None).nobody_connected());
+    assert!(end(Some("idle_timeout"), Some("client_never_connected")).nobody_connected());
+    assert!(end(
+        Some("idle_timeout"),
+        Some("a_code_this_build_does_not_know")
+    )
+    .nobody_connected());
+    assert!(end(Some("client_disconnected"), None).nobody_connected());
+    // The failure code decides nothing, with another reason or with none.
+    assert!(!end(Some("host_error"), Some("client_never_connected")).nobody_connected());
+    assert!(!end(None, Some("client_never_connected")).nobody_connected());
+    assert!(!end(None, Some("idle_timeout")).nobody_connected());
+    assert!(!end(None, None).nobody_connected());
+}
+
+#[test]
+fn an_unanswered_post_goes_again_once_a_launch_at_most() {
+    // G2, lead decision: a guess by list cannot rule out that each `POST` made a session, so a
+    // launch sends one more and then ends on the unconfirmed card. Every answer is lost here.
+    let mut run = Run::launch();
+    run.ev(Event::LaunchUnknown);
+    nothing_found(&mut run);
+    assert_eq!((run.kind(), posts(&run)), (StateKind::P0, 2));
+    run.ev(Event::LaunchUnknown);
+    assert_eq!(run.kind(), StateKind::P2, "discovery looks again");
+    let looked_from = run.clock.awake_ms;
+    nothing_found(&mut run);
+    gave_up(&run, Cause::Unconfirmed);
+    assert_eq!(run.ended().rule, Rule::P2_4);
+    assert_eq!(posts(&run), 2, "one re-POST, no more");
+    assert_eq!(run.clock.awake_ms - looked_from, RECONCILE_WINDOW_MS);
+    assert_eq!(
+        run.card().actions,
+        [CardAction::CheckAgain, CardAction::Back]
+    );
+    let kept = run.ended().unconfirmed.clone().expect("the Press is kept");
+    assert_eq!(REPOSTS, 1);
+
+    // A `POST` that was never written, or was refused, made no session: sending it again is
+    // not a re-POST and does not spend the one.
+    let mut run = Run::launch();
+    run.ev(Event::LaunchNotSent {
+        cause: SilenceCause::Unreachable,
+    });
+    run.tick_until_moved(500, 60_000);
+    run.ev(Event::LaunchRetryable {
+        refusal: answer(503, "capacity_exhausted"),
+        retry_after_ms: None,
+    });
+    run.tick_until_moved(500, 60_000);
+    assert_eq!((run.kind(), posts(&run)), (StateKind::P0, 3));
+    run.ev(Event::LaunchUnknown);
+    nothing_found(&mut run);
+    assert_eq!((run.kind(), posts(&run)), (StateKind::P0, 4));
+    run.ev(Event::LaunchUnknown);
+    nothing_found(&mut run);
+    gave_up(&run, Cause::Unconfirmed);
+    assert_eq!(posts(&run), 4);
+
+    // A server that echoes the key: a second `POST` with the same key cannot make a second
+    // session, so the launch goes on until its admission deadline.
+    let mut run = Run::launch_with(press(true, false));
+    while run.launch.ended().is_none() {
+        run.ev(Event::LaunchUnknown);
+        nothing_found(&mut run);
+    }
+    gave_up(&run, Cause::Unconfirmed);
+    assert!(posts(&run) > 2, "{} POSTs", posts(&run));
+
+    // The next Play is the player's own choice: it looks first, then sends one.
+    let mut run = Run::reconcile(kept, true);
+    nothing_found(&mut run);
+    assert_eq!((run.kind(), posts(&run)), (StateKind::P0, 1));
+    run.ev(Event::LaunchUnknown);
+    nothing_found(&mut run);
+    gave_up(&run, Cause::Unconfirmed);
+    assert_eq!(posts(&run), 1);
+}
+
+#[test]
+fn a_press_is_kept_until_its_session_is_found() {
+    // G2. A `POST` went unanswered, discovery found nothing and the `POST` went again. However
+    // the launch ends from here, the first one may have made a session: the Press is kept, so
+    // the next Play looks before it sends a third.
+    let reposted = || {
+        let mut run = Run::launch();
+        run.ev(Event::LaunchUnknown);
+        nothing_found(&mut run);
+        assert_eq!((run.kind(), posts(&run)), (StateKind::P0, 2));
+        run
+    };
+    let mine = Some(press(false, true));
+    // A `401` or a `426` on the second `POST`.
+    let update = Event::UpdateRequired {
+        versions: Versions::default(),
+    };
+    for event in [Event::Unauthorized { session: None }, update] {
+        let mut run = reposted();
+        run.ev(event);
+        assert_eq!(run.ended().unconfirmed, mine);
+    }
+    // It could not be sent, and the launch ends waiting in P1: unconfirmed, not "not sent".
+    let mut run = reposted();
+    run.ev(Event::LaunchNotSent {
+        cause: SilenceCause::Unreachable,
+    });
+    run.pass(ADMISSION_MS).tick();
+    gave_up(&run, Cause::Unconfirmed);
+    assert_eq!(run.ended().rule, Rule::P1_1);
+    assert_eq!(run.ended().unconfirmed, mine);
+    assert_eq!(
+        run.card().actions,
+        [CardAction::CheckAgain, CardAction::Back]
+    );
+    assert_eq!(run.card().claim, Claim::Unknown);
+    // The same when the silence guard ends that wait, and when the second was refused first.
+    let mut run = reposted();
+    for _ in 0..3 {
+        run.ev(Event::LaunchNotSent {
+            cause: SilenceCause::Unreachable,
+        });
+        run.tick_until_moved(500, 60_000);
+    }
+    run.ev(Event::LaunchNotSent {
+        cause: SilenceCause::Unreachable,
+    });
+    run.pass(SILENCE_GUARD_MS).tick();
+    gave_up(&run, Cause::Unconfirmed);
+    let mut run = reposted();
+    run.ev(Event::LaunchRetryable {
+        refusal: answer(503, "capacity_exhausted"),
+        retry_after_ms: None,
+    });
+    run.pass(ADMISSION_MS).tick();
+    gave_up(&run, Cause::Unconfirmed);
+    assert_eq!(run.ended().unconfirmed, mine);
+    // Refused for good on the second: the refusal is shown, and the Press is still kept.
+    let mut run = reposted();
+    run.ev(Event::LaunchFinal {
+        refusal: answer(403, "forbidden"),
+    });
+    assert_eq!(run.ended().outcome, Outcome::Rejected);
+    assert_eq!(run.ended().unconfirmed, mine);
+
+    // Once a session is known the Press is not kept: the session is what is followed.
+    let own_401 = || Event::Unauthorized {
+        session: Some(ID.to_owned()),
+    };
+    let mut run = reposted();
+    run.created(record(RecordState::Assigned));
+    run.ev(own_401());
+    assert!(run.ended().unconfirmed.is_none() && run.ended().abandoned.is_some());
+    let mut run = Run::reach(StateKind::P2);
+    run.ev(Event::Found {
+        record: record(RecordState::Assigned),
+        exact: false,
+    });
+    run.ev(own_401());
+    assert!(run.ended().unconfirmed.is_none() && run.ended().abandoned.is_some());
+    // And a launch whose `POST` was always answered never keeps one.
+    let mut run = Run::reach(StateKind::P1);
+    run.pass(ADMISSION_MS + ADMISSION_GRACE_CAP_MS).tick();
+    assert_eq!(run.ended().outcome, Outcome::Rejected);
+    assert!(run.ended().unconfirmed.is_none());
+}
+
+#[test]
+fn no_attach_goes_out_while_the_last_record_read_is_not_running() {
+    // D1. A waiting record in W or A is only logged (W.15, A.17), so R can be entered with it
+    // as the last read. R.14 then owes a fresh record first.
+    let mut run = Run::launch();
+    run.created(webtransport(RecordState::Running));
+    attach(&mut run, false, false);
+    assert_eq!(attaches(&run), [Transport::WebTransport]);
+    assert_eq!(run.waiting(RecordState::Starting).rule, Rule::A17);
+    assert_eq!(
+        run.wt_fallback(FallbackReason::ConnectFailed).rule,
+        Rule::A15
+    );
+    assert_eq!(run.kind(), StateKind::R, "the launch token is still usable");
+    let done = run.tick();
+    assert_eq!(done.rule, Rule::R14);
+    assert_eq!(
+        run.launch.state(),
+        &State::H {
+            held: Held::FreshOwed
+        }
+    );
+    assert_eq!(attaches(&run).len(), 1, "no attach on a `starting` record");
+    // H reads the record: still waiting holds, `running` lets the attach go.
+    assert_eq!(polls(&run.tick_after(1_000).list), 1);
+    run.waiting(RecordState::Starting);
+    run.tick_after(1_000);
+    assert_eq!(attaches(&run).len(), 1);
+    run.running();
+    attach(&mut run, false, false);
+    assert_eq!(attaches(&run), [Transport::WebTransport, Transport::WebRtc]);
+    assert!(run.ids().contains("A.17 A.15 R.14 H.7"));
+
+    // The same through M: W.15, a lost socket, a mint, and R.
+    let mut run = Run::reach(StateKind::W);
+    assert_eq!(run.waiting(RecordState::Starting).rule, Rule::W15);
+    assert_eq!(run.send(EventKind::SocketLost).rule, Rule::W3);
+    mint(&mut run);
+    let before = attaches(&run).len();
+    run.tick_after(BACKOFF_MAX_MS);
+    assert_eq!((run.kind(), attaches(&run).len()), (StateKind::H, before));
+    // A `running` read in R keeps it there: the control.
+    let mut run = Run::reach(StateKind::W);
+    run.send(EventKind::SocketLost);
+    mint(&mut run);
+    attach(&mut run, false, false);
+    assert_eq!(attaches(&run).len(), before + 1);
+}
+
+#[test]
+fn an_assign_bound_of_zero_is_no_bound() {
+    use RecordState::Assigned;
+    // The contract: zero is no bound, as null is. Read as an integer it would be clamped to
+    // 30 s and give up at 90 s, and no later integer would be read.
+    let zero = Record {
+        assign_timeout_s: Some(0),
+        ..record(Assigned)
+    };
+    assert_eq!(held_for(zero).0, ASSIGNED_CEILING_MS);
+    // The first real integer after it is the bound: 110 s and the margin from its receipt.
+    assert_eq!(
+        held_while(
+            Assigned,
+            false,
+            &[(0, Some(0), None), (20_000, Some(110), None)]
+        ),
+        20_000 + 110_000 + SERVED_CLOCK_MARGIN_MS
+    );
+    // And a zero after an integer withdraws it, as a null does: the local 300 s again.
+    assert_eq!(
+        held_while(
+            Assigned,
+            false,
+            &[(0, Some(110), None), (20_000, Some(0), None)]
+        ),
+        ASSIGNED_CEILING_MS
+    );
+}
+
+#[test]
+fn a_wake_does_not_add_a_second_mint_to_the_one_in_flight() {
+    let mints = |run: &Run| run.count(|a| matches!(a, Action::Mint { .. }));
+    let mut run = Run::reach(StateKind::M);
+    assert!(minted(&run.tick().list).is_some());
+    // 200 wakes while that mint is out.
+    for _ in 0..200 {
+        let done = run.ev(Event::Resumed);
+        assert_eq!(done.rule, Rule::X12);
+        assert!(done.list.is_empty());
+    }
+    assert_eq!(mints(&run), 1);
+    // Its request limit passes with no answer: M.16 asks again, once.
+    assert!(minted(&run.tick_after(REQUEST_LIMIT_MS - 1).list).is_none());
+    assert!(minted(&run.tick_after(1).list).is_some());
+    assert!(run.ev(Event::Resumed).list.is_empty());
+    // Answered with an error: nothing is in flight, so a wake mints now and does not wait out
+    // the backoff. The second wake finds that mint out.
+    mint_503(&mut run);
+    assert!(minted(&run.ev(Event::Resumed).list).is_some());
+    assert!(run.ev(Event::Resumed).list.is_empty());
+    assert_eq!(mints(&run), 3);
+    // No answer at all frees it the same way.
+    run.unanswered(SilenceCause::Timeout, 0);
+    assert!(minted(&run.ev(Event::Resumed).list).is_some());
+    // Before M has asked for anything, the wake's mint is the first.
+    let mut run = Run::reach(StateKind::M);
+    assert!(minted(&run.ev(Event::Resumed).list).is_some());
+    assert!(minted(&run.tick().list).is_none());
+    assert_eq!(mints(&run), 1);
+}
+
+#[test]
+fn a_frame_of_the_open_epoch_plays_without_a_connection_reported_first() {
+    // A.3 and W.10 play a first frame whatever came before it. H.5, M.8 and R.7 do the same
+    // for a peer the launch kept: the frame is the proof, and dropping it would make R.1
+    // rebuild a peer that is showing video.
+    let mut run = socket_lost_while_connecting();
+    assert_eq!(run.launch.peers(), Peers::Built);
+    assert_eq!(run.first_frame().rule, Rule::M8);
+    assert!(run.launch.is_playing());
+    assert_eq!(run.count(|a| *a == Action::StopEngine), 0);
+    let mut run = socket_lost_while_connecting();
+    run.mint_token();
+    assert_eq!(run.first_frame().rule, Rule::R7);
+    assert!(run.launch.is_playing());
+    let mut run = socket_lost_while_connecting();
+    run.mint_token();
+    run.ev(Event::Resumed);
+    assert_eq!(run.first_frame().rule, Rule::H5);
+    assert!(run.launch.is_playing());
+
+    // Not from peers that were reported dead, in any of the three.
+    let mut run = socket_lost_while_connecting();
+    let stamp = run.stamp();
+    assert_eq!(run.ev(Event::PeersLost { stamp }).rule, Rule::M9);
+    assert_eq!(run.launch.peers(), Peers::Dead);
+    run.first_frame();
+    assert_eq!(run.kind(), StateKind::M);
+    run.mint_token();
+    run.first_frame();
+    assert_eq!(run.kind(), StateKind::R);
+    run.ev(Event::Resumed);
+    run.first_frame();
+    assert_eq!(run.kind(), StateKind::H);
+    // Nor in an epoch that has no peers: nothing was attached yet, or the engine was stopped.
+    for kind in [StateKind::H, StateKind::M, StateKind::R] {
+        let mut run = Run::reach(kind);
+        assert_eq!(run.launch.peers(), Peers::None);
+        run.first_frame();
+        assert_eq!(run.kind(), kind);
+    }
+    let run = Run::reach(StateKind::C);
+    assert_eq!(
+        run.launch.peers(),
+        Peers::None,
+        "StopEngine closed the epoch"
+    );
+    // What each report makes of the peers.
+    let mut run = Run::reach(StateKind::W);
+    assert_eq!(run.launch.peers(), Peers::Built);
+    connected(&mut run);
+    assert_eq!(run.launch.peers(), Peers::Alive);
+    run.send(EventKind::HostAway);
+    assert_eq!(run.launch.peers(), Peers::Dead);
+}
+
+#[test]
+fn the_first_offer_is_remembered_until_the_launch_ends() {
+    // The second erratum to amendment 111: an attach retried before this client's first offer
+    // for the session is not a rebuild. W.1 is the boundary, and the launch keeps it.
+    let mut run = Run::reach(StateKind::W);
+    assert!(!run.launch.offer_seen());
+    // Retries before any offer leave it unset: a lost socket, then no offer for 10 s.
+    assert_eq!(run.send(EventKind::SocketLost).rule, Rule::W3);
+    mint(&mut run);
+    attach(&mut run, false, false);
+    socket_open(&mut run);
+    run.tick_until_moved(1_000, 60_000);
+    assert_eq!(run.trace.last(), Some(&Rule::W17));
+    assert_eq!((run.kind(), run.launch.offer_seen()), (StateKind::M, false));
+    mint(&mut run);
+    attach(&mut run, false, false);
+    assert_eq!((run.kind(), run.launch.attaches()), (StateKind::W, 3));
+    assert!(!run.launch.offer_seen());
+    // The first offer.
+    assert_eq!(offer(&mut run).rule, Rule::W1);
+    assert!(run.launch.offer_seen());
+    // It is kept through a reattach that builds new peers in a new epoch: this launch is not
+    // equal to one that never saw an offer.
+    let epoch = run.launch.epoch();
+    assert_eq!(run.send(EventKind::SocketLost).rule, Rule::A5);
+    assert!(run.launch.offer_seen());
+    mint(&mut run);
+    attach(&mut run, false, false);
+    assert_eq!((run.kind(), run.launch.epoch()), (StateKind::W, epoch + 1));
+    assert!(run.launch.offer_seen());
+    // And to the end.
+    offer(&mut run);
+    run.first_frame();
+    assert!(run.launch.is_playing() && run.launch.offer_seen());
+    // A give-up keeps it too; a WebTransport attach sees no offer.
+    let mut run = Run::reach(StateKind::A);
+    run.send(EventKind::Unplayable);
+    assert!(run.launch.offer_seen());
+    let mut run = Run::launch();
+    run.created(webtransport(RecordState::Running));
+    attach(&mut run, false, false);
+    connected(&mut run);
+    assert!(!run.launch.offer_seen());
+}
+
+#[test]
+fn a_signaling_mint_is_retried_only_where_a_retry_can_help() {
+    // The contract owner's ruling: retried on a network error, an empty or unreadable answer,
+    // a `5xx` or a `429`; `409` means the session ended; any other `4xx` fails at once.
+    let answered = |status: u16| {
+        let mut run = Run::reach(StateKind::M);
+        assert_eq!(minted(&run.tick().list), Some(TokenKind::Signaling));
+        let done = run.ev(Event::MintRetry {
+            id: ID.to_owned(),
+            error: answer(status, "mint_error"),
+            route: TokenKind::Signaling,
+            retry_after_ms: None,
+        });
+        assert_eq!(done.rule, Rule::M2, "{status}");
+        run
+    };
+    for status in [503, 500, 502, 429, 201] {
+        let mut run = answered(status);
+        assert_eq!(run.kind(), StateKind::M, "{status}");
+        assert!(
+            minted(&run.tick_after(BACKOFF_BASE_MS).list).is_some(),
+            "{status}"
+        );
+    }
+    // A network error.
+    let mut run = Run::reach(StateKind::M);
+    run.tick();
+    assert_eq!(run.unanswered(SilenceCause::Unreachable, 0).rule, Rule::M3);
+    assert_eq!(run.kind(), StateKind::M);
+    assert!(minted(&run.tick_after(BACKOFF_BASE_MS).list).is_some());
+    // Fails at once, with the error on the card.
+    for status in [403, 400, 422] {
+        let run = answered(status);
+        gave_up(&run, Cause::CouldNotConnect(Stage::Mint));
+        assert_eq!(run.ended().answer, Some(answer(status, "mint_error")));
+        assert_eq!(
+            run.card().actions,
+            [CardAction::Rejoin, CardAction::EndSession]
+        );
+    }
+    // `404`, `401` and `409` arrive as their own events (C3) and end the wait their own way.
+    let mut run = Run::reach(StateKind::M);
+    assert_eq!(run.send(EventKind::Gone).rule, Rule::X6);
+    assert_eq!(run.ended().cause, Cause::Gone);
+    let mut run = Run::reach(StateKind::M);
+    run.ev(Event::Unauthorized {
+        session: Some(ID.to_owned()),
+    });
+    assert_eq!(run.ended().cause, Cause::SignIn);
+    let mut run = Run::reach(StateKind::M);
+    assert_eq!(run.ev(not_reconnectable("conflict")).rule, Rule::M4);
+    assert_eq!(run.kind(), StateKind::C);
+
+    // The transport-token route: the same answers are retried, and any other ends that mint at
+    // once too, which leaves WebTransport for WebRTC and does not end the launch.
+    let transport = |run: &mut Run, status: u16| {
+        run.ev(Event::MintRetry {
+            id: ID.to_owned(),
+            error: answer(status, "mint_error"),
+            route: TokenKind::Transport,
+            retry_after_ms: None,
+        })
+    };
+    let minting_transport = || {
+        let mut run = Run::launch();
+        run.created(webtransport(RecordState::Assigned));
+        run.pass(60_000);
+        run.ev(Event::RecordRunning {
+            record: webtransport(RecordState::Running),
+        });
+        assert_eq!(minted(&run.tick().list), Some(TokenKind::Transport));
+        run
+    };
+    let mut run = minting_transport();
+    assert_eq!(transport(&mut run, 503).rule, Rule::M2);
+    assert_eq!(
+        (run.kind(), run.launch.want()),
+        (StateKind::M, Transport::WebTransport)
+    );
+    assert!(fallbacks(&run).is_empty());
+    assert_eq!(
+        minted(&run.tick_after(BACKOFF_BASE_MS).list),
+        Some(TokenKind::Transport)
+    );
+    assert_eq!(transport(&mut run, 403).rule, Rule::M2);
+    assert_eq!(
+        (run.kind(), run.launch.want()),
+        (StateKind::M, Transport::WebRtc)
+    );
+    assert_eq!(fallbacks(&run), ["connect_failed"]);
+    assert_eq!(minted(&run.tick().list), Some(TokenKind::Signaling));
+    // A launch token that is still usable is used instead of a mint (as M.5).
+    let mut run = Run::launch();
+    run.created(webtransport(RecordState::Running));
+    attach(&mut run, false, false);
+    run.wt_retryable(WtRetry::AuthFailed);
+    assert_eq!(minted(&run.tick().list), Some(TokenKind::Transport));
+    assert_eq!(transport(&mut run, 403).rule, Rule::M2);
+    assert_eq!(
+        (run.kind(), run.launch.want()),
+        (StateKind::R, Transport::WebRtc)
+    );
+    // A late answer of the transport mint, once M has turned to the signaling mint, is of a
+    // mint the launch left: ignored, and it does not free the mint that is in flight.
+    let mut run = minting_transport();
+    transport(&mut run, 403);
+    assert_eq!(minted(&run.tick().list), Some(TokenKind::Signaling));
+    let before = run.launch.clone();
+    assert_eq!(transport(&mut run, 403).rule, Rule::M2);
+    assert_eq!(run.launch, before);
+    // The signaling mint's own `403` then ends it.
+    run.ev(Event::MintRetry {
+        id: ID.to_owned(),
+        error: answer(403, "forbidden"),
+        route: TokenKind::Signaling,
+        retry_after_ms: None,
+    });
+    gave_up(&run, Cause::CouldNotConnect(Stage::Mint));
+}
+
 /// Every scenario above, and the probes: the structural tests run them on one thread to record
 /// what each rule was seen to do.
 pub(super) fn every_scenario() {
+    before_a_launch_has_a_session_no_answer_about_one_is_its_own();
+    a_card_never_offers_an_action_that_does_nothing();
+    a_released_session_is_not_followed_or_rejoined_again();
+    only_an_exact_match_of_a_keyed_press_is_this_presss_session();
+    nobody_connected_is_read_from_the_end_reason_never_from_the_failure_code();
+    an_unanswered_post_goes_again_once_a_launch_at_most();
+    a_press_is_kept_until_its_session_is_found();
+    no_attach_goes_out_while_the_last_record_read_is_not_running();
+    an_assign_bound_of_zero_is_no_bound();
+    a_wake_does_not_add_a_second_mint_to_the_one_in_flight();
+    a_frame_of_the_open_epoch_plays_without_a_connection_reported_first();
+    the_first_offer_is_remembered_until_the_launch_ends();
+    a_signaling_mint_is_retried_only_where_a_retry_can_help();
     a_healthy_launch_walks_the_adrs_path();
     the_first_mint_after_a_long_wait_rides_out_a_503_a_timeout_and_a_truncated_201();
     five_fast_503_agent_not_connected_spend_no_attach();
@@ -3450,7 +4243,7 @@ pub(super) fn every_scenario() {
     an_assign_bound_runs_from_the_first_read_that_serves_it_and_is_never_replaced();
     a_kept_video_peer_with_dead_audio_asks_for_audio_only();
     a_refusal_survives_a_post_that_could_not_be_sent();
-    the_admission_deadline_with_no_refusal_is_lost_contact();
+    the_admission_deadline_with_nothing_sent_claims_no_session();
     no_post_goes_out_after_the_admission_deadline();
     a_card_quotes_the_last_mint_error_and_no_withdrawn_poll_error();
     the_trust_problem_and_the_silence_guard_come_before_a_ceiling();

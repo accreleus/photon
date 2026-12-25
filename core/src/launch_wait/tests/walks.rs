@@ -46,8 +46,8 @@ pub(super) fn cost(rule: Rule, from: StateKind, to: StateKind) -> Option<Cost> {
         (S::H, S::M | S::R, Rule::H2) => Cost::Time,
         (S::M, S::H, Rule::M6) => Cost::Time,
         (S::M, S::R, Rule::M1) => Cost::Time,
-        (S::M, S::R, Rule::M5 | Rule::M16) => Cost::Once,
-        (S::R, S::H, Rule::X12 | Rule::R4) => Cost::Time,
+        (S::M, S::R, Rule::M2 | Rule::M5 | Rule::M16) => Cost::Once,
+        (S::R, S::H, Rule::X12 | Rule::R4 | Rule::R14) => Cost::Time,
         (S::R, S::M, Rule::R2) => Cost::Attach,
         (S::R, S::M, Rule::R14) => Cost::Time,
         (S::R, S::W | S::A, Rule::R1) => Cost::Attach,
@@ -116,6 +116,8 @@ pub(super) struct Watch {
     releases: usize,
     admission_0: Option<Ms>,
     media_0: Option<Ms>,
+    /// How often P2.2 sent the `POST` again.
+    reposts: u32,
 }
 
 fn requests(list: &[Action]) -> usize {
@@ -146,6 +148,7 @@ impl Watch {
             releases: 0,
             admission_0: launch.admission_deadline(),
             media_0: launch.media_deadline(),
+            reposts: 0,
         }
     }
 
@@ -180,7 +183,7 @@ impl Watch {
         // So is a control answer about another session than the launch's.
         let foreign = match (about(event), before.id()) {
             (Some(of), Some(own)) => of != own,
-            (Some(_), None) => matches!(event, Event::Unauthorized { .. }),
+            (Some(_), None) => true,
             (None, _) => false,
         };
         let kind = if (stale.is_some() || foreign) && from != StateKind::E {
@@ -251,11 +254,16 @@ impl Watch {
             check!(current, "Playing without a first frame of the open epoch");
             if matches!(done.rule, Rule::H5 | Rule::M8 | Rule::R7) {
                 check!(
-                    before.peers_alive(),
-                    "a frame of kept peers needs them alive"
+                    matches!(before.peers(), Peers::Built | Peers::Alive),
+                    "a frame of kept peers needs peers that were not reported dead"
                 );
             }
         }
+        // The first offer is remembered from W.1 until the launch ends, and by nothing else.
+        check!(
+            after.offer_seen() == (before.offer_seen() || done.rule == Rule::W1),
+            "the first offer is kept from W.1 on"
+        );
 
         // Step order 5: every entry to C, or to E other than Playing, stops the engine, once.
         let stops = has(list, |a| matches!(a, Action::StopEngine));
@@ -276,6 +284,33 @@ impl Watch {
         }
         if has(list, |a| matches!(a, Action::Mint { .. })) > 0 {
             check!(from == StateKind::M, "only M mints");
+            // One mint at a time: none goes out while one is in flight on the same route,
+            // before its request limit has passed.
+            if let (
+                State::M {
+                    kind: was,
+                    in_flight: true,
+                    next_at: due,
+                    ..
+                },
+                State::M {
+                    kind: is, next_at, ..
+                },
+            ) = (before.state(), after.state())
+            {
+                check!(
+                    was != is || next_at - REQUEST_LIMIT_MS >= *due,
+                    "a second mint while one is in flight"
+                );
+            }
+        }
+        // G2: the `POST` goes again once a launch at most, unless the server echoes the key.
+        if has(list, |a| *a == Action::Post) > 0 && done.rule == Rule::P2_2 {
+            self.reposts += 1;
+            let echoed = before
+                .press()
+                .is_some_and(|p| p.key.is_some() && p.key_echoed);
+            check!(echoed || self.reposts <= REPOSTS, "a second re-POST");
         }
         // D8: offers are asked on attach, for a `pc` with no live peer. A kept video peer that
         // is alive is never asked; its dead audio peer is.
@@ -434,6 +469,30 @@ impl Watch {
                     !(ended.released && card.actions.contains(&CardAction::EndSession)),
                     "End session on a released session"
                 );
+                // No card offers an action that does nothing (the clock is not read for this).
+                let clock = Clock {
+                    awake_ms: 0,
+                    wall_ms: 0,
+                };
+                // A session whose release is out is the exception: nothing follows it (G6).
+                let released = ended.abandoned.as_ref().is_some_and(|left| left.released());
+                if card.actions.contains(&CardAction::CheckAgain) && !released {
+                    check!(
+                        after.clone().check_again(clock).is_some() || ended.unconfirmed.is_some(),
+                        "Check again with nothing to check"
+                    );
+                }
+                if card.actions.contains(&CardAction::KeepWaiting) && !released {
+                    check!(
+                        after.clone().keep_waiting(clock).is_some(),
+                        "Keep waiting with nothing to wait for"
+                    );
+                }
+                check!(
+                    card.claim != Claim::NoSession
+                        || (after.id().is_none() && ended.unconfirmed.is_none()),
+                    "a card that claims no session, for a launch that may have one"
+                );
             }
             let follows = has(list, |a| matches!(a, Action::Follow { .. }));
             check!(
@@ -589,6 +648,7 @@ fn make(rng: &mut Rng, run: &Run, kind: EventKind) -> Event {
         K::MintRetry => Event::MintRetry {
             id: ID.to_owned(),
             error: answer(503, "agent_not_connected"),
+            route: token(rng, run.launch.want().token()).kind,
             retry_after_ms,
         },
         K::MintNotReconnectable => Event::MintNotReconnectable {

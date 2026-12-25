@@ -430,6 +430,7 @@ impl Run {
             K::MintRetry => Event::MintRetry {
                 id: ID.to_owned(),
                 error: answer(503, "agent_not_connected"),
+                route: self.launch.want().token(),
                 retry_after_ms: None,
             },
             K::MintNotReconnectable => not_reconnectable("session_not_reconnectable"),
