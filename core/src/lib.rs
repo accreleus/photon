@@ -49,6 +49,9 @@ pub mod capability;
 /// ACC-45 — the ping/pong clock-offset window and the `trace/clock` post policy.
 pub mod clock_offset;
 pub mod control;
+/// ADR-0007 C3 to C5: what a control answer means to a launch, per route, as the launch-wait
+/// machine's own events. Not wired into [`player`] yet.
+pub mod control_answer;
 /// #217 — the shared-policy owner of the audio path's delay decision, sibling to [`playout`].
 pub mod delay_budget;
 /// NCR-15 — the redacted, inspectable diagnostic bundle.
