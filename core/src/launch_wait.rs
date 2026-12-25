@@ -48,8 +48,8 @@
 //!   the same body with every repeat, and sets `Found::exact` when a listed session's
 //!   `idempotency_key` equals it. A `200` to a repeat is `LaunchCreated` with no tokens.
 //! - It maps a mint answer as C3 says. The machine then decides what is retried (`M.2`): a
-//!   mint is retried on a `5xx`, a `429`, an answer it could not read and no answer at all.
-//!   Any other `4xx` ends that mint at once: the launch, for the signaling token; WebTransport,
+//!   mint is retried on a `5xx`, a `429`, an answer it could not read (a `4xx` without an
+//!   `error.code` is one) and no answer at all. Any other `4xx` ends that mint at once: the launch, for the signaling token; WebTransport,
 //!   for the transport token.
 //! - Every engine event carries the epoch the engine tagged it with: media, closes, takeover
 //!   and WebTransport. [`Launch::epoch`] is the open one, and an event of a closed epoch becomes
@@ -832,7 +832,7 @@ pub enum Event {
         route: TokenKind,
         retry_after_ms: Option<Ms>,
     },
-    /// Any `409` from the signaling-token route, whatever its code, and
+    /// Any `409` from the signaling-token route that has an `error.code`, whatever it is, and
     /// `409 session_not_reconnectable` from the transport-token route.
     MintNotReconnectable {
         error: Answer,
@@ -1808,10 +1808,12 @@ fn backoff_ms(tries: u32) -> Ms {
     (BACKOFF_BASE_MS << doublings).min(BACKOFF_MAX_MS)
 }
 
-/// A mint error that no retry can mend: any `4xx` but `429`. (`401`, `404`, `409` and `426`
-/// arrive as their own events; this is what is left, `403` and `400` among them.)
-fn mint_refused(status: u16) -> bool {
-    (400..500).contains(&status) && status != 429
+/// A mint error that no retry can mend: any `4xx` but `429` with an `error.code`. (`401`, and
+/// `404`, `409` and `426` with a code, arrive as their own events; this is what is left, `403` and
+/// `400` among them.) The contract puts a code in every error body, so a `4xx` without one is an
+/// answer that could not be read, a proxy's page for one, and is retried as such.
+fn mint_refused(error: &Answer) -> bool {
+    (400..500).contains(&error.status) && error.status != 429 && error.code.is_some()
 }
 
 fn seen_slot(state: RecordState) -> usize {
@@ -3022,8 +3024,8 @@ impl Launch {
                 }
             }
             // M.2: keep the error; next try after 0.5 s doubling to 8 s, or `Retry-After`. A
-            // mint is retried on a `5xx`, a `429` and an answer that could not be read. Any
-            // other `4xx` ends that mint at once: the signaling mint ends the launch, the
+            // mint is retried on a `5xx`, a `429` and an answer that could not be read, a `4xx`
+            // without an `error.code` included. Any other `4xx` ends that mint at once: the signaling mint ends the launch, the
             // transport mint leaves WebTransport for WebRTC, as M.5 does. An answer from the
             // route M is not minting on belongs to a mint the launch has left: ignored, as M.4
             // ignores it.
@@ -3056,7 +3058,7 @@ impl Launch {
                     if route != kind {
                         return;
                     }
-                    let refused = mint_refused(error.status);
+                    let refused = mint_refused(&error);
                     self.mint_error = Some(error);
                     match (refused, route) {
                         (true, TokenKind::Signaling) => {

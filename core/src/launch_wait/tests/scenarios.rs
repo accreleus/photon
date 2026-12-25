@@ -4134,6 +4134,24 @@ fn a_signaling_mint_is_retried_only_where_a_retry_can_help() {
             [CardAction::Rejoin, CardAction::EndSession]
         );
     }
+    // Unless the `4xx` has no code: then it is not the control plane's, and is an answer that
+    // could not be read.
+    for status in [400, 403, 404, 409, 426] {
+        let mut run = Run::reach(StateKind::M);
+        run.tick();
+        run.ev(Event::MintRetry {
+            id: ID.to_owned(),
+            error: Answer {
+                status,
+                code: None,
+                message: None,
+            },
+            route: TokenKind::Signaling,
+            retry_after_ms: None,
+        });
+        assert_eq!(run.kind(), StateKind::M, "{status}");
+        assert!(minted(&run.tick_after(BACKOFF_BASE_MS).list).is_some());
+    }
     // `404`, `401` and `409` arrive as their own events (C3) and end the wait their own way.
     let mut run = Run::reach(StateKind::M);
     assert_eq!(run.send(EventKind::Gone).rule, Rule::X6);
