@@ -674,6 +674,16 @@ pub enum Panel {
     Draft(crate::model::launch_options::Draft),
 }
 
+/// The fake games, the first with a name longer than a narrow stage is wide and no logo.
+fn long_named() -> Vec<LibraryItem> {
+    let mut items = fake_items_with_details();
+    if let Some(item) = items.iter_mut().find(|item| item.id == fake_id(1)) {
+        item.name = "Rally Forever: The Long Way Round the Quiet Meridian".to_owned();
+        item.logo_url = None;
+    }
+    items
+}
+
 /// A game page for `items` through the model's own rules (`model::game::game_page`): `loaded`,
 /// the app's menu, the preferences and the history have answered; otherwise they are on their
 /// way.
@@ -1698,7 +1708,16 @@ fn base_fixtures() -> Vec<Fixture> {
             )
         },
         // A narrow window (a browser's at a phone's width): the page's title and the panel's
-        // columns under each other (#186).
+        // columns under each other (#186). A name longer than the stage is wide, with no logo to
+        // stand for it, wraps.
+        Fixture {
+            art: FixtureArt::Loaded,
+            ..fixture(
+                "game-long-name-w420-h860",
+                game_frame(game_of(long_named(), fake_id(1), true, Panel::Closed)),
+                Focused::Nothing,
+            )
+        },
         Fixture {
             art: FixtureArt::Loaded,
             ..fixture(
@@ -2251,6 +2270,8 @@ fn base_fixtures() -> Vec<Fixture> {
 ///
 /// A phone is held landscape throughout (852 x 393 points, an iPhone 15). Every combination exists on every form (the TV has an Account page too).
 const FORM_VARIANTS: &[(&str, &[&str])] = &[
+    // The launch options are lowest on a phone held landscape (#252 review).
+    ("options-default", &["-phone-w852-h393"]),
     ("hud-pill-bottom", SESSION_FORMS),
     ("hud-bar", SESSION_FORMS),
     ("hud-shelf-games", SESSION_FORMS),
@@ -2270,8 +2291,6 @@ const SESSION_FORMS: &[&str] = &["-pad", "-phone-w852-h393", "-tv"];
 /// Pad, a phone held landscape (upright, the Account's sidebar leaves its page one column wide:
 /// the touch forms are landscape, `screens::centered`), TV.
 const PAGE_FORMS: &[&str] = &["-pad", "-phone-w852-h393", "-tv"];
-    // The launch options are lowest on a phone held landscape (#252 review).
-    ("options-default", &["-phone-w852-h393"]),
 
 /// `fixtures` and, after them, [`FORM_VARIANTS`]: each a copy of its base under a new name.
 fn with_form_variants(mut fixtures: Vec<Fixture>) -> Vec<Fixture> {
