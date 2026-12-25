@@ -108,6 +108,13 @@ path = "tests/capture.rs"
 harness = false
 required-features = ["snapshots"]
 
+# A press on a card or the on-screen keyboard never reaches the page behind it.
+[[test]]
+name = "overlay_press"
+path = "tests/overlay_press.rs"
+harness = false
+required-features = ["snapshots"]
+
 # The glass blur through GPUI's Metal renderer, headless (README, "Glass").
 [[test]]
 name = "glass"
