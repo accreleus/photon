@@ -1679,7 +1679,7 @@ fn dispatch_key(key: Key, dispatch: &mut dyn FnMut(gpui::PlatformInput)) {
         dispatch(if key.down {
             gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
                 keystroke,
-                is_held: false,
+                is_held: key.repeat,
                 prefer_character_input: key.character().is_some(),
             })
         } else {
