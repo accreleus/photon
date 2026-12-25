@@ -208,6 +208,8 @@ impl LiveView {
         if let Some((session, app, left)) = page::take_rejoin() {
             photon::log_line!("photon-web: rejoining the session this tab played before reloading");
             model.resume_after_reload(session, app, left);
+            // For the account whose page played it, which the record named, and for no other.
+            model.rejoin_only_as(crate::seed::web_account_id());
         }
         page::keep_through_reload();
         LiveView {

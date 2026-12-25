@@ -122,6 +122,9 @@ impl AppModel {
     pub(super) fn forget_last_sign_in(&mut self) {
         self.loading.launches.reset();
         self.loading.signed_out = false;
+        // Nor an end summary: one can still be recorded after the sign-out, by a session that
+        // was still published then.
+        self.life.dismiss_summary();
     }
 
     /// What goes with the launches at a reset.

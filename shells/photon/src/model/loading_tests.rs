@@ -1925,3 +1925,57 @@ fn a_launch_winding_down_at_a_sign_out_is_gone_at_the_next_sign_in_with_no_refre
         "no launch is followed over the next sign-in"
     );
 }
+
+/// Only a launch that is winding down is kept over a sign-out. One that is under way and was
+/// not cancelled is not followed from the press on, before any refresh.
+#[test]
+fn a_launch_under_way_at_a_sign_out_is_not_followed_from_the_press_on() {
+    let store = Store::new();
+    let (mut rig, _runtime) = playing_home_rig(&store, home_state(&NAMES));
+    rig.model.navigate(Route::Library);
+    rig.model
+        .activate(&elements::app_launch(uuid::Uuid::from_u128(1)))
+        .unwrap();
+    rig.model.tick();
+    assert!(
+        rig.model
+            .loading
+            .launches
+            .following()
+            .is_some_and(|following| !following.is_cancelled()),
+        "the case: a launch under way"
+    );
+    rig.model.sign_out();
+    assert!(
+        rig.model.loading.launches.following().is_none(),
+        "only a launch that is winding down is kept over a sign-out"
+    );
+}
+
+/// What is followed is let go by a sign-out that was pressed, and by nothing else. A sign-in
+/// that the server ends is no such press: a failed launch's card is still held at the refresh
+/// that sees nobody signed in, as it was before, until the next sign-in.
+#[test]
+fn a_sign_in_the_server_ends_lets_go_of_nothing_until_the_next_sign_in() {
+    let store = Store::new();
+    let (mut rig, runtime) = launched(&store);
+    let mut lost = loading_state(2, PlaybackPhase::Failed, LaunchProgress::default());
+    lost.problem = Some(problem(ProblemKind::HostLost, "host lost"));
+    runtime.publish(lost);
+    rig.model.tick();
+    assert!(rig.model.failure_held());
+    // No press of Sign out: the server ended the sign-in.
+    runtime.publish(signed_out_with(problem(ProblemKind::HostLost, "host lost")));
+    rig.model.tick();
+    assert!(
+        rig.model.loading.launches.card().is_some(),
+        "no sign-out was pressed"
+    );
+    rig.model.email_changed("other@example.com");
+    rig.model.password_changed("made-up-password");
+    rig.model.sign_in();
+    assert!(
+        rig.model.loading.launches.card().is_none(),
+        "the next sign-in starts with no card"
+    );
+}
