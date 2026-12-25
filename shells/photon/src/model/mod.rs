@@ -633,6 +633,11 @@ pub struct AppModel {
     /// Called as the person signs out, before anything is asked of the server
     /// ([`Self::on_sign_out`]).
     sign_out_told: Option<Rc<dyn Fn(&str)>>,
+    /// The app of a session the person had ended when they signed out, while it is still
+    /// published: it stays off the screen while the worker winds it down and signs out,
+    /// from the press of Sign out on ([`Self::sign_out`],
+    /// `session_shown`). Gone once no session is published.
+    ended_at_sign_out: Option<Uuid>,
     /// How many times the model itself changed what it shows (an event acted on, the loader,
     /// the HUD or the capture followed, another runtime): half of [`Self::revision`].
     edits: u64,
@@ -1092,6 +1097,7 @@ impl AppModel {
             clock_seen_ms: 0,
             wake: None,
             sign_out_told: None,
+            ended_at_sign_out: None,
             edits: 0,
             sign_in_edge: SignInEdge::default(),
             pending_launch: None,
@@ -2810,12 +2816,20 @@ impl AppModel {
         // answer. Not while a stream is on screen, where core refuses the sign-out ("stop the
         // active stream before signing out") and nobody has signed out. Judged by what the model
         // shows, here, before it forgets it: a session the person has ended is off the screen at
-        // once, while the worker still winds it down and its end is not published. Core may
-        // refuse that press too; the account then goes on showing, and a second press signs out.
-        let streaming = self.session_shown(&runtime.snapshot().state).is_some();
+        // once, while the worker still winds it down and its end is not published. Core finishes
+        // such a session with the sign-out (`Player::sign_out`).
+        let published = runtime.snapshot();
+        let streaming = self.session_shown(&published.state).is_some();
         if !streaming {
             self.tell_sign_out(self.open_server_url());
         }
+        // That session stays off the screen until the worker has let it go: what follows forgets
+        // the cancelled launch that hid it, and the server may be slow to answer the release
+        // and the revoke.
+        self.ended_at_sign_out = match published.state.session_on_screen() {
+            Some(session) if !streaming => Some(session.app_id),
+            _ => None,
+        };
         // No launch, toast or failure card of this sign-in outlives it.
         self.reset_loading();
         // Recorded now, on this thread and without the Keychain: from here on nothing in flight

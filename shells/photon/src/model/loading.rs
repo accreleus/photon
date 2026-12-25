@@ -160,9 +160,14 @@ impl AppModel {
         )
     }
 
-    /// The session the screen shows: core's session on screen, unless it is being cancelled.
+    /// The session the screen shows: core's session on screen, unless it is being cancelled, or
+    /// had been ended when the person signed out and is still being let go
+    /// (`ended_at_sign_out`).
     pub(super) fn session_shown<'a>(&self, state: &'a PlayerState) -> Option<&'a ActiveSession> {
-        self.loading.launches.session_shown(state)
+        self.loading
+            .launches
+            .session_shown(state)
+            .filter(|session| self.ended_at_sign_out != Some(session.app_id))
     }
 
     /// A tile's Play went nowhere: say why, in a toast that stays until it is dismissed.
@@ -181,6 +186,10 @@ impl AppModel {
     /// Follow the published state on every refresh (the clocks move between publishes too).
     /// Returns whether what the loader, the card or the toast shows changed.
     pub(super) fn follow_loading(&mut self, state: &PlayerState, finished: u64) -> bool {
+        // The session that was ending at a sign-out has gone: nothing is kept off the screen.
+        if state.session_on_screen().is_none() {
+            self.ended_at_sign_out = None;
+        }
         let now = self.now_ms();
         let route = self.route();
         let update = self.loading.launches.follow(
