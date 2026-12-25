@@ -238,6 +238,10 @@ modules:
       # gathered before the build, outside the sandbox (`photon-flatpak.sh notices`, which the
       # release workflow runs); a local build without them still builds.
       - install -Dm644 LICENSE /app/share/licenses/com.accreleus.Photon/LICENSE
+      # The notices that stand only in source files of the GStreamer and libnice built above
+      # (scripts/release/gstreamer_linux_notices.py).
+      - install -Dm644 packaging/licenses/gstreamer-linux/SOURCE-NOTICES.txt
+        /app/share/licenses/com.accreleus.Photon/gstreamer/SOURCE-NOTICES.txt
       - if [ -d packaging/flatpak/generated ]; then install -Dm644
         -t /app/share/licenses/com.accreleus.Photon packaging/flatpak/generated/*; fi
     sources:

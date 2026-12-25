@@ -23,9 +23,35 @@ freedesktop runtime, which Photon does not redistribute.
 
 Under `/app/share/licenses/com.accreleus.Photon`:
 
-- `gstreamer/`: the upstream licence texts of everything above;
+- `gstreamer/`: the licence files of everything above, and `SOURCE-NOTICES.txt`, below;
 - `THIRD-PARTY-NOTICES-gst-plugin-rtp.txt`: the notices of the crates in the `rsrtp` plugin;
 - this file and `gstreamer-linux-runtime.tsv`.
+
+## Notices that stand only in source files
+
+Many source files are under a licence that only the file itself states: BSD in the `dtls` and `sctp`
+plugins, KISS FFT, the VP8 and VP9 code, `gsth264decoder.c`, `gsturi.c`, `gstcpuid.c` and libnice's
+`pseudotcp.c`, MIT in the `srtp` plugin and the RTSP and SDP libraries, and a few others.
+`gstreamer/SOURCE-NOTICES.txt` (here: `packaging/licenses/gstreamer-linux/`) has the notice of each, with
+the files it is from. The rule:
+
+- Code that is compiled into a library or plugin of the package counts, and every header it includes. The
+  build log says which that is; a header may be one too many.
+- Files under the package's own LGPL or MPL-1.1 are not listed: the licence files and the source cover
+  them.
+- Code that was copied without any comment is not found this way.
+
+`scripts/release/gstreamer_linux_notices.py` writes the file from the source archives and a build log, and
+the hosted Flatpak build (`photon-portable.yml`) compares it with both. After a version bump:
+
+```sh
+packaging/flatpak/photon-flatpak.sh sources <dir>
+packaging/flatpak/photon-flatpak.sh build 2>&1 | tee <log>
+scripts/release/gstreamer_linux_notices.py write <dir> <log>
+```
+
+The licences of KISS FFT and of xsimd (`gstcpuid.c`) are not in GStreamer's archives. Their texts are beside
+the file, from the projects themselves at the places it names.
 
 ## Corresponding source, and using your own build
 
@@ -37,6 +63,6 @@ To run Photon with your own build of any of these libraries, change its module i
 `install`. The app links them dynamically, so an ABI-compatible build needs no change to Photon.
 
 `scripts/release/check-flatpak-runtime.sh` checks that the manifest and the table name the same sources
-and, given a build, that it holds exactly the plugins and licence texts listed here. With
+and, given a build, that it holds exactly the libraries, plugins, programs and licence texts recorded. With
 `--same-as-macos` it checks that the macOS release lock names the same GStreamer and libnice versions. There is no SBOM for
 the Linux package.
