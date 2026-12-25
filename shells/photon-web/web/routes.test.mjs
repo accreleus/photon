@@ -682,13 +682,13 @@ test("a sign-out is told at the press, before the server is asked, and once", ()
   const from = model.indexOf("    pub fn sign_out(&mut self) {");
   const body = model.slice(from, model.indexOf("\n    }\n", from));
   assert.notEqual(from, -1);
-  const judged = body.indexOf("let streaming = self.session_shown(&published.state).is_some();");
+  const judged = body.indexOf("let streaming = self.session_shown(&runtime.snapshot().state).is_some();");
   const told = body.indexOf("self.tell_sign_out(self.open_server_url());");
   assert.notEqual(judged, -1);
   assert.notEqual(told, -1);
   // By what the model shows, and so before it forgets what it showed.
   assert.ok(judged < told);
-  assert.ok(told < body.indexOf("self.reset_loading();"));
+  assert.ok(told < body.indexOf("self.reset_loading_at_sign_out();"));
   assert.ok(told < body.indexOf("runtime.sign_out("));
   assert.ok(told < body.indexOf("storage.begin_sign_out("));
   // The page's hook sends the sign-out to the bootstrap there and then, for its own server
