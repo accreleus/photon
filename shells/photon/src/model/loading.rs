@@ -69,6 +69,7 @@ pub(super) fn toast_panel(toast: &ShownToast) -> crate::screens::ToastPanel {
     crate::screens::ToastPanel {
         toast: toast.toast.clone(),
         details_open: toast.details_open,
+        held_launch: false,
     }
 }
 
@@ -242,9 +243,12 @@ impl AppModel {
             self.focus_after_toast();
             return true;
         }
-        // A refused launch from outside, then the sound output's toast (U12): the order they show
-        // in.
-        if self.notes.dismiss_launch_refused() || self.dismiss_audio_toast() {
+        // A launch from outside, held (closing its notice cancels it) or refused, then the sound
+        // output's toast (U12): the order they show in.
+        if self.cancel_held_launch()
+            || self.notes.dismiss_launch_refused()
+            || self.dismiss_audio_toast()
+        {
             self.focus_after_toast();
             return true;
         }
@@ -307,6 +311,11 @@ impl AppModel {
     /// or Go to your session (Home, where the running session's live card is).
     pub fn toast_action(&mut self) -> Result<(), String> {
         self.hold_pending_toast();
+        let launches = &self.loading.launches;
+        if launches.toast().is_none() && launches.refused().is_none() && self.cancel_held_launch() {
+            self.focus_after_toast();
+            return Ok(());
+        }
         let state = self.runtime().map(|runtime| runtime.snapshot().state);
         match self
             .loading
@@ -367,7 +376,8 @@ impl AppModel {
                     Some(Ending::Toast(_))
                 )
             })
-            || (self.notes.launch_refused().is_some() && self.frame_showing())
+            || ((self.launch_held() || self.notes.launch_refused().is_some())
+                && self.frame_showing())
     }
 
     /// A Play pressed while a cancelled session was ending, sent now that it has gone.

@@ -175,7 +175,10 @@ impl AppModel {
             Screen::AddServer(add) => match add.step {
                 AddStep::Review(_) | AddStep::LanWarning { .. } => self.back(),
                 AddStep::Entry { .. } if add.has_saved_servers => self.change_server(),
-                AddStep::Entry { .. } | AddStep::Checking { .. } => {}
+                AddStep::Checking { .. } => {
+                    self.cancel_held_launch();
+                }
+                AddStep::Entry { .. } => {}
             },
             Screen::SignIn(_) => self.change_server(),
             _ => {}
@@ -205,6 +208,9 @@ impl AppModel {
             elements::SIGN_IN_PASSWORD => self.want_focus = Some(FocusTarget::Password),
             elements::SIGN_IN_REMEMBER => self.remember_changed(!self.remember_password),
             elements::ADD_SERVER_SUBMIT => self.submit_address(),
+            elements::ADD_SERVER_CANCEL_LAUNCH => {
+                self.cancel_held_launch();
+            }
             elements::ADD_SERVER_DETAILS => {
                 self.toggle_entry_details();
             }

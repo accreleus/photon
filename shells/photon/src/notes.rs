@@ -4,7 +4,7 @@
 //! event calls which is that view's wiring, which needs a window and is not tested here.
 
 use quasar_client_core::session_view::launch::play_refused_toast;
-use quasar_client_core::session_view::loader::Toast;
+use quasar_client_core::session_view::loader::{Toast, ToastVariant};
 use quasar_client_core::storage::{Restored, ServerId, Warning};
 
 use crate::device::Form;
@@ -24,7 +24,7 @@ pub struct Notes {
     elsewhere_pending: bool,
     /// A launch asked for from outside the window did not go (`model::outside`): a toast on the
     /// frame, a line on the screens before it.
-    launch_refused: Option<Toast>,
+    launch_refused: Option<LaunchNote>,
     /// What this device is called in what is said.
     form: Form,
 }
@@ -35,6 +35,39 @@ pub struct Notes {
 struct Notice {
     text: String,
     about: Option<ServerId>,
+}
+
+/// What became of a launch asked for from outside the window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchNote {
+    toast: Toast,
+    /// The same for a signed-out screen, which never names a game; `None`: nothing to say there.
+    signed_out: Option<String>,
+}
+
+impl LaunchNote {
+    /// `app_name` did not start, and why.
+    pub fn refused(app_name: &str, why: &str) -> Self {
+        let toast = play_refused_toast(app_name, why);
+        LaunchNote {
+            signed_out: Some(format!("The game didn't start. {}", toast.body)),
+            toast,
+        }
+    }
+
+    /// `app_name` runs already: Continue playing is offered, not pressed.
+    pub fn running(app_name: &str) -> Self {
+        LaunchNote {
+            toast: Toast {
+                variant: ToastVariant::Info,
+                title: format!("{app_name} is already running"),
+                body: "Continue playing?".to_owned(),
+                action: None,
+                detail: None,
+            },
+            signed_out: None,
+        }
+    }
 }
 
 impl Notes {
@@ -79,19 +112,17 @@ impl Notes {
         self.launch_refused = None;
     }
 
-    /// `app_name`, asked for from outside the window, did not start, and why.
-    pub fn say_launch_refused(&mut self, app_name: &str, why: &str) {
-        self.launch_refused = Some(play_refused_toast(app_name, why));
+    pub fn say_launch(&mut self, note: LaunchNote) {
+        self.launch_refused = Some(note);
     }
 
     pub fn launch_refused(&self) -> Option<&Toast> {
-        self.launch_refused.as_ref()
+        self.launch_refused.as_ref().map(|note| &note.toast)
     }
 
-    /// The same as one line, for a screen with no toasts.
+    /// The same as one line, for the signed-out screens: it names no game.
     pub fn launch_refused_line(&self) -> Option<String> {
-        let toast = self.launch_refused.as_ref()?;
-        Some(format!("{}. {}", toast.title, toast.body))
+        self.launch_refused.as_ref()?.signed_out.clone()
     }
 
     /// Returns whether there was one.
@@ -180,6 +211,7 @@ impl Notes {
 
     /// The person signed out: nothing said about the old sign-in holds.
     pub fn signed_out(&mut self) {
+        self.launch_refused = None;
         self.elsewhere_pending = false;
         self.saved_elsewhere.clear();
         self.not_remembered.clear();

@@ -2,9 +2,11 @@
 //! `open_link` and `request_launch`: what goes out, what is refused, and where the refusal shows.
 
 use super::*;
+use crate::elements;
 use crate::launch_link::LaunchRequest;
+use crate::model::nav::Route;
 use crate::model::outside::{HOLD_MS, OVER_STREAM_MS};
-use quasar_client_core::player::LibraryState;
+use quasar_client_core::player::{LibraryState, SessionsList};
 
 const NAMES: [&str; 3] = ["Rally Forever", "Orbital Garden", "Night Train"];
 const RALLY: u128 = 1;
@@ -19,6 +21,14 @@ fn link(n: u128) -> String {
         server: None,
     }
     .link()
+}
+
+/// Signed in, the library loaded and no session running.
+fn loaded() -> PlayerState {
+    PlayerState {
+        sessions_list: SessionsList::Read,
+        ..home_state(&NAMES)
+    }
 }
 
 /// A Mac with server A saved and being opened, as at launch.
@@ -38,7 +48,7 @@ fn ready(store: &Store) -> (Rig, Rc<ScriptedRuntime>) {
     rig.background();
     rig.worker(0);
     let runtime = rig.runtime(0);
-    runtime.publish(home_state(&NAMES));
+    runtime.publish(loaded());
     rig.model.tick();
     (rig, runtime)
 }
@@ -100,8 +110,8 @@ fn a_request_at_start_up_waits_for_the_sign_in_and_the_library() {
     runtime.publish(loading);
     rig.model.tick();
     assert!(launches(&runtime).is_empty());
-    assert_eq!(toast(&rig), None, "nothing is refused while it waits");
-    runtime.publish(home_state(&NAMES));
+    assert!(rig.model.notes.launch_refused().is_none(), "it still waits");
+    runtime.publish(loaded());
     rig.model.tick();
     assert_eq!(launches(&runtime).len(), 1);
 }
@@ -153,7 +163,7 @@ fn signed_out_refuses_and_forgets() {
         sign_in.problems,
         ["The game didn't start. Sign in to your server first."]
     );
-    runtime.publish(home_state(&NAMES));
+    runtime.publish(loaded());
     rig.model.tick();
     assert!(launches(&runtime).is_empty());
 }
@@ -204,7 +214,7 @@ fn a_session_on_screen_refuses_and_says_so_over_the_picture() {
     let store = Store::new();
     store.save(A, pinned(1));
     let (mut rig, runtime) = ready(&store);
-    let mut state = home_state(&NAMES);
+    let mut state = loaded();
     state.session = Some(crate::model::fixture::active_session(app(2)));
     runtime.publish(state);
     rig.model.tick();
@@ -247,53 +257,371 @@ fn a_held_request_runs_out() {
     );
     rig.worker(0);
     let runtime = rig.runtime(0);
-    runtime.publish(home_state(&NAMES));
+    runtime.publish(loaded());
     rig.model.tick();
     assert!(launches(&runtime).is_empty());
 }
 
-#[test]
-fn a_named_server_is_opened_only_if_it_is_saved_and_nothing_runs() {
-    let store = Store::new();
-    let b = store.save(B, pinned(2));
-    let a = store.save(A, pinned(1));
-    let (mut rig, first) = ready(&store);
-    let open = match rig.model.current {
-        Some(crate::model::Current::Saved(id)) => id,
-        _ => panic!("no saved server open"),
-    };
-    let other = if open == a { b } else { a };
-    let request = |server| LaunchRequest {
+fn named(server: uuid::Uuid) -> LaunchRequest {
+    LaunchRequest {
         app_id: app(RALLY),
         server: Some(server),
-    };
+    }
+}
 
-    rig.model.request_launch(request(app(0xbad)));
+/// Servers A and B saved, and which of them opens at start-up, then the other.
+fn two_servers(store: &Store) -> (uuid::Uuid, uuid::Uuid) {
+    let a = store.save(A, pinned(1));
+    let b = store.save(B, pinned(2));
+    let first = store.open().last_used().unwrap().id;
+    (first, if first == a { b } else { a })
+}
+
+/// No silent switch: whatever the state, a request for another saved server is refused by name.
+#[test]
+fn a_request_for_another_server_is_refused_and_never_switches() {
+    let store = Store::new();
+    let (open, other) = two_servers(&store);
+    let name = store.open().server(other).unwrap().name;
+    let why = format!("This launcher is for {name}. Switch server in Photon to use it.");
+    let said = |rig: &Rig| rig.model.notes.launch_refused().expect("said").body.clone();
+
+    let (mut rig, runtime) = ready(&store);
+    rig.model.request_launch(named(other));
+    assert_eq!(said(&rig), why);
+    rig.model.request_launch(named(app(0xbad)));
+    assert_eq!(said(&rig), "Its server is not saved on this device.");
+    rig.background();
+    assert_eq!(rig.runtime_count(), 1);
+    assert!(launches(&runtime).is_empty());
+    assert_eq!(store.open().last_used().unwrap().id, open);
+    // The one that is open: no switch needed.
+    rig.model.request_launch(named(open));
+    assert_eq!(launches(&runtime).len(), 1);
+
+    // While the default server is being opened, and from the server list.
+    let mut rig = starting(&store);
+    rig.model.request_launch(named(other));
+    assert_eq!(said(&rig), why);
+    rig.model.change_server();
+    rig.model.request_launch(named(other));
+    assert_eq!(said(&rig), why);
+    rig.background();
+    assert_eq!(rig.runtime_count(), 0);
+}
+
+/// Started for a launch: the server it names opens in place of the one used last.
+#[test]
+fn started_for_a_launch_the_named_server_opens_first() {
+    let store = Store::new();
+    let (_, other) = two_servers(&store);
+    let started = |request| {
+        let mut rig = Rig::launching(&store, request);
+        rig.background();
+        rig.worker(0);
+        rig.runtime(0).publish(loaded());
+        rig.model.tick();
+        let open = match rig.model.current {
+            Some(crate::model::Current::Saved(id)) => id,
+            _ => panic!("no saved server open"),
+        };
+        (open, rig.runtime_count(), launches(&rig.runtime(0)).len())
+    };
+    assert_eq!(started(Some(named(other))), (other, 1, 1));
+    assert_eq!(started(None).2, 0);
+    // One that is not saved leaves the start as it is.
+    let store = Store::new();
+    let (default, _) = two_servers(&store);
+    let mut rig = Rig::launching(&store, Some(named(app(0xbad))));
+    assert!(rig.model.notes.launch_refused().is_some());
+    rig.background();
+    rig.worker(0);
+    assert!(matches!(rig.model.current, Some(crate::model::Current::Saved(id)) if id == default));
+}
+
+/// Review of #210, High 1: the person's own Play, waiting for a cancelled session to close, is
+/// neither replaced nor dropped by a link, and the link says why it did nothing.
+#[test]
+fn a_link_never_replaces_a_play_waiting_for_a_closing_session() {
+    let store = Store::new();
+    let (_, other) = two_servers(&store);
+    let (mut rig, runtime) = ready(&store);
+    rig.model.tile_play(app(3)).unwrap();
+    rig.model.tick();
+    let mut playing = loaded();
+    playing.session = Some(crate::model::fixture::active_session(app(3)));
+    runtime.publish(playing);
+    rig.model.tick();
+    assert!(rig.model.cancel_launch() || rig.model.end_session());
+    // Closing, nothing waiting.
+    rig.model.open_link(&link(RALLY));
     assert_eq!(
         toast(&rig).expect("said").1,
-        "Its server is not saved on this device."
+        "The last game is still closing; try again in a moment."
+    );
+    // Closing, with the person's Play waiting.
+    rig.model.tile_play(app(2)).unwrap();
+    rig.model.open_link(&link(RALLY));
+    rig.model.request_launch(named(other));
+    rig.background();
+    assert_eq!(
+        rig.model.live.pending.borrow().queued().map(|q| q.app_id),
+        Some(app(2))
     );
     assert_eq!(rig.runtime_count(), 1);
+    assert_eq!(
+        rig.model.notes.launch_refused().expect("said").body,
+        "Another game is already starting."
+    );
+    let mut gone = loaded();
+    let mut session = crate::model::fixture::active_session(app(3));
+    session.phase = quasar_client_core::player::PlaybackPhase::Stopped;
+    gone.session = Some(session);
+    runtime.publish(gone);
+    rig.model.tick();
+    rig.model.tick();
+    let sent = launches(&runtime);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(sent[1].contains(&app(2).to_string()), "{sent:?}");
+}
 
-    // The one that is open: no switch.
-    rig.model.request_launch(request(open));
-    assert_eq!(launches(&first).len(), 1);
-    // With that launch out, the other server is not opened under it.
-    rig.model.request_launch(request(other));
-    rig.background();
-    assert_eq!(rig.runtime_count(), 1);
+/// Review of #210, High 2: no game is named once the person is signed out, whether they signed
+/// out or the sign-in ran out.
+#[test]
+fn a_signed_out_screen_names_no_game() {
+    let store = Store::new();
+    store.save(A, pinned(1));
+    let refused_by_name = |store: &Store| {
+        let (mut rig, runtime) = ready(store);
+        rig.model.open_link(&link(RALLY));
+        rig.model.open_link(&link(2));
+        let toast = rig.model.notes.launch_refused().expect("said");
+        assert_eq!(toast.title, "Orbital Garden didn't start");
+        (rig, runtime)
+    };
+    let problems = |rig: &Rig| match rig.screen() {
+        Screen::SignIn(sign_in) => sign_in.problems,
+        other => panic!("not the sign-in screen: {}", other.kind()),
+    };
+    let (mut rig, runtime) = refused_by_name(&store);
+    runtime.publish(PlayerState::default());
+    rig.model.tick();
+    assert_eq!(
+        problems(&rig),
+        ["The game didn't start. Another game is already starting."]
+    );
+    let (mut rig, runtime) = refused_by_name(&store);
     rig.model.cancel_launch();
+    rig.model.sign_out();
+    runtime.publish(PlayerState::default());
+    rig.model.tick();
+    assert!(problems(&rig).is_empty(), "{:?}", problems(&rig));
+}
 
-    let (mut rig, first) = ready(&store);
-    rig.model.request_launch(request(other));
+/// A request held on A's page: signed in, the library still loading.
+fn held(store: &Store) -> (Rig, Rc<ScriptedRuntime>) {
+    let mut rig = starting(store);
     rig.background();
-    assert_eq!(rig.runtime_count(), 2, "the other server opens");
+    rig.worker(0);
+    let runtime = rig.runtime(0);
+    let mut loading = signed_in();
+    loading.library = LibraryState::Loading;
+    runtime.publish(loading);
+    rig.model.tick();
+    rig.model.open_link(&link(RALLY));
+    assert!(rig.model.launch_held());
+    (rig, runtime)
+}
+
+/// Nothing goes out for a request the person has left behind, once everything it waited for is
+/// there.
+fn assert_dropped(rig: &mut Rig, runtime: &ScriptedRuntime, what: &str) {
+    assert!(!rig.model.launch_held(), "{what}");
+    let before = launches(runtime).len();
+    runtime.publish(loaded());
+    rig.model.tick();
+    rig.model.tick();
+    assert_eq!(launches(runtime).len(), before, "{what}");
+}
+
+/// Review of #210, Medium 3: the UI sees the restore's publish before its event, so "signed out"
+/// waits for the next publish; a sign-in made meanwhile may be another account's.
+#[test]
+fn a_sign_in_drops_a_held_launch() {
+    let store = Store::new();
+    store.save(A, pinned(1));
+    let mut rig = starting(&store);
+    rig.model.open_link(&link(RALLY));
+    rig.background();
+    let runtime = rig.runtime(0);
+    runtime.run_jobs();
+    runtime.publish(PlayerState::default());
+    rig.model.tick();
+    assert!(rig.model.launch_held(), "the window the review found");
+    rig.sign_in();
+    assert_dropped(&mut rig, &runtime, "a sign-in");
+}
+
+/// Review of #210, Medium 4 and 5: whatever the person does instead drops a held launch.
+#[test]
+fn anything_the_person_does_instead_drops_a_held_launch() {
+    let store = Store::new();
+    let a = store.save(A, pinned(1));
+    let (mut rig, runtime) = held(&store);
+    rig.model.sign_out();
+    assert_dropped(&mut rig, &runtime, "sign out");
+
+    for route in [Route::Account, Route::Search, Route::Game(app(2))] {
+        let (mut rig, runtime) = held(&store);
+        assert!(rig.model.navigate(Route::Library));
+        assert!(rig.model.launch_held(), "the library is where it waits");
+        assert!(rig.model.navigate(route));
+        assert_dropped(&mut rig, &runtime, route.name());
+    }
+
+    // Change server, then a server opened before the next refresh: it goes to neither.
+    let (mut rig, first) = held(&store);
+    rig.model.change_server();
+    rig.model.open_server(a);
+    rig.background();
     rig.worker(1);
     let second = rig.runtime(1);
-    second.publish(home_state(&NAMES));
-    rig.model.tick();
+    assert_dropped(&mut rig, &second, "change server");
     assert!(launches(&first).is_empty());
-    assert_eq!(launches(&second).len(), 1);
+
+    // Their own Play, with the running sessions still to be read.
+    let (mut rig, runtime) = held(&store);
+    runtime.publish(home_state(&NAMES));
+    rig.model.tick();
+    assert!(rig.model.launch_held());
+    rig.model.tile_play(app(2)).unwrap();
+    rig.model.tick();
+    assert!(!rig.model.launch_held());
+    let sent = launches(&runtime);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].contains(&app(2).to_string()));
+}
+
+/// Review of #210, Medium 5: what waits is on screen with a Cancel, before the sign-in (naming no
+/// game) and after it.
+#[test]
+fn a_held_launch_is_shown_and_can_be_cancelled() {
+    let store = Store::new();
+    store.save(A, pinned(1));
+    let checking = |rig: &Rig| match rig.screen() {
+        Screen::AddServer(crate::screens::AddServer {
+            step: AddStep::Checking { held_launch, .. },
+            ..
+        }) => held_launch,
+        other => panic!("not checking: {}", other.kind()),
+    };
+    let mut rig = starting(&store);
+    assert!(!checking(&rig));
+    rig.model.open_link(&link(RALLY));
+    assert!(checking(&rig));
+    rig.model
+        .activate(elements::ADD_SERVER_CANCEL_LAUNCH)
+        .unwrap();
+    assert!(!checking(&rig));
+    rig.background();
+    rig.worker(0);
+    let runtime = rig.runtime(0);
+    assert_dropped(&mut rig, &runtime, "cancelled before the sign-in");
+
+    let (mut rig, runtime) = held(&store);
+    assert_eq!(
+        toast(&rig).expect("shown").0,
+        "Starting a game when your library loads"
+    );
+    // The library lists it; the running sessions are still to be read.
+    runtime.publish(home_state(&NAMES));
+    rig.model.tick();
+    assert_eq!(
+        toast(&rig).expect("shown").0,
+        "Starting Rally Forever when your library loads"
+    );
+    rig.model.activate(elements::TOAST_ACTION).unwrap();
+    assert_eq!(toast(&rig), None);
+    assert_dropped(&mut rig, &runtime, "cancelled");
+    // Closing the notice (its ×, Escape, B) cancels too.
+    let (mut rig, runtime) = held(&store);
+    assert!(rig.model.go_back());
+    assert_dropped(&mut rig, &runtime, "closed");
+}
+
+/// Review of #210, Medium 6: a game that runs already, here or on another device, is offered and
+/// neither joined nor started again.
+#[test]
+fn a_game_running_already_is_offered_not_taken() {
+    let store = Store::new();
+    store.save(A, pinned(1));
+    let (mut rig, runtime) = ready(&store);
+    let mut state = loaded();
+    state.resumable_sessions = vec![super::launch_caller_pin_tests::live_record(
+        0x11fe,
+        RALLY,
+        Some(1),
+    )];
+    runtime.publish(state);
+    rig.model.tick();
+    let before = runtime.dispatched.borrow().len();
+    rig.model.open_link(&link(RALLY));
+    rig.model.tick();
+    assert_eq!(
+        toast(&rig),
+        Some((
+            "Rally Forever is already running".into(),
+            "Continue playing?".into()
+        ))
+    );
+    assert_eq!(rig.model.route(), Route::Game(app(RALLY)));
+    let sent = |runtime: &ScriptedRuntime| -> Vec<String> {
+        runtime.dispatched.borrow()[before..]
+            .iter()
+            .filter(|action| {
+                ["Launch", "ReattachTo", "RejoinTo"]
+                    .iter()
+                    .any(|name| action.starts_with(name))
+            })
+            .cloned()
+            .collect()
+    };
+    assert!(sent(&runtime).is_empty(), "{:?}", sent(&runtime));
+    // The person's own press on that page continues it.
+    rig.model.activate(elements::GAME_LAUNCH).unwrap();
+    assert!(
+        sent(&runtime)[0].starts_with("ReattachTo"),
+        "{:?}",
+        sent(&runtime)
+    );
+}
+
+/// Review of #210, Medium 7: the library alone is not enough. Until the running sessions have
+/// been read, a launch could be the game's second session.
+#[test]
+fn a_launch_waits_for_the_running_sessions_and_never_goes_blind() {
+    let store = Store::new();
+    store.save(A, pinned(1));
+    let (mut rig, runtime) = held(&store);
+    runtime.publish(home_state(&NAMES));
+    rig.model.tick();
+    assert!(launches(&runtime).is_empty());
+    assert!(rig.model.launch_held());
+    runtime.publish(loaded());
+    rig.model.tick();
+    assert_eq!(launches(&runtime).len(), 1);
+
+    let (mut rig, runtime) = held(&store);
+    runtime.publish(PlayerState {
+        sessions_list: SessionsList::Failed,
+        ..home_state(&NAMES)
+    });
+    rig.model.tick();
+    assert!(launches(&runtime).is_empty());
+    assert_eq!(
+        toast(&rig).expect("said").1,
+        "Your running games could not be checked."
+    );
 }
 
 /// A certificate review in progress is the person's; a link neither answers nor replaces it.

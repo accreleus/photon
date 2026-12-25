@@ -842,8 +842,41 @@ impl Rig {
         reviewer: TableReviewer,
         form: Form,
         lifecycle: Lifecycle,
+        engine_and_decoders: (bool, Decoders),
+        factory: Option<Rc<dyn RuntimeFactory>>,
+    ) -> Rig {
+        Rig::started(
+            store,
+            reviewer,
+            form,
+            lifecycle,
+            engine_and_decoders,
+            factory,
+            None,
+        )
+    }
+
+    /// A Mac that plays, started for `request`.
+    fn launching(store: &Store, request: Option<crate::launch_link::LaunchRequest>) -> Rig {
+        Rig::started(
+            store,
+            TableReviewer::default(),
+            Form::Mac,
+            TEST_LIFECYCLE,
+            (true, Decoders::VideoToolbox),
+            None,
+            request,
+        )
+    }
+
+    fn started(
+        store: &Store,
+        reviewer: TableReviewer,
+        form: Form,
+        lifecycle: Lifecycle,
         (engine, decoders): (bool, Decoders),
         factory: Option<Rc<dyn RuntimeFactory>>,
+        request: Option<crate::launch_link::LaunchRequest>,
     ) -> Rig {
         let log: Log = Rc::default();
         let host = Rc::new(QueuedHost::default());
@@ -881,7 +914,7 @@ impl Rig {
         });
         let clock = Arc::new(SteppedClock::default());
         let audio = crate::model::audio::FakeAudio::default();
-        let model = AppModel::new(
+        let model = AppModel::new_launching(
             Platform {
                 host: Rc::clone(&host) as Rc<dyn Host>,
                 clock: Arc::clone(&clock) as Arc<dyn Clock>,
@@ -897,6 +930,7 @@ impl Rig {
                 present: Default::default(),
             },
             Ok(store.open()),
+            request,
         );
         Rig {
             model,
@@ -7080,6 +7114,7 @@ fn focus_map_cache_follows_every_chrome_flag_over_one_library_arc() {
                 detail: detail.map(str::to_owned),
             },
             details_open: false,
+            held_launch: false,
         })
     };
     let summary = crate::model::lifecycle::EndSummary {

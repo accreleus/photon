@@ -578,7 +578,14 @@ pub(super) fn toast(panel: &ToastPanel, ui: &Ui, cx: &mut gpui::App) -> AnyEleme
             .child(glyph)
     };
     let mut buttons = div().flex().flex_wrap().items_center().gap(len(tokens::S2));
-    if let Some(action) = toast.action {
+    if panel.held_launch {
+        buttons = buttons.child(kit::action_button(
+            ActionId::LaunchCancel,
+            At::new(elements::TOAST_ACTION),
+            ui,
+            cx,
+        ));
+    } else if let Some(action) = toast.action {
         // The toast's one action is its primary: the Play pair.
         // At the control height, as Details beside it (council round 3).
         buttons = buttons.child(super::play_view::primary_compact(
@@ -641,9 +648,10 @@ pub(super) fn toast(panel: &ToastPanel, ui: &Ui, cx: &mut gpui::App) -> AnyEleme
                 .child(toast.title.clone()),
         )
         .child(words(toast.body.clone(), tokens::T_SM, tokens::TEXT_2))
-        .when(toast.action.is_some() || toast.detail.is_some(), |text| {
-            text.child(buttons.mt(len(tokens::S2)))
-        })
+        .when(
+            panel.held_launch || toast.action.is_some() || toast.detail.is_some(),
+            |text| text.child(buttons.mt(len(tokens::S2))),
+        )
         .children(details);
     // The close: a × glyph, named Dismiss to VoiceOver, drawn through the kit (never a raw
     // toolkit Button).

@@ -190,6 +190,17 @@ impl Inbox {
         self.link.borrow_mut().take()
     }
 
+    /// What the app starts for: `asked` on the command line, else the link that started it. A
+    /// link that is no request stays, to be refused once there is a window to say so in.
+    pub fn startup(&self, asked: Option<LaunchRequest>) -> Option<LaunchRequest> {
+        asked.or_else(|| {
+            let mut waiting = self.link.borrow_mut();
+            let request = parse_link(waiting.as_deref()?).ok()?;
+            *waiting = None;
+            Some(request)
+        })
+    }
+
     /// Resolves once a link may be waiting.
     pub fn arrived(&self) -> crate::wake::Raised {
         self.wake.raised()
@@ -399,6 +410,23 @@ mod tests {
         assert_eq!(inbox.take(), None);
         inbox.deliver(vec!["d".into()]);
         assert_eq!(inbox.take().as_deref(), Some("d"));
+    }
+
+    #[test]
+    fn the_app_starts_for_the_command_line_else_the_link_that_started_it() {
+        let request = |id| LaunchRequest {
+            app_id: uuid(id),
+            server: None,
+        };
+        let inbox = Inbox::default();
+        assert_eq!(inbox.startup(None), None);
+        inbox.deliver(vec![request(APP).link()]);
+        assert_eq!(inbox.startup(Some(request(SERVER))), Some(request(SERVER)));
+        assert_eq!(inbox.startup(None), Some(request(APP)));
+        assert_eq!(inbox.take(), None, "once");
+        inbox.deliver(vec!["photon://other".into()]);
+        assert_eq!(inbox.startup(None), None);
+        assert!(inbox.take().is_some(), "left to be refused");
     }
 
     /// The scheme parsed here is the one the bundle registers.

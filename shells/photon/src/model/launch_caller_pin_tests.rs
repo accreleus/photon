@@ -41,7 +41,7 @@ fn loading_state(app: u128, phase: PlaybackPhase, progress: LaunchProgress) -> P
     state
 }
 
-fn live_record(id: u128, app: u128, started_at_unix_ms: Option<i64>) -> SessionRecord {
+pub(super) fn live_record(id: u128, app: u128, started_at_unix_ms: Option<i64>) -> SessionRecord {
     SessionRecord {
         stream_profile_id: None,
         id: session_id(id),

@@ -1252,6 +1252,8 @@ pub enum AddStep {
     },
     Checking {
         base: String,
+        /// A launch asked for from outside waits for this server (`model::outside`).
+        held_launch: bool,
     },
     /// The certificate review, as a modal dialog over the (inert) entry screen.
     Review(Offer),
@@ -1603,6 +1605,9 @@ pub struct ToastPanel {
     #[cfg_attr(feature = "automation", serde(flatten))]
     pub toast: crate::model::loader::Toast,
     pub details_open: bool,
+    /// The notice of a launch asked for from outside and not sent yet (`model::outside`): it
+    /// offers Cancel in place of the toast's own action.
+    pub held_launch: bool,
 }
 
 impl ToastPanel {
@@ -1615,6 +1620,10 @@ impl ToastPanel {
         }
     }
 }
+
+/// Said while the server is checked and a launch asked for from outside waits for it: before the
+/// sign-in no game is named.
+pub const HELD_LAUNCH: &str = "Starting a game when your library loads.";
 
 /// The title of the alert shown when a sign-in is not being kept (no device key).
 pub const NOT_REMEMBERED_TITLE: &str = "This sign-in will not be remembered";
@@ -2574,7 +2583,7 @@ fn add_server(screen: &AddServer, ui: &Ui, cx: &mut App) -> AnyElement {
             cx,
         )
         .into_any_element(),
-        AddStep::Checking { base } => centered(
+        AddStep::Checking { base, held_launch } => centered(
             ui,
             panel(
                 stack()
@@ -2582,7 +2591,17 @@ fn add_server(screen: &AddServer, ui: &Ui, cx: &mut App) -> AnyElement {
                         theme::TypeRole::PanelHeading,
                         "Checking the server",
                     ))
-                    .child(text(format!("Connecting to {base}…"))),
+                    .child(text(format!("Connecting to {base}…")))
+                    .when(*held_launch, |stack| {
+                        stack
+                            .child(kit::notice(kit::NoticeTone::Info, HELD_LAUNCH))
+                            .child(row().child(kit::action_button(
+                                ActionId::LaunchCancel,
+                                kit::At::new(elements::ADD_SERVER_CANCEL_LAUNCH),
+                                ui,
+                                cx,
+                            )))
+                    }),
             ),
         )
         .into_any_element(),

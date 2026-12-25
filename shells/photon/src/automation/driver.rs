@@ -2135,6 +2135,7 @@ fn click(model: &mut AppModel, id: &'static str) -> Result<(), (String, Map<Stri
         | elements::TOAST_DETAILS
         | elements::TOAST_DISMISS
         | elements::ADD_SERVER_DETAILS
+        | elements::ADD_SERVER_CANCEL_LAUNCH
         | elements::LOADER_FAILURE_BACK
         | elements::LOADER_FAILURE_RETRY
         | elements::LOADER_FAILURE_COPY

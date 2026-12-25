@@ -277,9 +277,11 @@ fn main() {
         };
         cx.open_window(options, |window, cx| {
             cx.new(|cx| {
-                let mut view = app::PhotonView::new(window, cx, started, automation, placement)
-                    .expect("photon: window setup failed");
-                view.follow_links(request, links, window, cx);
+                let request = links.startup(request);
+                let mut view =
+                    app::PhotonView::new(window, cx, started, automation, placement, request)
+                        .expect("photon: window setup failed");
+                view.follow_links(links, window, cx);
                 view
             })
         })

@@ -1047,6 +1047,7 @@ impl AppModel {
         if before == now {
             return;
         }
+        self.held_launch_route(now);
         self.couch_follow_screen();
         self.game.options = None;
         if before == Route::Account {

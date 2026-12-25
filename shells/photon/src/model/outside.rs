@@ -1,18 +1,25 @@
 //! A launch asked for from outside the window (`crate::launch_link`): held while the saved server
-//! it is for opens and its library loads, then played as a tile's Play is
-//! ([`AppModel::tile_play`]: the launch guard, the press, the loader), or refused with a message
-//! and nothing else done. The rules are in `docs/design/frontend-integration.md`.
+//! opens, its library loads and its running sessions are read, then launched as a tile's Play is
+//! (the launch guard, the press, the loader), or refused with a message and nothing else done.
+//! While it is held a notice says so and offers Cancel, and anything the person does instead drops
+//! it. The rules are in `docs/design/frontend-integration.md`.
 
-use quasar_client_core::player::{AuthenticationState, LibraryState};
+use std::borrow::Cow;
+
+use quasar_client_core::player::{AuthenticationState, LibraryState, SessionsList};
 use quasar_client_core::storage::ServerId;
 use uuid::Uuid;
 
-use super::{AppModel, Current, Setup, SESSION_ON_SCREEN};
+use super::nav::Route;
+use super::{AppModel, Current, FocusTarget, Setup, SESSION_ON_SCREEN};
+use crate::elements;
 use crate::launch_link::{parse_link, LaunchRequest};
+use crate::model::loader::{Toast, ToastVariant};
+use crate::notes::LaunchNote;
 
 /// How long a request waits for its server and library before it is dropped: a game never starts
 /// long after it was asked for.
-pub(super) const HOLD_MS: u64 = 60_000;
+pub(super) const HOLD_MS: u64 = 30_000;
 /// How long a refusal shows over a playing stream, where it cannot be dismissed.
 pub(super) const OVER_STREAM_MS: u64 = 8_000;
 
@@ -26,22 +33,52 @@ pub(super) struct Outside {
     pub(super) restored_at: Option<u64>,
     /// When the refusal over a playing stream goes.
     note_until: Option<u64>,
+    log: LogLimit,
 }
 
 #[derive(Clone, Copy)]
 struct Held {
-    request: LaunchRequest,
+    app_id: Uuid,
+    /// The server that was open, or being opened, when it was asked for.
+    server: ServerId,
     until_ms: u64,
+    /// How many Plays had gone when it was asked for (`Live::presses`): one more is the person's
+    /// own, and theirs is the one that counts.
+    presses: u64,
 }
 
 /// What to do with the held request now.
 enum Step {
     Wait,
     Play,
+    /// The game runs already, here or on another device: joining it is the person's to press.
+    Running,
     Refuse(&'static str),
 }
 
 const NO_SERVER: &str = "open your server and sign in first";
+const ALREADY_STARTING: &str = "another game is already starting";
+
+/// At most [`LogLimit::PER_WINDOW`] lines a second: any page can open links in a loop.
+#[derive(Default)]
+struct LogLimit {
+    since_ms: u64,
+    lines: u32,
+}
+
+impl LogLimit {
+    const WINDOW_MS: u64 = 1_000;
+    const PER_WINDOW: u32 = 3;
+
+    fn allows(&mut self, now_ms: u64) -> bool {
+        if self.lines == 0 || now_ms.saturating_sub(self.since_ms) >= Self::WINDOW_MS {
+            self.since_ms = now_ms;
+            self.lines = 0;
+        }
+        self.lines += 1;
+        self.lines <= Self::PER_WINDOW
+    }
+}
 
 impl AppModel {
     /// A `photon://` link was opened.
@@ -49,47 +86,82 @@ impl AppModel {
         match parse_link(link) {
             Ok(request) => self.request_launch(request),
             Err(error) => {
-                crate::log_line!("photon: a link was refused: {error}");
+                self.log_outside(format_args!("a link was refused: {error}"));
                 self.say_outside_refused(None, error.reason());
             }
         }
     }
 
-    /// Launch what `request` names once its server is signed in and its library is loaded.
+    /// Launch what `request` names once its library is loaded and its running sessions are read.
     pub fn request_launch(&mut self, request: LaunchRequest) {
-        crate::log_line!("photon: app {} asked for from outside", request.app_id);
-        if let Err(why) = self.accept_request(request) {
-            self.refuse_request(request, why);
-            return;
-        }
-        if self.follow_outside() {
-            self.edits += 1;
+        match self.accept_request(request) {
+            Ok(held) => {
+                self.notes.dismiss_launch_refused();
+                self.outside.held = Some(held);
+                self.edits += 1;
+                self.follow_outside();
+            }
+            Err(why) => self.refuse_request(request.app_id, &why),
         }
     }
 
-    /// Hold `request`, opening the saved server it names if that is not the one open.
-    fn accept_request(&mut self, request: LaunchRequest) -> Result<(), &'static str> {
+    /// Whether `request` may wait for its game at all. Changes nothing.
+    fn accept_request(&self, request: LaunchRequest) -> Result<Held, Cow<'static, str>> {
         if self.outside.held.is_some() {
-            return Err("another game is already starting");
+            return Err(ALREADY_STARTING.into());
         }
-        if let Some(server) = request.server {
+        if let Some(busy) = self.launch_busy() {
+            return Err(busy.into());
+        }
+        let open = self.server_open_or_opening();
+        if let Some(named) = request.server.filter(|named| open != Some(*named)) {
             let saved = self
                 .storage
                 .as_ref()
-                .is_some_and(|storage| storage.server(server).is_some());
-            if !saved {
-                return Err("its server is not saved on this device");
+                .and_then(|storage| storage.server(named));
+            return Err(match saved {
+                Some(server) => format!(
+                    "this launcher is for {}. Switch server in Photon to use it",
+                    server.name
+                )
+                .into(),
+                None => "its server is not saved on this device".into(),
+            });
+        }
+        Ok(Held {
+            app_id: request.app_id,
+            server: open.ok_or(NO_SERVER)?,
+            until_ms: self.now_ms().saturating_add(HOLD_MS),
+            presses: self.live.presses.get(),
+        })
+    }
+
+    /// The saved server to open at start-up for `request`, in place of the one used last.
+    pub(super) fn server_to_start(&self, request: Option<LaunchRequest>) -> Option<ServerId> {
+        let named = request?.server?;
+        self.storage.as_ref()?.server(named).map(|server| server.id)
+    }
+
+    /// Why nothing may start from outside now, whatever was asked for. Stricter than a press: a
+    /// person's Play waits for a session that is still closing, and one from outside would take
+    /// the place of the Play already waiting.
+    fn launch_busy(&self) -> Option<&'static str> {
+        {
+            let pending = self.live.pending.borrow();
+            if pending.queued().is_some() || pending.has_press() {
+                return Some(ALREADY_STARTING);
             }
-            if self.server_open_or_opening() != Some(server) {
-                self.may_switch_server()?;
-                self.open_saved(server);
+            if pending.is_winding_down() {
+                return Some("the last game is still closing; try again in a moment");
             }
         }
-        self.outside.held = Some(Held {
-            request,
-            until_ms: self.now_ms().saturating_add(HOLD_MS),
-        });
-        Ok(())
+        self.launch_refused().map(|refused| {
+            if refused == SESSION_ON_SCREEN {
+                "a game is already playing; end it first"
+            } else {
+                ALREADY_STARTING
+            }
+        })
     }
 
     fn server_open_or_opening(&self) -> Option<ServerId> {
@@ -107,65 +179,94 @@ impl AppModel {
             && matches!(self.setup, Setup::Checking { .. })
     }
 
-    /// Another saved server may be opened for a request: never over a session or a launch, nor
-    /// while a server is being added or its certificate reviewed.
-    fn may_switch_server(&self) -> Result<(), &'static str> {
-        if let Some(refused) = self.launch_refused() {
-            return Err(launch_refusal_words(refused));
+    /// The person did something else: what was held is no longer wanted.
+    pub(super) fn drop_held_launch(&mut self, why: &str) {
+        if let Some(held) = self.outside.held.take() {
+            self.edits += 1;
+            self.log_outside(format_args!("app {} not launched: {why}", held.app_id));
         }
-        let adding = matches!(self.current, Some(Current::New(_)))
-            || matches!(self.setup, Setup::Review { .. } | Setup::LanWarning { .. });
-        if adding {
-            return Err("finish adding the server first");
-        }
-        Ok(())
     }
 
-    /// On every refresh: play or refuse the held request once that is decided, and let a refusal
-    /// over the stream go. Returns whether anything shown changed.
+    /// The person went to `route`. Home and the library are where a launch is waited for; any
+    /// other page is something else to do.
+    pub(super) fn held_launch_route(&mut self, route: Route) {
+        if !matches!(route, Route::Home | Route::Library) {
+            self.drop_held_launch("the person went to another page");
+        }
+    }
+
+    /// The notice's Cancel. Returns whether there was a launch to cancel.
+    pub(super) fn cancel_held_launch(&mut self) -> bool {
+        let held = self.outside.held.is_some();
+        self.drop_held_launch("cancelled");
+        held
+    }
+
+    pub(super) fn launch_held(&self) -> bool {
+        self.outside.held.is_some()
+    }
+
+    /// The notice over the frame while a request is held; its action is Cancel.
+    pub(super) fn held_launch_toast(&self) -> Option<Toast> {
+        let held = self.outside.held?;
+        let name = self.listed_name(held.app_id);
+        Some(Toast {
+            variant: ToastVariant::Info,
+            title: format!(
+                "Starting {} when your library loads",
+                name.as_deref().unwrap_or("a game")
+            ),
+            body: "A link or another launcher asked for it.".to_owned(),
+            action: None,
+            detail: None,
+        })
+    }
+
+    /// On every refresh: launch or refuse the held request once that is decided, and let a
+    /// refusal over the stream go. Returns whether anything shown changed.
     pub(super) fn follow_outside(&mut self) -> bool {
         let expired = self.follow_outside_note();
-        let Some(Held { request, until_ms }) = self.outside.held else {
+        let Some(held) = self.outside.held else {
             return expired;
         };
-        let step = match self.request_step(request) {
-            Step::Wait if self.now_ms() >= until_ms => {
+        if held.presses != self.live.presses.get() {
+            self.drop_held_launch("the person pressed Play");
+            return true;
+        }
+        let step = match self.request_step(held) {
+            Step::Wait if self.now_ms() >= held.until_ms => {
                 Step::Refuse("the server took too long to answer")
             }
             step => step,
         };
+        if matches!(step, Step::Wait) {
+            return expired;
+        }
+        self.outside.held = None;
+        let app_id = held.app_id;
         match step {
-            Step::Wait => return expired,
+            Step::Wait => {}
             Step::Play => {
-                self.outside.held = None;
-                self.notes.dismiss_launch_refused();
-                // A refusal is said by `tile_play` itself.
-                let _ = self.tile_play(request.app_id);
+                self.log_outside(format_args!("app {app_id} launched from outside"));
+                if let Err(refused) = self.tile_launch(app_id) {
+                    self.refuse_request(app_id, &refused);
+                }
             }
-            Step::Refuse(why) => {
-                self.outside.held = None;
-                self.refuse_request(request, why);
-            }
+            Step::Running => self.offer_running(app_id),
+            Step::Refuse(why) => self.refuse_request(app_id, why),
         }
         true
     }
 
-    fn request_step(&self, request: LaunchRequest) -> Step {
+    fn request_step(&self, held: Held) -> Step {
+        if self.server_open_or_opening() != Some(held.server) {
+            return Step::Refuse(NO_SERVER);
+        }
         let Some(runtime) = self.runtime() else {
-            return if self.checking_server() {
-                Step::Wait
-            } else {
-                Step::Refuse(NO_SERVER)
-            };
+            return Step::Wait;
         };
         let published = runtime.snapshot();
         let state = &published.state;
-        match &self.current {
-            Some(Current::Saved(id)) if request.server.is_none_or(|server| server == *id) => {}
-            // Signed in, and about to be saved (`Event::SignedIn`).
-            Some(Current::New(_)) if state.authentication.account().is_some() => return Step::Wait,
-            _ => return Step::Refuse(NO_SERVER),
-        }
         match &state.authentication {
             AuthenticationState::SignedIn { .. } => {}
             AuthenticationState::SigningIn => return Step::Wait,
@@ -186,37 +287,70 @@ impl AppModel {
             LibraryState::Unloaded | LibraryState::Loading => return Step::Wait,
             LibraryState::Failed => return Step::Refuse("the library could not be loaded"),
         };
-        if !items.iter().any(|item| item.id == request.app_id) {
+        if !items.iter().any(|item| item.id == held.app_id) {
             return Step::Refuse("it is not in this server's library");
         }
         if !self.can_play {
             return Step::Refuse("streams cannot be played here yet");
         }
-        match self.launch_refused() {
-            Some(refused) => Step::Refuse(launch_refusal_words(refused)),
-            None => Step::Play,
+        // A launch sent before the running sessions are known could start the game a second time.
+        match state.sessions_list {
+            SessionsList::Read => {}
+            SessionsList::Unread => return Step::Wait,
+            SessionsList::Failed => {
+                return Step::Refuse("your running games could not be checked");
+            }
+        }
+        if let Some(busy) = self.launch_busy() {
+            return Step::Refuse(busy);
+        }
+        if self.live_session_of(held.app_id).is_some() {
+            return Step::Running;
+        }
+        Step::Play
+    }
+
+    /// The game runs already: its page, where Play is Continue playing, with focus on it.
+    fn offer_running(&mut self, app_id: Uuid) {
+        self.log_outside(format_args!("app {app_id} is already running"));
+        self.navigate(Route::Game(app_id));
+        self.want_focus = Some(FocusTarget::Element(elements::GAME_LAUNCH.to_owned()));
+        let name = self
+            .listed_name(app_id)
+            .unwrap_or_else(|| "The game".to_owned());
+        self.notes.say_launch(LaunchNote::running(&name));
+        self.edits += 1;
+    }
+
+    /// The game's title, when the library on screen lists it.
+    fn listed_name(&self, app_id: Uuid) -> Option<String> {
+        match &self.runtime()?.snapshot().state.library {
+            LibraryState::Ready { items, .. } => items
+                .iter()
+                .find(|item| item.id == app_id)
+                .map(|item| item.name.clone()),
+            _ => None,
         }
     }
 
-    fn refuse_request(&mut self, request: LaunchRequest, why: &str) {
-        crate::log_line!("photon: app {} not launched: {why}", request.app_id);
-        self.say_outside_refused(Some(request.app_id), why);
+    fn refuse_request(&mut self, app_id: Uuid, why: &str) {
+        self.log_outside(format_args!("app {app_id} from outside not launched"));
+        self.say_outside_refused(Some(app_id), why);
     }
 
     fn say_outside_refused(&mut self, app_id: Option<Uuid>, why: &str) {
-        // A game the library does not list has no name to give.
         let name = app_id
-            .and_then(|id| match &self.runtime()?.snapshot().state.library {
-                LibraryState::Ready { items, .. } => items
-                    .iter()
-                    .find(|item| item.id == id)
-                    .map(|item| item.name.clone()),
-                _ => None,
-            })
+            .and_then(|id| self.listed_name(id))
             .unwrap_or_else(|| "The game".to_owned());
-        self.notes.say_launch_refused(&name, why);
+        self.notes.say_launch(LaunchNote::refused(&name, why));
         self.outside.note_until = None;
         self.edits += 1;
+    }
+
+    fn log_outside(&mut self, line: std::fmt::Arguments<'_>) {
+        if self.outside.log.allows(self.now_ms()) {
+            crate::log_line!("photon: {line}");
+        }
     }
 
     /// Over a playing stream the refusal goes by itself; its time starts when it can be seen, not
@@ -246,11 +380,17 @@ impl AppModel {
     }
 }
 
-/// The launch guard's refusal, as the person reads it.
-fn launch_refusal_words(refused: &'static str) -> &'static str {
-    if refused == SESSION_ON_SCREEN {
-        "a game is already playing; end it first"
-    } else {
-        "another game is already starting"
+#[cfg(test)]
+mod tests {
+    use super::LogLimit;
+
+    #[test]
+    fn a_flood_of_links_logs_a_few_lines_a_second() {
+        let mut limit = LogLimit::default();
+        let logged =
+            |limit: &mut LogLimit, from: u64| (0..1_000).filter(|n| limit.allows(from + n)).count();
+        assert_eq!(logged(&mut limit, 5_000), 3);
+        assert_eq!(logged(&mut limit, 6_000), 3);
+        assert!(limit.allows(60_000), "one after a quiet while");
     }
 }

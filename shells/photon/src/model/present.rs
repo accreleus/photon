@@ -173,6 +173,7 @@ pub(super) fn screen(model: &AppModel) -> Screen {
                     address: model.fields.address.clone(),
                     step: AddStep::Checking {
                         base: runtime.base_url().to_owned(),
+                        held_launch: model.launch_held(),
                     },
                     has_saved_servers: false,
                 })
@@ -277,7 +278,7 @@ pub(super) fn mask_identity(screen: Screen, mut identities: Identities) -> Scree
         Screen::AddServer(add) => {
             learn(&add.address);
             match &add.step {
-                AddStep::Checking { base } => learn(base),
+                AddStep::Checking { base, .. } => learn(base),
                 AddStep::LanWarning { input } => learn(input),
                 AddStep::Review(offer) => {
                     learn(&offer.base_url);
@@ -333,8 +334,9 @@ pub(super) fn mask_identity(screen: Screen, mut identities: Identities) -> Scree
                     detail: hide_opt(&detail),
                     details_open,
                 },
-                AddStep::Checking { .. } => AddStep::Checking {
+                AddStep::Checking { held_launch, .. } => AddStep::Checking {
                     base: HIDDEN_SERVER.to_owned(),
+                    held_launch,
                 },
                 AddStep::LanWarning { .. } => AddStep::LanWarning {
                     input: HIDDEN_SERVER.to_owned(),
@@ -443,7 +445,10 @@ fn add_server_screen(model: &AppModel) -> AddServer {
             detail: detail.clone(),
             details_open: *details_open,
         },
-        Setup::Checking { base } => AddStep::Checking { base: base.clone() },
+        Setup::Checking { base } => AddStep::Checking {
+            base: base.clone(),
+            held_launch: model.launch_held(),
+        },
         Setup::Review { review } => match review.offer.as_ref() {
             Some(offer) => AddStep::Review(offer_view(&review.base_url, offer)),
             None => AddStep::Entry {
@@ -614,9 +619,18 @@ fn frame_screen(
                     .map(|toast| screens::ToastPanel {
                         toast: toast.clone(),
                         details_open: false,
+                        held_launch: false,
                     })
             })
-            // A launch asked for from outside the window did not go (`model::outside`).
+            // A launch asked for from outside the window: held, else what became of it
+            // (`model::outside`).
+            .or_else(|| {
+                model.held_launch_toast().map(|toast| screens::ToastPanel {
+                    toast,
+                    details_open: false,
+                    held_launch: true,
+                })
+            })
             .or_else(|| {
                 model
                     .notes
@@ -624,6 +638,7 @@ fn frame_screen(
                     .map(|toast| screens::ToastPanel {
                         toast: toast.clone(),
                         details_open: false,
+                        held_launch: false,
                     })
             })
             // The sound output's device went (U12): said over the frame, info, 4 s.
@@ -631,6 +646,7 @@ fn frame_screen(
                 model.audio_toast().map(|toast| screens::ToastPanel {
                     toast: toast.clone(),
                     details_open: false,
+                    held_launch: false,
                 })
             }),
         summary: model.summary().cloned(),
