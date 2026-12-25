@@ -661,6 +661,22 @@ pub fn with_ring_room_across<E: gpui::Styled>(container: E) -> E {
     }
 }
 
+/// `container`, a scroll container whose focusable rows sit at its edges, with room round its
+/// content for the ring's line on every form (`design::ring_line_reach`), taken outside its place
+/// in the layout as [`with_ring_room`] does: the rows stay where they were, and the container's
+/// clip no longer cuts the ring. For the ring's line only: the bloom (12 pt) fades out at the edge,
+/// so the room fits in the gap beside the container. A `max_h` counts the padding
+/// ([`ring_line_room_both`]).
+pub fn with_ring_line_room<E: gpui::Styled>(container: E) -> E {
+    let room = len(crate::design::ring_line_reach());
+    container.m(-room).p(room)
+}
+
+/// The room [`with_ring_line_room`] adds inside a container on both opposing edges.
+pub fn ring_line_room_both() -> f32 {
+    2.0 * crate::design::ring_line_reach()
+}
+
 /// A token length (points at scale 1.0) in window points for the frame being built.
 pub fn scaled(points: f32) -> f32 {
     let scale = layout().scale;
@@ -918,13 +934,17 @@ pub fn drawn_action(id: &str) -> Option<(quasar_client_core::ui::ActionId, Strin
     ACTIONS.with(|actions| actions.borrow().get(id).cloned())
 }
 
+/// A control's laid-out bounds, and the clip it was drawn in.
+#[cfg(any(feature = "automation", feature = "snapshots"))]
+type Place = (gpui::Bounds<gpui::Pixels>, gpui::Bounds<gpui::Pixels>);
+
 // Where each ringed control was laid out in the frame drawn last, by element id (automation
 // builds only): the pilot's `pointer` clicks the centre of one with real mouse events, so a click
 // goes through GPUI's hit test as a person's does (owner review 2026-11-26: the avatar menu's
 // Account settings did nothing for a real click while the model's act worked).
 #[cfg(any(feature = "automation", feature = "snapshots"))]
 thread_local! {
-    static PLACED: std::cell::RefCell<std::collections::HashMap<String, gpui::Bounds<gpui::Pixels>>> =
+    static PLACED: std::cell::RefCell<std::collections::HashMap<String, Place>> =
         Default::default();
 }
 
@@ -938,7 +958,14 @@ pub fn forget_placed() {
 /// Where the control `id` was laid out in the frame drawn last, in window coordinates.
 #[cfg(any(feature = "automation", feature = "snapshots"))]
 pub fn placed(id: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
-    PLACED.with(|placed| placed.borrow().get(id).copied())
+    PLACED.with(|placed| placed.borrow().get(id).map(|(bounds, _)| *bounds))
+}
+
+/// The clip the control `id` was drawn in, in window coordinates: every scroll container and
+/// panel round it, intersected. What it draws outside this (its ring, say) is cut.
+#[cfg(feature = "snapshots")]
+pub fn placed_clip(id: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
+    PLACED.with(|placed| placed.borrow().get(id).map(|(_, clip)| *clip))
 }
 
 /// A zero-cost child that records `id`'s laid-out bounds (automation and snapshot builds only).
@@ -947,7 +974,10 @@ pub(crate) fn place_marker(id: &str) -> impl IntoElement {
     use gpui::Styled as _;
     let id = id.to_owned();
     canvas(
-        move |bounds, _, _| PLACED.with(|placed| placed.borrow_mut().insert(id, bounds)),
+        move |bounds, window, _| {
+            let clip = window.content_mask().bounds;
+            PLACED.with(|placed| placed.borrow_mut().insert(id, (bounds, clip)))
+        },
         |_, _, _, _| {},
     )
     .absolute()

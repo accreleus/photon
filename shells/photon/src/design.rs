@@ -520,6 +520,14 @@ pub fn ring_reach(tv: bool, high_contrast: bool) -> f32 {
     }
 }
 
+/// How far (token points) the ring's line and its outer keyline reach beyond an element, bloom
+/// aside, on every form: the thickest line (Increase Contrast's, or the TV's). A scroll container
+/// whose focusable content sits at its edge keeps this much room (`theme::with_ring_line_room`).
+pub fn ring_line_reach() -> f32 {
+    let line = beam_width(Form::Mac, true).max(beam_width(Form::Tv, true));
+    tokens::BEAM_OFFSET + line + tokens::HAIRLINE
+}
+
 /// How much a focused tile `width` × `height` grows on each side on the TV form (§4: the focused
 /// item lifts toward the viewer, `focus-scale-tv`): across and down, token points. None elsewhere.
 pub fn focus_growth(tv: bool, width: f32, height: f32) -> (f32, f32) {
@@ -1183,6 +1191,19 @@ mod tests {
         assert!(ring_reach(true, true) > beam, "the keyline too");
         // Within the page's own padding (80 pt on the canvas): the room is in the margin.
         assert!(reach <= tv_points(tokens::FORM_TV.pad_side));
+    }
+
+    /// The room every form keeps for the ring's line holds it and its keyline, in either contrast,
+    /// and stays inside the gap between a dialog's title, content and buttons.
+    #[test]
+    fn the_ring_line_room_holds_the_line_on_every_form() {
+        for form in [Form::Mac, Form::Desktop, Form::Pad, Form::Phone, Form::Tv] {
+            for contrast in [false, true] {
+                let line = tokens::BEAM_OFFSET + beam_width(form, contrast) + tokens::HAIRLINE;
+                assert!(ring_line_reach() >= line, "{form:?}");
+            }
+        }
+        assert!(ring_line_reach() < tokens::S4);
     }
 
     #[test]

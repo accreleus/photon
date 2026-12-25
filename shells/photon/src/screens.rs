@@ -1823,6 +1823,10 @@ pub struct Focus {
     /// Account's section list on the TV layout, where its eleven rows outgrow the screen: it
     /// scrolls, keeping the focused row in view.
     pub account_nav_scroll: gpui::ScrollHandle,
+    /// An Account picker dialog's options (they scroll when they outgrow the dialog), and the
+    /// option the ring was on when they were last drawn (its index).
+    pub account_pick_scroll: gpui::ScrollHandle,
+    pub account_pick_shown: Rc<std::cell::Cell<Option<usize>>>,
     /// The ⌘K palette's results (they scroll inside the panel when they outgrow the window), and
     /// what they were last scrolled for (its query and its moves): `None` while the palette is
     /// closed, so a fresh opening starts at the top.
@@ -1890,6 +1894,8 @@ impl Focus {
             game_scroll: gpui::ScrollHandle::new(),
             game_related_scroll: gpui::ScrollHandle::new(),
             account_nav_scroll: gpui::ScrollHandle::new(),
+            account_pick_scroll: gpui::ScrollHandle::new(),
+            account_pick_shown: Rc::default(),
             palette_scroll: gpui::ScrollHandle::new(),
             palette_shown: std::cell::RefCell::new(None),
             hud_scroll: hud_scroll.clone(),
