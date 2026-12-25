@@ -3024,10 +3024,6 @@ pub struct Player {
     /// The monotonic time of the last heartbeat (`synchronize`), to tell time policy did not
     /// observe.
     last_heartbeat_ms: Option<u64>,
-    /// The engine's run ended with its own exhaustion (`RecoveryExhausted` for video) and no
-    /// attach has been made since. Nothing is attached then, whatever arrives: only a new
-    /// `Attach` or `Reattach` starts another run.
-    engine_run_ended: bool,
     /// The attach in force was commanded on new peer connections (a first attach or a
     /// rebuild): a report that it was served on the old ones cannot be about it.
     attach_must_be_new: bool,
@@ -3381,7 +3377,6 @@ impl Player {
             frame_flow: FrameFlow::default(),
             recovery: RecoveryBudget::default(),
             last_heartbeat_ms: None,
-            engine_run_ended: false,
             attach_must_be_new: false,
             fresh_attach_unframed: false,
             attach_report_due: false,
@@ -5838,7 +5833,9 @@ impl Player {
             return;
         }
         // Progress from a socket that is already being replaced. While the engine is detached
-        // with a re-attach scheduled, nothing the old socket reports late is that re-attach's:
+        // with a re-attach scheduled or parked, nothing the old socket reports late is that
+        // re-attach's, nor anything said of a run that ended with its own exhaustion (which
+        // leaves the engine detached too):
         // - an `SdpObserved` moved `Reattaching` to `Signaling`, where `advance_recovery` no
         //   longer performs the scheduled attempt, and the session sat there with its retry
         //   never sent (#172 review);
@@ -5852,24 +5849,6 @@ impl Player {
                 CandidateEvent::SdpObserved { .. }
                     | CandidateEvent::TrackReady { .. }
                     | CandidateEvent::Reattached
-            )
-        {
-            return;
-        }
-        // Progress from a run that has ended. The engine's exhaustion stops its run, and only
-        // a new attach starts another: nothing it is said to report after that makes the
-        // session attached, connected or playing again (#213 gates: policy waited, attached,
-        // on a run that no longer existed).
-        if self.engine_run_ended
-            && matches!(
-                event,
-                CandidateEvent::FirstFrame
-                    | CandidateEvent::Recovered { .. }
-                    | CandidateEvent::Reattached
-                    | CandidateEvent::PeerConnected { .. }
-                    | CandidateEvent::TrackReady { .. }
-                    | CandidateEvent::SdpObserved { .. }
-                    | CandidateEvent::AttachServed { .. }
             )
         {
             return;
@@ -6078,7 +6057,14 @@ impl Player {
                     self.apply_playback_event(PlaybackEvent::Interrupted);
                     self.require_video_frame_after_recovery();
                 }
-                self.request_ice_restart(peer);
+                // With nothing attached there is no peer connection to restart: the path is
+                // being replaced (the re-attach asks for the offers this stop needs), or its
+                // re-attach is parked. Answered, each late `Interrupted` sent a `RestartIce` to
+                // an engine that was detached or had ended its run (48 in an hour on a parked
+                // session, #213 gate 3).
+                if self.media_attached {
+                    self.request_ice_restart(peer);
+                }
             }
             // An engine that *does* own the mechanical ladder reports each attempt instead. The
             // cheap path is already running, so policy only reflects it in the phase — issuing a
@@ -6111,11 +6097,9 @@ impl Player {
                 });
                 if peer == PeerConnection::Video && self.recovery.in_stall_recovery() {
                     self.stall_engine_exhausted();
-                    self.engine_run_ended = self.media_started;
                 } else if peer == PeerConnection::Video {
                     self.peer_connections_lost = true;
                     self.begin_full_drop();
-                    self.engine_run_ended = self.media_started;
                 } else {
                     self.media_recovery_in_flight[peer_slot(peer)] = false;
                     self.audio_lost = true;
@@ -6399,7 +6383,6 @@ impl Player {
         self.fresh_attach_unframed = false;
         self.attach_report_due = false;
         self.attach_must_be_new = false;
-        self.engine_run_ended = false;
         self.end_stall_recovery();
     }
 
@@ -7624,25 +7607,41 @@ impl Player {
     /// meant a teardown that kept failing never incremented the counter and the bounded retry
     /// budget never applied — the loop was unbounded in exactly the case it existed for (POL-06).
     fn schedule_next_attempt(&mut self) {
+        // Only a session that is re-attaching has an attempt to make (`advance_recovery`
+        // performs one nowhere else): a failure reported for a session that has ended or is
+        // stopping schedules nothing.
+        if !self.state.session.as_ref().is_some_and(|session| {
+            matches!(
+                session.phase,
+                PlaybackPhase::Reattaching | PlaybackPhase::HostLost
+            )
+        }) {
+            return;
+        }
+        let budget = self.recovery.applies(self.signaling_episode_open);
+        let now = self.now_monotonic_ms;
+        // A rung's re-attach is bounded by time and ends no session: at its bound the attempts
+        // stop and the session is left as it is. Read before the count: nothing is attempted
+        // from here, and a parked session that late events kept bringing here counted an
+        // attempt for each of them (212 in an hour, #213 gate 3).
+        if let Budget::Rung { ends_at_ms } = budget {
+            if now >= ends_at_ms {
+                return self.park_stall_reattach();
+            }
+        }
         let Some(session) = self.state.session.as_mut() else {
             return;
         };
         session.reconnect_attempt = session.reconnect_attempt.saturating_add(1);
         let attempt = session.reconnect_attempt;
-        let now = self.now_monotonic_ms;
         let close_suffix = self
             .last_close_code
             .map(|code| format!("; last close code {}", code.as_u16()))
             .unwrap_or_default();
         // Which budget bounds this attempt is answered in one place (`RecoveryBudget::applies`).
-        match self.recovery.applies(self.signaling_episode_open) {
-            // A rung's re-attach is bounded by time and ends no session: at its bound the
-            // attempts stop and the session is left as it is.
-            Budget::Rung { ends_at_ms } => {
-                if now >= ends_at_ms {
-                    return self.park_stall_reattach();
-                }
-            }
+        match budget {
+            // Parked at its bound above; inside it, it is neither counted nor timed here.
+            Budget::Rung { .. } => {}
             // An in-place episode is bounded by time, not attempts (see
             // `begin_signaling_reattach`).
             Budget::InPlace { ends_at_ms } => {
@@ -7978,8 +7977,6 @@ impl Player {
                         session.reconnect_attempt = 1;
                     }
                 }
-                // A new run, whatever became of the last one.
-                self.engine_run_ended = false;
                 self.attach_must_be_new = !was_started || rebuild_commanded;
                 // An engine attached afresh on a session that has played is the failover's
                 // first attach (`fresh_attach_unframed`).
@@ -8019,7 +8016,6 @@ impl Player {
                 self.recovery.detached();
                 self.media_started = false;
                 self.media_attached = false;
-                self.engine_run_ended = false;
                 // And nothing is presentable. Leaving this set after a *reattach* failed — the
                 // session had played, so it was true a moment ago — meant a later `Recovered`
                 // took its `if media_ready` branch and walked the session straight back to
@@ -8621,12 +8617,36 @@ impl Player {
         if self.recovery.in_place_running() && !self.signaling_episode_open {
             violations.push("an in-place budget running with no episode open".into());
         }
-        // An engine whose run ended is not attached, whatever was reported after.
-        if self.engine_run_ended && self.media_attached {
-            violations.push("attached to an engine whose run has ended".into());
+        if self.recovery.attach_in_force() && !self.media_attached {
+            violations.push("the budgets time an attach with the engine detached".into());
         }
-        if self.engine_run_ended && !self.media_started {
-            violations.push("an ended engine run recorded with no engine started".into());
+        // The re-attach ladder cannot be left standing with nobody to move it: a live session
+        // that is detached and waiting for a re-attach has one scheduled, has signaling in hand
+        // for it, or is parked. And an attempt is only ever scheduled for such a session
+        // (`advance_recovery` performs it nowhere else).
+        let reattaching = matches!(
+            phase,
+            Some(PlaybackPhase::Reattaching | PlaybackPhase::HostLost)
+        );
+        if self.session_is_live()
+            && reattaching
+            && !self.media_attached
+            && self.next_attempt_at_ms.is_none()
+            && self.pending_signaling.is_none()
+            && !self.recovery.parked()
+        {
+            violations.push(
+                "detached and re-attaching with no attempt scheduled, no signaling pending and \
+                 not parked"
+                    .into(),
+            );
+        }
+        if self.next_attempt_at_ms.is_some() && (self.media_attached || !reattaching) {
+            violations.push(format!(
+                "a re-attach attempt is scheduled for a session that is attached or not \
+                 re-attaching (phase {phase:?}, attached {})",
+                self.media_attached
+            ));
         }
 
         // A pending cleanup with no session has nothing to release and will retry forever against
@@ -8711,6 +8731,15 @@ impl Player {
             self.end_stall_recovery();
             self.attach_report_due = false;
             self.fresh_attach_unframed = false;
+        }
+        // A session that is stopping or has ended has no re-attach to make: the attempt that
+        // was scheduled for it is nobody's (`advance_recovery` performs one only while
+        // re-attaching), and the shell was still shown "retrying in N s" for it.
+        if after.is_terminal() || after == PlaybackPhase::Stopping {
+            self.next_attempt_at_ms = None;
+            if let Some(session) = self.state.session.as_mut() {
+                session.next_attempt_at_ms = None;
+            }
         }
         // The session's final burst, if any, has been attempted. A launch that ended before it
         // learned an id leaves nothing attachable, so what an earlier session left held goes.
