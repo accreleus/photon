@@ -25,6 +25,7 @@ touches:
   - A rung's own re-attach spends no attempt budget. It is asked for 120 s from the rung; then it is parked: the session is left live and out of `Playing`, with no `DELETE`. A parked re-attach is started again if the picture comes back (2 s of frames) or the engine asks for signaling: once with a whole bound, then one attempt a minute.
   - A transport failure after a rung, in place or a full drop, is retried for 120 s from the first failure. A rung restarts that budget. Failures closer together than that share one budget, which is what still ends a dead path.
   - Host loss during any of it starts its failover with the attempt count at zero.
+  - The cap of 12 in-place episodes has its own type (`core/src/player/signaling_episodes.rs`). The stable minute that forgives them is measured on a socket from `SignalingOpened`, not from the end of an episode: a rung ends one, and the socket it opened was then timed by nothing. A socket's own close starts the minute over; one policy replaced keeps its time.
   - The engine's `RecoveryExhausted` ends its run: nothing is attached after it (`engine_run_ended`). During a stall recovery it is answered with new peer connections each time, on a growing back-off, until 120 s after the first rung, then parked. An exhaustion with no rung before it is not: it takes the ordinary path and ends the session after five rebuilds (#232).
 - A session still ends on a real failure past those bounds, on the 12-episode cap, and when the server says it is gone. On the signaling-token mint any `409` says so, whatever its code (released control planes answer `conflict`); a `404` and any other `4xx` end it at once too, and only a network error, an unreadable answer, a `5xx` or a `429` is retried (`ControlFailure::from_signaling_mint`, that route only). A `401` there keeps the sign-in problem and sends no `DELETE`.
 - After a rung and before a frame, a re-attach's socket closing with `1000` or `4404` is a failed attach, not the session ending.
@@ -54,6 +55,7 @@ touches:
 - Bounds under 15 s: the GStreamer silence rung is 15 s for a lab reason; policy must speak after it.
 
 ## Watch out
+- On macOS a sleep leaves no heartbeat gap: `Instant` stands still while the machine sleeps, so the gap rule sees nothing there. It acts on suspended processes, and on systems whose monotonic clock counts sleep.
 - `Player::now_monotonic_ms` is when the heartbeat *started*. What must not be dated before it happened (an attach made after a slow mint, evidence drained after a slow poll, a refusal that took 30 s) uses `Player::policy_now_ms`.
 - `rig.tick(ms)` in `core/tests/player_policy.rs` is the absolute clock, and the stall clocks restart across any gap over 5 s between ticks. The recovery budgets do not run across one either: a test that jumps ten seconds at a time never spends a budget.
 - The `stall_clocks` test module runs on a manual measurement clock set by `beat`: a sample fed with a stop is as old as the stop. Tests outside it run on the system clock, where a sample stamped with tick time is always newer than any stop.
