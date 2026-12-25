@@ -68,59 +68,99 @@ pub fn folded_halves(
 fn section_list(account: &Account, drill: bool, ui: &Ui, cx: &mut App) -> gpui::Div {
     let mut nav = div().flex().flex_col().gap(len(tokens::S1));
     for row in &account.sections {
-        nav = nav.child(section_row(
-            &row.id,
-            &row.label,
-            row.selected && !drill,
-            drill,
-            ui,
-            cx,
-        ));
+        nav = nav.child(
+            section_row(&row.id, &row.label, row.selected && !drill, drill, ui, cx)
+                .relative()
+                .children(section_reveal(&row.id, ui)),
+        );
     }
     nav
 }
 
-/// The section list beside the card (`AccountLayout::Split`). On the TV layout the rows (eleven,
-/// at the TV's size) outgrow the screen: the list scrolls ([`section_scroll`]), with room beside
-/// it for the ring (`theme::with_ring_room_across`) as padding inside the list's own width.
+/// The section list beside the card (`AccountLayout::Split`), `account-nav-w` wide. Its eleven
+/// rows outgrow a low window (a phone held sideways, #339) and the TV layout's screen: the list
+/// scrolls ([`section_scroll`]), and its width has the room for the ring on top.
 fn split_sections(account: &Account, ui: &Ui, cx: &mut App) -> AnyElement {
-    if theme::layout().tv {
-        theme::with_ring_room_across(
-            section_scroll(account, false, ui, cx)
-                .flex_none()
-                .w(len(metrics::ACCOUNT_NAV_W + theme::ring_room_both())),
-        )
+    let (across, _) = section_ring_room();
+    section_scroll(account, false, ui, cx)
+        .flex_none()
+        .w(len(metrics::ACCOUNT_NAV_W + across + across))
         .into_any_element()
+}
+
+/// The room (token points) the list's scroll keeps for the ring of a row at its edge, which it
+/// would clip: beside the rows, and above and below them. The bloom has all of its room beside
+/// the rows; above and below, on the desktop and on touch, there is room for the ring's lines,
+/// since rows scrolled away would show in more. The TV layout's has none there, as before.
+fn section_ring_room() -> (f32, f32) {
+    if theme::layout().tv {
+        (theme::ring_room(), 0.0)
     } else {
-        section_list(account, false, ui, cx)
-            .flex_none()
-            .w(len(metrics::ACCOUNT_NAV_W))
-            .into_any_element()
+        (tokens::S6, tokens::S2)
     }
 }
 
-/// The section rows in their own scroll (a compact list, a fold's half, the TV's list), the
-/// focused row kept in view (`Focus::account_nav_scroll`). The rows are the scroll's own
-/// children, so a row's index is its item for `scroll_to_item`.
+/// The section rows in their own scroll, the row with the focus ring brought into view
+/// ([`section_reveal`]).
 fn section_scroll(
     account: &Account,
     drill: bool,
     ui: &Ui,
     cx: &mut App,
 ) -> gpui::Stateful<gpui::Div> {
-    let scroll = &ui.focus.account_nav_scroll;
-    if let Some(index) = account
-        .sections
-        .iter()
-        .position(|row| ui.ring.shows_on(&row.id))
-    {
-        scroll.scroll_to_item(index);
+    if !account.sections.iter().any(|row| ui.ring.shows_on(&row.id)) {
+        ui.focus.account_nav_shown.take();
     }
+    let (across, down) = section_ring_room();
     section_list(account, drill, ui, cx)
         .id("account.sections.scroll")
-        .track_scroll(scroll)
+        .track_scroll(&ui.focus.account_nav_scroll)
         .min_h_0()
         .overflow_y_scroll()
+        // As much padding inside as margin taken back outside: the rows sit where they would.
+        .mx(-len(across))
+        .px(len(across))
+        .my(-len(down))
+        .py(len(down))
+}
+
+/// Brings the section row `id` into the list's view, with its ring, when the ring gets to it and
+/// when the list's height changes (a window resized, a phone turned). A ring that stays leaves the
+/// list to the wheel or the finger. Read once the list is laid out, so in the same frame.
+fn section_reveal(id: &str, ui: &Ui) -> Option<impl IntoElement> {
+    if !ui.ring.shows_on(id) {
+        return None;
+    }
+    let shown = Rc::clone(&ui.focus.account_nav_shown);
+    let (id, scroll) = (id.to_owned(), ui.focus.account_nav_scroll.clone());
+    let room = len(tokens::S2);
+    let place = gpui::canvas(
+        move |row, window, _| {
+            let view = scroll.bounds();
+            let now = Some((id, view.size.height));
+            if shown.replace(now.clone()) == now {
+                return;
+            }
+            let mut offset = scroll.offset();
+            let to = super::game_view::offset_showing(
+                offset.y,
+                offset.y,
+                (row.top() - room, row.bottom() + room),
+                (view.top(), view.bottom()),
+            )
+            .min(gpui::px(0.0))
+            .max(-scroll.max_offset().y);
+            if to == offset.y {
+                return;
+            }
+            offset.y = to;
+            scroll.set_offset(offset);
+            // A jump, not a motion: the next frame is drawn there (as `game_view::option_reveal`).
+            window.on_next_frame(|window, _| window.refresh());
+        },
+        |_, (), _, _| {},
+    );
+    Some(place.absolute().top_0().left_0().size_full())
 }
 
 /// The card in its own scroll.
