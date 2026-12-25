@@ -2090,8 +2090,15 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSetSelection(
     request_text(connection, Request::Select { start, end })
 }
 
+/// What `nativeSendKey` answers: the connection has ended, the key was taken, or
+/// it is Android's to act on (`GpuiInputConnection.sendKeyEvent` has the same).
+const KEY_REFUSED: i32 = 0;
+const KEY_TAKEN: i32 = 1;
+const KEY_FOR_ANDROID: i32 = 2;
+
 /// `InputConnection.sendKeyEvent`, for a press or a release. `unicode` is the
-/// character the key types, if any.
+/// character the key types, if any. Whose key it is, is decided as for one of the
+/// native queue ([`crate::raw_input::key_route`]).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSendKey(
     _env: *mut std::ffi::c_void,
@@ -2102,7 +2109,15 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSendKey(
     repeat: u8,
     meta: i32,
     unicode: i32,
-) -> u8 {
+) -> i32 {
+    let taken = |open: bool| if open { KEY_TAKEN } else { KEY_REFUSED };
+    let is_open = || crate::TEXT_INPUT.lock().is_open(connection);
+    match crate::raw_input::key_route(key_code, repeat != 0) {
+        KeyRoute::System if is_open() => return KEY_FOR_ANDROID,
+        KeyRoute::System => return KEY_REFUSED,
+        KeyRoute::Nobody => return taken(is_open()),
+        KeyRoute::App => {}
+    }
     let key = Key {
         code: key_code,
         down: down != 0,
@@ -2111,8 +2126,8 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSendKey(
         unicode: typed_character(unicode),
     };
     match key_request(key) {
-        Some(request) => request_text(connection, request),
-        None => u8::from(crate::TEXT_INPUT.lock().is_open(connection)),
+        Some(request) => taken(request_text(connection, request) != 0),
+        None => taken(is_open()),
     }
 }
 

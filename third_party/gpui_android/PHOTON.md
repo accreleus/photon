@@ -135,7 +135,9 @@ written against the pinned `gpui`, not taken from a later toolkit commit.
    `gpui_takes_key`). Every key
    was reported handled, so the volume keys did nothing. The system's keys go back to Android at
    once; so does any key GPUI has no name or character for. Back is still Escape,
-   but one that is held down is one Back: its repeats are taken and do nothing.
+   but one that is held down is one Back: its repeats are taken and do nothing. A key an on-screen
+   keyboard sends through its connection (`nativeSendKey`) goes by the same rule; the system's go
+   into the window's key dispatch, as from hardware.
    A private-use character is none (`text_input::typed_character`): Android's generic key map gives
    U+EF01 for the SYM key and for the right Alt with Space, and it was typed.
 23. **Raw input for a host** (`raw_input::{set_consumer, offer, RawInput}`): controllers' axes, every
