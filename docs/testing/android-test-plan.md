@@ -108,6 +108,14 @@ otherwise, first after `photon-build.sh android --fake-quasar`:
     never calls `InputMethodManager.updateSelection`, so also with one that relies on it (AOSP's
     LatinIME, or HeliBoard): after a tap in the middle and after an arrow key, the next letters and
     deletes land at the cursor.
+13. No keyboard without a field. Android shows one by itself for a text editor that has the focus when the
+    window opens, and gives the focus at the start only after a hardware key, not after a touch. So, signed
+    in: `adb shell am force-stop` the app, `adb shell input keyevent 3`, `adb shell input keyevent 61` (a Tab
+    for the launcher, which leaves touch mode), then `adb shell am start` it, ten times. Home shows, and no
+    keyboard: `mInputShown=false`, and no `onRequestShow` in
+    `adb logcat -s ImeTracker`. Then `adb shell input keyevent 61` (Tab) once: the focus ring shows at the
+    first press, and no keyboard. Go to Search, type, leave the field and press Home and Photon's icon: no
+    keyboard, and `adb shell dumpsys input_method` shows `inputType=0x0` and not the field's.
 
 ## The vendored toolkit's unit tests
 

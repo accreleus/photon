@@ -66,6 +66,7 @@ public class GpuiActivity extends NativeActivity {
     private static native void nativeOnDeepLink(String url);
     // Text input: text_input.rs keeps the input method's view of the field, by
     // connection number. Nothing of it is held here.
+    private static native boolean nativeHasTextField();
     private static native long nativeOpenConnection(int[] options);
     private static native void nativeSuspendTextInput();
     private static native boolean nativeCommitText(long connection, String text, int cursor);
@@ -164,6 +165,11 @@ public class GpuiActivity extends NativeActivity {
      */
     public void gpuiShowKeyboard() {
         runOnUiThread(() -> {
+            if (!nativeHasTextField()) {
+                // It lost focus before this ran, and gpuiHideKeyboard is next.
+                return;
+            }
+            inputView.setEditor(true);
             inputView.requestFocus();
             InputMethodManager manager = inputView.restartInput();
             if (manager != null) {
@@ -188,7 +194,10 @@ public class GpuiActivity extends NativeActivity {
             if (manager != null) {
                 manager.hideSoftInputFromWindow(inputView.getWindowToken(), 0);
             }
-            inputView.clearFocus();
+            inputView.setEditor(false);
+            // Else the input method goes on with the field that was: a view that
+            // loses focus with none after it stays the one it serves.
+            inputView.restartInput();
         });
     }
 
@@ -324,8 +333,22 @@ public class GpuiActivity extends NativeActivity {
         GpuiInputView(Context context) {
             super(context);
             accessibilityProvider = new GpuiAccessibilityProvider(this);
-            setFocusable(true);
-            setFocusableInTouchMode(true);
+            setEditor(false);
+        }
+
+        /**
+         * Whether this view can have the focus, which it is to have only while a
+         * text field has GPUI's. Android gives it to a view that can when the
+         * window opens and at the first hardware key, shows the keyboard of a
+         * text editor that has it when the window opens, and takes an arrow, Tab
+         * or Enter that brought it for spent.
+         */
+        void setEditor(boolean editor) {
+            if (editor) {
+                setFocusableInTouchMode(true);
+            } else {
+                setFocusable(false);
+            }
         }
 
         /** Gives the input method a new connection. Returns its manager, if any. */
@@ -340,7 +363,7 @@ public class GpuiActivity extends NativeActivity {
 
         @Override
         public boolean onCheckIsTextEditor() {
-            return true;
+            return nativeHasTextField();
         }
 
         @Override

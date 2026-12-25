@@ -1778,6 +1778,15 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeOpenConnection(
     }
 }
 
+/// Whether a text field has focus: only then has the activity a text editor.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeHasTextField(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+) -> u8 {
+    u8::from(crate::TEXT_INPUT.lock().has_field())
+}
+
 /// The activity is leaving the foreground.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSuspendTextInput(
