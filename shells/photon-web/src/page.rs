@@ -152,6 +152,14 @@ pub fn signed_out() {
     emit("photon:signed-out", "");
 }
 
+/// The page has the keyboard's focus now.
+pub fn focused() -> bool {
+    web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.has_focus().ok())
+        .unwrap_or(false)
+}
+
 /// Where /play is served: what a route's address ([`photon::model::nav::Route::address`]) is
 /// after.
 const ROOT: &str = "/play";
@@ -238,15 +246,6 @@ pub fn tell_presses() {
     down.forget();
 }
 
-/// The session this tab plays (`sessionStorage`, this tab only), and the one it played when it
-/// unloaded: a reload rejoins it within the server's peer-rejoin grace.
-const PLAYING: &str = "photon.play.playing";
-const REJOIN: &str = "photon.play.rejoin";
-
-fn tab_storage() -> Option<web_sys::Storage> {
-    web_sys::window()?.session_storage().ok().flatten()
-}
-
 /// Keep from the page the keys that were down before it opened ([`photon::held_keys`]): the Enter
 /// that opened a game's link must not press the Play its page puts the focus on.
 pub fn drop_held_keys() {
@@ -277,6 +276,15 @@ pub fn drop_held_keys() {
         );
     }
     heard.forget();
+}
+
+/// The session this tab plays (`sessionStorage`, this tab only), and the one it played when it
+/// unloaded: a reload rejoins it within the server's peer-rejoin grace.
+const PLAYING: &str = "photon.play.playing";
+const REJOIN: &str = "photon.play.rejoin";
+
+fn tab_storage() -> Option<web_sys::Storage> {
+    web_sys::window()?.session_storage().ok().flatten()
 }
 
 /// Record the session on screen (`session id`, `app id`), or that none is.
