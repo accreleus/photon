@@ -20,8 +20,9 @@
 //! - the software keyboard: raised for the focused text field, of the kind it asks for, and
 //!   dismissed when none has focus;
 //! - `photon://` links, the one that starts the app and any that comes later ([`links`]);
-//! - the system's Back: Escape to the screens, and where nothing in the app is left to go back to,
-//!   out of the app, which keeps running ([`activity::leave`]);
+//! - the system's Back: Escape to the screens; one step back in the app where no control used it
+//!   (`photon::view::UnclaimedEscape`); and where nothing in the app is left to go back to, out of
+//!   the app, which keeps running ([`activity::leave`]);
 //! - the display kept on while a stream plays (`FLAG_KEEP_SCREEN_ON`);
 //! - controllers and touch reach the game only once the backend has game input.
 //!
@@ -75,7 +76,7 @@ use photon::model::{AppModel, Lifecycle, Platform};
 use photon::platform::android as platform;
 use photon::screens::{self, Chrome, Focus, Screen, Ui};
 use photon::theme::len;
-use photon::view::{self, GpuiHost, ModelView};
+use photon::view::{self, GpuiHost, ModelView, UnclaimedEscape};
 use quasar_client_core::capability::{DisplayInfo, OsInfo};
 
 /// The bundled faces (`design::tokens::FONT_FILES`), which `theme::load_fonts` reads from files
@@ -258,8 +259,8 @@ struct AndroidView {
     _woken: Task<()>,
     _activation: Subscription,
     _appearance: Subscription,
-    /// Escape (the system's Back) with nothing focused closes a visible palette.
-    _palette_escape: Subscription,
+    /// The system's Back where no control on screen used it: one step back in the app.
+    _unclaimed_escape: Subscription,
     _keys_without_focus: Subscription,
     /// The system's Back where it leaves the app.
     _back: Subscription,
@@ -286,7 +287,10 @@ impl AndroidView {
         cx.set_reduce_motion(platform::reduce_motion());
         cx.set_global(photon::theme::HighContrast(platform::high_contrast()));
         let focus = Focus::new(cx);
-        let palette_escape = view::install_palette_escape(window, cx);
+        // Back has to work with no control focused, as after a tap. This closes the palette too, so
+        // the palette's own fallback is not installed beside it: one press would do both.
+        let unclaimed_escape =
+            view::install_unclaimed_escape(UnclaimedEscape::Everything, window, cx);
         let keys_without_focus = view::install_keys_without_focus(window, cx);
         let back = leave_on_back(cx);
         let appearance = cx.observe_window_appearance(window, |_, _, cx| cx.notify());
@@ -425,7 +429,7 @@ impl AndroidView {
             _woken: woken,
             _activation: activation,
             _appearance: appearance,
-            _palette_escape: palette_escape,
+            _unclaimed_escape: unclaimed_escape,
             _keys_without_focus: keys_without_focus,
             _back: back,
             _links: open_links(link, cx),
