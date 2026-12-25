@@ -22,7 +22,8 @@
 # /play, and the generator passes their version. A new toolchain needs its texts compared again.
 #
 # Texts named *-header.txt are the file header of the source named, without its comment marks; those named
-# *-comment.txt and *-comments.txt are later comments of it.
+# *-comment.txt and *-comments.txt are later comments of it, and ring-0.17.14/source-holders.txt has every
+# copyright line of the file headers of ring that no other section has.
 #
 # scripts/release/embedded_notices.py applies the rows by exact (crate, version) and verifies each
 # file's SHA-256, without network access. A row for a crate or version that an output does not have
@@ -109,7 +110,8 @@ embedded	glib	0.22.10	MIT	vendor/stdext-dc03b4af/LICENSE	f5d516121794c24b7facaa2
 embedded	gpui-d3rs	0.11.2	Bitstream Vera licence	vendor/gpui-d3rs-0.11.2/DejaVu-LICENSE	7a083b136e64d064794c3419751e5c7dd10d2f64c108fe5ba161eae5e5958a93	assets/DejaVuSansMono.ttf, the DejaVu font that src/text/ builds in	https://github.com/pierreaubert/gpui-toolkit@eb292cf5b114b190cd0bd053203d8fa9b44e75c6:crates/gpui-d3rs/assets/DejaVu-LICENSE
 embedded	gilrs	0.11.2	Zlib	vendor/gilrs-0.11.2/SDL_GameControllerDB-LICENSE	97f35b302b361680ec1e891e95d2d52097bb95abff361434916d99dc1305f127	SDL_GameControllerDB/gamecontrollerdb.txt, the controller mappings that src/mapping/ builds in	https://crates.io/crates/gilrs/0.11.2:SDL_GameControllerDB/LICENSE
 embedded	libm	0.2.16	BSD-2-Clause	vendor/libm-0.2.16/exp2.rs-header.txt	16859a4e450104ecaf0d946b857424391238ca229ecb55decc29c2c1892c0633	src/math/exp2.rs and exp2f.rs, from FreeBSD msun	https://crates.io/crates/libm/0.2.16:src/math/exp2.rs, file header
-embedded	libm	0.2.16	SunPro	vendor/libm-0.2.16/pow.rs-header.txt	079ecdaf9d5b0ac407f163d2808ec9d9ecb773e07618c4b2369dc6c794a0c4e2	src/math/pow.rs, exp.rs, k_tan.rs and k_tanf.rs, from FreeBSD msun	https://crates.io/crates/libm/0.2.16:src/math/pow.rs, file header
+embedded	libm	0.2.16	SunPro	vendor/libm-0.2.16/pow.rs-header.txt	079ecdaf9d5b0ac407f163d2808ec9d9ecb773e07618c4b2369dc6c794a0c4e2	src/math/pow.rs and exp.rs, from FreeBSD msun	https://crates.io/crates/libm/0.2.16:src/math/pow.rs, file header
+embedded	libm	0.2.16	Sun	vendor/libm-0.2.16/k_tan.rs-header.txt	48e13f7deb48c1cf668e73e51ed8d850a15d8f73c7d19a6226d1cf6e086943c0	src/math/k_tan.rs and k_tanf.rs, from FreeBSD msun	https://crates.io/crates/libm/0.2.16:src/math/k_tan.rs, file header
 embedded	libm	0.2.16	SunPro	vendor/libm-0.2.16/rem_pio2.rs-header.txt	ea40310615a5a40665e0009d2782c34b6f0362b942610dcc63d270740c94f1f6	src/math/rem_pio2.rs and others, from FreeBSD msun	https://crates.io/crates/libm/0.2.16:src/math/rem_pio2.rs, file header
 embedded	libm	0.2.16	SunSoft	vendor/libm-0.2.16/atan2.rs-header.txt	ae74d9ed5a12a3b2a3b4dadc24e5f5cdd59e20bb80454c78db14177e1f186d03	src/math/atan2.rs and others, from FreeBSD msun	https://crates.io/crates/libm/0.2.16:src/math/atan2.rs, file header
 embedded	libm	0.2.16	MIT	vendor/core-math-70076f6a/cbrt.c-header.txt	ff5aab194cccd7a2757ad9503380841e6092f1b54cecf2ebdedb832f9d8f13dc	src/math/cbrt.rs, from CORE-MATH	https://gitlab.inria.fr/core-math/core-math@70076f6a1ece6495c2537fffdd0e6187b221bdaa:src/binary64/cbrt/cbrt.c, file header
@@ -125,8 +127,8 @@ holder	pathfinder_geometry	0.5.1	MIT or Apache-2.0	-	-	src/rect.rs and others: C
 holder	pathfinder_simd	0.5.6	MIT or Apache-2.0	-	-	src/lib.rs and others: Copyright © 2019 The Pathfinder Project Developers.	https://crates.io/crates/pathfinder_simd/0.5.6:src/lib.rs
 holder	metal	0.33.0	MIT or Apache-2.0	-	-	src/resource.rs and others: Copyright 2016 GFX developers	https://crates.io/crates/metal/0.33.0:src/resource.rs
 holder	rand_pcg	0.10.2	MIT or Apache-2.0	-	-	src/pcg128.rs: Copyright 2017 Paul Dicker.	https://crates.io/crates/rand_pcg/0.10.2:src/pcg128.rs
-holder	sha2	0.11.1	MIT or Apache-2.0	-	-	src/sha256/aarch64_sha2.rs, adapted from library/sha256.c of Mbed TLS (Apache-2.0): Copyright The Mbed TLS Contributors	https://github.com/Mbed-TLS/mbedtls@2ca6c285a0dd3f33982dd57299012dacab1ff206:library/sha256.c
-holder	sha2	0.10.9	MIT or Apache-2.0	-	-	src/sha256/aarch64.rs, adapted from library/sha256.c of Mbed TLS (Apache-2.0): Copyright The Mbed TLS Contributors	https://github.com/Mbed-TLS/mbedtls@2ca6c285a0dd3f33982dd57299012dacab1ff206:library/sha256.c
+holder	sha2	0.11.1	MIT or Apache-2.0	-	-	src/sha256/aarch64_sha2.rs and src/sha512/aarch64_sha3.rs, adapted from library/sha256.c and sha512.c of Mbed TLS (Apache-2.0): Copyright The Mbed TLS Contributors	https://github.com/Mbed-TLS/mbedtls@2ca6c285a0dd3f33982dd57299012dacab1ff206:library/sha256.c
+holder	sha2	0.10.9	MIT or Apache-2.0	-	-	src/sha256/aarch64.rs and src/sha512/aarch64.rs, adapted from library/sha256.c and sha512.c of Mbed TLS (Apache-2.0): Copyright The Mbed TLS Contributors	https://github.com/Mbed-TLS/mbedtls@2ca6c285a0dd3f33982dd57299012dacab1ff206:library/sha256.c
 holder	accesskit	0.25.2	MIT or Apache-2.0	-	-	src/geometry.rs, derived from kurbo: Copyright 2018 The kurbo Authors.	https://crates.io/crates/accesskit/0.25.2:src/geometry.rs
 holder	gimli	0.34.0	MIT or Apache-2.0	-	-	src/constants.rs: Copyright 2016 The rust-dwarf Developers	https://crates.io/crates/gimli/0.34.0:src/constants.rs
 holder	kurbo	0.13.1	MIT or Apache-2.0	-	-	src/lib.rs and others: Copyright 2018 the Kurbo Authors	https://crates.io/crates/kurbo/0.13.1:src/lib.rs
@@ -169,3 +171,52 @@ holder	ashpd	0.13.13	MIT	-	-	src/desktop/usb.rs: Copyright (C) 2024-2025 GNOME F
 holder	num-bigint-dig	0.9.1	MIT or Apache-2.0	-	-	src/lib.rs: Copyright 2018 Stichting Organism	https://crates.io/crates/num-bigint-dig/0.9.1:src/lib.rs
 holder	num-bigint-dig	0.9.1	MIT or Apache-2.0	-	-	src/lib.rs: Copyright 2018 Friedel Ziegelmayer	https://crates.io/crates/num-bigint-dig/0.9.1:src/lib.rs
 holder	simdutf8	0.1.5	MIT or Apache-2.0	-	-	README.md, based on simdjson: Copyright 2018-2019 The simdjson authors	https://github.com/simdjson/simdjson@c6c29c28278aeb29998e89f008908d951bb40c39:LICENSE
+holder	arrayvec	0.7.8	MIT or Apache-2.0	-	-	src/char.rs: Copyright 2012-2016 The Rust Project Developers.	https://crates.io/crates/arrayvec/0.7.8:src/char.rs
+holder	cocoa	0.27.0	MIT or Apache-2.0	-	-	src/appkit.rs and others: Copyright 2013 The Servo Project Developers.	https://crates.io/crates/cocoa/0.27.0:src/appkit.rs
+holder	cocoa	0.27.0	MIT or Apache-2.0	-	-	src/quartzcore.rs: Copyright 2018 The Servo Project Developers.	https://crates.io/crates/cocoa/0.27.0:src/quartzcore.rs
+holder	cocoa-foundation	0.2.1	MIT or Apache-2.0	-	-	src/base.rs and others: Copyright 2013 The Servo Project Developers.	https://crates.io/crates/cocoa-foundation/0.2.1:src/base.rs
+holder	core-foundation	0.10.1	MIT or Apache-2.0	-	-	src/array.rs and others: Copyright 2013 The Servo Project Developers.	https://crates.io/crates/core-foundation/0.10.1:src/array.rs
+holder	core-foundation	0.10.1	MIT or Apache-2.0	-	-	src/error.rs: Copyright 2016 The Servo Project Developers.	https://crates.io/crates/core-foundation/0.10.1:src/error.rs
+holder	core-foundation	0.10.1	MIT or Apache-2.0	-	-	src/characterset.rs: Copyright 2019 The Servo Project Developers.	https://crates.io/crates/core-foundation/0.10.1:src/characterset.rs
+holder	core-foundation-sys	0.8.7	MIT or Apache-2.0	-	-	src/array.rs and others: Copyright 2013-2015 The Servo Project Developers.	https://crates.io/crates/core-foundation-sys/0.8.7:src/array.rs
+holder	core-foundation-sys	0.8.7	MIT or Apache-2.0	-	-	src/attributed_string.rs: Copyright 2013 The Servo Project Developers.	https://crates.io/crates/core-foundation-sys/0.8.7:src/attributed_string.rs
+holder	core-foundation-sys	0.8.7	MIT or Apache-2.0	-	-	src/error.rs: Copyright 2016 The Servo Project Developers.	https://crates.io/crates/core-foundation-sys/0.8.7:src/error.rs
+holder	core-foundation-sys	0.8.7	MIT or Apache-2.0	-	-	src/characterset.rs: Copyright 2019 The Servo Project Developers.	https://crates.io/crates/core-foundation-sys/0.8.7:src/characterset.rs
+holder	core-foundation-sys	0.8.7	MIT or Apache-2.0	-	-	src/bag.rs and others: Copyright 2023 The Servo Project Developers.	https://crates.io/crates/core-foundation-sys/0.8.7:src/bag.rs
+holder	core-graphics	0.25.0	MIT or Apache-2.0	-	-	src/base.rs and others: Copyright 2013 The Servo Project Developers.	https://crates.io/crates/core-graphics/0.25.0:src/base.rs
+holder	core-graphics	0.25.0	MIT or Apache-2.0	-	-	src/color_space.rs and others: Copyright 2015 The Servo Project Developers.	https://crates.io/crates/core-graphics/0.25.0:src/color_space.rs
+holder	core-graphics	0.25.0	MIT or Apache-2.0	-	-	src/path.rs: Copyright 2017 The Servo Project Developers.	https://crates.io/crates/core-graphics/0.25.0:src/path.rs
+holder	core-graphics	0.25.0	MIT or Apache-2.0	-	-	src/window.rs: Copyright 2018 The Servo Project Developers.	https://crates.io/crates/core-graphics/0.25.0:src/window.rs
+holder	core-graphics-types	0.2.0	MIT or Apache-2.0	-	-	src/base.rs and others: Copyright 2013 The Servo Project Developers.	https://crates.io/crates/core-graphics-types/0.2.0:src/base.rs
+holder	core-text	22.0.0	MIT or Apache-2.0	-	-	src/font.rs and others: Copyright 2013 The Servo Project Developers.	https://crates.io/crates/core-text/22.0.0:src/font.rs
+holder	errno	0.3.15	MIT or Apache-2.0	-	-	src/unix.rs: Copyright 2015 The Rust Project Developers.	https://crates.io/crates/errno/0.3.15:src/unix.rs
+holder	euclid	0.22.14	MIT or Apache-2.0	-	-	src/angle.rs and others: Copyright 2013 The Servo Project Developers.	https://crates.io/crates/euclid/0.22.14:src/angle.rs
+holder	euclid	0.22.14	MIT or Apache-2.0	-	-	src/length.rs and others: Copyright 2014 The Servo Project Developers.	https://crates.io/crates/euclid/0.22.14:src/length.rs
+holder	euclid	0.22.14	MIT or Apache-2.0	-	-	src/homogen.rs and others: Copyright 2018 The Servo Project Developers.	https://crates.io/crates/euclid/0.22.14:src/homogen.rs
+holder	flate2	1.1.11	MIT or Apache-2.0	-	-	src/bufreader.rs: Copyright 2013 The Rust Project Developers.	https://crates.io/crates/flate2/1.1.11:src/bufreader.rs
+holder	fontdue	0.9.5	MIT or Apache-2.0	-	-	src/hash.rs: Copyright 2015 The Rust Project Developers.	https://crates.io/crates/fontdue/0.9.5:src/hash.rs
+holder	scoped-tls	1.0.1	MIT or Apache-2.0	-	-	src/lib.rs: Copyright 2014-2015 The Rust Project Developers.	https://crates.io/crates/scoped-tls/1.0.1:src/lib.rs
+holder	unicode-bidi	0.3.18	MIT or Apache-2.0	-	-	src/char_data/mod.rs and others: Copyright 2015 The Servo Project Developers.	https://crates.io/crates/unicode-bidi/0.3.18:src/char_data/mod.rs
+holder	unicode-bidi	0.3.18	MIT or Apache-2.0	-	-	src/format_chars.rs and others: Copyright 2017 The Servo Project Developers.	https://crates.io/crates/unicode-bidi/0.3.18:src/format_chars.rs
+holder	unicode-script	0.5.9	MIT or Apache-2.0	-	-	src/tables.rs: Copyright 2012-2018 The Rust Project Developers.	https://crates.io/crates/unicode-script/0.5.9:src/tables.rs
+holder	icu_provider	2.4.0	MIT or Apache-2.0	-	-	src/marker.rs, adapted from rustc-hash: Copyright 2015 The Rust Project Developers.	https://crates.io/crates/icu_provider/2.4.0:src/marker.rs
+embedded	uuid	1.29.2	MIT	vendor/uuid-1.29.2/rng.rs-comment.txt	42fa16951ce7f24b5a467a40e5b449a1d41e662f97ca779864f053f39e097737	src/rng.rs, the module webcrypto, from getrandom	https://crates.io/crates/uuid/1.29.2:src/rng.rs, the comment in webcrypto
+holder	bumpalo	3.20.4	MIT or Apache-2.0	-	-	src/alloc.rs and others: Copyright 2015 The Rust Project Developers.	https://crates.io/crates/bumpalo/3.20.4:src/alloc.rs
+holder	bumpalo	3.20.4	MIT or Apache-2.0	-	-	src/collections/string.rs and others: Copyright 2014 The Rust Project Developers.	https://crates.io/crates/bumpalo/3.20.4:src/collections/string.rs
+holder	bumpalo	3.20.4	MIT or Apache-2.0	-	-	src/collections/str/mod.rs: Copyright 2012-2014 The Rust Project Developers.	https://crates.io/crates/bumpalo/3.20.4:src/collections/str/mod.rs
+holder	bumpalo	3.20.4	MIT or Apache-2.0	-	-	src/collections/str/lossy.rs: Copyright 2012-2017 The Rust Project Developers.	https://crates.io/crates/bumpalo/3.20.4:src/collections/str/lossy.rs
+holder	bumpalo	3.20.4	MIT or Apache-2.0	-	-	src/collections/mod.rs: Copyright 2018 The Rust Project Developers.	https://crates.io/crates/bumpalo/3.20.4:src/collections/mod.rs
+holder	chrono	0.4.45	MIT or Apache-2.0	-	-	src/time_delta.rs and others: Copyright 2012-2014 The Rust Project Developers.	https://crates.io/crates/chrono/0.4.45:src/time_delta.rs
+holder	socket2	0.6.5	MIT or Apache-2.0	-	-	src/lib.rs and others: Copyright 2015 The Rust Project Developers.	https://crates.io/crates/socket2/0.6.5:src/lib.rs
+holder	tempfile	3.27.0	MIT or Apache-2.0	-	-	src/dir/mod.rs: Copyright 2015 The Rust Project Developers.	https://crates.io/crates/tempfile/3.27.0:src/dir/mod.rs
+embedded	ring	0.17.14	ISC and Apache-2.0	vendor/ring-0.17.14/source-holders.txt	6e53932826aef1cbc074acf41f69b845dc5c55e4920774164cf7f610af10d87f	file headers in crypto/, include/ and src/, each copyright line that no other section has; the licence texts are above, under ring	https://crates.io/crates/ring/0.17.14:crypto/, include/ and src/, file headers
+embedded	rust-std	1.100.0	MIT AND Apache-2.0 WITH LLVM-exception	vendor/rust-1.100.0/compiler-builtins-LICENSE.txt	ab6eec6caf0fa5775e411c7a8bc6a45c4ef2956b0980b157ab74fc5cd62a928b	compiler_builtins, with parts derived from LLVM's compiler-rt	https://github.com/rust-lang/rust@0ef1bc386059596dada8fb65b50425aab2ea637a:library/compiler-builtins/LICENSE.txt
+holder	rust-std	1.100.0	MIT or Apache-2.0	-	-	library/core/src/slice/memchr.rs, from rust-memchr: Copyright 2015 Andrew Gallant, bluss and Nicolas Koch	https://github.com/rust-lang/rust@0ef1bc386059596dada8fb65b50425aab2ea637a:library/core/src/slice/memchr.rs
+holder	rustls-webpki	0.103.17	ISC	-	-	src/time.rs: Copyright 2015-2016 Brian Smith.	https://crates.io/crates/rustls-webpki/0.103.17:src/time.rs
+holder	rustls-webpki	0.103.17	ISC	-	-	src/subject_name/dns_name.rs and others: Copyright 2015-2020 Brian Smith.	https://crates.io/crates/rustls-webpki/0.103.17:src/subject_name/dns_name.rs
+holder	rustls-webpki	0.103.17	ISC	-	-	src/end_entity.rs: Copyright 2015-2021 Brian Smith.	https://crates.io/crates/rustls-webpki/0.103.17:src/end_entity.rs
+holder	untrusted	0.9.0	ISC	-	-	src/input.rs and others: Copyright 2015-2021 Brian Smith.	https://crates.io/crates/untrusted/0.9.0:src/input.rs
+holder	lock_api	0.4.14	MIT or Apache-2.0	-	-	src/rwlock.rs: Copyright 2016 Amanieu d'Antras	https://crates.io/crates/lock_api/0.4.14:src/rwlock.rs
+holder	pulldown-cmark	0.13.6	MIT	-	-	src/parse.rs: Copyright 2017 Google Inc. All rights reserved.	https://crates.io/crates/pulldown-cmark/0.13.6:src/parse.rs
+holder	harfrust	0.5.2	Unicode-3.0	-	-	src/hb/unicode_emoji_table.rs, data of Unicode: © 2025 Unicode®, Inc.	https://crates.io/crates/harfrust/0.5.2:src/hb/unicode_emoji_table.rs
+holder	harfrust	0.12.0	Unicode-3.0	-	-	src/hb/unicode_emoji_table.rs, data of Unicode: © 2025 Unicode®, Inc.	https://crates.io/crates/harfrust/0.12.0:src/hb/unicode_emoji_table.rs

@@ -226,6 +226,20 @@ class EmbeddedNoticesTest(unittest.TestCase):
         self.assertTrue(errors)
         self.assertIn("gpui-ui-kit 0.12.0", errors[0])
 
+    def test_the_error_names_the_row_and_the_source_file(self) -> None:
+        crates = ["uuid 9.0.0", "libm 9.0.0", "sotf-gpui-toolkit-gpui-windows 1.0.0"]
+        zed = (LICENSES / "vendor/zed-1.25.2/LICENSE-APACHE").read_text(encoding="utf-8")
+        doc = document(section("Apache License 2.0 (Apache-2.0)", crates, zed))
+        found = mod.find_missing(doc, rows=self.rows)
+        errors = {c.split()[0]: [e for e in found if e.startswith(c)][0] for c in crates}
+        lines = TSV.read_text(encoding="utf-8").splitlines()
+        for crate, old, file in (("uuid", "1.29.2", "src/lib.rs"), ("libm", "0.2.16", "src/math/exp2.rs")):
+            lineno = int(re.search(r"Line (\d+) of embedded-notices.tsv", errors[crate])[1])
+            self.assertIn(f"\t{crate}\t{old}\t", lines[lineno - 1])
+            for part in (f"{crate} {old}: {file}", f"in {crate} 9.0.0", "https://"):
+                self.assertIn(part, errors[crate])
+        self.assertIn("No row has it", errors["sotf-gpui-toolkit-gpui-windows"])
+
     def test_unknown_gpui_crate_under_bare_apache_fails(self) -> None:
         for crate in (f"sotf-gpui-new 0.1.0 {FORK}", "gpui-new 0.1.0", f"other 0.1.0 {FORK}"):
             with self.subTest(crate=crate):
