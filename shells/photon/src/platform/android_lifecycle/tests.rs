@@ -259,7 +259,7 @@ impl WorkerPlayer for Player {
 }
 
 enum Work {
-    Act(PlayerAction),
+    Act(Box<PlayerAction>),
     Job(WorkerJob),
 }
 
@@ -344,7 +344,9 @@ impl Runtime for TestRuntime {
         if matches!(action, PlayerAction::RejoinTo(_)) {
             self.rejoins.set(self.rejoins.get() + 1);
         }
-        self.work.borrow_mut().push_back(Work::Act(action));
+        self.work
+            .borrow_mut()
+            .push_back(Work::Act(Box::new(action)));
     }
     fn with_player(&self, job: WorkerJob) {
         self.work.borrow_mut().push_back(Work::Job(job));
