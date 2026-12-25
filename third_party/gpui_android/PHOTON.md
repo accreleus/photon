@@ -252,7 +252,9 @@ Type-checked, and their rules tested on a host; no Android has run them yet.
 39. **The system's bars** (`src/android/jni.rs`: `set_system_bars`;
    `android/src/main/java/dev/gpui/mobile/GpuiActivity.java`: `gpuiSetSystemBars`): dark or light
    icons, and hidden, with the swipes that begin at the window's edges kept for the app. On the UI thread,
-   unlike `set_system_chrome`, which calls views from GPUI's and is best not used beside it.
+   unlike `set_system_chrome`, which calls views from GPUI's and is best not used beside it. The activity
+   keeps what was asked for, and asks again when it resumes and when its window gets the focus back:
+   another window may have changed the bars.
 40. **Another "Display size"** (`src/android/window.rs`: `set_scale_factor`; `src/android/jni.rs`:
    `apply_init_window`, `apply_config_changed`; `src/event_stages.rs`: `Scale`, tested on any host). The
    scale was read when the window opened and never again, and touches and the mouse kept a copy of their
