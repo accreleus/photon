@@ -101,6 +101,26 @@ refuses "another archive" "do not pin the same sources" "add_after '$tag' '     
         url: https://example.invalid/more.tar.xz
         sha256: $(printf 'a%.0s' {1..64})'"
 refuses "a module from another file" "a module from another file" "add_after 'modules:' '  - more.yml'"
+refuses "a module from another file inside a module" 'has "modules:", which is not allowed here' \
+    "add_after '  - name: gst-plugins-bad' '    modules:
+      - more.yml'"
+refuses "commands of another kind" 'has "cleanup-commands:", which is not allowed here' \
+    "add_after '  - name: gst-plugins-bad' '    cleanup-commands:
+      - sed -i s/a/b/ gst/gst.c'"
+refuses "a command that changes the sources" "module gst-plugin-rtp has a command that is not known" \
+    "add_after '    build-commands:' '      - sed -i s/a/b/ net/rtp/src/lib.rs'"
+refuses "the same after a known command" "module gst-plugin-rtp has a command that is not known" \
+    "add_after 'cargo build --release --locked -p' '        && sed -i s/a/b/ net/rtp/src/lib.rs'"
+refuses "the same in a list that is not indented" "module gstreamer has a command that is not known" \
+    "sed 's/^    post-install:/    post-install:|    - sed -i s,a,b, gst.c/' $MANIFEST | tr '|' '\n' >new; mv new $MANIFEST"
+refuses "an install over the sources" "has a command that is not known" \
+    "add_after '    build-commands:' '      - install -Dm644 a.rs /app/../run/build/gst-plugin-rtp/net/rtp/src/lib.rs'"
+refuses "meson downloads" "lets meson use other sources" \
+    "sed 's/--wrap-mode=nodownload/--wrap-mode=default/' $MANIFEST >new; mv new $MANIFEST"
+refuses "meson downloads by a second option" "lets meson use other sources" \
+    "add_after '      - -Dwebrtc=enabled' '      - -Dwrap_mode=forcefallback'"
+refuses "a meson module that says nothing on downloads" "module gstreamer has no --wrap-mode=nodownload" \
+    "drop $MANIFEST '--wrap-mode=nodownload'"
 refuses "GPL code" "turns GPL code on" "add_after '      - -Dwebrtc=enabled' '      - -Dgpl=enabled'"
 refuses "GPL code when it is there" "turns GPL code on" "add_after '      - -Dwebrtc=enabled' '      - -Dgpl=auto'"
 refuses "GPL code in a subproject" "turns GPL code on" \
@@ -116,6 +136,8 @@ refuses "a notice without its file" "no notice of libnice/agent/pseudotcp.c" "dr
 refuses "a notice without its holder" "(Takuya OOURA)" "drop $NOTICES 'Takuya OOURA'"
 refuses "a licence that a notice points to" "lacks: The licence that the KISS FFT files name" \
     "drop $NOTICES 'The licence that the KISS FFT'"
+refuses "copied code without its notice" "no notice of gst-plugins-bad/sys/va/gstvajpegdec.c" \
+    "drop $NOTICES sys/va/gstvajpegdec.c"
 refuses "notices for another version" "is not made from libnice 0.1.25 as pinned" \
     "sed 's/0\.1\.24/0.1.25/g' $TABLE >new; mv new $TABLE"
 
@@ -133,12 +155,20 @@ refuses "the same in the other form of path" "gimli 0.99.0 in its Rust standard 
     "printf '/rust/deps/gimli-0.99.0/src/lib.rs' >>$PLUGIN"
 refuses "a plugin that names no crate in the standard library" "no crate inside its standard library" \
     "tr '\\0' '\\n' <$PLUGIN | grep -v 'gimli\|memchr' >new; mv new $PLUGIN"
+refuses "a crate in a form of path that is not known" "does not know: /rustc/x/vendor/gimli-0.34.0/src/lib.rs" \
+    "printf '/rustc/x/vendor/gimli-0.34.0/src/lib.rs' >>$PLUGIN"
+refuses "the same for a crate from git" "does not know: git/checkouts/evil-1/abc1234/src/lib.rs" \
+    "printf 'git/checkouts/evil-1/abc1234/src/lib.rs' >>$PLUGIN"
+refuses "a plugin that names no crate from git" "names no crate from git" \
+    "tr '\\0' '\\n' <$PLUGIN | grep -v git/checkouts >new; mv new $PLUGIN"
 refuses "a crate that is not listed" "the library has evil 0.1.0, which the list lacks" \
     "printf 'registry/src/i/evil-0.1.0/src/lib.rs' >>$PLUGIN"
 refuses "a crate from git that is not listed" "the library has glib-sys, which the list lacks" \
     "printf 'git/checkouts/gtk-rs-core-1/abc1234/glib/sys/src/lib.rs' >>$PLUGIN"
 refuses "notices without the standard library" "and the list is for none" \
     "grep -v '^Rust standard library' $PLUGIN_NOTICES >new; mv new $PLUGIN_NOTICES"
+refuses "notices with a part of the standard library's" "does not have the whole of RUST-STD-NOTICES.txt" \
+    "drop $PLUGIN_NOTICES 'Alex Crichton, as the'"
 refuses "notices without a crate of the standard library" "gimli 0.34.0 in its Rust standard library" \
     "drop $PLUGIN_NOTICES 'the crate gimli'"
 

@@ -11,7 +11,9 @@
 #
 # 1. Every source in docs/licenses/gstreamer-linux-runtime.tsv is in the Flatpak manifest with the
 #    same URL and SHA-256 (or git tag and commit), and every one the manifest has is in the table. A
-#    patch, or a source without its pin, is refused, and so is turning GPL code on.
+#    patch, or a source without its pin, is refused, and so is turning GPL code on. So is, in a module of
+#    those sources, a command that is not one of the known ones, which only build and install, and a
+#    module inside another. Meson downloads nothing.
 # 2. The notices that stand only in source files are there, for these versions, with every holder.
 # 3. The build holds exactly the libraries, plugins and programs below, links included: one more would
 #    ship without a record, one fewer would leave a codec or a sound path out.
@@ -91,6 +93,63 @@ while IFS=$'\t' read -r _ what; do
     fail "$(basename "$MANIFEST"): $what"
 done < <(grep '^ERROR' <<<"$sources")
 pinned="$(grep -v '^ERROR' <<<"$sources" | sort)"
+
+# The sources stay as they are: every command of every module but Photon's own, as "COMMAND <module>
+# <command on one line>", or "ERROR <what>". A module has only the keys that this knows how to read.
+commands="$(awk '
+    function bad(what) { print "ERROR\t" what ", line " NR }
+    function done() { if (command != "" && module != "photon") print "COMMAND\t" module "\t" command; command = "" }
+    function finish() {
+        done()
+        if (module != "" && meson && !nodownload) print "ERROR\tmodule " module " has no --wrap-mode=nodownload"
+        meson = nodownload = 0; key = ""
+    }
+    /^ *(#|$)/ { next }
+    { match($0, /^ */); indent = RLENGTH; text = substr($0, indent + 1) }
+    /^modules:/ { modules = 1; next }
+    !modules { next }
+    indent < 2 { bad("something after the modules"); next }
+    indent == 2 { finish(); module = $3; count++; next }
+    indent == 4 && $1 != "-" {
+        done(); key = $1; inline = NF > 1
+        if (key !~ /^(name|buildsystem|builddir|config-opts|post-install|build-options|build-commands|sources):$/)
+            bad("module " module " has \"" key "\", which is not allowed here")
+        if (key == "buildsystem:") {
+            meson = $2 == "meson"
+            if ($2 != "meson" && $2 != "simple") bad("module " module " has the build system " $2)
+        }
+        if (key ~ /^(config-opts|post-install|build-commands):$/ && inline) bad("a list that this check cannot read")
+        next
+    }
+    key == "config-opts:" && text == "- --wrap-mode=nodownload" { nodownload = 1; next }
+    key == "post-install:" || key == "build-commands:" {
+        if ($1 == "-") { done(); command = substr(text, 3) } else command = command " " text
+    }
+    END { finish(); if (!count) print "ERROR\tno modules found" }
+' "$MANIFEST")"
+# The commands that a module of recorded sources may have. An `install` has one source and writes to /app.
+# shellcheck disable=SC2016 # `$` is flatpak-builder's to expand
+INSTALL='^install -Dm(644|755) ("\$FLATPAK_BUILDER_BUILDDIR/[A-Za-z0-9./_-]+"|[A-Za-z0-9./_-]+) /app/[A-Za-z0-9./_-]+$'
+# shellcheck disable=SC2016
+allowed_command() {
+    case "$1" in
+        "find /app/bin -name 'gst-*' ! -name gst-inspect-1.0 -delete") return 0 ;;
+        'for text in COPYING COPYING.LGPL COPYING.MPL; do install -Dm644 "$FLATPAK_BUILDER_BUILDDIR/$text" "/app/share/licenses/com.accreleus.Photon/gstreamer/libnice-$text" || exit 1; done') return 0 ;;
+        "cargo build --release --locked -p gst-plugin-rtp --lib") return 0 ;;
+    esac
+    [[ "$1" =~ $INSTALL && "$1" != *..* ]]
+}
+while IFS=$'\t' read -r kind module command; do
+    if [[ "$kind" == ERROR ]]; then
+        fail "$(basename "$MANIFEST"): $module"
+    elif [[ "$kind" == COMMAND ]] && ! allowed_command "$command"; then
+        fail "$(basename "$MANIFEST"): module $module has a command that is not known to leave its sources alone: $command"
+    fi
+done <<<"$commands"
+# Anything else than `nodownload`, wherever it is set, lets meson fetch or choose sources that are not recorded.
+if options="$(grep -nE '^[^#]*(wrap[-_]mode|force[-_]fallback)' "$MANIFEST" | grep -vE '^[0-9]+: +- --wrap-mode=nodownload$')"; then
+    fail "$(basename "$MANIFEST") lets meson use other sources: $options"
+fi
 # Off by default; it lets in plugins that need a GPL library.
 if options="$(grep -nE '^[^#]*-D([a-z-]+:)?gpl=' "$MANIFEST" | grep -v 'gpl=disabled')"; then
     fail "$(basename "$MANIFEST") turns GPL code on: $options"
@@ -150,6 +209,7 @@ else
 gstreamer/gst/gsturi.c|The Regents of the University of California
 gstreamer/gst/gstcpuid.c|L. E. Segovia
 gstreamer/gst/gstcpuid.c|Johan Mabille
+gst-plugins-base/ext/opus/gstopuscommon.c|Xiph.Org Foundation
 gst-plugins-base/gst-libs/gst/audio/dbesi0.c|Takuya OOURA
 gst-plugins-base/gst-libs/gst/fft/kiss_fft_f32.c|Mark Borgerding
 gst-plugins-base/gst-libs/gst/fft/kiss_fftr_s16.c|Mark Borgerding
@@ -169,6 +229,7 @@ gst-plugins-bad/gst-libs/gst/codecparsers/vp9utils.c|The WebM project authors
 gst-plugins-bad/gst-libs/gst/codecs/gsth264decoder.c|The Chromium Authors
 gst-plugins-bad/gst-libs/gst/codecs/gstvp9decoder.c|The Chromium Authors
 gst-plugins-bad/gst-libs/gst/codecs/gstvp9statefulparser.c|The WebM project authors
+gst-plugins-bad/sys/va/gstvajpegdec.c|Copyright (c) 2017 Intel Corporation
 libnice/agent/pseudotcp.c|Google Inc.
 libnice/stun/stuncrc32.c|Gary S. Brown
 HOLDERS
