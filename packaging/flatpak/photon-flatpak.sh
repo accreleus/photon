@@ -9,6 +9,7 @@
 #   photon-flatpak.sh runtime          prove the sandbox loads only the bundled GStreamer and libnice
 #   photon-flatpak.sh size             the build's installed size, with and without the bundled media
 #   photon-flatpak.sh notices          gather the licence notices the build ships (needs cargo-about)
+#   photon-flatpak.sh rust             which Rust compiles the build (its `rustc -vV`)
 #   photon-flatpak.sh sources DIR      download the bundled media's source, checked against its pins
 #
 # State, build tree, repo and bundle live outside the repository, under
@@ -24,7 +25,7 @@ DIR=${PHOTON_FLATPAK_DIR:-$HOME/.cache/photon-flatpak}
 REMOTE=photon-local
 
 usage() {
-  sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
@@ -169,16 +170,25 @@ bundle() {
   ls -l "$DIR/bundle/photon.flatpak"
 }
 
+# The compiler that the manifest's modules find on their PATH: the SDK's rust-stable extension, which moves
+# with Flathub and is not the toolchain that the other builds pin. Its standard library is in the build.
+rust() {
+  local branch
+  branch=$(sed -n 's/^runtime-version: "\(.*\)"$/\1/p' "$MANIFEST")
+  [[ -n "$branch" ]] || { echo "photon-flatpak: no runtime-version in $MANIFEST" >&2; exit 1; }
+  flatpak run --user --command=/usr/lib/sdk/rust-stable/bin/rustc "org.freedesktop.Sdk//$branch" -vV
+}
+
 # The notices the Flatpak must carry beside the binary: the Rust crates' (cargo-about, which needs
 # the network and the host's cargo, so it runs here rather than inside the build) and the bundled
-# fonts' OFL texts. The manifest installs whatever is in packaging/flatpak/generated/.
+# fonts' OFL texts. They ask the SDK for its Rust, so it has to be installed. The manifest installs whatever is in packaging/flatpak/generated/.
 notices() {
   local out="$HERE/generated"
   local root
   root=$(cd "$HERE/../.." && pwd)
   rm -rf "$out"
   mkdir -p "$out"
-  bash "$root/scripts/release/third-party-notices.sh" "$out/THIRD-PARTY-NOTICES.txt"
+  bash "$root/scripts/release/third-party-notices.sh" --flatpak "$out/THIRD-PARTY-NOTICES.txt"
   cp "$root"/docs/licenses/fonts.md "$root"/docs/licenses/*-OFL.txt "$out/"
   # The bundled GStreamer and libnice: the record, and the notices of the crates in the Rust plugin,
   # from the source archive the manifest builds.
@@ -231,6 +241,7 @@ sources() {
 case "${1:-}" in
   build) build ;;
   notices) notices ;;
+  rust) rust ;;
   sources) [[ -n "${2:-}" ]] || usage 2; sources "$2" ;;
   install) install_app ;;
   run) shift; run_app "$@" ;;

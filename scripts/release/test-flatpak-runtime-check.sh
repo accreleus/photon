@@ -11,15 +11,18 @@ fail() { echo "ERROR: $*" >&2; [[ ! -s "$tmp/out" ]] || sed 's/^/    | /' "$tmp/
 MANIFEST=packaging/flatpak/com.accreleus.Photon.yml
 TABLE=docs/licenses/gstreamer-linux-runtime.tsv
 NOTICES=packaging/licenses/gstreamer-linux/SOURCE-NOTICES.txt
-RUST_NOTICES=packaging/licenses/gstreamer-linux/RUST-STD-NOTICES.txt
+RECORD=packaging/licenses/embedded-notices.tsv
+APP=files/bin/photon
 CHECK=scripts/release/check-flatpak-runtime.sh
 LICENCES=files/share/licenses/com.accreleus.Photon
 PLUGIN=files/lib/gstreamer-1.0/libgstrsrtp.so
+APP_NOTICES=$LICENCES/THIRD-PARTY-NOTICES.txt
 PLUGIN_NOTICES=$LICENCES/THIRD-PARTY-NOTICES-gst-plugin-rtp.txt
 
 mkdir "$tmp/good"
-(cd "$REPO_ROOT" && tar -cf - "$MANIFEST" "$TABLE" "$NOTICES" "$RUST_NOTICES" "$CHECK" \
-    scripts/release/gstreamer_linux_notices.py) | tar -xf - -C "$tmp/good"
+(cd "$REPO_ROOT" && tar -cf - "$MANIFEST" "$TABLE" "$NOTICES" "$RECORD" "$CHECK" scripts/release/rust_std.py \
+    scripts/release/embedded_notices.py scripts/release/gstreamer_linux_notices.py) | tar -xf - -C "$tmp/good"
+ln -s "$REPO_ROOT/packaging/licenses/vendor" "$tmp/good/packaging/licenses/vendor"
 (
     cd "$tmp/good"
     bash "$CHECK" --expected | while read -r file; do
@@ -27,14 +30,23 @@ mkdir "$tmp/good"
         echo stand-in >"files/$file"
     done
     cp "$NOTICES" "$LICENCES/gstreamer/SOURCE-NOTICES.txt"
-    # What the strings of the Rust plugin name, and a list that has it.
-    commit="$(sed -n 's/^Rust standard library: .*(commit \(.*\))$/\1/p' "$RUST_NOTICES")"
+    # What the strings of the app and the Rust plugin name, and lists that have it.
+    commit="$(sed -n 's|^embedded\trust-std\t1\.100\.1\t.*rust-lang/rust@\([0-9a-f]*\):LICENSE-MIT$|\1|p' "$RECORD")"
     printf '%s\0' "/rustc/$commit/library/core/src/fmt/mod.rs" "/rust/deps/memchr-2.8.3/src/lib.rs" \
-        "/cargo/registry/25cdd57fae9f0462/gimli-0.34.0/src/read/line.rs" \
+        "/cargo/registry/25cdd57fae9f0462/gimli-0.34.0/src/read/line.rs" >"$APP"
+    printf '%s\0' \
         "/tmp/cargo/registry/src/index.crates.io-1/tokio-1.2.3/src/lib.rs" \
-        "/tmp/cargo/git/checkouts/gstreamer-rs-1/abc1234/gstreamer/sys/src/lib.rs" >"$PLUGIN"
-    { printf '%s\n' "  - tokio 1.2.3 <https://example.invalid>" "  - gstreamer-sys 0.25.4"; cat "$RUST_NOTICES"; } \
-        >"$PLUGIN_NOTICES"
+        "/tmp/cargo/git/checkouts/gstreamer-rs-1/abc1234/gstreamer/sys/src/lib.rs" | cat "$APP" - >"$PLUGIN"
+    listed() { # <notices file> <crate>...
+        { printf 'release: 1.100.1\ncommit-hash: %s\n' "$commit" | python3 scripts/release/rust_std.py named
+            printf '\n%s\nMIT License (MIT)\n\nUsed by:\n' "$(printf '=%.0s' {1..80})"
+            printf '  - %s\n' "${@:2}"
+            printf '\nCopyright (c) 2026 Someone\n'; } >"$1"
+        python3 scripts/release/embedded_notices.py --apply "$RECORD" --also rust-std=1.100.1 \
+            --root "${2% *}" "$1"
+    }
+    listed "$APP_NOTICES" "photon 1.2.3"
+    listed "$PLUGIN_NOTICES" "gst-plugin-rtp 0.15.4" "tokio 1.2.3 <https://example.invalid>" "gstreamer-sys 0.25.4"
     # Debug symbols are a separate extension, and not looked at.
     mkdir -p files/lib/debug/bin && echo stand-in >files/lib/debug/bin/photon.debug
 )
@@ -141,11 +153,20 @@ refuses "copied code without its notice" "no notice of gst-plugins-bad/sys/va/gs
 refuses "notices for another version" "is not made from libnice 0.1.25 as pinned" \
     "sed 's/0\.1\.24/0.1.25/g' $TABLE >new; mv new $TABLE"
 
-# The Rust plugin and its notices.
+# The app and the notices of its standard library.
 other="$(printf 'b%.0s' {1..40})"
-refuses "a plugin built by another compiler" "standard library of Rust commit $other, and the list is for" \
+refuses "an app built by another compiler" "standard library of Rust commit $other, and the notices are for" \
+    "printf '/rustc/$other/library/std/src/lib.rs /rust/deps/gimli-0.34.0/' >$APP"
+refuses "an app that names no crate in the standard library" "no crate inside its standard library" \
+    "tr '\\0' '\\n' <$APP | grep -v 'gimli\|memchr' >new; mv new $APP"
+refuses "app notices without the standard library" "the app's notices are not for the Rust standard library" \
+    "drop $APP_NOTICES rust-std"
+refuses "no app notices" "missing licence text or record: THIRD-PARTY-NOTICES.txt" "rm $APP_NOTICES"
+
+# The Rust plugin and its notices.
+refuses "a plugin built by another compiler" "standard library of Rust commit $other, and the notices are for" \
     "printf '/rustc/$other/library/std/src/lib.rs registry/src/i/tokio-1.2.3/' >$PLUGIN"
-refuses "a plugin with the code of two compilers" "$other, and the list is for" \
+refuses "a plugin with the code of two compilers" "$other, and the notices are for" \
     "printf '/rustc/$other/library/std/src/lib.rs' >>$PLUGIN"
 refuses "a plugin that names no compiler" "names no Rust compiler" "printf 'registry/src/i/tokio-1.2.3/' >$PLUGIN"
 refuses "a plugin that names no crate" "names no crate" "tr -d '\\0' <$PLUGIN | sed 's|registry/src|x|' >new; mv new $PLUGIN"
@@ -165,10 +186,10 @@ refuses "a crate that is not listed" "the library has evil 0.1.0, which the list
     "printf 'registry/src/i/evil-0.1.0/src/lib.rs' >>$PLUGIN"
 refuses "a crate from git that is not listed" "the library has glib-sys, which the list lacks" \
     "printf 'git/checkouts/gtk-rs-core-1/abc1234/glib/sys/src/lib.rs' >>$PLUGIN"
-refuses "notices without the standard library" "and the list is for none" \
+refuses "notices without the standard library" "and the notices are for none" \
     "grep -v '^Rust standard library' $PLUGIN_NOTICES >new; mv new $PLUGIN_NOTICES"
-refuses "notices with a part of the standard library's" "does not have the whole of RUST-STD-NOTICES.txt" \
-    "drop $PLUGIN_NOTICES 'Alex Crichton, as the'"
+refuses "notices with a part of the standard library's" "not there in full: library/backtrace/" \
+    "drop $PLUGIN_NOTICES 'Copyright (c) 2014 Alex Crichton'"
 refuses "notices without a crate of the standard library" "gimli 0.34.0 in its Rust standard library" \
     "drop $PLUGIN_NOTICES 'the crate gimli'"
 

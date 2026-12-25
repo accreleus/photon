@@ -100,7 +100,8 @@ jobs:
         run: |
           set -euo pipefail
           cargo install cargo-about --locked --features cli --version "$CARGO_ABOUT_VERSION"
-          bash packaging/flatpak/photon-flatpak.sh notices
+          # It asks the SDK for its Rust, in a sandbox: as below, with a session bus.
+          dbus-run-session -- bash packaging/flatpak/photon-flatpak.sh notices
       - name: Build the Flatpak
         run: |
           set -euo pipefail

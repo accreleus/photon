@@ -17,8 +17,9 @@
 # 2. The notices that stand only in source files are there, for these versions, with every holder.
 # 3. The build holds exactly the libraries, plugins and programs below, links included: one more would
 #    ship without a record, one fewer would leave a codec or a sound path out.
-# 4. The licence texts, the notices and the records are in the build, and the Rust plugin's notices are for
-#    the compiler that built it and have every crate that its library names.
+# 4. The licence texts, the notices and the records are in the build. The app's notices and the Rust plugin's
+#    are each for the standard library of the compiler that built it (rust_std.py), and the plugin's have
+#    every crate that its library names.
 #
 # Self-test, on broken copies: scripts/release/test-flatpak-runtime-check.sh.
 # Which plugins load in the sandbox is a different question: `photon-flatpak.sh runtime`.
@@ -185,7 +186,7 @@ LICENCES="gstreamer/gstreamer-COPYING gstreamer/gst-plugins-base-COPYING gstream
 gstreamer/gst-plugins-bad-COPYING gstreamer/usrsctp-LICENSE.md gstreamer/libnice-COPYING
 gstreamer/libnice-COPYING.LGPL gstreamer/libnice-COPYING.MPL gstreamer/gst-plugin-rtp-LICENSE-MPL-2.0
 gstreamer/SOURCE-NOTICES.txt gstreamer-linux.md gstreamer-linux-runtime.tsv
-THIRD-PARTY-NOTICES-gst-plugin-rtp.txt"
+THIRD-PARTY-NOTICES.txt THIRD-PARTY-NOTICES-gst-plugin-rtp.txt"
 
 # The notices that stand only in source files. gstreamer_linux_notices.py compares them with the sources
 # and the build; here, that the file is for the pinned versions and has each holder. The list does not
@@ -270,7 +271,10 @@ if [[ $# -eq 1 ]]; then
     done
     cmp -s "$notices" "$licences/gstreamer/SOURCE-NOTICES.txt" \
         || fail "the build's gstreamer/SOURCE-NOTICES.txt is not this repository's"
-    # The Rust plugin: the compiler and the crates that its library names are those of its notices.
+    # The app and the Rust plugin: the compiler and the crates that each names are those of its notices.
+    python3 "$REPO_ROOT/scripts/release/rust_std.py" check \
+        "$files/bin/photon" "$licences/THIRD-PARTY-NOTICES.txt" \
+        || fail "the app's notices are not for the Rust standard library that is in it"
     python3 "$REPO_ROOT/scripts/release/gstreamer_linux_notices.py" rust \
         "$files/lib/gstreamer-1.0/libgstrsrtp.so" "$licences/THIRD-PARTY-NOTICES-gst-plugin-rtp.txt" \
         || fail "the Rust plugin has code that its notices do not name"
