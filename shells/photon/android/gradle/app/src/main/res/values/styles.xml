@@ -1,9 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- What the window shows before GPUI's first frame. -->
-    <style name="PhotonTheme" parent="@android:style/Theme.Material.NoActionBar">
-        <item name="android:windowBackground">@android:color/black</item>
-        <item name="android:statusBarColor">@android:color/black</item>
-        <item name="android:navigationBarColor">@android:color/black</item>
+    <!-- The window before GPUI's first frame, in the colour that frame is painted on, under clear
+         system bars with light icons. Always dark, whatever the system is: Photon's own theme is, until
+         the person chooses another. From the first frame on, GpuiActivity and the app decide. -->
+    <style name="PhotonTheme.Launch" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@drawable/launch_screen</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
     </style>
+
+    <style name="PhotonTheme" parent="PhotonTheme.Launch" />
 </resources>
