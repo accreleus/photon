@@ -7,6 +7,8 @@ import android.content.Intent;
 import android.content.ComponentName;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.database.ContentObserver;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
@@ -14,6 +16,9 @@ import android.hardware.input.InputManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.text.Editable;
@@ -130,6 +135,8 @@ public class GpuiActivity extends NativeActivity {
     @Override
     protected void onCreate(Bundle state) {
         ensureNativeLibraryVisibleToJvm();
+        // Before the native thread starts, so that the first frame follows them.
+        reportSystemSettings();
         super.onCreate(state);
         // NativeActivity asks for RGB_565, an opaque window: the system would
         // ignore the alpha GPUI draws, and a video surface behind the window
@@ -146,6 +153,7 @@ public class GpuiActivity extends NativeActivity {
         params.gravity = Gravity.BOTTOM | Gravity.END;
         addContentView(inputView, params);
         followInputDevices();
+        followSystemSettings();
         // A link opens once: not again when the system restores the activity, or
         // when it is reopened from Recents, which both hand over the old intent.
         boolean reopened = state != null
@@ -189,6 +197,7 @@ public class GpuiActivity extends NativeActivity {
         if (manager != null) {
             manager.unregisterInputDeviceListener(inputDevices);
         }
+        getContentResolver().unregisterContentObserver(systemSettings);
         super.onDestroy();
     }
 
@@ -679,6 +688,54 @@ public class GpuiActivity extends NativeActivity {
         if (drawn != null) {
             drawn.run();
         }
+    }
+
+    // --- The person's settings (jni::system_settings) ------------------------
+
+    private static native void nativeSystemSettings(
+            float fontScale, float animatorScale, boolean highContrastText);
+
+    /** {@code Settings.Secure.ACCESSIBILITY_HIGH_TEXT_CONTRAST_ENABLED}, which is not public. */
+    private static final String HIGH_CONTRAST_TEXT = "high_text_contrast_enabled";
+
+    private final ContentObserver systemSettings =
+            new ContentObserver(new Handler(Looper.getMainLooper())) {
+                @Override
+                public void onChange(boolean selfChange) {
+                    reportSystemSettings();
+                }
+            };
+
+    /** The font scale comes with the configuration instead. */
+    private void followSystemSettings() {
+        getContentResolver().registerContentObserver(
+                Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE),
+                false, systemSettings);
+        getContentResolver().registerContentObserver(
+                Settings.Secure.getUriFor(HIGH_CONTRAST_TEXT), false, systemSettings);
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        reportSystemSettings();
+    }
+
+    private void reportSystemSettings() {
+        boolean highContrastText;
+        try {
+            highContrastText =
+                    Settings.Secure.getInt(getContentResolver(), HIGH_CONTRAST_TEXT, 0) != 0;
+        } catch (SecurityException error) {
+            // The system may close a setting that is not public to apps.
+            highContrastText = false;
+        }
+        nativeSystemSettings(
+                getResources().getConfiguration().fontScale,
+                // "Remove animations" sets it to 0, as the developer options can.
+                Settings.Global.getFloat(
+                        getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1f),
+                highContrastText);
     }
 
     /** Encrypt and persist a credential using a non-exportable AES-GCM key. */
