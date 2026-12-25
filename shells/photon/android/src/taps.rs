@@ -15,14 +15,14 @@ pub struct Keyboards {
     shown: Option<(String, Keyboard)>,
     /// Since the last frame a press landed on a control that takes focus.
     pressed: bool,
-    /// When the activity was last asked.
+    /// When the activity was asked for the keyboard that is wanted; none while none is.
     asked: Option<Instant>,
     /// The next frame asks for the focused field's keyboard, whatever was asked for last.
     again: bool,
 }
 
 impl Keyboards {
-    /// When the activity was last asked for a keyboard, or for none.
+    /// When the activity was last asked for a keyboard; none once the app wants none.
     pub fn asked(&self) -> Option<Instant> {
         self.asked
     }
@@ -57,8 +57,8 @@ impl Keyboards {
         if self.shown == wanted && !(again && wanted.is_some()) {
             return;
         }
+        self.asked = wanted.is_some().then(Instant::now);
         self.shown = wanted;
-        self.asked = Some(Instant::now());
         ask(self.shown.as_ref().map(|(_, keyboard)| *keyboard));
     }
 }

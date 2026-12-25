@@ -775,7 +775,8 @@ fn a_return_asks_android_for_the_fields_keyboard_or_for_none() {
         .expect("the field is drawn");
     let (x, y) = (f32::from(field.center().x), f32::from(field.center().y));
     let back = |rig: &mut AndroidRig, again: bool, blur: bool| {
-        let before = rig.asked.borrow().len();
+        let asked = rig.asked.borrow().clone();
+        let before = asked.len();
         rig.cx
             .update_window(rig.window, |view, window, app| {
                 if blur {
@@ -783,7 +784,9 @@ fn a_return_asks_android_for_the_fields_keyboard_or_for_none() {
                 }
                 let view = view.downcast::<AndroidKeyboard>().expect("the view");
                 view.update(app, |view, cx| {
-                    assert!(view.keyboards.asked().is_some(), "it was asked for");
+                    let wanted =
+                        matches!(before.checked_sub(1).map(|last| asked[last]), Some(Some(_)));
+                    assert_eq!(view.keyboards.asked().is_some(), wanted, "asked for");
                     if again {
                         view.keyboards.ask_again();
                     }
