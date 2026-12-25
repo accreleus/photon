@@ -171,6 +171,14 @@ on Android 15 and then on Android 9.
 | The app itself, `launch` and `library` seeds (walk 13 and 14) | no loader or HUD left on the picture; the ordinary screens as before, though every window now has alpha |
 | Start on Android 9 (API 28), where the walk is run a second time | the library loads |
 
+### The build with NDK r29
+
+| Step | Expect |
+|---|---|
+| `photon-build.sh android`, Gradle included | an APK; `build.rs`'s guard against undefined symbols passes |
+| `llvm-readelf -l` on the built `libphoton_android.so` | every LOAD segment aligned to `0x4000` |
+| Start on Android 15 and on Android 9 (API 28) | both load the library: at API 28, r29 packs its relocations in a way r27 did not |
+
 ## The vendored toolkit's unit tests
 
 The three files that need nothing of Android's run on any host
@@ -179,7 +187,8 @@ The three files that need nothing of Android's run on any host
 running and `ANDROID_HOME` set:
 
 ```sh
-bin=$(echo "$ANDROID_HOME"/ndk/27.2.12479018/toolchains/llvm/prebuilt/*/bin)
+ndk=$(sed -n 's/^ANDROID_NDK=//p' ../../scripts/build/photon-build.sh)
+bin=$(echo "$ANDROID_HOME/ndk/$ndk"/toolchains/llvm/prebuilt/*/bin)
 export CC_aarch64_linux_android="$bin/aarch64-linux-android28-clang"
 export CXX_aarch64_linux_android="$bin/aarch64-linux-android28-clang++"
 export AR_aarch64_linux_android="$bin/llvm-ar"
