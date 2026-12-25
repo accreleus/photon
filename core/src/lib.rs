@@ -74,6 +74,8 @@ pub mod media_candidate;
 pub mod media_fake;
 pub mod media_silence;
 pub mod player;
+/// What each served ICE server is really used as, and whether this client uses it (#292).
+pub mod relay;
 pub mod session_view;
 /// What each action is: its role, tone, target and words, from `design/semantics.json` (#13).
 pub mod ui;

@@ -151,11 +151,9 @@ pub(super) fn configure_ice_servers(
 /// Build the URI `webrtcbin`'s `add-turn-server` signal expects from one `turn:`/`turns:`
 /// coordinate URL and its credentials, or `None` if `scheme://rest` does not parse.
 ///
-/// `turns:` (RFC 7065) is TURN-over-TLS to the relay; collapsing it to `turn://` the way
-/// `stun:`/`stuns:` collapse to `stun://` would silently drop back to plaintext transport to a
-/// server the deployment configured specifically to require TLS. GStreamer's `add-turn-server`
-/// does understand a `turns://` URI (unlike `stun-server`, which has no such scheme), so the
-/// original scheme is preserved rather than normalized away.
+/// The scheme is passed on as served, but it buys no TLS: for a `turns://` URI the ICE library
+/// behind `webrtcbin` speaks plain TURN over TCP ([`crate::relay`]). The media is DTLS-SRTP on
+/// every path.
 ///
 /// A free function rather than inlined in [`configure_ice_servers`] so the scheme-preservation
 /// contract has a seam a unit test can hit directly, without a live `webrtcbin` to introspect —
@@ -2308,10 +2306,7 @@ mod tests {
         configure_ice_servers(&webrtc, &servers);
     }
 
-    /// `turns:` (TURN-over-TLS) must stay `turns://`, not collapse to plaintext `turn://` the
-    /// way `stun:`/`stuns:` both collapse to `stun://` — `stun-server` has no TLS-distinct
-    /// scheme, but `add-turn-server` does, and a deployment configuring `turns:` specifically
-    /// wants the relay hop encrypted.
+    /// `turns:` keeps its scheme: the two differ in transport and default port.
     #[test]
     fn turns_scheme_is_kept_distinct_from_turn() {
         let turn = turn_server_uri("turn", "turn.example.com:3478", None, None)
