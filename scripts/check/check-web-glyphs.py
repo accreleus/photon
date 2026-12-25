@@ -13,7 +13,8 @@ character up in the character tables of the shipped fonts. Text from a server is
 is built and no browser is needed.
 
 A character that is in the source and never drawn on /play stands in NOT_DRAWN with its reason, a fault
-that is known and still open in KNOWN_GAPS. An entry that no longer applies fails too.
+that is known and still open in KNOWN_GAPS. An entry that no longer applies fails too, and so does a
+folder or a file of the toolkit that is not where this check looks for it.
 
 Usage:
     scripts/check/check-web-glyphs.py [<repository root>]
@@ -144,7 +145,8 @@ def literals(source: str):
             depth += 1
         elif kind == "close":
             depth -= 1
-            skip = None if skip == depth else skip
+            # An item can end with what holds it: a struct's last field.
+            skip = None if skip in ("item", depth) else skip
         elif kind == "end":
             skip = None if skip == "item" else skip
         elif kind in ("raw", "string", "char") and skip is None:
@@ -171,13 +173,14 @@ def kit_files(root: Path) -> tuple[list[Path], list[str]]:
         for name, file in sorted(names.items())
         if name not in KIT_FILES
     ]
-    globs = sorted({glob for name in names for glob in KIT_FILES.get(name, ())})
-    files = [
-        path
-        for glob in globs
-        for path in sorted((root / KIT).glob(glob))
-        if not TEST_FILE.search(path.as_posix())
-    ]
+    files = []
+    for name, globs in KIT_FILES.items():
+        for glob in globs:
+            found = [path for path in sorted((root / KIT).glob(glob)) if not TEST_FILE.search(path.as_posix())]
+            if not found:
+                problems.append(f"{KIT}/{glob}: no such file: correct KIT_FILES[{name!r}] in this check")
+            if name in names:
+                files += found
     return files, problems
 
 
@@ -187,11 +190,10 @@ def check(root: Path) -> list[str]:
         have |= characters(font.read_bytes())
     files, problems = kit_files(root)
     for directory in SOURCES:
-        files += [
-            path
-            for path in sorted((root / directory).rglob("*.rs"))
-            if not TEST_FILE.search(path.as_posix())
-        ]
+        found = [path for path in sorted((root / directory).rglob("*.rs")) if not TEST_FILE.search(path.as_posix())]
+        if not found:
+            problems.append(f"{directory}: no source files: correct SOURCES in this check")
+        files += found
     allowed = {(file, char): False for file, chars, _ in NOT_DRAWN + KNOWN_GAPS for char in chars}
     for path in files:
         file = str(path.relative_to(root))
