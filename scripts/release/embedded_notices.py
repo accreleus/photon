@@ -2,18 +2,22 @@
 """Add and check the notices that cargo-about cannot collect (#63).
 
 Usage:
-  scripts/release/embedded_notices.py --apply <embedded-notices.tsv> <notices-file>
+  scripts/release/embedded_notices.py --apply <embedded-notices.tsv> \\
+      [--also <name>=<version>]... <notices-file>
   scripts/release/embedded_notices.py <notices-file>
 
-cargo-about reads one licence file per crate. That misses two things in the crates Photon takes from
-git: a crate whose licence file is broken upstream is listed under a bare Apache-2.0 text without its
-copyright line, and code of another project inside a crate is not listed at all.
+cargo-about reads one licence file per crate of the lock file. That misses three things: a crate from
+git whose licence file is broken upstream is listed under a bare Apache-2.0 text without its copyright
+line; code of another project inside a crate is not listed at all; and neither is linked code that is
+no crate, the Rust standard library. `--also` names such code and the version that is linked.
 
 `--apply` rewrites <notices-file> with the verbatim texts in `packaging/licenses/embedded-notices.tsv`
 (format there), then checks it. Without it the file is only checked. The check fails when
 - a crate copied from Zed is listed without Zed's copyright line;
 - any other gpui crate is listed under an Apache-2.0 text without a copyright line;
-- a crate that contains code of another project is listed and that project's notice is not there.
+- a crate that contains code of another project (`EMBEDDED_LINES`) is listed and that project's notice
+  is not there for the listed version;
+- the notices of the standard library are not there for the version `--also` gives.
 
 The check does not read the TSV, so a deleted or outdated row fails too. No network access.
 """
@@ -30,7 +34,11 @@ SECTION_SEP = "\n" + ("=" * 80) + "\n"
 USED_BY_RE = re.compile(r"^  - (?P<crate>\S+)\s+(?P<version>\S+)(?:\s+<(?P<url>[^>]+)>)?\s*$")
 # "  * ", not "  - ": these lines are not crate entries, and other tools count and parse those.
 CONTAINED_RE = re.compile(r"^  \* (?P<crate>\S+) (?P<version>[^\s:]+): ")
+HOLDER_RE = re.compile(r"^  \* (?P<crate>\S+) (?P<version>\S+) \([^)]*\): \S+: (?P<line>.+)$")
 EMBEDDED_TITLE = "code of another project inside a crate"
+HOLDER_GROUP = ("", "", "", "")
+HOLDER_TITLE = "Holders named only in the source files of a crate"
+HOLDER_INTRO = "The licence texts are those in the sections above, under the crate's own name."
 
 ZED_LINE = "Copyright 2022 - 2025 Zed Industries, Inc."
 # The crates of the fork's gpui/crates directory, each of them copied from Zed (its README's table).
@@ -62,28 +70,97 @@ ZED_CRATES = frozenset(
 
 MICROSOFT_LINE = "Copyright (c) Microsoft Corporation. All rights reserved."
 ORBS_LINE = "Copyright (c) 2026 Jakub Antalik"
-# Crate -> the copyright lines of the code of other projects inside it.
+CHROMIUM_LINE = "// Copyright 2015 The Chromium Authors. All rights reserved."
+RUST_LINE = "Copyright (c) The Rust Project Contributors"
+OBSERVABLE_LINE = "Copyright 2018-2021 Observable, Inc."
+SUN_LINE = "Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved."
+# Crate -> how a line begins in each notice it needs, for code of other projects inside it. Not every
+# version of a crate has such code: a new version needs a look at its source, not only a new row.
 EMBEDDED_LINES: dict[str, tuple[str, ...]] = {
+    "accesskit": (CHROMIUM_LINE,),
+    "accesskit_atspi_common": (CHROMIUM_LINE,),
+    "accesskit_consumer": (CHROMIUM_LINE,),
+    "accesskit_macos": (CHROMIUM_LINE,),
+    "chrono": ("Portions copyright (c) 2015, John Nagle.",),
+    "color_quant": ("Copyright (c) 1994 Anthony Dekker",),
+    "fontdue": (
+        SUN_LINE,
+        "Copyright (c) 2018 Jorge Aparicio",
+        "Copyright line, from src/unicode/mod.rs: Copyright 2016 The xi-editor Authors",
+    ),
+    "futures-channel": ("Copyright (c) 2010-2011 Dmitry Vyukov. All rights reserved.",),
+    "gpui-d3rs": (
+        "Copyright 2010-2023 Mike Bostock",
+        "Copyright 2008-2012 Charles Karney",
+        "Copyright 2013-2021 Mike Bostock",
+        OBSERVABLE_LINE,
+        "Copyright 2001 Robert Penner",
+        "Copyright Mike Bostock, 2012-2016",
+        "Copyright 2015, Mike Bostock",
+        "Copyright 2002 Cynthia Brewer",
+    ),
+    "gpui-pretext": (
+        "Copyright (c) 2026 Pretext contributors",
+        "Copyright 2012 Mozilla Foundation",
+    ),
     "gpui-ui-kit": (ORBS_LINE,),
-    "sotf-gpui-toolkit-gpui": (MICROSOFT_LINE,),
+    "image": ("This software is based in part on the work of the Independent JPEG Group.",),
+    "image-webp": ("Copyright (c) 2010, Google Inc. All rights reserved.",),
+    "lazy_static": ("Copyright 2016 lazy-static.rs Developers",),
+    "lyon_geom": ("Copyright (c) 2011 - 2016, Juerg Lehni & Jonathan Puckey",),
+    "math-delaunay": (OBSERVABLE_LINE,),
+    "quasar-client-core": ("Copyright (c) 2025 Hans-Kristian Arntzen",),
+    "regex-lite": ("Copyright (c) 2008-2009 Bjoern Hoehrmann",),
+    "regex-syntax": ("Copyright © 1991-2018 Unicode, Inc. All rights reserved.",),
+    "resvg": ("Copyright (c) 2011-2013, Pascal Getreuer",),
+    "ring": (
+        "Copyright 2015-2020 the fiat-crypto authors",
+        "Copyright 2016 Simon Sapin.",
+        "Copyright 2018 Trent Clarke.",
+        "Copyright 2016 David Judd.",
+    ),
+    "rust-std": (RUST_LINE, "Copyright © 1991-2024 Unicode, Inc."),
+    "rust-std-wasm32": ("Copyright (c) 2014 Alex Crichton",),
+    "rustls-webpki": (
+        "Copyright 2023 Daniel McCarney.",
+        "Copyright 2022 Rafael Fernández López.",
+    ),
+    "ryu": ("Copyright 2018 Ulf Adams",),
+    "skrifa": ("This software is based in part of the work of the FreeType Team.",),
+    "sotf-gpui-toolkit-gpui": (MICROSOFT_LINE, "Copyright 2026 Longbridge."),
+    "sotf-gpui-toolkit-gpui-linux": ("Copyright (c) 2022 The Arboard contributors",),
+    # display-link's licence file has no copyright line.
+    "sotf-gpui-toolkit-gpui-macos": ("Notice from: https://github.com/BrainiumLLC/display-link@",),
     "sotf-gpui-toolkit-gpui-wgpu": (MICROSOFT_LINE,),
     "sotf-gpui-toolkit-gpui-windows": (MICROSOFT_LINE,),
+    "sotf-gpui-toolkit-http-client": ("Copyright (c) 2019 Stephen M. Coakley",),
+    "sotf-wgpu-types": (RUST_LINE,),
+    "wasm_thread": (RUST_LINE,),
+    "zmij": ("Copyright (c) 2025 Victor Zverovich",),
 }
 
-# A real copyright line. The Apache-2.0 appendix's "Copyright [yyyy] [name of copyright owner]" and
-# SPDX placeholders have no year, "(c)" or "©" after the word, or have "<" after "(c)".
-COPYRIGHT_RE = re.compile(r"^\s*Copyright\s+(?:(?:\(c\)|©)\s*[^\s<\[{]|\d{4})", re.IGNORECASE)
+# A real copyright line, "Copyright (c) Name", "Copyright 2024 Name" or "Copyright Name, 2024", also in a
+# comment. Not the Apache-2.0 appendix's "Copyright [yyyy] [name of copyright owner]", SPDX's
+# placeholders, or a line of licence prose that starts with the word.
+COPYRIGHT_RE = re.compile(
+    r"^[\s/*#]*(?:Copyright|COPYRIGHT)\s+(?:\((?:c|C)\)\s*|©\s*)?"
+    r"(?!(?i:licen[sc]e|notices?|holders?|owners?|law|statement|permission|and|or)\b)[^\s<\[{(]"
+)
+
+# The same anywhere in a text, such as "Portions of this software are copyright © 2023 ...".
+ANY_COPYRIGHT_RE = re.compile(r"\bcopyright\s*(?:\(c\)|©|\d{4})", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
 class Row:
-    kind: str  # "licence" or "embedded"
+    kind: str  # "licence", "embedded" or "holder"
     crate: str
     version: str
     spdx_id: str
     text: str
     covers: str
     source: str
+    preface: str = ""  # stands above the text instead of the "Notice from" line
 
 
 @dataclass
@@ -120,6 +197,23 @@ def parse_section(text: str) -> Section | None:
     return Section(header, used.splitlines(), body) if sep else None
 
 
+def _read_vendored(tsv: Path, lineno: int, rel_path: str, expected_sha: str) -> str:
+    vendor_file = tsv.parent / rel_path
+    if not vendor_file.is_file():
+        raise ValueError(f"{tsv}:{lineno}: missing vendored licence file {vendor_file}")
+    data = vendor_file.read_bytes()
+    actual_sha = hashlib.sha256(data).hexdigest()
+    if actual_sha != expected_sha:
+        raise ValueError(
+            f"{tsv}:{lineno}: SHA-256 mismatch for {rel_path}: "
+            f"expected {expected_sha}, got {actual_sha}"
+        )
+    text = data.decode("utf-8").replace("\r\n", "\n").strip("\n") + "\n"
+    if SECTION_SEP.strip("\n") in text.split("\n"):
+        raise ValueError(f"{tsv}:{lineno}: {rel_path} contains the line that separates sections")
+    return text
+
+
 def load_rows(path: Path) -> list[Row]:
     """Load the TSV and verify the SHA-256 of every file it names."""
     rows: list[Row] = []
@@ -128,27 +222,23 @@ def load_rows(path: Path) -> list[Row]:
         if not raw.strip() or raw.startswith("#"):
             continue
         parts = [p.strip() for p in raw.split("\t")]
-        if len(parts) != 8 or not all(parts):
-            raise ValueError(f"{path}:{lineno}: expected 8 non-empty tab-separated columns")
-        kind, crate, version, spdx_id, rel_path, expected_sha, covers, source = parts
-        if kind not in ("licence", "embedded"):
-            raise ValueError(f"{path}:{lineno}: kind {kind!r} is not 'licence' or 'embedded'")
-        key = (kind, crate, version, rel_path)
+        if len(parts) not in (8, 10) or not all(parts):
+            raise ValueError(f"{path}:{lineno}: expected 8 or 10 non-empty tab-separated columns")
+        kind, crate, version, spdx_id, rel_path, expected_sha, covers, source = parts[:8]
+        if kind not in ("licence", "embedded", "holder"):
+            raise ValueError(
+                f"{path}:{lineno}: kind {kind!r} is not 'licence', 'embedded' or 'holder'"
+            )
+        key = (kind, crate, version, rel_path if kind != "holder" else covers)
         if key in seen:
             raise ValueError(f"{path}:{lineno}: duplicate entry for {key}")
         seen.add(key)
-        vendor_file = path.parent / rel_path
-        if not vendor_file.is_file():
-            raise ValueError(f"{path}:{lineno}: missing vendored licence file {vendor_file}")
-        data = vendor_file.read_bytes()
-        actual_sha = hashlib.sha256(data).hexdigest()
-        if actual_sha != expected_sha:
-            raise ValueError(
-                f"{path}:{lineno}: SHA-256 mismatch for {rel_path}: "
-                f"expected {expected_sha}, got {actual_sha}"
-            )
-        text = data.decode("utf-8").replace("\r\n", "\n").rstrip("\n") + "\n"
-        rows.append(Row(kind, crate, version, spdx_id, text, covers, source))
+        if kind == "holder":  # <covers> is the line itself; there is no file
+            rows.append(Row(kind, crate, version, spdx_id, "", covers, source))
+            continue
+        text = _read_vendored(path, lineno, rel_path, expected_sha)
+        preface = _read_vendored(path, lineno, *parts[8:]) if len(parts) == 10 else ""
+        rows.append(Row(kind, crate, version, spdx_id, text, covers, source, preface))
     return rows
 
 
@@ -205,38 +295,58 @@ def _apply_licence_rows(parts: list[str], rows: list[Row]) -> list[str]:
 
 def _embedded_sections(rows: list[Row], present: set[tuple[str, str]]) -> list[str]:
     """One section per notice text, naming each listed crate that contains such code."""
-    grouped: dict[tuple[str, str, str], list[Row]] = {}
+    grouped: dict[tuple[str, str, str, str], list[tuple[Row, str]]] = {}
     for row in rows:
-        if row.kind == "embedded" and (row.crate, row.version) in present:
-            grouped.setdefault((row.spdx_id, row.text, row.source), []).append(row)
+        if row.kind == "licence":
+            continue
+        # "*" is for Photon's own crates, whose version moves with every release.
+        for crate, version in sorted(present):
+            if crate == row.crate and row.version in (version, "*"):
+                grouped.setdefault(
+                    (row.spdx_id, row.text, row.source, row.preface)
+                    if row.kind == "embedded"
+                    else HOLDER_GROUP,
+                    [],
+                ).append((row, version))
     sections = []
-    for (spdx_id, text, source), group in grouped.items():
-        lines = "\n".join(f"  * {r.crate} {r.version}: {r.covers}" for r in group)
+    for key, group in grouped.items():
+        if key == HOLDER_GROUP:
+            lines = "\n".join(f"  * {r.crate} {v} ({r.spdx_id}): {r.covers}" for r, v in group)
+            sections.append(f"{HOLDER_TITLE}\n\n{HOLDER_INTRO}\n\n{lines}\n")
+            continue
+        spdx_id, text, source, preface = key
+        lines = "\n".join(f"  * {r.crate} {version}: {r.covers}" for r, version in group)
+        above = preface or f"Notice from: {source}\n"
+        named = ANY_COPYRIGHT_RE.search(text) or any(map(COPYRIGHT_RE.match, text.splitlines()))
+        if not preface and not named:
+            above += "Copyright line: none in this file.\n"
         sections.append(
-            f"{spdx_id}: {EMBEDDED_TITLE}\n\nContained in:\n{lines}\n\nNotice from: {source}\n\n{text}"
+            f"{spdx_id}: {EMBEDDED_TITLE}\n\nContained in:\n{lines}\n\n{above}\n{text}"
         )
     return sections
 
 
-def apply_rows(text: str, rows: list[Row]) -> str:
-    """Apply every row whose exact `(crate, version)` is listed in `text`."""
+def apply_rows(text: str, rows: list[Row], also: frozenset[tuple[str, str]] = frozenset()) -> str:
+    """Apply every row whose exact `(crate, version)` is listed in `text` or in `also`."""
     head, *parts = text.split(SECTION_SEP)
     present = {
         (crate, version)
         for section in map(parse_section, parts)
         if section is not None
         for crate, version, _ in section.crates()
-    }
+    } | also
     parts = _apply_licence_rows(parts, rows)
-    # A second run finds its own sections and adds none.
-    parts += [s for s in _embedded_sections(rows, present) if s not in parts]
+    # Photon's own licence stays the last section. A second run finds its own sections and adds none.
+    at = len(parts) - 1 if parts and parts[-1].startswith("Photon (") else len(parts)
+    new = [s for s in _embedded_sections(rows, present) if s not in parts]
+    parts[at:at] = new
     return SECTION_SEP.join([head, *parts])
 
 
-def find_missing(text: str) -> list[str]:
-    """Return one error for each crate in `text` whose notice is missing."""
+def find_missing(text: str, also: frozenset[tuple[str, str]] = frozenset()) -> list[str]:
+    """Return one error for each crate in `text`, and each name in `also`, whose notice is missing."""
     errors: list[str] = []
-    listed: list[tuple[str, str]] = []
+    listed: list[tuple[str, str]] = sorted(also)
     # Copyright lines of the embedded sections, per `(crate, version)` they name.
     contained: dict[tuple[str, str], set[str]] = {}
 
@@ -244,7 +354,11 @@ def find_missing(text: str) -> list[str]:
         lines = [line.strip() for line in part.splitlines()]
         section = parse_section(part)
         if section is None:
-            if EMBEDDED_TITLE in part.partition("\n")[0]:
+            title = part.partition("\n")[0]
+            if title == HOLDER_TITLE:
+                for m in filter(None, map(HOLDER_RE.match, part.splitlines())):
+                    contained.setdefault((m["crate"], m["version"]), set()).add(m["line"])
+            if EMBEDDED_TITLE in title:
                 for raw in part.splitlines():
                     m = CONTAINED_RE.match(raw)
                     if m:
@@ -270,7 +384,7 @@ def find_missing(text: str) -> list[str]:
 
     for crate, version in dict.fromkeys(listed):
         for line in EMBEDDED_LINES.get(crate, ()):
-            if line not in contained.get((crate, version), set()):
+            if not any(have.startswith(line) for have in contained.get((crate, version), ())):
                 errors.append(
                     f"{crate} {version} contains code of another project, and its notice "
                     f"('{line}') is missing"
@@ -281,16 +395,26 @@ def find_missing(text: str) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Add and check notices cargo-about cannot collect.")
     parser.add_argument("--apply", type=Path, metavar="TSV", help="add the notices this TSV lists")
+    parser.add_argument(
+        "--also",
+        action="append",
+        default=[],
+        metavar="NAME=VERSION",
+        help="linked code that is no crate of the lock file, such as rust-std=1.100.0",
+    )
     parser.add_argument("notices_file", type=Path)
     args = parser.parse_args(argv)
+    also = frozenset((name, version) for name, _, version in (a.partition("=") for a in args.also))
+    if not all(name and version for name, version in also):
+        parser.error("--also takes NAME=VERSION")
 
     try:
         # Bytes, not text mode: some upstream texts have CRLF line endings, which stay as they are.
         text = args.notices_file.read_bytes().decode("utf-8")
         if args.apply is not None:
-            text = apply_rows(text, load_rows(args.apply))
+            text = apply_rows(text, load_rows(args.apply), also)
             args.notices_file.write_bytes(text.encode("utf-8"))
-        errors = find_missing(text)
+        errors = find_missing(text, also)
     except (OSError, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
@@ -298,7 +422,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: {err}", file=sys.stderr)
     if errors:
         print(
-            "       After a version change, compare the crate with its source again and update "
+            "       After a version change, compare the code with its source again and update "
             "packaging/licenses/embedded-notices.tsv.",
             file=sys.stderr,
         )

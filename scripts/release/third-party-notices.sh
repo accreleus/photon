@@ -59,9 +59,22 @@ fi
 
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$REPO_ROOT/core/Cargo.toml" | head -1)"
 # Notices that a crate's own licence file leaves out: Zed's copyright line, and code of other projects
-# inside a crate (#63). Stops here when one is missing.
+# inside a crate (#63). Stops here when one is missing. The Rust standard library is linked in too and
+# is no crate: its notices are for the version of the toolchain that the build script of this output
+# uses, and there must be some for exactly that version.
+linked=()
+if [[ "$MODE" == native || "$MODE" == web ]]; then
+    build_script="$REPO_ROOT/scripts/build/photon-macos-app.sh"
+    [[ "$MODE" == web ]] && build_script="$REPO_ROOT/scripts/web/build-play.sh"
+    toolchain="${PHOTON_RUST_TOOLCHAIN:-$(sed -n \
+        's/^TOOLCHAIN="${PHOTON_RUST_TOOLCHAIN:-\(.*\)}"$/\1/p' "$build_script")}"
+    [[ -n "$toolchain" ]] || { echo "ERROR: no toolchain found in $build_script" >&2; exit 1; }
+    rust_version="$(rustc +"$toolchain" --version | awk '{print $2}')"
+    linked=(--also "rust-std=$rust_version")
+    [[ "$MODE" == web ]] && linked+=(--also "rust-std-wasm32=$rust_version")
+fi
 python3 "$REPO_ROOT/scripts/release/embedded_notices.py" \
-    --apply "$CONFIG_DIR/embedded-notices.tsv" "$body"
+    --apply "$CONFIG_DIR/embedded-notices.tsv" ${linked[@]+"${linked[@]}"} "$body"
 {
     echo "Photon $version: third-party notices"
     echo

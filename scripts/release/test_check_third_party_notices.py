@@ -366,7 +366,7 @@ class CheckThirdPartyNoticesTest(unittest.TestCase):
         )
         labelled, warnings = mod.apply_post_process(doc, audited=audited)
         self.assertEqual(warnings, [])
-        self.assertEqual(self._check(labelled), (0, []))
+        self.assertEqual(self._check(self._with_embedded(labelled)), (0, []))
         self.assertIn(
             "  - wasm_thread 0.3.3 <https://github.com/chemicstry/wasm_thread>\n\n"
             "Authors per Cargo.toml (upstream ships no copyright notice): "
@@ -385,7 +385,12 @@ class CheckThirdPartyNoticesTest(unittest.TestCase):
         )
         labelled, _ = mod.apply_post_process(doc, audited={("wasm_thread", "0.3.3", "MIT"): "A"})
         self.assertEqual(labelled, doc)
-        self.assertEqual(self._check(doc), (0, []))
+        self.assertEqual(self._check(self._with_embedded(doc)), (0, []))
+
+    def _with_embedded(self, doc: str) -> str:
+        """wasm_thread also has code of the Rust standard library, whose notice is a row of its own."""
+        tsv = REPO_ROOT / "packaging" / "licenses" / "embedded-notices.tsv"
+        return mod.embedded_notices.apply_rows(doc, mod.embedded_notices.load_rows(tsv))
 
     def _check(self, doc: str) -> tuple[int, list[str]]:
         with tempfile.TemporaryDirectory() as tmp:
