@@ -5,7 +5,7 @@ use crate::events::{
 };
 use crate::ime_mirror::ImeMirror;
 use crate::platform::WebWindowLifecycle;
-use crate::secure_mirror::{MirrorOwner, owner_change};
+use crate::secure_mirror::{MirrorOwner, owner_change, sync_writes_element};
 use crate::viewport::WebViewport;
 use std::sync::Arc;
 use std::{cell::Cell, cell::RefCell, rc::Rc};
@@ -672,6 +672,15 @@ impl WebWindowInner {
                     std::mem::replace(&mut state.visibility, visibility) != visibility
                 };
                 this.refresh_active_status();
+                // PHOTON (W7): a hidden page keeps nothing in the password element, as a
+                // window without focus; it is filled to the field's length again when shown.
+                if visibility_changed {
+                    if !visibility.is_visible() {
+                        this.ime_mirror.empty_while_away();
+                    } else if this.ime_mirror.is_secure() {
+                        ImeMirror::schedule_sync(&this);
+                    }
+                }
                 if visibility_changed {
                     this.with_callback(
                         |callbacks| &mut callbacks.visibility_change,
@@ -725,7 +734,11 @@ impl WebWindowInner {
         if matches!(composition, Composition::Running(_)) && self.composed_text.get() {
             self.schedule_in_place_check();
         }
-        if moved || focused.is_some() {
+        // PHOTON (W7): not for a password element while the window is away
+        // (`secure_mirror::sync_writes_element`).
+        let secure = self.ime_mirror.is_secure();
+        let writes = sync_writes_element(secure, secure && self.ime_mirror.window_is_away());
+        if (moved || focused.is_some()) && writes {
             ImeMirror::schedule_sync(self);
         }
     }
