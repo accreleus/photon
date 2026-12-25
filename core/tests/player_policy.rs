@@ -19191,6 +19191,36 @@ mod stall_clocks {
         assert_eq!(rig.phase(), PlaybackPhase::Playing);
     }
 
+    /// An exhaustion the engine reports while a rung's re-attach is still on its way is about
+    /// the path that re-attach replaces. It is not another rung: the re-attach that goes out is
+    /// still the first rung's (offers on the kept peers), and the deadline still has its
+    /// second.
+    #[test]
+    fn an_exhaustion_reported_while_a_rungs_reattach_is_pending_is_not_another_rung() {
+        let control = running_control();
+        let armed = control.armed.clone();
+        let mut rig = rig_on(control);
+        rig.play();
+        rig.media.emit([video(attempt), video(recovered)]);
+        run(&mut rig, 1_000, 20_000, Feed::Heard);
+        run_refused(&mut rig, &armed, 20_000, 24_000, Feed::Heard);
+        assert_eq!(rig.phase(), PlaybackPhase::Reattaching);
+        assert_eq!(modes(&rig), vec![]);
+        rig.media.emit([CandidateEvent::RecoveryExhausted {
+            peer: PeerConnection::Video,
+            attempts: 3,
+        }]);
+        run_refused(&mut rig, &armed, 24_000, 26_000, Feed::Heard);
+        let at = run_until(&mut rig, 26_000, 40_000, Feed::Heard, |rig| {
+            modes(rig).len() == 1
+        });
+        assert_eq!(modes(&rig), vec![ReattachMode::REQUEST_ALL]);
+        run_until(&mut rig, at, at + 30_000, Feed::Heard, |rig| {
+            modes(rig).len() == 2
+        });
+        assert_eq!(modes(&rig)[1], ReattachMode::Rebuild);
+    }
+
     /// Finding C, sequence 3's GStreamer route: a rung, the engine's exhaustion, the mints of
     /// the rebuild that follows refused, then `4500`. The failover gets its attempts.
     #[test]
