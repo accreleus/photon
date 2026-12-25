@@ -275,6 +275,28 @@ The path of a healthy launch is P0.1, H.1 (repeated), H.2, R.14, R.1, W.2, W.1, 
   P2 (`start_reconcile`) and look before anything is sent: a Play posts once when discovery
   finds nothing, Check again never posts. An end at P0.4 keeps none, since discovery would
   have nothing to match by; that is the leftover risk on a server without amendment 120.
+
+  *What the driver owes* (slice 7). The machine makes no key and stores no body.
+  1. One key a Press, and the request body stored with it. Every repeat of that Press sends
+     the same key and the stored body, after `start_reconcile` too. A new key after a `failed`
+     record.
+  2. A kept Press can outlive its session. Play, Cancel while the `POST` is in flight, and the
+     answer is lost: K.5 keeps the Press, the lists fail, K.11 gives up at 30 s. The server
+     finishes the keyed launch all the same; later that session ends and is reaped. The next
+     Play reconciles, three lists find nothing, the `POST` goes with the kept key, and the
+     `200` names the ended session. The machine ends as the answer says: server end, at P0.1
+     (or at P2.1 when discovery still lists it). When a launch started by `start_reconcile`
+     with `repost` true ends by one of those two rules on an ended record, the driver does not
+     show that end: it starts a new Press with a new key at once. `Ended.rule` identifies the
+     case. The machine was not changed for it, because the remedy is a new key, which only
+     the driver can make.
+  3. Because the stored body is identical on every repeat, `409 idempotency_key_reused` means a
+     driver fault. The key then names one of the caller's sessions, untouched: the driver
+     looks that session up by the key before it drops the Press, so it is followed or
+     offered, not lost.
+  4. A kept Press keeps the `key_honoured` value it was posted under. The driver never flips
+     it for an existing Press after a control-plane upgrade: the `POST`s already sent were
+     sent under the old answer.
 - **G3. Automatic give-ups release nothing.** 0.6.8 has one automatic release, for a launch
   response whose `transport` this build cannot play (ACC-41). The lead decided to drop it in
   slice 12: amendment 117 lets such a build attach the WebRTC tail, which is P0.1's last branch.
@@ -398,8 +420,9 @@ is shown either way.
 
   On every route `401` is `Unauthorized` and `426` is `UpdateRequired`. A malformed
   `Idempotency-Key` is the client's fault, `400 validation_failed`, and `LaunchFinal`.
-  `Unanswered` says which request got no status line, the session read or a mint, so a read's
-  silence in M does not let a second mint out. The release route is the
+  `Unanswered` says which request got no status line, the session read or a mint, and for a
+  mint which route, so neither a read's silence in M nor that of a mint M has left lets a
+  second mint out, and C counts only reads. The release route is the
   executor's and keeps today's handling, where a `426` on a release replaces a standing sign-in
   problem. Any `409` from the signaling-token mint means the session has ended, whatever its code
   (older control planes send `conflict`) and whichever mint it answers, a late answer of an
@@ -724,6 +747,8 @@ same day. The matrix is unchanged: 13 global and 106 state rules, 517 pairs, 208
 | 120 | a repeat's `200`, with a live session or a failed one | G2, P0.1, K.1 | `a_repeat_answered_200_follows_the_session_and_mints_its_own_tokens` |
 | 120 | `409 idempotency_key_reused` | G2, P0.3, K.3 | `a_reused_key_is_burned_and_the_press_is_not_kept` |
 | 120 | a guess must not be adopted where the key is honoured | G2, step order 1 | `a_guess_is_no_match_where_the_server_honours_the_key` |
+| re-check | the silence of a mint the launch had left freed the mint in flight; C.4 counted a mint's silence as a read | C3, M.3, C.4: the silence names its route | `the_silence_of_a_mint_the_launch_left_does_not_free_the_mint_in_flight`, `confirming_counts_reads_of_the_record_only` |
+| re-check | a kept Press whose keyed session has ended and been reaped | G2, driver's duty 2 | `a_kept_press_whose_session_has_ended_ends_at_p0_1_for_the_driver_to_start_afresh` |
 
 ### 8. Amendment 106 audit (#161)
 
@@ -757,12 +782,12 @@ with the `Playing` stall watchdog (#172/#159), judged from those issues' text: `
 | # | Slice | Gate read from | Needs | Before #172/#159 merges? |
 |---|---|---|---|---|
 | 1 | `launch_wait.rs` from the appendix: `step`, clocks, constants, the generated matrix test. Not wired | none | none | yes |
-| 2 | Creates D9's gate, `server_driven_wait`, off by default, and copies it into `CandidateConfig` and `PlayerState`, so slices 3 to 6 have something to read. C3, C4, C5: route answers, lost bodies, sent or not sent, the response's `Date`, both transports, each answer carrying the session id it was asked for (Q6). Parses `budgets.assign_timeout_s` (int or null) and the CN-8 and CN-9 fields when a server sends them, and reads `launch_idempotency_v1` from `GET /v1/me` (amendment 120; until it is read the answer is no), says on `Unanswered` whether a read or a mint was silent, and maps the `409 home_in_use` of a holder the client knows is ending to `LaunchRetryable` (G5) | transport configuration; the new fields are data | none | transport side yes; it also edits `core/src/player.rs` (the gate's field in `LaunchPolicy` and `PlayerState`), additive lines that are rebased over the watchdog's |
+| 2 | Creates D9's gate, `server_driven_wait`, off by default, and copies it into `CandidateConfig` and `PlayerState`, so slices 3 to 6 have something to read. C3, C4, C5: route answers, lost bodies, sent or not sent, the response's `Date`, both transports, each answer carrying the session id it was asked for (Q6). Parses `budgets.assign_timeout_s` (int or null) and the CN-8 and CN-9 fields when a server sends them, and reads `launch_idempotency_v1` from `GET /v1/me` (amendment 120; until it is read the answer is no), says on `Unanswered` whether a read or a mint was silent and on which route, and maps the `409 home_in_use` of a holder the client knows is ending to `LaunchRetryable` (G5) | transport configuration; the new fields are data | none | transport side yes; it also edits `core/src/player.rs` (the gate's field in `LaunchPolicy` and `PlayerState`), additive lines that are rebased over the watchdog's |
 | 3 | Plumbing, no policy: event queue times (Q4), epochs as peer generations (Q7), clock mapping | `CandidateConfig` | 2 | engine side yes; `drain_media_events` after |
 | 4 | WebTransport inputs: transport-token route, token receipt time and one deadline in both handshakes, native close codes, `connect_timeout` | `CandidateConfig` | 2 | yes |
 | 5 | Suspend evidence from the shells into core (Q1), and Q2's detection of a discontinuity in the driver's clock | `PlayerState` | 1, 2 | shell side yes |
 | 6 | G5, G6 in the session presentation model: outcome cards, follow by id, Rejoin, End session, End-and-replace, Queued Play rules, and the Keep waiting and Check again buttons (wired to the machine's entries in slice 7); C7's one problem at the end; CN-9's device in the prompt | `PlayerState` | 1, 2 | `session_view` and shell yes |
-| 7 | Driver, part 1: Q3 heartbeat order; P0, P1, P2, K and H; G1 to G4; `start_reconcile`, `keep_waiting` and `check_again`; amendment 120 on the `POST`: one key a Press (16 to 64 characters of `A-Za-z0-9_-`), the same key and the stored body on every repeat, a new key after a failed record, `key_honoured` set on the Press from slice 2's capability, and `exact` set when a session's `idempotency_key` equals the Press's; Q10 in `check_invariants` | `LaunchPolicy` | 1, 2, 3, 5, 6 | **no** |
+| 7 | Driver, part 1: Q3 heartbeat order; P0, P1, P2, K and H; G1 to G4; `start_reconcile`, `keep_waiting` and `check_again`; amendment 120 on the `POST`: one key a Press (16 to 64 characters of `A-Za-z0-9_-`), the same key and the stored body on every repeat, a new key after a failed record, `key_honoured` set on the Press from slice 2's capability, and `exact` set when a session's `idempotency_key` equals the Press's; G2's four driver duties, the new Press after a reconcile that reads an ended session (duty 2) among them; Q10 in `check_invariants` | `LaunchPolicy` | 1, 2, 3, 5, 6 | **no** |
 | 8 | Driver, part 2: M, R and C | `LaunchPolicy` | 3, 4, 7 | **no** |
 | 9 | Driver, part 3: W and A, holds, reattach, fallback through policy in both engines, D7 | `LaunchPolicy`, `CandidateConfig` | 3, 4, 8 | **no** |
 | 10 | Backgrounding and quit per state and origin; `kept_through_background` needs the first frame | `LaunchPolicy` | 7, 9 | **no** |
