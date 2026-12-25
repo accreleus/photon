@@ -830,7 +830,7 @@ fn cancelling_a_resume_from_my_sessions_returns_to_its_row() {
         if !listed {
             let mut state = account_state();
             state.resumable_sessions = Vec::new();
-            runtime.publish(state);
+            runtime.publish_meanwhile(state);
             rig.model.tick();
         }
         let _ = rig.model.take_focus();

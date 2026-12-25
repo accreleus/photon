@@ -28,6 +28,7 @@ use quasar_client_core::sync::{Mutex, RwLock};
 use quasar_client_core::thread::{self as worker_thread, JoinHandle};
 use quasar_client_core::timing::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, PoisonError};
 
@@ -102,8 +103,13 @@ pub trait Runtime {
     }
     /// Queue one action.
     fn dispatch(&self, action: PlayerAction);
+    /// How many of the actions sent so far start or pick up a session
+    /// (`PlayerAction::starts_session`). The worker runs them in order, so the next one's answer
+    /// is in the first snapshot whose [`Published::starts_finished`] is more than this.
+    fn starts_sent(&self) -> u64;
     /// Queue `job` to run on the worker with the player, in order with every other action. Dropped
-    /// unrun once shutdown has begun.
+    /// unrun once shutdown has begun. A job starts no session: that goes through
+    /// [`Self::dispatch`], which counts it.
     fn with_player(&self, job: WorkerJob);
     /// Queue the capability report for `facts`, decoding what `decoders` says, measured on the
     /// worker.
@@ -334,6 +340,10 @@ pub struct Published {
     /// How many of those publishes carried a state different from the one before: a heartbeat
     /// that changed nothing leaves it as it was (the view's draw-at-once test).
     pub changes: u64,
+    /// How many actions that start or pick up a session the worker had finished by this state
+    /// (core's `Player::starts_finished`; [`Runtime::starts_sent`] counts them as they go). Beside
+    /// the state, not in it: it is no change to draw.
+    pub starts_finished: u64,
     /// When the worker published it.
     pub at: Instant,
     /// For the session's launch, when the publish that first showed each loader step done went
@@ -552,6 +562,8 @@ pub struct PlayerRuntime {
     artwork: Option<Arc<dyn HttpTransport + Send + Sync>>,
     /// The UI's wake-up, raised by the worker after each publish ([`Runtime::set_wake`]).
     wake: Arc<Mutex<Option<Wake>>>,
+    /// [`Runtime::starts_sent`].
+    starts_sent: AtomicU64,
 }
 
 impl PlayerRuntime {
@@ -615,6 +627,7 @@ impl PlayerRuntime {
             state: Arc::new(player.state().clone()),
             publishes: 0,
             changes: 0,
+            starts_finished: 0,
             at: Instant::now(),
             steps_at: [None; STEP_COUNT],
             advertised: None,
@@ -652,6 +665,7 @@ impl PlayerRuntime {
             worker: RefCell::new(Some(worker)),
             artwork: None,
             wake,
+            starts_sent: AtomicU64::new(0),
         })
     }
 
@@ -668,6 +682,9 @@ impl PlayerRuntime {
 
     /// Queue one action. Returns immediately; the result arrives in the next snapshot.
     pub fn dispatch(&self, action: PlayerAction) {
+        if action.starts_session() {
+            self.starts_sent.fetch_add(1, Ordering::Relaxed);
+        }
         let _ = self.jobs.send(Job::Dispatch(Box::new(action)));
     }
 
@@ -805,6 +822,9 @@ impl Runtime for PlayerRuntime {
     fn dispatch(&self, action: PlayerAction) {
         PlayerRuntime::dispatch(self, action);
     }
+    fn starts_sent(&self) -> u64 {
+        self.starts_sent.load(Ordering::Relaxed)
+    }
     fn with_player(&self, job: WorkerJob) {
         PlayerRuntime::with_player(self, move |player: &mut Player| job(player));
     }
@@ -865,7 +885,7 @@ fn run_worker(
 ) {
     let started = Instant::now();
     let stamps = RefCell::new(StepStamps::default());
-    let publish = |state: PlayerState| {
+    let publish = |state: PlayerState, starts_finished: u64| {
         {
             let now = Instant::now();
             let steps_at = stamps.borrow_mut().follow(&state, now);
@@ -875,6 +895,7 @@ fn run_worker(
             }
             slot.state = Arc::new(state);
             slot.publishes += 1;
+            slot.starts_finished = starts_finished;
             slot.at = now;
             slot.steps_at = steps_at;
         }
@@ -900,7 +921,10 @@ fn run_worker(
             return;
         }
         match job {
-            Ok(Job::Dispatch(action)) => publish(player.dispatch(*action)),
+            Ok(Job::Dispatch(action)) => {
+                let state = player.dispatch(*action);
+                publish(state, player.starts_finished());
+            }
             Ok(Job::ReportCapabilities(facts, decoders)) => {
                 let capabilities = decoders.report(
                     facts,
@@ -915,12 +939,14 @@ fn run_worker(
                     .write()
                     .unwrap_or_else(PoisonError::into_inner)
                     .advertised = Some(capabilities.codecs());
-                publish(player.dispatch(PlayerAction::ReportCapabilities(Box::new(capabilities))));
+                let state =
+                    player.dispatch(PlayerAction::ReportCapabilities(Box::new(capabilities)));
+                publish(state, player.starts_finished());
             }
             Ok(Job::AttachSurface(surface)) => player.attach_surface(surface),
             Ok(Job::WithPlayer(job)) => {
                 job(&mut player);
-                publish(player.state().clone());
+                publish(player.state().clone(), player.starts_finished());
             }
             // Only ever sent after `begin_shutdown`, which the check above has seen.
             Ok(Job::Shutdown) | Err(RecvTimeoutError::Disconnected) => {
@@ -929,11 +955,12 @@ fn run_worker(
             }
             Err(RecvTimeoutError::Timeout) => {
                 beat = Instant::now() + player.state().heartbeat_interval();
-                publish(player.dispatch(PlayerAction::Synchronize {
-                    now_monotonic_ms:
-                        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                let state = player.dispatch(PlayerAction::Synchronize {
+                    now_monotonic_ms: u64::try_from(started.elapsed().as_millis())
+                        .unwrap_or(u64::MAX),
                     now_unix_ms: unix_ms(),
-                }));
+                });
+                publish(state, player.starts_finished());
             }
         }
     }
@@ -941,8 +968,9 @@ fn run_worker(
 
 /// End and release any session with core's teardown rule (`Player::teardown`: re-send until
 /// released, bounded), publishing each step.
-fn teardown(player: &mut Player, publish: &impl Fn(PlayerState)) {
-    let outcome = player.teardown(|state| publish(state.clone()));
+fn teardown(player: &mut Player, publish: &impl Fn(PlayerState, u64)) {
+    let starts_finished = player.starts_finished();
+    let outcome = player.teardown(|state| publish(state.clone(), starts_finished));
     if !outcome.settled {
         crate::log_line!(
             "photon: the session could not be ended within {}s and may still be running on the \
@@ -1149,6 +1177,43 @@ mod tests {
         assert!(!runtime.is_finished(), "the worker is still in its request");
         assert!(runtime.wait_finished(Duration::from_secs(10)));
         assert!(runtime.is_finished());
+    }
+
+    /// What tells a press its answer: every session start sent is counted once by the worker when
+    /// it is done, published with the state it left, and nothing else is counted. The count is no
+    /// change to draw.
+    #[test]
+    fn session_starts_are_counted_as_sent_and_as_finished() {
+        let runtime =
+            PlayerRuntime::new("http://127.0.0.1:9", lan(), Some("device-1".into())).unwrap();
+        let until = |done: &dyn Fn(&Published) -> bool| {
+            let started = Instant::now();
+            loop {
+                let published = runtime.snapshot();
+                let problem = published.state.problem.as_ref();
+                let refused = problem.is_some_and(|problem| problem.message.contains("resuming"));
+                assert!(!refused || published.starts_finished > 0, "with its state");
+                if done(&published) {
+                    return published;
+                }
+                assert!(started.elapsed() < Duration::from_secs(5), "not published");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        // Signed out, so each is refused, a rejoin in the same words every time.
+        runtime.dispatch(PlayerAction::DiscoverSessions);
+        runtime.with_player(|_| {});
+        let before = until(&|published| published.publishes >= 2);
+        assert_eq!((runtime.starts_sent(), before.starts_finished), (0, 0));
+        let rejoin = || PlayerAction::RejoinTo(uuid::Uuid::from_u128(1));
+        runtime.dispatch(rejoin());
+        let first = until(&|published| published.starts_finished > 0);
+        assert_eq!((runtime.starts_sent(), first.starts_finished), (1, 1));
+        runtime.dispatch(rejoin());
+        let second = until(&|published| published.starts_finished > 1);
+        assert_eq!((runtime.starts_sent(), second.starts_finished), (2, 2));
+        assert_eq!(second.state, first.state, "the same refusal");
+        assert_eq!(second.changes, first.changes, "nothing to draw");
     }
 
     /// Jobs queued before shutdown began are dropped unrun: the capability report queued behind

@@ -29,11 +29,12 @@ pub struct LifeView {
 impl AppModel {
     /// Follow the session on screen on every refresh: what the summary records, and the rejoin's
     /// clock. Returns whether what the screen shows changed (the countdown's second).
-    pub(super) fn follow_life(&mut self, state: &PlayerState) -> bool {
+    pub(super) fn follow_life(&mut self, published: &crate::runtime::Published) -> bool {
+        let state: &PlayerState = &published.state;
         let now = self.now_ms();
         let session = state.session_on_screen();
         let readout = session.map(|session| super::hud::Readout::of(state, session));
-        let card_shown = self.card_shown(state).is_some();
+        let card_shown = self.card_shown(published).is_some();
         let toast_shown = self.loading.launches.toast().is_some();
         let update = self.life.observe_at(
             state,
@@ -227,12 +228,13 @@ impl AppModel {
         self.live.presses.set(self.live.presses.get() + 1);
         self.live.launch_held.set(true);
         let snapshot = runtime.snapshot();
-        self.live.launch_sent(&snapshot);
+        let sent_before = runtime.starts_sent();
+        self.live.launch_sent(sent_before);
         let actions = self.live.pending.borrow_mut().press_resume(
             session_id,
             app_id,
             how,
-            snapshot.publishes,
+            sent_before,
             &snapshot.state,
         );
         for action in actions {
@@ -354,8 +356,9 @@ impl AppModel {
                 summary: self.life.summary().cloned(),
             };
         };
-        let state = runtime.snapshot().state;
-        let card = self.card_shown(&state);
+        let published = runtime.snapshot();
+        let card = self.card_shown(&published);
+        let state = published.state;
         let loader_up = card.is_none() && self.loader_up();
         let offer_scope = match self.route() {
             Route::Home => Some(OfferScope::Home),

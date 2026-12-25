@@ -426,35 +426,7 @@ fn with_session(session: ActiveSession) -> PlayerState {
     }
 }
 
-/// #279: core publishes the session that ended before the launch again (its heartbeat) while the
-/// launch is still out. That is no answer to it: nothing else goes, a link's or a person's.
-#[test]
-fn an_old_session_published_again_does_not_let_a_second_launch_go() {
-    let store = Store::new();
-    store.save(A, pinned(1));
-    let (mut rig, runtime) = ready(&store);
-    let old = with_session(session(3, 1, PlaybackPhase::Stopped));
-    runtime.publish(old.clone());
-    rig.model.tick();
-    rig.model.open_link(&link(RALLY));
-    assert_eq!(launches(&runtime).len(), 1);
-    rig.model.tick();
-    for _ in 0..2 {
-        runtime.publish(old.clone());
-        rig.model.open_link(&link(2));
-        rig.model.tick();
-        assert!(rig.model.launch_refused().is_some(), "Play is held too");
-        rig.model.open_link(&link(2));
-        assert_eq!(launches(&runtime).len(), 1, "{:?}", launches(&runtime));
-        assert_eq!(
-            rig.model.notes.launch_refused().expect("said").body,
-            "Another game is already starting."
-        );
-    }
-    assert!(rig.model.loader_up());
-}
-
-/// A problem with `words`, as core's launch refusals have.
+/// A problem with `words`.
 fn problem(words: &str) -> quasar_client_core::player::PlayerProblem {
     quasar_client_core::player::PlayerProblem {
         kind: quasar_client_core::player::ProblemKind::Control,
@@ -471,68 +443,107 @@ fn problem(words: &str) -> quasar_client_core::player::PlayerProblem {
     }
 }
 
-/// The same with no session on record, only a problem from before the launch: published again it
-/// answers nothing and ends no loader. Raised again, in the same words, it is the answer.
+/// #279: until core has finished the launch's own action, whatever it publishes is no answer to
+/// it: the session or problem that was there, or a new problem of a request that ran before it
+/// (the play history, the capability report). Nothing else goes, a link's or a person's, and the
+/// loader stays. Its own refusal is the answer, in the same words as the last one too.
 #[test]
-fn an_old_problem_published_again_does_not_let_a_second_launch_go() {
+fn nothing_but_its_own_answer_lets_a_second_launch_go() {
+    let store = Store::new();
+    store.save(A, pinned(1));
+    let old_session = with_session(session(3, 1, PlaybackPhase::Stopped));
+    let old_problem = PlayerState {
+        problem: Some(problem("sign in again")),
+        ..loaded()
+    };
+    let unrelated = |state: &PlayerState| PlayerState {
+        problem: Some(problem("the play history could not be read")),
+        ..state.clone()
+    };
+    for before in [loaded(), old_session, old_problem] {
+        let (mut rig, runtime) = ready(&store);
+        runtime.publish(before.clone());
+        rig.model.tick();
+        rig.model.open_link(&link(RALLY));
+        assert_eq!(launches(&runtime).len(), 1);
+        rig.model.tick();
+        for meanwhile in [before.clone(), unrelated(&before), before.clone()] {
+            runtime.publish_meanwhile(meanwhile);
+            rig.model.open_link(&link(2));
+            rig.model.tick();
+            assert!(rig.model.launch_refused().is_some(), "Play is held too");
+            assert!(rig.model.tile_play(app(2)).is_err());
+            rig.model.open_link(&link(RALLY));
+            assert_eq!(launches(&runtime).len(), 1, "{:?}", launches(&runtime));
+            assert_eq!(
+                rig.model.notes.launch_refused().expect("said").body,
+                "Another game is already starting."
+            );
+            assert!(rig.model.loader_up());
+            assert!(!rig.model.failure_held());
+        }
+        runtime.publish(PlayerState {
+            problem: Some(problem("sign in again")),
+            ..before
+        });
+        rig.model.tick();
+        assert!(!rig.model.loader_up());
+        rig.model.open_link(&link(2));
+        assert_eq!(launches(&runtime).len(), 2, "the first was refused");
+    }
+}
+
+/// The library's heartbeat waits for the launch's own answer too.
+#[test]
+fn the_library_heartbeat_waits_for_the_launchs_own_answer() {
     let store = Store::new();
     store.save(A, pinned(1));
     let (mut rig, runtime) = ready(&store);
-    let old = PlayerState {
-        problem: Some(problem("sign in again")),
-        problems_raised: 1,
-        ..loaded()
-    };
+    let old = with_session(session(3, 1, PlaybackPhase::Stopped));
     runtime.publish(old.clone());
     rig.model.tick();
     rig.model.open_link(&link(RALLY));
-    assert_eq!(launches(&runtime).len(), 1);
     rig.model.tick();
-    for _ in 0..2 {
-        runtime.publish(old.clone());
-        rig.model.open_link(&link(2));
-        rig.model.tick();
-        rig.model.open_link(&link(2));
-        assert_eq!(launches(&runtime).len(), 1, "{:?}", launches(&runtime));
-        assert!(rig.model.launch_refused().is_some(), "Play is held too");
-        assert!(rig.model.loader_up());
-    }
-    runtime.publish(PlayerState {
-        problems_raised: 2,
-        ..old
-    });
+    runtime.publish_meanwhile(old);
     rig.model.tick();
-    assert!(!rig.model.loader_up());
-    rig.model.open_link(&link(2));
-    assert_eq!(launches(&runtime).len(), 2, "the first was refused");
+    assert!(rig.model.library.launching_since_ms.is_some());
+    runtime.publish(with_session(session(RALLY, 2, PlaybackPhase::Launching)));
+    rig.model.tick();
+    assert!(rig.model.library.launching_since_ms.is_none());
 }
 
-/// The guard alone, with the last launch's session and problem still on record.
+/// Play on the same game right after a cancel, before core has published anything of the cancelled
+/// launch: that launch's late end is neither the new one's session nor its answer.
 #[test]
-fn only_something_newer_than_the_launch_answers_it() {
+fn play_after_a_cancel_does_not_take_the_cancelled_launch_for_its_own() {
     let store = Store::new();
     store.save(A, pinned(1));
-    let mut old = with_session(session(3, 4, PlaybackPhase::Failed));
-    old.problem = Some(problem("the old one"));
-    old.problems_raised = 1;
-    let mut again = old.clone();
-    again.problems_raised = 2;
-    let mut refused = again.clone();
-    refused.problem = Some(problem("a new one"));
-    let newer = with_session(session(RALLY, 5, PlaybackPhase::Stopped));
-    for (answer, answers) in [
-        (old.clone(), false),
-        (again, true),
-        (refused, true),
-        (newer, true),
-    ] {
-        let (rig, runtime) = ready(&store);
-        runtime.publish(old.clone());
-        (rig.model.runtime_actions().unwrap().launch)(app(RALLY));
-        assert!(rig.model.launch_refused().is_some());
-        runtime.publish(answer);
-        assert_eq!(rig.model.launch_refused().is_none(), answers);
-    }
+    let (mut rig, runtime) = ready(&store);
+    rig.model.tile_play(app(RALLY)).unwrap();
+    rig.model.tick();
+    assert!(rig.model.cancel_launch());
+    rig.model.tile_play(app(RALLY)).unwrap();
+    rig.model.tick();
+    assert!(rig.model.loader_up());
+    assert_eq!(
+        launches(&runtime).len(),
+        1,
+        "it waits for the cancelled one"
+    );
+    runtime.publish(with_session(session(RALLY, 1, PlaybackPhase::Stopped)));
+    rig.model.tick();
+    assert_eq!(launches(&runtime).len(), 2);
+    rig.model.tick();
+    assert!(rig.model.loader_up(), "the new one is still out");
+    assert!(rig.model.launch_refused().is_some());
+    runtime.publish(with_session(session(RALLY, 2, PlaybackPhase::Playing)));
+    rig.model.tick();
+    assert!(!rig.model.loader_up());
+    // Nothing is left winding down.
+    runtime.publish(with_session(session(RALLY, 2, PlaybackPhase::Stopped)));
+    rig.model.tick();
+    rig.model.open_link(&link(2));
+    assert_eq!(launches(&runtime).len(), 3);
 }
 
 /// While the loader covers a launch nothing goes from outside, whatever the guard says by then.
@@ -1083,7 +1094,7 @@ fn an_answer_from_before_a_sign_out_is_not_the_next_ones() {
 #[test]
 fn the_export_goes_to_the_folder_that_was_chosen() {
     if crate::platform::NAME == "stub" {
-        return; // Not promised there (`platform::portable_fs`).
+        return; // Weaker there (`platform::portable_fs`).
     }
     let store = Store::new();
     store.save(A, pinned(1));

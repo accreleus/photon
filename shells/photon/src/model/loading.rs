@@ -29,6 +29,7 @@ use super::loader::{self, Failure, LoaderView};
 use super::nav::Route;
 use super::{AppModel, FocusTarget};
 use crate::elements;
+use crate::runtime::Published;
 
 /// How long the loader's stage stays over the first frames while it fades (`dur-fade`, §1.2):
 /// the screen drops it at the next refresh after.
@@ -147,13 +148,12 @@ impl AppModel {
 
     /// The launch shown before core has published a session for it (the press, or a press waiting
     /// for a cancelled session to end): its app and what its loader shows.
-    pub(super) fn pending_loader(&self, state: &PlayerState) -> Option<(Uuid, LoaderView)> {
-        let publishes = self.runtime().map_or(0, |runtime| runtime.publishes());
+    pub(super) fn pending_loader(&self, published: &Published) -> Option<(Uuid, LoaderView)> {
         let pending = self.live.pending.borrow();
         self.loading.launches.pending_loader(
             &pending,
-            state,
-            publishes,
+            &published.state,
+            published.starts_finished,
             self.now_ms(),
             self.loader_seed,
             |session_id, resume| self.rejoin_failed(session_id, resume),
@@ -180,12 +180,12 @@ impl AppModel {
 
     /// Follow the published state on every refresh (the clocks move between publishes too).
     /// Returns whether what the loader, the card or the toast shows changed.
-    pub(super) fn follow_loading(&mut self, state: &PlayerState, publishes: u64) -> bool {
+    pub(super) fn follow_loading(&mut self, state: &PlayerState, finished: u64) -> bool {
         let now = self.now_ms();
         let route = self.route();
         let update = self.loading.launches.follow(
             state,
-            publishes,
+            finished,
             now,
             self.loader_seed,
             HANDOFF_MS,
@@ -216,8 +216,9 @@ impl AppModel {
         let Some(runtime) = self.runtime() else {
             return;
         };
-        let state = runtime.snapshot().state;
-        if let Some(Ending::Toast(toast)) = self.ending_now(&state) {
+        let published = runtime.snapshot();
+        let state = &published.state;
+        if let Some(Ending::Toast(toast)) = self.ending_now(&published) {
             if self.live.pending.borrow_mut().take_press().is_some() {
                 self.forget_pressed();
             }
@@ -371,10 +372,7 @@ impl AppModel {
     pub(super) fn toast_shown(&self) -> bool {
         self.loading.launches.toast().is_some()
             || self.runtime().is_some_and(|runtime| {
-                matches!(
-                    self.ending_now(&runtime.snapshot().state),
-                    Some(Ending::Toast(_))
-                )
+                matches!(self.ending_now(&runtime.snapshot()), Some(Ending::Toast(_)))
             })
             || ((self.launch_held() || self.notes.launch_refused().is_some())
                 && self.frame_showing())
@@ -404,25 +402,25 @@ impl AppModel {
     /// What the followed launch's end shows, before the next refresh has taken it in: the
     /// screen never draws the frame (and its banner) for the one refresh between a session
     /// failing and its card (or toast) being held.
-    pub(super) fn ending_now(&self, state: &PlayerState) -> Option<Ending> {
-        let publishes = self.runtime().map_or(0, |runtime| runtime.publishes());
+    pub(super) fn ending_now(&self, published: &Published) -> Option<Ending> {
         let pending = self.live.pending.borrow();
-        self.loading
-            .launches
-            .ending_now(&pending, state, publishes, |session_id, resume| {
-                self.rejoin_failed(session_id, resume)
-            })
+        self.loading.launches.ending_now(
+            &pending,
+            &published.state,
+            published.starts_finished,
+            |session_id, resume| self.rejoin_failed(session_id, resume),
+        )
     }
 
     /// The failure card to show: held, or about to be; never once signed out.
-    pub(super) fn card_shown(&self, state: &PlayerState) -> Option<HeldCard> {
-        let publishes = self.runtime().map_or(0, |runtime| runtime.publishes());
+    pub(super) fn card_shown(&self, published: &Published) -> Option<HeldCard> {
         let pending = self.live.pending.borrow();
-        self.loading
-            .launches
-            .card_shown(&pending, state, publishes, |session_id, resume| {
-                self.rejoin_failed(session_id, resume)
-            })
+        self.loading.launches.card_shown(
+            &pending,
+            &published.state,
+            published.starts_finished,
+            |session_id, resume| self.rejoin_failed(session_id, resume),
+        )
     }
 
     /// The frame's banner leaves out the problem a toast or a card says.
@@ -649,8 +647,9 @@ impl AppModel {
         let Some(runtime) = self.runtime() else {
             return;
         };
-        let state = runtime.snapshot().state;
-        if let Some(Ending::Card(card)) = self.ending_now(&state) {
+        let published = runtime.snapshot();
+        let state = &published.state;
+        if let Some(Ending::Card(card)) = self.ending_now(&published) {
             if self.live.pending.borrow_mut().take_press().is_some() {
                 self.forget_pressed();
             }
@@ -752,7 +751,7 @@ impl AppModel {
     /// A failure card is on screen.
     pub fn failure_held(&self) -> bool {
         self.runtime()
-            .is_some_and(|runtime| self.card_shown(&runtime.snapshot().state).is_some())
+            .is_some_and(|runtime| self.card_shown(&runtime.snapshot()).is_some())
     }
 
     /// The handoff's fade is under way for `app_id`'s session: the loader's stage still shows over
@@ -774,6 +773,6 @@ impl AppModel {
         self.loading.loader_up()
             || self
                 .runtime()
-                .is_some_and(|runtime| self.pending_loader(&runtime.snapshot().state).is_some())
+                .is_some_and(|runtime| self.pending_loader(&runtime.snapshot()).is_some())
     }
 }

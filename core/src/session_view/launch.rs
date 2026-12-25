@@ -166,33 +166,27 @@ pub fn pending_session(app_id: Uuid) -> ActiveSession {
     }
 }
 
-/// Whether core has answered a launch of `app_id` pressed at publish `since` (when `stale` was
-/// the session on record, `problem_at_press` the problem, and `raised_at_press` the problems raised)
-/// with its end: a terminal session of that launch, or a problem newer than the press and no session
-/// of it. Read straight off the published state, so it holds before a refresh takes it in.
+/// Whether a launch or resume of `app_id` is over: core has finished its action, and no live
+/// session came of it (`stale` was the session on record at the press).
+///
+/// Its action is known by its place in the queue: `sent_before` actions that start a session had
+/// been sent when it was pressed, `finished` of them are done by this state
+/// (`Player::starts_finished`), and core runs them in order. Until its own is done, no session and
+/// no problem in the state says anything about it. Read straight off the published state, so it
+/// holds before a refresh takes it in.
 pub fn launch_answered(
     app_id: Uuid,
-    since: u64,
+    sent_before: u64,
     stale: Option<&ActiveSession>,
-    problem_at_press: Option<&PlayerProblem>,
-    raised_at_press: u64,
     state: &PlayerState,
-    publishes: u64,
+    finished: u64,
 ) -> bool {
-    if publishes <= since {
-        return false;
-    }
-    match state.session.as_ref() {
-        // Still the session the press saw (core refused before it built one: a resume of a
-        // session that is gone, a Take back too late): a new problem is the answer.
-        Some(session)
-            if stale.is_some_and(|stale| stale.progress.launch == session.progress.launch) =>
-        {
-            state.problem_since(problem_at_press, raised_at_press)
-        }
-        Some(session) => session.app_id == app_id && session.phase.is_terminal(),
-        None => state.problem_since(problem_at_press, raised_at_press),
-    }
+    finished > sent_before
+        && !state.session.as_ref().is_some_and(|session| {
+            stale.is_none_or(|stale| stale.progress.launch != session.progress.launch)
+                && session.app_id == app_id
+                && !session.phase.is_terminal()
+        })
 }
 
 /// The toast for a refusal, the card for a failure, nothing for a plain stop. `rejoin`: the
@@ -306,16 +300,10 @@ pub struct FollowPress<O> {
     pub resume: bool,
     /// Opaque shell origin payload (route and focus targets), returned on [`Follow::cancel`].
     pub origin: O,
-    /// The runtime had published this many states at the press: anything about this launch comes
-    /// later.
-    pub since: u64,
+    /// How many actions that start a session had been sent before this one ([`launch_answered`]).
+    pub sent_before: u64,
     /// The session the snapshot held at the press (an earlier launch's): never this launch's.
     pub stale: Option<ActiveSession>,
-    /// The player's problem at the press: a newer one while there is no newer session is core's
-    /// answer (a launch or resume refused before it built a session).
-    pub problem_at_press: Option<PlayerProblem>,
-    /// How many problems had been raised at the press ([`PlayerState::problems_raised`]).
-    pub raised_at_press: u64,
     /// When the loader's clock started (the first frame that drew the press, else `now_ms`).
     pub started_ms: u64,
     /// Current monotonic time (ms) at absorption.
@@ -337,10 +325,8 @@ pub struct Follow<O> {
     choice: LaunchChoice,
     resume: bool,
     origin: Option<O>,
-    since: u64,
+    sent_before: u64,
     stale: Option<ActiveSession>,
-    problem_at_press: Option<PlayerProblem>,
-    raised_at_press: u64,
     handoff_ms: u64,
     state: FollowState,
     view: Option<LoaderView>,
@@ -361,10 +347,8 @@ impl<O> Follow<O> {
             choice: press.choice,
             resume: press.resume,
             origin: Some(press.origin),
-            since: press.since,
+            sent_before: press.sent_before,
             stale: press.stale,
-            problem_at_press: press.problem_at_press,
-            raised_at_press: press.raised_at_press,
             handoff_ms: press.handoff_ms,
             state: FollowState::Pending,
             view,
@@ -375,7 +359,7 @@ impl<O> Follow<O> {
     /// starting in [`FollowState::Bound`] with no view until the first [`Self::observe`].
     pub fn from_session(
         session: &ActiveSession,
-        publishes: u64,
+        finished: u64,
         origin: O,
         now_ms: u64,
         seed: u64,
@@ -388,10 +372,8 @@ impl<O> Follow<O> {
             choice: LaunchChoice::ServerDefault,
             resume: false,
             origin: Some(origin),
-            since: publishes.saturating_sub(1),
+            sent_before: finished.saturating_sub(1),
             stale: None,
-            problem_at_press: None,
-            raised_at_press: 0,
             handoff_ms,
             state: FollowState::Bound,
             view: None,
@@ -476,13 +458,13 @@ impl<O> Follow<O> {
         !self.is_cancelled() && !self.is_ended() && !self.loader.revealed()
     }
 
-    /// Whether `state`'s session is this launch's: published after the press, of this app, not
-    /// the launch the press saw, and the same session once one was seen.
-    pub fn owns<'a>(&self, state: &'a PlayerState, publishes: u64) -> Option<&'a ActiveSession> {
+    /// Whether `state`'s session is this launch's: core has finished its action, and the session is
+    /// of this app, not the launch the press saw, and the same one once one was seen.
+    pub fn owns<'a>(&self, state: &'a PlayerState, finished: u64) -> Option<&'a ActiveSession> {
         let session = state.session.as_ref()?;
         // Core numbers its launches (`LaunchProgress::launch`): a session of the launch the press
         // saw is never this one's, even when it ended the same way.
-        let fresh = publishes > self.since
+        let fresh = finished > self.sent_before
             && self
                 .stale
                 .as_ref()
@@ -495,26 +477,24 @@ impl<O> Follow<O> {
         ((self.is_bound() || fresh) && same).then_some(session)
     }
 
-    /// Whether core has answered this launch with its end (a terminal session of its own, or a
-    /// problem and no session), whether or not an observation has taken the answer in.
-    pub fn answered(&self, state: &PlayerState, publishes: u64) -> bool {
+    /// Whether this launch is over ([`launch_answered`]), whether or not an observation has taken
+    /// that in.
+    pub fn answered(&self, state: &PlayerState, finished: u64) -> bool {
         launch_answered(
             self.app_id,
-            self.since,
+            self.sent_before,
             self.stale.as_ref(),
-            self.problem_at_press.as_ref(),
-            self.raised_at_press,
             state,
-            publishes,
+            finished,
         )
     }
 
-    /// Follow `state` at publish `publishes` and monotonic time `now_ms` (`app_name` for the
+    /// Follow `state`, with `finished` session starts done, at monotonic time `now_ms` (`app_name` for the
     /// loader's copy).
     pub fn observe(
         &mut self,
         state: &PlayerState,
-        publishes: u64,
+        finished: u64,
         app_name: &str,
         now_ms: u64,
     ) -> FollowUpdate {
@@ -523,7 +503,7 @@ impl<O> Follow<O> {
         }
         let cancelled = matches!(self.state, FollowState::Cancelled { .. });
         let mut changed = false;
-        match self.owns(state, publishes).cloned() {
+        match self.owns(state, finished).cloned() {
             Some(session) if !session.phase.is_terminal() => {
                 self.session_id = session.id.or(self.session_id);
                 if cancelled {
@@ -572,7 +552,7 @@ impl<O> Follow<O> {
             }
             // This launch's own session went away without a terminal state (the player let it go),
             // or the launch was answered with a problem and no session at all.
-            None if self.is_bound() || self.answered(state, publishes) => {
+            None if self.is_bound() || self.answered(state, finished) => {
                 self.state = FollowState::Ended { cancelled };
                 self.view = None;
                 FollowUpdate {
@@ -666,18 +646,16 @@ impl<O> Follow<O> {
 
 // --- the pre-absorption press and queued-launch bookkeeping -------------------------------------
 
-/// A launch or resume the launch guard let go, as the press left it: the app, the choice, how many
-/// states the runtime had published, the session and problem that snapshot held, when the model
-/// first drew its loader, and whether it is a Continue playing / rejoin of a live session.
+/// A launch or resume the launch guard let go, as the press left it: the app, the choice, its place
+/// among the session starts sent, the session the snapshot held, when the model first drew its
+/// loader, and whether it is a Continue playing / rejoin of a live session.
 #[derive(Debug, Clone)]
 pub struct Press {
     pub app_id: Uuid,
     pub choice: LaunchChoice,
-    pub publishes: u64,
+    /// How many actions that start a session had been sent before it ([`launch_answered`]).
+    pub sent_before: u64,
     pub stale: Option<ActiveSession>,
-    /// The player's problem at the press, and how many had been raised ([`launch_answered`]).
-    pub problem_at_press: Option<PlayerProblem>,
-    pub raised_at_press: u64,
     /// When the model first drew this press's loader (monotonic ms): the loader built when the
     /// press is absorbed starts from the same moment, so its timeline does not restart.
     pub shown_ms: Cell<Option<u64>>,
@@ -687,28 +665,29 @@ pub struct Press {
 
 impl Press {
     /// Record a Play press from the snapshot at press time.
-    pub fn launch(app_id: Uuid, choice: LaunchChoice, publishes: u64, state: &PlayerState) -> Self {
+    pub fn launch(
+        app_id: Uuid,
+        choice: LaunchChoice,
+        sent_before: u64,
+        state: &PlayerState,
+    ) -> Self {
         Self {
             app_id,
             choice,
-            publishes,
+            sent_before,
             stale: state.session.clone(),
-            problem_at_press: state.problem.clone(),
-            raised_at_press: state.problems_raised,
             shown_ms: Cell::new(None),
             resume: None,
         }
     }
 
     /// Record a Continue playing / rejoin press from the snapshot at press time.
-    pub fn resume(session_id: Uuid, app_id: Uuid, publishes: u64, state: &PlayerState) -> Self {
+    pub fn resume(session_id: Uuid, app_id: Uuid, sent_before: u64, state: &PlayerState) -> Self {
         Self {
             app_id,
             choice: LaunchChoice::ServerDefault,
-            publishes,
+            sent_before,
             stale: state.session.clone(),
-            problem_at_press: state.problem.clone(),
-            raised_at_press: state.problems_raised,
             shown_ms: Cell::new(None),
             resume: Some(session_id),
         }
@@ -733,15 +712,13 @@ impl Press {
 
     /// Whether core has already answered this press with an ending (a refusal toast or failure
     /// card) before a refresh has absorbed it.
-    pub fn ending(&self, state: &PlayerState, publishes: u64) -> Option<Ending> {
+    pub fn ending(&self, state: &PlayerState, finished: u64) -> Option<Ending> {
         let answered = launch_answered(
             self.app_id,
-            self.publishes,
+            self.sent_before,
             self.stale.as_ref(),
-            self.problem_at_press.as_ref(),
-            self.raised_at_press,
             state,
-            publishes,
+            finished,
         );
         let rejoin = self.resume.is_some();
         answered
@@ -763,10 +740,8 @@ impl Press {
             choice: self.choice,
             resume: self.resume.is_some(),
             origin,
-            since: self.publishes,
+            sent_before: self.sent_before,
             stale: self.stale,
-            problem_at_press: self.problem_at_press,
-            raised_at_press: self.raised_at_press,
             started_ms: self.shown_ms.get().unwrap_or(now_ms),
             now_ms,
             seed,
@@ -823,11 +798,11 @@ impl PendingLaunches {
         app_id: Uuid,
         choice: LaunchChoice,
         microphone: bool,
-        publishes: u64,
+        sent_before: u64,
         state: &PlayerState,
     ) -> PlayerAction {
         let action = choice.action(app_id, microphone);
-        self.press = Some(Press::launch(app_id, choice, publishes, state));
+        self.press = Some(Press::launch(app_id, choice, sent_before, state));
         action
     }
 
@@ -838,10 +813,12 @@ impl PendingLaunches {
         session_id: Uuid,
         app_id: Uuid,
         how: Resume,
-        publishes: u64,
+        sent_before: u64,
         state: &PlayerState,
     ) -> [PlayerAction; 2] {
-        self.press = Some(Press::resume(session_id, app_id, publishes, state));
+        // Whatever was winding down is no longer followed, so nothing would say that it had gone.
+        self.winding_down = false;
+        self.press = Some(Press::resume(session_id, app_id, sent_before, state));
         [PlayerAction::DiscoverSessions, how.action(session_id)]
     }
 
@@ -1083,12 +1060,12 @@ impl<O> Launches<O> {
     pub fn following_ending(
         &self,
         state: &PlayerState,
-        publishes: u64,
+        finished: u64,
         rejoin_failed: impl FnOnce(Option<Uuid>, bool) -> bool,
     ) -> Option<Ending> {
         let following = self.following.as_ref().filter(|following| {
             !following.is_cancelled()
-                && (following.is_bound() || following.answered(state, publishes))
+                && (following.is_bound() || following.answered(state, finished))
         })?;
         let ended = state
             .session
@@ -1115,16 +1092,16 @@ impl<O> Launches<O> {
         &self,
         pending: &PendingLaunches,
         state: &PlayerState,
-        publishes: u64,
+        finished: u64,
         rejoin_failed: impl FnOnce(Option<Uuid>, bool) -> bool,
     ) -> Option<Ending> {
         if !matches!(state.authentication, AuthenticationState::SignedIn { .. }) {
             return None;
         }
         if let Some(press) = pending.press() {
-            return press.ending(state, publishes);
+            return press.ending(state, finished);
         }
-        self.following_ending(state, publishes, rejoin_failed)
+        self.following_ending(state, finished, rejoin_failed)
     }
 
     /// The failure card to show: held, or about to be; never once signed out.
@@ -1132,14 +1109,14 @@ impl<O> Launches<O> {
         &self,
         pending: &PendingLaunches,
         state: &PlayerState,
-        publishes: u64,
+        finished: u64,
         rejoin_failed: impl FnOnce(Option<Uuid>, bool) -> bool,
     ) -> Option<HeldCard> {
         if !matches!(state.authentication, AuthenticationState::SignedIn { .. }) {
             return None;
         }
         self.card.clone().or_else(|| {
-            match self.ending_now(pending, state, publishes, rejoin_failed) {
+            match self.ending_now(pending, state, finished, rejoin_failed) {
                 Some(Ending::Card(card)) => Some(card),
                 _ => None,
             }
@@ -1168,7 +1145,7 @@ impl<O> Launches<O> {
         &self,
         pending: &PendingLaunches,
         state: &PlayerState,
-        publishes: u64,
+        finished: u64,
         now_ms: u64,
         base_seed: u64,
         rejoin_failed: impl FnOnce(Option<Uuid>, bool) -> bool,
@@ -1185,7 +1162,7 @@ impl<O> Launches<O> {
         {
             // Answered meanwhile: its toast or card shows instead.
             if self
-                .ending_now(pending, state, publishes, rejoin_failed)
+                .ending_now(pending, state, finished, rejoin_failed)
                 .is_some()
             {
                 return None;
@@ -1204,7 +1181,7 @@ impl<O> Launches<O> {
             return Some((queued.app_id, view));
         }
         if self
-            .ending_now(pending, state, publishes, rejoin_failed)
+            .ending_now(pending, state, finished, rejoin_failed)
             .is_some()
         {
             return None;
@@ -1289,7 +1266,7 @@ impl<O> Launches<O> {
     pub fn follow(
         &mut self,
         state: &PlayerState,
-        publishes: u64,
+        finished: u64,
         now_ms: u64,
         base_seed: u64,
         handoff_ms: u64,
@@ -1325,7 +1302,7 @@ impl<O> Launches<O> {
                 self.launches += 1;
                 self.following = Some(Follow::from_session(
                     session,
-                    publishes,
+                    finished,
                     unsolicited_origin(),
                     now_ms,
                     base_seed ^ self.launches,
@@ -1339,7 +1316,7 @@ impl<O> Launches<O> {
             return update;
         };
         let name = app_name(state, following.app_id());
-        let obs = following.observe(state, publishes, &name, now_ms);
+        let obs = following.observe(state, finished, &name, now_ms);
         update.changed |= obs.changed;
         if obs.ended {
             let following = self.following.take().expect("followed above");

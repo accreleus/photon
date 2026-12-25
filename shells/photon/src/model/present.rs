@@ -29,11 +29,11 @@ pub(super) fn screen(model: &AppModel) -> Screen {
     }
     if let (Some(published), None) = (&snapshot, &session) {
         // Only while signed in: a sign-out or another server leaves no card behind.
-        if let Some(card) = model.card_shown(&published.state) {
+        if let Some(card) = model.card_shown(published) {
             return Screen::Session(failure_screen(&published.state, &card));
         }
         // From the press, before core has published a session for it.
-        if let Some((app_id, view)) = model.pending_loader(&published.state) {
+        if let Some((app_id, view)) = model.pending_loader(published) {
             return Screen::Session(pending_screen(&published.state, app_id, view));
         }
     }
@@ -162,12 +162,7 @@ pub(super) fn screen(model: &AppModel) -> Screen {
             // Core's screen for the state (#332). A session the model is cancelling is not shown:
             // the signed-in frame is.
             if !matches!(published.state.screen(), PlayerScreen::SignIn) {
-                Screen::Frame(frame_screen(
-                    model,
-                    runtime.as_ref(),
-                    &published.state,
-                    published.changes,
-                ))
+                Screen::Frame(frame_screen(model, runtime.as_ref(), published))
             } else if model.restoring {
                 Screen::AddServer(AddServer {
                     address: model.fields.address.clone(),
@@ -577,9 +572,9 @@ fn stream_label(stream: &quasar_client_core::player::StreamDescription) -> Strin
 fn frame_screen(
     model: &AppModel,
     runtime: &dyn Runtime,
-    state: &PlayerState,
-    changes: u64,
+    published: &crate::runtime::Published,
 ) -> Frame {
+    let (state, changes): (&PlayerState, u64) = (&published.state, published.changes);
     let route = model.route();
     let page = match route {
         Route::Home => Page::Home(model.home_screen(state)),
@@ -602,7 +597,7 @@ fn frame_screen(
             .problem
             .as_ref()
             .filter(|problem| {
-                !model.problem_represented(problem) && model.ending_now(state).is_none()
+                !model.problem_represented(problem) && model.ending_now(published).is_none()
             })
             .map(|p| p.message.clone()),
         not_remembered: model
@@ -618,7 +613,7 @@ fn frame_screen(
             .launches
             .toast()
             .map(super::loading::toast_panel)
-            .or_else(|| match model.ending_now(state) {
+            .or_else(|| match model.ending_now(published) {
                 Some(super::loading::Ending::Toast(toast)) => {
                     Some(super::loading::toast_panel(&toast))
                 }
