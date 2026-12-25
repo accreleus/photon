@@ -122,6 +122,10 @@ system's Back (`ad help` names the press), never a Back button that the app draw
 | 3.4 | Open the search from the library, Back. The same with the account menu, with Change on a game's page, and with a picker in Account (Streaming, default profile) | what was opened closes, and the page behind it stays | any that differs |
 | 3.5 | Restart as in 3.1. Tap Library, then tap Home, Back | the library: Home has a page to go back to, as on tvOS | screenshot |
 | 3.6 | Back, to Home; Back once more; then `ad open $P` without `--relaunch` | the app leaves the screen only at the last press, and comes back on Home, signed in | screenshot |
+| 3.7 | Tap the magnifier, choose "Go to Search", tap the field, type `rally`. Back. Back again. Then the same way to Search | the first Back hides the keyboard and the page stays; the second goes to the page before; the field still has `rally` | keep recording |
+| 3.8 | On Search, tap the field, Back, then a keyboard's Escape (`adb shell input keyevent 111`) | the field is cleared and the page stays: Escape is not Back | screenshot |
+| 3.9 | The same two Backs in the search palette's field, in Account's "rename a device", and in the sign-in's e-mail field | the keyboard hides, then that layer closes, and the page behind it stays; from the sign-in, the form before it | any that differs |
+| 3.10 | From a game's page reached through the library, hold Back (`adb shell input keyevent --longpress 4`) | one page back | any that differs |
 
 ### 4. The key is deleted
 

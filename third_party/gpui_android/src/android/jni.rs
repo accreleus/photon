@@ -650,6 +650,11 @@ fn process_input_events(app: &AndroidApp) {
                                 meta_state as i32,
                             );
 
+                            let _key = crate::event_stages::KeyDispatch::begin(
+                                key_code as i32,
+                                direction,
+                                key_event.repeat_count(),
+                            );
                             let key_event = crate::android::AndroidKeyEvent {
                                 key_code: key_code as i32,
                                 action,

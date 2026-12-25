@@ -135,6 +135,8 @@ again on Android 11.
 | Tap a tile and press Back at once; the same from the library and from Account (walk 3.3) | one page back for each press |
 | Back with the search palette, the account menu, the launch options or an Account dialog open (walk 3.4) | that closes, and the page behind it stays |
 | Back on a form and on the loader: the certificate dialog, the sign-in, a game that is starting | the dialog closes; the form before; the launch is cancelled and its page is back |
+| Back twice in a field with text: Search, the palette, a dialog, the sign-in (walk 3.7 and 3.9) | the first hides the keyboard; the second goes one step back, and the search keeps its text |
+| A keyboard's Escape in the search field; Back held down (walk 3.8 and 3.10) | the search is cleared, as on a desktop; one step |
 | Back at Home after visiting other pages (walk 3.5) | the page before, as on tvOS; the app stays |
 | Back at Home with no page to go back to, and at the first screen, then the app from Recents (walk 3.6) | the app leaves the screen, keeps running and comes back as it was |
 | Play for longer than the screen's timeout, then end the session | the display stays on while the stream plays, and sleeps as usual afterwards |
