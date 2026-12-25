@@ -954,17 +954,34 @@ pub(super) struct MediaHeard {
 }
 
 impl MediaHeard {
-    /// One tick's reading: tell `recovery` if anything arrived since the last one.
-    pub(super) fn observe(&mut self, packets: Option<u64>, pongs: u64, recovery: &RecoveryState) {
+    /// One tick's reading: tell `recovery` if anything arrived since the last one, and return
+    /// whether it did (what the engine reports to policy as `MetricName::VideoPeerHeard`).
+    pub(super) fn observe(
+        &mut self,
+        packets: Option<u64>,
+        pongs: u64,
+        recovery: &RecoveryState,
+    ) -> bool {
         let packets_moved = packets.is_some_and(|now| now > 0 && self.packets != Some(now));
         let pongs_moved = pongs != self.pongs;
         if packets.is_some() {
             self.packets = packets;
         }
         self.pongs = pongs;
-        if packets_moved || pongs_moved {
+        let heard = packets_moved || pongs_moved;
+        if heard {
             recovery.media_heard();
         }
+        heard
+    }
+
+    /// Whether a heard reading may be reported to policy as `MetricName::VideoPeerHeard`: only
+    /// once the input channel has answered. Policy takes the report to mean that silence says
+    /// something, and until a pong has been seen it does not: on a host that answers no ping a
+    /// static screen is silent (no RTP, no pong) and healthy. The same proof the silence watch
+    /// and [`Self::may_end_recovery`] ask for.
+    pub(super) fn reportable(&self) -> bool {
+        self.pongs > 0
     }
 
     /// Whether this tick may end a recovery in new peer connections (#64): a recovery is in
@@ -2950,20 +2967,24 @@ mod tests {
             recovery_fixture(crate::media_candidate::CandidateConfig::default());
         pipeline.recovery.host_ice_lost_after = Duration::from_secs(1);
         let mut heard = MediaHeard::default();
-        heard.observe(Some(500), 10, &pipeline.recovery);
+        assert!(heard.observe(Some(500), 10, &pipeline.recovery));
         heard_ago(&pipeline, Duration::from_secs(30));
         pipeline.recovery.ice_failed.store(true, Ordering::SeqCst);
 
-        // RTP still, a pong arrived: heard.
-        heard.observe(Some(500), 11, &pipeline.recovery);
+        // RTP still, a pong arrived: heard. The reading is also what the engine reports to
+        // policy (`MetricName::VideoPeerHeard`), so a static screen keeps being reported.
+        assert!(heard.observe(Some(500), 11, &pipeline.recovery));
         assert!(!pipeline.recovery.ice_failed.load(Ordering::SeqCst));
         assert!(!pipeline.end_recovery_if_host_ice_lost());
 
-        // Neither moves: not heard.
+        // Neither moves: not heard, and nothing reported.
         pipeline.recovery.ice_failed.store(true, Ordering::SeqCst);
         heard_ago(&pipeline, Duration::from_secs(30));
-        heard.observe(Some(500), 11, &pipeline.recovery);
+        assert!(!heard.observe(Some(500), 11, &pipeline.recovery));
         assert!(pipeline.recovery.host_ice_lost());
+        // RTP alone moving is heard too.
+        assert!(heard.observe(Some(501), 11, &pipeline.recovery));
+        assert!(heard.reportable(), "pongs were seen");
         assert!(
             heard.may_end_recovery(&pipeline.recovery),
             "pongs were seen"
@@ -2977,8 +2998,11 @@ mod tests {
         let (pipeline, _signal_rx, _output) =
             recovery_fixture(crate::media_candidate::CandidateConfig::default());
         let mut heard = MediaHeard::default();
-        heard.observe(Some(500), 0, &pipeline.recovery);
+        assert!(heard.observe(Some(500), 0, &pipeline.recovery), "RTP moved");
         assert!(!heard.may_end_recovery(&pipeline.recovery));
+        // Nor is it reported to policy as the peer heard: with no pong ever seen, a static
+        // screen on this host would go silent and arm a stall clock over a healthy picture.
+        assert!(!heard.reportable());
         pipeline.recovery.active.store(true, Ordering::SeqCst);
         assert!(heard.may_end_recovery(&pipeline.recovery));
     }

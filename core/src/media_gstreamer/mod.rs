@@ -1478,11 +1478,23 @@ where
                 // and has heard nothing for longer than the host's ICE lasts goes to new peer
                 // connections now, in this tick's `service`, rather than through `restart_ice`
                 // attempts that cannot work.
-                video_heard.observe(
+                let heard = video_heard.observe(
                     video.video_flow().map(|flow| flow.rtp_packets),
                     input_probe.answered(),
                     &video.recovery,
                 );
+                // The same reading, for policy's `Playing` stall watchdog: it cannot time decoded
+                // frames, which a static screen does not send. Not before the input channel has
+                // answered once (`MediaHeard::reportable`).
+                if heard && video_heard.reportable() {
+                    if let Some(telemetry) = &telemetry {
+                        telemetry.metric(
+                            MetricName::VideoPeerHeard,
+                            crate::media_candidate::MeasurementSource::CandidateInternal,
+                            1.0,
+                        );
+                    }
+                }
                 if video_heard.may_end_recovery(&video.recovery)
                     && video.end_recovery_if_host_ice_lost()
                 {

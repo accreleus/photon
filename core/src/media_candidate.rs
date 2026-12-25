@@ -600,6 +600,21 @@ pub enum MetricName {
     /// Half the round trip behind [`MetricName::ClockOffsetMs`]: how far the estimate can be off.
     /// Emitted with it, as a pair.
     ClockOffsetUncertaintyMs,
+    /// The video peer was heard (value 1): the engine's own count of what that peer connection
+    /// receives moved since its last reading. The count is the one the engine's stall watch
+    /// already uses, the contract's "media" (`signaling.md`, amendment 110): RTP on the video
+    /// peer or a reply on its input channel, and in a browser the host's RTCP sender reports
+    /// too. A delta: one sample per reading that moved, none while nothing arrives.
+    ///
+    /// An engine reports it only once its count is one that keeps moving on a static screen:
+    /// the GStreamer engine, whose count is RTP and pongs, not before the input channel has
+    /// answered a ping. To policy the first sample means that silence from then on says
+    /// something.
+    ///
+    /// It exists because a decoded frame cannot be the liveness signal: a static screen sends
+    /// no RTP, so a healthy session can go minutes without one. Policy's `Playing` stall
+    /// watchdog times this (`player::stall_watch`); nothing renders it.
+    VideoPeerHeard,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
