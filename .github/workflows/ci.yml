@@ -293,7 +293,8 @@ jobs:
           # so the pixel comparison reports instead of failing; every other snapshot check still
           # gates. The comparison itself is enforced by the local gate.
           PHOTON_SNAPSHOT_DIFFS: ${{ runner.temp }}/snapshot-diffs
-        run: scripts/check/check-photon-macos.sh
+        # The offline e2e plans run in the informational job below (#236).
+        run: scripts/check/check-photon-macos.sh --no-e2e
       - name: Upload the renders that differ from the committed snapshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -301,6 +302,43 @@ jobs:
           name: hosted-snapshot-diffs
           path: ${{ runner.temp }}/snapshot-diffs
           if-no-files-found: ignore
+          retention-days: 7
+
+  # The gate's offline e2e plans, which open a real window. Informational: four `smoke-offline`
+  # scenarios do not pass on this runner (#236), so a failure here does not fail the run. Read the
+  # job's log or its bundle; the plans are enforced by the local gate. Make this blocking when #236
+  # is fixed.
+  photon-macos-e2e:
+    name: photon GPUI shell e2e (hosted, informational)
+    runs-on: macos-15
+    timeout-minutes: 60
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          submodules: recursive
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable branch, pinned 2026-07-15
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Install GStreamer and libnice-gstreamer
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: brew install gstreamer libnice-gstreamer pkgconf
+      - name: Metal toolchain (GPUI compiles its shaders with it)
+        run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+      - name: check-photon-macos --e2e-only
+        env:
+          PHOTON_RUST_TOOLCHAIN: ${{ env.RUST_TOOLCHAIN }}
+          PHOTON_PATCHED_APPLEMEDIA: '0'
+        run: scripts/check/check-photon-macos.sh --e2e-only
+      - name: Upload the e2e bundles
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hosted-e2e-bundles
+          path: build/photon-e2e
+          if-no-files-found: warn
           retention-days: 7
 
   dependency-audit:

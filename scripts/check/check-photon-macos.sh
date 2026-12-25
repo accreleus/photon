@@ -4,6 +4,7 @@
 #   scripts/check/check-photon-macos.sh              everything (run before every photon PR)
 #   scripts/check/check-photon-macos.sh --no-bundle  skip building Photon.app
 #   scripts/check/check-photon-macos.sh --no-e2e     skip the offline e2e plans (step 7)
+#   scripts/check/check-photon-macos.sh --e2e-only   only the offline e2e plans (step 7)
 #   PHOTON_SOAK=1 scripts/check/check-photon-macos.sh  also the short resource soak (step 7)
 #
 # Steps, in order (each fails the script):
@@ -67,12 +68,14 @@ TOOLCHAIN="${PHOTON_RUST_TOOLCHAIN:-1.100.0}"
 
 BUNDLE=1
 E2E=1
+E2E_ONLY=0
 for arg in "$@"; do
     case "$arg" in
         --no-bundle) BUNDLE=0 ;;
         --no-e2e) E2E=0 ;;
+        --e2e-only) E2E_ONLY=1 ;;
         -h | --help)
-            sed -n '3,7p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+            sed -n '3,8p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
@@ -82,9 +85,17 @@ for arg in "$@"; do
     esac
 done
 
+if [[ "$E2E" == 0 && "$E2E_ONLY" == 1 ]]; then
+    echo "ERROR: --no-e2e and --e2e-only leave nothing to run" >&2
+    exit 2
+fi
+
 step=0
 started="$(date +%s)"
 run() {
+    if [[ "$E2E_ONLY" == 1 && "$1" != "offline e2e "* ]]; then
+        return 0
+    fi
     step=$((step + 1))
     echo ""
     echo "==> [$step] $1"
@@ -299,6 +310,9 @@ if [[ "$E2E" == 1 ]]; then
 fi
 
 echo ""
+if [[ "$E2E_ONLY" == 1 ]]; then
+    echo "==> check-photon-macos --e2e-only: every other step was left out; this is not the gate"
+fi
 if [[ "$E2E_SKIPPED" == 1 ]]; then
     echo "==> check-photon-macos: $step steps in $(($(date +%s) - started)) s; the offline e2e step was SKIPPED (no GUI session)"
 else
