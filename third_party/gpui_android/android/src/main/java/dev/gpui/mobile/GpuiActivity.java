@@ -144,6 +144,9 @@ public class GpuiActivity extends NativeActivity {
                 manager.hideSoftInputFromWindow(inputView.getWindowToken(), 0);
             }
             inputView.clearFocus();
+            if (inputView.isPassword()) {
+                inputView.resetEditable();
+            }
         });
     }
 
@@ -298,6 +301,11 @@ public class GpuiActivity extends NativeActivity {
             inputType = value;
         }
 
+        boolean isPassword() {
+            return (inputType & (EditorInfo.TYPE_MASK_CLASS | EditorInfo.TYPE_MASK_VARIATION))
+                    == (EditorInfo.TYPE_CLASS_TEXT | EditorInfo.TYPE_TEXT_VARIATION_PASSWORD);
+        }
+
         @Override
         public boolean onCheckIsTextEditor() {
             return true;
@@ -325,6 +333,9 @@ public class GpuiActivity extends NativeActivity {
             attributes.inputType = inputType;
             attributes.imeOptions = EditorInfo.IME_ACTION_NONE
                     | EditorInfo.IME_FLAG_NO_EXTRACT_UI;
+            if (isPassword()) {
+                attributes.imeOptions |= EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
+            }
             attributes.initialSelStart = editable.length();
             attributes.initialSelEnd = editable.length();
             return new BaseInputConnection(this, true) {
@@ -520,6 +531,8 @@ public class GpuiActivity extends NativeActivity {
                 if (!value.isEmpty()) {
                     info.setText(value);
                 }
+                info.setPassword(node.optBoolean("password", false));
+                info.setEditable(isTextField(role));
                 info.setEnabled(!node.optBoolean("disabled", false));
                 info.setVisibleToUser(true);
 
@@ -621,6 +634,21 @@ public class GpuiActivity extends NativeActivity {
             }
         }
 
+        /** AccessKit's text field roles: what a field holds is part of its role. */
+        private static boolean isTextField(String role) {
+            switch (role) {
+                case "TextInput":
+                case "MultilineTextInput":
+                case "SearchInput":
+                case "EmailInput":
+                case "UrlInput":
+                case "PasswordInput":
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
         private static String classNameForRole(String role) {
             if (role.contains("Button")) {
                 return android.widget.Button.class.getName();
@@ -631,7 +659,7 @@ public class GpuiActivity extends NativeActivity {
             if (role.contains("Switch")) {
                 return android.widget.Switch.class.getName();
             }
-            if (role.contains("TextInput") || role.contains("SearchInput")) {
+            if (isTextField(role)) {
                 return android.widget.EditText.class.getName();
             }
             if (role.contains("Slider")) {
