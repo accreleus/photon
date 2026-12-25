@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// CN-9 as a record carries it.
+fn on(attached: Option<bool>, this_device: Option<bool>) -> Option<Attachment> {
+    Some(Attachment {
+        attached,
+        this_device,
+    })
+}
+
 /// A launch that gave up on a wedged `assigned` and left its session to the server.
 fn stalled() -> Abandoned {
     let mut run = Run::reach(StateKind::H);
@@ -106,7 +114,7 @@ fn end_and_replace_asks_first() {
     // CN-9, when the record carries it: the prompt can name the other device. It is shown
     // either way.
     let mut seen = read(RecordState::Running);
-    seen.attached = Some(AttachedTo { this_device: false });
+    seen.attached = on(Some(true), Some(false));
     abandoned.read(FollowRead::Record(&seen));
     assert_eq!(
         abandoned.press(NextPress::Play { app: "another" }),
@@ -379,10 +387,10 @@ fn the_follow_keeps_what_a_later_record_lacks() {
     // CN-9's field is optional: a record without it does not erase what an earlier one said.
     let mut abandoned = stalled();
     let mut seen = read(RecordState::Running);
-    seen.attached = Some(AttachedTo { this_device: false });
+    seen.attached = on(Some(true), Some(false));
     abandoned.read(FollowRead::Record(&seen));
     abandoned.read(FollowRead::Record(&read(RecordState::Running)));
-    assert_eq!(abandoned.attached, Some(AttachedTo { this_device: false }));
+    assert_eq!(abandoned.attached, on(Some(true), Some(false)));
     assert_eq!(
         abandoned.press(NextPress::Play { app: "another" }),
         PressPlan::Ask {
@@ -391,9 +399,25 @@ fn the_follow_keeps_what_a_later_record_lacks() {
         }
     );
     // A later one that carries it replaces it.
-    seen.attached = Some(AttachedTo { this_device: true });
+    seen.attached = on(Some(true), Some(true));
     abandoned.read(FollowRead::Record(&seen));
-    assert_eq!(abandoned.attached, Some(AttachedTo { this_device: true }));
+    assert_eq!(abandoned.attached, on(Some(true), Some(true)));
+    // So does one that says nobody is attached, or that the server cannot tell now: the prompt
+    // must not name a device that has left.
+    for attachment in [on(Some(false), None), on(None, None)] {
+        seen.attached = on(Some(true), Some(false));
+        abandoned.read(FollowRead::Record(&seen));
+        seen.attached = attachment;
+        abandoned.read(FollowRead::Record(&seen));
+        assert_eq!(
+            abandoned.press(NextPress::Play { app: "another" }),
+            PressPlan::Ask {
+                id: ID.to_owned(),
+                elsewhere: None
+            },
+            "{attachment:?}"
+        );
+    }
     // The server's end is kept the same way.
     let [stopped, _] = never_connected();
     abandoned.read(FollowRead::Record(&stopped));

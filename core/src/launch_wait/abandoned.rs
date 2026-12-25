@@ -2,7 +2,7 @@
 //! does about it. Pure data and rules; the by-id follow itself is the driver's.
 
 use super::{
-    AttachedTo, CardAction, Cause, Ms, Record, RecordState, ServerEnd, FOLLOW_IDLE_MS,
+    Attachment, CardAction, Cause, Ms, Record, RecordState, ServerEnd, FOLLOW_IDLE_MS,
     FOLLOW_SHOWN_MS, REPLACEMENT_WAIT_MS,
 };
 
@@ -64,7 +64,7 @@ pub struct Abandoned {
     pub cause: Cause,
     pub followed: Followed,
     /// CN-9, from the last record that carried it.
-    pub attached: Option<AttachedTo>,
+    pub attached: Option<Attachment>,
     /// Why the server ended it, once the follow read that. Its card is keyed on the
     /// `end_reason` here, never on whether the record read `stopped` or `failed`.
     pub end: Option<ServerEnd>,
@@ -181,7 +181,7 @@ impl Abandoned {
                 }
                 NextPress::Play { .. } => PressPlan::Ask {
                     id,
-                    elsewhere: self.attached.map(|a| !a.this_device),
+                    elsewhere: self.attached.and_then(Attachment::elsewhere),
                 },
             },
         }
