@@ -86,7 +86,7 @@ epoch becomes `Stale` before any rule is tried.
 | M.2 | `MintRetry` | M | keep the error; next try after 0.5 s doubling to 8 s, or `Retry-After` |
 | M.3 | `Unanswered` | M | as M.2, and the silence run |
 | M.4 | `MintNotReconnectable` | C | read the record (C says which end) |
-| M.5 | `MintTransportUnavailable` | M | at or after `running` this means use WebRTC: mint signaling (CN-1). M is never entered earlier, where the same `409` is temporary |
+| M.5 | `MintTransportUnavailable` | M | at `running` this means use WebRTC: mint signaling (CN-1). M is never entered earlier, where the same `409` can be temporary |
 | M.6 | `RecordWaiting` | H | D1: no attach while the server is not `running`; deadline kept |
 | M.7 | `RecordRunning` | M |  |
 | M.8 | `FirstFrame` | Playing, or M | Playing if the open epoch's peers are alive; else ignored |
@@ -103,7 +103,7 @@ epoch becomes `Stale` before any rule is tried.
 
 | Rule | Event | Next | Action |
 |---|---|---|---|
-| R.1 | `Attached` | W, or A | new epoch, rung Signaling, attach count + 1. WebRTC: W. WebTransport has no offer: A |
+| R.1 | `Attached` | W, or A | new epoch, rung Signaling, attach count + 1. WebRTC: W, and ask for offers at once (D8). WebTransport has no offer: A |
 | R.2 | `AttachFailed` | M, or E | counts as an attach; the sixth is E gave up, ladder spent |
 | R.3 | `Unplayable` | E gave up | no engine, or it refused the attach for good |
 | R.4 | `RecordWaiting` | H | D1 |
@@ -133,7 +133,7 @@ epoch becomes `Stale` before any rule is tried.
 | W.9 | `RecordRunning` | W |  |
 | W.10 | `RecordWaiting` | W | as A.17 |
 | W.11 | `Unanswered` | W | silence run |
-| W.12 | `Tick` | W, or E | in order: media deadline; 10 s with no offer and an ask exists and none was sent (ask once, D8); 10 s with no ask, or 10 s after the ask: E gave up, no offer; else poll |
+| W.12 | `Tick` | W, or E | in order: media deadline; 10 s since the attach with no offer (E gave up, no offer, D8); else poll |
 
 **A.** Default: ignore, log.
 
