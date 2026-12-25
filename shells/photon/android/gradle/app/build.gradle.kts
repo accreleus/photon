@@ -18,8 +18,9 @@ android {
     namespace = "dev.accreleus.photon"
     compileSdk = 35
     buildToolsVersion = "35.0.0"
-    // Strips the library's debug information for the APK; the Rust build uses the same NDK.
-    ndkVersion = "27.2.12479018"
+    // Strips the library's debug information for the APK; the Rust build uses the same NDK
+    // (`ANDROID_NDK` in scripts/build/photon-build.sh).
+    ndkVersion = "29.0.14206865"
 
     defaultConfig {
         applicationId = "dev.accreleus.photon"
