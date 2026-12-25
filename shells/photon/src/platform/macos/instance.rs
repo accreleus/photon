@@ -13,15 +13,16 @@ use crate::launch_link::LaunchRequest;
 use crate::platform::app_dirs;
 use crate::platform::start_lock::{self, Held, StartLock, Turn};
 
-/// How long to wait for another Photon that is still starting.
-const STARTING_MAX: Duration = Duration::from_secs(15);
+/// How long to wait for another Photon that is still starting, or quitting: longer than quitting
+/// may take (`local_jobs::QuitBudget::MACOS`).
+const WAIT_MAX: Duration = Duration::from_secs(20);
 const LOOK_EVERY: Duration = Duration::from_millis(50);
 
 /// What this process does.
 #[derive(Debug)]
 pub enum Start {
-    /// It starts. It keeps the lock, when it has it, until it exits, and says when it can be
-    /// given a request ([`StartLock::ready`]).
+    /// It starts. It keeps the lock, when it has it, until it exits, and says from when to when it
+    /// can be given a request ([`StartLock::ready`], [`StartLock::closing`]).
     Here(Option<StartLock>),
     /// Another Photon has the request.
     HandedOver,
@@ -30,7 +31,7 @@ pub enum Start {
 }
 
 /// Decide it for a process started for `request`. Called before this process has a window: it
-/// blocks while another Photon is starting, and until `open` has answered. Without a request it
+/// blocks while another Photon is starting or quitting, and until `open` has answered. Without a request it
 /// never waits, and never keeps this Photon from starting.
 pub fn start(request: Option<LaunchRequest>) -> Start {
     // An unbundled build has no id to find another one by.
@@ -68,7 +69,7 @@ pub fn start(request: Option<LaunchRequest>) -> Start {
         },
         || {
             std::thread::sleep(LOOK_EVERY);
-            since.elapsed() < STARTING_MAX
+            since.elapsed() < WAIT_MAX
         },
     );
     match turn {
@@ -118,6 +119,13 @@ fn give(app: &NSRunningApplication, request: LaunchRequest) -> bool {
 mod tests {
     use std::path::Path;
     use std::process::Command;
+
+    /// A Photon that is quitting is waited for until it has gone.
+    #[test]
+    fn a_quitting_photon_is_outwaited() {
+        let quit = crate::local_jobs::QuitBudget::MACOS;
+        assert!(super::WAIT_MAX > quit.storage + quit.sessions);
+    }
 
     /// Only a release bundle claims `photon://`: a dev or e2e build beside it must not compete
     /// for its links. Runs what `photon-macos-app.sh` runs, on a copy of the real plist.

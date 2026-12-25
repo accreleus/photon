@@ -44,8 +44,9 @@ Any web page or program can open a link, so a link may do only what a click on a
    `Press`. The loader shows at once and Cancel works.
 5. It is weaker than a press. It is refused while a launch is out or its loader is up, a session
    is on screen, a session is still closing, or the person's own Play is waiting. A launch is out
-   until core answers that press: a session or a problem from before it, published again, is no
-   answer. It never joins or takes over a
+   until core has finished that press's own action: core counts the session starts it finishes, in
+   the order they were sent. Whatever else is published meanwhile, a problem of another request
+   included, is no answer. It never joins or takes over a
    running session, here or on another device: Photon goes to that game's page and says it is
    already running, and Continue playing is the person's to press.
    Refusals show a message and change nothing.
@@ -80,10 +81,10 @@ gives two Photons. macOS itself delivers a *link* to the running app. A process 
 1. It takes the start-up lock (`shells/photon/src/platform/start_lock.rs`): `flock` on `start.lock`
    in Photon's own directory (`~/Library/Application Support/…`, 0700). Every Photon takes it if it
    is free and keeps it until it exits; the system frees it however the process ends.
-2. If another process has it, that Photon is running or starting. This one waits (at most 15
-   seconds) until the holder has its window and has written its process id in the file, passes the
-   link to it with `/usr/bin/open`, and exits. If the holder goes first, the lock is free and this
-   one starts. If the link cannot be passed it says so and exits with code 1.
+2. If another process has it, that Photon is running, starting or quitting. This one waits (at most
+   20 seconds) until the holder has its window and has written its process id in the file, passes the
+   link to it with `/usr/bin/open`, and exits. A Photon that quits clears its id first; once it is
+   gone the lock is free and this one starts. If the link cannot be passed it says so and exits with code 1.
 3. With the lock, it still looks for a running Photon with its bundle id (one that runs without the
    lock because two were opened), and passes the link to that one.
 

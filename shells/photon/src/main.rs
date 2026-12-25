@@ -248,6 +248,14 @@ fn main() {
             cx,
             photon::screens::menus(photon::screens::MenuState::blank(photon::device::Form::Mac)),
         );
+        // Before anything else quitting waits for: nothing is given to this Photon any more.
+        if let Some(lock) = start_lock {
+            cx.on_app_quit(move |_| {
+                lock.closing();
+                async {}
+            })
+            .detach();
+        }
         // Where the window was when the app last quit (this Mac's preferences, U11): on its
         // display if that one is connected, else clamped onto the main one.
         let placement = placement(cx);
