@@ -82,7 +82,8 @@ pub fn key_to_native(key: &str) -> Cow<'_, str> {
     Cow::Owned(String::from_utf16(&[code]).unwrap())
 }
 
-unsafe fn read_modifiers(native_event: id) -> Modifiers {
+// Photon delta 6: also read by the window, for the event that has GPUI draw before a key.
+pub(crate) unsafe fn read_modifiers(native_event: id) -> Modifiers {
     unsafe {
         let modifiers = native_event.modifierFlags();
         let control = modifiers.contains(NSEventModifierFlags::NSControlKeyMask);
