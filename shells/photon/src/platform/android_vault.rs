@@ -12,9 +12,9 @@
 //!   ciphertext and the 16-byte GCM tag. The version and the item's full name (service and account,
 //!   as the Keychain's) are the associated data, so a file moved to another name, or another
 //!   build's, does not open.
-//! - **Not there** (`None`: the person signs in again, a server whose pin it was is refused): no file, a file
-//!   that is not one of ours, one whose tag does not match, or a key that is gone. [`KeystoreVault`]
-//!   never deletes such a file on a read; the next write replaces it.
+//! - **Not there** (`None`: the person signs in again, a server whose pin it was is refused): no
+//!   file, a file that is not one of ours, one whose tag does not match, or a lost key.
+//!   [`KeystoreVault`] never deletes such a file on a read; the next write replaces it.
 //! - **An error**: anything else, a Keystore that cannot answer now included. Core then neither makes
 //!   a second device key nor forgets a sign-in, and nothing on disk is touched.
 //! - **No fallback.** Without a Keystore, or a directory of the app's own, every read and write is
@@ -33,11 +33,13 @@ use zeroize::Zeroizing;
 /// repeats what it was given.
 pub trait Keystore: Send + Sync {
     /// `secret` encrypted under `alias`'s key with `aad` bound to it: IV, ciphertext and tag. The key
-    /// is made on first use, and again when the one there can never be used again.
+    /// is made on first use, and again when the one there is lost (gone, invalidated or corrupted).
+    /// An error leaves the key as it was.
     fn seal(&self, alias: &str, aad: &[u8], secret: &[u8]) -> Result<Vec<u8>, String>;
 
-    /// What [`Keystore::seal`] was given. `None` when it can never be opened again: the key is gone
-    /// or invalidated, or `sealed` was not made by this key for this `aad`.
+    /// What [`Keystore::seal`] was given. `None` when it can never be opened again: the key is lost,
+    /// or `sealed` was not made by this key for this `aad`. A Keystore that only failed to answer is
+    /// an error, never `None`: the caller replaces what is `None`.
     fn open(
         &self,
         alias: &str,
@@ -311,6 +313,8 @@ mod tests {
         keys: HashMap<String, u64>,
         made: u64,
         sealed: u64,
+        /// The key is there and can never be used again (`ERROR_KEY_CORRUPTED`).
+        corrupted: bool,
         /// It cannot answer now (`KeyStoreException`, a dead `keystore2`).
         down: bool,
     }
@@ -330,6 +334,9 @@ mod tests {
             let mut state = self.0.lock().unwrap();
             if state.down {
                 return Err("java.security.KeyStoreException".to_owned());
+            }
+            if std::mem::take(&mut state.corrupted) {
+                state.keys.remove(alias);
             }
             if !state.keys.contains_key(alias) {
                 state.made += 1;
@@ -351,9 +358,12 @@ mod tests {
             aad: &[u8],
             sealed: &[u8],
         ) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
-            let state = self.0.lock().unwrap();
+            let mut state = self.0.lock().unwrap();
             if state.down {
                 return Err("java.security.KeyStoreException".to_owned());
+            }
+            if std::mem::take(&mut state.corrupted) {
+                state.keys.remove(alias);
             }
             let Some(key) = state.keys.get(alias) else {
                 return Ok(None);
@@ -618,6 +628,84 @@ mod tests {
         rig.keystore.0.lock().unwrap().down = true;
         vault.delete(item).unwrap();
         assert!(rig.files().is_empty());
+    }
+
+    /// Every item's file, by name.
+    fn contents(rig: &Rig) -> Vec<(String, Vec<u8>)> {
+        let directory = rig.parent.join(DEV.data_directory());
+        rig.files()
+            .into_iter()
+            .map(|name| {
+                let bytes = std::fs::read(directory.join(&name)).unwrap();
+                (name, bytes)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_key_found_lost_on_a_read_is_no_item_and_the_next_write_starts_again() {
+        let rig = Rig::new();
+        let vault = rig.vault(DEV);
+        let (token, pin) = (
+            server(ServerSecret::SessionToken),
+            server(ServerSecret::CertificatePin),
+        );
+        vault.set(token, b"old token").unwrap();
+        vault.set(pin, b"old pin").unwrap();
+        let before = contents(&rig);
+
+        rig.keystore.0.lock().unwrap().corrupted = true;
+        assert_eq!(held(&vault, token), None);
+        assert_eq!(held(&vault, pin), None);
+        assert_eq!(contents(&rig), before, "a read deletes nothing");
+
+        vault.set(token, SECRET).unwrap();
+        assert_eq!(held(&rig.vault(DEV), token), Some(SECRET.to_vec()));
+        assert_eq!(held(&vault, pin), None, "sealed by the lost key");
+        assert_eq!(rig.keystore.0.lock().unwrap().made, 2);
+    }
+
+    #[test]
+    fn a_key_found_lost_on_a_write_is_replaced_and_the_write_is_kept() {
+        let rig = Rig::new();
+        let vault = rig.vault(DEV);
+        let (token, pin) = (
+            server(ServerSecret::SessionToken),
+            server(ServerSecret::CertificatePin),
+        );
+        vault.set(token, b"old token").unwrap();
+        vault.set(pin, b"old pin").unwrap();
+
+        rig.keystore.0.lock().unwrap().corrupted = true;
+        vault.set(token, SECRET).unwrap();
+        assert_eq!(held(&rig.vault(DEV), token), Some(SECRET.to_vec()));
+        assert_eq!(held(&vault, pin), None, "sealed by the lost key");
+        vault.add(pin, b"new pin").unwrap();
+        assert_eq!(held(&vault, pin), Some(b"new pin".to_vec()));
+        assert_eq!(rig.keystore.0.lock().unwrap().made, 2, "one new key");
+    }
+
+    #[test]
+    fn a_passing_error_deletes_and_replaces_no_file_and_no_key() {
+        let rig = Rig::new();
+        let vault = rig.vault(DEV);
+        let items = [VaultItem::DeviceKey, server(ServerSecret::SessionToken)];
+        for item in items {
+            vault.set(item, SECRET).unwrap();
+        }
+        let before = contents(&rig);
+        rig.keystore.0.lock().unwrap().down = true;
+        for item in items {
+            assert!(vault.get(item).is_err());
+            assert!(vault.add(item, b"other").is_err());
+            assert!(vault.set(item, b"other").is_err());
+        }
+        assert_eq!(contents(&rig), before);
+        rig.keystore.0.lock().unwrap().down = false;
+        for item in items {
+            assert_eq!(held(&rig.vault(DEV), item), Some(SECRET.to_vec()));
+        }
+        assert_eq!(rig.keystore.0.lock().unwrap().made, 1);
     }
 
     #[test]

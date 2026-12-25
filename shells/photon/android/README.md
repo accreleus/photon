@@ -105,10 +105,12 @@ in `shells/photon`. The Keystore itself needs an emulator with the app installed
 ```sh
 cd shells/photon/android/gradle && ./gradlew assembleDebugAndroidTest
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-adb shell am instrument -w dev.accreleus.photon.debug.test/dev.accreleus.photon.KeystoreChecks
+adb shell am instrument -w --no-hidden-api-checks \
+    dev.accreleus.photon.debug.test/dev.accreleus.photon.KeystoreChecks
 ```
 
-It prints a line for each check, then `OK` or `FAILED`, and uses a key of its own. To see what losing
+It prints a line for each check, then `OK` or `FAILED`, and uses a key of its own. (One check makes the
+Keystore's own exceptions, whose constructor is not public: hence the flag.) To see what losing
 the app's key does, delete it and start the app, which should ask for a sign-in:
 
 ```sh

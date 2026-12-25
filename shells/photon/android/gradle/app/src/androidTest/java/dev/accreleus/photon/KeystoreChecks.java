@@ -2,21 +2,29 @@ package dev.accreleus.photon;
 
 import android.app.Activity;
 import android.app.Instrumentation;
+import android.os.Build;
 import android.os.Bundle;
 import android.security.keystore.KeyInfo;
 import android.security.keystore.KeyProperties;
 
+import java.lang.reflect.Constructor;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.InvalidKeyException;
 import java.security.KeyStore;
+import java.security.ProviderException;
+import java.security.UnrecoverableKeyException;
 import java.util.Arrays;
 
+import javax.crypto.Cipher;
 import javax.crypto.SecretKey;
 import javax.crypto.SecretKeyFactory;
 
 /**
  * {@link KeystoreVault} against this device's Keystore, with no test library: {@code am instrument
- * -w <test package>/dev.accreleus.photon.KeystoreChecks} runs the checks under a key of their own
- * and prints one line for each. {@code -e forget <alias>} deletes that key instead: what losing the
+ * -w --no-hidden-api-checks <test package>/dev.accreleus.photon.KeystoreChecks} runs the checks
+ * under a key of their own and prints one line for each. (The flag lets one check make the
+ * Keystore's own exceptions, whose constructor is not public.) {@code -e forget <alias>} deletes that key instead: what losing the
  * app's own does to it is then seen in the app ({@code shells/photon/android/README.md}).
  */
 public final class KeystoreChecks extends Instrumentation {
@@ -115,10 +123,61 @@ public final class KeystoreChecks extends Instrumentation {
             return KeystoreVault.open(ALIAS, AAD, before) == null
                     && Arrays.equals(SECRET, KeystoreVault.open(ALIAS, AAD, after));
         });
+        check("a key deleted while it is held is lost, by the Keystore's own error", () -> {
+            KeystoreVault.seal(ALIAS, AAD, SECRET);
+            SecretKey held = (SecretKey) store().getKey(ALIAS, null);
+            store().deleteEntry(ALIAS);
+            try {
+                Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+                cipher.init(Cipher.ENCRYPT_MODE, held);
+                cipher.doFinal(SECRET);
+                return false;
+            } catch (GeneralSecurityException | ProviderException error) {
+                report.append("  (").append(error.getClass().getName()).append(")\n");
+                return KeystoreVault.isLost(error);
+            }
+        });
+        check("only a corrupted or missing key is lost, not a Keystore that fails", () -> {
+            // keystore2's ResponseCode and KeyMint's ErrorCode. Android 9 to 12 has no public code
+            // to tell them apart, so there none of them is.
+            boolean told = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU;
+            int[] lost = {7 /* KEY_NOT_FOUND */, 8 /* VALUE_CORRUPTED */, -33 /* INVALID_KEY_BLOB */};
+            int[] failing = {
+                2 /* LOCKED */, 4 /* SYSTEM_ERROR */, 6 /* PERMISSION_DENIED */,
+                -31 /* TOO_MANY_OPERATIONS */, -49 /* SECURE_HW_COMMUNICATION_FAILED */
+            };
+            boolean right = true;
+            for (int code : lost) {
+                right &= told == saysLost(code);
+            }
+            for (int code : failing) {
+                right &= !saysLost(code);
+            }
+            return right
+                    && KeystoreVault.isLost(new UnrecoverableKeyException("invalidated"))
+                    && !KeystoreVault.isLost(new ProviderException("busy"))
+                    && !KeystoreVault.isLost(new InvalidKeyException("Keystore operation failed"));
+        });
         check("leaves no key behind", () -> {
             store().deleteEntry(ALIAS);
             return !store().containsAlias(ALIAS);
         });
+    }
+
+    /** Whether the vault takes the Keystore's error {@code code} for a lost key, in both places. */
+    private boolean saysLost(int code) throws Exception {
+        Constructor<?> constructor = Class.forName("android.security.KeyStoreException")
+                .getDeclaredConstructor(int.class, String.class);
+        constructor.setAccessible(true);
+        Throwable reason = (Throwable) constructor.newInstance(code, "check");
+        boolean found = KeystoreVault.isLost(
+                new UnrecoverableKeyException("Failed to obtain information about key")
+                        .initCause(reason));
+        boolean used = KeystoreVault.isLost(new InvalidKeyException("operation failed", reason));
+        if (found != used) {
+            throw new IllegalStateException("getKey and init disagree about " + code);
+        }
+        return found;
     }
 
     private void check(String name, Check check) {
