@@ -17,9 +17,9 @@ Proposed 2026-12-25 for Photon 0.6.9 (#113), revised the same day after the revi
 who owns what. The rules and the state by event grid are in
 [the appendix](0007-appendix-transition-matrix.md), which is part of this decision.
 
-Contract basis: the pinned protocol (`8f35715`) plus the protocol owner's answers, cited here as
-"draft amendment 117, relayed 2026-12-25". The draft is not signed and not in the pinned text. The
-lead decided the design builds on those answers now, with no submodule bump (§10).
+Contract basis: the pinned protocol (`8f35715`) plus amendment 117 (merged 2026-12-25, not yet
+pinned), a clarification that changes no shape, status code or server behaviour. The lead decided
+the design builds on it now, with no submodule bump (§10).
 
 ## Why
 
@@ -43,19 +43,20 @@ left a state and event pair undefined or doubly defined. So the decision is now 
 
 - **D1.** Before the first frame, no attach goes out while the last applied record reads
   `pending`, `assigned` or `starting`: no signaling connect, no WebTransport `hello`, no fallback
-  attach, no rejoin attach. Draft 117 confirms nothing on the server waits for a client before
-  `running`, and that the control plane buffers the host's offers for the first attach.
+  attach, no rejoin attach. Amendment 117 confirms nothing on the server waits for a client
+  before `running`, and that the control plane keeps the host's offers for the first attach.
 - **D2.** At `running` the client attaches. A launch token is used if it is unused and its
   `expires_at` is more than 5 s away on the wall clock. Otherwise the client mints. The transport
-  token is minted only at `running`. A first attach is silent on open. A rejoin of a session that
-  has had a peer sends `restart_ice` on open, as today.
+  token is minted only at `running`. Every WebRTC attach asks for offers on open (D8).
 - **D3.** At `stopping`, `stopped`, `failed` or a `404`, the launch ends with the server's reason
   and no release.
 - **D4. Ceilings, one per state, none shared.** `pending` keeps the admission budget. `starting`
   gets `start_timeout_s` (clamped to 30 s through 900 s, 90 s when absent) plus 60 s from the
   first `starting` record. `assigned` gets `budgets.assign_timeout_s` plus 60 s from `created_at`
   once a server sends it, and 300 s from the first `assigned` record while it is absent or null.
-  So 85 s in `assigned` and 45 s in `starting` are both waited out. A host that must first build
+  So 85 s in `assigned` and 45 s in `starting` are both waited out. The server's start watchdog
+  runs from the agent's start ack, so its `start_timed_out` end can arrive while the record still
+  reads `assigned`, and X5 takes it in any state. A host that must first build
   or pull its image can hold `assigned` for up to 15 min with a null bound. At 300 s that launch
   gives up locally with no release, the card says the server is still preparing and offers Keep
   waiting, and G6 turns that into Rejoin when the record reads `running`.
@@ -70,11 +71,18 @@ left a state and event pair undefined or doubly defined. So the decision is now 
   deadline.
 - **D7. A rejoin** (Continue playing, the return from the background, Rejoin on a card) runs the
   same machine with origin `Rejoin`. It attaches the WebRTC tail to any session, `webtransport`
-  and PyroWave included, and reports no fallback (draft 117, CN-5). `reattach_relaunch` goes.
-- **D8. No offer.** A WebRTC attach that sees no host offer within 10 s is its own state, W. The
-  buffered offers live in the control plane's memory, so a control-plane restart loses them and
-  the host re-offers only when asked. The machine has one action for that, `AskForOffer`, whose
-  wire form is not confirmed (CN-10). Until it is, W ends as a give-up with Rejoin offered.
+  and PyroWave included, and reports no fallback (amendment 117). `reattach_relaunch` goes.
+- **D8. Asking for offers.** The kept offers live in the control plane's memory, so a restart
+  loses them, and the host re-offers only when asked. So every WebRTC attach sends `restart_ice`
+  for each `pc` at once, as the machine's `AskForOffer` action. Amendment 117 makes that safe:
+  the control plane drops the request when it has just delivered the kept offer, and the host
+  absorbs one that arrives before its first offer. Until an offer arrives the launch is in its
+  own state, W, and 10 s there with no offer is a give-up with Rejoin offered and no release.
+  One gap is written into the contract: an offer made for `restart_ice` carries none of the
+  host's earlier candidates, so after a control-plane restart the connection completes only if
+  the host can reach one of the client's candidates. If it cannot, the Signaling rung or the
+  media deadline ends the launch locally with no release (L7). A server fix is planned for
+  0.6.9.
 - **D9. One gate.** `LaunchPolicy::server_driven_wait`, off by default and on in tests, selects
   this machine. With it off the product behaves as 0.6.8 does. The last slice turns it on and
   deletes `BOOT_GRACE`, `boot_grace_ms` and the old watchdog path (§9).
@@ -137,14 +145,14 @@ The path of a healthy launch is P0.1, H.1 (repeated), H.2, R.14, R.1, W.1, A.1, 
   reports confirmed, gone, gave up or gated. No session created means no release: P1, a refused
   `POST`, a `POST` never sent.
 - **G2. An unanswered `POST`** (sent, then a timeout, a reset, or an unreadable `2xx`) is never
-  resubmitted blind, because draft 117 confirms a second `POST` makes a second session. P2
+  resubmitted blind, because amendment 117 confirms a second `POST` makes a second session. P2
   follows discovery for a session of this app that was created after the `POST` was sent and was
   not in the list the Press saw. A match is adopted as this Press's session. With none after 10 s
   and 3 lists, the `POST` goes again. A cancel in that window goes to K, which releases a match
   and otherwise ends with a note that the launch could not be confirmed. A commit slower than
   the window can still leave a second session, and CN-8 asks for the key that removes that.
 - **G3. Automatic give-ups release nothing.** One exception stays, by the lead's decision: a
-  launch response whose `transport` this build cannot play (ACC-41). Draft 117 says such a
+  launch response whose `transport` this build cannot play (ACC-41). Amendment 117 says such a
   build may attach the WebRTC tail instead, so slice 11 proposes to drop the exception.
 - **G4. Cancel keeps today's boundary** (lead decision C). On a session this Press created,
   Cancel, Leave, quit, window close, sign-out and iOS/tvOS backgrounding release it. On a
@@ -174,7 +182,7 @@ The path of a healthy launch is P0.1, H.1 (repeated), H.2, R.14, R.1, W.1, A.1, 
 | taken over | as today | Take back, Leave | on another device |
 
 The server ends a session nobody connects to about 120 s after `running`, or 120 s after the
-last failed transport (draft 117, CN-3). The card states that and shows no countdown. The rejoin
+last failed transport (amendment 117). The card states that and shows no countdown. The rejoin
 window is whatever the follow in G6 reads.
 
 - **G6. The abandoned launch.** After a give-up core keeps the session id, app, cause and last
@@ -271,14 +279,14 @@ Only the rung sizes, the attach count, the 60 s hold and the 85 s `assigned` cas
 
 | Constant | Value | Basis | At half | At double |
 |---|---|---|---|---|
-| `assigned` ceiling, no served bound | 300 s | parts sum to 110 s (draft 117); 85 s seen | still covers 110 s | a wedged assign shows a loader for 10 min |
+| `assigned` ceiling, no served bound | 300 s | parts sum to 110 s (amendment 117); 85 s seen | still covers 110 s | a wedged assign shows a loader for 10 min |
 | margin over a served clock | 60 s | none; covers poll lag | fine unless polls lag 30 s | the stalled card comes 1 min later |
 | silence guard | 3 requests, 45 s | inherited from #108 | a 25 s control-plane restart gives up | a dead link shows a loader for 90 s |
 | request limit before the first frame | 10 s | today's connect timeout | slow links read as silence | the guard needs 60 s; Q2's 3 s must grow |
 | media deadline | 180 s | above the 120 s mint wait and the server's 120 s idle reap | below the 90 s agent grace | a launch that never connects holds 6 min |
 | mint wait | 120 s | contract: outlast 90 s; today's reattach budget | breaks the contract's advice | no effect, the media deadline is shorter |
 | WebTransport connect | 15 s | adoption deadline 5 s; signaling rung 30 s | healthy slow handshakes fall back | equals the rung it must leave room for |
-| no offer (W) | 10 s | none | a loaded relay fails a healthy launch while no ask exists | 20 s to the card after a restart |
+| no offer (W) | 10 s | none; an asked offer normally takes one round trip | a loaded control plane or relay fails a healthy launch | a host that never offers holds the loader 20 s |
 | `4409` closes | 3 | none | one race ends a launch | more loops, still under the media deadline |
 | reconcile window | 10 s, 3 lists | none | a slow commit is missed and duplicated | an uncommitted launch waits 20 s |
 | replacement wait | 45 s | today's `CLOSING_WAIT` | slow teardowns answer `home_in_use` | a stuck teardown holds the Play 90 s |
@@ -375,8 +383,8 @@ with `media_gstreamer/mod.rs`. `/play` is `shells/photon-web/web/wt.js` with `me
 | fallback reason for a passed deadline | `connect_timeout`, but `internal` for a spent retry count | same | `connect_timeout` (CN-6) |
 
 The 0.6.8 deviation (attach at `assigned`, lean on the grace) is followed by the WebTransport
-fallback today as well. D1 removes it for both transports and both engines, and draft 117
-confirms the hold may apply to every launch.
+fallback today as well. D1 removes it for both transports and both engines, and amendment 117
+confirms the hold applies to every launch.
 
 ### 9. Slices
 
@@ -405,20 +413,21 @@ so that neither engine still attaches a fallback itself when the grace goes.
 
 ### 10. Contract needs
 
-Answered by draft amendment 117 (relayed 2026-12-25, in review, not in the pinned text):
+Answered by amendment 117 (merged 2026-12-25, not yet pinned):
 
 | # | Answer | Rule it sets |
 |---|---|---|
-| CN-1 | A client may hold every first attach until `running`. Nothing waits for a client. The control plane buffers the host's offers and candidates for the first attach. An unredeemed token is harmless. Mint the transport token at `running`. Before `running` a `409 transport_unavailable` from that route is temporary, so retry and do not fall back; at or after `running` it means use WebRTC | D1, D2, M.5. The open-socket alternative is dropped |
-| CN-2 | No single clock for `assigned`: assign ack 10 s, start ack 10 s, then the 90 s start watchdog, which is armed at the start ack. Before those, an image build or pull of up to 15 min. `start_timeout_s` runs from the start ack. A later amendment adds `budgets.assign_timeout_s` (int or null, from `created_at`) | D4. The ceiling reads the served value when present |
+| CN-1 | Hold every first attach (signaling connect and `hello`) until `running`, on every launch. Nothing waits for a client. The control plane keeps the host's offers for the first attach. An unredeemed token is harmless. `409 transport_unavailable` from the transport-token route is temporary while `assigned`; ask again at `starting` or `running` before giving up on WebTransport | D1, D2, M.5. The open-socket alternative is dropped |
+| CN-10 | A late attach asks for offers with `restart_ice` for each `pc`, at once. After a control-plane restart that offer lacks the host's earlier candidates (known gap, fix planned for 0.6.9) | D8, R.1, W.12 |
+| CN-2 | No single clock for `assigned`: assign ack 10 s, start ack 10 s, then the 90 s start watchdog, which is armed at the start ack. Before those, an image build or pull of up to 15 min. `start_timeout_s` runs from the start ack. A coming amendment, not merged, adds `budgets.assign_timeout_s` (optional, int or null) | D4. The served value replaces the 300 s when present; absent or null keeps it |
 | CN-3 | The agent's idle reap ends an unattached `running` session after 120 s, from `running` or from the last failed transport: `stopped`, `end_reason: idle_timeout`, no message. It may later be served as `failed` | G5 keys on `end_reason` |
 | CN-4 | A second `POST` creates a second session. Only quota and capacity limit it | G2, G6: rejoin by id is required |
 | CN-5 | Any client may attach the WebRTC tail without a `hello`, PyroWave included. A client that cannot use WebTransport asks for `webrtc` and reports nothing | D7, G3 |
-| CN-6 | A passed connect deadline reports `connect_timeout` | A.15, slice 4 |
+| CN-6 | A passed connect deadline or a spent `session_not_ready` budget reports `connect_timeout` | A.15, slice 4 |
 | CN-7 | The session read never answers `403` to the owner. It is final for that account | X8 |
 | also | An early `hello` gets `session_not_ready` only while its token is valid, then `auth_failed` | D6, A.14 |
 
-Still open. Each has a default for either answer, so no slice waits.
+Still open. Each has a default for either answer, so no slice waits on one.
 
 - **CN-8. Correlating a `POST /v1/sessions`.** Can the client send a key that the server stores
   on the session and returns in `GET /v1/sessions`, and that makes a repeated `POST` return the
@@ -428,10 +437,6 @@ Still open. Each has a default for either answer, so no slice waits.
 - **CN-9. Who is attached.** Can a client learn that another device is attached to a session,
   or make its `DELETE` conditional on nobody being attached? With it, the End-and-replace prompt
   can say so. Without it, the prompt always asks, which is the design.
-- **CN-10. Asking for an offer.** After a control-plane restart the buffered offer is gone and
-  the host re-offers only when asked. What does a first attach with no peer connection send to
-  ask? `restart_ice` may not fit. With a confirmed form, W asks once at 10 s and gives up 10 s
-  later. Without one, W gives up at 10 s and offers Rejoin (D8).
 
 ### 11. Lab checklist
 
@@ -447,11 +452,11 @@ Rows that need a real host. None was run for this document.
       tokens both play.
 - [ ] L5 Control plane stopped during `starting` for 20 s (ridden out) and for 2 min
       (lost-contact card, no `DELETE` logged, Rejoin after it returns).
-- [ ] L6 Control plane restarted during `assigned`, and again after `running` before the
-      attach: re-poll, re-mint, no `DELETE`; the second case shows W's card. Not verified by the
-      protocol owner.
-- [ ] L7 `ready_to_reveal` with no client attached: what the record reads when the attach
-      finally lands. Not verified by the protocol owner.
+- [ ] L6 Control plane restarted during `assigned`: re-poll, re-mint, no `DELETE`, then plays.
+      Not verified by the protocol owner.
+- [ ] L7 Control plane restarted after `running`, before the attach: `restart_ice` on open
+      brings an offer. Record whether it connects without the host's earlier candidates; if not,
+      the card comes from the Signaling rung with no `DELETE`. Read from source, never run.
 - [ ] L8 Agent paused in `starting`: the server's `start_timed_out` arrives before the client's
       ceiling.
 - [ ] L9 Image build longer than 300 s: stalled card, Keep waiting, then Rejoin plays.
@@ -469,6 +474,8 @@ Rows that need a real host. None was run for this document.
 - [ ] L17 Takeover refusals during a rejoin: held, then played or ended with no `DELETE`.
 - [ ] L18 Unattached give-up: the server's `idle_timeout` end reaches the card in the app's
       words about 2 min later.
+- [ ] L19 `ready_to_reveal` with no client attached: what the record reads when the attach
+      lands. Not verified by the protocol owner.
 
 ## Considered options
 
