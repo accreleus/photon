@@ -176,7 +176,7 @@ fn the_first_mint_after_a_long_wait_rides_out_a_503_a_timeout_and_a_truncated_20
         Some(TokenKind::Signaling)
     );
     run.pass(10_000);
-    run.unanswered(SilenceCause::Timeout, 10_000);
+    run.mint_unanswered(SilenceCause::Timeout, 10_000);
     // A 201 whose body was cut: `MintRetry`, the lost token is unused and expires.
     assert_eq!(
         minted(&run.tick_after(1_000).list),
@@ -815,8 +815,13 @@ fn hang(run: &mut Run) -> Ms {
             waited = true;
             match action {
                 Action::Poll { .. } | Action::Mint { .. } => {
+                    let of = match action {
+                        Action::Mint { .. } => Asked::Mint,
+                        _ => Asked::Read,
+                    };
                     run.pass(REQUEST_LIMIT_MS).ev(Event::Unanswered {
                         id: ID.to_owned(),
+                        of,
                         silence,
                     });
                 }
@@ -3201,6 +3206,7 @@ fn an_answer_about_another_session_is_not_this_launchs() {
             },
             Event::Unanswered {
                 id: other(),
+                of: Asked::Read,
                 silence,
             },
             Event::MintToken {
@@ -3667,7 +3673,13 @@ fn only_an_exact_match_of_a_keyed_press_is_this_presss_session() {
     // Anything else is a guess: adopted, so Cancel detaches and never releases what may be
     // another device's game.
     for (keyed, exact) in [(true, true), (true, false), (false, true), (false, false)] {
-        let mut run = Run::launch_with(press(keyed, true));
+        // A key the server is not known to honour: the guess is all there is (amendment 120
+        // has its own test for the server that honours it).
+        let mut run = Run::launch_with(if keyed {
+            unhonoured()
+        } else {
+            press(false, true)
+        });
         run.ev(Event::LaunchUnknown);
         let done = run.ev(Event::Found {
             record: record(RecordState::Assigned),
@@ -3970,7 +3982,7 @@ fn a_wake_does_not_add_a_second_mint_to_the_one_in_flight() {
     assert!(run.ev(Event::Resumed).list.is_empty());
     assert_eq!(mints(&run), 3);
     // No answer at all frees it the same way.
-    run.unanswered(SilenceCause::Timeout, 0);
+    run.mint_unanswered(SilenceCause::Timeout, 0);
     assert!(minted(&run.ev(Event::Resumed).list).is_some());
     // Before M has asked for anything, the wake's mint is the first.
     let mut run = Run::reach(StateKind::M);
@@ -4106,7 +4118,10 @@ fn a_signaling_mint_is_retried_only_where_a_retry_can_help() {
     // A network error.
     let mut run = Run::reach(StateKind::M);
     run.tick();
-    assert_eq!(run.unanswered(SilenceCause::Unreachable, 0).rule, Rule::M3);
+    assert_eq!(
+        run.mint_unanswered(SilenceCause::Unreachable, 0).rule,
+        Rule::M3
+    );
     assert_eq!(run.kind(), StateKind::M);
     assert!(minted(&run.tick_after(BACKOFF_BASE_MS).list).is_some());
     // Fails at once, with the error on the card.
@@ -4247,9 +4262,338 @@ fn try_again_during_the_reaps_teardown_waits_out_home_in_use() {
     assert_eq!(run.ended().rule, Rule::P0_3);
 }
 
+/// A Press that sends a key to a server that advertised `launch_idempotency_v1`.
+fn honoured() -> Press {
+    press(true, true)
+}
+
+/// The same key on a server that does not honour it, or was not asked yet.
+fn unhonoured() -> Press {
+    Press {
+        key_honoured: false,
+        ..press(true, true)
+    }
+}
+
+/// A launch whose `POST` was lost, discovery found nothing, and the one repeat is in flight.
+fn repeating(press: Press) -> Run {
+    let mut run = Run::launch_with(press);
+    run.ev(Event::LaunchUnknown);
+    nothing_found(&mut run);
+    assert_eq!((run.kind(), posts(&run)), (StateKind::P0, 2));
+    run
+}
+
+fn refused(run: &mut Run, retry_after_ms: Option<Ms>) -> Actions {
+    run.ev(Event::LaunchRetryable {
+        refusal: answer(503, "capacity_exhausted"),
+        retry_after_ms,
+    })
+}
+
+#[test]
+fn a_refused_repeat_does_not_buy_another() {
+    // One repeat of a launch whose answer was lost. Refused, it is not sent again: the wait in
+    // P1 ends the launch unconfirmed on its first `Tick`, whatever `Retry-After` said.
+    for hint in [None, Some(0), Some(600_000)] {
+        let mut run = repeating(press(false, true));
+        assert_eq!(refused(&mut run, hint).rule, Rule::P0_2);
+        assert_eq!(run.kind(), StateKind::P1);
+        run.tick_after(250);
+        gave_up(&run, Cause::Unconfirmed);
+        assert_eq!(run.ended().rule, Rule::P1_1);
+        assert_eq!(posts(&run), 2, "{hint:?}: one repeat");
+        assert_eq!(run.ended().unconfirmed, Some(press(false, true)));
+        assert_eq!(
+            run.card().actions,
+            [CardAction::CheckAgain, CardAction::Back]
+        );
+    }
+    // The same for a key the server does not honour.
+    let mut run = repeating(unhonoured());
+    refused(&mut run, Some(0));
+    run.tick();
+    gave_up(&run, Cause::Unconfirmed);
+    assert_eq!(posts(&run), 2);
+    // A repeat that was never written was no repeat: it is sent, and its refusal then ends it.
+    let mut run = repeating(press(false, true));
+    run.ev(Event::LaunchNotSent {
+        cause: SilenceCause::Unreachable,
+    });
+    run.tick_until_moved(500, 60_000);
+    assert_eq!((run.kind(), posts(&run)), (StateKind::P0, 3));
+    refused(&mut run, None);
+    run.tick();
+    gave_up(&run, Cause::Unconfirmed);
+    assert_eq!(posts(&run), 3);
+    // A launch whose answer was never lost is refused and retried as before.
+    let mut run = Run::launch();
+    for _ in 0..4 {
+        refused(&mut run, None);
+        run.tick_until_moved(500, 60_000);
+        assert_eq!(run.kind(), StateKind::P0);
+    }
+    assert_eq!(posts(&run), 5);
+    // Where the server honours the key the repeat is free: a refusal that made no record leaves
+    // the key usable, through `Retry-After` waits too, until the admission deadline.
+    let mut run = repeating(honoured());
+    for hint in [None, Some(2_000), None] {
+        refused(&mut run, hint);
+        run.tick_until_moved(500, 60_000);
+        assert_eq!(run.kind(), StateKind::P0);
+    }
+    assert_eq!(posts(&run), 5);
+}
+
+#[test]
+fn leaving_after_an_unanswered_post_looks_for_its_session() {
+    // The first `POST` may have made a session. Cancel must not end as if there were none:
+    // K looks for it, says so when it cannot tell, and the Press is kept for the next Play.
+    let unconfirmed_cancel = |run: &mut Run| {
+        assert_eq!(run.kind(), StateKind::K);
+        while run.kind() == StateKind::K {
+            if run.tick_after(1_000).list.contains(&Action::Discover) {
+                run.ev(Event::NotFound);
+            }
+        }
+        let ended = run.ended();
+        assert_eq!(
+            (ended.outcome, ended.cause, ended.rule),
+            (Outcome::UserCancel, Cause::CancelUnconfirmed, Rule::K11)
+        );
+        assert_eq!(ended.unconfirmed, Some(press(false, true)));
+        assert!(run
+            .actions
+            .contains(&Action::Publish(Notice::Note(Cause::CancelUnconfirmed))));
+        assert!(run.releases().is_empty());
+    };
+    // Lost, looked, repeated, refused, waiting in P1: Cancel and End session alike.
+    for leave in [Event::Cancel, Event::End] {
+        let mut run = repeating(press(false, true));
+        refused(&mut run, None);
+        assert_eq!(run.kind(), StateKind::P1);
+        let done = run.ev(leave);
+        assert_eq!(done.list, [Action::Discover]);
+        unconfirmed_cancel(&mut run);
+    }
+    // Cancel while the repeat is in flight, then its answer: a refusal, a final refusal, or
+    // never sent. None of them says the first `POST` made nothing.
+    for (answer_of_the_repeat, rule) in [
+        (
+            Event::LaunchRetryable {
+                refusal: answer(503, "capacity_exhausted"),
+                retry_after_ms: None,
+            },
+            Rule::K2,
+        ),
+        (
+            Event::LaunchFinal {
+                refusal: answer(409, "home_in_use"),
+            },
+            Rule::K3,
+        ),
+        (
+            Event::LaunchNotSent {
+                cause: SilenceCause::Unreachable,
+            },
+            Rule::K4,
+        ),
+    ] {
+        let mut run = repeating(press(false, true));
+        run.ev(Event::Cancel);
+        let done = run.ev(answer_of_the_repeat);
+        assert_eq!((done.rule, run.kind()), (rule, StateKind::K));
+        assert_eq!(done.list, [Action::Discover]);
+        // A session found by guess is offered for End session, not released.
+        let mut found = run.clone();
+        found.ev(Event::Found {
+            record: record(RecordState::Running),
+            exact: false,
+        });
+        assert_eq!(found.ended().cause, Cause::UnconfirmedGuess);
+        unconfirmed_cancel(&mut run);
+    }
+    // Cancel while discovery was looking (P2), and after an unknown answer in K (K.5): the
+    // Press is kept there too.
+    let mut run = Run::reach(StateKind::P2);
+    run.ev(Event::Cancel);
+    unconfirmed_cancel(&mut run);
+    let mut run = Run::launch();
+    run.ev(Event::Cancel);
+    assert_eq!(run.ev(Event::LaunchUnknown).rule, Rule::K5);
+    unconfirmed_cancel(&mut run);
+    // With nothing to find a session by, K.5 keeps no Press: there is nothing to reconcile.
+    let mut run = Run::launch_with(press(false, false));
+    run.ev(Event::Cancel);
+    run.ev(Event::LaunchUnknown);
+    while run.kind() == StateKind::K {
+        run.tick_after(1_000);
+    }
+    assert!(run.ended().unconfirmed.is_none());
+
+    // The controls: no `POST` of the launch went unanswered, so there is no session to look
+    // for. P1 ends at once, and so does K on the answer.
+    let mut run = Run::reach(StateKind::P1);
+    let done = run.ev(Event::Cancel);
+    assert!(done.list.iter().all(|a| *a != Action::Discover));
+    assert_eq!(run.ended().cause, Cause::UserCancel);
+    assert!(run.ended().unconfirmed.is_none());
+    for kind in [
+        EventKind::LaunchRetryable,
+        EventKind::LaunchFinal,
+        EventKind::LaunchNotSent,
+    ] {
+        let mut run = Run::reach(StateKind::K);
+        run.send(kind);
+        assert_eq!(run.ended().cause, Cause::UserCancel, "{kind:?}");
+        assert!(run.ended().unconfirmed.is_none());
+    }
+}
+
+#[test]
+fn a_reads_silence_does_not_free_the_mint() {
+    let mints = |run: &Run| run.count(|a| matches!(a, Action::Mint { .. }));
+    // In M the mint is out and the other beat polls. That poll's silence is not the mint's.
+    let mut run = Run::reach(StateKind::M);
+    assert!(minted(&run.tick().list).is_some());
+    assert_eq!(polls(&run.tick_after(500).list), 1);
+    assert_eq!(
+        run.unanswered(SilenceCause::Unreachable, 100).rule,
+        Rule::M3
+    );
+    assert_eq!(
+        run.launch.contact().unanswered,
+        1,
+        "it is silence all the same"
+    );
+    for _ in 0..8 {
+        assert!(minted(&run.tick_after(500).list).is_none());
+    }
+    assert_eq!(mints(&run), 1);
+    // The mint's own silence does: the next one goes out after the backoff.
+    assert_eq!(run.mint_unanswered(SilenceCause::Timeout, 0).rule, Rule::M3);
+    assert!(minted(&run.tick_after(BACKOFF_BASE_MS).list).is_some());
+    assert_eq!(mints(&run), 2);
+    // And a mint's silence does not say the read was answered: no second poll in its place.
+    let mut run = Run::reach(StateKind::M);
+    run.tick();
+    assert_eq!(polls(&run.tick_after(500).list), 1);
+    run.mint_unanswered(SilenceCause::Timeout, 0);
+    assert_eq!(polls(&run.tick_after(100).list), 0);
+}
+
+#[test]
+fn a_guess_taken_leaves_no_press_beside_it() {
+    // K.6 on a guess: the session is what is followed, and offered for End session. The Press
+    // is not kept beside it, so the next Play has one plan, not two.
+    let mut run = Run::reach(StateKind::P2);
+    run.ev(Event::Cancel);
+    run.ev(Event::Found {
+        record: record(RecordState::Assigned),
+        exact: false,
+    });
+    assert_eq!(run.ended().cause, Cause::UnconfirmedGuess);
+    assert!(run.ended().abandoned.is_some());
+    assert!(run.ended().unconfirmed.is_none());
+    // Check again on it reads that session, and the end it reaches keeps none either.
+    assert!(run.check_again());
+    run.running();
+    assert_eq!(run.ended().cause, Cause::StillRunning);
+    assert!(run.ended().abandoned.is_some() && run.ended().unconfirmed.is_none());
+}
+
+#[test]
+fn leaving_webtransport_leaves_its_peers() {
+    // A WebTransport connection that was up when its socket dropped is kept (A.5). When the
+    // launch then leaves WebTransport, that connection is left with it: its peers are dead,
+    // and the WebRTC attach builds its own whatever the engine reports.
+    let on_webtransport = || {
+        let mut run = Run::launch();
+        run.created(webtransport(RecordState::Running));
+        attach(&mut run, false, false);
+        assert_eq!(attaches(&run), [Transport::WebTransport]);
+        connected(&mut run);
+        assert_eq!(run.launch.peers(), Peers::Alive);
+        run
+    };
+    // Through M.5: the socket dropped, and the mint of a fresh transport token is refused.
+    let unavailable = || Event::MintTransportUnavailable {
+        id: ID.to_owned(),
+        error: answer(409, "transport_unavailable"),
+    };
+    let mut run = on_webtransport();
+    assert_eq!(run.send(EventKind::SocketLost).rule, Rule::A5);
+    assert_eq!(run.launch.peers(), Peers::Alive);
+    assert_eq!(
+        minted(&run.tick_after(BACKOFF_BASE_MS).list),
+        Some(TokenKind::Transport)
+    );
+    assert_eq!(run.ev(unavailable()).rule, Rule::M5);
+    assert_eq!(
+        (run.kind(), run.launch.peers()),
+        (StateKind::R, Peers::Dead)
+    );
+    assert_eq!(
+        asked(&attach(&mut run, true, true).list),
+        [Pc::Video],
+        "nothing is kept"
+    );
+    assert_eq!(run.kind(), StateKind::W);
+    // Through M.16: the transport mint got no answer for 10 s.
+    let mut run = on_webtransport();
+    run.send(EventKind::SocketLost);
+    run.tick_after(BACKOFF_BASE_MS);
+    run.tick_after(TRANSPORT_MINT_FALLBACK_MS);
+    assert_eq!(run.launch.want(), Transport::WebRtc);
+    assert_eq!(run.launch.peers(), Peers::Dead);
+    // The transport mint that was out is a mint the launch left: with no launch token to use,
+    // M turns to the signaling mint, and a wake mints it at once instead of waiting for the
+    // answer of the other.
+    let mut run = Run::launch();
+    run.created(webtransport(RecordState::Assigned));
+    run.pass(60_000);
+    run.running();
+    assert_eq!(minted(&run.tick().list), Some(TokenKind::Transport));
+    assert_eq!(run.ev(unavailable()).rule, Rule::M5);
+    assert_eq!(run.kind(), StateKind::M);
+    assert_eq!(
+        minted(&run.ev(Event::Resumed).list),
+        Some(TokenKind::Signaling)
+    );
+    // Through A.15: the engine closed WebTransport and fell back.
+    let mut run = on_webtransport();
+    assert_eq!(
+        run.wt_fallback(FallbackReason::ConnectFailed).rule,
+        Rule::A15
+    );
+    assert_eq!(
+        (run.kind(), run.launch.peers()),
+        (StateKind::R, Peers::Dead)
+    );
+    assert_eq!(asked(&attach(&mut run, true, true).list), [Pc::Video]);
+    // Through A.14: the one fresh transport token builds a new connection.
+    let mut run = on_webtransport();
+    assert_eq!(run.wt_retryable(WtRetry::StreamLost).rule, Rule::A14);
+    assert_eq!(
+        (run.kind(), run.launch.peers()),
+        (StateKind::M, Peers::Dead)
+    );
+    run.first_frame();
+    assert_eq!(
+        run.kind(),
+        StateKind::M,
+        "a frame of the connection it left"
+    );
+}
+
 /// Every scenario above, and the probes: the structural tests run them on one thread to record
 /// what each rule was seen to do.
 pub(super) fn every_scenario() {
+    a_refused_repeat_does_not_buy_another();
+    leaving_after_an_unanswered_post_looks_for_its_session();
+    a_reads_silence_does_not_free_the_mint();
+    a_guess_taken_leaves_no_press_beside_it();
+    leaving_webtransport_leaves_its_peers();
     try_again_during_the_reaps_teardown_waits_out_home_in_use();
     before_a_launch_has_a_session_no_answer_about_one_is_its_own();
     a_card_never_offers_an_action_that_does_nothing();
@@ -4356,6 +4700,7 @@ fn probes() {
     };
     let certificate = |run: &Run| Event::Unanswered {
         id: ID.to_owned(),
+        of: Asked::Read,
         silence: Silence {
             sent_awake_ms: run.clock.awake_ms,
             cause: SilenceCause::Certificate,
@@ -4389,6 +4734,7 @@ fn probes() {
                 },
                 _ => Event::Unanswered {
                     id: ID.to_owned(),
+                    of: Asked::Read,
                     silence,
                 },
             };
