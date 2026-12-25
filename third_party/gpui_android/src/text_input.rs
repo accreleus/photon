@@ -310,7 +310,8 @@ fn distance(from: usize, to: usize) -> i64 {
 pub enum Place {
     Selection,
     /// Over the composing text, wherever the cursor is now; without one, over the
-    /// selection.
+    /// selection. This is what was composed, which may be less than the field marks: a
+    /// field marks whole characters, as a person sees them.
     Composition,
     Near(Near),
 }
@@ -1814,6 +1815,20 @@ mod tests {
             start..end
         }
 
+        /// As GPUI's inputs: a mark goes out to whole characters as a person
+        /// sees them, so to the start of the one an accent belongs to.
+        fn mark(&mut self, range: Range<usize>) {
+            let whole = |mut position: usize| {
+                let accent = |at: usize| matches!(self.text.get(at), Some(0x300..0x370));
+                while position > 0 && accent(position) {
+                    position -= 1;
+                }
+                position
+            };
+            let start = whole(range.start);
+            self.marked = Some(start..whole(range.end).max(start));
+        }
+
         fn receive(&mut self, event: ImeEvent, word: Word) -> Word {
             let text = self.text.clone();
             let mut text_at = |range: Range<usize>| {
@@ -1831,7 +1846,8 @@ mod tests {
                         self.replace(range, &text);
                     }
                     FieldEdit::Compose(range, text) => {
-                        self.marked = Some(self.replace(range, &text));
+                        let composed = self.replace(range, &text);
+                        self.mark(composed);
                     }
                     FieldEdit::Unmark => self.marked = None,
                     FieldEdit::Select(range) => {
@@ -4057,6 +4073,27 @@ mod tests {
         let mut session = Session::on(KeyboardType::Default, Field::holding("rally", 0..5));
         session.compose("f");
         assert_eq!(session.field.text(), "f");
+    }
+
+    #[test]
+    fn a_composed_accent_leaves_the_letter_it_joins() {
+        for last in ["\u{301}", "\u{e9}", ""] {
+            let mut session = Session::new();
+            session.commit("the");
+            session.compose("\u{300}");
+            assert_eq!(session.field.marked, Some(2..4), "the field widens it");
+            session.compose("\u{301}");
+            assert_eq!(session.field.text(), "the\u{301}");
+            session.commit(last);
+            assert_eq!(session.field.text(), format!("the{last}"));
+            session.agrees();
+        }
+        // In front of an accent the field's mark holds nothing.
+        let mut session = Session::on(KeyboardType::Default, Field::holding("\u{301}", 0..0));
+        session.compose("a");
+        assert_eq!(session.field.marked, Some(0..0));
+        session.commit("e");
+        assert_eq!(session.field.text(), "e\u{301}");
     }
 
     #[test]
