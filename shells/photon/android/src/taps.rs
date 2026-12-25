@@ -17,25 +17,21 @@ pub struct Keyboards {
     pressed: bool,
     /// When the activity was last asked.
     asked: Option<Instant>,
-    /// The person had closed the keyboard when the app left the front.
-    closed: bool,
+    /// The next frame asks for the focused field's keyboard, whatever was asked for last.
+    again: bool,
 }
 
 impl Keyboards {
-    /// The app left the front. `closed` says whether the person had closed the keyboard by then, from
-    /// when it was asked for last.
-    pub fn left_front(&mut self, closed: impl FnOnce(Option<Instant>) -> bool) {
-        self.closed = closed(self.asked);
+    /// When the activity was last asked for a keyboard, or for none.
+    pub fn asked(&self) -> Option<Instant> {
+        self.asked
     }
 
-    /// The app is in front again, and the keyboard may have gone with it. The first frame asks for it
-    /// again, unless the person had closed it: then a tap on the field brings it back, or another
-    /// field's focus.
-    pub fn forget(&mut self) {
-        self.pressed = false;
-        if !self.closed {
-            self.shown = None;
-        }
+    /// The app is in front again, and the keyboard went with it: the first frame asks for it again if a
+    /// field has the focus. What was asked for last is kept, since the field may have lost the focus
+    /// meanwhile, and then the activity has to hear of that.
+    pub fn ask_again(&mut self) {
+        self.again = true;
     }
 
     /// Ask for the keyboard of the text field that has focus, or for none when none has. Once a
@@ -56,8 +52,9 @@ impl Keyboards {
             Some((id, keyboard))
         });
         // The control a press lands on takes focus, so the field having it means it was the field.
-        let field_tapped = std::mem::take(&mut self.pressed) && wanted.is_some();
-        if self.shown == wanted && !field_tapped {
+        let field_tapped = std::mem::take(&mut self.pressed);
+        let again = std::mem::take(&mut self.again) || field_tapped;
+        if self.shown == wanted && !(again && wanted.is_some()) {
             return;
         }
         self.shown = wanted;

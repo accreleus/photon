@@ -45,15 +45,43 @@ fn quit_budget(left: Duration) -> QuitBudget {
 /// leaving. One that went no longer than this before is taken to have gone so.
 const KEYBOARD_GOES_WITH_APP: Duration = Duration::from_secs(1);
 
-/// Whether the person had closed the software keyboard when the app `left` the front: it went after
-/// the app `asked` for it last, and not with the app. `gone` is when it last went: none while it is
-/// up, or where nothing ever showed that it was, and then it was not closed as far as is known.
-pub fn keyboard_was_closed(asked: Option<Instant>, gone: Option<Instant>, left: Instant) -> bool {
-    match (asked, gone) {
-        (Some(asked), Some(gone)) => {
-            gone > asked && left.saturating_duration_since(gone) >= KEYBOARD_GOES_WITH_APP
+/// The software keyboard as the app left the front.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum KeyboardLeft {
+    /// The app had asked for none, or the person had closed it.
+    #[default]
+    Away,
+    /// It went just before: with the app if it is stopping, by the person if it only lost the focus.
+    JustGone,
+    /// It was up, as far as is known.
+    Up,
+}
+
+impl KeyboardLeft {
+    /// `asked`: when the app asked for it last. `gone`: when it last went, none while it is up or where
+    /// nothing ever showed that it was.
+    fn at(left: Instant, asked: Option<Instant>, gone: Option<Instant>) -> Self {
+        match (asked, gone) {
+            (None, _) => KeyboardLeft::Away,
+            (Some(asked), Some(gone)) if gone > asked => {
+                if left.saturating_duration_since(gone) < KEYBOARD_GOES_WITH_APP {
+                    KeyboardLeft::JustGone
+                } else {
+                    KeyboardLeft::Away
+                }
+            }
+            _ => KeyboardLeft::Up,
         }
-        _ => false,
+    }
+
+    /// Whether it is to be asked for again. Also after a return without a stop, for one that was up: from
+    /// Home and back within a moment Android brings the window forward and hides it.
+    fn comes_back(self, stopped: bool) -> bool {
+        match self {
+            KeyboardLeft::Away => false,
+            KeyboardLeft::JustGone => stopped,
+            KeyboardLeft::Up => true,
+        }
     }
 }
 
@@ -62,13 +90,12 @@ pub trait App {
     fn model(&mut self) -> &mut AppModel;
     /// Give the display's wake hold back. A frame that shows a stream takes it again.
     fn release_wake(&mut self);
-    /// The app left the front: see now whether the person had closed the software keyboard
-    /// ([`keyboard_was_closed`]), since from here on it goes with the app.
-    fn see_keyboard(&mut self);
-    /// The app is in front again, and the software keyboard may have gone with it: ask for it if a
-    /// field has the focus, unless the person had closed it. Android asks for none by itself
-    /// (`GpuiActivity.appAsksForKeyboard`).
-    fn forget_keyboard(&mut self);
+    /// When the app last asked for the software keyboard, or for none, and when it last went: none while
+    /// it is up, or where nothing ever showed that it was.
+    fn keyboard(&self) -> (Option<Instant>, Option<Instant>);
+    /// The app is in front again, and the software keyboard is to be as it was: ask for it if a field
+    /// has the focus. Android asks for none by itself (`GpuiActivity.appAsksForKeyboard`).
+    fn ask_for_keyboard_again(&mut self);
 }
 
 /// Whether the app is on screen and in front, and what waits for it to be. GPUI's thread only.
@@ -76,6 +103,9 @@ pub trait App {
 pub struct Foreground {
     scene: Scene,
     active: Cell<bool>,
+    keyboard: Cell<KeyboardLeft>,
+    /// The activity stopped since it was last in front.
+    stopped: Cell<bool>,
     waiting: RefCell<Vec<Waker>>,
     /// Ends with the last [`Leaving`]'s wait.
     leaving: RefCell<Option<mpsc::Receiver<()>>>,
@@ -143,9 +173,11 @@ impl Foreground {
     /// rejoined, or the card, is on the frame this asks for, never Home first.
     pub fn activated(&self, app: Option<&mut impl App>) {
         self.active.set(true);
+        let comes_back = self.keyboard.take().comes_back(self.stopped.take());
         if let Some(app) = app {
-            // On any return, also one without a stop: Home and the app again within a moment.
-            app.forget_keyboard();
+            if comes_back {
+                app.ask_for_keyboard_again();
+            }
             let model = app.model();
             model.window_key_changed(true);
             model.entering_foreground();
@@ -157,7 +189,9 @@ impl Foreground {
     pub fn deactivated(&self, app: Option<&mut impl App>) {
         self.active.set(false);
         if let Some(app) = app {
-            app.see_keyboard();
+            let (asked, gone) = app.keyboard();
+            self.keyboard
+                .set(KeyboardLeft::at(Instant::now(), asked, gone));
             app.model().window_key_changed(false);
         }
     }
@@ -171,6 +205,7 @@ impl Foreground {
         queue: impl FnOnce(Box<dyn FnOnce(&mut C)>),
         task: impl FnOnce(&mut C) + 'static,
     ) {
+        self.stopped.set(true);
         self.scene.entered_background(queue, task);
     }
 
