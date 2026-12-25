@@ -5,7 +5,7 @@
 //! is directly inside the chosen folder. Nothing is deleted, and a file there that is not one of
 //! Photon's is never replaced.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Component, Path};
@@ -25,7 +25,9 @@ const MAX_STEM: usize = 120;
 pub struct Report {
     /// Files written, or already right.
     pub written: usize,
-    /// Names taken by something that is not a Photon launcher file.
+    /// Of those, given their id in the name because another launch's file has the plain one.
+    pub renamed: usize,
+    /// Names taken by a file this export would not have written.
     pub skipped: usize,
     pub failed: usize,
 }
@@ -41,6 +43,12 @@ impl Report {
             1 => "1 launcher file is in the folder.".to_owned(),
             n => format!("{n} launcher files are in the folder."),
         };
+        if self.renamed > 0 {
+            said += &format!(
+                " {} with a longer name: another server or game already has the short one.",
+                self.renamed
+            );
+        }
         if self.skipped > 0 {
             said += &format!(
                 " {} left out: another file already has that name.",
@@ -55,21 +63,32 @@ impl Report {
 }
 
 /// A character no file name of ours has: a separator or reserved on some system, a control
-/// character, or one that reorders or hides the text around it.
+/// character, or one that means something to a shell. A frontend may build a command line out of
+/// the name, and not every one quotes it.
 fn unsafe_in_a_name(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
-        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+    c.is_control() || "/\\:*?\"<>|$`;&'!%^".contains(c)
 }
 
-/// Windows opens a device for these names, whatever the case and extension.
+/// A character that is not drawn, or that reorders the text around it: the name would not be what
+/// it looks like (Unicode's `Default_Ignorable_Code_Point`, which holds the bidi controls).
+fn unseen(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}'
+        | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
+        | '\u{ffa0}' | '\u{fff0}'..='\u{fff8}' | '\u{1bca0}'..='\u{1bca3}'
+        | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// Windows opens a device for these names, whatever the case and extension; it reads the
+/// superscript digits ¹, ² and ³ as digits.
 fn is_device_name(stem: &str) -> bool {
     let base = stem.split('.').next().unwrap_or(stem).trim_end();
     let base = base.to_ascii_uppercase();
     matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || ["COM", "LPT"].iter().any(|port| {
-            base.strip_prefix(port)
-                .is_some_and(|n| n.len() == 1 && matches!(n.as_bytes()[0], b'1'..=b'9'))
+            let mut number = base.strip_prefix(port).unwrap_or_default().chars();
+            matches!(number.next(), Some('1'..='9' | '¹' | '²' | '³')) && number.next().is_none()
         })
 }
 
@@ -77,6 +96,7 @@ fn is_device_name(stem: &str) -> bool {
 pub fn safe_stem(title: &str) -> String {
     let clean: String = title
         .chars()
+        .filter(|c| !unseen(*c))
         .map(|c| match c {
             c if c.is_whitespace() => ' ',
             c if unsafe_in_a_name(c) => '_',
@@ -87,6 +107,9 @@ pub fn safe_stem(title: &str) -> String {
     // A leading dot hides the file; Windows drops trailing dots and spaces.
     let edge = |c: char| c == '.' || c == ' ';
     stem = stem.trim_matches(edge).to_owned();
+    // A leading dash reads as an option.
+    let dashes = stem.len() - stem.trim_start_matches('-').len();
+    stem.replace_range(..dashes, &"_".repeat(dashes));
     if is_device_name(&stem) {
         stem.insert(0, '_');
     }
@@ -134,8 +157,8 @@ fn stems(apps: &[(Uuid, String)]) -> Vec<String> {
 /// What is at a file's place.
 enum There {
     Nothing,
-    /// A launcher file of ours, for this app.
-    Ours(Uuid),
+    /// A Photon launcher file, and what it launches.
+    Launcher(LaunchRequest),
     Other,
 }
 
@@ -144,7 +167,7 @@ fn there(path: &Path) -> There {
         Err(error) if error.kind() == io::ErrorKind::NotFound => There::Nothing,
         // Not through a symlink: what it points at is not in this folder.
         Ok(meta) if meta.is_file() => match read_launcher_file(path) {
-            Ok(request) => There::Ours(request.app_id),
+            Ok(request) => There::Launcher(request),
             Err(_) => There::Other,
         },
         _ => There::Other,
@@ -162,15 +185,6 @@ fn create(path: &Path, text: &str) -> io::Result<()> {
     })
 }
 
-/// Write `path`, whole or not at all, over the launcher file there.
-fn replace(folder: &Path, path: &Path, text: &str) -> io::Result<()> {
-    let temporary = folder.join(format!(".photon-{}.tmp", Uuid::new_v4()));
-    create(&temporary, text)?;
-    fs::rename(&temporary, path).inspect_err(|_| {
-        let _ = fs::remove_file(&temporary);
-    })
-}
-
 /// Write one launcher file for each of `apps` (id and title) on `server` into `folder`, which
 /// must exist. Blocking: not for the UI thread.
 pub fn export(folder: &Path, server: ServerId, apps: &[(Uuid, String)]) -> io::Result<Report> {
@@ -181,16 +195,22 @@ pub fn export(folder: &Path, server: ServerId, apps: &[(Uuid, String)]) -> io::R
     apps.sort();
     apps.dedup_by_key(|(id, _)| *id);
     let mut report = Report::default();
-    let mut done: HashSet<Uuid> = HashSet::new();
     for ((app_id, _), stem) in apps.iter().zip(stems(&apps)) {
-        let file = |stem: &str| folder.join(format!("{stem}.{EXTENSION}"));
-        let mut path = file(&stem);
+        let request = LaunchRequest {
+            app_id: *app_id,
+            server: Some(server),
+        };
+        let mut path = folder.join(format!("{stem}.{EXTENSION}"));
         let mut at = there(&path);
-        // Two names this file system holds equal though they differ here (é as one character or
-        // two): the first keeps the name.
-        if matches!(at, There::Ours(other) if done.contains(&other)) {
-            path = file(&with_id(&stem, *app_id));
+        // Another launch's file has the name: another server's game of that title, or one of this
+        // export's that only the file system takes for the same (é as one character or two). It
+        // stays, and this one goes beside it.
+        if matches!(at, There::Launcher(other) if other != request) {
+            path = folder.join(format!("{}.{EXTENSION}", with_id(&stem, *app_id)));
             at = there(&path);
+            if !matches!(at, There::Launcher(other) if other != request) {
+                report.renamed += 1;
+            }
         }
         let inside = path.strip_prefix(folder).is_ok_and(|name| {
             matches!(
@@ -198,26 +218,17 @@ pub fn export(folder: &Path, server: ServerId, apps: &[(Uuid, String)]) -> io::R
                 [Component::Normal(_)]
             )
         });
-        let link = LaunchRequest {
-            app_id: *app_id,
-            server: Some(server),
-        }
-        .link();
-        let text = format!("{link}\n");
         let wrote = match at {
             _ if !inside => Err(io::ErrorKind::InvalidFilename.into()),
-            There::Nothing => create(&path, &text),
-            There::Ours(_) => replace(folder, &path, &text),
-            There::Other => {
+            There::Nothing => create(&path, &format!("{}\n", request.link())),
+            There::Launcher(same) if same == request => Ok(()),
+            There::Launcher(_) | There::Other => {
                 report.skipped += 1;
                 continue;
             }
         };
         match wrote {
-            Ok(()) => {
-                report.written += 1;
-                done.insert(*app_id);
-            }
+            Ok(()) => report.written += 1,
             Err(error) => {
                 crate::log_line!("photon: launcher file for app {app_id} not written: {error}");
                 report.failed += 1;
@@ -230,6 +241,7 @@ pub fn export(folder: &Path, server: ServerId, apps: &[(Uuid, String)]) -> io::R
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
     use std::path::PathBuf;
 
     struct Folder(PathBuf);
@@ -286,10 +298,25 @@ mod tests {
             ("C:\\Windows", "C__Windows"),
             (".hidden", "hidden"),
             ("Trailing. . ", "Trailing"),
-            ("a\0b\u{202e}c\u{feff}d", "a_b_c_d"),
+            ("a\0b\u{202e}c\u{feff}d", "a_bcd"),
             ("nul", "_nul"),
             ("Com1.exe", "_Com1.exe"),
             ("COM10", "COM10"),
+            // What a shell would act on, in a name a frontend may not quote.
+            ("$(touch x)", "_(touch x)"),
+            ("`id`;a&b|c", "_id__a_b_c"),
+            ("Rock 'n' \"Roll\"!", "Rock _n_ _Roll__"),
+            ("<a> *b* c?", "_a_ _b_ c_"),
+            ("%PATH%^", "_PATH__"),
+            ("--launch-file x", "__launch-file x"),
+            ("- .- Half-Life", "_ .- Half-Life"),
+            // Not drawn, or reordering what is.
+            ("Do\u{ad}o\u{61c}m\u{180e}\u{e0041}\u{2066}\u{fe0f}", "Doom"),
+            ("\u{200b}.\u{200b}", "app"),
+            ("c\u{ad}on", "_con"),
+            ("COM\u{b9}", "_COM\u{b9}"),
+            ("lpt\u{b3}.txt", "_lpt\u{b3}.txt"),
+            ("COM\u{2074}", "COM\u{2074}"),
             ("Console", "Console"),
         ] {
             assert_eq!(safe_stem(title), stem, "{title:?}");
@@ -360,6 +387,36 @@ mod tests {
             assert_eq!(ids.len(), 2);
             assert_eq!(folder.names().len(), 2);
         }
+    }
+
+    /// Review of #214: two servers' libraries in one folder. A title both have keeps the first
+    /// server's file, which still launches its game.
+    #[test]
+    fn another_servers_file_of_the_same_title_is_kept() {
+        let folder = Folder::new();
+        let other = Uuid::from_u128(0x5f);
+        export(&folder.0, SERVER, &[app(1, "Doom")]).unwrap();
+        let before = folder.read("Doom.photon");
+        for _ in 0..2 {
+            let report = export(&folder.0, other, &[app(2, "Doom"), app(3, "Myst")]).unwrap();
+            assert_eq!((report.written, report.renamed, report.skipped), (2, 1, 0));
+            assert!(report.message().contains("1 with a longer name"));
+            assert_eq!(folder.names().len(), 3);
+            assert_eq!(folder.read("Doom.photon"), before);
+            let beside = format!("Doom ({}).photon", Uuid::from_u128(2));
+            assert_eq!(
+                read_launcher_file(&folder.0.join(beside)),
+                Ok(LaunchRequest {
+                    app_id: Uuid::from_u128(2),
+                    server: Some(other)
+                })
+            );
+        }
+        // The same app under a third server's id: both names are taken, neither is overwritten.
+        let third = Uuid::from_u128(0x60);
+        let report = export(&folder.0, third, &[app(2, "Doom")]).unwrap();
+        assert_eq!((report.written, report.skipped), (0, 1));
+        assert_eq!(folder.read("Doom.photon"), before);
     }
 
     #[test]

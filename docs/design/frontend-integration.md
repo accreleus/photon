@@ -98,12 +98,14 @@ Pegasus  extension: photon
          launch: /Applications/Photon.app/Contents/MacOS/Photon --launch-file {file.path}
 ```
 
-- **Names:** separators, control characters and characters Windows reserves become `_`. Leading
-  dots, trailing dots and spaces go, reserved device names get a leading `_`, and length is capped in
-  bytes on a character boundary. Titles that end up equal, ignoring case, all carry their app id, so a name does not depend on the library's order.
-- **Writes:** only directly inside the chosen folder. A new file is created only where nothing is.
-  One already there is replaced, whole, only if it is a Photon launcher file; anything else, a
-  symbolic link included, is left alone and counted as left out. No launcher file is deleted.
+- **Names:** separators, control characters, and what Windows reserves or a shell acts on (`$`,
+  quotes, `;`, `&` and so on) become `_`, as do leading dashes. Characters that are not drawn or
+  that reorder text go. So do edge dots and spaces; device names get a leading `_`; length is
+  capped. Titles that end up equal, ignoring case, all carry their app id, whatever the order.
+- **Writes:** only directly inside the chosen folder, and only where nothing is: no file is ever
+  overwritten or deleted. If another server's or game's launcher file has the name, the new one
+  carries its app id and the count is reported. Any other file, a symbolic link included, is left
+  alone and that game is reported as left out.
 - The files hold ids, not addresses or credentials. They work on the device that wrote them;
   removing and adding the server again gives it a new id, so export again after that.
 

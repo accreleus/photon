@@ -809,6 +809,37 @@ fn a_closed_picker_and_a_late_answer_write_nothing() {
     assert_eq!(std::fs::read_dir(&folder.0).unwrap().count(), 0);
 }
 
+/// The answer to an earlier sign-in's picker, while a later one's is open: only the later one's
+/// folder is written to.
+#[test]
+fn an_answer_from_before_a_sign_out_is_not_the_next_ones() {
+    let store = Store::new();
+    store.save(A, pinned(1));
+    let (mut rig, runtime) = ready(&store);
+    on_storage(&mut rig);
+    rig.model.activate(STORAGE_EXPORT).unwrap();
+    let earlier = rig.model.take_export_ask().unwrap();
+    rig.model.sign_out();
+    runtime.publish(PlayerState::default());
+    rig.model.tick();
+    runtime.publish(loaded());
+    rig.model.tick();
+    on_storage(&mut rig);
+    rig.model.activate(STORAGE_EXPORT).unwrap();
+    let later = rig.model.take_export_ask().unwrap();
+
+    let (old, new) = (TempFolder::new(), TempFolder::new());
+    rig.model
+        .export_folder_chosen(earlier, Ok(Some(old.0.clone())));
+    rig.background();
+    assert_eq!(std::fs::read_dir(&old.0).unwrap().count(), 0);
+    assert_eq!(rig.model.account.launcher_export, LauncherExport::Busy);
+    rig.model
+        .export_folder_chosen(later, Ok(Some(new.0.clone())));
+    rig.background();
+    assert_eq!(std::fs::read_dir(&new.0).unwrap().count(), 3);
+}
+
 #[test]
 fn a_folder_that_cannot_be_written_is_said() {
     let store = Store::new();
