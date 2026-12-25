@@ -206,3 +206,65 @@ fn a_hud_full_screen_left_by_hand_stays_left() {
     end(&mut rig, &runtime, &mut window, 1);
     assert!(window.take().is_empty());
 }
+
+/// A page reloaded in a session, up to that session playing again on its own.
+fn reloaded() -> (Rig, Rc<ScriptedRuntime>, Window) {
+    use crate::model::platform::Clock as _;
+    let (mut rig, runtime, mut window) = rig();
+    let left = rig.clock.unix_ms() - 2_000;
+    let (session, app) = (uuid::Uuid::from_u128(0x5e55 + 1), uuid::Uuid::from_u128(2));
+    rig.model.resume_after_reload(session, app, left);
+    window.frame(&mut rig);
+    assert_eq!(
+        count_dispatched(&runtime, &format!("RejoinTo({session})")),
+        1
+    );
+    assert!(rig.model.screen().is_session(), "the rejoin's loader");
+    runtime.publish(session_state(2, PlaybackPhase::Playing, 1));
+    rig.clock.advance(Duration::from_millis(400));
+    window.settle(&mut rig);
+    assert!(rig.model.screen().is_session());
+    (rig, runtime, window)
+}
+
+/// #189: a reload's rejoin is not a launch: nothing asks for full screen, from its loader to its
+/// end, and the launch after it honours the setting again.
+#[test]
+fn a_reloads_rejoin_asks_for_no_full_screen() {
+    let (mut rig, runtime, mut window) = reloaded();
+    assert!(window.take().is_empty(), "a rejoin is not a launch");
+    end(&mut rig, &runtime, &mut window, 1);
+    assert!(window.take().is_empty());
+    play(&mut rig, &runtime, &mut window, 2);
+    assert_eq!(window.take(), ["enter"], "the next launch is one");
+}
+
+/// #189: the HUD's button still works in a rejoined session, and what it did is the person's.
+#[test]
+fn the_huds_button_works_in_a_rejoined_session() {
+    let (mut rig, runtime, mut window) = reloaded();
+    rig.model.hud_fullscreen();
+    window.settle(&mut rig);
+    assert_eq!(window.take(), ["enter"]);
+    end(&mut rig, &runtime, &mut window, 1);
+    assert!(window.take().is_empty(), "the person's full screen stays");
+    assert!(window.fullscreen);
+}
+
+/// #189: Continue playing is a press that puts a session on screen, as Play is (and in a browser
+/// it carries the user activation full screen needs): it follows the setting.
+#[test]
+fn continue_playing_enters_full_screen_as_a_launch_does() {
+    let store = Store::new();
+    let mut state = home_state(&NAMES);
+    state.resumable_sessions = vec![super::life_tests::live_record(3)];
+    let (mut rig, runtime) = playing_home_rig(&store, state);
+    let mut window = Window::default();
+    window.settle(&mut rig);
+    assert!(window.take().is_empty());
+    rig.model.activate(elements::HOME_HERO_LAUNCH).unwrap();
+    assert_eq!(count_dispatched(&runtime, "ReattachTo"), 1);
+    window.settle(&mut rig);
+    assert!(rig.model.screen().is_session());
+    assert_eq!(window.take(), ["enter"]);
+}

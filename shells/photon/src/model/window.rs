@@ -90,7 +90,8 @@ pub struct FullscreenFollow {
 }
 
 impl FullscreenFollow {
-    /// One frame: `setting` (launch in full screen), whether a session is on screen, whether the
+    /// One frame: `setting` (launch in full screen), whether a session the person launched or
+    /// continued is on screen (not one rejoined after a reload, #189), whether the
     /// window is in full screen now, whether the person asked to toggle it (⌃⌘F, the menu, the
     /// HUD's button), and the model clock. Returns whether the view toggles the window now. One
     /// change in flight at a time: the next waits until the window shows the last.
