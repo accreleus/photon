@@ -75,7 +75,7 @@ checked this way and what still needs a real server or a device.
 | Controllers | move the focus and press, as elsewhere | the game's; core numbers them |
 | Hardware keyboard, Escape too | the screens' | the game's |
 | Mouse | cursor, buttons, wheel | captured: relative motion, five buttons, wheel; after a release, a click on the picture captures again |
-| Back | closes what is open or goes back a screen | the session's menu: opens it, closes it a step |
+| Back | closes what is open or goes back a screen, and at the first one leaves the app | the session's menu: opens it, closes it a step |
 | Volume, power, media keys | Android's | Android's |
 
 The activity's events reach the backend (`../src/platform/android_input.rs`, `android_pads.rs`,
