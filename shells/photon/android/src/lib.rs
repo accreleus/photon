@@ -519,12 +519,11 @@ impl Render for AndroidView {
             art,
             keyboard: self.model.keyboard_view(),
         };
-        // Only a dialog's focus request: focusing a field would raise the software keyboard
-        // unasked (focus follows touch), as on iOS.
+        // As on iOS, no focus request that would raise the software keyboard unasked.
         if let Some(target) = self
             .model
             .take_focus()
-            .filter(|target| *target == photon::model::FocusTarget::Dialog)
+            .filter(|target| view::touch_takes_focus(target, window))
         {
             let handle = view::focus_handle(&self.focus, target, cx);
             window.defer(cx, move |window, cx| window.focus(&handle, cx));

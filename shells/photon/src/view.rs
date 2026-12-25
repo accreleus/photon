@@ -265,6 +265,19 @@ pub fn install_palette_escape<V: ModelView>(window: &Window, cx: &mut Context<V>
     })
 }
 
+/// Whether a host whose focus follows touch moves the focus where the model asks. Into a dialog, always.
+/// Into a text field it would raise the software keyboard unasked, so only into the palette's, and only
+/// where a key opened the palette (#367): that person types on, and the focus would stay behind it.
+pub fn touch_takes_focus(target: &FocusTarget, window: &Window) -> bool {
+    match target {
+        FocusTarget::Dialog => true,
+        FocusTarget::Element(id) => {
+            id == crate::elements::PALETTE_SEARCH && window.last_input_was_keyboard()
+        }
+        _ => false,
+    }
+}
+
 /// Whether something lies over `frame`'s page that has keys of its own.
 fn covered(frame: &crate::screens::Frame) -> bool {
     use crate::screens::Page;
@@ -283,10 +296,10 @@ fn covered(frame: &crate::screens::Frame) -> bool {
 /// window's root, where no context binds it. Install it once per window and keep the subscription on
 /// the view.
 ///
-/// On the frame, with nothing over its page, Tab gives the lit navigation item the focus, and an arrow or
-/// a shortcut does the same and then goes on from there. On a form, Tab goes to its first control. Every
-/// other key stays unused: Return and Space have nothing to press, and Escape has its own rule
-/// ([`install_palette_escape`]). In a session the keys are the game's.
+/// On the frame, with nothing over its page, Tab gives the lit navigation item the focus, and a key the
+/// frame binds (an arrow, a shortcut) does the same and then goes on from there. On a form, Tab goes to
+/// its first control. Every other key stays unused, also with a modifier: it may be the system's. Escape
+/// has its own rule ([`install_palette_escape`]). In a session the keys are the game's.
 #[must_use = "it lives as long as this subscription: keep it on the view"]
 pub fn install_keys_without_focus<V: ModelView>(
     window: &Window,
@@ -301,15 +314,21 @@ pub fn install_keys_without_focus<V: ModelView>(
             return;
         }
         let (key, held) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
-        let shortcut = held.platform || held.control || held.alt;
-        let tab = key == "tab" && !shortcut;
-        let arrow = matches!(key, "up" | "down" | "left" | "right");
-        if !(tab || arrow || shortcut) || matches!(key, "escape" | "enter" | "space") {
+        let tab = key == "tab" && !(held.platform || held.control || held.alt);
+        let bound = key != "escape" && crate::screens::frame_binds(&event.keystroke, cx);
+        if !(tab || bound) {
             return;
         }
-        let Ok(screen) = view.update(cx, |view, _| view.model().screen()) else {
+        let Ok((screen, keyboard)) = view.update(cx, |view, _| {
+            let model = view.model();
+            (model.screen(), model.keyboard_open())
+        }) else {
             return;
         };
+        // The on-screen keyboard a controller opens is modal over any screen.
+        if keyboard {
+            return;
+        }
         match &screen {
             Screen::Frame(frame) if !covered(frame) => {
                 let lit = crate::elements::nav_item(frame.route.destination());
