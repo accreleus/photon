@@ -491,8 +491,10 @@ fn a_fake_shell_drives_one_session_from_sign_in_to_stop() {
         Some(PlaybackPhase::Playing),
         "the session should have left playback on a transport drop"
     );
-    // Let the backoff elapse so the reattach is actually issued.
-    for tick in 1..=12u64 {
+    // Let the backoff elapse so the reattach is actually issued. Ten seconds, not longer: a
+    // played session that is re-attached and shows no frame for 20 s is re-attached again
+    // (`player::stall_watch`), and this engine reports nothing in between.
+    for tick in 1..=5u64 {
         player.dispatch(PlayerAction::Synchronize {
             now_monotonic_ms: 3_100 + tick * 2_000,
             now_unix_ms: 3_100 + (tick * 2_000) as i64,

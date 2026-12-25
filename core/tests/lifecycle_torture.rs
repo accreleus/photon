@@ -34,8 +34,8 @@ use std::time::{Duration, Instant};
 use quasar_client_core::input_capture::CaptureEvent;
 use quasar_client_core::media_candidate::{
     CandidateCommand, CandidateEvent, CandidateFailure, CandidateIdentity, CandidateKind,
-    CandidateOutput, CandidateRuntime, FailureKind, MediaCandidate, NativeSurface, PeerConnection,
-    SdpRole, SystemMeasurementClock, TrackKind,
+    CandidateOutput, CandidateRuntime, FailureKind, MeasurementSource, MediaCandidate, MetricName,
+    MetricSample, NativeSurface, PeerConnection, SdpRole, SystemMeasurementClock, TrackKind,
 };
 use quasar_client_core::player::{
     Account, CancellationToken, ControlFailure, ControlPlane, HealthSample, HighlightItem,
@@ -132,6 +132,20 @@ enum Step {
     /// The engine starts (or stops) refusing input sends: an input channel that closed under a
     /// live session. A detached engine refuses them regardless, as a real one does.
     InputFails(bool),
+    /// The engine decoded frames: per-frame metrics, which is what pays a frame owed after a
+    /// recovery (#151, #159) and what the stall clocks read as a frame (#172).
+    VideoFrames,
+    /// The engine heard its video peer and decoded nothing (`VideoPeerHeard` alone): the static
+    /// screen.
+    PeerHeard,
+    /// A replacement socket came up on the kept peer connections.
+    Reattached,
+    /// A run of 500 ms heartbeats from `from`, with nothing else in between: the only way the
+    /// stall clocks (20 s each) can run out, since they restart across any larger clock jump.
+    Heartbeats {
+        from: u64,
+        count: u16,
+    },
 }
 
 /// Every close code `signaling.md` defines, plus the ones the real world produces. Enumerated
@@ -141,10 +155,15 @@ const CLOSE_CODES: [u16; 9] = [1000, 1001, 1006, 1011, 4400, 4401, 4404, 4409, 4
 
 const CLOCK_JUMPS: [i64; 8] = [1, 16, 250, 1_000, 30_000, 400_000, -5_000, 0];
 
+/// How many heartbeats a [`Step::Heartbeats`] runs: a few, one stall bound (20 s is 40 of them),
+/// or enough for the frame deadline after it as well.
+const HEARTBEAT_RUNS: [u16; 3] = [5, 45, 90];
+const HEARTBEAT_MS: u64 = 500;
+
 fn generate(rng: &mut Rng, steps: usize) -> Vec<Step> {
     let mut clock: i64 = 0;
     (0..steps)
-        .map(|_| match rng.below(32) {
+        .map(|_| match rng.below(36) {
             0 => Step::Launch,
             1 => Step::Cancel,
             2 => Step::Stop,
@@ -188,6 +207,15 @@ fn generate(rng: &mut Rng, steps: usize) -> Vec<Step> {
             }
             30 => Step::CaptureAndPress(rng.below(4) as u32),
             31 => Step::InputFails(rng.below(2) == 0),
+            32 => Step::VideoFrames,
+            33 => Step::PeerHeard,
+            34 => Step::Reattached,
+            35 => {
+                let count = *rng.one_of(&HEARTBEAT_RUNS);
+                let from = clock as u64;
+                clock += (u64::from(count) * HEARTBEAT_MS) as i64;
+                Step::Heartbeats { from, count }
+            }
             _ => Step::PresentTick,
         })
         .collect()
@@ -433,6 +461,7 @@ impl ControlPlane for FakeControl {
 #[derive(Default)]
 struct EngineQueue {
     events: Vec<CandidateEvent>,
+    metrics: Vec<MetricSample>,
     attached: bool,
     /// See [`Step::InputFails`].
     input_fails: bool,
@@ -446,6 +475,21 @@ struct EngineHandle(Arc<Mutex<EngineQueue>>);
 impl EngineHandle {
     fn emit(&self, event: CandidateEvent) {
         self.0.lock().expect("engine").events.push(event);
+    }
+
+    fn emit_metric(&self, name: MetricName) {
+        self.0.lock().expect("engine").metrics.push(MetricSample {
+            name,
+            source: MeasurementSource::CandidateInternal,
+            observed_at_ns: 0,
+            value: 1.0,
+        });
+    }
+
+    /// Nothing queued for the next drain.
+    fn is_quiet(&self) -> bool {
+        let queue = self.0.lock().expect("engine");
+        queue.events.is_empty() && queue.metrics.is_empty()
     }
 }
 
@@ -491,7 +535,7 @@ impl MediaCandidate for FakeEngine {
         let mut queue = self.0 .0.lock().expect("engine");
         CandidateOutput {
             events: std::mem::take(&mut queue.events),
-            metrics: Vec::new(),
+            metrics: std::mem::take(&mut queue.metrics),
         }
     }
 }
@@ -558,6 +602,14 @@ impl Harness {
             max_outstanding: 0,
             reported_unreleased: BTreeSet::new(),
         }
+    }
+
+    fn phase(&self) -> Option<PlaybackPhase> {
+        self.player
+            .state()
+            .session
+            .as_ref()
+            .map(|session| session.phase)
     }
 
     fn apply(&mut self, step: Step) {
@@ -669,7 +721,42 @@ impl Harness {
             Step::TrackReady => self.engine.emit(CandidateEvent::TrackReady {
                 track: TrackKind::Video,
             }),
-            Step::FirstFrame => self.engine.emit(CandidateEvent::FirstFrame),
+            // An engine that shows a frame has heard its peer, and says so: this is what arms
+            // the `Playing` stall clock, which stays off for an engine that never reports it.
+            Step::FirstFrame => {
+                self.engine.emit(CandidateEvent::FirstFrame);
+                self.engine.emit_metric(MetricName::VideoPeerHeard);
+            }
+            Step::VideoFrames => {
+                self.engine.emit_metric(MetricName::FramesDecoded);
+                self.engine.emit_metric(MetricName::VideoPeerHeard);
+            }
+            Step::PeerHeard => self.engine.emit_metric(MetricName::VideoPeerHeard),
+            Step::Reattached => self.engine.emit(CandidateEvent::Reattached),
+            Step::Heartbeats { from, count } => {
+                let before = self.phase();
+                let quiet = self.engine.is_quiet();
+                for beat in 1..=u64::from(count) {
+                    self.clock = from + beat * HEARTBEAT_MS;
+                    self.player.dispatch(PlayerAction::Synchronize {
+                        now_monotonic_ms: self.clock,
+                        now_unix_ms: self.clock as i64,
+                    });
+                }
+                // With nothing queued in the engine, only a clock moved the phase.
+                if quiet && before == Some(PlaybackPhase::Playing) {
+                    match self.phase() {
+                        Some(PlaybackPhase::Reconnecting) => {
+                            self.visited.insert(STALLED_WHILE_PLAYING);
+                        }
+                        Some(PlaybackPhase::Reattaching | PlaybackPhase::Connecting) => {
+                            self.visited.insert(STALLED_WHILE_PLAYING);
+                            self.visited.insert(FRAME_DEADLINE_ESCALATED);
+                        }
+                        _ => {}
+                    }
+                }
+            }
             Step::Interrupted => self.engine.emit(CandidateEvent::Interrupted {
                 peer: PeerConnection::Video,
             }),
@@ -907,6 +994,12 @@ const MAX_STEPS: usize = 200;
 /// send (see [`Harness::check`]).
 const HELD_OUTSIDE_PLAYBACK: &str = "held input outside playback";
 
+/// Recorded in `visited` when a run of heartbeats alone took a `Playing` session to
+/// `Reconnecting` (the `Playing` stall clock, #172), and on to a re-attach (the frame deadline
+/// after it, #159). See [`Step::Heartbeats`].
+const STALLED_WHILE_PLAYING: &str = "stalled while playing";
+const FRAME_DEADLINE_ESCALATED: &str = "frame deadline escalated";
+
 #[test]
 fn a_thousand_randomised_lifecycles_hold_every_invariant() {
     let legal = legal_phases();
@@ -1046,6 +1139,15 @@ fn a_thousand_lifecycles_from_held_input_hold_every_invariant() {
         "no sequence left keys held outside playback after a refused send, so the held-record \
          rule never met a failed release burst"
     );
+    // These sequences start in playback on an engine that has reported its peer heard, so they
+    // are where the stall clocks get to run out. A gate that stopped reaching them would keep
+    // passing while the clocks' transitions went unchecked against the invariants.
+    for marker in [STALLED_WHILE_PLAYING, FRAME_DEADLINE_ESCALATED] {
+        assert!(
+            visited.contains(marker),
+            "no sequence reached \"{marker}\": the stall clocks never ran out under torture"
+        );
+    }
 }
 
 /// Replay one sequence by seed, for when the gate above goes red.
@@ -1105,12 +1207,12 @@ fn the_generator_reaches_every_kind_of_step() {
         }
     }
     // Exact, not a floor: `>=` would keep passing if a new arm were added and never generated,
-    // which is the drift this test exists to catch. Thirty-three kinds from thirty-two generator
+    // which is the drift this test exists to catch. Thirty-seven kinds from thirty-six generator
     // arms — one arm produces either `Stopped` or `SwapContinuous`.
     assert_eq!(
         seen.len(),
-        33,
-        "the generator reached {} step kinds, not the 33 it declares",
+        37,
+        "the generator reached {} step kinds, not the 37 it declares",
         seen.len()
     );
 }

@@ -75,6 +75,7 @@ pub(crate) mod legacy_lifecycle;
 pub mod lifecycle;
 mod settings;
 mod shell_rules;
+pub(crate) mod stall_watch;
 pub use account::PasswordChangeError;
 pub use account::{
     profile_preferences_patch, region_input_patch, ui_preferences_patch, AccountAction,
@@ -101,6 +102,7 @@ pub use shell_rules::{
     can_start_sessions, AfterSignIn, HostHold, PacingArm, PacingKey, PlayerScreen, PresentPacing,
     SignInEdge, FALLBACK_PRESENT_FPS,
 };
+use stall_watch::{Escalation, StallVerdict, StallWatch, Watched};
 
 /// How many times recovery re-attaches before the stream is declared failed.
 const MAX_REATTACH_ATTEMPTS: u8 = 5;
@@ -2991,20 +2993,31 @@ pub struct Player {
     media_attached: bool,
     /// The engine has reported a presentable stream.
     media_ready: bool,
-    /// A video ICE interruption or recovery attempt happened on an already-ready attachment, so
-    /// ICE reconnecting (`Recovered { peer: Video }`) alone is not proof that video is flowing
-    /// again (#151). Cleared once a video frame arrives (a decoded/presented frame metric or
-    /// `FirstFrame`) or the attachment resets/re-attaches (an in-place re-attach keeps
+    /// The attachment is ready (`media_ready`) but video stopped on it and has shown no frame
+    /// since, so nothing short of a frame returns the session to `Playing`: not ICE reconnecting
+    /// (`Recovered { peer: Video }`, #151), not `Reattached`, not a `Running` poll. Set by a
+    /// video `Interrupted` or `RecoveryAttempt` on a playing session, by the `Playing` stall
+    /// clock, and by an in-place `Reattached` (or a `Recovered` before it) that cannot count the
+    /// video as kept (#172). Cleared once a video frame arrives (a decoded/presented frame
+    /// metric or `FirstFrame`) or the attachment resets/re-attaches (an in-place re-attach keeps
     /// `video_owes_frame` set so video is not treated as kept, #159).
     awaiting_video_after_recovery: bool,
-    /// Video stopped on a playing session and has not yet shown a frame since (#159).
+    /// Video stopped on a session that has played and has not yet shown a frame since (#159).
     ///
     /// Survives an in-place signaling re-attach and ICE recovery events (`Recovered`,
     /// `PeerConnected`) so `reattach_mode` still requests a video offer and `Reattached` alone
-    /// cannot claim `video_kept` until a frame lands. Cleared only on `FirstFrame`, on fresh
-    /// per-frame video metrics once ICE recovery is no longer in flight, or on a full-drop /
-    /// rebuild / reset / teardown path.
+    /// cannot claim `video_kept` until a frame lands. Set wherever the picture is not back when
+    /// video stops: playing, in an in-place episode's backoff, and after a re-attach was sent
+    /// (#172). Cleared only on `FirstFrame`, on fresh per-frame video metrics once ICE recovery
+    /// is no longer in flight, or on a full-drop / rebuild / reset / teardown path.
     video_owes_frame: bool,
+    /// The clocks that bound a played session without video (#172, #159): `Playing` with the
+    /// video peer unheard, and a wait for a frame outside `Playing`. See [`stall_watch`].
+    stall_watch: StallWatch,
+    /// What the engine reported since [`Self::advance_stall_watch`] last ran: a
+    /// `VideoPeerHeard` sample, and a video frame (a frame metric or an accepted `FirstFrame`).
+    stall_heard_seen: bool,
+    stall_frame_seen: bool,
     /// The older server's reveal gate and its clock (`legacy_lifecycle`); idle for a server with
     /// typed lifecycle fields.
     legacy_reveal: LegacyReveal,
@@ -3341,6 +3354,9 @@ impl Player {
             media_ready: false,
             awaiting_video_after_recovery: false,
             video_owes_frame: false,
+            stall_watch: StallWatch::default(),
+            stall_heard_seen: false,
+            stall_frame_seen: false,
             legacy_reveal: LegacyReveal::default(),
             held_revision: None,
             decoded_codec_mime_type: None,
@@ -5188,6 +5204,7 @@ impl Player {
         self.media_ready = false;
         self.awaiting_video_after_recovery = false;
         self.video_owes_frame = false;
+        self.reset_stall_watch();
         self.pending_signaling = None;
         self.server_cleanup_pending = false;
         self.cleanup_attempts = 0;
@@ -5386,6 +5403,9 @@ impl Player {
         // Again after the drain: this tick's events may have advanced the ladder, and the next
         // stage's clock should start now rather than a heartbeat late.
         self.advance_launch_watchdog();
+        // After the drain, so what the engine reported this tick counts before the clocks are
+        // read; before `advance_recovery`, which performs the re-attach an escalation schedules.
+        self.advance_stall_watch();
         self.advance_recovery();
         self.advance_takeover_retries();
         self.advance_audio_retries();
@@ -5417,6 +5437,14 @@ impl Player {
         }
 
         let video_frame_observed = output.metrics.iter().any(is_video_frame_metric);
+        // What the stall clocks read (`advance_stall_watch`): the engine's own count of what the
+        // video peer receives, and frames.
+        self.stall_frame_seen |= video_frame_observed;
+        self.stall_heard_seen |= output.metrics.iter().any(|sample| {
+            sample.name == crate::media_candidate::MetricName::VideoPeerHeard
+                && sample.value.is_finite()
+                && sample.value > 0.0
+        });
         // Percentiles are computed here, over a bounded window, and only the reduction crosses
         // the FFI boundary. Dropping these samples is what left the HUD unable to say anything
         // about how the stream was behaving (#101).
@@ -5462,9 +5490,13 @@ impl Player {
         }
         // After an in-place video ICE recovery (#151), return to `Playing` only once video media
         // actually flows again (a decoded or presented frame metric in this drain, or an explicit
-        // `FirstFrame` above) and ICE recovery is no longer in flight. During an in-place
-        // re-attach backoff before the replacement socket is sent, fresh decoded/presented frames
-        // on the still-live peer connection also settle `video_owes_frame` (#159).
+        // `FirstFrame` above) and ICE recovery is no longer in flight. The same holds after an
+        // in-place `Reattached` that could not count the video as kept (#172): it leaves the
+        // attachment ready and awaiting, so this is where its frame is paid too.
+        //
+        // While an in-place episode is open (the backoff, or the attempt sent and `Reattached`
+        // not yet in), fresh frames on the kept peer connection settle `video_owes_frame`
+        // (#159, #172): the picture is moving, so `Reattached` may count the video as kept.
         if video_frame_observed
             && self.session_is_live()
             && self.media_started
@@ -5474,7 +5506,7 @@ impl Player {
                 self.awaiting_video_after_recovery = false;
                 self.video_owes_frame = false;
                 self.apply_playback_event(PlaybackEvent::Ready);
-            } else if !self.media_attached && self.signaling_episode_open {
+            } else if self.signaling_episode_open {
                 self.video_owes_frame = false;
             }
         }
@@ -5724,6 +5756,7 @@ impl Player {
                 if !self.media_attached {
                     return;
                 }
+                self.stall_frame_seen = true;
                 self.media_ready = true;
                 self.awaiting_video_after_recovery = false;
                 self.video_owes_frame = false;
@@ -5759,10 +5792,27 @@ impl Player {
                 }
             }
             CandidateEvent::Recovered { peer } => {
+                let was_in_flight = self.media_recovery_in_flight[peer_slot(peer)];
                 self.media_recovery_in_flight[peer_slot(peer)] = false;
                 self.takeover_retry_succeeded(peer);
                 if peer == PeerConnection::Video {
                     self.peer_connections_lost = false;
+                    // The video peer recovered on an in-place re-attach that has been sent and
+                    // has not reported `Reattached` (it may never: the browser candidate holds
+                    // it back while its video ladder is recovering). The attachment is the one
+                    // that played, so it is ready again, awaiting the frame that proves the
+                    // recovery (#151, #172 item 1): the same state `Reattached` leaves when it
+                    // cannot count the video as kept. Without it nothing but a `FirstFrame`
+                    // could bring this session back to `Playing`, frames flowing or not.
+                    if self.media_attached
+                        && !self.media_ready
+                        && self.signaling_episode_open
+                        && (was_in_flight || self.video_owes_frame)
+                    {
+                        self.media_ready = true;
+                        self.awaiting_video_after_recovery = true;
+                        self.video_owes_frame = true;
+                    }
                     self.media_attached = true;
                     self.clear_recovery_budget();
                     if self.media_ready
@@ -5779,7 +5829,8 @@ impl Player {
                 // An in-place re-attach whose video never needed an offer reports `Reattached`
                 // when the socket opens; no new first frame follows, because the frames never
                 // stopped. The picture is presentable as it was before the socket dropped.
-                let video_kept = self.signaling_episode_open
+                let in_place = self.signaling_episode_open;
+                let video_kept = in_place
                     && !self.media_recovery_in_flight[peer_slot(PeerConnection::Video)]
                     && !self.video_owes_frame;
                 self.signaling_came_back();
@@ -5795,6 +5846,18 @@ impl Player {
                 self.clear_recovery_budget();
                 if video_kept {
                     self.media_ready = true;
+                } else if in_place {
+                    // The socket is back on the kept peer connections, but video stopped, or was
+                    // asked for again, since it last showed a frame. The attachment is the one
+                    // that played, so it is ready again; what it lacks is the frame, and any
+                    // frame pays it: a `FirstFrame` if the engine renegotiated the video, or the
+                    // next frame metric if it did not (#172 item 1). Leaving it not ready meant
+                    // only a `FirstFrame` could, which an engine asked for nothing never sends:
+                    // `Interrupted`, `Reattached`, `Recovered` with frames flowing stayed out of
+                    // `Playing` for good. `Recovered` is not taken as the proof instead (#151).
+                    self.media_ready = true;
+                    self.awaiting_video_after_recovery = true;
+                    self.video_owes_frame = true;
                 }
                 if self.media_ready && !self.awaiting_video_after_recovery && !self.video_owes_frame
                 {
@@ -6072,6 +6135,9 @@ impl Player {
     /// video frame evidence (#151). Only applies to an already-ready attachment that entered
     /// [`PlaybackPhase::Reconnecting`]; pre-first-frame launches already wait for `FirstFrame`.
     fn require_video_frame_after_recovery(&mut self) {
+        if !self.session_is_live() || !self.media_started {
+            return;
+        }
         if self.media_ready
             && self
                 .state
@@ -6081,15 +6147,133 @@ impl Player {
         {
             self.awaiting_video_after_recovery = true;
             self.video_owes_frame = true;
-        } else if !self.media_attached
-            && self.session_is_live()
-            && self.media_started
-            && self.signaling_episode_open
+        } else if self.watchdog.ever_played
+            && ((self.signaling_episode_open && !self.media_attached)
+                || (self.media_attached && !self.media_ready))
         {
-            // Only in the backoff before the in-place attempt is sent: once it is (`media_attached`),
-            // the engine was asked for nothing and owes no `FirstFrame`, so a debt set here could
-            // never be paid while frames flow (#170 gate).
+            // Video stopped on a session that has played and whose picture is not back yet: in
+            // the backoff of an in-place episode, or after a re-attach was sent and before it
+            // showed a frame. Whatever closes that re-attach must not count the video as kept
+            // (#172 item 2: `Interrupted`, `Recovered`, `Reattached` with no frame played).
+            //
+            // #170 kept the second window out, because a debt set there could not be paid while
+            // frames flowed. It can now: frames settle it while the episode is open
+            // (`drain_media_events`), and `Reattached` leaves the attachment awaiting a frame
+            // rather than not ready.
             self.video_owes_frame = true;
+        }
+    }
+
+    // --- stall watch (#172, #159) ---------------------------------------------------
+
+    /// The engine was torn down or a new session starts: the stall clocks know nothing about
+    /// the next attachment, including whether its engine reports `VideoPeerHeard`.
+    fn reset_stall_watch(&mut self) {
+        self.stall_watch.reset();
+        self.stall_heard_seen = false;
+        self.stall_frame_seen = false;
+    }
+
+    /// What the stall clocks time right now ([`stall_watch`] has the two rules).
+    ///
+    /// Only a session that has played, with the engine attached: before the first frame the
+    /// launch watchdog bounds the wait, and with nothing attached the re-attach ladder does.
+    fn stall_watch_mode(&self) -> Watched {
+        let Some(session) = self.state.session.as_ref() else {
+            return Watched::Off;
+        };
+        if !self.watchdog.ever_played || !self.media_attached {
+            return Watched::Off;
+        }
+        // A picture nobody is shown (the window covered, minimized, on another Space, the
+        // display asleep) is not watched for stalls, as in the browser candidate's own watch:
+        // the system may stop presenting it and throttle what would report it. Nor is a swap,
+        // which may pause the stream on purpose.
+        if self.presentation.hidden || self.swapping_to.is_some() {
+            return Watched::Off;
+        }
+        let video = peer_slot(PeerConnection::Video);
+        match session.phase {
+            PlaybackPhase::Playing => Watched::Playing,
+            // Waiting for a frame, and nothing else accounts for the wait:
+            // - a video recovery the engine reports in flight is the engine's, and ends in
+            //   `Recovered` or `RecoveryExhausted`;
+            // - a `takeover_rate_limited` window (amendment 42) lets no answer of ours land
+            //   until it passes;
+            // - a signaling-only re-attach kept its video and waits for a socket, not a frame.
+            PlaybackPhase::Reconnecting
+            | PlaybackPhase::Connecting
+            | PlaybackPhase::Signaling
+            | PlaybackPhase::WaitingForFirstFrame
+                if !self.media_recovery_in_flight[video]
+                    && self.takeover_retry[video].is_none()
+                    && !self.signaling_only_recovery =>
+            {
+                Watched::AwaitingFrame
+            }
+            _ => Watched::Off,
+        }
+    }
+
+    /// Advance the stall clocks with what the engine reported this heartbeat, and act on what
+    /// they say. Called once per [`PlayerAction::Synchronize`] of a live session, after the
+    /// drain.
+    fn advance_stall_watch(&mut self) {
+        let frame = std::mem::take(&mut self.stall_frame_seen);
+        // The engine's `VideoPeerHeard` alone: a frame is evidence too, but it is not the
+        // engine saying it reports the peer, which is what arms the `Playing` clock.
+        let heard = std::mem::take(&mut self.stall_heard_seen);
+        let watched = self.stall_watch_mode();
+        let Some(verdict) = self
+            .stall_watch
+            .tick(self.now_monotonic_ms, watched, heard, frame)
+        else {
+            return;
+        };
+        match verdict {
+            // `Playing` with the video peer unheard: the picture is not arriving, whatever the
+            // peer's state says. The session reads `Reconnecting` and owes a frame, exactly as
+            // after a video `Interrupted` (#151), and the frame deadline takes it from there.
+            // Nothing is asked of the engine: a `RestartIce` from policy resets the engine's
+            // own ladder (`IceRecoveryLadder::on_policy_restart`), and frames that come back
+            // by themselves pay the debt at once.
+            StallVerdict::PlayingStalled => {
+                self.diagnostics.record_log(
+                    LogLevel::Warning,
+                    &format!(
+                        "playing, but nothing heard on the video peer for {} s: reconnecting",
+                        stall_watch::PLAYING_STALL_AFTER_MS / 1_000
+                    ),
+                );
+                self.signaling_only_recovery = false;
+                self.apply_playback_event(PlaybackEvent::Interrupted);
+                self.require_video_frame_after_recovery();
+            }
+            StallVerdict::FrameOverdue(escalation) => {
+                let seconds = stall_watch::RECOVERY_FRAME_DEADLINE_MS / 1_000;
+                match escalation {
+                    Escalation::FullDrop => {
+                        self.diagnostics.record_log(
+                            LogLevel::Warning,
+                            &format!("no video frame for {seconds} s: re-attaching for offers"),
+                        );
+                        self.begin_full_drop();
+                    }
+                    // A re-attach on the kept peer connections brought no frame either: they
+                    // are taken as lost, as after the engine's own `RecoveryExhausted`.
+                    Escalation::Rebuild => {
+                        self.diagnostics.record_log(
+                            LogLevel::Warning,
+                            &format!(
+                                "no video frame for {seconds} s after re-attaching: new peer \
+                                 connections"
+                            ),
+                        );
+                        self.peer_connections_lost = true;
+                        self.begin_full_drop();
+                    }
+                }
+            }
         }
     }
 
@@ -8393,6 +8577,7 @@ impl Player {
         self.media_ready = false;
         self.awaiting_video_after_recovery = false;
         self.video_owes_frame = false;
+        self.reset_stall_watch();
         self.pending_signaling = None;
         // Takeover and audio retry timers belong to the engine's peer connections; with the engine
         // gone, a due time or a refusal count must not carry into the next session or socket.
@@ -8441,6 +8626,7 @@ impl Player {
         self.media_ready = false;
         self.awaiting_video_after_recovery = false;
         self.video_owes_frame = false;
+        self.reset_stall_watch();
         self.stop_sent = false;
         self.server_cleanup_pending = false;
         self.cleanup_attempts = 0;
