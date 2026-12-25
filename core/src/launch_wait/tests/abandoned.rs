@@ -205,7 +205,7 @@ fn a_401_or_a_426_keeps_the_session_to_follow_after_sign_in() {
         versions: Versions::default(),
     };
     for (event, cause) in [
-        (Event::Unauthorized, Cause::SignIn),
+        (Event::Unauthorized { session: None }, Cause::SignIn),
         (update, Cause::UpdateRequired),
     ] {
         for kind in [
@@ -311,4 +311,94 @@ fn the_follow_reads_failed_idle_timeout_as_it_reads_stopped_idle_timeout() {
         abandoned.press(NextPress::Play { app: APP }),
         PressPlan::Launch
     );
+}
+
+#[test]
+fn rejoin_is_primary_only_once_the_follow_has_read_running() {
+    // A launch that lost contact while minting had read `running`. Its card says "unknown;
+    // Check again, Back" (G5), so Rejoin is not offered on what the launch read before.
+    let mut run = Run::reach(StateKind::M);
+    for _ in 0..3 {
+        run.unanswered(SilenceCause::Timeout, 0);
+    }
+    run.pass(SILENCE_GUARD_MS).tick();
+    assert_eq!(run.ended().cause, Cause::LostContact);
+    let mut abandoned = run.ended().abandoned.clone().expect("followed");
+    assert_eq!(abandoned.followed, Followed::Live { running: true });
+    assert_eq!(abandoned.primary(), None);
+    // The follow reads `running`: now it is.
+    abandoned.read(FollowRead::Record(&read(RecordState::Running)));
+    assert_eq!(abandoned.primary(), Some(CardAction::Rejoin));
+    // And not after a read that failed, or that said something else.
+    abandoned.read(FollowRead::Failed);
+    assert_eq!(abandoned.primary(), None);
+    abandoned.read(FollowRead::Record(&read(RecordState::Running)));
+    abandoned.read(FollowRead::Record(&read(RecordState::Starting)));
+    assert_eq!(abandoned.primary(), None);
+    // Never where this device cannot play the session (G5: End session, Back).
+    let mut run = Run::reach(StateKind::A);
+    run.send(EventKind::Unplayable);
+    let mut abandoned = run.ended().abandoned.clone().expect("followed");
+    assert_eq!(abandoned.cause, Cause::Unplayable);
+    abandoned.read(FollowRead::Record(&read(RecordState::Running)));
+    assert_eq!(abandoned.primary(), None);
+}
+
+#[test]
+fn end_session_on_an_ended_launchs_card_releases_once() {
+    // G1: E ignores `End`, so the card's End session goes through the abandoned launch.
+    let mut abandoned = stalled();
+    assert_eq!(abandoned.end_session(1_000), Some(ID.to_owned()));
+    assert_eq!(
+        abandoned.end_session(2_000),
+        None,
+        "one release per session"
+    );
+    // It is leaving: nothing rejoins it, and a Play queues behind it.
+    abandoned.read(FollowRead::Record(&read(RecordState::Running)));
+    assert_eq!(abandoned.primary(), None);
+    assert_eq!(
+        abandoned.press(NextPress::Play { app: APP }),
+        PressPlan::Queue { id: ID.to_owned() }
+    );
+    // End session is not a replacement: no Queued Play is waiting on it.
+    assert!(!abandoned.replacement_due(u64::MAX));
+    // End-and-replace after it releases nothing more, and its Play waits from the release.
+    assert_eq!(abandoned.end_and_replace(5_000), None);
+    assert!(!abandoned.replacement_due(1_000 + REPLACEMENT_WAIT_MS - 1));
+    assert!(abandoned.replacement_due(1_000 + REPLACEMENT_WAIT_MS));
+    // The other order: End-and-replace releases, End session then does not.
+    let mut abandoned = stalled();
+    assert_eq!(abandoned.end_and_replace(1_000), Some(ID.to_owned()));
+    assert_eq!(abandoned.end_session(2_000), None);
+}
+
+#[test]
+fn the_follow_keeps_what_a_later_record_lacks() {
+    // CN-9's field is optional: a record without it does not erase what an earlier one said.
+    let mut abandoned = stalled();
+    let mut seen = read(RecordState::Running);
+    seen.attached = Some(AttachedTo { this_device: false });
+    abandoned.read(FollowRead::Record(&seen));
+    abandoned.read(FollowRead::Record(&read(RecordState::Running)));
+    assert_eq!(abandoned.attached, Some(AttachedTo { this_device: false }));
+    assert_eq!(
+        abandoned.press(NextPress::Play { app: "another" }),
+        PressPlan::Ask {
+            id: ID.to_owned(),
+            elsewhere: Some(true)
+        }
+    );
+    // A later one that carries it replaces it.
+    seen.attached = Some(AttachedTo { this_device: true });
+    abandoned.read(FollowRead::Record(&seen));
+    assert_eq!(abandoned.attached, Some(AttachedTo { this_device: true }));
+    // The server's end is kept the same way.
+    let [stopped, _] = never_connected();
+    abandoned.read(FollowRead::Record(&stopped));
+    abandoned.read(FollowRead::Gone);
+    assert!(abandoned
+        .end
+        .as_ref()
+        .is_some_and(ServerEnd::nobody_connected));
 }

@@ -84,10 +84,10 @@ fn every_pair_resolves_to_exactly_the_rule_the_grid_names() {
         (StateKind::ALL.len(), EventKind::ALL.len(), pairs),
         (11, 47, 517)
     );
-    assert_eq!((explicit, pairs - explicit), (202, 315));
-    assert_eq!((globals, Rule::EXPLICIT.len() - globals), (13, 100));
-    // The appendix states the same numbers: 11 by 47 is 517; 202 explicit, 320 less 5 default, 0
-    // double; 13 global rules, 100 state rules. (Its cycle-edge numbers are checked in `structure`.)
+    assert_eq!((explicit, pairs - explicit), (208, 309));
+    assert_eq!((globals, Rule::EXPLICIT.len() - globals), (13, 106));
+    // The appendix states the same numbers: 11 by 47 is 517; explicit and default; 0 double;
+    // global and state rules. (Its cycle-edge numbers are checked in `structure`.)
     let stated = appendix::mechanical_check();
     assert_eq!(
         stated[..8],
@@ -228,7 +228,7 @@ fn the_rule_tables_and_the_grid_name_the_same_rules() {
     let listed: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
     let coded: Vec<&str> = Rule::EXPLICIT.iter().map(|rule| rule.id()).collect();
     assert_eq!(listed, coded, "rule tables against `Rule::EXPLICIT`");
-    assert_eq!(listed.iter().collect::<BTreeSet<_>>().len(), 113);
+    assert_eq!(listed.iter().collect::<BTreeSet<_>>().len(), 119);
 
     // Where each rule sits in the grid: its events and its states.
     let grid = appendix::grid();

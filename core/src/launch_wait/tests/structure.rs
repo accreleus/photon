@@ -77,7 +77,7 @@ fn declared(rule: Rule) -> Declared {
             &[TRUST, LOST_CONTACT, gave_up(Cause::Unconfirmed)],
         ),
 
-        H1 | H3 | H4 | H6 => d(true, &[], &[]),
+        H1 | H3 | H4 | H6 | H8 | H9 | M17 | M18 | R15 | R16 => d(true, &[], &[]),
         H2 => d(false, &[S::R, S::M], &[]),
         H5 | M8 | R7 => d(true, &[], &[PLAYING]),
         H7 => d(
@@ -95,7 +95,8 @@ fn declared(rule: Rule) -> Declared {
         M1 => d(false, &[S::R], &[]),
         M2 | M3 | M7 | M9 | M10 | M11 => d(true, &[], &[]),
         M5 => d(true, &[S::R], &[]),
-        M4 | M12 | R11 | W7 | W8 | A9 | A13 => d(false, &[S::C], &[]),
+        M4 => d(true, &[S::C], &[]),
+        M12 | R11 | W7 | W8 | A9 | A13 => d(false, &[S::C], &[]),
         M6 | R4 => d(false, &[S::H], &[]),
         M13 | R12 | A10 => d(true, &[], &[REFUSED]),
         M14 | R13 | A11 => d(false, &[], &[ABANDONED]),
@@ -142,7 +143,9 @@ fn declared(rule: Rule) -> Declared {
             ],
         ),
 
-        C1 | C2 | C3 | C4 => d(true, &[], &[]),
+        C1 => d(true, &[], &[gave_up(Cause::StillRunning)]),
+        C2 => d(true, &[], &[gave_up(Cause::ServerStalled)]),
+        C3 | C4 => d(true, &[], &[]),
         C5 => d(
             true,
             &[],
@@ -150,6 +153,8 @@ fn declared(rule: Rule) -> Declared {
                 STILL_LIVE,
                 gave_up(Cause::HostClosed(Read::Unknown)),
                 gave_up(Cause::ReconnectRefused),
+                gave_up(Cause::NoRecord),
+                LOST_CONTACT,
             ],
         ),
 
@@ -531,6 +536,11 @@ fn every_terminal_outcome_names_what_is_shown_and_whether_it_releases() {
             Claim::Unknown,
         ),
         (Cause::ReconnectRefused, &[B::TryAgain], Claim::Ended),
+        (
+            Cause::StillRunning,
+            &[B::Rejoin, B::EndSession],
+            Claim::Live,
+        ),
         (Cause::AccessRefused, &[B::Back], Claim::NoClaim),
         (
             Cause::Unconfirmed,
@@ -663,10 +673,7 @@ fn every_entry_to_c_or_e_stops_the_engine() {
     let stops = |list: &[Action]| list.iter().filter(|a| **a == Action::StopEngine).count();
     let mut run = Run::reach(StateKind::A);
     let epoch = run.launch.epoch();
-    assert_eq!(
-        stops(&run.ev(Event::SessionClosed { code: Some(4404) }).list),
-        1
-    );
+    assert_eq!(stops(&run.send(EventKind::SessionClosed).list), 1);
     assert_eq!(
         run.launch.epoch(),
         epoch + 1,
@@ -681,6 +688,6 @@ fn every_entry_to_c_or_e_stops_the_engine() {
     assert_eq!(stops(&run.first_frame().list), 0);
     assert!(run.launch.is_playing());
     let mut run = Run::reach(StateKind::P0);
-    let done = run.ev(Event::Unauthorized);
+    let done = run.send(EventKind::Unauthorized);
     assert_eq!((done.rule, stops(&done.list)), (Rule::X4, 1));
 }

@@ -134,6 +134,13 @@ fn has(list: &[Action], matches: impl Fn(&Action) -> bool) -> usize {
 }
 
 impl Watch {
+    /// Keep waiting and Check again are the player's choice to go on: what they re-arm is the
+    /// new baseline for "never re-armed".
+    pub fn reentered(&mut self, launch: &Launch) {
+        self.admission_0 = launch.admission_deadline();
+        self.media_0 = launch.media_deadline();
+    }
+
     pub fn new(launch: &Launch) -> Watch {
         Watch {
             releases: 0,
@@ -170,11 +177,12 @@ impl Watch {
 
         // The one rule, by the table; a media event of a closed epoch is `Stale`.
         let stale = event.stamp().filter(|s| s.epoch != before.epoch());
-        // So is a mint's `409` that names another session.
-        let foreign = matches!(
-            (event, before.id()),
-            (Event::MintNotReconnectable { id, .. }, Some(own)) if id != own
-        );
+        // So is a control answer about another session than the launch's.
+        let foreign = match (about(event), before.id()) {
+            (Some(of), Some(own)) => of != own,
+            (Some(_), None) => matches!(event, Event::Unauthorized { .. }),
+            (None, _) => false,
+        };
         let kind = if (stale.is_some() || foreign) && from != StateKind::E {
             EventKind::Stale
         } else {
@@ -566,14 +574,20 @@ fn make(rng: &mut Rng, run: &Run, kind: EventKind) -> Event {
             record: any_record(rng, &ended),
         },
         K::Stateless => Event::Stateless {
+            id: ID.to_owned(),
             answer: answer(503, "unavailable"),
             retry_after_ms,
         },
-        K::Unanswered => Event::Unanswered { silence },
+        K::Unanswered => Event::Unanswered {
+            id: ID.to_owned(),
+            silence,
+        },
         K::MintToken => Event::MintToken {
+            id: ID.to_owned(),
             token: token(rng, run.launch.want().token()),
         },
         K::MintRetry => Event::MintRetry {
+            id: ID.to_owned(),
             error: answer(503, "agent_not_connected"),
             retry_after_ms,
         },
@@ -611,6 +625,7 @@ fn make(rng: &mut Rng, run: &Run, kind: EventKind) -> Event {
         K::Unplayable => Event::Unplayable { stamp },
         K::WtRetryable => Event::WtRetryable {
             cause: pick(rng, &[WtRetry::AuthFailed, WtRetry::StreamLost]),
+            stamp,
         },
         K::WtFallback => Event::WtFallback {
             reason: pick(
@@ -622,8 +637,10 @@ fn make(rng: &mut Rng, run: &Run, kind: EventKind) -> Event {
                     FallbackReason::Internal,
                 ],
             ),
+            stamp,
         },
-        other => run.sample(other),
+        // Closes and takeover answers come from closed epochs too.
+        other => restamp(run.sample(other), stamp),
     }
 }
 
