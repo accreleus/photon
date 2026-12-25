@@ -99,6 +99,7 @@ thread_local! {
 }
 
 mod cleanup;
+mod close;
 #[cfg(not(feature = "bench"))]
 mod edit_state;
 #[cfg(feature = "bench")]
@@ -108,6 +109,7 @@ mod misc;
 mod types;
 
 pub use cleanup::{cleanup_input_state, cleanup_stale_input_states};
+pub use close::close_input_edit;
 use edit_state::EditState;
 pub use input_size::InputSize;
 use misc::keystroke_to_char;
@@ -1363,10 +1365,12 @@ impl EntityInputHandler for InputEntity {
 
         self.ensure_editing_state();
         let mut state = self.edit_state.borrow_mut();
-        // A plain replace commits any composition in flight.
-        state.set_marked_range(None);
+        // A plain replace commits any composition in flight. Photon delta 7 (#283): with no
+        // range it replaces the text being composed, as the platforms mean it, and only
+        // without such text the selection; so a composition is refined where it stands.
+        let marked = state.marked_range.take();
         let range = range.map_or_else(
-            || Self::current_selected_char_range(&state),
+            || marked.map_or_else(|| Self::current_selected_char_range(&state), |(a, b)| a..b),
             |range| {
                 Self::utf16_to_char(&state.text, range.start)
                     ..Self::utf16_to_char(&state.text, range.end)
@@ -1394,18 +1398,19 @@ impl EntityInputHandler for InputEntity {
 
         self.replace_text_in_range(range, new_text, window, cx);
         // Retain the composition range: the text just inserted, ending
-        // at the cursor replace_text_in_range left behind.
-        let end = self.edit_state.borrow().cursor;
-        let inserted = new_text.chars().count();
-        self.edit_state
-            .borrow_mut()
-            .set_marked_range(Some((end.saturating_sub(inserted), end)));
+        // at the cursor replace_text_in_range left behind. Photon delta 7 (#283): exactly
+        // that text (not rounded to whole characters: a marked accent after a letter is
+        // replaced alone), no mark at all once the composition is emptied, and the
+        // selection that comes with it counted from the start of that text.
+        let mut state = self.edit_state.borrow_mut();
+        let marked_end = state.cursor;
+        let marked_start = marked_end.saturating_sub(new_text.chars().count());
+        state.marked_range = (marked_start != marked_end).then_some((marked_start, marked_end));
         if let Some(selected_range) = new_selected_range {
-            let mut state = self.edit_state.borrow_mut();
-            let start =
-                state.snap_to_grapheme(Self::utf16_to_char(&state.text, selected_range.start));
-            let end = state.snap_to_grapheme(Self::utf16_to_char(&state.text, selected_range.end));
-            state.selection_anchor = Some(start);
+            let within = |utf16| marked_start + Self::utf16_to_char(new_text, utf16);
+            let start = state.snap_to_grapheme(within(selected_range.start));
+            let end = state.snap_to_grapheme(within(selected_range.end));
+            state.selection_anchor = (start != end).then_some(start);
             state.cursor = end;
             let selection = Self::selection_from_state(&state);
             drop(state);
@@ -1975,9 +1980,13 @@ impl RenderOnce for Input {
         FOCUS_SUBS.with(|subs| {
             let mut subs = subs.borrow_mut();
             if !subs.contains_key(&id) {
-                let entity_weak = entity.downgrade();
+                // Photon delta 6 (`close.rs`): the field that is drawn now commits, whichever
+                // entity draws it; a field that is gone ends its edit.
+                let focus_out_id = id.clone();
+                let focus_out_handle = focus_handle.clone();
                 let sub = window.on_focus_out(&focus_handle, cx, move |_event, window, cx| {
-                    if let Some(entity) = entity_weak.upgrade() {
+                    let still_focused = focus_out_handle.is_focused(window);
+                    if let Some(entity) = close::focus_left(&focus_out_id, still_focused) {
                         entity.update(cx, |model, cx| {
                             model.commit_edit(window, cx);
                         });
@@ -1987,6 +1996,15 @@ impl RenderOnce for Input {
             }
         });
 
+        // Photon delta 6 (`close.rs`): a field that was away starts from its owner's value.
+        close::note_drawn(
+            &id,
+            &entity,
+            &edit_state,
+            self.password,
+            &self.value,
+            focus_handle.is_focused(window),
+        );
         entity.update(cx, |model, _cx| {
             edit_state
                 .borrow_mut()
@@ -2007,4 +2025,8 @@ impl RenderOnce for Input {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "input/composing_tests.rs"]
+mod composing_tests;
 

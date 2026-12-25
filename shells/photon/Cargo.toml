@@ -73,6 +73,14 @@ path = "tests/pressable.rs"
 harness = false
 required-features = ["snapshots"]
 
+# A field that closes ends its edit, and a sign-in form starts empty for each server: through
+# the real screens and the real model.
+[[test]]
+name = "field_close"
+path = "tests/field_close.rs"
+harness = false
+required-features = ["snapshots"]
+
 [[test]]
 name = "library_launch"
 path = "tests/library_launch.rs"

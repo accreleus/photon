@@ -23,6 +23,20 @@ struct EditSnapshot {
     selection_anchor: Option<usize>,
 }
 
+/// Overwrite a string's whole allocation with zeros and leave it empty (Photon delta 6). The
+/// allocation is kept, so nothing is freed with text still in it.
+pub(super) fn wipe(text: &mut String) {
+    // SAFETY: the vector is emptied first, so no byte of it is read as UTF-8 again, and every
+    // byte written is inside the allocation's capacity.
+    let bytes = unsafe { text.as_mut_vec() };
+    bytes.clear();
+    for byte in bytes.spare_capacity_mut() {
+        // Volatile, so the writes are not removed as dead stores.
+        unsafe { std::ptr::write_volatile(byte.as_mut_ptr(), 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
 /// Internal editing state for input.
 #[derive(Clone, Default)]
 pub struct EditState {
@@ -101,6 +115,9 @@ impl EditState {
     /// call this, so undo returns to the previous text edit rather than a
     /// navigation position.
     pub(super) fn begin_text_edit(&mut self) {
+        // Photon delta 7 (#283): an edit ends the composition, so that the platform's next
+        // replacement goes to the selection and not to where the marked text used to be.
+        self.marked_range = None;
         if self.undo_stack.len() == Self::MAX_UNDO_HISTORY {
             // Recycle the evicted snapshot's text allocation. Once the
             // bounded history is warm, routine edits must not allocate just
@@ -147,6 +164,16 @@ impl EditState {
         self.redo_stack.clear();
         self.cursor = 0;
         std::mem::take(&mut self.text)
+    }
+
+    /// The field closed (Photon delta 6, `close.rs`): the edit ends and nothing of it is kept.
+    /// Its text and every remembered state are overwritten where they are, not only dropped.
+    pub(super) fn close(&mut self) {
+        for snapshot in self.undo_stack.iter_mut().chain(&mut self.redo_stack) {
+            wipe(&mut snapshot.text);
+        }
+        wipe(&mut self.text);
+        self.abandon_edit();
     }
 
     /// Discard an uncommitted edit without retaining its raw text or history.

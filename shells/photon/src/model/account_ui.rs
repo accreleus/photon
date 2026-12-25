@@ -330,6 +330,10 @@ impl AppModel {
         {
             return false;
         }
+        // The card is left for the list: the password form ends, and nothing typed into it
+        // stays, whichever section is opened next.
+        self.account.password.clear();
+        self.end_password_form();
         self.account.drilled = false;
         self.want_focus = Some(FocusTarget::Element(self.account.section.id()));
         true
@@ -340,6 +344,7 @@ impl AppModel {
     pub(super) fn account_left(&mut self) {
         self.account.password.forget();
         self.account.text_drafts.clear();
+        self.end_password_form();
     }
 
     /// The page as on screen now, if the Account route is.
@@ -486,6 +491,11 @@ impl AppModel {
 
     /// A section row: select it and enter its card (its first control), else stay on the row.
     fn select_section(&mut self, section: Section) -> Result<(), String> {
+        // Another section: the password form is left, and nothing typed into it stays.
+        if self.account.section != section {
+            self.account.password.clear();
+            self.end_password_form();
+        }
         self.account.section = section;
         // On a compact width the row opens its card (elsewhere the card is already beside it).
         self.account.drilled = true;
@@ -1434,6 +1444,8 @@ impl AppModel {
         let draft = &mut self.account.password;
         draft.busy = Some(seq);
         let change = PasswordChange::new(draft.current.to_string(), draft.new.to_string());
+        // What is sent is the form as it was typed: the on-screen keyboard's copy goes now.
+        self.end_password_form();
         self.on_account_worker(move |player| {
             player.dispatch(PlayerAction::Account(AccountAction::ChangePassword(change)));
             let outcome = match player.account().password_change {
@@ -1450,6 +1462,18 @@ impl AppModel {
         Ok(())
     }
 
+    /// Account's password form ends (a change is sent, its answer is in, its section, its
+    /// card or the page is left): the on-screen keyboard goes with the form, and the fields'
+    /// own edits end (`AppModel::form_ends`).
+    fn end_password_form(&mut self) {
+        self.keyboard_drop_on(&[
+            account::PASSWORD_CURRENT,
+            account::PASSWORD_NEW,
+            account::PASSWORD_CONFIRM,
+        ]);
+        self.form_ends = self.form_ends.wrapping_add(1);
+    }
+
     fn account_password(&mut self, seq: u64, outcome: PasswordOutcome) {
         let draft = &mut self.account.password;
         if draft.busy != Some(seq) {
@@ -1458,6 +1482,7 @@ impl AppModel {
         draft.busy = None;
         // What was typed goes as soon as the answer is in, whichever it is.
         draft.clear();
+        self.end_password_form();
         match outcome {
             PasswordOutcome::Changed => {
                 // Every token is revoked: this Mac's sign-in is forgotten too.
