@@ -90,8 +90,8 @@ pub trait App {
     fn model(&mut self) -> &mut AppModel;
     /// Give the display's wake hold back. A frame that shows a stream takes it again.
     fn release_wake(&mut self);
-    /// When the app last asked for the software keyboard, or for none, and when it last went: none while
-    /// it is up, or where nothing ever showed that it was.
+    /// When the app last asked for the software keyboard, none once it wants none; and when it last
+    /// went, none while it is up, or where nothing ever showed that it was.
     fn keyboard(&self) -> (Option<Instant>, Option<Instant>);
     /// The app is in front again, and the software keyboard is to be as it was: ask for it if a field
     /// has the focus. Android asks for none by itself (`GpuiActivity.appAsksForKeyboard`).
