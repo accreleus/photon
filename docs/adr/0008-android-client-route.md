@@ -91,8 +91,12 @@ Licence consequences (the notices gate applies):
   `libphoton_android.so` loads dynamically. A bundled shared object is not the plain "library
   already on the user's system" case of LGPL-2.1 section 6, so the build also ships what the
   static platforms owe: the corresponding source, the build scripts and pin, and relink and
-  re-sign instructions (Photon is MIT and its source is public). This reading needs the owner's
-  review before any APK is distributed. Nothing is linked yet: all of it is checked against the
+  re-sign instructions (Photon is MIT and its source is public).
+- **Open question for the owner, not settled here:** does shipping GStreamer as one bundled
+  `libgstreamer_android.so`, with the corresponding source, the build scripts and pin, and
+  relink and re-sign instructions, meet LGPL-2.1 for a distributed APK? Recommended answer: yes,
+  on those terms, treated like the static Apple mobile builds rather than like a system
+  library. No APK is distributed until the owner has answered. Nothing is linked yet: all of it is checked against the
   real link when the slice lands, not assumed.
 - Excluded from the plugin set: everything GPL or AGPL (x264, x265, a52dec, mpeg2dec, dvdread,
   sid, mpeg2enc, mplex, resindvd, cdio, dtsdec, faad, iqa) and libav. No software H.264, HEVC or
