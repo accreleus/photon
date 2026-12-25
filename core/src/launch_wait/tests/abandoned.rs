@@ -238,13 +238,14 @@ fn a_401_or_a_426_keeps_the_session_to_follow_after_sign_in() {
 }
 
 /// The end of a session nothing connected to, in both forms a server serves: `stopped` with
-/// `idle_timeout`, and (a coming server) `failed` with `idle_timeout` and a new failure code.
+/// `idle_timeout` and no error text (an older agent), and `failed` with `idle_timeout`, the
+/// failure code `client_never_connected` and the error text (erratum to amendment 117).
 pub(super) fn never_connected() -> [Record; 2] {
     let end = |state, failure_code: Option<&str>| Record {
         end: Some(ServerEnd {
             end_reason: Some("idle_timeout".to_owned()),
             failure_code: failure_code.map(str::to_owned),
-            message: None,
+            message: failure_code.map(|_| "idle: transport never established".to_owned()),
         }),
         ..record(state)
     };

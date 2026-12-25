@@ -2704,6 +2704,19 @@ fn failed_idle_timeout_is_the_same_end_as_stopped_idle_timeout() {
         assert_eq!(run.ended().outcome, Outcome::ServerEnd);
         assert_eq!(run.card().actions, [CardAction::TryAgain]);
     }
+    // The erratum's sequence: the row reads `running` while the agent tears the session down,
+    // then `failed` with no `stopping` in between. The server's words are carried for the card.
+    let [_, failed] = super::abandoned::never_connected();
+    let mut run = Run::reach(StateKind::A);
+    assert_eq!(run.running().rule, Rule::A16);
+    assert_eq!(run.ev(Event::RecordEnded { record: failed }).rule, Rule::X5);
+    let end = run.ended().server.clone().expect("the server's end");
+    assert_eq!(end.failure_code.as_deref(), Some("client_never_connected"));
+    assert_eq!(
+        end.message.as_deref(),
+        Some("idle: transport never established")
+    );
+    assert_eq!(run.card().actions, [CardAction::TryAgain]);
     // Keyed on `end_reason` alone: `failed` with another reason, or with only a code this build
     // does not know, is still the server's end with Try again, and is not "nothing connected".
     for (reason, code) in [
@@ -2840,11 +2853,11 @@ fn a_kept_peer_that_connects_after_its_socket_dropped_is_alive_in_h_m_and_r() {
 }
 
 #[test]
-fn a_key_the_server_does_not_echo_is_not_a_reason_to_post_again() {
+fn a_key_the_server_may_not_honour_is_not_a_reason_to_post_again() {
     // G2: never resubmit blind. A key on a server that may not honour it is no way to find the
     // session, and a second `POST` with it would make a second session.
     let unsure = Press {
-        key_echoed: false,
+        key_honoured: false,
         ..press(true, false)
     };
     let mut run = Run::launch_with(unsure.clone());
@@ -2854,7 +2867,7 @@ fn a_key_the_server_does_not_echo_is_not_a_reason_to_post_again() {
         (run.ids().as_str(), run.count(|a| *a == Action::Post)),
         ("P0.4", 1)
     );
-    // The server has echoed a key in this sign-in: discovery can match by it, and the second
+    // The server is known to honour the key: discovery can match by it, and the second
     // `POST` carries the same key.
     let mut run = Run::launch_with(press(true, false));
     run.ev(Event::LaunchUnknown);
@@ -3536,10 +3549,10 @@ fn posts(run: &Run) -> usize {
 #[test]
 fn a_card_never_offers_an_action_that_does_nothing() {
     // P0.4 with nothing to compare: the `POST` went unanswered, the Press saw no list and the
-    // server does not echo its key. There is nothing to check again, so the card does not say
+    // server is not known to honour its key. There is nothing to check again, so the card does not say
     // there is.
     let mut run = Run::launch_with(Press {
-        key_echoed: false,
+        key_honoured: false,
         ..press(true, false)
     });
     run.ev(Event::LaunchUnknown);
@@ -3748,7 +3761,7 @@ fn an_unanswered_post_goes_again_once_a_launch_at_most() {
     gave_up(&run, Cause::Unconfirmed);
     assert_eq!(posts(&run), 4);
 
-    // A server that echoes the key: a second `POST` with the same key cannot make a second
+    // A server that honours the key: a second `POST` with the same key cannot make a second
     // session, so the launch goes on until its admission deadline.
     let mut run = Run::launch_with(press(true, false));
     while run.launch.ended().is_none() {
@@ -4186,9 +4199,58 @@ fn a_signaling_mint_is_retried_only_where_a_retry_can_help() {
     gave_up(&run, Cause::CouldNotConnect(Stage::Mint));
 }
 
+#[test]
+fn try_again_during_the_reaps_teardown_waits_out_home_in_use() {
+    // Erratum to amendment 117, known edge: while the agent tears down a session nobody
+    // connected to, its row still reads `running`, so a new launch is refused
+    // `409 home_in_use` until the `failed` report. Mapped as retryable (C3), that is a short
+    // wait, not a hard refusal: the `POST` goes again with the back-off until it is taken.
+    let in_use = |run: &mut Run| {
+        run.ev(Event::LaunchRetryable {
+            refusal: answer(409, "home_in_use"),
+            retry_after_ms: None,
+        })
+    };
+    let mut run = Run::launch();
+    let started = run.clock.awake_ms;
+    let mut waits = Vec::new();
+    for _ in 0..5 {
+        assert_eq!(in_use(&mut run).rule, Rule::P0_2);
+        assert!(run.launch.ended().is_none(), "not a hard refusal");
+        waits.push(run.tick_until_moved(500, 60_000));
+        assert_eq!(run.kind(), StateKind::P0);
+    }
+    assert_eq!(waits, [500, 1_000, 2_000, 4_000, 8_000]);
+    assert_eq!(run.count(|a| *a == Action::Post), 6);
+    // The teardown is over: the launch is taken, and it plays.
+    run.created(record(RecordState::Assigned));
+    assert!(plays_from_here(&mut run));
+    assert!(run.releases().is_empty());
+    assert!(run.clock.awake_ms - started < 20_000);
+    // A holder that never goes away: bounded by the admission deadline, then the server's own
+    // refusal is what is shown, on the toast, and no session is claimed or followed.
+    let mut run = Run::launch();
+    let started = run.clock.awake_ms;
+    while run.launch.ended().is_none() {
+        in_use(&mut run);
+        run.tick_until_moved(500, 60_000);
+    }
+    assert_eq!(run.clock.awake_ms - started, ADMISSION_MS);
+    assert_eq!(run.ended().outcome, Outcome::Rejected);
+    assert_eq!(run.ended().answer, Some(answer(409, "home_in_use")));
+    assert!(run.ended().abandoned.is_none() && run.ended().unconfirmed.is_none());
+    // The mapping is what makes it tolerant: as a final refusal the same 409 ends at once.
+    let mut run = Run::launch();
+    run.ev(Event::LaunchFinal {
+        refusal: answer(409, "home_in_use"),
+    });
+    assert_eq!(run.ended().rule, Rule::P0_3);
+}
+
 /// Every scenario above, and the probes: the structural tests run them on one thread to record
 /// what each rule was seen to do.
 pub(super) fn every_scenario() {
+    try_again_during_the_reaps_teardown_waits_out_home_in_use();
     before_a_launch_has_a_session_no_answer_about_one_is_its_own();
     a_card_never_offers_an_action_that_does_nothing();
     a_released_session_is_not_followed_or_rejoined_again();
@@ -4256,7 +4318,7 @@ pub(super) fn every_scenario() {
     failed_idle_timeout_is_the_same_end_as_stopped_idle_timeout();
     a_late_signaling_mint_409_ends_the_wait_in_every_state_that_has_a_session();
     a_kept_peer_that_connects_after_its_socket_dropped_is_alive_in_h_m_and_r();
-    a_key_the_server_does_not_echo_is_not_a_reason_to_post_again();
+    a_key_the_server_may_not_honour_is_not_a_reason_to_post_again();
     keep_waiting_goes_on_with_the_same_launch_and_a_fresh_window();
     check_again_reads_once_and_shows_the_card_for_what_it_read();
     an_unconfirmed_launch_is_reconciled_before_any_new_post();
