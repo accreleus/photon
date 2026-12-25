@@ -768,6 +768,50 @@ fn driver_declares_decode(
     }
 }
 
+/// The tallest 16:9 picture that a decoder's sink caps take for `codec`, or `None` where they give no
+/// size. A height is only reached with its width: a decoder for 2048 by 2048 takes 1152 lines, not 2048.
+/// Caps with several structures, one for some of the profiles each, count where the stream's is in.
+fn caps_max_height(codec: VideoCodec, caps: &gst::Caps) -> Option<u32> {
+    let largest = |structure: &gst::StructureRef, field: &str| {
+        structure
+            .get::<gst::IntRange<i32>>(field)
+            .map(|range| range.max())
+            .or_else(|_| structure.get::<i32>(field))
+            .ok()
+            .and_then(|size| u32::try_from(size).ok())
+    };
+    let wanted = gst::Structure::builder(stream_media_type(codec))
+        .field("profile", stream_profile(codec))
+        .build();
+    caps.iter()
+        .filter(|structure| structure.can_intersect(&wanted))
+        .filter_map(|structure| {
+            let (width, height) = (largest(structure, "width")?, largest(structure, "height")?);
+            Some(height.min((u64::from(width) * 9 / 16) as u32))
+        })
+        .max()
+}
+
+/// `asked`, or less when a decoder of a codec in `playable` takes less. The report has one height for
+/// all codecs, so the smallest limit counts: a stream of any of them must fit.
+fn reported_height(tail: &DecodeTail, playable: [bool; 3], asked: u32) -> u32 {
+    [VideoCodec::H264, VideoCodec::H265, VideoCodec::Av1]
+        .into_iter()
+        .filter(|codec| playable[codec_index(*codec)])
+        .filter_map(|codec| {
+            let factory = choose_decoder(codec, tail).ok()?.factory;
+            let limit = caps_max_height(codec, &decoder_sink_caps(&factory)?)?;
+            if limit < asked {
+                crate::log_line!(
+                    "photon-gstreamer: {factory} takes up to {limit} lines of {}; not reporting {asked}",
+                    codec.label()
+                );
+            }
+            Some(limit)
+        })
+        .fold(asked, u32::min)
+}
+
 /// [`probe_decode`] through the named decoder factory.
 fn probe_decode_through(codec: VideoCodec, decoder_name: &str) -> bool {
     let Some(encoder_name) = probe_encoders(codec)
@@ -936,7 +980,7 @@ pub fn hardware_decode_support(max_height: u32) -> crate::capability::HardwareDe
         h264: probed[codec_index(VideoCodec::H264)],
         hevc: probed[codec_index(VideoCodec::H265)],
         av1: probed[codec_index(VideoCodec::Av1)],
-        max_height,
+        max_height: reported_height(&DecodeTail::Paintable, *probed, max_height),
     }
 }
 
@@ -962,15 +1006,16 @@ pub fn wayland_hardware_decode_support(max_height: u32) -> crate::capability::Ha
     }
     static PROBED: Mutex<Vec<(Option<String>, [bool; 3])>> = Mutex::new(Vec::new());
     let render_node = known_compositor_render_node();
+    let tail = DecodeTail::Wayland {
+        render_node: render_node.clone(),
+    };
     let mut probes = PROBED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let probed = match probes.iter().find(|(node, _)| *node == render_node) {
         Some((_, probed)) => *probed,
         None => {
-            let probed = probe_codecs(&DecodeTail::Wayland {
-                render_node: render_node.clone(),
-            });
+            let probed = probe_codecs(&tail);
             probes.push((render_node, probed));
             probed
         }
@@ -980,7 +1025,7 @@ pub fn wayland_hardware_decode_support(max_height: u32) -> crate::capability::Ha
         h264: probed[codec_index(VideoCodec::H264)],
         hevc: probed[codec_index(VideoCodec::H265)],
         av1: probed[codec_index(VideoCodec::Av1)],
-        max_height,
+        max_height: reported_height(&tail, probed, max_height),
     }
 }
 
@@ -2925,6 +2970,61 @@ mod tests {
                 .build();
             assert_eq!(driver_declares_decode(codec, va, Some(&single)), Ok(()));
         }
+    }
+
+    /// The height that a decoder's caps allow is the one a 16:9 picture reaches in both directions.
+    #[test]
+    fn the_height_a_decoder_takes_is_limited_by_its_width_too() {
+        crate::media_gstreamer::initialize_gstreamer().expect("GStreamer initializes");
+        let codec = VideoCodec::H264;
+        let sized = |profile: &str, width: i32, height: i32| {
+            gst::Structure::builder("video/x-h264")
+                .field("profile", profile)
+                .field("width", gst::IntRange::new(1, width))
+                .field("height", gst::IntRange::new(1, height))
+                .build()
+        };
+        let caps_of = |structures: Vec<gst::Structure>| {
+            structures
+                .into_iter()
+                .fold(gst::Caps::builder_full(), |caps, s| caps.structure(s))
+                .build()
+        };
+        for (width, height, lines) in [
+            (4096, 4096, 2304),
+            (3840, 2160, 2160),
+            (4096, 2160, 2160),
+            (2048, 2048, 1152),
+            (1920, 1088, 1080),
+            (8192, 1080, 1080),
+            (i32::MAX, i32::MAX, 1_207_959_551),
+        ] {
+            let caps = caps_of(vec![sized("high", width, height)]);
+            assert_eq!(caps_max_height(codec, &caps), Some(lines), "{caps}");
+        }
+
+        // Only what the stream's profile gets counts, and of that the largest.
+        let caps = caps_of(vec![sized("main", 8192, 8192), sized("high", 1920, 1080)]);
+        assert_eq!(caps_max_height(codec, &caps), Some(1080), "{caps}");
+        let caps = caps_of(vec![sized("high", 1920, 1080), sized("high", 3840, 2160)]);
+        assert_eq!(caps_max_height(codec, &caps), Some(2160), "{caps}");
+
+        // A fixed size is a size; no size, or another codec's, is no limit that is known.
+        let fixed = gst::Caps::builder("video/x-h264")
+            .field("width", 1280)
+            .field("height", 720)
+            .build();
+        assert_eq!(caps_max_height(codec, &fixed), Some(720));
+        let unsized_caps = gst::Caps::builder("video/x-h264").build();
+        assert_eq!(caps_max_height(codec, &unsized_caps), None);
+        let other = va_sink_caps("video/x-h265", &["main"]);
+        assert_eq!(caps_max_height(codec, &other), None);
+
+        // With nothing playable there is nothing to limit.
+        assert_eq!(
+            reported_height(&DecodeTail::Paintable, [false; 3], 2160),
+            2160
+        );
     }
 
     /// Nothing weaker than the VA driver's list is believed: not nvcodec's factory, not another
