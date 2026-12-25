@@ -14,6 +14,13 @@
 //! Comments, string literals (except for the label lint, which reads them), a file's
 //! `#[cfg(test)] mod` and test-only files are ignored. Every allow-list is checked for stale
 //! entries too. A scanner is shared with `beam_readers_tests`.
+//!
+//! ### Known gaps (code review catches these)
+//! - macro-passed allows or lint names; `r#` lint names; `#[path]` with `..` and `include!`;
+//! - `--cap-lints`, `--force-warn` and `-W` in rustflags; `CLIPPY_CONF_DIR` set from `build.rs`;
+//! - wrapper fns added to the vendored toolkit; crates outside the workspace;
+//! - code no clippy compiles (the real Linux backend, iOS/tvOS; text scans are the only cover);
+//! - run-time env injection; sibling controls.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -407,6 +414,8 @@ fn label_literals<'a>(
     }
 }
 
+/// Lexical backstop for `cfg`'d-out code (the Linux backend, mobile) that clippy on a Mac does
+/// not compile; `clippy::disallowed_methods` (`clippy.toml`) is the primary guard.
 fn raw_toolkit_button(_: &str, code: &[u8]) -> Vec<(usize, String)> {
     let mut found = Vec::new();
     for at in word(code, "Button") {
@@ -422,6 +431,8 @@ fn raw_toolkit_button(_: &str, code: &[u8]) -> Vec<(usize, String)> {
 /// `gpui_ui_kit::Input`.
 const GAME_INPUT_HOSTS: &[(&str, &str)] = &[("app.rs", "new"), ("linux_app.rs", "new")];
 
+/// Lexical backstop for `cfg`'d-out code (the Linux backend, mobile) that clippy on a Mac does
+/// not compile; `clippy::disallowed_methods` (`clippy.toml`) is the primary guard.
 fn raw_toolkit_input(_: &str, code: &[u8]) -> Vec<(usize, String)> {
     let mut found = Vec::new();
     for at in word(code, "Input") {
@@ -635,4 +646,624 @@ mod tests { fn t() { let _ = Role::X; rgb(1); let _ = Button::new("a", "b"); let
         ["Button::new(..)"]
     );
     assert_eq!(names(raw_toolkit_input(sample, &code)), ["Input::new(..)"]);
+}
+
+const SILENCED: &[&str] = &[
+    "disallowed_methods",
+    "disallowed-methods",
+    "clippy::disallowed_methods",
+    "clippy::disallowed-methods",
+    "clippy::style",
+    "clippy::all",
+    "warnings",
+];
+
+fn has_word(s: &str, w: &str) -> bool {
+    !word(s.as_bytes(), w).is_empty()
+}
+
+fn ident_at(s: &str) -> &str {
+    let s = s.trim_start();
+    &s[..s.bytes().take_while(|&b| ident(b)).count()]
+}
+
+fn match_close(bytes: &[u8], open: usize, close: u8) -> Option<usize> {
+    let ch = *bytes.get(open)?;
+    let mut depth = 0usize;
+    for (i, &c) in bytes[open..].iter().enumerate() {
+        depth = depth + usize::from(c == ch) - usize::from(c == close);
+        if depth == 0 {
+            return Some(open + i);
+        }
+    }
+    None
+}
+
+fn walk_fallback(root: &Path, dir: &Path, out: &mut Vec<String>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for p in rd.flatten().map(|e| e.path()) {
+        let Ok(m) = std::fs::symlink_metadata(&p) else {
+            continue;
+        };
+        let n = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        let skip =
+            n.starts_with('.') || matches!(n, "target" | "build" | "third_party" | "protocol");
+        if m.file_type().is_symlink() {
+            continue;
+        }
+        if m.is_dir() && !skip {
+            walk_fallback(root, &p, out);
+        } else if m.is_file() {
+            out.push(
+                p.strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
+        }
+    }
+}
+
+fn repo_files(root: &Path) -> Vec<String> {
+    let cmd = std::process::Command::new("git")
+        .args(["ls-files", "-z"])
+        .current_dir(root)
+        .output();
+    if let Some(o) = cmd.ok().filter(|o| o.status.success()) {
+        let mut out = Vec::new();
+        for raw in o.stdout.split(|&b| b == 0).filter(|s| !s.is_empty()) {
+            let rel = String::from_utf8_lossy(raw).replace('\\', "/");
+            if !rel.starts_with("third_party/")
+                && !rel.starts_with("protocol/")
+                && root
+                    .join(&rel)
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.is_file())
+            {
+                out.push(rel);
+            }
+        }
+        return out;
+    }
+    let mut out = Vec::new();
+    walk_fallback(root, root, &mut out);
+    out
+}
+
+fn check_clippy_crate(
+    primary: &[u8],
+    dir: &str,
+    toml: &str,
+    cfg: Option<&[u8]>,
+    dot: bool,
+) -> Vec<String> {
+    let text = String::from_utf8_lossy(primary);
+    let live: String = text
+        .lines()
+        .map(|l| l.split('#').next().unwrap_or("").trim())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let arr = live
+        .match_indices("disallowed-methods")
+        .find_map(|(at, _)| {
+            let pre = live[..at].rsplit('\n').next().unwrap_or("").trim();
+            let tail = pre
+                .is_empty()
+                .then(|| live[at + 18..].trim_start())?
+                .strip_prefix('=')?
+                .trim_start();
+            let open = live.len() - tail.len();
+            tail.starts_with('[')
+                .then(|| match_close(live.as_bytes(), open, b']'))?
+                .map(|c| &live[open + 1..c])
+        });
+    let mut errs = Vec::new();
+    for p in ["gpui_ui_kit::Button::new", "gpui_ui_kit::Input::new"] {
+        if !arr.is_some_and(|a| a.contains(&format!("\"{p}\"")) || a.contains(&format!("'{p}'"))) {
+            errs.push(format!("missing {p}"));
+        }
+    }
+    let mut in_deps = false;
+    let uses = toml.lines().any(|r| {
+        let l = r.split('#').next().unwrap_or("").trim();
+        if l.starts_with('[') {
+            in_deps = l.contains("dependencies") && !l.contains("workspace.dependencies");
+        }
+        in_deps && l.contains("gpui-ui-kit")
+    });
+    if uses && dot {
+        errs.push(format!("{dir}/.clippy.toml"));
+    }
+    if uses && cfg != Some(primary) {
+        errs.push(format!("{dir}/clippy.toml"));
+    }
+    errs
+}
+
+fn check_constructors(ty: &str, source: &str) -> Vec<String> {
+    let mut code = code_only(source);
+    blank_test_mods(&mut code);
+    let text = String::from_utf8_lossy(&code);
+    let (mut errs, mut ctors) = (Vec::new(), BTreeSet::new());
+    for at in word(&code, "struct") {
+        let a = text[..at].rsplit(['}', ';']).next().unwrap_or("");
+        if ident_at(&text[at + 6..]) == ty && a.contains("derive") && has_word(a, "Default") {
+            errs.push(format!("{ty} derives Default"));
+        }
+    }
+    for at in word(&code, "impl") {
+        if !matches!(before(&code, at).last(), None | Some(b'}' | b';' | b']')) {
+            continue;
+        }
+        let Some(brace) = text[at..].find('{').map(|n| at + n) else {
+            continue;
+        };
+        let Some(end) = match_close(&code, brace, b'}') else {
+            continue;
+        };
+        let (hdr, body) = (&text[at + 4..brace], &text[brace + 1..end]);
+        if let Some(f) = word(hdr.as_bytes(), "for").into_iter().next() {
+            if ident_at(&hdr[f + 3..]) == ty {
+                for tr in ["Default", "From", "TryFrom"] {
+                    if has_word(&hdr[..f], tr) {
+                        errs.push(format!("impl {tr} for {ty}"));
+                    }
+                }
+            }
+            continue;
+        }
+        let h = hdr.trim_start();
+        let h = if h.starts_with('<') {
+            let Some(g) = match_close(h.as_bytes(), 0, b'>') else {
+                continue;
+            };
+            &h[g + 1..]
+        } else {
+            h
+        };
+        if ident_at(h) != ty {
+            continue;
+        }
+        let bb = body.as_bytes();
+        for f in word(bb, "fn") {
+            if !before(bb, f).ends_with(b"pub") {
+                continue;
+            }
+            let Some(lp) = body[f + 2..].find('(').map(|n| f + 2 + n) else {
+                continue;
+            };
+            let Some(rp) = match_close(bb, lp, b')') else {
+                continue;
+            };
+            let p0 = body[lp + 1..rp].split(',').next().unwrap_or("");
+            let ret = body[rp + 1..].split(['{', ';']).next().unwrap_or("");
+            let ret = ret.split("where").next().unwrap_or("");
+            if !has_word(p0, "self") && (has_word(ret, "Self") || has_word(ret, ty)) {
+                ctors.insert(ident_at(&body[f + 2..]).to_owned());
+            }
+        }
+    }
+    if !ctors.remove("new") {
+        errs.push(format!("{ty}::new missing"));
+    }
+    errs.extend(ctors.into_iter().map(|c| format!("{ty}::{c}")));
+    errs
+}
+
+fn check_silenced_allows(source: &str, allow_kit: bool) -> (Vec<String>, usize) {
+    let mut code = code_only(source);
+    blank_test_mods(&mut code);
+    let s: String = code
+        .iter()
+        .filter(|b| !b.is_ascii_whitespace())
+        .map(|&b| b as char)
+        .collect();
+    let (bytes, mut errs, mut kit_ok) = (s.as_bytes(), Vec::new(), 0);
+    for (idx, _) in s.match_indices('#') {
+        let (inner, open) = if s[idx..].starts_with("#![") {
+            (true, idx + 2)
+        } else if s[idx..].starts_with("#[") {
+            (false, idx + 1)
+        } else {
+            continue;
+        };
+        let Some(close) = match_close(bytes, open, b']') else {
+            continue;
+        };
+        let attr = &s[open + 1..close];
+        let hit = ["allow(", "expect("].iter().any(|kw| {
+            attr.match_indices(kw).any(|(at, _)| {
+                let p = at + kw.len();
+                let ok_pre = at == 0 || !ident(attr.as_bytes()[at - 1]);
+                ok_pre
+                    && match_close(attr.as_bytes(), p - 1, b')')
+                        .is_some_and(|e| attr[p..e].split(',').any(|l| SILENCED.contains(&l)))
+            })
+        });
+        if hit {
+            let next = s[close + 1..].split([';', '{']).next().unwrap_or("");
+            if allow_kit
+                && !inner
+                && attr == "allow(clippy::disallowed_methods)"
+                && next.contains("Input::new")
+            {
+                kit_ok += 1;
+            } else {
+                errs.push(format!("#[{attr}]"));
+            }
+        }
+    }
+    (errs, kit_ok)
+}
+
+fn is_test_file(rel: &str) -> bool {
+    let n = rel.rsplit('/').next().unwrap_or(rel);
+    n == "tests.rs" || n.ends_with("_tests.rs")
+}
+
+fn check_test_mod_gating(files: &[(&str, &str)]) -> Vec<String> {
+    let ext_mods = |rel: &str, src: &str| -> Vec<(String, bool)> {
+        let code = code_only(src);
+        let text = String::from_utf8_lossy(&code);
+        let dir = rel.rsplit_once('/').map_or("", |(d, _)| d);
+        let mut out = Vec::new();
+        for at in word(&code, "mod") {
+            let rest = text[at + 3..].trim_start();
+            let rest = rest.strip_prefix("r#").unwrap_or(rest);
+            let name = ident_at(rest);
+            if name.is_empty() || !rest[name.len()..].trim_start().starts_with(';') {
+                continue;
+            }
+            let pre = code[..at]
+                .iter()
+                .rposition(|&b| matches!(b, b';' | b'{' | b'}'))
+                .map_or(0, |p| p + 1);
+            let (pc, ps) = (&text[pre..at], &src[pre..at]);
+            let path = pc.match_indices("path").find_map(|(pos, _)| {
+                let tail = pc[pos + 4..].trim_start().strip_prefix('=')?.trim_start();
+                let s = ps.get(pc.len() - tail.len() + 1..)?;
+                Some(s[..s.find('"')?].to_owned())
+            });
+            let file = path.unwrap_or_else(|| format!("{name}.rs"));
+            let target = if dir.is_empty() {
+                file
+            } else {
+                format!("{dir}/{file}")
+            };
+            let attrs: String = pc.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+            out.push((target, attrs.replace("r#", "").contains("#[cfg(test)]")));
+        }
+        out
+    };
+    let (mut errs, mut gated) = (Vec::new(), BTreeSet::new());
+    for &(rel, src) in files {
+        if is_test_file(rel) {
+            continue;
+        }
+        for (target, ok) in ext_mods(rel, src) {
+            if !is_test_file(&target) {
+                continue;
+            }
+            if ok {
+                gated.insert(target);
+            } else {
+                errs.push(format!("{rel}: {target} missing #[cfg(test)]"));
+            }
+        }
+    }
+    loop {
+        let before = gated.len();
+        for &(rel, src) in files {
+            if is_test_file(rel) && gated.contains(rel) {
+                for (t, _) in ext_mods(rel, src) {
+                    if is_test_file(&t) {
+                        gated.insert(t);
+                    }
+                }
+            }
+        }
+        if gated.len() == before {
+            break;
+        }
+    }
+    for &(r, _) in files {
+        if is_test_file(r) && !gated.contains(r) {
+            errs.push(format!("{r}: not under #[cfg(test)]"));
+        }
+    }
+    errs
+}
+
+fn check_config_text(rel: &str, text: &str) -> Vec<String> {
+    let mut errs = Vec::new();
+    if text.contains("CLIPPY_CONF_DIR") {
+        errs.push(format!("{rel}: CLIPPY_CONF_DIR"));
+    }
+    if rel == "Cargo.toml" || rel.ends_with("/Cargo.toml") {
+        let mut sec = String::new();
+        for raw in text.lines() {
+            let line = raw.split('#').next().unwrap_or("").trim();
+            if let Some(s) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                sec = s.trim().into();
+                continue;
+            }
+            let Some(tail) = sec
+                .strip_prefix("workspace.")
+                .unwrap_or(&sec)
+                .strip_prefix("lints")
+            else {
+                continue;
+            };
+            if !tail.is_empty() && !tail.starts_with('.') {
+                continue;
+            }
+            let Some((key, val)) = line.split_once('=') else {
+                continue;
+            };
+            let full = format!("{tail}.{key}");
+            let mut p: Vec<_> = full
+                .split('.')
+                .map(|s| s.trim().trim_matches(['"', '\'']))
+                .filter(|s| !s.is_empty())
+                .collect();
+            if matches!(p.first().copied(), Some("clippy" | "rust")) {
+                p.remove(0);
+            }
+            let (lint, sub) = (p.first().copied().unwrap_or(""), p.get(1).copied());
+            if sub.is_some() && sub != Some("level") {
+                continue;
+            }
+            let lvl = val
+                .split("level")
+                .nth(1)
+                .and_then(|s| s.trim_start().strip_prefix('='))
+                .and_then(|s| s.split([',', '}']).next())
+                .unwrap_or(val)
+                .trim()
+                .trim_matches(['"', '\'']);
+            let is_all = matches!(lint, "all" | "clippy::all");
+            let bad_lvl = if is_all {
+                lvl == "allow"
+            } else {
+                (SILENCED.contains(&lint) || lint == "style") && !matches!(lvl, "deny" | "forbid")
+            };
+            if bad_lvl {
+                errs.push(format!("{rel}: [{sec}] {line}"));
+            }
+        }
+    }
+    if rel.starts_with("scripts/")
+        || rel.starts_with(".github/workflows/")
+        || rel.starts_with(".cargo/")
+        || rel.contains("/.cargo/")
+    {
+        let b = text.as_bytes();
+        for flag in ["-A", "--allow"] {
+            for (at, _) in text.match_indices(flag) {
+                if at > 0 && (ident(b[at - 1]) || b[at - 1] == b'-') {
+                    continue;
+                }
+                let tail = text[at + flag.len()..]
+                    .trim_start_matches(|c: char| " \t\r\n=,\"'".contains(c));
+                let tok = tail
+                    .split(|c: char| !(c.is_ascii_alphanumeric() || "_-:".contains(c)))
+                    .next()
+                    .unwrap_or("");
+                if SILENCED.contains(&tok) {
+                    errs.push(format!("{rel}: {flag} {tok}"));
+                }
+            }
+        }
+    }
+    errs
+}
+
+#[test]
+fn clippy_config_bans_raw_toolkit_constructors() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let primary = std::fs::read(root.join("shells/photon/clippy.toml")).unwrap();
+    let (mut errs, mut seen) = (Vec::new(), BTreeSet::new());
+    for rel in repo_files(&root) {
+        if rel != "Cargo.toml" && !rel.ends_with("/Cargo.toml") {
+            continue;
+        }
+        let dp = Path::new(&rel).parent().unwrap_or(Path::new(""));
+        let dir = dp.to_string_lossy().replace('\\', "/");
+        seen.insert(dir.clone());
+        let toml = std::fs::read_to_string(root.join(&rel)).unwrap();
+        let cfg = std::fs::read(root.join(dp).join("clippy.toml")).ok();
+        let dot = root.join(dp).join(".clippy.toml").exists();
+        errs.extend(check_clippy_crate(
+            &primary,
+            &dir,
+            &toml,
+            cfg.as_deref(),
+            dot,
+        ));
+    }
+    assert!(
+        seen.contains("shells/photon") && seen.contains("shells/photon-web") && errs.is_empty(),
+        "{errs:?}"
+    );
+    let ok = br#"disallowed-methods = [{ path = "gpui_ui_kit::Button::new" }, { path = "gpui_ui_kit::Input::new" }]"#;
+    let dep = "[dependencies]\ngpui-ui-kit=\"0.1\"";
+    let tdep = "[target.'cfg(target_family=\"wasm\")'.dependencies]\ngpui-ui-kit=\"0.1\"";
+    let cmt =
+        b"# disallowed-methods = [\"gpui_ui_kit::Button::new\", \"gpui_ui_kit::Input::new\"]\n";
+    let out = b"other = [\"gpui_ui_kit::Button::new\", \"gpui_ui_kit::Input::new\"]\ndisallowed-methods = []";
+    assert!(check_clippy_crate(ok, "a", dep, Some(ok), false).is_empty());
+    assert!(check_clippy_crate(ok, "b", "[dependencies]\nserde=\"1\"", None, false).is_empty());
+    assert!(!check_clippy_crate(ok, "c", tdep, None, false).is_empty());
+    assert!(!check_clippy_crate(ok, "a", dep, Some(ok), true).is_empty());
+    assert!(!check_clippy_crate(b"", "a", dep, Some(ok), false).is_empty());
+    assert!(!check_clippy_crate(cmt, "a", dep, Some(cmt), false).is_empty());
+    assert!(!check_clippy_crate(out, "a", dep, Some(out), false).is_empty());
+}
+
+#[test]
+fn toolkit_constructor_list_matches_vendored_source() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/gpui_ui_kit/src");
+    let lib = std::fs::read_to_string(dir.join("lib.rs")).unwrap();
+    assert!(
+        lib.contains("pub use button::")
+            && lib.contains("Button")
+            && lib.contains("pub use input::")
+            && lib.contains("Input")
+    );
+    for (ty, f) in [("Button", "button.rs"), ("Input", "input.rs")] {
+        assert_eq!(
+            check_constructors(ty, &std::fs::read_to_string(dir.join(f)).unwrap()),
+            Vec::<String>::new()
+        );
+    }
+    let b = "pub struct Button; impl Button { pub fn new()->Self{Self}";
+    assert!(check_constructors(
+        "Button",
+        &format!("{b} pub fn x(mut self)->Self{{self}} pub fn h()->u8{{0}} }}")
+    )
+    .is_empty());
+    for bad in [
+        format!("{b} pub fn icon()->Self{{Self}} }}"),
+        "pub struct Button; impl Button { pub fn icon()->Button{Button} }".into(),
+        format!("{b} }} impl Default for Button {{}}"),
+        format!("{b} }} impl From<u8> for Button {{}}"),
+        format!("{b} }} impl TryFrom<u8> for Button {{}}"),
+        format!("#[derive(Default)] {b} }}"),
+    ] {
+        assert!(!check_constructors("Button", &bad).is_empty(), "{bad}");
+    }
+}
+
+#[test]
+fn disallowed_methods_is_never_silenced() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let tracked = repo_files(&root);
+    let (mut errs, mut kit_ok) = (Vec::new(), 0);
+    for dir in [
+        "shells/photon/src",
+        "shells/photon-web/src",
+        "shells/photon/apple-mobile/src",
+    ] {
+        let pre = format!("{dir}/");
+        let loaded: Vec<_> = tracked
+            .iter()
+            .filter_map(|p| p.strip_prefix(&pre))
+            .filter(|r| r.ends_with(".rs"))
+            .map(|r| (r, std::fs::read_to_string(root.join(&pre).join(r)).unwrap()))
+            .collect();
+        assert!(!loaded.is_empty(), "empty: {dir}");
+        let refs: Vec<_> = loaded.iter().map(|(r, s)| (*r, s.as_str())).collect();
+        errs.extend(
+            check_test_mod_gating(&refs)
+                .into_iter()
+                .map(|e| format!("{dir}: {e}")),
+        );
+        for &(rel, ref src) in &loaded {
+            if is_test_file(rel) {
+                continue;
+            }
+            let (fe, ok) =
+                check_silenced_allows(src, dir == "shells/photon/src" && rel == "kit.rs");
+            kit_ok += ok;
+            errs.extend(fe.into_iter().map(|e| format!("{dir}/{rel}: {e}")));
+        }
+    }
+    assert_eq!((errs, kit_ok), (vec![], 1));
+    let ok = "#[allow(clippy::too_many_arguments)]\nfn f(){ #[allow(clippy::disallowed_methods)] let i = Input::new(id); // #[allow(warnings)]\n}";
+    assert_eq!(check_silenced_allows(ok, true), (vec![], 1));
+    assert!(!check_silenced_allows(ok, false).0.is_empty());
+    let raw =
+        r##"fn f(){ let _ = (r#"say "hi #[allow(warnings)]"#, br#"x #[allow(warnings)]"#); }"##;
+    assert!(check_silenced_allows(raw, false).0.is_empty());
+    for bad in [
+        "#![allow(clippy::disallowed_methods)]",
+        "# ! [ expect ( warnings ) ]",
+        "#[cfg_attr(all(), allow(clippy::style))] fn f(){}",
+        "#[expect(clippy::all)] fn f(){}",
+        "#[allow(clippy::disallowed_methods, dead_code)] let i = Input::new(id);",
+        "#[allow(clippy::disallowed_methods)] fn f(){ let i = Input::new(id); }",
+        r##"fn f() { let _ = r"\"; #[allow(warnings)] let x = 1; }"##,
+        r##"fn f() { let _ = (r#"say "hi"#, br#"x"#); #[allow(warnings)] let x = 1; }"##,
+    ] {
+        assert!(!check_silenced_allows(bad, true).0.is_empty(), "{bad}");
+    }
+    let good = [
+        (
+            "lib.rs",
+            "#[cfg(test)] /* c */ mod tests;\n#[cfg(r#test)] #[path = \"a_tests.rs\"] mod r#a;",
+        ),
+        ("tests.rs", "mod sub_tests;"),
+        ("sub_tests.rs", ""),
+        ("a_tests.rs", ""),
+    ];
+    assert!(check_test_mod_gating(&good).is_empty());
+    let b1 = [("lib.rs", "mod evil_tests;"), ("evil_tests.rs", "")];
+    let b2 = [
+        ("lib.rs", "#[path = \"evil_tests.rs\"] mod e;"),
+        ("evil_tests.rs", ""),
+    ];
+    let b3 = [("lib.rs", ""), ("orphan_tests.rs", "")];
+    assert!(
+        !check_test_mod_gating(&b1).is_empty()
+            && !check_test_mod_gating(&b2).is_empty()
+            && !check_test_mod_gating(&b3).is_empty()
+    );
+}
+
+#[test]
+fn clippy_lint_is_not_disabled_by_config() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut errs = Vec::new();
+    for rel in repo_files(&root) {
+        let check = rel == "Cargo.toml"
+            || rel.ends_with("/Cargo.toml")
+            || rel.starts_with("scripts/")
+            || rel.starts_with(".github/")
+            || rel.starts_with(".cargo/")
+            || rel.contains("/.cargo/");
+        if let Ok(Some(t)) = check
+            .then(|| std::fs::read_to_string(root.join(&rel)))
+            .transpose()
+        {
+            errs.extend(check_config_text(&rel, &t));
+        }
+    }
+    assert_eq!(errs, Vec::<String>::new());
+    let ok_toml = "[lints.clippy]\nall=\"warn\"\ndisallowed_methods=\"deny\"";
+    let ok_cfg = "rustflags=[\"-C\",\"link-args=-ObjC\"]";
+    assert!(check_config_text("Cargo.toml", ok_toml).is_empty());
+    assert!(check_config_text("scripts/a.sh", "ls -A \"$D\"").is_empty());
+    assert!(check_config_text(".cargo/config.toml", ok_cfg).is_empty());
+    for (p, bad) in [
+        ("scripts/a.sh", "CLIPPY_CONF_DIR=/tmp cargo clippy"),
+        ("Cargo.toml", "[lints.clippy]\ndisallowed_methods=\"allow\""),
+        (
+            "Cargo.toml",
+            "[lints.clippy]\ndisallowed_methods.level=\"allow\"",
+        ),
+        (
+            "Cargo.toml",
+            "[lints.clippy]\ndisallowed_methods={level=\"warn\",priority=1}",
+        ),
+        (
+            "Cargo.toml",
+            "[lints.clippy.disallowed_methods]\nlevel=\"allow\"",
+        ),
+        (
+            "Cargo.toml",
+            "[workspace.lints.clippy.style]\nlevel=\"warn\"",
+        ),
+        (
+            "Cargo.toml",
+            "[workspace.lints.clippy]\nall.level=\"allow\"",
+        ),
+        ("scripts/a.sh", "clippy -- -A clippy::disallowed_methods"),
+        (".github/workflows/c.yml", "clippy -- -Aclippy::style"),
+        ("scripts/a.sh", "clippy -- --allow=clippy::all"),
+        (".cargo/config.toml", "rustflags=[\"-A\",\"warnings\"]"),
+    ] {
+        assert!(!check_config_text(p, bad).is_empty(), "{p}: {bad}");
+    }
 }

@@ -6437,6 +6437,9 @@ mod pr5_pin_tests;
 #[path = "outside_tests.rs"]
 mod outside_tests;
 
+#[path = "launch_followup_166_pin_tests.rs"]
+mod launch_followup_166_pin_tests;
+
 #[path = "account_tests.rs"]
 mod account_tests;
 

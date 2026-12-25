@@ -6,8 +6,7 @@ use quasar_client_core::player::{PlayerAction, PlayerState, SessionRecord};
 use uuid::Uuid;
 
 use super::lifecycle::{
-    self, CardKind, EndSummary, LifeInputs, ObserveInput, OfferScope, Resume, State, Suspension,
-    ENDED_BY_YOU,
+    self, EndSummary, LifeInputs, ObserveInput, OfferScope, Resume, State, Suspension, ENDED_BY_YOU,
 };
 use super::nav::Route;
 use super::{AppModel, FocusTarget};
@@ -122,7 +121,7 @@ impl AppModel {
         };
         match action {
             Suspension::Rejoin { session_id, app_id } => {
-                match self.resume_with(session_id, app_id, Resume::Rejoin) {
+                match self.resume_with(session_id, app_id, Resume::Rejoin, false) {
                     Ok(()) => {
                         self.rejoined_at_press = Some(self.live.presses.get());
                         return true;
@@ -211,11 +210,19 @@ impl AppModel {
     /// follow it with the loader as a launch is. The list is asked for again first (core resumes
     /// only a session it was offered, and checks it again right before it mints a token).
     pub(super) fn resume_session(&mut self, session_id: Uuid, app_id: Uuid) -> Result<(), String> {
-        self.resume_with(session_id, app_id, Resume::Continue)
+        self.resume_with(session_id, app_id, Resume::Continue, false)
     }
 
-    /// [`Self::resume_session`], through core's action for `how`.
-    fn resume_with(&mut self, session_id: Uuid, app_id: Uuid, how: Resume) -> Result<(), String> {
+    /// [`Self::resume_session`], through core's action for `how`. When `dismiss_problem` is true,
+    /// dispatches [`PlayerAction::DismissProblem`] only after the launch guard accepts the resume,
+    /// immediately before the resume actions.
+    fn resume_with(
+        &mut self,
+        session_id: Uuid,
+        app_id: Uuid,
+        how: Resume,
+        dismiss_problem: bool,
+    ) -> Result<(), String> {
         if !self.can_play {
             return Err("this build cannot play".into());
         }
@@ -223,6 +230,9 @@ impl AppModel {
             return Err(refused.to_owned());
         }
         let runtime = self.runtime().ok_or_else(|| "no runtime".to_owned())?;
+        if dismiss_problem {
+            runtime.dispatch(PlayerAction::DismissProblem);
+        }
         self.life.dismiss_summary();
         self.live.launched.set(true);
         self.live.presses.set(self.live.presses.get() + 1);
@@ -272,12 +282,12 @@ impl AppModel {
             .launches
             .take_back(state.as_deref())
             .map_err(str::to_owned)?;
-        if plan.dismiss_problem {
-            if let Some(runtime) = self.runtime() {
-                runtime.dispatch(PlayerAction::DismissProblem);
-            }
-        }
-        match self.resume_session(plan.session_id, plan.app_id) {
+        match self.resume_with(
+            plan.session_id,
+            plan.app_id,
+            Resume::Continue,
+            plan.dismiss_problem,
+        ) {
             Ok(()) => Ok(()),
             Err(refused) => {
                 self.loading.launches.restore_card(plan.card);
@@ -286,15 +296,9 @@ impl AppModel {
         }
     }
 
-    /// A lifecycle card's way out, instead of Back to game: Leave (a takeover: Home, the session
-    /// left running for the other device, Continue playing focused) and Back to library (a lost
-    /// host). `None` for every other card.
-    pub(super) fn leave_card(&mut self, kind: CardKind) -> Option<()> {
-        let route = match kind {
-            CardKind::TakenOver => Route::Home,
-            CardKind::HostLost => Route::Library,
-            CardKind::Failure | CardKind::RejoinExpired => return None,
-        };
+    /// A lifecycle card's way out, instead of Back to game: Leave (Home, the session left running
+    /// for the other device, Continue playing focused) and Back to library (Library).
+    pub(super) fn leave_card(&mut self, route: Route) {
         if self.route() != route {
             self.navigate(route);
         } else {
@@ -309,7 +313,6 @@ impl AppModel {
             self.home.focus = Some(elements::HOME_HERO_LAUNCH.to_owned());
             self.home.play_given = true;
         }
-        Some(())
     }
 
     /// End session's summary, recorded as the stop goes out.

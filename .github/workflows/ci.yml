@@ -160,6 +160,8 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - name: Media compliance approval self-test
         run: scripts/release/test-gstreamer-compliance.sh
+      - name: GStreamer SBOM licence finder self-test
+        run: scripts/release/test-gstreamer-sbom-licences.sh
       - name: GStreamer lock self-test
         run: scripts/check/test-gstreamer-lock.sh
       - name: GStreamer installer self-test
