@@ -69,6 +69,7 @@ pub mod frames;
 pub mod game_input;
 pub mod glass;
 pub mod glyphs;
+pub mod held_keys;
 pub mod input_trace;
 pub mod launch_link;
 pub mod launcher_files;
