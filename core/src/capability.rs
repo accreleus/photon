@@ -126,7 +126,12 @@ impl CodecMap {
     pub const fn videotoolbox_floor() -> Self {
         CodecMap {
             h264: true,
-            hevc: !cfg!(any(target_os = "ios", target_os = "tvos")),
+            // Android: no engine has proved an HEVC decode there yet (ADR-0008, slice A5).
+            hevc: !cfg!(any(
+                target_os = "ios",
+                target_os = "tvos",
+                target_os = "android"
+            )),
             av1: false,
             vp9: false,
         }
@@ -431,6 +436,7 @@ pub const REPORT_BODY_LIMIT_BYTES: usize = 8 * 1024;
 
 /// The `platform` an Apple build reports. The iOS shell reaches the same constructor as macOS and
 /// tvOS, and used to be reported as `"macOS"`.
+#[cfg(not(target_os = "android"))]
 fn apple_platform_name() -> &'static str {
     if cfg!(target_os = "tvos") {
         "tvOS"
@@ -440,6 +446,20 @@ fn apple_platform_name() -> &'static str {
         "macOS"
     }
 }
+
+/// Android reaches the same constructor until its media engine brings a report of its own
+/// (ADR-0008, slice A5).
+#[cfg(target_os = "android")]
+const fn apple_platform_name() -> &'static str {
+    "Android"
+}
+
+// No CI job runs an Android binary, so `cargo check` proves these for that target.
+#[cfg(target_os = "android")]
+const _: () = {
+    assert!(matches!(apple_platform_name().as_bytes(), b"Android"));
+    assert!(!CodecMap::videotoolbox_floor().hevc);
+};
 
 /// Return the cached value, or run `probe` and cache what it returns unless `is_empty` says it
 /// found nothing.
@@ -682,6 +702,10 @@ impl Capabilities {
             };
             return report.with_decode_evidence(evidence.h264, hevc);
         }
+        // The static claims above are VideoToolbox's. Android has no engine to decode anything
+        // until slice A5 (ADR-0008), so its report must not offer the server a codec.
+        #[cfg(target_os = "android")]
+        let report = report.without_decoders();
         #[cfg(not(all(
             any(target_os = "ios", target_os = "tvos"),
             feature = "gstreamer-macos"
@@ -1056,6 +1080,26 @@ mod tests {
         );
     }
 
+    /// Runs on an Android device or emulator only; the host builds compile it out.
+    #[cfg(target_os = "android")]
+    #[test]
+    fn an_android_build_names_itself_and_claims_no_decoder() {
+        let report = Capabilities::macos_videotoolbox(
+            "quasar-native-test",
+            os(),
+            None,
+            Measurements::unmeasured(),
+            vec![],
+        );
+        assert_eq!(report.platform, "Android");
+        assert_eq!(report.codecs, CodecMap::none());
+        assert_eq!(report.max_decode_height, 0);
+        assert!(report.decode.h264.is_none() && report.decode.hevc.is_none());
+        assert!(report.audio.codecs.is_empty());
+        assert_eq!(report.metrics.render_path, "none");
+    }
+
+    #[cfg(not(target_os = "android"))]
     #[test]
     fn the_host_build_reports_its_own_apple_platform() {
         let expected = if cfg!(target_os = "tvos") {
