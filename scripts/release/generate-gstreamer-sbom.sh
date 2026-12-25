@@ -199,12 +199,13 @@ done < <(find \
     "$APP_BUNDLE/Contents/Helpers" \
     -type f | sort)
 
-sbom_comment=""
+# Signing comes after this script and changes the files.
+sbom_comment="The SHA-256 values of the files were taken before code signing."
 if [[ "$drift_count" -gt 0 ]]; then
     echo "WARNING: DEV build: the staged runtime differs from the pinned manifest in $drift_count" \
         "place(s); the SBOM records what is installed and is not a release document:" >&2
     echo "         $dev_drift" >&2
-    sbom_comment="DEV build, not a release SBOM. Differs from docs/licenses/gstreamer-macos-runtime.tsv: $dev_drift"
+    sbom_comment="$sbom_comment DEV build, not a release SBOM. Differs from docs/licenses/gstreamer-macos-runtime.tsv: $dev_drift"
 fi
 
 jq -Rn \
@@ -220,8 +221,7 @@ jq -Rn \
       SPDXID: "SPDXRef-DOCUMENT",
       name: "Photon-macOS-GStreamer-runtime",
       documentNamespace: "https://github.com/accreleus/photon/sbom/gstreamer-macos-1.28.10",
-      creationInfo: ({creators: ["Tool: scripts/release/generate-gstreamer-sbom.sh"]}
-        + (if $comment == "" then {} else {comment: $comment} end)),
+      creationInfo: {creators: ["Tool: scripts/release/generate-gstreamer-sbom.sh"], comment: $comment},
       packages: ($packages | map({
         name: .[0], SPDXID: ("SPDXRef-Package-" + (.[0] | gsub("[^A-Za-z0-9.-]"; "-"))),
         versionInfo: .[1], licenseDeclared: .[2], downloadLocation: .[3],
