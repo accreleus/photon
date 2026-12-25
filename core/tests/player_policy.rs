@@ -22326,4 +22326,44 @@ mod stall_clocks {
         }
         assert_eq!(modes(&rig).len(), 21);
     }
+
+    /// A full drop that is the socket's own loss (a `4401`, which ends an in-place path) starts
+    /// the minute over, as a 1006 does. Twelve outages, 30 s up, the `4401`, 40 s up: signaling
+    /// was never stable, and the next loss is the thirteenth. If the socket the `4401` closed
+    /// had been up for a minute, the twelve were forgiven then.
+    #[test]
+    fn a_full_drop_that_is_the_sockets_own_loss_starts_the_minute_over() {
+        for (before, ends) in [(30_000u64, true), (65_000, false)] {
+            let (mut rig, _armed, at) = blips(12);
+            run(&mut rig, at, at + before, Feed::Frames);
+            let sent = modes(&rig).len();
+            rig.media
+                .emit([CandidateEvent::CloseObserved { code: 4401 }]);
+            let at = run_until(
+                &mut rig,
+                at + before,
+                at + before + 10_000,
+                Feed::Silent,
+                |rig| modes(rig).len() == sent + 1,
+            );
+            assert_eq!(modes(&rig)[sent], ReattachMode::REQUEST_ALL, "a full drop");
+            rig.media.emit([
+                REPLACED,
+                CandidateEvent::SignalingOpened,
+                CandidateEvent::Reattached,
+                CandidateEvent::FirstFrame,
+            ]);
+            beat(&mut rig, at + BEAT_MS, Feed::Frames);
+            assert_eq!(rig.phase(), PlaybackPhase::Playing);
+            run(&mut rig, at + BEAT_MS, at + 40_000, Feed::Frames);
+            rig.media.emit([DROPPED]);
+            raw_tick(&mut rig, at + 40_500, Feed::Frames);
+            let expected = if ends {
+                PlaybackPhase::Failed
+            } else {
+                PlaybackPhase::Reattaching
+            };
+            assert_eq!(rig.phase(), expected, "up for {before} before the 4401");
+        }
+    }
 }
