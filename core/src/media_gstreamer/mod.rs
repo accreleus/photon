@@ -3570,6 +3570,111 @@ pub(crate) mod tests {
         assert_eq!(served(&output), vec![true, false, true]);
     }
 
+    /// #213 review, M1, on the command path: the first attach and every re-attach served on a new
+    /// run report new peer connections; a re-attach the running pipeline takes reports them
+    /// kept. Policy cannot tell the two `REQUEST_ALL` cases apart from the command it sent.
+    #[test]
+    fn each_attach_command_reports_whether_it_is_served_on_new_peer_connections() {
+        initialize_gstreamer().unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        // A listener that never answers: the attach builds its session; nothing connects.
+        let listener = runtime
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let served = |candidate: &mut GstreamerCandidate| -> Vec<bool> {
+            candidate
+                .drain()
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    CandidateEvent::AttachServed {
+                        new_peer_connections,
+                    } => Some(*new_peer_connections),
+                    _ => None,
+                })
+                .collect()
+        };
+        let coordinates = |turn: &str| crate::player::SignalingCoordinates {
+            url: format!("ws://127.0.0.1:{port}/signal"),
+            token: "pacing".into(),
+            ice_servers: vec![crate::player::IceServerConfig {
+                urls: vec![turn.to_owned()],
+                username: None,
+                credential: None,
+            }],
+        };
+        let reattach = |candidate: &mut GstreamerCandidate, turn: &str, mode: ReattachMode| {
+            candidate
+                .execute(CandidateCommand::Reattach {
+                    signaling: coordinates(turn),
+                    mode,
+                })
+                .unwrap();
+        };
+
+        let mut candidate = GstreamerCandidate::new();
+        candidate
+            .configure(CandidateRuntime {
+                surface: NativeSurface::headless(1280, 720),
+                clock: Arc::new(FixedClock),
+                config: crate::media_candidate::CandidateConfig {
+                    trust: trust(None, true),
+                    ..crate::media_candidate::CandidateConfig::default()
+                },
+            })
+            .unwrap();
+        let CandidateCommand::Attach(mut session) = pacing_test_attach(port) else {
+            unreachable!()
+        };
+        session.signaling = coordinates("stun:one.invalid:3478");
+        candidate
+            .execute(CandidateCommand::Attach(session))
+            .unwrap();
+        assert_eq!(served(&mut candidate), vec![true], "the first attach");
+
+        reattach(
+            &mut candidate,
+            "stun:one.invalid:3478",
+            ReattachMode::InPlace,
+        );
+        assert_eq!(
+            served(&mut candidate),
+            vec![false],
+            "a signaling-only re-attach"
+        );
+        reattach(
+            &mut candidate,
+            "stun:one.invalid:3478",
+            ReattachMode::REQUEST_ALL,
+        );
+        assert_eq!(
+            served(&mut candidate),
+            vec![false],
+            "both offers asked for on the running pipeline"
+        );
+        reattach(
+            &mut candidate,
+            "stun:two.invalid:3478",
+            ReattachMode::REQUEST_ALL,
+        );
+        assert_eq!(
+            served(&mut candidate),
+            vec![true],
+            "the same command with changed ICE server URLs starts a new run"
+        );
+        reattach(
+            &mut candidate,
+            "stun:two.invalid:3478",
+            ReattachMode::Rebuild,
+        );
+        assert_eq!(served(&mut candidate), vec![true], "a rebuild");
+
+        candidate.execute(CandidateCommand::Stop).unwrap();
+        drop(candidate);
+        drop(listener);
+    }
+
     /// #172 review: `VideoPeerHeard` says the peer connection policy holds was heard. A run
     /// that a rebuild replaces shares its queue with the replacement, so what it queued before
     /// and what its worker reports during teardown are both kept from policy: either would
