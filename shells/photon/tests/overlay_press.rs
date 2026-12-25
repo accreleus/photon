@@ -1,7 +1,7 @@
 //! A press on a layer that floats over the page is that layer's alone (#323): the end summary, the
-//! toasts, and Couch mode's on-screen keyboard. gpui runs a click listener for every hovered
-//! hitbox, not only the topmost, so a layer that does not keep its presses also opens the tile
-//! behind it, or starts the game when that tile's Play disc is there.
+//! toasts, the strip with the page scrolled under it, and Couch mode's on-screen keyboard. gpui runs a
+//! click listener for every hovered hitbox, not only the topmost, so a layer that does not keep its
+//! presses also opens the tile behind it, or starts the game when that tile's Play disc is there.
 //!
 //! Each card is tried where the same press on the page alone opens a tile, and where it starts a
 //! game: the window is resized and the page scrolled until the card's control lies over one, and
@@ -396,6 +396,81 @@ fn the_page_scrolls_under_a_card() {
     }
 }
 
+/// Home's stage and rails scroll under the strip (the library's page starts below it): a press on
+/// a destination goes there, and does not also open the tile or start the
+/// game that Home has scrolled under it.
+fn the_strip_presses_nothing_behind_it() {
+    let page: Vec<String> = elements::elements(&Screen::Frame(home()))
+        .into_iter()
+        .map(|element| element.id)
+        .filter(|id| id.starts_with("home."))
+        .collect();
+    let mut rig = rig(home(), None);
+    let middle = point(px(560.0), px(400.0));
+    let mut tried = 0;
+    for _ in 0..80 {
+        rig.scroll(middle, 20.0);
+        for id in [elements::NAV_HOME, elements::NAV_LIBRARY] {
+            let at = placed(id).center();
+            let behind = page
+                .iter()
+                .find(|id| photon::theme::placed(id).is_some_and(|bounds| bounds.contains(&at)));
+            if let Some(behind) = behind {
+                let seen = rig.click(at);
+                assert_eq!(seen.len(), 1, "{id} over {behind}: {seen:?}");
+                assert!(seen[0].starts_with("route:"), "{id}: {seen:?}");
+                tried += 1;
+            }
+        }
+    }
+    assert!(tried > 0, "nothing of Home ever lay under the strip");
+}
+
+/// The strip keeps its presses, not the wheel: a scroll that starts on it moves the page.
+fn a_scroll_on_the_strip_scrolls_the_page() {
+    let mut rig = rig(home(), None);
+    let play = elements::HOME_HERO_LAUNCH;
+    let before = placed(play).origin.y;
+    let strip = placed(elements::NAV_HOME);
+    rig.scroll(strip.center(), 60.0);
+    assert!(placed(play).origin.y < before, "the page scrolled");
+    assert_eq!(placed(elements::NAV_HOME), strip, "the strip stayed");
+}
+
+/// Couch mode's strip while focus is down the page is only a name: what it hides takes no press.
+fn a_faded_strip_takes_no_press() {
+    let ring = |strip_faded| Ring {
+        strip_faded,
+        ..Ring::none()
+    };
+    let chrome = screens::Chrome::macos;
+    let mut shown = rig_on(library(), None, chrome(), ring(false));
+    let at = placed(elements::NAV_HOME).center();
+    assert_eq!(shown.click(at).len(), 1, "the strip's Home");
+    let mut faded = rig_on(library(), None, chrome(), ring(true));
+    assert_eq!(faded.click(at), [] as [&str; 0]);
+}
+
+/// A press on the strip's empty room still drags the window. gpui's headless window has no drag:
+/// `start_window_move` there is `unimplemented!()`, so reaching it is a panic that says so.
+fn a_press_on_the_strip_s_empty_room_drags_the_window() {
+    let mut rig = rig(library(), None);
+    let library_item = placed(elements::NAV_LIBRARY);
+    let at = point(library_item.right() + px(40.0), library_item.center().y);
+    std::panic::set_hook(Box::new(|_| {}));
+    let pressed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rig.click(at)));
+    let _ = std::panic::take_hook();
+    let panic = pressed.expect_err("the press asked the window to move");
+    let said = panic
+        .downcast_ref::<&str>()
+        .map(|text| (*text).to_owned())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_default();
+    assert!(said.contains("not implemented"), "{said}");
+    // The app was left in the middle of an update: nothing of it can be dropped cleanly.
+    std::mem::forget(rig);
+}
+
 /// Couch mode's keyboard covers the screen: a mouse press on a key or beside the keys does
 /// nothing to the page behind it.
 fn the_on_screen_keyboard_presses_nothing_behind_it() {
@@ -451,6 +526,19 @@ const CASES: &[(&str, fn())] = &[
     (
         "the_page_scrolls_under_a_card",
         the_page_scrolls_under_a_card,
+    ),
+    (
+        "the_strip_presses_nothing_behind_it",
+        the_strip_presses_nothing_behind_it,
+    ),
+    (
+        "a_scroll_on_the_strip_scrolls_the_page",
+        a_scroll_on_the_strip_scrolls_the_page,
+    ),
+    ("a_faded_strip_takes_no_press", a_faded_strip_takes_no_press),
+    (
+        "a_press_on_the_strip_s_empty_room_drags_the_window",
+        a_press_on_the_strip_s_empty_room_drags_the_window,
     ),
     (
         "the_on_screen_keyboard_presses_nothing_behind_it",
