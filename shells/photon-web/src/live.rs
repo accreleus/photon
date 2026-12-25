@@ -117,6 +117,9 @@ pub struct LiveView {
     /// The account the page is signed in to, and what the bootstrap was told of it
     /// (`sign_in.rs`).
     followed: crate::sign_in::Followed,
+    /// Sign out was pressed since the last frame, and the bootstrap has been told
+    /// ([`AppModel::on_sign_out`]).
+    sign_out_pressed: Rc<std::cell::Cell<bool>>,
     /// The page's address, followed from the route on screen (#186).
     address: AddressBar,
     /// The browser's Back or Forward, heard and not yet followed, oldest first.
@@ -180,6 +183,24 @@ impl LiveView {
                 });
             });
         }
+        // Sign out is told to the bootstrap at the press, before the server is asked: what is
+        // stored of the sign-in goes then, whatever the server answers and when, and whether
+        // the page is still open by then or not.
+        // Removing the page's own server is such a sign-out too; another server's is not this
+        // page's stored sign-in to end. Its own is the one of the page's origin, however the
+        // address was written (a default port spelled out or left away).
+        let sign_out_pressed = Rc::new(std::cell::Cell::new(false));
+        {
+            let pressed = Rc::clone(&sign_out_pressed);
+            let own = crate::seed::origin().unwrap_or_default();
+            model.on_sign_out(move |server| {
+                if !quasar_client_core::server_url::same_origin(server, &own) {
+                    return;
+                }
+                pressed.set(true);
+                page::sign_in_changed(&crate::sign_in::Told::SignedOut);
+            });
+        }
         // A reload in a session: rejoin it at once, inside the server's short grace.
         if let Some((session, app, left)) = page::take_rejoin() {
             photon::log_line!("photon-web: rejoining the session this tab played before reloading");
@@ -195,6 +216,7 @@ impl LiveView {
             kept: None,
             kept_checked: None,
             followed: crate::sign_in::Followed::started_on(crate::seed::web_account_id()),
+            sign_out_pressed,
             address,
             moved,
             _refresh: view::refresh(cx),
@@ -305,12 +327,17 @@ impl LiveView {
     fn note_sign_in(&mut self) {
         use crate::sign_in::Seen;
         use quasar_client_core::player::AuthenticationState;
+        // A press of Sign out since the last frame: the bootstrap was told at the press.
+        if self.sign_out_pressed.take() {
+            self.followed.signing_out();
+        }
         let state = self.model.authentication();
         let id = state
             .as_ref()
             .and_then(|state| state.account())
             .map(|account| account.id.to_string());
         let seen = match (&state, &id) {
+            (None, _) => Seen::Closed,
             (_, Some(id)) => Seen::Account(id),
             (Some(AuthenticationState::SignedOut), None) => Seen::SignedOut,
             _ => Seen::Between,

@@ -13,8 +13,9 @@
 //!   `/login?next=`;
 //! - `photon:sign-in` when the person signed out, or in, inside the page (`detail`: the
 //!   account's id, empty after a sign-out): the page runs on a sign-in of its own from then on,
-//!   and the stored one no longer decides about it (`sign_in.rs`). After a sign-out the
-//!   bootstrap drops the stored sign-in the page ran on.
+//!   and the stored one no longer decides about it (`sign_in.rs`). A sign-out is sent at the
+//!   press, before the server is asked (`AppModel::on_sign_out`): the bootstrap removes what is
+//!   stored of that account's sign-in and leaves the sign-out note, there and then.
 //!
 //! The other way, the bootstrap tells the module with `photon:leaving` that the page goes away
 //! (`pagehide`), before it takes what the page drew off the screen ([`on_leaving`]).

@@ -1634,3 +1634,63 @@ fn a_queued_tile_play_cancelled_returns_to_its_tile() {
         assert_eq!(rig.model.screen().kind(), "library", "sent: {sent}");
     }
 }
+
+/// How often the shell was told of a sign-out ([`AppModel::on_sign_out`]).
+fn sign_outs_told(rig: &mut Rig) -> Rc<Cell<u32>> {
+    let told = Rc::new(Cell::new(0));
+    let seen = Rc::clone(&told);
+    rig.model.on_sign_out(move |_| seen.set(seen.get() + 1));
+    told
+}
+
+/// A stream on screen, from a tile's Play.
+fn streaming(store: &Store) -> (Rig, Rc<ScriptedRuntime>) {
+    let (mut rig, runtime) = playing_home_rig(store, home_state(&NAMES));
+    rig.model.navigate(Route::Library);
+    rig.model
+        .activate(&elements::app_launch(uuid::Uuid::from_u128(1)))
+        .unwrap();
+    rig.model.tick();
+    runtime.publish(loading_state(1, PlaybackPhase::Playing, all_signals()));
+    rig.model.tick();
+    assert!(matches!(rig.model.screen(), Screen::Session(_)));
+    (rig, runtime)
+}
+
+/// The shell is told of a sign-out at the press, before anything of it is published, and not
+/// while a stream is on screen, where core refuses the sign-out.
+#[test]
+fn a_sign_out_is_told_at_the_press_and_not_while_a_stream_is_on_screen() {
+    // Nothing plays.
+    let store = Store::new();
+    let (mut rig, _runtime) = playing_home_rig(&store, home_state(&NAMES));
+    let told = sign_outs_told(&mut rig);
+    rig.model.sign_out();
+    assert_eq!(told.get(), 1, "at the press");
+
+    // A stream on screen.
+    let store = Store::new();
+    let (mut rig, _runtime) = streaming(&store);
+    let told = sign_outs_told(&mut rig);
+    rig.model.sign_out();
+    assert_eq!(told.get(), 0, "a stream on screen");
+}
+
+/// End session, then Sign out: the session is off the screen at the press of End session, while
+/// the worker still winds it down and its end is not published. The sign-out is told at its own
+/// press, and does not wait for that.
+#[test]
+fn a_sign_out_after_end_session_is_told_at_the_press() {
+    let store = Store::new();
+    let (mut rig, _runtime) = streaming(&store);
+    let told = sign_outs_told(&mut rig);
+    assert!(rig.model.end_session());
+    assert!(matches!(rig.model.screen(), Screen::Frame(_)));
+    assert_eq!(told.get(), 0, "End session is no sign-out");
+    rig.model.sign_out();
+    assert_eq!(
+        told.get(),
+        1,
+        "the session's end is not published yet, and the sign-out is told all the same"
+    );
+}
