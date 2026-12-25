@@ -161,15 +161,9 @@ fn android_main(app: AndroidApp) {
         load_faces(cx);
         photon::theme::install(cx);
         screens::bind_keys(cx);
-        // Transparent: where a screen paints nothing (the session's picture), the video surface
-        // behind the window shows (`platform::android::Video`).
-        let options = WindowOptions {
-            window_background: WindowBackgroundAppearance::Transparent,
-            ..WindowOptions::default()
-        };
         #[cfg(all(feature = "fake-engine", debug_assertions))]
         if let Some(mode) = video_probe::asked() {
-            let opened = cx.open_window(options, |_, cx| {
+            let opened = cx.open_window(WindowOptions::default(), |_, cx| {
                 cx.new(|cx| video_probe::ProbeView::new(mode, cx))
             });
             if let Err(error) = opened {
@@ -178,7 +172,7 @@ fn android_main(app: AndroidApp) {
             cx.activate(true);
             return;
         }
-        let opened = cx.open_window(options, |window, cx| {
+        let opened = cx.open_window(WindowOptions::default(), |window, cx| {
             cx.new(|cx| AndroidView::new(window, cx))
         });
         match opened {
@@ -282,6 +276,17 @@ fn keyboard_type(keyboard: Keyboard) -> KeyboardType {
         Keyboard::Secure => KeyboardType::Password,
         Keyboard::Text => KeyboardType::Default,
     }
+}
+
+/// Let the video surface behind the window show where this frame paints nothing
+/// (`platform::android::Video`), or not. Only what a frame starts from changes, with this frame:
+/// the window's format has alpha either way, so no surface is made again.
+fn show_behind(window: &Window, show: bool) {
+    window.set_background_appearance(if show {
+        WindowBackgroundAppearance::Transparent
+    } else {
+        WindowBackgroundAppearance::Opaque
+    });
 }
 
 // --- game input ----------------------------------------------------------------------------------
@@ -734,6 +739,7 @@ impl Render for AndroidView {
             left: points(safe.left),
         });
         let screen = Rc::new(self.model.screen());
+        show_behind(window, platform::shows_video(&screen));
         if let Screen::Session(session) = screen.as_ref() {
             if session.room.frame.moving {
                 window.request_animation_frame();
