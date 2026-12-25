@@ -357,9 +357,9 @@ jobs:
             echo
             echo "### For server operators"
             echo
-            echo "This build reports client version 0.6.1. Do not set the minimum client version to 0.6.1"
-            echo "yet: that would also refuse 0.6.0-alpha.2 on Linux, and any \`/play\` bundle that has not"
-            echo "been rebuilt since."
+            echo "This build reports client version 0.6.1. Do not set the minimum client version"
+            echo "(\`QUASAR_MIN_CLIENT_VERSION\`) to 0.6.1 yet: that would refuse 0.6.0-alpha.2 on Linux,"
+            echo "and any \`/play\` bundle that has not been rebuilt since."
             echo
             echo "## Licences and source"
             echo
