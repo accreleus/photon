@@ -1694,3 +1694,45 @@ fn a_sign_out_after_end_session_is_told_at_the_press() {
         "the session's end is not published yet, and the sign-out is told all the same"
     );
 }
+
+/// End session, then Sign out, with a server that is slow to answer: the session is still
+/// published while the worker lets it go and signs out. It stays off the screen all that time,
+/// and once it has gone, nothing is kept off the screen for the next session.
+#[test]
+fn a_session_ended_before_a_sign_out_stays_off_the_screen_until_it_is_gone() {
+    let store = Store::new();
+    let (mut rig, runtime) = streaming(&store);
+    assert!(rig.model.end_session());
+    rig.model.sign_out();
+    rig.model.tick();
+    assert!(
+        !matches!(rig.model.screen(), Screen::Session(_)),
+        "the ended session came back while it is being let go"
+    );
+    // Still published, a heartbeat later.
+    runtime.publish(loading_state(1, PlaybackPhase::Stopping, all_signals()));
+    rig.model.tick();
+    assert!(!matches!(rig.model.screen(), Screen::Session(_)));
+    // The worker has let it go.
+    runtime.publish(home_state(&NAMES));
+    rig.model.tick();
+    assert!(!matches!(rig.model.screen(), Screen::Session(_)));
+    // The same app plays again later: nothing of the old mark hides it.
+    runtime.publish(loading_state(1, PlaybackPhase::Playing, all_signals()));
+    rig.model.tick();
+    assert!(
+        matches!(rig.model.screen(), Screen::Session(_)),
+        "an old mark hid the next session"
+    );
+}
+
+/// A sign-out with a stream on screen is refused by core, and hides nothing: the stream stays
+/// on the screen.
+#[test]
+fn a_refused_sign_out_keeps_the_stream_on_the_screen() {
+    let store = Store::new();
+    let (mut rig, _runtime) = streaming(&store);
+    rig.model.sign_out();
+    rig.model.tick();
+    assert!(matches!(rig.model.screen(), Screen::Session(_)));
+}

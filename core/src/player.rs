@@ -4479,16 +4479,17 @@ impl Player {
             return self.invalid("stop the active stream before signing out");
         }
         if ending {
-            // Finished here as far as it can be: no more waiting for the host's reason (as after
-            // the person's own stop), the engine down if a heartbeat had not got to it yet, and
-            // the release owed until it has been sent, whether or not an attempt has failed
-            // already. It is spent below, once, with the token that is about to be revoked.
+            // Finished here as far as it can be: no more waiting for the host's reason, which is
+            // nothing to a person who has signed out (as after their own stop); the engine down
+            // and the session's last statistics sent, where a heartbeat had not got to it yet (a
+            // record that says `stopping` is one heartbeat ahead of `finish_stop`); and the
+            // release owed until it has been sent, whether or not an attempt has failed already.
+            // It is spent below, once, with the token that is about to be revoked.
             self.end_reason_wait = None;
-            self.shutdown_media();
+            self.end_media_and_flush();
             if !self.stop_sent {
                 self.server_cleanup_pending = true;
             }
-            self.cancel.reset();
         }
         // A session that has gone terminal can still owe the server a `DELETE`: the release is
         // retried on the heartbeat, and until it is acknowledged the session holds an encode
@@ -9403,7 +9404,10 @@ impl Player {
         }
     }
 
-    fn finish_stop(&mut self) {
+    /// The engine down, and what the session still owes the server's statistics sent: its last
+    /// health samples and its trace events, the peer connection's close among them. Before the
+    /// release, wherever a session ends ([`Self::finish_stop`], [`Self::sign_out`]).
+    fn end_media_and_flush(&mut self) {
         self.shutdown_media();
         // The engine's own `Stopped` is drained after the last post: the peer connection's close
         // is recorded now, so the session's trace ends with it.
@@ -9415,6 +9419,10 @@ impl Player {
         }
         self.flush_health(true);
         self.flush_trace_events(TraceFlush::Force);
+    }
+
+    fn finish_stop(&mut self) {
+        self.end_media_and_flush();
         // Before the release: a host-ended session's DELETE waits, bounded, for the record to
         // leave `running`, because the DELETE itself would freeze the record before the end
         // reason lands (ACC-144). Media is already down; only the release and `Stopped` wait.

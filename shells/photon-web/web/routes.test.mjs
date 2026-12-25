@@ -682,7 +682,7 @@ test("a sign-out is told at the press, before the server is asked, and once", ()
   const from = model.indexOf("    pub fn sign_out(&mut self) {");
   const body = model.slice(from, model.indexOf("\n    }\n", from));
   assert.notEqual(from, -1);
-  const judged = body.indexOf("let streaming = self.session_shown(&runtime.snapshot().state).is_some();");
+  const judged = body.indexOf("let streaming = self.session_shown(&published.state).is_some();");
   const told = body.indexOf("self.tell_sign_out(self.open_server_url());");
   assert.notEqual(judged, -1);
   assert.notEqual(told, -1);
