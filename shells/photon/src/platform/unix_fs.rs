@@ -71,6 +71,23 @@ pub fn create_new_private(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
+/// The lock file at `path`, made private (0600) when it is not there: never through a symlink,
+/// and never anything but a regular file.
+pub fn open_lock(path: &Path) -> io::Result<File> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(file)
+}
+
 /// A directory held open. Every file in it is opened, created and removed relative to this
 /// descriptor (`openat`, `unlinkat`), never by the directory's path again, so they are all in the
 /// directory that was opened, whatever has its name since.

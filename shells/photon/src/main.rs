@@ -196,11 +196,11 @@ fn main() {
     // `automation` feature only).
     let automation = automation_socket(line.automation);
 
-    // A launch asked for on the command line (`launch_link`): handed to a Photon that is already
-    // running, else kept for this one's window.
+    // A launch asked for on the command line (`launch_link`): given to a Photon that is running or
+    // starting, else kept for this one's window.
     #[allow(clippy::print_stderr)] // the command line's own answer, before any window exists
-    let request = {
-        use photon::platform::macos::instance::{hand_over, HandOver};
+    let (request, start_lock) = {
+        use photon::platform::macos::instance::{start, Start};
         let request = match line.launch.map(|launch| launch.request()).transpose() {
             Ok(request) => request,
             Err(error) => {
@@ -208,10 +208,11 @@ fn main() {
                 std::process::exit(2);
             }
         };
-        match request.map(hand_over) {
-            None | Some(HandOver::NotRunning) => request,
-            Some(HandOver::Done) => std::process::exit(0),
-            Some(HandOver::Failed) => {
+        match start(request) {
+            // Kept until this process exits, however it does.
+            Start::Here(lock) => (request, lock.map(|lock| &*Box::leak(Box::new(lock)))),
+            Start::HandedOver => std::process::exit(0),
+            Start::Failed => {
                 eprintln!("photon: the running Photon could not be asked to start the game");
                 std::process::exit(1);
             }
@@ -285,6 +286,10 @@ fn main() {
             })
         })
         .expect("photon: could not open the window");
+        // Another Photon started for a game gives it to this one from here on.
+        if let Some(lock) = start_lock {
+            lock.ready();
+        }
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         cx.activate(true);
     });

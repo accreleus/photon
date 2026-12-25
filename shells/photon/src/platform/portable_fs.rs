@@ -43,6 +43,21 @@ pub fn create_new_private(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
+/// The lock file at `path`, made when it is not there; a symlink or anything but a regular file is
+/// refused, checked before the open.
+pub fn open_lock(path: &Path) -> io::Result<File> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if !meta.is_file() => return Err(io::ErrorKind::InvalidInput.into()),
+        _ => {}
+    }
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+}
+
 /// A directory files are written into: its resolved path (see the module's comment).
 pub struct Folder(PathBuf);
 
