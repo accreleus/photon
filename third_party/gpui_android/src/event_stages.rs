@@ -93,6 +93,37 @@ fn whole_millis_up(timeout: Duration) -> Duration {
     Duration::from_millis(timeout.as_nanos().div_ceil(1_000_000) as u64)
 }
 
+/// How long to wait before attempt `attempts + 1` at giving a renderer its new
+/// surface, after `attempts` failures: 100 ms, doubling, at most 5 s.
+pub fn recovery_backoff(attempts: u32) -> Duration {
+    Duration::from_millis(50u64 << attempts.clamp(1, 7)).min(Duration::from_secs(5))
+}
+
+/// `url` as a log may show it: its scheme and host. A deep link's path and
+/// query name what the person opens, and may carry a token.
+pub fn url_for_log(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once(':') else {
+        return "(not a URL)".to_owned();
+    };
+    if scheme.is_empty()
+        || !scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    {
+        return "(not a URL)".to_owned();
+    }
+    let host = rest
+        .strip_prefix("//")
+        .and_then(|rest| rest.split(['/', '?', '#', '\\']).next())
+        .and_then(|authority| authority.rsplit('@').next())
+        .unwrap_or_default();
+    if host.is_empty() {
+        format!("{scheme}:…")
+    } else {
+        format!("{scheme}://{host}/…")
+    }
+}
+
 /// Android `PowerManager` thermal status (0 none .. 6 shutdown),
 /// reduced to the bands the frame pump reacts to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
@@ -279,6 +310,31 @@ pub fn ime_anchor_changed(last: Option<(f32, f32, f32)>, x: f32, y: f32, h: f32)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_recovery_is_retried_ever_more_rarely() {
+        let waits: Vec<u128> = (1..=9).map(|n| recovery_backoff(n).as_millis()).collect();
+        assert_eq!(waits, [100, 200, 400, 800, 1600, 3200, 5000, 5000, 5000]);
+    }
+
+    #[test]
+    fn a_logged_url_is_its_scheme_and_host() {
+        for (url, shown) in [
+            ("photon://launch/7f3e?server=abc", "photon://launch/…"),
+            (
+                "https://ann:pw@quasar.example:8443/a?token=t#f",
+                "https://quasar.example:8443/…",
+            ),
+            ("https://quasar.example?token=t", "https://quasar.example/…"),
+            ("mailto:ann@quasar.example", "mailto:…"),
+            ("file:///data/secret", "file:…"),
+            ("token=t", "(not a URL)"),
+            ("a secret: t", "(not a URL)"),
+            ("", "(not a URL)"),
+        ] {
+            assert_eq!(url_for_log(url), shown);
+        }
+    }
 
     #[test]
     fn poll_blocks_without_frame_or_delayed_work() {

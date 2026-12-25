@@ -1668,7 +1668,10 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeOnDeepLink(
         if url_string.is_empty() {
             return Ok(());
         }
-        log::info!("nativeOnDeepLink: {}", url_string);
+        log::info!(
+            "nativeOnDeepLink: {}",
+            crate::event_stages::url_for_log(&url_string)
+        );
 
         #[cfg(feature = "deeplink")]
         {
