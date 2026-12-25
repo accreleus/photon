@@ -53,9 +53,33 @@ impl OfferedRun {
     }
 }
 
-/// Play `offers` as the host's video offers, one after the other, to an engine whose session
-/// offered `advertised`. Each offer is settled (answered, or the engine ended) before the next.
+/// [`play_offers`], all of them the video peer's.
 async fn play_video_offers(advertised: AdvertisedCodecs, offers: &[String]) -> OfferedRun {
+    let offers: Vec<_> = offers
+        .iter()
+        .map(|sdp| (PeerConnectionId::Video, sdp.clone()))
+        .collect();
+    play_offers(advertised, &offers).await
+}
+
+/// How many audio offers the engine has reported as failed. Each report is one diagnostic, and
+/// the engine goes on.
+fn failed_audio_offers(events: &[CandidateEvent]) -> usize {
+    events
+        .iter()
+        .filter(|event| {
+            matches!(event, CandidateEvent::Diagnostic { message }
+                if message.starts_with("audio peer failed: the host offered audio"))
+        })
+        .count()
+}
+
+/// Play `offers` as the host's, one after the other, to an engine whose session offered
+/// `advertised`. Each is settled (answered, refused, or the engine ended) before the next.
+async fn play_offers(
+    advertised: AdvertisedCodecs,
+    offers: &[(PeerConnectionId, String)],
+) -> OfferedRun {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let (command_tx, command_rx) = mpsc::unbounded_channel();
@@ -100,11 +124,13 @@ async fn play_video_offers(advertised: AdvertisedCodecs, offers: &[String]) -> O
     });
 
     let mut ended = None;
-    for offer in offers {
-        let before = answers.lock().unwrap().len();
+    for (peer, sdp) in offers {
+        let settled_offers =
+            || answers.lock().unwrap().len() + failed_audio_offers(&output.lock().unwrap().events);
+        let before = settled_offers();
         let frame = SignalingFrame::Offer {
-            sdp: offer.clone(),
-            pc: Some(PeerConnectionId::Video),
+            sdp: sdp.clone(),
+            pc: Some(*peer),
         };
         host_tx
             .send(Message::Text(serde_json::to_string(&frame).unwrap()))
@@ -115,7 +141,7 @@ async fn play_video_offers(advertised: AdvertisedCodecs, offers: &[String]) -> O
                 if engine.is_finished() {
                     return true;
                 }
-                if answers.lock().unwrap().len() > before {
+                if settled_offers() > before {
                     return false;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -346,4 +372,202 @@ fn no_element_is_built_for_a_pad_whose_codec_was_not_offered() {
         FatalReason::from_branch_error("video branch failed", &anyhow::anyhow!("no decoder")),
         FatalReason::Pipeline(message) if message == "video branch failed: no decoder"
     ));
+}
+
+/// The engine reads the text that was checked, and an offer that does not read back as it was
+/// written is not answered.
+#[test]
+fn the_engine_reads_the_text_that_was_checked() {
+    skip_without_element!("the_engine_reads_the_text_that_was_checked", "webrtcbin");
+    let offer = negotiable_offer(
+        "v=0\r\no=- 0 0 IN IP4 192.0.2.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\n\
+         m=video 9 UDP/TLS/RTP/SAVPF 96\r\ni=x\r\na=rtpmap:96 H265/90000\r\n\
+         a=rtpmap:96 H264/90000\r\na=mid:0\r\na=sendonly\r\na=rtcp-mux\r\n",
+    );
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let run = runtime.block_on(play_video_offers(
+        offered_only("H264"),
+        std::slice::from_ref(&offer),
+    ));
+    assert!(run.answers.is_empty(), "{:?}", run.answers);
+    assert!(run.refusal().is_some(), "{:?}", run.events);
+}
+
+/// Every offer the host is known to send reads back as it was written, once GStreamer has written
+/// it: none of them is refused for its form.
+#[test]
+fn every_known_offer_reads_back_as_written() {
+    initialize_gstreamer().expect("GStreamer initializes");
+    let read = |text: &str| {
+        gst_sdp::SDPMessage::parse_buffer(text.as_bytes())
+            .unwrap()
+            .as_text()
+            .unwrap()
+    };
+    let mut seen = 0;
+    for pin in std::fs::read_dir(repository_root().join("fixtures/quasar-wire")).unwrap() {
+        let Ok(files) = std::fs::read_dir(pin.unwrap().path().join("sdp")) else {
+            continue;
+        };
+        for file in files.map(|file| file.unwrap().path()) {
+            if file.extension().is_none_or(|kind| kind != "sdp") {
+                continue;
+            }
+            let raw = std::fs::read_to_string(&file).unwrap();
+            for text in [raw.clone(), negotiable_offer(&raw)] {
+                let written = read(&text);
+                assert_eq!(read(&written), written, "{}", file.display());
+            }
+            seen += 1;
+        }
+    }
+    assert!(seen >= 8, "only {seen} fixtures found");
+}
+
+/// Where the filter reads a codec from a mapping, GStreamer reads the same one.
+#[test]
+fn the_filter_and_gstreamer_read_the_same_codec() {
+    initialize_gstreamer().expect("GStreamer initializes");
+    let all = AdvertisedCodecs {
+        h264: true,
+        hevc: true,
+        av1: true,
+    };
+    for (mapping, accepted) in [
+        ("96 H264/90000", Some("H264")),
+        ("96  H264/90000", Some("H264")),
+        ("96 H264/90000 ", Some("H264")),
+        ("96   h265/90000/1  ", Some("H265")),
+        ("96 AV1/90000", Some("AV1")),
+        ("96 H264 /90000", None),
+        ("96 H264", None),
+        ("096 H264/90000", None),
+        ("96\tH264/90000 H265/90000", None),
+    ] {
+        let offer =
+            format!("v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=rtpmap:{mapping}\r\n");
+        let offer = gst_sdp::SDPMessage::parse_buffer(offer.as_bytes())
+            .unwrap()
+            .as_text()
+            .unwrap();
+        let Ok(kept) = crate::advertised_codecs::restrict_offer(&offer, all) else {
+            assert_eq!(accepted, None, "{mapping:?} was refused");
+            continue;
+        };
+        let read = gst_sdp::SDPMessage::parse_buffer(kept.sdp.as_bytes())
+            .unwrap()
+            .media(0)
+            .and_then(|media| media.caps_from_media(96))
+            .and_then(|caps| caps.structure(0)?.get::<String>("encoding-name").ok())
+            .map(|name| name.to_ascii_uppercase());
+        assert_eq!(read.as_deref(), accepted, "{mapping:?}");
+    }
+}
+
+/// A section the host turned off, naming a codec this client did not offer, neither refuses the
+/// offer nor puts that codec in the answer.
+#[test]
+fn an_offer_with_a_disabled_section_is_answered_for_the_live_one() {
+    skip_without_element!(
+        "an_offer_with_a_disabled_section_is_answered_for_the_live_one",
+        "webrtcbin",
+    );
+    let offer = negotiable_offer(&format!(
+        "{}m=video 0 UDP/TLS/RTP/SAVPF 98\r\nc=IN IP4 192.0.2.1\r\na=mid:2\r\na=inactive\r\n\
+         a=rtpmap:98 H265/90000\r\n",
+        video_offer(&["H264"])
+    ));
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let run = runtime.block_on(play_video_offers(
+        offered_only("H264"),
+        std::slice::from_ref(&offer),
+    ));
+    assert_eq!(run.refusal(), None, "{:?}", run.events);
+    assert_eq!(run.answers.len(), 1, "{:?}", run.ended);
+    assert!(run.answers[0].contains("H264/90000"), "{}", run.answers[0]);
+    assert!(!run.answers[0].contains("H265"), "{}", run.answers[0]);
+}
+
+/// Audio is held to Opus and never ends the session: a refused audio offer is reported, the
+/// video peer is still answered, and the next audio offer is taken up at once.
+#[test]
+fn a_refused_audio_offer_leaves_the_session_and_the_next_offer_is_answered() {
+    skip_without_element!(
+        "a_refused_audio_offer_leaves_the_session_and_the_next_offer_is_answered",
+        "webrtcbin",
+    );
+    let audio = |payload: u32, mapping: &str| {
+        let sdp = negotiable_offer(&format!(
+            "v=0\r\no=- 0 0 IN IP4 192.0.2.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\n\
+             m=audio 9 UDP/TLS/RTP/SAVPF {payload}\r\nc=IN IP4 192.0.2.1\r\na=mid:0\r\n\
+             a=sendonly\r\na=rtcp-mux\r\na=rtpmap:{payload} {mapping}\r\n"
+        ));
+        (PeerConnectionId::Audio, sdp)
+    };
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let run = runtime.block_on(play_offers(
+        offered_only("H264"),
+        &[
+            audio(0, "PCMU/8000"),
+            audio(111, "OPUS/48000/2"),
+            (
+                PeerConnectionId::Video,
+                negotiable_offer(&video_offer(&["H264"])),
+            ),
+        ],
+    ));
+    assert_eq!(failed_audio_offers(&run.events), 1, "{:?}", run.events);
+    assert_eq!(run.answers.len(), 2, "the Opus offer and the video offer");
+    assert!(run.answers[0].contains("OPUS/48000"), "{}", run.answers[0]);
+    assert!(!run.answers[0].contains("PCMU"), "{}", run.answers[0]);
+    assert_eq!(video_encodings(&run.answers[1]), ["H264", "RTX"]);
+    assert_eq!(run.refusal(), None);
+    assert!(run.ended.is_ok(), "{:?}", run.ended);
+}
+
+/// The candidate hands the engine the session's own set: an offer naming all three codecs is
+/// answered with exactly the one the attach carried, whichever it is.
+#[test]
+fn the_engine_is_given_the_sessions_codecs() {
+    skip_without_element!("the_engine_is_given_the_sessions_codecs", "webrtcbin");
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let offer = negotiable_offer(&video_offer(&OFFERED_CODECS));
+    for codec in OFFERED_CODECS {
+        let answer = runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let mut candidate = candidate_offering(port, offered_only(codec));
+            let (stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .expect("the engine connects")
+                .unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let frame = SignalingFrame::Offer {
+                sdp: offer.clone(),
+                pc: Some(PeerConnectionId::Video),
+            };
+            socket
+                .send(Message::Text(serde_json::to_string(&frame).unwrap()))
+                .await
+                .unwrap();
+            let answer = tokio::time::timeout(OFFER_OUTCOME_DEADLINE, async {
+                while let Some(Ok(message)) = socket.next().await {
+                    let Message::Text(text) = message else {
+                        continue;
+                    };
+                    if let Ok(SignalingFrame::Answer { sdp, .. }) = serde_json::from_str(&text) {
+                        return Some(sdp);
+                    }
+                }
+                None
+            })
+            .await
+            .ok()
+            .flatten();
+            candidate.execute(CandidateCommand::Stop).unwrap();
+            answer
+        });
+        let answer = answer.unwrap_or_else(|| panic!("{codec}: the offer was not answered"));
+        assert_eq!(video_encodings(&answer), [codec, "RTX"], "{codec}");
+    }
 }

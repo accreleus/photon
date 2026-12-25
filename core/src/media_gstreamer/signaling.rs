@@ -347,6 +347,12 @@ fn configure_receive_extensions(webrtc: &gst::Element, offer: &gst_sdp::SDPMessa
     }
 }
 
+/// Read an offer as the media stack does.
+fn parse_offer(peer: PeerConnectionId, sdp: &str) -> anyhow::Result<gst_sdp::SDPMessage> {
+    gst_sdp::SDPMessage::parse_buffer(sdp.as_bytes())
+        .map_err(|_| anyhow::anyhow!("invalid {} SDP offer", peer.as_str()))
+}
+
 impl OfferApplier {
     /// Where the microphone branch gets its capture source: the platform's, or under a test probe
     /// that asks for it, a test tone.
@@ -374,30 +380,34 @@ impl OfferApplier {
         }
     }
 
+    /// End this exchange before it starts: the offer goes unanswered, the refusal is the peer's
+    /// failure, and the claim is released, since no exchange will complete to release it.
+    fn refuse(
+        &self,
+        refused: &crate::advertised_codecs::OfferRefused,
+        epoch: u64,
+    ) -> anyhow::Result<()> {
+        crate::log_line!(
+            "photon-gstreamer: {} offer refused (epoch {epoch}): {refused}",
+            self.peer.as_str()
+        );
+        let _ = self
+            .fatal_tx
+            .send(FatalReason::OfferRefused(refused.to_string()));
+        self.finish();
+        Ok(())
+    }
+
     /// Start one offer/answer exchange. The caller has already claimed `offer_in_flight`.
     pub(super) fn apply(&self, sdp: &str, epoch: u64) -> anyhow::Result<()> {
-        let mut parsed = gst_sdp::SDPMessage::parse_buffer(sdp.as_bytes())
-            .map_err(|_| anyhow::anyhow!("invalid {} SDP offer", self.peer.as_str()))?;
         // Before the peer connection sees the offer, and so for the first offer and every later
         // one alike: it is cut down to the codecs this client offered to decode, so the answer
         // names no other and no payload type of another codec is ever mapped. An offer that
-        // names none of them is not applied at all. The text examined is the parsed offer's own,
-        // so it is the offer the peer connection would act on.
-        let offered = parsed.as_text()?;
+        // names none of them is not applied at all.
+        let offered = parse_offer(self.peer, sdp)?.as_text()?;
         let restricted = match crate::advertised_codecs::restrict_offer(&offered, self.advertised) {
             Ok(restricted) => restricted,
-            Err(refused) => {
-                crate::log_line!(
-                    "photon-gstreamer: {} offer refused (epoch {epoch}): {refused}",
-                    self.peer.as_str()
-                );
-                let _ = self
-                    .fatal_tx
-                    .send(FatalReason::OfferRefused(refused.to_string()));
-                // No exchange started, so nothing will release the claim on its completion.
-                self.finish();
-                return Ok(());
-            }
+            Err(refused) => return self.refuse(&refused, epoch),
         };
         if !restricted.withheld.is_empty() {
             crate::log_line!(
@@ -406,9 +416,16 @@ impl OfferApplier {
                 restricted.withheld.join(", ")
             );
         }
-        if let std::borrow::Cow::Owned(kept) = &restricted.sdp {
-            parsed = gst_sdp::SDPMessage::parse_buffer(kept.as_bytes())
-                .map_err(|_| anyhow::anyhow!("invalid {} SDP offer", self.peer.as_str()))?;
+        // The engine reads the text that was checked: from here on it is the offer. It must also
+        // read back as written, so that what the peer connection holds is what was checked.
+        let sdp = restricted.sdp.as_ref();
+        let parsed = parse_offer(self.peer, sdp)?;
+        if parsed.as_text()? != sdp {
+            let media = self.peer.as_str();
+            return self.refuse(
+                &crate::advertised_codecs::OfferRefused::unreadable(media),
+                epoch,
+            );
         }
         if self.peer == PeerConnectionId::Video {
             let negotiated = abs_capture_time_ext_id(sdp).unwrap_or(ABS_CAPTURE_TIME_EXT_ABSENT);

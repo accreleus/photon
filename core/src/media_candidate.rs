@@ -802,7 +802,8 @@ pub enum FailureKind {
         /// The codec as negotiated, e.g. `av1` — named so a shell can say which one.
         codec: String,
     },
-    /// The host's offer named no codec this client offered to decode, so it was not answered.
+    /// The host's offer named no codec this client offered to decode, or could not be read back
+    /// as written, so it was not answered.
     OfferRefused,
 }
 
