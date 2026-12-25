@@ -7,8 +7,8 @@ gate.
 
 ## Allowlist
 
-The reviewed allowlist is currently empty (`.cargo/audit.toml` has `ignore = []`). A future
-exception must be narrow and temporary. The PR adding it must record all of the following in this
+The allowlist is `ignore` in `.cargo/audit.toml`; its entries are under "Current exceptions" below.
+An exception must be narrow and temporary. The PR adding it must record all of the following in this
 document:
 
 - advisory ID and affected package/version;
@@ -18,9 +18,29 @@ document:
 - compensating controls;
 - expiry date or a concrete removal condition.
 
-An exception does not suppress the OSV result. If the scanners disagree, treat the finding as
-unresolved until the dependency is fixed or the discrepancy is documented here with equivalent
-review evidence.
+An exception in `.cargo/audit.toml` does not suppress the OSV result: OSV Scanner needs its own entry
+in `osv-scanner.toml`, for the same advisory and covered by the same record here. If the scanners
+disagree, treat the finding as unresolved until the dependency is fixed or the discrepancy is
+documented here with equivalent review evidence.
+
+### Current exceptions
+
+Recorded 2026-12-25 for #217, approved by the merge of the PR that adds them. Owner of all six: the
+repository owner; #220 tracks their removal. Each is an "unmaintained" notice: no vulnerability is
+reported, and the advisory covers every version, so no upgrade within the crate clears it.
+
+| Advisory | Crate | Why it stays for now | Built and reachable in | Removal condition |
+|---|---|---|---|---|
+| RUSTSEC-2026-0543 | `chrono` 0.4.45 | core's generated API models type every timestamp with it, and `shells/photon` and gpui-toolkit depend on it: replacing it needs code changes | macOS, Linux and `/play`: parses server timestamps | none of the three resolves `chrono` |
+| RUSTSEC-2026-0192 | `ttf-parser` 0.25.1 | gpui-toolkit uses it directly and through `fontdue`: needs a toolkit change | linked into macOS, Linux and `/play` | the pinned toolkit no longer resolves it |
+| RUSTSEC-2024-0436 | `paste` 1.0.15 | a proc macro of `metal` 0.33, which `shells/photon` and gpui-toolkit use | macOS build only; it runs at compile time and is not in the binary | a `metal` release without it |
+| RUSTSEC-2026-0370 | `zvariant` 5.15.1 | part of `zbus` 5; merged into `zbus` 6, which `ashpd`, `accesskit_unix` and the toolkit's `oo7` fork must adopt first | Linux only: D-Bus messages on the local session bus | the Linux build resolves `zbus` 6 |
+| RUSTSEC-2026-0371 | `zbus_names` 4.3.5 | as `zvariant` | as `zvariant` | as `zvariant` |
+| RUSTSEC-2026-0372 | `zvariant_derive` 5.15.1 | as `zvariant` | Linux build only; a proc macro | as `zvariant` |
+
+- **Compensating control:** a vulnerability found in one of these crates gets its own advisory ID,
+  which the exception does not cover, so it still fails the gate.
+- **OSV:** OSV Scanner reports the same six; `osv-scanner.toml` carries the matching entries.
 
 ## Baseline established by P10-04
 
@@ -28,7 +48,7 @@ review evidence.
 - `quinn-proto` was upgraded from 0.11.14 to 0.11.15, addressing RUSTSEC-2026-0185.
 - `cxx` and its companion crates were upgraded from 1.0.194 to 1.0.197, addressing the
   RUSTSEC-2026-0202 unsoundness warning.
-- `cargo audit` passes with no allowlisted advisories.
+- `cargo audit` passed with no allowlisted advisories.
 
 ## Known blind spots (documented, not fixed by this policy)
 
