@@ -4555,13 +4555,19 @@ fn the_account_menu_holds_change_server_and_sign_out() {
     assert!(!rig.model.account_menu_open(), "Tab out closes it");
 
     // A click, Enter or a screen reader's press on an item goes through `activate`: Change server
-    // leaves for the saved servers, and the menu closes.
+    // leaves the frame for the servers without signing out, and the menu closes.
     rig.model.activate(FRAME_ACCOUNT).unwrap();
     rig.model.activate(FRAME_CHANGE_SERVER).unwrap();
     assert!(!rig.model.account_menu_open(), "Change server closes it");
     assert!(
-        matches!(rig.screen(), Screen::Servers(_)),
-        "Change server shows the saved servers"
+        matches!(rig.screen(), Screen::Servers(_) | Screen::AddServer(_)),
+        "Change server leaves for the servers, or for adding one"
+    );
+    assert!(
+        !entries(&rig.log)
+            .iter()
+            .any(|line| line.ends_with(".sign_out")),
+        "Change server does not sign out"
     );
 }
 

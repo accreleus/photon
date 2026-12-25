@@ -940,12 +940,7 @@ pub fn action_glyph<T: Target>(
 /// Draw registry action `id` as a strip/account-menu item (e.g. `account.sign_out` in the account
 /// menu). Colour, hover fill, words, the press and action recording are owned by the kit; the
 /// caller gets an opaque [`ActionButton`].
-pub fn action_menu_item<T: Target>(
-    id: ActionId,
-    target: T,
-    ui: &Ui,
-    cx: &mut App,
-) -> ActionButton {
+pub fn action_menu_item<T: Target>(id: ActionId, target: T, ui: &Ui, cx: &mut App) -> ActionButton {
     assert_eq!(
         id.spec().target(),
         T::KIND,
