@@ -160,6 +160,15 @@ fn an_unknown_signaling_message_type_mid_session_does_not_end_the_engine() {
 }
 
 fn lifecycle_candidate(port: u16) -> GstreamerCandidate {
+    candidate_offering(port, Default::default())
+}
+
+/// A candidate attached to the signaling server on `port`, for a session that offered
+/// `advertised_codecs`.
+fn candidate_offering(
+    port: u16,
+    advertised_codecs: crate::advertised_codecs::AdvertisedCodecs,
+) -> GstreamerCandidate {
     let mut candidate = GstreamerCandidate::new();
     candidate
         .configure(CandidateRuntime {
@@ -198,7 +207,7 @@ fn lifecycle_candidate(port: u16) -> GstreamerCandidate {
             },
             reattach: false,
             webtransport: None,
-            advertised_codecs: Default::default(),
+            advertised_codecs,
         }))
         .unwrap();
     candidate
