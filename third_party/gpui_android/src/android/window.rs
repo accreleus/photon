@@ -235,6 +235,7 @@ pub type RequestFrameCallback = Box<dyn FnMut() + Send + 'static>;
 
 /// Called when a touch event arrives.
 pub type TouchCallback = Box<dyn FnMut(TouchPoint) + Send + 'static>;
+pub type MouseCallback = Box<dyn FnMut(super::AndroidMouseEvent) + Send + 'static>;
 
 const ANDROID_MAX_TOUCHES: usize = 8;
 const ANDROID_PINCH_MIN_DISTANCE: f32 = 1.0;
@@ -465,6 +466,7 @@ struct WindowState {
     // ── callbacks ─────────────────────────────────────────────────────────
     request_frame_callback: Option<RequestFrameCallback>,
     touch_callback: Option<TouchCallback>,
+    mouse_callback: Option<MouseCallback>,
     key_callback: Option<KeyCallback>,
     resize_callback: Option<ResizeCallback>,
     close_callback: Option<CloseCallback>,
@@ -597,6 +599,7 @@ impl AndroidWindow {
             transparent,
             request_frame_callback: None,
             touch_callback: None,
+            mouse_callback: None,
             key_callback: None,
             resize_callback: None,
             close_callback: None,
@@ -636,6 +639,7 @@ impl AndroidWindow {
             transparent: false,
             request_frame_callback: None,
             touch_callback: None,
+            mouse_callback: None,
             key_callback: None,
             resize_callback: None,
             close_callback: None,
@@ -1100,6 +1104,19 @@ impl AndroidWindow {
         }
     }
 
+    /// Deliver one step of a mouse to the registered mouse callback, taken out
+    /// of the lock while it runs, as `handle_touch` does.
+    pub fn handle_mouse(&self, event: super::AndroidMouseEvent) {
+        let cb = self.state.lock().mouse_callback.take();
+        if let Some(mut cb) = cb {
+            cb(event);
+            let mut state = self.state.lock();
+            if state.mouse_callback.is_none() {
+                state.mouse_callback = Some(cb);
+            }
+        }
+    }
+
     /// Deliver a key event to the registered key callback.
     pub fn handle_key_event(&self, event: AndroidKeyEvent) {
         let cb = {
@@ -1315,6 +1332,14 @@ impl AndroidWindow {
         F: FnMut(TouchPoint) + Send + 'static,
     {
         self.state.lock().touch_callback = Some(Box::new(cb));
+    }
+
+    /// Register a callback invoked for each step of a mouse.
+    pub fn on_mouse<F>(&self, cb: F)
+    where
+        F: FnMut(super::AndroidMouseEvent) + Send + 'static,
+    {
+        self.state.lock().mouse_callback = Some(Box::new(cb));
     }
 
     /// Register a callback invoked for each key event.
@@ -2389,6 +2414,17 @@ impl PlatformWindow for AndroidPlatformWindow {
             });
         }
 
+        // ── Mouse → PlatformInput ────────────────────────────────────────
+        {
+            let cb = Arc::clone(&input_cb);
+            let scale_factor = self.window.scale_factor();
+            self.window.on_mouse(move |event| {
+                if let Some(input) = mouse_input(event, scale_factor) {
+                    let _ = cb.lock()(input);
+                }
+            });
+        }
+
         // ── Key events → PlatformInput ───────────────────────────────────
         {
             let cb = Arc::clone(&input_cb);
@@ -2692,6 +2728,66 @@ impl PlatformWindow for AndroidPlatformWindow {
             self.window.state.lock().last_ime_bounds = Some(ime_bounds);
         }
     }
+}
+
+/// Lines GPUI scrolls for one notch of a wheel, as its other platforms do.
+const LINES_PER_NOTCH: f32 = 3.0;
+
+/// One step of a mouse as GPUI's event. `None` for what GPUI has none for: relative motion, and
+/// the side buttons, which Android also sends as the Back and Forward keys.
+fn mouse_input(event: super::AndroidMouseEvent, scale_factor: f32) -> Option<gpui::PlatformInput> {
+    use crate::raw_input::MouseStep;
+    let (x, y) = event.position;
+    let position = gpui::point(gpui::px(x / scale_factor), gpui::px(y / scale_factor));
+    let modifiers = super::keyboard::android_meta_to_modifiers(event.meta_state);
+    let gpui_button = |button: u32| match button {
+        1 => Some(gpui::MouseButton::Left),
+        2 => Some(gpui::MouseButton::Right),
+        4 => Some(gpui::MouseButton::Middle),
+        _ => None,
+    };
+    Some(match event.step {
+        MouseStep::MovedTo { .. } => gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+            position,
+            pressed_button: [1, 2, 4]
+                .into_iter()
+                .find(|button| event.buttons & button != 0)
+                .and_then(gpui_button),
+            modifiers,
+        }),
+        MouseStep::Button { button, pressed } => {
+            let button = gpui_button(button)?;
+            if pressed {
+                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                    button,
+                    position,
+                    modifiers,
+                    click_count: 1,
+                    first_mouse: false,
+                })
+            } else {
+                gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                    button,
+                    position,
+                    modifiers,
+                    click_count: 1,
+                })
+            }
+        }
+        // GPUI's deltas move the content: up and left are positive.
+        MouseStep::Scrolled { right, up } => {
+            gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+                position,
+                delta: gpui::ScrollDelta::Lines(gpui::point(
+                    -right * LINES_PER_NOTCH,
+                    up * LINES_PER_NOTCH,
+                )),
+                modifiers,
+                touch_phase: gpui::TouchPhase::Moved,
+            })
+        }
+        MouseStep::MovedBy { .. } => return None,
+    })
 }
 
 fn update_cursor_anchor_info(

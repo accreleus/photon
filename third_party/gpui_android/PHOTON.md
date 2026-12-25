@@ -119,8 +119,31 @@ written against the pinned `gpui`, not taken from a later toolkit commit.
 20. **`jni_crate`** (`src/android/jni.rs`): the `jni` crate is re-exported, for a host's own calls
    through `with_env`.
 
-Not changed, and known: every motion event is a touch and every key is consumed, the volume keys
-included (ADR-0008, A2); the safe area comes from the activity's content rectangle, which needs
+### Input (A2)
+
+21. **Motion events go by their source** (`src/raw_input.rs`, `motion_route`;
+   `src/android/jni.rs`, `process_input_events`, `dispatch_motion_beside_touch`). Every motion event
+   was a touch: a controller's stick, centred at 0,0, tapped the window's corner. Only fingers and
+   styluses are touches now. A mouse has its own path: its cursor, three buttons and wheel reach
+   GPUI as mouse events (`AndroidWindow::{handle_mouse, on_mouse}`), where a click used to be a tap
+   and the wheel and hover were dropped.
+22. **Keys are handled only when somebody took them** (`is_system_key`, `gpui_takes_key`). Every key
+   was reported handled, so the volume keys did nothing. The system's keys go back to Android at
+   once; so does any key GPUI has no name or character for. Back is still Escape.
+23. **Raw input for a host** (`raw_input::{set_consumer, offer, RawInput}`): controllers' axes, every
+   key, a mouse's steps and the input devices themselves are offered to the host before GPUI, and
+   what it takes goes no further. With no consumer, a controller's keys and sticks are unhandled and
+   Android makes arrow keys of them, as it does for any app that ignores them.
+24. **What the native queue does not say** (`GpuiActivity.java`: `followInputDevices`,
+   `describeInputDevice`, `gpuiSetPointerCapture`, `onPointerCaptureChanged`;
+   `jni::set_pointer_capture`): the input devices with their descriptors and ranges, through an
+   `InputManager.InputDeviceListener`, and the pointer capture, asked for from Rust and answered.
+25. **A cancelled lift is a cancel** (`event_stages::lifted_or_cancelled`): from Android 13 one
+   finger of several can be withdrawn (a palm) with `FLAG_CANCELED` on its lift, which tapped what
+   it rested on.
+
+Not changed, and known: a captured touchpad moves the pointer with one finger and does nothing with
+two; a mouse's click is always a single click to GPUI; the safe area comes from the activity's content rectangle, which needs
 Android 15's edge-to-edge opt-out; Android 15 ships its system font as one variable file, of
 which only the regular weight is drawn, so semibold body text looks regular; the system's emoji font
 (COLR v1) is not drawn; `InputMethodManager.updateSelection` is not called;
@@ -129,11 +152,11 @@ own layout, so a German one types as an American one does (A2).
 
 ## Checking it
 
-It is compiled by `scripts/build/photon-build.sh android`. `src/event_stages.rs` and
-`src/text_input.rs` stand alone and their tests run anywhere:
+It is compiled by `scripts/build/photon-build.sh android`. `src/event_stages.rs`,
+`src/raw_input.rs` and `src/text_input.rs` stand alone and their tests run anywhere:
 
 ```sh
-for f in event_stages text_input; do
+for f in event_stages raw_input text_input; do
     rustc --edition 2024 --test third_party/gpui_android/src/$f.rs -o /tmp/t && /tmp/t
 done
 ```
@@ -143,7 +166,7 @@ on an emulator, ten of them ignored (item 13).
 
 ## Upstream
 
-Items 2 to 20 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
+Items 2 to 25 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
 pushed there. The patch is the diff of this directory against `crates/gpui-android` at eb292cf,
 minus the manifest (item 1).
 

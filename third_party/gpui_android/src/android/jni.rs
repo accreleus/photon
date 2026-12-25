@@ -493,6 +493,96 @@ fn finite_pressure(value: f32) -> Option<f32> {
     value.is_finite().then(|| value.clamp(0.0, 1.0))
 }
 
+fn input_status(handled: bool) -> android_activity::InputStatus {
+    if handled {
+        android_activity::InputStatus::Handled
+    } else {
+        android_activity::InputStatus::Unhandled
+    }
+}
+
+thread_local! {
+    /// The mouse, followed from event to event on the main thread.
+    static MOUSE: std::cell::RefCell<crate::raw_input::Mouse> = std::cell::RefCell::default();
+}
+
+/// Dispatch a motion event that is not a touch: a controller's to the host's
+/// consumer, a mouse's to it and what it leaves to GPUI.
+fn dispatch_motion_beside_touch(
+    win: &super::AndroidWindow,
+    event: &android_activity::input::MotionEvent<'_>,
+    route: crate::raw_input::MotionRoute,
+) -> android_activity::InputStatus {
+    use crate::raw_input::{MotionRoute, MouseAction, MouseSample, PAD_AXES, RawInput, offer};
+    use android_activity::input::{Axis, MotionAction};
+
+    if event.pointer_count() == 0 {
+        return android_activity::InputStatus::Unhandled;
+    }
+    let pointer = event.pointer_at_index(0);
+    let action = event.action();
+    // How far a captured device moved: every batched sample is a move of its own.
+    let moved = |x: Axis, y: Axis| {
+        pointer.history().fold(
+            (pointer.axis_value(x), pointer.axis_value(y)),
+            |(dx, dy), sample| (dx + sample.axis_value(x), dy + sample.axis_value(y)),
+        )
+    };
+    let (relative, (x, y)) = match route {
+        MotionRoute::Pad => {
+            // The newest sample alone: a stick is where it is now.
+            let axes = PAD_AXES.map(|axis| (axis, pointer.axis_value(Axis::from(axis as u32))));
+            return input_status(offer(RawInput::PadMotion {
+                device: event.device_id(),
+                axes,
+            }));
+        }
+        MotionRoute::Mouse => (false, (pointer.x(), pointer.y())),
+        MotionRoute::MouseRelative => (true, moved(Axis::X, Axis::Y)),
+        // Its X and Y are places on the pad. With two fingers down it is not
+        // moving the pointer.
+        MotionRoute::Touchpad if event.pointer_count() == 1 => {
+            (true, moved(Axis::RelativeX, Axis::RelativeY))
+        }
+        MotionRoute::Touchpad => (true, (0.0, 0.0)),
+        MotionRoute::Touch | MotionRoute::Unhandled => {
+            return android_activity::InputStatus::Unhandled;
+        }
+    };
+    let sample = MouseSample {
+        action: match action {
+            MotionAction::Cancel => MouseAction::Cancel,
+            MotionAction::Scroll => MouseAction::Scroll,
+            MotionAction::ButtonPress | MotionAction::ButtonRelease => MouseAction::Button,
+            _ => MouseAction::Motion,
+        },
+        relative,
+        x,
+        y,
+        buttons: event.button_state().0,
+        scroll: (
+            pointer.axis_value(Axis::Hscroll),
+            pointer.axis_value(Axis::Vscroll),
+        ),
+    };
+    let (steps, position, buttons) = MOUSE.with(|mouse| {
+        let mut mouse = mouse.borrow_mut();
+        let steps = mouse.steps(sample);
+        (steps, mouse.position(), mouse.buttons())
+    });
+    for step in steps {
+        if !offer(RawInput::Mouse(step)) {
+            win.handle_mouse(super::AndroidMouseEvent {
+                step,
+                position,
+                buttons,
+                meta_state: event.meta_state().0 as i32,
+            });
+        }
+    }
+    android_activity::InputStatus::Handled
+}
+
 /// Process input events from the `AndroidApp` and dispatch them to the window.
 fn process_input_events(app: &AndroidApp) {
     let platform = match PLATFORM.get() {
@@ -511,6 +601,10 @@ fn process_input_events(app: &AndroidApp) {
         }
     };
 
+    // Devices and the pointer capture, reported on the UI thread, before the
+    // events they are about.
+    crate::raw_input::offer_reported();
+
     match app.input_events_iter() {
         Ok(mut iter) => {
             loop {
@@ -519,6 +613,13 @@ fn process_input_events(app: &AndroidApp) {
 
                     match event {
                         InputEvent::MotionEvent(motion_event) => {
+                            // Only a finger or a stylus is a touch.
+                            let route =
+                                crate::raw_input::motion_route(motion_event.source().into());
+                            if route != crate::raw_input::MotionRoute::Touch {
+                                return dispatch_motion_beside_touch(&win, motion_event, route);
+                            }
+
                             let action = motion_event.action();
                             let pointer_count = motion_event.pointer_count();
 
@@ -584,6 +685,10 @@ fn process_input_events(app: &AndroidApp) {
                                 else {
                                     continue;
                                 };
+                                let touch_action = crate::event_stages::lifted_or_cancelled(
+                                    touch_action,
+                                    motion_event.flags().0,
+                                );
                                 let pointer = motion_event.pointer_at_index(i);
 
                                 let history = pointer
@@ -644,6 +749,22 @@ fn process_input_events(app: &AndroidApp) {
                             let key_code: u32 = key_event.key_code().into();
                             let meta_state: u32 = key_event.meta_state().0;
 
+                            // The system's own keys first, then a game's: only
+                            // what neither takes is GPUI's.
+                            if crate::raw_input::is_system_key(key_code as i32) {
+                                return android_activity::InputStatus::Unhandled;
+                            }
+                            if crate::raw_input::offer(crate::raw_input::RawInput::Key {
+                                device: key_event.device_id(),
+                                source: key_event.source().into(),
+                                code: key_code as i32,
+                                pressed: direction == KeyDirection::Press,
+                                repeat: key_event.repeat_count() > 0,
+                                meta: meta_state as i32,
+                            }) {
+                                return android_activity::InputStatus::Handled;
+                            }
+
                             let unicode_char = unicode_char_for_key_event(
                                 key_code as i32,
                                 action,
@@ -660,7 +781,11 @@ fn process_input_events(app: &AndroidApp) {
                             };
 
                             win.handle_key_event(key_event);
-                            android_activity::InputStatus::Handled
+                            input_status(crate::raw_input::gpui_takes_key(
+                                key_code as i32,
+                                super::keyboard::android_keycode_to_key(key_code as i32).is_some(),
+                                unicode_char,
+                            ))
                         }
                         _ => android_activity::InputStatus::Unhandled,
                     }
@@ -1593,6 +1718,25 @@ pub(crate) fn restart_text_input() {
     }
 }
 
+/// Ask for the pointer capture (a mouse then moves without its cursor), or
+/// give it up. The answer comes as `raw_input::RawInput::PointerCapture`.
+pub fn set_pointer_capture(on: bool) {
+    let result = with_env(|env| {
+        let activity = activity(env)?;
+        env.call_method(
+            &activity,
+            jni::jni_str!("gpuiSetPointerCapture"),
+            jni::jni_sig!("(Z)V"),
+            &[JValue::Bool(on)],
+        )
+        .e()?;
+        Ok(())
+    });
+    if let Err(error) = result {
+        log::warn!("gpuiSetPointerCapture failed: {error}");
+    }
+}
+
 pub fn notify_accessibility_changed() {
     let result = with_env(|env| {
         let activity = activity(env)?;
@@ -2015,6 +2159,96 @@ unsafe fn answer(
         Some(text) => unsafe { returned_string(env, &text) },
         None => std::ptr::null_mut(),
     }
+}
+
+/// Keep what the UI thread reported for the main thread, and wake it.
+fn report_raw_input(input: crate::raw_input::RawInput) {
+    crate::raw_input::report(input);
+    if let Some(platform) = PLATFORM.get() {
+        platform
+            .foreground_executor()
+            .dispatch_on_main_thread(|| {});
+    }
+}
+
+/// An input device, controller or not, appeared or changed: `getId()`,
+/// `getDescriptor()`, `getSources()`, `getKeyboardType()`, whether it has a
+/// gamepad's A, its joystick axes, and minimum, maximum and flat for each.
+///
+/// The activity describes the devices already there from `onCreate()`, when
+/// the native thread may not have stored the `AndroidApp` yet, so this uses
+/// the caller's own environment, not [`with_env`].
+///
+/// # Safety
+/// Must only be called from the JVM on a valid JNI thread, with a `String`, an
+/// `int[]` and a `float[]`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeInputDevice(
+    env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    id: i32,
+    descriptor: *mut std::ffi::c_void,
+    sources: i32,
+    keyboard_type: i32,
+    face_buttons: u8,
+    axes: *mut std::ffi::c_void,
+    ranges: *mut std::ffi::c_void,
+) {
+    if env.is_null() || descriptor.is_null() || axes.is_null() || ranges.is_null() {
+        return;
+    }
+    // SAFETY: the JVM's environment for this call and this thread.
+    let mut env = unsafe { jni::EnvUnowned::from_raw(env as *mut jni::sys::JNIEnv) };
+    let _ = env.with_env(|env| -> Result<(), jni::errors::Error> {
+        // SAFETY: the types the Java declaration gives them, for this call.
+        let (descriptor, axes, ranges) = unsafe {
+            (
+                JObject::from_raw(env, descriptor as jni::sys::jobject),
+                jni::objects::JIntArray::from_raw(env, axes as jni::sys::jintArray),
+                jni::objects::JFloatArray::from_raw(env, ranges as jni::sys::jfloatArray),
+            )
+        };
+        let descriptor = get_string(env, &descriptor);
+        let mut names = vec![0i32; axes.len(env)?];
+        axes.get_region(env, 0, &mut names)?;
+        let mut limits = vec![0f32; ranges.len(env)?];
+        ranges.get_region(env, 0, &mut limits)?;
+        report_raw_input(crate::raw_input::RawInput::Device(
+            crate::raw_input::InputDevice {
+                id,
+                descriptor,
+                sources: sources as u32,
+                keyboard_type,
+                face_buttons: face_buttons != 0,
+                axes: names
+                    .into_iter()
+                    .zip(limits.chunks_exact(3))
+                    .map(|(axis, range)| (axis, range[0], range[1], range[2]))
+                    .collect(),
+            },
+        ));
+        Ok(())
+    });
+}
+
+/// The input device `id` is gone.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeInputDeviceGone(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    id: i32,
+) {
+    report_raw_input(crate::raw_input::RawInput::DeviceGone(id));
+}
+
+/// The window got the pointer capture, or lost it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativePointerCapture(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    held: u8,
+) {
+    report_raw_input(crate::raw_input::RawInput::PointerCapture(held != 0));
 }
 
 /// The accessibility tree as JSON.
