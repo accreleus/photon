@@ -103,10 +103,12 @@ impl LaunchRequest {
     }
 }
 
-/// The request the launcher file at `path` holds. It is opened without following a symlink at
-/// `path` and without waiting on a named pipe.
+/// The request the launcher file at `path` holds, opened without waiting on a named pipe. A link
+/// to one is read too: the person or their frontend named this file, nothing is written, and only
+/// the open file decides ([`request_in`]). An export is stricter about its folder
+/// (`platform::fs::Folder`), since it writes there.
 pub fn read_launcher_file(path: &Path) -> Result<LaunchRequest, LinkError> {
-    crate::platform::fs::open_list(path)
+    crate::platform::fs::open_named(path)
         .ok()
         .and_then(request_in)
         .ok_or(LinkError::NotALaunchLink)
