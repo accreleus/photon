@@ -172,6 +172,34 @@ on Android 15 and then on Android 9.
 | The app itself, `launch` and `library` seeds (walk 13 and 14) | no loader or HUD left on the picture; the ordinary screens as before, though every window now has alpha |
 | Start on Android 9 (API 28), where the walk is run a second time | the library loads |
 
+### Leaving, coming back and the network
+
+Nothing of it has run on Android; the rules are tested on a host. The steps are in
+[`walk-lifecycle.md`](../../shells/photon/android/tests/walk-lifecycle.md), on Android 15, and the first
+three sections on Android 9 too.
+
+| Step | Expect |
+|---|---|
+| Home or lock for 10 s in a session (walk 1.1, 2.1) | the loader and then the session, one rejoin, nothing ended |
+| The same for 130 s (walk 1.3, 2.2) | the could-not-rejoin card |
+| Home while a launch is on its way (walk 1.5) | the launch is ended |
+| The notification shade, a dialog (walk 2.3 to 2.5) | the session goes on and is drawn; what is held is let go |
+| A minute off screen (walk 1.8) | near no CPU; the display sleeps as usual |
+| Rotation, lost surfaces, the video probe (walk 3.1 to 3.3) | the picture and the text come back |
+| The keyboard over a return (walk 3.4, 3.5) | it comes back with its field; one that was dismissed stays away |
+| The process killed, swiped away, "Don't keep activities" (walk 4) | Continue playing, and no `DELETE` |
+| The control plane cut and back, and the fake's `rejoin_*` scenarios (walk 5.1 to 5.4) | the alert, then the session or the card |
+
+### Test hooks, Back and keys
+
+| Step | Expect |
+|---|---|
+| `photon-build.sh android --fake-quasar`; then the app from Recents after Android ended its process | the fake engine is on; then it is off, and the log says the hook was ignored |
+| `adb shell am start -a android.intent.action.VIEW -d photon://launch/<app-id> --es photon.fake_engine 1`, app stopped | the link works, the hook is ignored |
+| With `--fake-quasar`, open a server on another machine | its capability report names no codec, and the log says that none is claimed to it. Play may still be offered; do not press it |
+| Hold Back from a game's page (`adb shell input keyevent --longpress 4`), in the library and in a session | one page back, the session's menu opened once; the app is never left |
+| Volume keys, and volume or media keys of an on-screen keyboard that has them | the volume changes |
+
 ### The build with NDK r29
 
 | Step | Expect |
@@ -213,7 +241,8 @@ headless display ignores.
 - The capability report: it is sent now that the device key is kept, and must claim only what the
   device decodes (A5). A run with `photon.fake_engine` claims more, one more reason never to use it
   with a real server.
-- Dropping and rejoining the network during a session, and leaving the app during one (A6).
+- Airplane mode, and Wi-Fi to mobile data and back, under a stream; leaving the app during one and coming
+  back, with the server's own session record beside it (`walk-lifecycle.md` 5.6 to 5.9).
 - A large real library, and artwork over a real network.
 
 An emulator reaches a server on the local network; none of this has been tried.

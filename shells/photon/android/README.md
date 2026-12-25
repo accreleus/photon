@@ -168,11 +168,30 @@ only with `fake-engine` and debug assertions. The launch extra is `photon.video_
 
 ## Life cycle
 
-- **Leaving and coming back** keeps the window, the model and the renderer; only the surface goes.
-  What a session should do in the background is not decided here yet (A6).
-- **When the activity is destroyed** the session is ended, storage is drained, and the process exits:
-  gpui-android's handles are set once per process. The manifest lists every configuration change the
-  activity takes in place, so a rotation or a font-size change does not get there.
+The rules are iOS's, through the same shared entry points (`photon::frames::Scene`,
+`AppModel::{window_key_changed, entered_background, entering_foreground}`), and live in
+`../src/platform/android_lifecycle.rs`. They are tested on a host from Android's own events; no Android has
+run them yet ([`tests/walk-lifecycle.md`](tests/walk-lifecycle.md)).
+
+| What Android does | What the app does |
+|---|---|
+| Pause, or the focus goes: a dialog, the notification shade, another app beside it | Input stops, and what is held is let go: pads, keys, the captured mouse, a scroll. The stream and the frames go on |
+| Stop: the home screen, another app, the lock screen | Frames, timers and the display link stop. A session playing stays on the host and its media is dropped; a launch on its way is ended. At most 5 s of work, then the wake hold is given back |
+| Start | Frames and timers again |
+| Resume, with the focus | Input again. A session left running is rejoined within 120 s of leaving, and past that the could-not-rejoin card shows. The keyboard comes back if a field has the focus |
+| The surface goes and comes, or changes size | The renderer is parked and recovered with its glyphs; the video view gets a new surface. It decides nothing about the session |
+| A configuration change the manifest lists (rotation, theme, font size, …) | Taken in place |
+| The activity is destroyed: swiped away, or made again for a change no manifest can list | What the stop began is finished first, so a session left running stays. Storage is drained and the process exits: gpui-android's handles are set once per process |
+| The process is killed, then started | Home offers the live session as Continue playing. Nothing rejoins by itself, as on iOS |
+| Memory is short | Nothing, as on iOS: decoded artwork has a budget of its own, and off screen the surface and the stream are gone |
+
+- **The network.** There is no `ConnectivityManager` callback and no `ACCESS_NETWORK_STATE`. No platform
+  has such a signal, and core has nowhere to take one: it recovers from what it sees fail (the
+  signalling socket, ICE, no media), each with its own retries and limits, and that is the same on every
+  platform. A callback here would need a new input to core, shared by all of them.
+- **Not covered.** Android may cut the network of an app that is off screen within those 5 s, which can
+  lose the `DELETE` of a launch being ended; the server's own limits end it then. Leaving again while a
+  rejoin is still on its way ends the session, on iOS too: the shared model takes it for a launch.
 - **Back** is Escape: it closes what is open or goes back a screen, one step per press, whether or
   not a control has focus. At the first screen, or at Home with nothing to go back to, it leaves the
   app, which stays in Recents and keeps running; at Home with a history it goes to the page before,
