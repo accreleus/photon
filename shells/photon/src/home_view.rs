@@ -150,7 +150,8 @@ pub(super) fn stage_title(
         }
     }
     slot()
-        .child(theme::display_title(name.to_owned()))
+        // As wide as the block and no wider: a long name wraps instead of running off the stage.
+        .child(theme::display_title(name.to_owned()).w_full().min_w_0())
         .into_any_element()
 }
 
@@ -209,7 +210,7 @@ pub(super) fn stage(
             linear_color_stop(color(tokens::STAGE_TOP_SCRIM), 0.0),
             linear_color_stop(theme::clear(tokens::STAGE_TOP_SCRIM), 1.0),
         ));
-    let (left, _) = super::page_inset(ui);
+    let (left, right) = super::page_inset(ui);
     div()
         .id(id)
         .relative()
@@ -227,9 +228,9 @@ pub(super) fn stage(
             div()
                 .absolute()
                 .left(left)
+                .right(right)
                 .bottom(len(tokens::S8))
-                .w(len(tokens::STAGE_BLOCK_W))
-                .max_w_full()
+                .max_w(len(tokens::STAGE_BLOCK_W))
                 .flex()
                 .flex_col()
                 .gap(len(tokens::S3))

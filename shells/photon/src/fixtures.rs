@@ -1697,6 +1697,34 @@ fn base_fixtures() -> Vec<Fixture> {
                 Focused::Element(crate::elements::GAME_OPTIONS_LAUNCH),
             )
         },
+        // A narrow window (a browser's at a phone's width): the page's title and the panel's
+        // columns under each other (#186).
+        Fixture {
+            art: FixtureArt::Loaded,
+            ..fixture(
+                "game-loaded-w420-h860",
+                game_frame(game_of(
+                    fake_items_with_details(),
+                    fake_id(1),
+                    true,
+                    Panel::Closed,
+                )),
+                Focused::Nothing,
+            )
+        },
+        Fixture {
+            art: FixtureArt::Loaded,
+            ..fixture(
+                "options-default-w420-h860",
+                game_frame(game_of(
+                    fake_items_with_details(),
+                    fake_id(1),
+                    true,
+                    Panel::Open,
+                )),
+                Focused::Element(crate::elements::GAME_OPTIONS_LAUNCH),
+            )
+        },
         // Reduce Transparency: the panel's glass is its opaque surface over the stage.
         Fixture {
             art: FixtureArt::Loaded,

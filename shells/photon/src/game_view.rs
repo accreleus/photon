@@ -543,7 +543,42 @@ fn option_row(row: &OptionRow, cycle: &Rc<Vec<String>>, ui: &Ui, cx: &mut App) -
         )
         .w_full(),
     )
+    .relative()
     .w_full()
+    .children(option_reveal(&row.id, ui))
+}
+
+/// Keeps the focused row in the options' view, which scrolls when its rows outgrow it (a narrow
+/// window stacks the columns): the first frame focus is on `id`, the list moves just far enough to
+/// show it. Focus that stays leaves the list to the wheel.
+fn option_reveal(id: &str, ui: &Ui) -> Option<impl IntoElement> {
+    let shown = Rc::clone(&ui.focus.options_shown);
+    if ui.ring.focused.as_deref() != Some(id) || shown.borrow().as_deref() == Some(id) {
+        return None;
+    }
+    let (id, scroll) = (id.to_owned(), ui.focus.options_scroll.clone());
+    let place = gpui::canvas(
+        move |row, window, _| {
+            let view = scroll.bounds();
+            if view.size.height <= px(0.0) {
+                return;
+            }
+            *shown.borrow_mut() = Some(id);
+            let mut offset = scroll.offset();
+            if row.top() < view.top() {
+                offset.y += view.top() - row.top();
+            } else if row.bottom() > view.bottom() {
+                offset.y -= row.bottom() - view.bottom();
+            } else {
+                return;
+            }
+            scroll.set_offset(offset);
+            // A jump, not a motion: the next frame is drawn there (as `view::reveal_hud`).
+            window.on_next_frame(|window, _| window.refresh());
+        },
+        |_, (), _, _| {},
+    );
+    Some(place.absolute().top_0().left_0().size_full())
 }
 
 /// The beam's leading-edge form (§1.1, design language §3.2 Launch-options panel): a stroke of
@@ -560,13 +595,15 @@ fn beam_lead(ui: &Ui) -> gpui::Div {
         .bg(theme::raw(beam.rgba))
 }
 
-/// One column (`.qp-col`): its caption, its rows, the hints under them.
+/// One column (`.qp-col`): its caption, its rows, the hints under them. `stacked`: the full width,
+/// under the column before it.
 #[allow(clippy::too_many_arguments)]
 fn option_column(
     title: &str,
     rows: &[OptionRow],
     hints: &[&String],
     width: Option<f32>,
+    stacked: bool,
     first: bool,
     cycle: &Rc<Vec<String>>,
     ui: &Ui,
@@ -574,7 +611,8 @@ fn option_column(
 ) -> gpui::Div {
     let mut column = div()
         .when_some(width, |column, width| column.flex_none().w(len(width)))
-        .when(width.is_none(), |column| column.flex_1())
+        .when(stacked, |column| column.flex_none().w_full())
+        .when(width.is_none() && !stacked, |column| column.flex_1())
         .min_w_0()
         .flex()
         .flex_col()
@@ -582,7 +620,12 @@ fn option_column(
         .px(len(tokens::S5))
         .py(len(tokens::S4))
         .when(!first, |column| {
-            column.border_l_1().border_color(color(tokens::LINE_2))
+            if stacked {
+                column.border_t_1()
+            } else {
+                column.border_l_1()
+            }
+            .border_color(color(tokens::LINE_2))
         })
         .child(caption(title).pb(len(tokens::S1)));
     for row in rows {
@@ -673,7 +716,15 @@ const OPTIONS_SCRIM: u32 = tokens::DRAWER_SCRIM;
 /// Tab stays inside it, a click on the scrim closes it, and the frame's Escape (Back) and B close
 /// it too.
 pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> {
-    let panel = game.options.as_ref()?;
+    let Some(panel) = game.options.as_ref() else {
+        // The next opening starts at its top.
+        ui.focus.options_shown.take();
+        ui.focus.options_scroll.set_offset(Default::default());
+        return None;
+    };
+    if ui.focus.options_shown.borrow().as_deref() != ui.ring.focused.as_deref() {
+        ui.focus.options_shown.take();
+    }
     let cycle: Rc<Vec<String>> = Rc::new(
         crate::elements::launch_panel_elements(panel)
             .into_iter()
@@ -682,6 +733,9 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
             .collect(),
     );
     let figures = ui.form.monospace_family();
+    // A narrow window (a browser's, a phone's) has no room for three columns beside each other:
+    // the head's figures go under the title, the columns and the foot under each other.
+    let narrow = theme::compact(cx);
     let spec = |label: &str, value: &str| {
         div()
             .flex()
@@ -721,39 +775,51 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
             cx,
         ),
     );
+    let title = div()
+        .flex()
+        .flex_col()
+        .gap(len(tokens::S1))
+        .min_w_0()
+        .child(caption("Launch options"))
+        .child(theme::type_role(theme::TypeRole::SectionTitle, panel.app_name.clone()).truncate());
+    let specs = div()
+        .flex()
+        .child(spec("Resolution", &panel.spec.resolution))
+        .child(spec("Frame rate", &panel.spec.fps))
+        .child(spec("Bitrate", &panel.spec.bitrate))
+        .child(spec("Codec", &panel.spec.codec));
     let head = div()
         .flex_none()
         .flex()
-        .items_end()
-        .gap(len(tokens::S6))
         .px(len(tokens::S6))
         .pt(len(tokens::S5))
         .pb(len(tokens::S4))
         .border_b_1()
-        .border_color(color(tokens::LINE_2))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(len(tokens::S1))
-                .min_w_0()
-                .child(caption("Launch options"))
-                .child(
-                    theme::type_role(theme::TypeRole::SectionTitle, panel.app_name.clone())
-                        .truncate(),
-                ),
-        )
-        .child(
-            div()
-                .ml_auto()
-                .flex()
-                .gap(len(tokens::S6))
-                .child(spec("Resolution", &panel.spec.resolution))
-                .child(spec("Frame rate", &panel.spec.fps))
-                .child(spec("Bitrate", &panel.spec.bitrate))
-                .child(spec("Codec", &panel.spec.codec)),
-        )
-        .child(close);
+        .border_color(color(tokens::LINE_2));
+    let head = if narrow {
+        head.flex_col()
+            .gap(len(tokens::S3))
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(len(tokens::S3))
+                    .child(title.flex_1())
+                    .child(close),
+            )
+            .child(
+                specs
+                    .flex_wrap()
+                    .gap_x(len(tokens::S5))
+                    .gap_y(len(tokens::S2)),
+            )
+    } else {
+        head.items_end()
+            .gap(len(tokens::S6))
+            .child(title)
+            .child(specs.ml_auto().gap(len(tokens::S6)))
+            .child(close)
+    };
     let columns = &panel.columns;
     let codec_hints = [&columns.codec_hint];
     let fps_hints: Vec<&String> = columns.fps_hint.iter().collect();
@@ -763,12 +829,15 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
+        .track_scroll(&ui.focus.options_scroll)
         .flex()
+        .when(narrow, |body| body.flex_col())
         .child(option_column(
             "Codec",
             &columns.codec,
             &codec_hints,
-            Some(CODEC_COL_W),
+            (!narrow).then_some(CODEC_COL_W),
+            narrow,
             true,
             &cycle,
             ui,
@@ -778,7 +847,8 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
             "Frame rate",
             &columns.fps,
             &fps_hints,
-            Some(FPS_COL_W),
+            (!narrow).then_some(FPS_COL_W),
+            narrow,
             false,
             &cycle,
             ui,
@@ -789,6 +859,7 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
             &columns.resolution,
             &res_hints,
             None,
+            narrow,
             false,
             &cycle,
             ui,
@@ -828,7 +899,7 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
             FontWeight::NORMAL,
         )));
     let mut words = div()
-        .flex_1()
+        .when(!narrow, |words| words.flex_1())
         .min_w_0()
         .flex()
         .flex_col()
@@ -852,9 +923,13 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
     let foot = div()
         .flex_none()
         .flex()
-        .items_center()
-        .justify_between()
-        .gap(len(tokens::S6))
+        .map(|foot| {
+            if narrow {
+                foot.flex_col().gap(len(tokens::S3))
+            } else {
+                foot.items_center().justify_between().gap(len(tokens::S6))
+            }
+        })
         .px(len(tokens::S6))
         .py(len(tokens::S4))
         .border_t_1()
@@ -864,6 +939,7 @@ pub fn launch_options(game: &Game, ui: &Ui, cx: &mut App) -> Option<AnyElement> 
             div()
                 .flex_none()
                 .flex()
+                .when(narrow, |buttons| buttons.flex_wrap())
                 .items_center()
                 .gap(len(tokens::S3))
                 .child(foot_button(
