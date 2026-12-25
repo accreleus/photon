@@ -4,6 +4,9 @@
 #   scripts/release/check-flatpak-runtime.sh               the manifest against the licence table
 #   scripts/release/check-flatpak-runtime.sh <files dir>   also a build (flatpak-builder's
 #                                                          <build dir>/files)
+#   scripts/release/check-flatpak-runtime.sh --same-as-macos [<lock.json>]
+#                                                          only: the Flatpak and the macOS release lock
+#                                                          name the same GStreamer and libnice
 #
 # 1. Every source in docs/licenses/gstreamer-linux-runtime.tsv is in the Flatpak manifest with the
 #    same URL and SHA-256 (or git tag and commit), and every one the manifest pins is in the table.
@@ -14,12 +17,39 @@
 # Which plugins load in the sandbox is a different question: `photon-flatpak.sh runtime`.
 set -euo pipefail
 
-[[ $# -le 1 ]] || { echo "usage: $0 [<flatpak build files dir>]" >&2; exit 2; }
+if [[ $# -gt 2 || ( $# -eq 2 && "$1" != --same-as-macos ) ]]; then
+    echo "usage: $0 [<flatpak build files dir> | --same-as-macos [<lock.json>]]" >&2
+    exit 2
+fi
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 MANIFEST="$REPO_ROOT/packaging/flatpak/com.accreleus.Photon.yml"
 TABLE="$REPO_ROOT/docs/licenses/gstreamer-linux-runtime.tsv"
 failures=0
 fail() { echo "ERROR: $*" >&2; failures=$((failures + 1)); }
+
+if [[ "${1:-}" == --same-as-macos ]]; then
+    lock="${2:-$REPO_ROOT/docs/licenses/gstreamer-macos-release-lock.json}"
+    linux_version() { awk -F '\t' -v p="$1" '$1 == p { print $2 }' "$TABLE"; }
+    macos_version() { jq -er --arg p "$1" '.bottles[$p].version | strings' "$lock" || true; }
+    # <Linux package> <formula>: gstreamer's bottle holds every GStreamer module.
+    while read -r package formula; do
+        linux="$(linux_version "$package")" macos="$(macos_version "$formula")"
+        if [[ -z "$linux" || -z "$macos" ]]; then
+            fail "no version of $package in $(basename "$TABLE"), or of $formula in $lock"
+        elif [[ "$linux" != "$macos" ]]; then
+            fail "$package is $linux in the Flatpak and $macos in the macOS release lock"
+        fi
+    done <<'PAIRS'
+gstreamer gstreamer
+gst-plugins-base gstreamer
+gst-plugins-good gstreamer
+gst-plugins-bad gstreamer
+libnice libnice-gstreamer
+PAIRS
+    [[ "$failures" == 0 ]] || exit 1
+    echo "==> the Flatpak and the macOS release lock name the same GStreamer and libnice"
+    exit 0
+fi
 
 pinned="$(awk '$1 == "url:" { url = $2 } $1 == "sha256:" { print url "\t" $2 }
     $1 == "tag:" { url = url "#" $2 } $1 == "commit:" { print url "\t" $2 }' "$MANIFEST" | sort)"
