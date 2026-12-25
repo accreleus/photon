@@ -7,19 +7,22 @@
 #   scripts/release/check-flatpak-runtime.sh --same-as-macos [<lock.json>]
 #                                                          only: the Flatpak and the macOS release lock
 #                                                          name the same GStreamer and libnice
+#   scripts/release/check-flatpak-runtime.sh --expected    only print the files a build must have
 #
 # 1. Every source in docs/licenses/gstreamer-linux-runtime.tsv is in the Flatpak manifest with the
-#    same URL and SHA-256 (or git tag and commit), and every one the manifest pins is in the table.
-# 2. The build holds exactly the plugins below: one more would ship without a record, one fewer
-#    would leave a codec or a sound path out. Its only programs are the app, gst-inspect-1.0 and the
-#    plugin scanner.
-# 3. The licence texts and the records are in the build.
+#    same URL and SHA-256 (or git tag and commit), and every one the manifest has is in the table. A
+#    patch, or a source without its pin, is refused, and so is turning GPL code on.
+# 2. The notices that stand only in source files are there, for these versions, with every holder.
+# 3. The build holds exactly the libraries, plugins and programs below, links included: one more would
+#    ship without a record, one fewer would leave a codec or a sound path out.
+# 4. The licence texts, the notices and the records are in the build.
 #
+# Self-test, on broken copies: scripts/release/test-flatpak-runtime-check.sh.
 # Which plugins load in the sandbox is a different question: `photon-flatpak.sh runtime`.
 set -euo pipefail
 
 if [[ $# -gt 2 || ( $# -eq 2 && "$1" != --same-as-macos ) ]]; then
-    echo "usage: $0 [<flatpak build files dir> | --same-as-macos [<lock.json>]]" >&2
+    echo "usage: $0 [<flatpak build files dir> | --expected | --same-as-macos [<lock.json>]]" >&2
     exit 2
 fi
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -52,8 +55,45 @@ PAIRS
     exit 0
 fi
 
-pinned="$(awk '$1 == "url:" { url = $2 } $1 == "sha256:" { print url "\t" $2 }
-    $1 == "tag:" { url = url "#" $2 } $1 == "commit:" { print url "\t" $2 }' "$MANIFEST" | sort)"
+# Every entry of every `sources:` list, as "<url> <pin>" or "ERROR <what>". A source that is not an
+# archive with its SHA-256, a git tag with its commit, or this repository itself is refused: the record
+# says that the sources are unmodified, so there is nowhere to write down a patch.
+sources="$(awk '
+    function done() {
+        if (type == "archive" && url != "" && sha ~ /^[0-9a-f]+$/ && length(sha) == 64) print url "\t" sha
+        else if (type == "git" && url != "" && tag != "" && commit ~ /^[0-9a-f]+$/ && length(commit) == 40)
+            print url "#" tag "\t" commit
+        else if (type == "dir" && path == "../..") repository++
+        else if (type != "") print "ERROR\t" type " source without its pin, or of a kind that is not recorded, before line " NR
+        type = url = sha = tag = commit = path = ""
+    }
+    /^ *(#|$)/ { next }
+    { match($0, /^ */); indent = RLENGTH }
+    /^modules:/ { modules = 1 }
+    modules && indent == 2 && $1 == "-" && $2 != "name:" { print "ERROR\ta module from another file, line " NR }
+    listing && (indent < at || (indent == at && $1 != "-")) { done(); listing = 0 }
+    $1 == "sources:" || $1 == "-" && $2 == "sources:" {
+        if ($NF != "sources:") print "ERROR\ta list of sources that this check cannot read, line " NR
+        listing = 1; at = indent + ($1 == "-" ? 2 : 0); items = ""; next
+    }
+    !listing { next }
+    $1 == "-" && (items == "" || indent <= items) {
+        done(); items = indent
+        if ($2 != "type:" || NF != 3) { print "ERROR\ta source that does not begin with its type, line " NR; next }
+        type = $3; next
+    }
+    $1 == "url:" { url = $2 } $1 == "sha256:" { sha = $2 } $1 == "tag:" { tag = $2 }
+    $1 == "commit:" { commit = $2 } $1 == "path:" { path = $2 }
+    END { done(); if (repository != 1) print "ERROR\tthis repository is a source " repository + 0 " times" }
+' "$MANIFEST")"
+while IFS=$'\t' read -r _ what; do
+    fail "$(basename "$MANIFEST"): $what"
+done < <(grep '^ERROR' <<<"$sources")
+pinned="$(grep -v '^ERROR' <<<"$sources" | sort)"
+# Off by default; it lets in plugins that need a GPL library.
+if options="$(grep -nE '^[^#]*-D([a-z-]+:)?gpl=' "$MANIFEST" | grep -v 'gpl=disabled')"; then
+    fail "$(basename "$MANIFEST") turns GPL code on: $options"
+fi
 recorded="$(awk -F '\t' '!/^#/ && NF == 5 { print $4 "\t" $5 }' "$TABLE" | sort)"
 [[ -n "$pinned" ]] || fail "no pinned sources found in $MANIFEST"
 if [[ "$pinned" != "$recorded" ]]; then
@@ -61,30 +101,113 @@ if [[ "$pinned" != "$recorded" ]]; then
     diff <(echo "$recorded") <(echo "$pinned") >&2 || true
 fi
 
+version_of() { awk -F '\t' -v p="$1" '$1 == p { print $2 }' "$TABLE"; }
+
+# What a build has, one path a line. GStreamer always builds all of its libraries; each has the name
+# that is linked, the ABI's, and the file of this version (1.28.10 is 0.2810.0).
 PLUGINS="app audioconvert audioresample coreelements dtls nice opus pulseaudio rsrtp rtp rtpmanager
 sctp srtp svtav1 va videoconvertscale videoparsersbad videotestsrc webrtc"
+LIBRARIES="adaptivedemux allocators analytics app audio badaudio base basecamerabinsrc codecparsers codecs
+controller cuda fft insertbin isoff mpegts net pbutils photography play player reamer riff rtp rtsp
+sctp sdp tag uridownloader va video webrtc webrtcnice"
+PROGRAMS="bin/gst-inspect-1.0 bin/photon libexec/gstreamer-1.0/gst-plugin-scanner"
+expected_libraries() {
+    local minor micro name
+    IFS=. read -r _ minor micro <<<"$(version_of gstreamer)"
+    for name in $LIBRARIES; do
+        printf 'lib/libgst%s-1.0.so%s\n' "$name" "" "$name" .0 "$name" ".0.$((minor * 100 + micro)).0"
+    done
+    printf '%s\n' lib/libgsttranscoder-1.0.so lib/libgsttranscoder-1.0.so.0 \
+        lib/libnice.so lib/libnice.so.10 lib/libnice.so.10.16.0
+}
+expected_plugins() { for plugin in $PLUGINS; do echo "lib/gstreamer-1.0/libgst$plugin.so"; done; }
+LICENCES="gstreamer/gstreamer-COPYING gstreamer/gst-plugins-base-COPYING gstreamer/gst-plugins-good-COPYING
+gstreamer/gst-plugins-bad-COPYING gstreamer/usrsctp-LICENSE.md gstreamer/libnice-COPYING
+gstreamer/libnice-COPYING.LGPL gstreamer/libnice-COPYING.MPL gstreamer/gst-plugin-rtp-LICENSE-MPL-2.0
+gstreamer/SOURCE-NOTICES.txt gstreamer-linux.md gstreamer-linux-runtime.tsv
+THIRD-PARTY-NOTICES-gst-plugin-rtp.txt"
+
+# The notices that stand only in source files. gstreamer_linux_notices.py compares them with the sources
+# and the build; here, that the file is for the pinned versions and has each holder. The list does not
+# come from the file, so an entry that was dropped fails.
+notices="$REPO_ROOT/packaging/licenses/gstreamer-linux/SOURCE-NOTICES.txt"
+if [[ ! -s "$notices" ]]; then
+    fail "missing ${notices#"$REPO_ROOT"/}"
+else
+    while IFS=$'\t' read -r package version _ url pin; do
+        [[ "$package" != \#* && "$url" != *.git#* ]] || continue
+        grep -A2 -xF "  $package $version" "$notices" | grep -A1 -xF "    Source: $url" \
+            | grep -qxF "    Source SHA-256: $pin" \
+            || fail "$(basename "$notices") is not made from $package $version as pinned"
+    done <"$TABLE"
+    while IFS='|' read -r file holder; do
+        # The file is named, and its holder stands in the same section.
+        awk -v file="    $file" -v holder="$holder" 'BEGIN { RS = "\n====+\n" }
+            index($0 "\n", file "\n") && index($0, holder) { found = 1 } END { exit !found }' "$notices" \
+            || fail "$(basename "$notices") has no notice of $file ($holder)"
+    done <<'HOLDERS'
+gstreamer/gst/gsturi.c|The Regents of the University of California
+gstreamer/gst/gstcpuid.c|L. E. Segovia
+gstreamer/gst/gstcpuid.c|Johan Mabille
+gst-plugins-base/gst-libs/gst/audio/dbesi0.c|Takuya OOURA
+gst-plugins-base/gst-libs/gst/fft/kiss_fft_f32.c|Mark Borgerding
+gst-plugins-base/gst-libs/gst/fft/kiss_fftr_s16.c|Mark Borgerding
+gst-plugins-base/gst-libs/gst/rtsp/gstrtspconnection.c|Wim Taymans
+gst-plugins-base/gst-libs/gst/sdp/gstsdpmessage.c|Wim Taymans
+gst-plugins-base/gst-libs/gst/video/ext/drm_fourcc.h|Intel Corporation
+gst-plugins-good/gst/rtp/dboolhuff.c|The WebM project authors
+gst-plugins-bad/ext/dtls/gstdtlsagent.c|Ericsson AB
+gst-plugins-bad/ext/sctp/gstsctpdec.c|Collabora Ltd.
+gst-plugins-bad/ext/sctp/usrsctp/usrsctplib/netinet/sctp_output.c|Cisco Systems, Inc.
+gst-plugins-bad/ext/sctp/usrsctp/usrsctplib/netinet/sctp_crc32.c|Intel Corporation
+gst-plugins-bad/ext/sctp/usrsctp/usrsctplib/user_socket.c|The FreeBSD Foundation
+gst-plugins-bad/ext/srtp/gstsrtpdec.c|Collabora Ltd.
+gst-plugins-bad/gst-libs/gst/codecparsers/dboolhuff.c|The WebM project authors
+gst-plugins-bad/gst-libs/gst/codecparsers/vp8utils.c|BSD-style license
+gst-plugins-bad/gst-libs/gst/codecparsers/vp9utils.c|The WebM project authors
+gst-plugins-bad/gst-libs/gst/codecs/gsth264decoder.c|The Chromium Authors
+gst-plugins-bad/gst-libs/gst/codecs/gstvp9decoder.c|The Chromium Authors
+gst-plugins-bad/gst-libs/gst/codecs/gstvp9statefulparser.c|The WebM project authors
+libnice/agent/pseudotcp.c|Google Inc.
+libnice/stun/stuncrc32.c|Gary S. Brown
+HOLDERS
+    for title in "The licence that dboolhuff.c, dboolhuff.h, vp8utils.c" "The licence that dboolhuff.c and dboolhuff.h of" \
+        "The licence that the KISS FFT files name" "The licence that gstcpuid.c points to"; do
+        grep -qF "$title" "$notices" || fail "$(basename "$notices") lacks: $title"
+    done
+fi
+
+if [[ "${1:-}" == --expected ]]; then
+    { expected_libraries; expected_plugins; tr ' ' '\n' <<<"$PROGRAMS"
+        for name in $LICENCES; do echo "share/licenses/com.accreleus.Photon/$name"; done; } | LC_ALL=C sort
+    exit 0
+fi
 
 if [[ $# -eq 1 ]]; then
     files="${1%/}"
     [[ -d "$files/lib/gstreamer-1.0" ]] || { echo "ERROR: no lib/gstreamer-1.0 under $files" >&2; exit 1; }
-    expected="$(for plugin in $PLUGINS; do echo "libgst$plugin.so"; done | LC_ALL=C sort)"
-    found="$(cd "$files/lib/gstreamer-1.0" && find . -type f | sed 's|^\./||' | LC_ALL=C sort)"
-    if [[ "$found" != "$expected" ]]; then
-        fail "lib/gstreamer-1.0 is not the recorded plugin set (< recorded, > built):"
-        diff <(echo "$expected") <(echo "$found") >&2 || true
-    fi
-    programs="$(cd "$files" && find bin libexec -type f | LC_ALL=C sort | tr '\n' ' ')"
-    [[ "$programs" == "bin/gst-inspect-1.0 bin/photon libexec/gstreamer-1.0/gst-plugin-scanner " ]] \
-        || fail "the build ships other programs than recorded: $programs"
+    compare() { # <what> <recorded> <built>
+        [[ "$2" == "$3" ]] && return
+        fail "$1 (< recorded, > built):"
+        diff <(echo "$2") <(echo "$3") >&2 || true
+    }
+    # Anything but a directory counts, so a link to a plugin somewhere else does.
+    entries() { (cd "$files" && find "$@" ! -type d -print | LC_ALL=C sort); }
+    compare "the build has other libraries or plugins than recorded" \
+        "$({ expected_libraries; expected_plugins; } | LC_ALL=C sort)" \
+        "$(entries lib -path lib/debug -prune -o)"
+    compare "the build has other programs than recorded" "$(tr ' ' '\n' <<<"$PROGRAMS" | LC_ALL=C sort)" \
+        "$(entries bin libexec)"
+    links="$(cd "$files" && find bin libexec lib/gstreamer-1.0 -type l)"
+    [[ -z "$links" ]] || fail "a program or plugin is only a link: $links"
+    elsewhere="$(cd "$files" && find . -path ./lib -prune -o -name '*.so*' -print)"
+    [[ -z "$elsewhere" ]] || fail "a library outside lib: $elsewhere"
     licences="$files/share/licenses/com.accreleus.Photon"
-    for name in gstreamer-COPYING gst-plugins-base-COPYING gst-plugins-good-COPYING gst-plugins-bad-COPYING \
-        usrsctp-LICENSE.md libnice-COPYING libnice-COPYING.LGPL libnice-COPYING.MPL \
-        gst-plugin-rtp-LICENSE-MPL-2.0; do
-        [[ -s "$licences/gstreamer/$name" ]] || fail "missing licence text: gstreamer/$name"
+    for name in $LICENCES; do
+        [[ -s "$licences/$name" ]] || fail "missing licence text or record: $name (photon-flatpak.sh notices, before the build, makes those not in gstreamer/)"
     done
-    for name in gstreamer-linux.md gstreamer-linux-runtime.tsv THIRD-PARTY-NOTICES-gst-plugin-rtp.txt; do
-        [[ -s "$licences/$name" ]] || fail "missing $name (run photon-flatpak.sh notices before the build)"
-    done
+    cmp -s "$notices" "$licences/gstreamer/SOURCE-NOTICES.txt" \
+        || fail "the build's gstreamer/SOURCE-NOTICES.txt is not this repository's"
 fi
 
 [[ "$failures" == 0 ]] || exit 1
