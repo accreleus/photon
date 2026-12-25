@@ -30,11 +30,13 @@ about where Android puts it.
 
 | What happened | What the app does |
 |---|---|
-| No file; a damaged file; a file from another item or build; the key deleted or invalidated | treats the item as not stored: sign in again, review the certificate again, a new device key. The file is replaced by the next write |
+| No file; a damaged file; a file from another item or build; the key deleted or invalidated | treats the item as not stored: the person signs in again, and there is a new device key. The file is replaced by the next write |
 | The Keystore fails to answer (an error, not a lost key) | an error. Nothing is deleted or replaced, and no second device key is made |
 | No Keystore at all | nothing is kept and the app says so. There is no unencrypted fallback |
 
-A lost pin or acknowledgement is never read as trust: the server is refused until it is reviewed.
+A lost pin or acknowledgement is never read as trust. The server is refused, before anything is sent
+to it, until it is removed from the saved servers and added again, which is where its certificate is
+reviewed.
 
 ## Backup and transfer
 
