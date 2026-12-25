@@ -7,3 +7,4 @@
 //! branch repeats Linux's until #314 makes one shared copy.
 
 pub(crate) mod access_unit;
+pub(crate) mod decode_loop;
