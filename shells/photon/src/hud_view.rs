@@ -62,13 +62,19 @@ pub(super) fn layer(
         // A HUD on the top edge of this box holds it: the banners go to the bottom edge then,
         // never over it.
         let top_taken = docks && hud.level != Level::Hidden && hud.dock() == Dock::Top;
-        root = root.child(alerts(&hud.alerts, top_taken, ui, cx));
+        root = root.child(alerts(&hud.alerts, top_taken, hud.captured, ui, cx));
     }
     root.into_any_element()
 }
 
 /// The banners, stacked at the top of the picture (`SessionBannerHost`), each on the HUD's glass.
-fn alerts(alerts: &[Alert], at_bottom: bool, ui: &Ui, cx: &mut App) -> gpui::Stateful<gpui::Div> {
+fn alerts(
+    alerts: &[Alert],
+    at_bottom: bool,
+    captured: bool,
+    ui: &Ui,
+    cx: &mut App,
+) -> gpui::Stateful<gpui::Div> {
     // A press on an alert is the alert's: not the window's drag strip or the picture under it.
     let mut stack = div()
         .block_mouse_except_scroll()
@@ -120,19 +126,15 @@ fn alerts(alerts: &[Alert], at_bottom: bool, ui: &Ui, cx: &mut App) -> gpui::Sta
                         .text_color(color(tokens::TEXT))
                 }))
                 // The device-health banner goes away when tapped, for the rest of its
-                // episode (`model::hud::HealthBanner`); it says so.
-                .when(alert.dismissable, |body| {
-                    body.child(
+                // episode (`model::hud::HealthBanner`); it says so while that can be done.
+                .children(
+                    dismiss_hint(alert, captured, theme::has_pointer(ui.form)).map(|hint| {
                         div()
                             .text_size(text_len(tokens::T_XS))
                             .text_color(color(tokens::TEXT_2))
-                            .child(if theme::has_pointer(ui.form) {
-                                "Click to dismiss"
-                            } else {
-                                "Tap to dismiss"
-                            }),
-                    )
-                }),
+                            .child(hint)
+                    }),
+                ),
         );
         stack = stack.child(if alert.dismissable {
             dismiss_target(card, ui, cx).into_any_element()
@@ -157,6 +159,17 @@ fn alerts(alerts: &[Alert], at_bottom: bool, ui: &Ui, cx: &mut App) -> gpui::Sta
         .flex()
         .justify_center()
         .child(stack)
+}
+
+/// What a dismissable banner says about putting it away. Nothing where the pointer is the game's
+/// (`captured`, on a form that clicks): the click would never reach the banner, which goes by
+/// itself (`model::hud::HEALTH_SHOWN_MS`). A finger reaches it either way.
+fn dismiss_hint(alert: &Alert, captured: bool, pointer: bool) -> Option<&'static str> {
+    match (alert.dismissable, pointer) {
+        (true, true) => (!captured).then_some("Click to dismiss"),
+        (true, false) => Some("Tap to dismiss"),
+        (false, _) => None,
+    }
 }
 
 /// A dismissable banner as a button ("Dismiss the alert", `elements::HUD_ALERT_DISMISS`): a
@@ -1966,7 +1979,26 @@ fn rule_line() -> gpui::Div {
 
 #[cfg(test)]
 mod tests {
-    use super::accessible_name;
+    use super::{accessible_name, dismiss_hint};
+
+    /// #187: "Click to dismiss" only where a click can reach the banner.
+    #[test]
+    fn a_banner_offers_a_dismissal_only_where_it_can_be_pressed() {
+        use crate::model::hud::{Alert, AlertKind, Tone};
+        let mut alert = Alert {
+            kind: AlertKind::Decode,
+            tone: Tone::Warning,
+            title: String::new(),
+            message: String::new(),
+            figure: None,
+            dismissable: true,
+        };
+        assert_eq!(dismiss_hint(&alert, false, true), Some("Click to dismiss"));
+        assert_eq!(dismiss_hint(&alert, true, true), None, "the game's pointer");
+        assert_eq!(dismiss_hint(&alert, true, false), Some("Tap to dismiss"));
+        alert.dismissable = false;
+        assert_eq!(dismiss_hint(&alert, false, true), None);
+    }
 
     #[test]
     fn an_accessible_name_carries_the_shortcut() {

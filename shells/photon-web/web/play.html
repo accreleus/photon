@@ -18,8 +18,10 @@
   #play-video { position: fixed; inset: 0; z-index: 0; width: 100%; height: 100%; display: none;
                 background: var(--video-letterbox); object-fit: contain; }
   /* The real HTML way back to the classic web app: first in the document, so a keyboard or a
-     screen reader reaches it before the canvas. Quiet until focused or hovered. */
-  #classic-link { position: fixed; z-index: 3; bottom: 10px; left: 12px; padding: 6px 10px;
+     screen reader reaches it before the canvas. Quiet until focused or hovered. Outside a session
+     the canvas draws nothing in the page's last 40px (src/foot.rs, CLASSIC_FOOT), so it covers no
+     control: keep it within them (scripts/web/test_serve_play.py checks). */
+  #classic-link { position: fixed; z-index: 3; bottom: 6px; left: 12px; padding: 6px 10px;
                   font: 13px/1.2 system-ui, sans-serif; color: var(--text); background: var(--glass);
                   border-radius: 6px; text-decoration: none; opacity: 0.55; }
   #classic-link:hover, #classic-link:focus-visible { opacity: 1; outline: 2px solid var(--beam-fallback); outline-offset: 2px; }

@@ -184,6 +184,25 @@ class ServePlayTest(unittest.TestCase):
             f"raw colour literals in scripts/web/serve-play.py (use play_tokens): {py_hits}",
         )
 
+    def test_the_classic_link_fits_in_the_foot_the_canvas_leaves(self):
+        # Outside a session photon's screens end CLASSIC_FOOT (token s8) above the page's bottom,
+        # so the link covers no control (#187). Its focus outline has to fit as well.
+        with open(os.path.join(REPO_ROOT, "shells", "photon-web", "src", "foot.rs"), encoding="utf-8") as fh:
+            self.assertIn("const CLASSIC_FOOT: f32 = tokens::S8;", fh.read())
+        with open(os.path.join(REPO_ROOT, "design", "tokens.json"), encoding="utf-8") as fh:
+            foot = json.load(fh)["themes"]["dark"]["s8"]["px"]
+        with open(PLAY_HTML_PATH, encoding="utf-8") as fh:
+            css = strip_html_and_css_comments(fh.read())
+        rule = re.search(r"#classic-link \{([^}]*)\}", css).group(1)
+        focus = re.search(r"#classic-link:focus-visible \{([^}]*)\}", css).group(1)
+        bottom = float(re.search(r"bottom: ([\d.]+)px", rule).group(1))
+        padding = float(re.search(r"padding: ([\d.]+)px", rule).group(1))
+        size, line = map(float, re.search(r"font: ([\d.]+)px/([\d.]+)", rule).groups())
+        outline = float(re.search(r"outline: ([\d.]+)px", focus).group(1))
+        offset = float(re.search(r"outline-offset: ([\d.]+)px", focus).group(1))
+        top = bottom + 2 * padding + size * line + outline + offset
+        self.assertLessEqual(top, foot)
+
     def test_play_tokens_cover_every_var_in_play_html_and_dev_page(self):
         tokens = play_tokens.chrome_tokens()
         self.assertEqual(tuple(tokens.keys()), play_tokens.PLAY_CHROME_TOKENS)

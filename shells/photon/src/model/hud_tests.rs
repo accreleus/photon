@@ -1017,6 +1017,33 @@ fn a_dismissed_banner_stays_away_for_its_episode_only() {
     assert_eq!(banner.shown(), DECODE, "a new episode shows again");
 }
 
+/// #187: a struggle that never lets up does not keep its banner over the picture: it goes by itself
+/// once it has been up for its time, for the rest of the episode as a tap does.
+#[test]
+fn the_banner_goes_by_itself_and_stays_away_for_its_episode() {
+    let mut banner = HealthBanner::default();
+    assert!(!banner.expire(HEALTH_SHOWN_MS), "nothing up");
+    feed(&mut banner, 0, HEALTH_RAISE_MS + 1_000, DECODE);
+    let up = HEALTH_RAISE_MS;
+    assert!(!banner.expire(up + HEALTH_SHOWN_MS - 1));
+    assert_eq!(banner.shown(), DECODE);
+    assert!(banner.expire(up + HEALTH_SHOWN_MS), "its time is up");
+    assert_eq!(banner.shown(), None);
+    assert!(!banner.expire(up + HEALTH_SHOWN_MS + 1), "once");
+    let t = up + HEALTH_SHOWN_MS + 1_000;
+    feed(&mut banner, t, t + 60_000, DECODE);
+    assert_eq!(banner.shown(), None, "the same struggle, still away");
+    let t = t + 60_000;
+    feed(&mut banner, t, t + HEALTH_CLEAR_MS + 1_000, SMOOTH);
+    let t = t + HEALTH_CLEAR_MS + 1_000;
+    feed(&mut banner, t, t + HEALTH_RAISE_MS + 1_000, DECODE);
+    assert_eq!(banner.shown(), DECODE, "a new episode shows again");
+    assert!(
+        !banner.expire(t + HEALTH_RAISE_MS + 1_000),
+        "for its own time"
+    );
+}
+
 /// A gap in playback (reconnecting, swapping, backgrounded) pauses both timers: a struggle or a
 /// recovery from before it does not count after it, while the episode and its dismissal stay.
 #[test]

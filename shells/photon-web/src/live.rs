@@ -241,10 +241,13 @@ impl Render for LiveView {
         self.model.set_reduce_motion(cx.reduce_motion());
         self.model
             .set_backing_scale(f64::from(window.scale_factor()));
-        self.model.set_viewport(
-            f64::from(f32::from(viewport.width)),
-            f64::from(f32::from(viewport.height)),
-        );
+        let fit = |model: &mut AppModel, session: bool| {
+            model.set_viewport(
+                f64::from(f32::from(viewport.width)),
+                f64::from(f32::from(viewport.height) - crate::foot::height(session)),
+            );
+        };
+        fit(&mut self.model, self.session_drawn);
         let screen = Rc::new(self.model.screen());
         if !self.library_seen && library_has_titles(&screen) {
             self.library_seen = true;
@@ -262,6 +265,9 @@ impl Render for LiveView {
                 gpui::WindowBackgroundAppearance::Opaque
             });
             page::mark_session(session);
+            // The page's foot came or went: the next frame is built for the height it left.
+            fit(&mut self.model, session);
+            window.request_animation_frame();
         }
         self.note_kept(session);
         // Full screen as the native views have it (the HUD's button, the menu, launch in full
@@ -305,7 +311,7 @@ impl Render for LiveView {
             let handle = view::focus_handle(&self.focus, target, cx);
             window.defer(cx, move |window, cx| window.focus(&handle, cx));
         }
-        screens::render(&screen, &ui, cx)
+        crate::foot::above(screens::render(&screen, &ui, cx), session)
     }
 }
 

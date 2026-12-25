@@ -656,12 +656,12 @@ fn pointer_policies() {
     );
 }
 
-/// The session HUD's three `SpacePolicy::hud()` sites, through the real session screen (the
-/// `hud-bar` fixture, with a dismissable banner): the bar's icon button (`hud_view::icon_button`,
-/// Capture), the kit's glyph pill (`kit::action_glyph`, End session) and the banner
-/// (`hud_view::dismiss_target`). Returns, per site, how many presses Space and then Return made.
-fn hud_site_presses() -> Vec<(&'static str, u32, u32)> {
-    use photon::elements::{HUD_ALERT_DISMISS, HUD_CAPTURE, HUD_EXIT};
+/// The real session screen (the `hud-bar` fixture, input released) with a dismissable banner, and
+/// what is pressed on it: element ids, and `"engage"` for a press that reached the picture.
+fn hud_with_banner(
+    cx: &mut HeadlessAppContext,
+) -> (AnyWindowHandle, Rc<std::cell::RefCell<Vec<String>>>) {
+    use photon::elements::HUD_EXIT;
     use photon::model::hud::{Alert, AlertKind, Tone};
     use photon::screens::{Actions, Focus, Screen, Ui};
 
@@ -696,7 +696,6 @@ fn hud_site_presses() -> Vec<(&'static str, u32, u32)> {
             figure: None,
             dismissable: true,
         });
-    let mut cx = app();
     let pressed: Rc<std::cell::RefCell<Vec<String>>> = Default::default();
     let seen = Rc::clone(&pressed);
     let win: AnyWindowHandle = cx
@@ -706,6 +705,8 @@ fn hud_site_presses() -> Vec<(&'static str, u32, u32)> {
             actions.activate = Rc::new(move |id, _, _| activated.borrow_mut().push(id.to_owned()));
             let ended = Rc::clone(&seen);
             actions.end_session = Rc::new(move |_, _| ended.borrow_mut().push(HUD_EXIT.to_owned()));
+            let engaged = Rc::clone(&seen);
+            actions.engage = Rc::new(move |_, _| engaged.borrow_mut().push("engage".to_owned()));
             let ui = Ui {
                 actions,
                 focus: Focus::new(app),
@@ -719,7 +720,18 @@ fn hud_site_presses() -> Vec<(&'static str, u32, u32)> {
         })
         .expect("open window")
         .into();
-    draw(&mut cx, win);
+    draw(cx, win);
+    (win, pressed)
+}
+
+/// The session HUD's three `SpacePolicy::hud()` sites, through the real session screen
+/// ([`hud_with_banner`]): the bar's icon button (`hud_view::icon_button`, Capture), the kit's
+/// glyph pill (`kit::action_glyph`, End session) and the banner (`hud_view::dismiss_target`).
+/// Returns, per site, how many presses Space and then Return made.
+fn hud_site_presses() -> Vec<(&'static str, u32, u32)> {
+    use photon::elements::{HUD_ALERT_DISMISS, HUD_CAPTURE, HUD_EXIT};
+    let mut cx = app();
+    let (win, pressed) = hud_with_banner(&mut cx);
     let mut counts = Vec::new();
     for site in [HUD_CAPTURE, HUD_EXIT, HUD_ALERT_DISMISS] {
         let count = |key: &str, cx: &mut HeadlessAppContext| {
@@ -734,6 +746,19 @@ fn hud_site_presses() -> Vec<(&'static str, u32, u32)> {
         counts.push((site, space, enter));
     }
     counts
+}
+
+/// #187: a click on the banner over the picture dismisses it, and is not the picture's (which would
+/// capture the input).
+fn a_click_on_the_banner_dismisses_it_and_leaves_the_picture_alone() {
+    let mut cx = app();
+    let (win, pressed) = hud_with_banner(&mut cx);
+    let banner_y = photon::theme::hud::EDGE_INSET + photon::theme::tokens::S4;
+    click_at(&mut cx, win, 640.0, banner_y);
+    assert_eq!(*pressed.borrow(), [photon::elements::HUD_ALERT_DISMISS]);
+    pressed.borrow_mut().clear();
+    click_at(&mut cx, win, 640.0, 400.0);
+    assert_eq!(*pressed.borrow(), ["engage"], "the picture's own click");
 }
 
 /// Control for [`hud_sites_leave_space_to_the_remote_on_tvos`]: on macOS Space presses each HUD
@@ -1161,6 +1186,10 @@ fn dialog_scrolls_content_only_with_fixed_header_and_footer() {
 }
 
 const CASES: &[(&str, fn())] = &[
+    (
+        "a_click_on_the_banner_dismisses_it_and_leaves_the_picture_alone",
+        a_click_on_the_banner_dismisses_it_and_leaves_the_picture_alone,
+    ),
     (
         "hud_sites_press_on_space_on_macos",
         hud_sites_press_on_space_on_macos,

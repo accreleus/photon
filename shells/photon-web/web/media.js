@@ -1197,12 +1197,22 @@ function installInput(glue) {
   };
   addEventListener("keydown", onKey, true);
   addEventListener("keyup", onKey, true);
+  // Buttons whose press the canvas saw: it sees their release too, or the press never ends there.
+  const shown = new Set();
   const onButton = (event) => {
     if (event.pointerType && event.pointerType !== "mouse") return;
     const button = BUTTONS[event.button];
     if (button === undefined) return;
-    keep(event, send("button", button, event.type === "pointerdown" ? 1 : 0));
-    if (event.type === "pointerdown" && wantLock && !document.pointerLockElement) media.lockPointer();
+    const down = event.type === "pointerdown";
+    const taken = send("button", button, down ? 1 : 0);
+    // Captured, but the browser refused the pointer lock (asked outside a gesture) or has not
+    // given it yet: the cursor is on the page, over whatever is drawn on the picture. The canvas
+    // sees the press as well as the game then, so a notice there can be dismissed (#187); on the
+    // picture itself it only asks for the capture that is already held.
+    const pass = down ? !taken || !document.pointerLockElement : shown.delete(button);
+    if (down && pass) shown.add(button);
+    if (!pass) keep(event, taken);
+    if (down && wantLock && !document.pointerLockElement) media.lockPointer();
   };
   addEventListener("pointerdown", onButton, true);
   addEventListener("pointerup", onButton, true);

@@ -6008,6 +6008,65 @@ fn a_refused_hud_dock_rolls_back_and_says_so() {
         .is_some_and(|notice| notice.contains("Couldn't save")));
 }
 
+/// #187: "can't keep up" over the picture goes when pressed, and by itself after its time while the
+/// struggle goes on, also across a reconnect, where no reading comes in.
+#[test]
+fn the_cannot_keep_up_banner_goes_when_pressed_and_by_itself() {
+    use quasar_client_core::health::{ClientHealth, HealthResult};
+    use quasar_client_core::player::PlaybackPhase;
+    let raised = |store: &Store| {
+        let (mut rig, runtime) = hud_rig(store);
+        let mut state = (*runtime.snapshot().state).clone();
+        let session = state.session.as_mut().expect("a session");
+        session.stream_health.health = Some(HealthResult {
+            class: ClientHealth::PresentationDegrading,
+            reason: String::new(),
+        });
+        runtime.publish(state);
+        rig.model.tick();
+        rig.clock
+            .advance(Duration::from_millis(super::hud::HEALTH_RAISE_MS));
+        rig.model.tick();
+        assert!(keeps_up_banner(&rig), "raised");
+        (rig, runtime)
+    };
+    fn keeps_up_banner(rig: &Rig) -> bool {
+        hud_of(rig)
+            .alerts
+            .iter()
+            .any(|alert| alert.title.contains("can't keep up") && alert.dismissable)
+    }
+    let shown = Duration::from_millis(super::hud::HEALTH_SHOWN_MS);
+
+    let store = Store::new();
+    let (mut rig, _runtime) = raised(&store);
+    rig.model
+        .activate(crate::elements::HUD_ALERT_DISMISS)
+        .expect("pressed");
+    assert!(!keeps_up_banner(&rig), "pressed away");
+    rig.clock.advance(shown);
+    rig.model.tick();
+    assert!(!keeps_up_banner(&rig), "for the rest of the struggle");
+
+    let store = Store::new();
+    let (mut rig, _runtime) = raised(&store);
+    rig.clock.advance(shown - Duration::from_millis(1));
+    rig.model.tick();
+    assert!(keeps_up_banner(&rig));
+    rig.clock.advance(Duration::from_millis(1));
+    assert!(rig.model.tick(), "the screen changed");
+    assert!(!keeps_up_banner(&rig), "its time is up");
+
+    let store = Store::new();
+    let (mut rig, runtime) = raised(&store);
+    let mut state = (*runtime.snapshot().state).clone();
+    state.session.as_mut().expect("a session").phase = PlaybackPhase::Reconnecting;
+    runtime.publish(state);
+    rig.clock.advance(shown);
+    rig.model.tick();
+    assert!(!keeps_up_banner(&rig), "while reconnecting too");
+}
+
 /// Two quick changes: only the answer to the latest counts.
 #[test]
 fn only_the_answer_to_the_latest_hud_change_counts() {

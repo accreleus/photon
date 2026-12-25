@@ -30,7 +30,10 @@ impl Render for FixtureView {
             self.first = false;
             window.on_next_frame(|_, _| crate::page::ready("fixture"));
         }
-        screens::render(&self.screen, &self.ui, cx)
+        crate::foot::above(
+            screens::render(&self.screen, &self.ui, cx),
+            self.screen.is_session(),
+        )
     }
 }
 

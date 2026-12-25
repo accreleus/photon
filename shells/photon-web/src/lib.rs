@@ -3,6 +3,7 @@
 //!
 //! - `page`: what the module reports to the bootstrap (ready, fail, signed out);
 //! - `fonts`: the faces, fetched by the bootstrap as separate assets;
+//! - `foot`: the strip under the screens that the page's classic link sits in;
 //! - `fixture` (feature `fixtures`): `?fixture=NAME`, one fixed screen state;
 //! - `live`: the app model over this origin's control plane, signed in with the web app's token.
 #![cfg(target_family = "wasm")]
@@ -14,6 +15,7 @@ compile_error!("the `fake-engine` feature is for builds with debug assertions on
 #[cfg(feature = "fixtures")]
 mod fixture;
 mod fonts;
+mod foot;
 mod input;
 mod live;
 mod media;

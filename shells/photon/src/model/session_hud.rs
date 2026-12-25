@@ -827,6 +827,9 @@ impl AppModel {
             // No readings across the gap, so a bad window after it is not timed from before it.
             self.hud.health.pause();
         }
+        if self.hud.health.expire(now) {
+            changed = true;
+        }
         if self.hud.open.and_then(Open::tab) == Some(HudTab::Stats)
             && session.phase == PlaybackPhase::Playing
             && now >= self.hud.verdict_due_ms
