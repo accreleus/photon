@@ -891,6 +891,8 @@ fn a_status_with_a_lost_body_is_an_answer() {
             }),
         );
         let transport = ControlTransport::new(&server.https_url(), &pinned(&identity)).unwrap();
+        // An older failure is over once a status line arrives.
+        let _ = transport.record(TransportFailure::Unreachable("before".into()));
         let answer = answered(transport.exchange(get("/v1/sessions/x")));
         assert_eq!(answer.response.status, status);
         assert!(answer.body_lost.is_some());
@@ -957,6 +959,19 @@ fn a_refused_certificate_is_a_silence_that_says_so() {
         );
         assert!(transport.last_failure().unwrap().is_certificate());
     }
+    assert!(server.seen().is_empty());
+}
+
+/// A request that cannot be built never left either.
+#[test]
+fn a_request_that_cannot_be_built_was_not_sent() {
+    let server = Server::http(answer_ok());
+    let mut request = post("/v1/sessions");
+    request.headers.push(("X-Bad".into(), "a\nb".into()));
+    assert_eq!(
+        unanswered(insecure(server.port).exchange(request)),
+        (Sent::No, SilenceCause::Unreachable)
+    );
     assert!(server.seen().is_empty());
 }
 
