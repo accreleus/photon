@@ -279,22 +279,50 @@ Type-checked, and their rules tested on a host; no Android has run them yet.
    which `CursorAnchorInfo.Builder.build` refuses, and were given for the decor view, not the one with the
    input connection. They were logical pixels, too. They are the window's own now, with the matrix that
    takes them to the screen.
+44. **Deletions after an outside change** (`src/text_input.rs`: `Reach::unseen`, `Kept`). One that was queued
+   before a change by something else was noticed, such as an arrow of a hardware keyboard, kept the width
+   it had in the old view of the text, and could take a character too many or too few. It goes back to what
+   was asked for, so many code points or units, and is measured in the field.
+45. **The composing range is the bridge's own** (`src/text_input.rs`: `field_edits`). A field marks whole
+   characters as a person sees them, so composing an accent after a committed letter replaced the letter
+   too. The field's mark is used only once positions no longer hold.
+46. **A held key types and moves on, and acts once** (`src/text_input.rs`: `Key::passes`;
+   `src/android/{jni,window,mod,keyboard,foreign_parent}.rs`). `is_held` was always false. It is set as on
+   macOS and Linux, which hand every repeat on; but the widgets do not look at it, so Enter or Space held on
+   a button pressed it again and again, and a shortcut ran again. Here a repeat goes on only for a character in
+   a text field, Backspace, Delete, Tab, the arrows, Home, End and the page keys. A host's raw-input
+   consumer still gets every event.
+47. **The layout of the key's own keyboard** (`src/key_layout.rs`, new, tested on any host; `src/lib.rs`;
+   `src/android/jni.rs`: `layout_character`). Characters came from Android's virtual keyboard, so every
+   keyboard typed as an American one. They come from the `KeyCharacterMap` of the event's device, asked for
+   once for each key and set of modifiers, and again after the device was added, changed or removed. Keys
+   sent through the input connection say theirs themselves
+   (`android/src/main/java/dev/gpui/mobile/GpuiActivity.java`: `sendKeyEvent`).
+48. **Dead keys** (`src/text_input.rs`: `TextInput::press`, `dead_accent`; `src/android/jni.rs`:
+   `join_accent`). They did nothing. The accent joins the next character; Space or the same key again
+   types it alone, as the ASCII sign where there is one; before a key it does not join it is typed first. It
+   belongs to the field, and goes when the field changes or the input method edits. Nothing shows while it
+   waits.
+49. **Key names and the keypad** (`src/text_input.rs`: `Key::{layout_name, on_the_keypad}`;
+   `src/android/keyboard.rs`). A letter or sign is named by what the layout has on the key, for the key
+   bindings; by its key code where that is no ASCII character, and so are the digits. Without Num Lock the
+   keypad typed its digits; it now does what is written below them, and its 5 nothing.
 
 Not changed, and known: a captured touchpad moves the pointer with one finger and does nothing with
 two; a mouse's click is always a single click to GPUI; the system's emoji font
 (COLR v1 from Android 13) is not drawn, since `swash` reads COLR v0 and bitmaps only, and the bitmap font
 that Android 15's `fonts.xml` still names (`NotoColorEmojiLegacy.ttf`) is not in its system image;
 `InputMethodManager.updateSelection` is not called;
-the characters of a hardware keyboard come from Android's virtual key map and not from the keyboard's
-own layout, so a German one types as an American one does (A2).
+a character key held while the focus moves into a text field types there from its next repeat.
 
 ## Checking it
 
 It is compiled by `scripts/build/photon-build.sh android`. `src/event_stages.rs`,
-`src/font_weight.rs`, `src/insets.rs`, `src/lifecycle.rs`, `src/raw_input.rs` and `src/text_input.rs` stand alone and their tests run anywhere:
+`src/font_weight.rs`, `src/insets.rs`, `src/key_layout.rs`, `src/lifecycle.rs`, `src/raw_input.rs` and
+`src/text_input.rs` stand alone and their tests run anywhere:
 
 ```sh
-for f in event_stages font_weight insets lifecycle raw_input text_input; do
+for f in event_stages font_weight insets key_layout lifecycle raw_input text_input; do
     rustc --edition 2024 --test third_party/gpui_android/src/$f.rs -o /tmp/t && /tmp/t
 done
 ```
@@ -304,7 +332,7 @@ on an emulator, ten of them ignored (item 13).
 
 ## Upstream
 
-Items 2 to 43 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
+Items 2 to 49 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
 pushed there. The patch is the diff of this directory against `crates/gpui-android` at eb292cf,
 minus the manifest (item 1).
 

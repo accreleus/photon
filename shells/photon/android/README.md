@@ -121,6 +121,9 @@ Android's and are tested on any host. **No Android has run any of it yet**: the 
   as games expect. What a game still cannot have: Back; the system's keys (volume, power, media,
   brightness and the like); and Q or Z with Control, Alt and Shift held, which open the menu and give
   the keyboard and mouse back. While the game does not have the keyboard, Escape does what Back does.
+- Outside a game a key types what the layout chosen for that keyboard in Android's settings says, with
+  AltGr, Caps Lock and dead keys, and shortcuts go by its letters. A held key types and moves the cursor
+  on, but presses a button, submits a form or runs a shortcut once.
 - A device is a controller when it has an A button and either sticks or a gamepad source on
   something other than a full keyboard; a TV remote is none, and its keys stay Android's. It keeps its
   identity when it is unplugged and comes back.

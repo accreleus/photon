@@ -157,6 +157,10 @@ are in [`walk-input.md`](../../shells/photon/android/tests/walk-input.md).
 | A mouse plugged in during a session, and the first hardware key of one (walk 3a) | no cursor and no on-screen keyboard over the picture, and the key reaches the game |
 | A hardware keyboard and a mouse (walk 4) | keys by their place, the pointer capture and its return after a click, the volume keys left to Android |
 | Text and then a click or a controller's A at once (walk 4.15) | the whole text is sent |
+| A key held: Enter, Space, a letter, Backspace (walk 4.16, 4.17) | one form sent and one press of the button; the letter and Backspace repeat |
+| A French or German layout in text fields (walk 4.18 to 4.21) | the layout's characters with Shift and AltGr, accents by dead key, Control+A on the layout's A; a change of layout counts at once |
+| The keypad with and without Num Lock (walk 4.22) | digits; then Home, End and the arrows |
+| A hardware and the on-screen keyboard by turns in one field (walk 4.23) | each edit is made where the cursor is |
 
 ### The video surface
 
@@ -277,7 +281,8 @@ An emulator reaches a server on the local network; none of this has been tried.
 - Latency and frame pacing against ADR-0008 §2's gate, at 60 and 120 Hz.
 - Audio output and its latency, Bluetooth audio, the microphone and its permission.
 - Controllers over USB and Bluetooth, several at once, and rumble.
-- A hardware keyboard and mouse, and touch with several fingers.
+- A hardware keyboard and mouse, and touch with several fingers. The keyboard with the layout printed on it:
+  Android picks that by the keyboard's country code or its settings, which an emulator's do not have.
 - Android 9 (API 28), the oldest version the APK claims: its library now imports nothing newer, but
   it has not been started there.
 - The Keystore key in a StrongBox or other secure hardware, and a backup or a move to another phone.
