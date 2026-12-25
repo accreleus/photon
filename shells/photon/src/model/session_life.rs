@@ -228,7 +228,7 @@ impl AppModel {
         self.live.presses.set(self.live.presses.get() + 1);
         self.live.launch_held.set(true);
         let snapshot = runtime.snapshot();
-        let sent_before = runtime.starts_sent();
+        let sent_before = super::starts_before(runtime.as_ref(), &snapshot);
         self.live.launch_sent(sent_before);
         let actions = self.live.pending.borrow_mut().press_resume(
             session_id,

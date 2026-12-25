@@ -1399,7 +1399,7 @@ impl AppModel {
                 // Nothing the app plays under the loader is heard (the web client's holdAudio).
                 launch_live.hold_stream_audio(&launch_runtime, true);
                 let snapshot = launch_runtime.snapshot();
-                let sent_before = launch_runtime.starts_sent();
+                let sent_before = starts_before(launch_runtime.as_ref(), &snapshot);
                 launch_live.launch_sent(sent_before);
                 let action = launch_live.pending.borrow_mut().press_launch(
                     id,
@@ -3023,6 +3023,18 @@ fn launch_refusal(live: &Live, runtime: &dyn Runtime) -> Option<&'static str> {
 
 /// The longest a launch holds Play without showing a session or a problem.
 const LAUNCH_OUT_MAX: Duration = Duration::from_secs(180);
+
+/// The place of a session start sent now: how many went before it. `published` is the runtime's
+/// snapshot; it can count no more finished than were sent.
+fn starts_before(runtime: &dyn Runtime, published: &crate::runtime::Published) -> u64 {
+    let sent = runtime.starts_sent();
+    debug_assert!(
+        published.starts_finished <= sent,
+        "{} session starts finished of {sent} sent",
+        published.starts_finished
+    );
+    sent
+}
 
 /// A launch that is out: when it was asked for, and how many session starts had been sent before it
 /// (`Runtime::starts_sent`).

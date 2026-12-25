@@ -1840,10 +1840,20 @@ fn a_session_start_is_counted_once_however_it_ends() {
     assert_eq!(rig.player.state().problem.as_ref(), Some(&words));
     resume(&mut rig, PlayerAction::ReattachTo, gone);
 
-    // A session built; heartbeats, a refusal for it, a stop, a dismissal.
+    // A session built, which says which start it came of; heartbeats, a refusal for it, a stop, a
+    // dismissal.
+    let mut rig = Rig::signed_in(running_control());
+    resume(&mut rig, PlayerAction::RejoinTo, gone);
     let before = rig.player.starts_finished();
     rig.launch();
     assert_eq!(rig.player.starts_finished(), before + 1);
+    let start_of = |rig: &Rig| rig.player.state().session.as_ref().unwrap().progress.start;
+    assert_eq!(start_of(&rig), before + 1);
+    // Another start refused for it leaves its number alone.
+    rig.launch();
+    assert_eq!(rig.player.starts_finished(), before + 2);
+    assert_eq!(start_of(&rig), before + 1);
+    let before = before + 1;
     rig.tick(1_000);
     rig.player.dispatch(PlayerAction::SwapApp {
         app_id: Uuid::from_u128(0xb),
@@ -3920,6 +3930,7 @@ fn a_cancel_that_lands_while_a_launch_is_in_flight_abandons_the_session() {
     rig.launch();
 
     assert_eq!(rig.phase(), PlaybackPhase::Stopped);
+    assert_eq!(rig.player.starts_finished(), 1, "one launch, one answer");
     assert_eq!(
         rig.control.lock().unwrap().stops,
         vec![session_id()],

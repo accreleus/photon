@@ -1179,6 +1179,9 @@ pub struct LaunchProgress {
     /// Which of this player's launches (and resumes, `ReattachTo`) the session is (1 for the
     /// first): two launches that end the same way still tell apart.
     pub launch: u64,
+    /// Which session start built it (1 for the first; [`Player::starts_finished`] counts them), 0
+    /// when not known. A launch the policy makes in its place keeps its number.
+    pub start: u64,
     /// How many times the engine has been attached for this session (`Attach`, then each
     /// recovery `Reattach`), 0 before the first. A shell re-arms what the engine may have lost
     /// on a reattach (present pacing, `PacingKey`) even when the phase reads the same.
@@ -1853,16 +1856,44 @@ pub enum PlayerAction {
 impl PlayerAction {
     /// This action starts a session or picks one up: each is answered once
     /// ([`Player::starts_finished`]). A swap is not: it changes the app of the session that is up.
+    /// Every action is named, so that a new one is decided here.
     pub fn starts_session(&self) -> bool {
-        matches!(
-            self,
+        match self {
             PlayerAction::ReattachTo(_)
-                | PlayerAction::RejoinTo(_)
-                | PlayerAction::Launch { .. }
-                | PlayerAction::LaunchPyroWave { .. }
-                | PlayerAction::LaunchWithCodec { .. }
-                | PlayerAction::LaunchManual { .. }
-        )
+            | PlayerAction::RejoinTo(_)
+            | PlayerAction::Launch { .. }
+            | PlayerAction::LaunchPyroWave { .. }
+            | PlayerAction::LaunchWithCodec { .. }
+            | PlayerAction::LaunchManual { .. } => true,
+            PlayerAction::SignIn { .. }
+            | PlayerAction::RestoreSession { .. }
+            | PlayerAction::SignOut
+            | PlayerAction::ReportCapabilities(_)
+            | PlayerAction::UseCachedCapabilities(_)
+            | PlayerAction::LoadLibrary { .. }
+            | PlayerAction::LoadHighlights { .. }
+            | PlayerAction::LoadHomeLayout
+            | PlayerAction::SetFavourite { .. }
+            | PlayerAction::LoadProfiles
+            | PlayerAction::LoadAppProfiles { .. }
+            | PlayerAction::DiscoverSessions
+            | PlayerAction::SwapApp { .. }
+            | PlayerAction::SetMicrophone { .. }
+            | PlayerAction::SetAudioOutput { .. }
+            | PlayerAction::HoldStreamAudio { .. }
+            | PlayerAction::Synchronize { .. }
+            | PlayerAction::ReportHealth { .. }
+            | PlayerAction::ObserveRoundTrip { .. }
+            | PlayerAction::SetPresentationContext(_)
+            | PlayerAction::SetBenchTap(_)
+            | PlayerAction::FocusLost
+            | PlayerAction::DismissProblem
+            | PlayerAction::BuildDiagnostics
+            | PlayerAction::Cancel
+            | PlayerAction::Stop
+            | PlayerAction::Detach
+            | PlayerAction::Account(_) => false,
+        }
     }
 }
 
@@ -3318,6 +3349,8 @@ pub struct Player {
     /// How many dispatched actions that start or pick up a session have finished
     /// ([`Player::starts_finished`]).
     starts_finished: u64,
+    /// The start a session built now belongs to ([`LaunchProgress::start`]).
+    start: u64,
     /// When the previous session was first seen still closing, for the [`CLOSING_WAIT`] bound.
     closing_since_ms: Option<u64>,
     /// The typed outcome of the most recent refused launch.
@@ -3536,6 +3569,7 @@ impl Player {
             launch_attempt: 0,
             launches_started: 0,
             starts_finished: 0,
+            start: 0,
             closing_since_ms: None,
             last_launch_outcome: None,
             retry_jitter_seed: None,
@@ -3865,6 +3899,9 @@ impl Player {
                 wipe_password(&mut password);
             }
             return self.state.clone();
+        }
+        if starts {
+            self.start = self.starts_finished + 1;
         }
         match action {
             PlayerAction::SignIn {
@@ -4852,6 +4889,7 @@ impl Player {
             microphone_available: true,
             progress: LaunchProgress {
                 launch: self.launches_started,
+                start: self.start,
                 resumed: true,
                 ..LaunchProgress::default()
             },
@@ -5135,6 +5173,7 @@ impl Player {
             microphone_available: true,
             progress: LaunchProgress {
                 launch: self.launches_started,
+                start: self.start,
                 ..LaunchProgress::default()
             },
             decoded_codec: None,
@@ -9048,6 +9087,10 @@ impl Player {
     /// through `reset_media_runtime`, which would otherwise see the field still set and treat the
     /// *new* launch as a resume that has not even attempted anything yet.
     fn relaunch_after_stale_reattach(&mut self, intent: LaunchIntent) {
+        // It answers the same press, whatever was refused since.
+        if let Some(session) = self.state.session.as_ref() {
+            self.start = session.progress.start;
+        }
         self.stop();
         self.launch(intent);
     }

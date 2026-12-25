@@ -184,10 +184,16 @@ pub fn launch_answered(
 ) -> bool {
     finished > sent_before
         && !state.session.as_ref().is_some_and(|session| {
-            stale.is_none_or(|stale| stale.progress.launch != session.progress.launch)
+            !of_earlier_start(session, sent_before)
+                && stale.is_none_or(|stale| stale.progress.launch != session.progress.launch)
                 && session.app_id == app_id
                 && !session.phase.is_terminal()
         })
+}
+
+/// `session` came of a start sent before the press, one the press's snapshot may not show yet.
+fn of_earlier_start(session: &ActiveSession, sent_before: u64) -> bool {
+    (1..=sent_before).contains(&session.progress.start)
 }
 
 /// The toast for a refusal, the card for a failure, nothing for a plain stop. `rejoin`: the
@@ -472,6 +478,7 @@ impl<O> Follow<O> {
         // Core numbers its launches (`LaunchProgress::launch`): a session of the launch the press
         // saw is never this one's, even when it ended the same way.
         let fresh = finished > self.sent_before
+            && !of_earlier_start(session, self.sent_before)
             && self
                 .stale
                 .as_ref()
