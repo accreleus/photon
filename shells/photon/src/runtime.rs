@@ -1191,7 +1191,8 @@ mod tests {
             loop {
                 let published = runtime.snapshot();
                 let problem = published.state.problem.as_ref();
-                let refused = problem.is_some_and(|problem| problem.message.contains("resuming"));
+                let refused =
+                    problem.is_some_and(|problem| problem.message.contains("resume a session"));
                 assert!(!refused || published.starts_finished > 0, "with its state");
                 if done(&published) {
                     return published;
@@ -1200,20 +1201,25 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
         };
-        // Signed out, so each is refused, a rejoin in the same words every time.
+        // Signed out, so each is refused, a resume in the same words every time.
         runtime.dispatch(PlayerAction::DiscoverSessions);
         runtime.with_player(|_| {});
         let before = until(&|published| published.publishes >= 2);
         assert_eq!((runtime.starts_sent(), before.starts_finished), (0, 0));
-        let rejoin = || PlayerAction::RejoinTo(uuid::Uuid::from_u128(1));
-        runtime.dispatch(rejoin());
+        let resume = || PlayerAction::ReattachTo(uuid::Uuid::from_u128(1));
+        runtime.dispatch(resume());
         let first = until(&|published| published.starts_finished > 0);
         assert_eq!((runtime.starts_sent(), first.starts_finished), (1, 1));
-        runtime.dispatch(rejoin());
+        runtime.dispatch(resume());
         let second = until(&|published| published.starts_finished > 1);
         assert_eq!((runtime.starts_sent(), second.starts_finished), (2, 2));
         assert_eq!(second.state, first.state, "the same refusal");
         assert_eq!(second.changes, first.changes, "nothing to draw");
+        // The app's own rejoin is refused without a word, and is done all the same.
+        runtime.dispatch(PlayerAction::RejoinTo(uuid::Uuid::from_u128(1)));
+        let third = until(&|published| published.starts_finished > 2);
+        assert_eq!((runtime.starts_sent(), third.starts_finished), (3, 3));
+        assert_eq!(third.changes, first.changes, "nothing of it shows");
     }
 
     /// Jobs queued before shutdown began are dropped unrun: the capability report queued behind
