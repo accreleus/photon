@@ -157,10 +157,10 @@ are in [`walk-input.md`](../../shells/photon/android/tests/walk-input.md).
 | A mouse plugged in during a session, and the first hardware key of one (walk 3a) | no cursor and no on-screen keyboard over the picture, and the key reaches the game |
 | A hardware keyboard and a mouse (walk 4) | keys by their place, the pointer capture and its return after a click, the volume keys left to Android |
 | Text and then a click or a controller's A at once (walk 4.15) | the whole text is sent |
-| A key held: Enter, Space, a letter, Backspace (walk 4.16, 4.17) | one form sent and one press of the button; the letter and Backspace repeat |
-| A French or German layout in text fields (walk 4.18 to 4.21) | the layout's characters with Shift and AltGr, accents by dead key, Control+A on the layout's A; a change of layout counts at once |
-| The keypad with and without Num Lock (walk 4.22) | digits; then Home, End and the arrows |
-| A hardware and the on-screen keyboard by turns in one field (walk 4.23) | each edit is made where the cursor is |
+| A key held: Enter, Space, Escape, a letter, Backspace (walk 4.16, 4.17, 4.24 to 4.26, 4.30) | one form sent, one launch, one step back and one press of the button, and no space in a field the button opened; the letter and Backspace repeat, but not after Home and back |
+| A French, German or Turkish F layout in text fields (walk 4.18 to 4.21, 4.27, 4.29) | the layout's characters with Shift, AltGr and Caps Lock, accents by dead key and in their own field only, Control+A on Turkish F's A; a change of layout counts at once |
+| The keypad with and without Num Lock (walk 4.22, 4.31, 4.32) | digits; then Home, End and the arrows, and a 5 that does nothing |
+| A hardware and the on-screen keyboard by turns in one field (walk 4.23, 4.28) | each edit is made where the cursor is, in text the input method never saw too |
 
 ### The video surface
 

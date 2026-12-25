@@ -303,8 +303,9 @@ Type-checked, and their rules tested on a host; no Android has run them yet.
 48. **Dead keys** (`src/text_input.rs`: `TextInput::press`, `dead_accent`; `src/android/jni.rs`:
    `join_accent`). They did nothing. The accent joins the next character; Space or the same key again
    types it alone, as the ASCII sign where there is one; before a key it does not join it is typed first. It
-   belongs to the field, and goes when the field changes or the input method edits. Nothing shows while it
-   waits.
+   belongs to the field and to its keyboard, and goes when the field changes, another keyboard types or the
+   input method edits. Nothing shows while it waits. An acute or a diaeresis typed alone stays `´` or `¨`, as
+   in Android's own fields, and does not become `'` or `"`.
 49. **Key names and the keypad** (`src/text_input.rs`: `Key::{layout_name, on_the_keypad}`;
    `src/android/keyboard.rs`). A letter or sign is named by what the layout has on the key, for the key
    bindings; by its key code where that is no ASCII character, and so are the digits. Without Num Lock the
