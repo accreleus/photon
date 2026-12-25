@@ -75,6 +75,8 @@ impl Device for Mac {
 #[derive(Default)]
 struct NoView {
     focused: Vec<String>,
+    /// The element [`PilotHost::focused`] answers with.
+    has_focus: Option<String>,
     quits: usize,
     window_ops: Vec<super::protocol::WindowOp>,
 }
@@ -82,6 +84,12 @@ struct NoView {
 impl PilotHost for NoView {
     fn focus(&mut self, id: &str) -> Result<(), String> {
         self.focused.push(id.to_owned());
+        Ok(())
+    }
+    fn focused(&mut self, _: &Screen) -> Option<String> {
+        self.has_focus.clone()
+    }
+    fn key(&mut self, _: &str) -> Result<(), String> {
         Ok(())
     }
     fn screenshot(&mut self, _: &Path) -> Result<(u32, u32), String> {
@@ -621,6 +629,34 @@ fn an_act_that_changes_nothing_is_reported() {
 }
 
 // --- order and disabled elements ---------------------------------------------------------------
+
+/// Which key was pressed is not recorded while a secure field has focus.
+#[test]
+fn a_key_pressed_in_a_secure_field_is_recorded_without_its_name() {
+    let mut rig = Rig::new();
+    rig.turn();
+    rig.ok(json!({"cmd": "act", "target": "add-server.address", "kind": "type", "text": SERVER}));
+    rig.ok(json!({"cmd": "act", "target": "add-server.submit", "kind": "click"}));
+    rig.ok(json!({"cmd": "wait_for", "predicate": {"element": "certificate.trust"}, "timeout_ms": 5000}));
+    rig.ok(json!({"cmd": "act", "target": "certificate.trust", "kind": "click"}));
+    rig.ok(json!({"cmd": "wait_for", "predicate": {"screen": "sign-in"}, "timeout_ms": 5000}));
+    rig.ok(json!({"cmd": "events", "subscribe": true}));
+
+    let mut targets = Vec::new();
+    for field in [elements::SIGN_IN_EMAIL, elements::SIGN_IN_PASSWORD] {
+        rig.view.has_focus = Some(field.to_owned());
+        rig.lines.clear();
+        rig.ok(json!({"cmd": "key", "keystroke": "q"}));
+        rig.turn();
+        let events = rig.events();
+        let act = events
+            .iter()
+            .find(|event| event["event"] == json!("act") && event["kind"] == json!("key"))
+            .unwrap_or_else(|| panic!("no act event for {field}: {events:?}"));
+        targets.push(act["target"].clone());
+    }
+    assert_eq!(targets, [json!("q"), json!("key")]);
+}
 
 /// Events go out with `t_ms` that never goes backwards: an act read by the socket thread before a
 /// frame that was already reported carries the stream's time, and its own as `source_t_ms`.
