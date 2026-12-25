@@ -3,6 +3,7 @@
 #
 #   scripts/check/check-photon-web.sh
 #
+#   0. every character of the app's own text is in a font the build ships (check-web-glyphs.py)
 #   1. rustfmt --check
 #   2. clippy -D warnings for wasm32-unknown-unknown, threaded (the shipped build: atomics, so
 #      RUSTC_BOOTSTRAP=1 for the vendored wasm_thread's feature gate) with `fixtures`
@@ -19,6 +20,10 @@ export CARGO_INCREMENTAL
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TOOLCHAIN="${PHOTON_RUST_TOOLCHAIN:-1.100.0}"
 CRATE="$REPO_ROOT/shells/photon-web"
+
+echo "==> [photon-web 0] every character the app draws is in a font this build ships"
+(cd "$REPO_ROOT" && python3 -B -m unittest "$REPO_ROOT/scripts/check/test_check_web_glyphs.py")
+python3 -B "$REPO_ROOT/scripts/check/check-web-glyphs.py"
 
 echo "==> [photon-web 1] rustfmt"
 (cd "$CRATE" && cargo +"$TOOLCHAIN" fmt -- --check)

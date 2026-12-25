@@ -21,6 +21,10 @@ pub enum Mark {
     Dot(f32, f32, f32),
     /// The lower half of a circle, stroked: centre and radius (the microphone's cradle).
     Cradle(f32, f32, f32),
+    /// A closed curve, stroked: where it starts, then each cubic Bézier's two controls and end.
+    Curve((f32, f32), &'static [[(f32, f32); 3]]),
+    /// The same, filled.
+    Solid((f32, f32), &'static [[(f32, f32); 3]]),
 }
 
 /// The HUD's glyphs.
@@ -60,6 +64,13 @@ pub enum Glyph {
     Menu,
     /// The touch pad's HUD button: a gear.
     Settings,
+    /// Not a favourite: an empty heart. This, `HeartFull` and `Close` are drawn because no font of
+    /// the browser build has a character for them (#212).
+    Heart,
+    /// A favourite: a full heart.
+    HeartFull,
+    /// Close: a cross.
+    Close,
 }
 
 const MIC: &[Mark] = &[
@@ -189,6 +200,33 @@ impl Glyph {
                 Mark::Line(&[(9.0, 13.9), (9.0, 16.2)]),
                 Mark::Line(&[(12.46, 12.46), (14.09, 14.09)]),
             ],
+            // Smaller than the full one by half a stroke, which lies on both sides of the line.
+            Glyph::Heart => &[Mark::Curve(
+                (9.0, 14.8),
+                &[
+                    [(7.3, 13.5), (2.8, 10.6), (2.8, 7.0)],
+                    [(2.8, 4.9), (4.2, 3.5), (6.0, 3.5)],
+                    [(7.3, 3.5), (8.4, 4.2), (9.0, 5.5)],
+                    [(9.6, 4.2), (10.7, 3.5), (12.0, 3.5)],
+                    [(13.8, 3.5), (15.2, 4.9), (15.2, 7.0)],
+                    [(15.2, 10.6), (10.7, 13.5), (9.0, 14.8)],
+                ],
+            )],
+            Glyph::HeartFull => &[Mark::Solid(
+                (9.0, 15.9),
+                &[
+                    [(7.2, 14.6), (1.9, 11.2), (1.9, 6.9)],
+                    [(1.9, 4.4), (3.7, 2.6), (5.9, 2.6)],
+                    [(7.2, 2.6), (8.4, 3.3), (9.0, 4.5)],
+                    [(9.6, 3.3), (10.8, 2.6), (12.1, 2.6)],
+                    [(14.3, 2.6), (16.1, 4.4), (16.1, 6.9)],
+                    [(16.1, 11.2), (10.8, 14.6), (9.0, 15.9)],
+                ],
+            )],
+            Glyph::Close => &[
+                Mark::Line(&[(2.9, 2.9), (15.1, 15.1)]),
+                Mark::Line(&[(15.1, 2.9), (2.9, 15.1)]),
+            ],
             Glyph::Warning => &[
                 Mark::Shape(&[(9.0, 2.2), (16.4, 15.6), (1.6, 15.6)]),
                 Mark::Line(&[(9.0, 7.0), (9.0, 10.8)]),
@@ -202,7 +240,7 @@ impl Glyph {
 mod tests {
     use super::*;
 
-    const ALL: [Glyph; 21] = [
+    const ALL: [Glyph; 24] = [
         Glyph::Games,
         Glyph::Input,
         Glyph::Stats,
@@ -224,6 +262,9 @@ mod tests {
         Glyph::View,
         Glyph::Menu,
         Glyph::Settings,
+        Glyph::Heart,
+        Glyph::HeartFull,
+        Glyph::Close,
     ];
 
     /// Every mark sits inside the box, so no glyph is clipped at any size.
@@ -242,6 +283,11 @@ mod tests {
                     }
                     Mark::Ring(x, y, r) | Mark::Dot(x, y, r) | Mark::Cradle(x, y, r) => {
                         inside(x - r, y - r) && inside(x + r, y + r)
+                    }
+                    // A curve stays within its control points; and these close.
+                    Mark::Curve(from, curves) | Mark::Solid(from, curves) => {
+                        curves.iter().flatten().all(|&(x, y)| inside(x, y))
+                            && curves.last().is_some_and(|curve| curve[2] == from)
                     }
                 };
                 assert!(fits, "{glyph:?}: {mark:?}");

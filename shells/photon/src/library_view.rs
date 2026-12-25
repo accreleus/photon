@@ -23,6 +23,7 @@ use super::{
     CANNOT_PLAY_TITLE, COVER_GRADIENT_ANGLE,
 };
 use crate::elements;
+use crate::glyphs::Glyph;
 use crate::model::grid::{Block, Layout, Row};
 use crate::theme::PointerHover as _;
 use crate::theme::{self, color, len, metrics, text_len, tokens};
@@ -405,13 +406,11 @@ fn heart(item: &AppRow, lit: bool, ui: &Ui, cx: &mut App) -> gpui::Stateful<gpui
         .bg(color(tokens::GLASS_STRONG))
         .border_1()
         .border_color(color(tokens::GLASS_BORDER))
-        .text_size(text_len(tokens::T_BASE))
-        .text_color(color(if item.favourite {
-            tokens::COVER_ROSE_A
+        .child(if item.favourite {
+            theme::text_glyph(Glyph::HeartFull, tokens::T_BASE, tokens::COVER_ROSE_A)
         } else {
-            tokens::TEXT_2
-        }))
-        .child(if item.favourite { "♥" } else { "♡" });
+            theme::text_glyph(Glyph::Heart, tokens::T_BASE, tokens::TEXT_2)
+        });
     let button = div()
         .absolute()
         .top(len(metrics::TILE_CHROME_INSET))
