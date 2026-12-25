@@ -20,12 +20,11 @@ Not found this way: code that was copied without any comment, or with one that h
 the terms. COPIED has the known ones of the second kind.
 
 The Rust plugin has its own list, THIRD-PARTY-NOTICES-gst-plugin-rtp.txt: its crates, from cargo-about,
-and the standard library of the compiler that built it, RUST-STD-NOTICES.txt beside the file above. `rust`
-compares that list with the built library. Its strings (panic messages keep the paths of the sources) name
-the compiler's commit, crates of the plugin, from crates.io and from git, and crates inside the standard
-library. It fails when the list is for another commit, lacks one of them or does not have the whole of
-RUST-STD-NOTICES.txt, when the library names none of one kind, and on a path to a crate in a form it does
-not know.
+and the standard library of the compiler that built it. `rust` compares that list with the built library.
+What the library names of its standard library is rust_std.py's to compare. The rest is here: its strings
+(panic messages keep the paths of the sources) name crates of the plugin, from crates.io and from git. It
+fails when the list lacks one of them, when the library names none of one kind, and on a path to a crate in
+a form it does not know.
 
 Standard library only, no network access.
 """
@@ -40,11 +39,14 @@ import tarfile
 from collections import defaultdict
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import rust_std  # noqa: E402
+from rust_std import CRATE, STD_CRATE_RE  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TABLE = REPO_ROOT / "docs" / "licenses" / "gstreamer-linux-runtime.tsv"
 TEXTS = REPO_ROOT / "packaging" / "licenses" / "gstreamer-linux"
 NOTICES = TEXTS / "SOURCE-NOTICES.txt"
-RUST_STD_NOTICES = TEXTS / "RUST-STD-NOTICES.txt"
 
 # Files that look like they carry a notice, or are only found by name, and why they do not count.
 LEFT_OUT = {
@@ -286,21 +288,15 @@ def named(text: str, sources: Files) -> set[tuple[str, str]]:
     return names
 
 
-# What the strings of a Rust library name: "/rustc/<commit>/library/..."; for a crate inside the standard
-# library "/cargo/registry/<hash>/<crate>-<version>/", as Rust's own Linux builds have it, or
-# "/rust/deps/<crate>-<version>/"; "registry/src/<index>/<crate>-<version>/" for a crate of the library's
-# own, and "git/checkouts/<repository>/<commit>/<directory>/src/" for one from git.
-CRATE = rb"([A-Za-z0-9_-]+?)-(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?)/"
-RUSTC_RE = re.compile(rb"/rustc/([0-9a-f]{40})/")
-STD_CRATE_RE = re.compile(rb"/(?:(?:cargo|rust)/deps|cargo/registry/[0-9a-f]{16})/" + CRATE)
+# What the strings of a Rust library name of its own crates: "registry/src/<index>/<crate>-<version>/", and
+# "git/checkouts/<repository>/<commit>/<directory>/src/" for one from git. For the standard library:
+# rust_std.py.
 OWN_CRATE_RE = re.compile(rb"registry/src/[A-Za-z0-9._-]+/" + CRATE)
 GIT_CRATE_RE = re.compile(rb"git/checkouts/[A-Za-z0-9._-]+/[0-9a-f]+/((?:[A-Za-z0-9_-]+/)+?)src/")
 # Any path to a crate, to find the forms that the lines above do not know.
 ANY_CRATE_RE = re.compile(rb"(?<=/)" + CRATE)
 ANY_GIT_RE = re.compile(rb"git/checkouts/")
 # How the list names them.
-LISTED_RUST_RE = re.compile(r"^Rust standard library: \S+ \(commit ([0-9a-f]{40})\)$", re.M)
-LISTED_STD_RE = re.compile(r"^  \* rust-std-deps \S+: the crate (\S+) (\S+), inside the Rust standard library$", re.M)
 LISTED_CRATE_RE = re.compile(r"^  - (\S+) (\S+)(?: <[^>]+>)?$", re.M)
 
 
@@ -318,10 +314,8 @@ def unknown_paths(library: bytes) -> list[str]:
     return sorted(paths)
 
 
-def rust_problems(library: bytes, listed: str) -> tuple[list[str], str]:
-    """What the list lacks of what the library names, and a line that says what was compared."""
-    commits = {c.decode() for c in RUSTC_RE.findall(library)}
-    inside = {(c.decode(), v.decode()) for c, v in STD_CRATE_RE.findall(library)}
+def crate_problems(library: bytes, listed: str) -> tuple[list[str], str]:
+    """What the list lacks of the plugin's own crates, and a line that says what was compared."""
     own = {(c.decode(), v.decode()) for c, v in OWN_CRATE_RE.findall(library)}
     from_git = set()
     for path in GIT_CRATE_RE.findall(library):
@@ -329,49 +323,30 @@ def rust_problems(library: bytes, listed: str) -> tuple[list[str], str]:
         # gtk-rs-core and gstreamer-rs keep glib-sys in glib/sys, and so on.
         from_git.add(f"{parts[-2]}-sys" if parts[-1] == "sys" and len(parts) > 1 else parts[-1])
 
-    listed_commits = set(LISTED_RUST_RE.findall(listed))
     listed_crates = set(LISTED_CRATE_RE.findall(listed))
     problems = []
-    if not commits:
-        problems.append("the library names no Rust compiler, so the list cannot be compared with it")
-    elif commits != listed_commits:
-        problems.append(
-            f"the library has the standard library of Rust commit {', '.join(sorted(commits))}, and the list"
-            f" is for {', '.join(sorted(listed_commits)) or 'none'}"
-        )
     if not own:
         problems.append("the library names no crate, so the list cannot be compared with it")
-    if not inside:
-        # It has the backtrace code at least. More likely the paths have a new form.
-        problems.append("the library names no crate inside its standard library, so those cannot be compared")
     if not from_git:
         problems.append("the library names no crate from git, so those cannot be compared")
     for path in unknown_paths(library):
         problems.append(f"the library has a path to a crate in a form that this script does not know: {path}")
-    for crate, version in sorted(inside - set(LISTED_STD_RE.findall(listed))):
-        problems.append(f"the library has {crate} {version} in its Rust standard library, which the list lacks")
     for crate, version in sorted(own - listed_crates):
         problems.append(f"the library has {crate} {version}, which the list lacks")
     for crate in sorted(from_git - {name for name, _ in listed_crates}):
         problems.append(f"the library has {crate}, which the list lacks")
-    names = ", ".join(f"{crate} {version}" for crate, version in sorted(inside))
-    return problems, (
-        f"Rust commit {', '.join(sorted(commits)) or 'unknown'}; inside its standard library: {names or 'none'};"
-        f" of its own: {len(own)} crates and {len(from_git)} from git"
-    )
+    return problems, f"{len(own)} crates of its own and {len(from_git)} from git"
 
 
 def check_rust(library: Path, listed: Path) -> int:
-    text = listed.read_text(encoding="utf-8")
-    problems, compared = rust_problems(library.read_bytes(), text)
-    if RUST_STD_NOTICES.read_text(encoding="utf-8") not in text:
-        problems.append(f"it does not have the whole of {RUST_STD_NOTICES.name}")
+    failed = rust_std.main(["check", str(library), str(listed)])
+    problems, compared = crate_problems(library.read_bytes(), listed.read_text(encoding="utf-8"))
     print(f"    {library.name}: {compared}")
     for problem in problems:
         print(f"ERROR: {listed.name}: {problem}", file=sys.stderr)
-    if not problems:
+    if not problems and not failed:
         print(f"==> {listed.name} has all that {library.name} names")
-    return 1 if problems else 0
+    return 1 if problems or failed else 0
 
 
 def main(argv: list[str]) -> int:

@@ -11,7 +11,8 @@
 # would make the whole app a GPL work. This check:
 #
 #   1. requires the notices: THIRD-PARTY-NOTICES.txt (Rust crates), GStreamer-macOS.md, the SPDX
-#      SBOM and its licence texts;
+#      SBOM and its licence texts; and the first of them for the Rust standard library that is in the
+#      app's program (rust_std.py);
 #   2. requires every file under Contents/Frameworks, PlugIns and Helpers to be recorded in the
 #      SBOM (nothing unrecorded ships);
 #   3. for every file whose package carries a GPL component, requires the file to be that
@@ -35,7 +36,13 @@ fail() { echo "LICENCE CHECK FAILED: $*" >&2; failures=$((failures + 1)); }
 [[ -d "$APP/Contents" ]] || { echo "ERROR: not an app bundle: $APP" >&2; exit 2; }
 
 # 1. Notices.
-[[ -s "$LICENCES/THIRD-PARTY-NOTICES.txt" ]] || fail "missing THIRD-PARTY-NOTICES.txt (Rust crate notices)"
+if [[ -s "$LICENCES/THIRD-PARTY-NOTICES.txt" ]]; then
+    python3 "$(dirname "${BASH_SOURCE[0]}")/rust_std.py" check \
+        "$APP/Contents/MacOS/Photon" "$LICENCES/THIRD-PARTY-NOTICES.txt" \
+        || fail "THIRD-PARTY-NOTICES.txt is not for the Rust standard library in the app"
+else
+    fail "missing THIRD-PARTY-NOTICES.txt (Rust crate notices)"
+fi
 [[ -s "$LICENCES/GStreamer-macOS.md" ]] || fail "missing GStreamer-macOS.md (LGPL notice and relink instructions)"
 [[ -s "$SBOM" ]] || { fail "missing GStreamer SBOM ($SBOM)"; exit 1; }
 [[ -d "$LICENCES/runtime" ]] && [[ -n "$(ls -A "$LICENCES/runtime")" ]] \
