@@ -48,7 +48,7 @@
 //! part of the contract, since a port's host is its own. The Linux host (`linux_app.rs`) makes the
 //! window's `platform::linux::{WaylandClient, VideoHost}` and hands them to the contract's `Video`,
 //! and the Android host (`android/`) calls `platform::android::{set_directories, set_keystore,
-//! set_keep_screen_on, form_for, keyboard_was_closed}`, feeds its `Input` the activity's events (`Raw`), tells
+//! set_keep_screen_on, form_for}`, feeds its `Input` the activity's events (`Raw`), tells
 //! `foreground()` what becomes of the activity and hands the contract's `Video` a
 //! `platform::android::VideoView` over its Java views.
 //!
