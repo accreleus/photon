@@ -703,7 +703,9 @@ fn button(b: &Btn, cycle: Option<&Rc<Vec<String>>>, ui: &Ui, cx: &mut App) -> ki
 
 /// Scrolls the picker's options to the one the ring moved onto (only then: the wheel browses
 /// freely). Laid out after the list, so the list's own size is known when it asks, on a dialog's
-/// first frame too; the scroll is the next frame's.
+/// first frame too; the scroll is the next frame's. `scroll_to_item` puts a revealed row's ring
+/// flush with the list's clip: the line is whole, but its 1 pt outer keyline has no room on that
+/// edge.
 fn reveal_option(dialog: &Dialog, ui: &Ui) -> Option<impl IntoElement> {
     let ringed_on = dialog.list.iter().position(|opt| ui.ring.shows_on(&opt.id));
     let moved = ui.focus.account_pick_shown.replace(ringed_on) != ringed_on;

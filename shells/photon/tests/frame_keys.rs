@@ -1678,6 +1678,35 @@ fn assert_whole_ring(id: &str, line: f32, when: &str) {
     );
 }
 
+/// An unscrolled list of `first` to `last` is clipped `design::ring_line_reach` past its content
+/// on each of its four sides. The ring alone does not show this at the right, where it ends short
+/// of the content, nor at the bottom, where a scroll puts the last row flush with the clip.
+fn assert_ring_room(first: &str, last: &str, line: f32, when: &str) {
+    use photon::theme::{len, placed, placed_clip, tokens};
+    let first_at = placed(first).unwrap_or_else(|| panic!("{when}: {first} was not drawn"));
+    let last_at = placed(last).unwrap_or_else(|| panic!("{when}: {last} was not drawn"));
+    let clip = placed_clip(first).expect("placed with its clip");
+    // A row's body is `BEAM_OFFSET` inside its placed box. The ring's whole box is as wide as the
+    // content (a full width, set to the left by its own margin).
+    let offset = len(tokens::BEAM_OFFSET);
+    let (left, top) = (first_at.left() + offset, first_at.top() + offset);
+    let right = left + first_at.size.width + len(line) * 2.0;
+    let bottom = last_at.bottom() - offset;
+    let reach = len(photon::design::ring_line_reach());
+    for (side, room) in [
+        ("left", left - clip.left()),
+        ("top", top - clip.top()),
+        ("right", clip.right() - right),
+        ("bottom", clip.bottom() - bottom),
+    ] {
+        // A point for the pixel grid.
+        assert!(
+            (room - reach).abs() <= px(1.0),
+            "{when}: the list's clip leaves {room:?} at the {side}, not {reach:?}"
+        );
+    }
+}
+
 /// #223: a scrolling list draws the whole ring on its rows (the first, the last, and one a key
 /// scrolled to): an Account picker's options, short and longer than the dialog, with either
 /// contrast and on the TV layout, and the section list where it scrolls on its own.
@@ -1756,6 +1785,7 @@ fn scrolling_lists_draw_the_whole_ring() {
             for id in ["account.pick.0", "account.pick.6"] {
                 ring_on(&mut rig, id, contrast);
                 assert_whole_ring(id, line, &when);
+                assert_ring_room("account.pick.0", "account.pick.6", line, &when);
             }
             let mut rig = rig_on(long);
             // Down to the end, a row in the middle on the way back up, then the top.
