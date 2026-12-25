@@ -7,7 +7,8 @@ of Rust, each text with its source and SHA-256. `rust-std-wasm32` has what only 
 
 `scripts/release/third-party-notices.sh` puts the rows for the compiler of the output into its file, with the
 line `Rust standard library: <version> (commit <commit>)`. It stops when there are no rows for exactly that
-compiler. It never takes another version's instead.
+compiler. It never takes another version's instead. It also stops when `RUSTC`, `CARGO_BUILD_RUSTC` or
+`build.rustc` in a cargo config would make cargo take another compiler than the toolchain's.
 
 | Output | Which Rust, and where the script reads it | Compared with the build |
 |---|---|---|
@@ -20,7 +21,7 @@ compiler. It never takes another version's instead.
 | iOS, tvOS | not pinned | open: their notices are a later unit |
 
 The comparison is `scripts/release/rust_std.py check`: the strings of a binary name the compiler's commit and
-some of the crates inside its standard library.
+some of the crates inside its standard library. A path to a crate in a form that the check does not know fails.
 
 ## A new version of Rust
 

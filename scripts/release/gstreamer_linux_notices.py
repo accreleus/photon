@@ -23,8 +23,8 @@ The Rust plugin has its own list, THIRD-PARTY-NOTICES-gst-plugin-rtp.txt: its cr
 and the standard library of the compiler that built it. `rust` compares that list with the built library.
 What the library names of its standard library is rust_std.py's to compare. The rest is here: its strings
 (panic messages keep the paths of the sources) name crates of the plugin, from crates.io and from git. It
-fails when the list lacks one of them, when the library names none of one kind, and on a path to a crate in
-a form it does not know.
+fails when the list lacks one of them, when the library names none of one kind, and on a path to a crate
+from git in a form it does not know.
 
 Standard library only, no network access.
 """
@@ -41,7 +41,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rust_std  # noqa: E402
-from rust_std import CRATE, STD_CRATE_RE  # noqa: E402
+from rust_std import OWN_CRATE_RE  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TABLE = REPO_ROOT / "docs" / "licenses" / "gstreamer-linux-runtime.tsv"
@@ -288,30 +288,19 @@ def named(text: str, sources: Files) -> set[tuple[str, str]]:
     return names
 
 
-# What the strings of a Rust library name of its own crates: "registry/src/<index>/<crate>-<version>/", and
-# "git/checkouts/<repository>/<commit>/<directory>/src/" for one from git. For the standard library:
-# rust_std.py.
-OWN_CRATE_RE = re.compile(rb"registry/src/[A-Za-z0-9._-]+/" + CRATE)
+# What the strings of a Rust library name of its own crates: rust_std.py has the form for one from crates.io,
+# and "git/checkouts/<repository>/<commit>/<directory>/src/" is one from git.
 GIT_CRATE_RE = re.compile(rb"git/checkouts/[A-Za-z0-9._-]+/[0-9a-f]+/((?:[A-Za-z0-9_-]+/)+?)src/")
-# Any path to a crate, to find the forms that the lines above do not know.
-ANY_CRATE_RE = re.compile(rb"(?<=/)" + CRATE)
+# Any path to one from git, to find the forms that the line above does not know.
 ANY_GIT_RE = re.compile(rb"git/checkouts/")
 # How the list names them.
 LISTED_CRATE_RE = re.compile(r"^  - (\S+) (\S+)(?: <[^>]+>)?$", re.M)
 
 
 def unknown_paths(library: bytes) -> list[str]:
-    """The paths to a crate that are in none of the known forms."""
-    ends = {m.end() for known in (STD_CRATE_RE, OWN_CRATE_RE) for m in known.finditer(library)}
-    starts = {m.start() for m in GIT_CRATE_RE.finditer(library)}
-    unknown = [m for m in ANY_CRATE_RE.finditer(library) if m.end() not in ends]
-    unknown += [m for m in ANY_GIT_RE.finditer(library) if m.start() not in starts]
-    paths = set()
-    for match in unknown:
-        before = re.search(rb"[!-~]*$", library[max(0, match.start() - 60) : match.start()])[0]
-        after = re.match(rb"[!-~]*", library[match.end() : match.end() + 60])[0]
-        paths.add((before + match[0] + after).decode())
-    return sorted(paths)
+    """The paths to a crate from git that are not in the known form."""
+    known = {m.start() for m in GIT_CRATE_RE.finditer(library)}
+    return sorted({rust_std.path_at(library, m) for m in ANY_GIT_RE.finditer(library) if m.start() not in known})
 
 
 def crate_problems(library: bytes, listed: str) -> tuple[list[str], str]:

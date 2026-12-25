@@ -88,11 +88,21 @@ case "$MODE" in
             's/^TOOLCHAIN="${PHOTON_RUST_TOOLCHAIN:-\(.*\)}"$/\1/p' "$build_script")}"
         ;;
 esac
+crate_dir="$REPO_ROOT/shells/photon"
+rows=()
+if [[ "$MODE" == web ]]; then
+    crate_dir="$REPO_ROOT/shells/photon-web"
+    rows=(rust-std-wasm32) # besides rust-std, which every output needs
+fi
 if [[ -n "$build_script" ]]; then
     [[ -n "$toolchain" ]] || { echo "ERROR: no toolchain found in $build_script" >&2; exit 1; }
+    # cargo takes a compiler that RUSTC, CARGO_BUILD_RUSTC or a config file names before the toolchain's, so
+    # the build would not have this one's standard library. RUSTC_WRAPPER is no reason to stop: a cache such
+    # as sccache runs the same compiler. The Flatpak is built in a sandbox, without this environment.
+    python3 "$REPO_ROOT/scripts/release/rust_std.py" cargo "$crate_dir"
     compiler="$(rustc +"$toolchain" -vV)"
 fi
-rust_std="$(python3 "$REPO_ROOT/scripts/release/rust_std.py" named <<<"$compiler")"
+rust_std="$(python3 "$REPO_ROOT/scripts/release/rust_std.py" named ${rows[@]+"${rows[@]}"} <<<"$compiler")"
 rust_version="$(awk '{ print $4 }' <<<"$rust_std")"
 
 mkdir -p "$(dirname "$OUT")"
@@ -129,8 +139,6 @@ version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$REPO_ROOT/core/Cargo.toml" | he
 # source that gstreamer-linux-runtime.tsv pins by commit.
 linked=(--also "rust-std=$rust_version")
 [[ "$MODE" == web ]] && linked+=(--also "rust-std-wasm32=$rust_version")
-crate_dir="$REPO_ROOT/shells/photon"
-[[ "$MODE" == web ]] && crate_dir="$REPO_ROOT/shells/photon-web"
 list_of=(--lock "$crate_dir/Cargo.lock")
 [[ "$MODE" == gst-plugin-rtp ]] && list_of=(--root gst-plugin-rtp)
 python3 "$REPO_ROOT/scripts/release/embedded_notices.py" \
