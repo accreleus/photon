@@ -3,8 +3,8 @@ name: play-web
 # Build and verify the /play browser bundle (shells/photon-web, #23), ready to serve beside
 # Quasar's React web client:
 #   1. scripts/check/check-core-wasm.sh
-#   2. scripts/check/check-photon-web.sh (fmt, clippy, bootstrap tests, serve-play tests,
-#      third_party provenance/licence gate)
+#   2. scripts/check/check-photon-web.sh (third_party record/licence gate, fmt, clippy,
+#      bootstrap tests, serve-play tests)
 #   3. scripts/web/build-play.sh (threaded wasm32 release build, wasm-opt -Oz, precompressed
 #      .br/.gz assets, play/THIRD-PARTY-NOTICES.txt + font OFL texts, 2.5 MiB brotli budget)
 #   4. tarball (play.html + play/) and its SHA-256 checksum, uploaded as a workflow artifact.
@@ -92,7 +92,7 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          # Full history so check-third-party-docs.py resolves the merge-base with origin/develop.
+          # Full history and every branch: check-third-party-docs.py needs the merge base.
           fetch-depth: 0
           persist-credentials: false
 
@@ -137,8 +137,11 @@ jobs:
           PHOTON_RUST_TOOLCHAIN: ${{ env.RUST_TOOLCHAIN }}
         run: scripts/check/check-core-wasm.sh
 
-      - name: Check photon-web (fmt, clippy, tests, third_party docs)
+      - name: Check photon-web (third_party records, fmt, clippy, tests)
         env:
+          # The branch, not the event's base sha: the checkout is the merge commit, which can be
+          # newer than that sha. Empty outside a pull request: the script takes the nearest branch.
+          THIRD_PARTY_BASE: ${{ github.base_ref }}
           PHOTON_RUST_TOOLCHAIN: ${{ env.RUST_TOOLCHAIN }}
         run: scripts/check/check-photon-web.sh
 

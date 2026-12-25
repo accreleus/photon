@@ -1,214 +1,241 @@
 #!/usr/bin/env python3
-"""Unit tests for scripts/check/check-third-party-docs.py."""
+"""Tests for scripts/check/check-third-party-docs.py, run as a command on throwaway repositories."""
 from __future__ import annotations
 
-import importlib.util
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-SCRIPT_PATH = REPO_ROOT / "scripts" / "check" / "check-third-party-docs.py"
-
-spec = importlib.util.spec_from_file_location("check_third_party_docs", SCRIPT_PATH)
-assert spec is not None and spec.loader is not None
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-
-
-def _git(repo: Path, *args: str) -> str:
-    res = subprocess.run(
-        ["git", "-C", str(repo), *args],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return res.stdout.strip()
-
-
-def _init_repo(root: Path) -> Path:
-    _git(root, "init", "-b", "develop")
-    _git(root, "config", "user.name", "Test User")
-    _git(root, "config", "user.email", "test@example.invalid")
-    _git(root, "config", "commit.gpgsign", "false")
-    return root
-
-
-def _add_crate(repo: Path, name: str, *, photon_md: bool = True, license_name: str | None = "LICENSE-APACHE") -> Path:
-    crate = repo / "third_party" / name
-    (crate / "src").mkdir(parents=True, exist_ok=True)
-    (crate / "Cargo.toml").write_text(f'[package]\nname = "{name}"\nversion = "0.1.0"\n', encoding="utf-8")
-    (crate / "src" / "lib.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
-    if photon_md:
-        (crate / "PHOTON.md").write_text(f"# {name}\n\nInitial provenance.\n", encoding="utf-8")
-    if license_name is not None:
-        (crate / license_name).write_text("Apache-2.0 text\n", encoding="utf-8")
-    return crate
-
-
-def _commit_all(repo: Path, msg: str) -> str:
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-m", msg)
-    return _git(repo, "rev-parse", "HEAD")
+SCRIPT = Path(__file__).resolve().with_name("check-third-party-docs.py")
+# The caller's CI variables and git environment must not reach the throwaway repositories.
+ENV = {
+    key: value
+    for key, value in os.environ.items()
+    if not key.startswith(("GIT_", "GITHUB_")) and key not in ("CI", "THIRD_PARTY_BASE")
+}
+ENV.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
 
 
 class CheckThirdPartyDocsTest(unittest.TestCase):
-    def test_clean_branch_passes_and_ignores_non_crate_dirs(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = _init_repo(Path(tmp))
-            _add_crate(repo, "alpha")
-            patches = repo / "third_party" / "patches" / "gst"
-            patches.mkdir(parents=True)
-            (patches / "0001.patch").write_text("diff\n", encoding="utf-8")
-            _commit_all(repo, "init")
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        self.git("init", "-q", "-b", "work")
+        self.git("config", "user.name", "Test User")
+        self.git("config", "user.email", "test@example.invalid")
+        self.add_crate("alpha")
+        self.base = self.commit()
+        self.branch("origin/develop")
 
-            _git(repo, "checkout", "-b", "feat/unrelated")
-            (patches / "0001.patch").write_text("diff v2\n", encoding="utf-8")
-            _commit_all(repo, "update patch")
+    def git(self, *args: str) -> str:
+        res = subprocess.run(
+            ["git", "-C", str(self.repo), *args], capture_output=True, text=True, check=True, env=ENV
+        )
+        return res.stdout.strip()
 
-            code, _, errors = mod.run_check(repo)
-            self.assertEqual(code, 0, errors)
-            self.assertEqual(errors, [])
+    def branch(self, name: str, commit: str = "HEAD") -> None:
+        self.git("update-ref", f"refs/remotes/{name}", commit)
 
-    def test_missing_photon_md_fails(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = _init_repo(Path(tmp))
-            _add_crate(repo, "alpha", photon_md=False)
-            _commit_all(repo, "init")
+    def commit(self) -> str:
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", "change")
+        return self.git("rev-parse", "HEAD")
 
-            code, _, errors = mod.run_check(repo)
-            self.assertEqual(code, 1)
-            self.assertTrue(any("missing non-empty PHOTON.md" in e for e in errors), errors)
+    def write(self, path: str, text: str) -> None:
+        file = self.repo / "third_party" / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text, encoding="utf-8")
 
-    def test_missing_or_broken_license_fails(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = _init_repo(Path(tmp))
-            _add_crate(repo, "alpha", license_name=None)
-            crate_b = _add_crate(repo, "beta", license_name=None)
-            os.symlink("../does-not-exist/LICENSE", crate_b / "LICENSE-APACHE")
-            _commit_all(repo, "init")
+    def add_crate(self, name: str) -> None:
+        self.write(f"{name}/Cargo.toml", f'[package]\nname = "{name}"\n')
+        self.write(f"{name}/src/lib.rs", f"// {name}: lib\npub mod window;\n")
+        self.write(f"{name}/src/window.rs", f"// {name}: window\npub fn open() {{}}\n")
+        self.write(f"{name}/PHOTON.md", f"# {name}\n\nInitial provenance.\n")
+        self.write(f"{name}/LICENSE-APACHE", "Apache-2.0 text\n")
 
-            code, _, errors = mod.run_check(repo)
-            self.assertEqual(code, 1)
-            self.assertTrue(any("third_party/alpha: missing non-empty LICENSE" in e for e in errors), errors)
-            self.assertTrue(any("third_party/beta: missing non-empty LICENSE" in e for e in errors), errors)
+    def check(self, code: int, *args: str, expect: str = "", **env: str) -> str:
+        res = subprocess.run(
+            [sys.executable, "-B", str(SCRIPT), "--repo", str(self.repo), *args],
+            capture_output=True,
+            text=True,
+            env={**ENV, **env},
+        )
+        out = res.stdout + res.stderr
+        self.assertEqual(res.returncode, code, out)
+        self.assertIn(expect, out)
+        return out
 
-    def test_crate_change_without_photon_md_fails(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = _init_repo(Path(tmp))
-            crate = _add_crate(repo, "alpha")
-            _commit_all(repo, "init")
+    # The hole (#63).
 
-            _git(repo, "checkout", "-b", "feat/edit-crate")
-            (crate / "src" / "lib.rs").write_text("pub fn ok() { /* changed */ }\n", encoding="utf-8")
-            _commit_all(repo, "edit crate without PHOTON.md")
+    def test_change_to_a_crate_that_is_new_on_the_integration_branch_fails(self) -> None:
+        # gpui_android on integration/0.6.9: its PHOTON.md differs from develop already, so the
+        # comparison with develop let every later change to the crate through.
+        self.add_crate("gpui_android")
+        self.commit()
+        self.branch("origin/integration/0.6.9")
+        self.write("gpui_android/src/extra.rs", "pub fn extra() {}\n")
+        self.commit()
+        self.check(1, expect="third_party/gpui_android: changed without updating")
 
-            code, _, errors = mod.run_check(repo)
-            self.assertEqual(code, 1)
-            self.assertTrue(
-                any("third_party/alpha: changed without updating third_party/alpha/PHOTON.md" in e for e in errors),
-                errors,
-            )
+    # The record.
 
-    def test_unstaged_and_untracked_changes_without_photon_md_fail(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = _init_repo(Path(tmp))
-            crate_a = _add_crate(repo, "alpha")
-            crate_b = _add_crate(repo, "beta")
-            _commit_all(repo, "init")
+    def test_named_change_passes(self) -> None:
+        self.write("alpha/src/window.rs", "// changed\n")
+        self.write("alpha/PHOTON.md", "# alpha\n\n1. `src/window.rs`: opens once.\n")
+        self.commit()
+        self.check(0, expect="third-party records ok: 1 crate(s), 1 changed file(s)")
 
-            _git(repo, "checkout", "-b", "feat/worktree-edits")
-            (crate_a / "src" / "lib.rs").write_text("pub fn ok() { /* unstaged */ }\n", encoding="utf-8")
-            (crate_b / "src" / "extra.rs").write_text("pub fn extra() {}\n", encoding="utf-8")
+    def test_change_without_a_record_edit_fails_even_when_already_named(self) -> None:
+        self.write("alpha/PHOTON.md", "# alpha\n\n1. `src/window.rs`: opens once.\n")
+        self.commit()
+        self.branch("origin/develop")
+        self.write("alpha/src/window.rs", "// changed\n")
+        self.commit()
+        out = self.check(1, expect="third_party/alpha: changed without updating")
+        self.assertNotIn("does not name", out)
 
-            code, _, errors = mod.run_check(repo)
-            self.assertEqual(code, 1)
-            self.assertTrue(any("third_party/alpha:" in e for e in errors), errors)
-            self.assertTrue(any("third_party/beta:" in e for e in errors), errors)
+    def test_change_with_an_unrelated_record_edit_fails(self) -> None:
+        self.write("alpha/src/window.rs", "// changed\n")
+        self.write("alpha/PHOTON.md", "# alpha\n\nReworded. See crates/alpha/src/window.rs upstream.\n")
+        self.commit()
+        self.check(1, expect="does not name 1 changed file(s): src/window.rs.")
 
-    def test_crate_change_with_photon_md_passes(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = _init_repo(Path(tmp))
-            crate = _add_crate(repo, "alpha")
-            _commit_all(repo, "init")
+    def test_only_the_unnamed_files_are_reported(self) -> None:
+        self.add_crate("beta")
+        self.commit()
+        self.branch("origin/develop")
+        for path in ("alpha/src/lib.rs", "alpha/src/window.rs", "beta/src/lib.rs"):
+            self.write(path, "// changed\n")
+        self.write("alpha/PHOTON.md", "# alpha\n\n`src/lib.rs`\n")
+        self.write("beta/PHOTON.md", "# beta\n\n`src/lib.rs`\n")
+        self.commit()
+        out = self.check(1, expect="third_party/alpha/PHOTON.md does not name 1 changed file(s): src/window.rs.")
+        self.assertNotIn("third_party/beta", out)
 
-            _git(repo, "checkout", "-b", "feat/edit-with-doc")
-            (crate / "src" / "lib.rs").write_text("pub fn ok() { /* changed */ }\n", encoding="utf-8")
-            (crate / "PHOTON.md").write_text("# alpha\n\nDocumented change.\n", encoding="utf-8")
-            _commit_all(repo, "edit crate and PHOTON.md")
+    def test_ways_to_name_a_file(self) -> None:
+        self.write("alpha/src/window.rs", "// changed\n")
+        self.write("alpha/src/web/window.rs", "// new\n")
+        both = "does not name 2 changed file(s)"
+        for record, code, expect in (
+            ("`src/window.rs`, `src/web/window.rs`", 0, ""),
+            ("(`src/{window,web/window}.rs`)", 0, ""),
+            ("third_party/alpha/src/window.rs:12 and ./src/web/window.rs.", 0, ""),
+            ("`web/window.rs`, src/window.rs", 0, ""),
+            ("`window.rs`", 1, both),  # two files end so
+            ("the window module", 1, both),
+            ("`my_window.rs`, `src/window.rs.orig`", 1, both),
+        ):
+            with self.subTest(record=record):
+                self.write("alpha/PHOTON.md", f"# alpha\n\n{record}\n")
+                self.check(code, expect=expect)
 
-            code, _, errors = mod.run_check(repo)
-            self.assertEqual(code, 0, errors)
-            self.assertEqual(errors, [])
+    def test_uncommitted_changes_are_judged(self) -> None:
+        self.write("alpha/src/window.rs", "// staged\n")
+        self.git("add", "third_party/alpha/src/window.rs")
+        self.write("alpha/src/lib.rs", "// unstaged\n")
+        self.write("alpha/src/untracked.rs", "// untracked\n")
+        self.check(1, expect="does not name 3 changed file(s): src/lib.rs, src/untracked.rs, src/window.rs.")
 
-    def test_one_documented_and_one_undocumented_crate_fails(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = _init_repo(Path(tmp))
-            crate_a = _add_crate(repo, "alpha")
-            crate_b = _add_crate(repo, "beta")
-            _commit_all(repo, "init")
+    def test_files_unnamed_before_the_base_are_not_judged(self) -> None:
+        self.write("alpha/src/lib.rs", "// an old change nobody recorded\n")
+        self.commit()
+        self.branch("origin/integration/0.6.9")
+        self.commit()
+        self.check(0)
 
-            _git(repo, "checkout", "-b", "feat/two-crates")
-            (crate_a / "src" / "lib.rs").write_text("// a\n", encoding="utf-8")
-            (crate_a / "PHOTON.md").write_text("# alpha updated\n", encoding="utf-8")
-            (crate_b / "src" / "lib.rs").write_text("// b\n", encoding="utf-8")
-            _commit_all(repo, "update alpha with doc, beta without")
+    def test_deletion_must_be_named(self) -> None:
+        self.git("rm", "-q", "third_party/alpha/src/window.rs")
+        self.write("alpha/PHOTON.md", "# alpha\n\nReworded.\n")
+        self.commit()
+        self.check(1, expect="does not name 1 changed file(s): src/window.rs.")
+        self.write("alpha/PHOTON.md", "# alpha\n\n`src/window.rs` is not copied.\n")
+        self.check(0)
 
-            code, _, errors = mod.run_check(repo)
-            self.assertEqual(code, 1)
-            self.assertEqual(len(errors), 1, errors)
-            self.assertIn("third_party/beta:", errors[0])
+    def test_rename_must_name_both_paths(self) -> None:
+        self.git("mv", "third_party/alpha/src/window.rs", "third_party/alpha/src/pane.rs")
+        self.write("alpha/PHOTON.md", "# alpha\n\n`src/pane.rs`\n")
+        self.commit()
+        self.check(1, expect="does not name 1 changed file(s): src/window.rs.")
+        self.write("alpha/PHOTON.md", "# alpha\n\n`src/window.rs` is now `src/pane.rs`.\n")
+        self.check(0)
 
-    def test_prefers_closer_origin_develop_over_stale_local_develop(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = _init_repo(Path(tmp))
-            crate = _add_crate(repo, "alpha")
-            _commit_all(repo, "base on stale local develop")
+    # The crates.
 
-            # Advance a simulated origin/develop ref with an undocumented commit already on develop.
-            _git(repo, "checkout", "-b", "tmp-origin")
-            (crate / "src" / "lib.rs").write_text("// already merged to origin/develop\n", encoding="utf-8")
-            origin_sha = _commit_all(repo, "merged upstream")
-            _git(repo, "update-ref", "refs/remotes/origin/develop", origin_sha)
+    def test_new_crate_needs_its_record_and_licence_only(self) -> None:
+        self.add_crate("beta")
+        self.commit()
+        self.check(0)
+        self.git("rm", "-q", "third_party/beta/PHOTON.md", "third_party/beta/LICENSE-APACHE")
+        out = self.check(1, expect="third_party/beta: missing non-empty PHOTON.md")
+        self.assertIn("third_party/beta: missing non-empty LICENSE", out)
 
-            # Branch off origin/develop without touching third_party.
-            _git(repo, "checkout", "-b", "feat/clean", origin_sha)
-            (repo / "README.md").write_text("hi\n", encoding="utf-8")
-            _commit_all(repo, "unrelated commit")
+    def test_empty_record_and_broken_licence_link_fail(self) -> None:
+        self.write("alpha/PHOTON.md", "\n")
+        licence = self.repo / "third_party/alpha/LICENSE-APACHE"
+        licence.unlink()
+        licence.symlink_to("../does-not-exist/LICENSE")
+        out = self.check(1, expect="third_party/alpha: missing non-empty PHOTON.md")
+        self.assertIn("third_party/alpha: missing non-empty LICENSE", out)
 
-            code, _, errors = mod.run_check(repo)
-            self.assertEqual(code, 0, errors)
+    def test_removed_crate_passes_but_a_lost_manifest_does_not_hide_one(self) -> None:
+        self.git("rm", "-q", "third_party/alpha/Cargo.toml")
+        self.check(1, expect="does not name 1 changed file(s): Cargo.toml.")
+        self.git("rm", "-qr", "third_party/alpha")
+        self.check(0, expect="0 crate(s)")
 
-    def test_no_develop_ref_warns_locally_and_fails_in_ci(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp)
-            _git(repo, "init", "-b", "main")
-            _git(repo, "config", "user.name", "Test User")
-            _git(repo, "config", "user.email", "test@example.invalid")
-            _git(repo, "config", "commit.gpgsign", "false")
-            _add_crate(repo, "alpha")
-            _commit_all(repo, "init")
+    def test_patches_are_their_own_record(self) -> None:
+        self.write("patches/gst/0001.patch", "diff\n")
+        self.commit()
+        self.check(0)
 
-            saved = os.environ.pop("CI", None)
-            try:
-                code, messages, errors = mod.run_check(repo)
-                self.assertEqual(code, 0, errors)
-                self.assertTrue(any("warning" in m for m in messages), messages)
+    # The base.
 
-                os.environ["CI"] = "true"
-                code, _, errors = mod.run_check(repo)
-                self.assertEqual(code, 1)
-                self.assertTrue(any("fetch-depth" in e for e in errors), errors)
-            finally:
-                os.environ.pop("CI", None)
-                if saved is not None:
-                    os.environ["CI"] = saved
+    def test_nearest_base_wins_whatever_the_remote_is_called(self) -> None:
+        self.write("alpha/src/lib.rs", "// merged into the integration branch, unrecorded\n")
+        self.commit()
+        self.branch("upstream/integration/0.7/next")
+        self.commit()
+        self.check(0, expect="merge base with upstream/integration/0.7/next, the nearest of 2 candidate")
 
-    def test_real_repo_passes(self) -> None:
-        code, _, errors = mod.run_check(REPO_ROOT)
-        self.assertEqual(code, 0, errors)
+    def test_explicit_base_wins(self) -> None:
+        self.write("alpha/src/lib.rs", "// merged into the integration branch, unrecorded\n")
+        near = self.commit()
+        self.branch("origin/integration/0.6.9")
+        self.commit()
+        self.check(0)
+        expect = f"base {self.base} is the merge base with develop, the base given"
+        self.check(1, "--base", "develop", expect=expect)
+        self.check(1, expect=expect, THIRD_PARTY_BASE="develop")
+        self.check(0, "--base", near, THIRD_PARTY_BASE="develop")
+
+    def test_base_that_moved_on_is_compared_at_the_merge_base(self) -> None:
+        self.write("alpha/src/lib.rs", "// somebody else's change\n")
+        self.branch("origin/develop", self.commit())
+        self.git("reset", "-q", "--hard", self.base)
+        self.commit()
+        self.check(0, "--base", "origin/develop")
+
+    def test_no_usable_base_fails(self) -> None:
+        self.check(2, "--base", "gone", expect="revision 'gone' is not in this clone")
+        self.check(2, expect="has no base branch", GITHUB_EVENT_NAME="pull_request", THIRD_PARTY_BASE="")
+        self.branch("origin/unrelated", self.git("commit-tree", "-m", "other root", "HEAD^{tree}"))
+        self.check(2, "--base", "origin/unrelated", expect="no merge base between")
+        self.git("update-ref", "-d", "refs/remotes/origin/develop")
+        self.check(2, expect="no base given")
+
+    def test_shallow_clone_fails(self) -> None:
+        self.commit()
+        clone = self.tmp / "clone"
+        self.git("clone", "-q", "--depth", "1", self.repo.as_uri(), str(clone))
+        self.repo = clone
+        self.check(2, expect="this clone is shallow")
+        self.check(2, "--base", "HEAD", expect="this clone is shallow")
 
 
 if __name__ == "__main__":
