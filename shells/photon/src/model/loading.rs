@@ -110,7 +110,7 @@ impl AppModel {
         };
         // Another launch: the last session's summary has had its moment, and nothing recorded
         // of the session before it (a takeover's samples, its rejoin) carries into this one.
-        if press.resume.is_some() {
+        if press.is_resume() {
             self.life.begin_resume();
         } else {
             self.life.begin_launch();
@@ -339,9 +339,10 @@ impl AppModel {
                 choice,
                 toast,
             } => {
-                let actions = self
-                    .runtime_actions()
-                    .ok_or_else(|| "no runtime".to_owned())?;
+                let Some(actions) = self.runtime_actions() else {
+                    self.loading.launches.restore_toast(toast);
+                    return Err("no runtime".to_owned());
+                };
                 if (actions.launch_with)(app_id, choice) {
                     // Only now is the problem it stood for left behind (the new launch replaces it).
                     self.loading.launches.toast_retry_succeeded();
@@ -674,12 +675,9 @@ impl AppModel {
         }
         // A takeover's Leave and a lost host's Back to library have their own way out (U9).
         match back.exit {
-            Exit::Leave(kind) => {
-                self.leave_card(kind);
-            }
-            Exit::ReturnToGame(app_id) => {
-                self.return_to_game(app_id);
-            }
+            Exit::Home => self.leave_card(Route::Home),
+            Exit::Library => self.leave_card(Route::Library),
+            Exit::ReturnToGame(app_id) => self.return_to_game(app_id),
         }
         true
     }
@@ -688,10 +686,11 @@ impl AppModel {
     pub fn failure_retry(&mut self) -> Result<(), String> {
         self.hold_pending_card();
         let card = self.loading.launches.card_retry().map_err(str::to_owned)?;
-        let actions = self
-            .runtime_actions()
-            .ok_or_else(|| "no runtime".to_owned())?;
-        if (actions.launch_with)(card.app_id, card.choice.clone()) {
+        let Some(actions) = self.runtime_actions() else {
+            self.loading.launches.restore_card(card);
+            return Err("no runtime".to_owned());
+        };
+        if (actions.launch_with)(card.app_id(), card.choice().clone()) {
             Ok(())
         } else {
             self.loading.launches.restore_card(card);

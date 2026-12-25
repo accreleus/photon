@@ -148,6 +148,8 @@ fn ending_now_ended_guard_keeps_rejoining_and_holds_no_card_on_non_terminal_host
 
 /// A tile Play refused by the shell shows a Danger toast that remains visible past `TOAST_MS`
 /// until explicitly dismissed.
+///
+/// Fails if a timeout is added to the shell-refused toast (proven on PR #280's first head).
 #[test]
 fn tile_refusal_toast_is_danger_and_stays_past_toast_ms() {
     let store = Store::new();
