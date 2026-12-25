@@ -3811,7 +3811,10 @@ impl Player {
         let answer = request(self.control.as_mut());
         let slept = self.ms_since(started).saturating_sub(REQUEST_CHARGE_MAX_MS);
         self.slept_in_request_ms = self.slept_in_request_ms.saturating_add(slept);
-        if slept > 0 {
+        // More than a timeout's own lateness: a request that ran into it comes back some
+        // milliseconds after it, and taken for a sleep every one of them restarted the clocks,
+        // so a server that accepts and never answers hid a stall for as long as it hung.
+        if slept > stall_watch::STALL_CLOCK_MAX_GAP_MS {
             // The request is still charged its own timeout, which is longer than a stall clock's
             // whole bound: the peer nobody could hear while the machine slept is not silent.
             self.stall_watch.unobserved();

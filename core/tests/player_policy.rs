@@ -21543,7 +21543,8 @@ mod stall_clocks {
     /// heartbeat and never got there.
     #[test]
     fn the_playing_clock_runs_through_blocked_requests() {
-        for takes in [2_000u64, 4_000, 10_000, 30_000] {
+        // 30,005: a request that runs into its timeout comes back a little after it.
+        for takes in [2_000u64, 4_000, 10_000, 30_000, 30_005] {
             let control = running_control();
             let armed = control.armed.clone();
             let mut rig = rig_on(control);
