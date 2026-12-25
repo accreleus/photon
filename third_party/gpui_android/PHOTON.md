@@ -58,6 +58,9 @@ written against the pinned `gpui`, not taken from a later toolkit commit.
    Password field input type and accessibility on Android follow the platform's own password field,
    and every text field role is an editable text field to accessibility. Test:
    `a_password_field_is_marked_and_its_value_masked`.
+11. **Loads on Android 9** (`request_high_frame_rate`). It imported `android_get_device_api_level`,
+   which the system's C library has from Android 10, so the library could not be loaded on 9
+   (API 28). Whether the frame-rate calls are found is the version check.
 
 Not changed, and known: every motion event is a touch and every key is consumed, the volume keys
 included (ADR-0008, A2); the safe area comes from the activity's content rectangle, which needs
