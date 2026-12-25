@@ -970,6 +970,29 @@ fn password_drafts(rig: &Rig) -> [String; 3] {
     [&draft.current, &draft.new, &draft.confirm].map(|field| field.to_string())
 }
 
+/// What shows the page goes away while the app lives on (a browser's page that is left): the
+/// form ends where it stands, the on-screen keyboard with it.
+#[test]
+fn the_password_form_ends_when_what_shows_it_goes_away() {
+    let store = Store::new();
+    let (mut rig, _runtime) = account_rig(&store);
+    rig.model.activate(&Section::Password.id()).unwrap();
+    for id in [
+        account::PASSWORD_CURRENT,
+        account::PASSWORD_NEW,
+        account::PASSWORD_CONFIRM,
+    ] {
+        rig.model.account_field_changed(id, "typed-then-left");
+    }
+    rig.model.pad_activate(account::PASSWORD_NEW).unwrap();
+    assert!(rig.model.keyboard_open());
+    let ends = rig.model.form_ends();
+    rig.model.end_forms();
+    assert_eq!(password_drafts(&rig), ["", "", ""]);
+    assert!(!rig.model.keyboard_open(), "the keyboard goes with the form");
+    assert!(rig.model.form_ends() > ends, "the fields' own edits end");
+}
+
 /// On a compact width the card is left for the section list: the form ends there, so the same
 /// section opened again starts empty.
 #[test]

@@ -18,9 +18,33 @@ use quasar_client_core::storage::{
 
 const TOKEN_KEY: &str = "quasar.auth.token";
 const EXPIRES_KEY: &str = "quasar.auth.expires_at";
+const USER_KEY: &str = "quasar.auth.user";
 
 /// The web app's token, from whichever store holds it.
 pub fn web_token() -> Option<SessionToken> {
+    let (_, token, expires) = signed_in_store()?;
+    Some(SessionToken {
+        access_token: token,
+        expires_at_unix_ms: Some(expires as i64),
+    })
+}
+
+/// The id of the account that sign-in is for: the web app's stored user (JSON with an `id`),
+/// which it keeps in the same store as the token.
+pub fn web_account_id() -> Option<String> {
+    let (store, _, _) = signed_in_store()?;
+    let user = store.get_item(USER_KEY).ok().flatten()?;
+    let user: serde_json::Value = serde_json::from_str(&user).ok()?;
+    match &user["id"] {
+        serde_json::Value::String(id) if !id.is_empty() => Some(id.clone()),
+        serde_json::Value::Number(id) => Some(id.to_string()),
+        _ => None,
+    }
+}
+
+/// The store that holds the web app's usable sign-in, with its token and when that expires
+/// (UNIX ms).
+fn signed_in_store() -> Option<(web_sys::Storage, String, f64)> {
     let window = web_sys::window()?;
     let stores = [window.local_storage(), window.session_storage()];
     for store in stores.into_iter().flatten().flatten() {
@@ -41,10 +65,7 @@ pub fn web_token() -> Option<SessionToken> {
         else {
             continue;
         };
-        return Some(SessionToken {
-            access_token: token,
-            expires_at_unix_ms: Some(expires as i64),
-        });
+        return Some((store, token, expires));
     }
     None
 }

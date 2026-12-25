@@ -20,6 +20,7 @@ mod input;
 mod live;
 mod media;
 mod page;
+mod rejoin;
 mod seed;
 mod transport;
 mod video;

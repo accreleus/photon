@@ -11,6 +11,9 @@
 //!   written here, `write_entry`: the document stays), so the classic link follows it;
 //! - `photon:signed-out` when the server refuses the web token (401): the bootstrap goes to
 //!   `/login?next=`.
+//!
+//! The other way, the bootstrap tells the module with `photon:leaving` that the page goes away
+//! (`pagehide`), before it takes what the page drew off the screen ([`on_leaving`]).
 
 use photon::model::address::{AddressBar, Write};
 use wasm_bindgen::JsValue;
@@ -188,6 +191,20 @@ pub fn entry() -> Moved {
     }
 }
 
+/// Hear that the page goes away (`photon:leaving`, the bootstrap's word at `pagehide`): it is
+/// unloaded, or the browser keeps it to show it again on Back or Forward.
+pub fn on_leaving(heard: impl FnMut() + 'static) {
+    use wasm_bindgen::closure::Closure;
+    use wasm_bindgen::JsCast;
+    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+        return;
+    };
+    let leaving = Closure::<dyn FnMut()>::new(heard);
+    let _ = document
+        .add_event_listener_with_callback("photon:leaving", leaving.as_ref().unchecked_ref());
+    leaving.forget();
+}
+
 /// Hear the browser's Back and Forward between this page's entries.
 pub fn on_moved(heard: impl Fn(Moved) + 'static) {
     use wasm_bindgen::closure::Closure;
@@ -255,7 +272,8 @@ fn tab_storage() -> Option<web_sys::Storage> {
     web_sys::window()?.session_storage().ok().flatten()
 }
 
-/// Record the session on screen (`session id`, `app id`), or that none is.
+/// Record the session on screen (`session id`, `app id`) and whose it is (the account's id,
+/// never the token), or that none is.
 pub fn note_playing(kept: Option<(uuid::Uuid, uuid::Uuid)>) {
     let Some(storage) = tab_storage() else {
         return;
@@ -263,7 +281,8 @@ pub fn note_playing(kept: Option<(uuid::Uuid, uuid::Uuid)>) {
     let _ = match kept {
         Some((session, app)) => storage.set_item(
             PLAYING,
-            &serde_json::json!({ "s": session, "a": app }).to_string(),
+            &serde_json::json!({ "s": session, "a": app, "w": crate::seed::web_account_id() })
+                .to_string(),
         ),
         None => storage.remove_item(PLAYING),
     };
@@ -277,7 +296,17 @@ pub fn keep_through_reload() {
     let Some(window) = web_sys::window() else {
         return;
     };
-    let unload = Closure::<dyn FnMut()>::new(|| {
+    // `left`: the page went away once. `restored`: the browser has shown it again since.
+    let left = std::rc::Rc::new(std::cell::Cell::new(false));
+    let restored = std::rc::Rc::new(std::cell::Cell::new(false));
+    let (had_left, was_restored) = (std::rc::Rc::clone(&left), std::rc::Rc::clone(&restored));
+    let unload = Closure::<dyn FnMut()>::new(move || {
+        left.set(true);
+        // A page that was shown again and now loads itself anew wrote its record when the
+        // person left: the grace counts from then (`rejoin::writes_its_record`).
+        if !crate::rejoin::writes_its_record(was_restored.get()) {
+            return;
+        }
         let Some(storage) = tab_storage() else {
             return;
         };
@@ -294,8 +323,18 @@ pub fn keep_through_reload() {
     });
     let _ = window.add_event_listener_with_callback("pagehide", unload.as_ref().unchecked_ref());
     unload.forget();
-    // Restored from the back/forward cache: this page lives on, so its own record is void.
-    let shown = Closure::<dyn FnMut()>::new(|| {
+    // A page shown for the first time voids a record left in the tab; but one that went away
+    // and is shown again loads itself anew (the bootstrap's `startAnewWhenRestored`), and that
+    // load rejoins from the record (`rejoin::voids_its_record`).
+    let shown = Closure::<dyn FnMut(JsValue)>::new(move |event: JsValue| {
+        let persisted = js_sys::Reflect::get(&event, &JsValue::from_str("persisted"))
+            .ok()
+            .and_then(|persisted| persisted.as_bool())
+            .unwrap_or(false);
+        if !crate::rejoin::voids_its_record(persisted || had_left.get()) {
+            restored.set(true);
+            return;
+        }
         if let Some(storage) = tab_storage() {
             let _ = storage.remove_item(REJOIN);
         }
@@ -304,13 +343,9 @@ pub fn keep_through_reload() {
     shown.forget();
 }
 
-/// How long after a page left its session is still rejoined: the server's peer-rejoin grace (one
-/// second, then ten) with room for the page to load. Later (a tab reopened, a return from
-/// another site), the session is gone, and Home offers whatever the server still lists.
-const REJOIN_WITHIN_MS: i64 = 15_000;
-
 /// The session the page before this one played as it unloaded (`session id`, `app id`, when it
-/// left, UNIX ms), once and only within [`REJOIN_WITHIN_MS`]: read, then forgotten.
+/// left, UNIX ms), once, and only inside the grace and for the same account
+/// (`rejoin::rejoins`): read, then forgotten.
 pub fn take_rejoin() -> Option<(uuid::Uuid, uuid::Uuid, i64)> {
     let storage = tab_storage()?;
     let text = storage.get_item(REJOIN).ok().flatten();
@@ -320,8 +355,9 @@ pub fn take_rejoin() -> Option<(uuid::Uuid, uuid::Uuid, i64)> {
     let session = kept["s"].as_str()?.parse().ok()?;
     let app = kept["a"].as_str()?.parse().ok()?;
     let at = kept["at"].as_i64()?;
-    let age = js_sys::Date::now() as i64 - at;
-    if !(0..=REJOIN_WITHIN_MS).contains(&age) {
+    let now = js_sys::Date::now() as i64;
+    let here = crate::seed::web_account_id();
+    if !crate::rejoin::rejoins(at, kept["w"].as_str(), now, here.as_deref()) {
         return None;
     }
     Some((session, app, at))
