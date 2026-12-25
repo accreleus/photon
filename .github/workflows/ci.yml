@@ -313,6 +313,8 @@ jobs:
   linux-gstreamer:
     name: Linux gstreamer-linux
     runs-on: ubuntu-latest
+    # A run takes about six minutes. One hung in a test's teardown until it was cancelled (#235).
+    timeout-minutes: 20
     # Fedora, because that is what the Linux client is developed against. Ubuntu's runner image has
     # neither GTK4 4.20 nor `gtk4paintablesink`, so a job there would not be testing the same thing.
     # fedora:43 ships GStreamer 1.26.11 and `core/Cargo.toml` pins the gstreamer crates to
