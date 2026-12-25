@@ -8,6 +8,8 @@ export HOMEBREW_NO_INSTALL_FROM_API=1
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 LOCK="$REPO_ROOT/docs/licenses/gstreamer-macos-release-lock.json"
+# shellcheck source=scripts/lib/gstreamer-lock.sh
+source "$REPO_ROOT/scripts/lib/gstreamer-lock.sh"
 
 expected_arch="$(jq -r '.architecture' "$LOCK")"
 expected_xcode_version="$(jq -r '.xcode.version' "$LOCK")"
@@ -19,10 +21,27 @@ if [[ "$(uname -m)" != "$expected_arch" ]]; then
     exit 1
 fi
 
+# The plain question first, in words: is every package of the runtime table installed at its locked
+# version? The checks below compare two formulae, their revisions and bottles, and say only that
+# something differs. PHOTON_ALLOW_GSTREAMER_DRIFT, the local gate's override, has no effect here.
+TABLE="$REPO_ROOT/docs/licenses/gstreamer-macos-runtime.tsv"
+if ! differences="$(gstreamer_lock_read "$LOCK" "$TABLE")" \
+    || ! differences="$(gstreamer_lock_compare "$TABLE" "$(brew list --versions)")"; then
+    while IFS= read -r difference; do
+        if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+            echo "::error::$difference."
+        else
+            echo "ERROR: $difference" >&2
+        fi
+    done <<<"$differences"
+    echo "       A release bundles exactly the locked runtime: scripts/build/install-locked-gstreamer.sh" \
+        "installs it. Nothing was built." >&2
+    exit 1
+fi
+
 # PHOTON_SKIP_XCODE_CHECK: CI's macos-gstreamer job (ci.yml) reuses this script to gate its
-# GStreamer/libnice pin against the release lock's `homebrew_core_commit`, but it runs on
-# GitHub-hosted macos-14/macos-15 runners, which never carry the exact release-locked Xcode
-# (26.3/17C529 — that pin is for the self-hosted "macos-26" release runner). The Xcode check is
+# GStreamer/libnice pin against the release lock's `homebrew_core_commit`, but it uses whichever
+# Xcode the hosted runner image selects, not the release-locked one (26.3/17C529). The Xcode check is
 # release-provenance-specific, not part of the GStreamer/libnice pin this script otherwise
 # verifies, so CI opts out of it explicitly rather than this script silently ignoring drift.
 # release.yml never sets this and keeps the full check.
