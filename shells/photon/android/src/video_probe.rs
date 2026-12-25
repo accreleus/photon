@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use android_activity::{ndk_sys, WindowManagerFlags};
+use android_activity::ndk_sys;
 use gpui::{
     canvas, div, prelude::*, px, rgb, rgba, AnyElement, Context, IntoElement, MouseButton, Render,
     Role, SharedString, Window,
@@ -391,21 +391,12 @@ impl ProbeView {
         }
     }
 
-    /// Set or clear a window flag, as holding the screen on while a stream plays will: any one
+    /// Hold the screen on or let it go, with the call a playing stream makes: any window flag
     /// pushes the window's attributes again, its format with them.
     fn switch_awake(&mut self) {
         self.awake = !self.awake;
-        let (flag, none) = (
-            WindowManagerFlags::KEEP_SCREEN_ON,
-            WindowManagerFlags::empty(),
-        );
-        let (add, remove) = if self.awake {
-            (flag, none)
-        } else {
-            (none, flag)
-        };
         if let Some(app) = gpui_android::android::jni::android_app() {
-            app.set_window_flags(add, remove);
+            crate::keep_screen_on(&app, self.awake);
         }
         log_line!("photon-android: video probe: keep-screen-on {}", self.awake);
     }
