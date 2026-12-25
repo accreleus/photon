@@ -730,6 +730,20 @@ pub enum CandidateEvent {
     /// needless teardown or an unrecoverable hang.
     Disconnected,
     Reattached,
+    /// The engine's answer to an `Attach` or a `Reattach`, before anything else it reports for
+    /// it: whether it serves it on new peer connections.
+    ///
+    /// Policy cannot tell from the command it sent. A re-attach that asks for both offers
+    /// keeps the peer connections in one engine and replaces them in another (the GStreamer
+    /// engine builds a new run when the ICE server URLs changed, when its own engine has ended,
+    /// and when it leaves WebTransport). On new peer connections, what the replaced ones still
+    /// report (frames decoding during teardown, a peer heard) says nothing about the new ones:
+    /// policy takes none of it as evidence until their `FirstFrame`. On kept ones it stays
+    /// evidence. Until an attach has been answered, policy treats a re-attach that asked for
+    /// both offers as the new-peer-connections case.
+    AttachServed {
+        new_peer_connections: bool,
+    },
     /// The signaling socket closed. `code` is the raw WebSocket close code so policy - not each
     /// engine - owns the 4410/4409/4500/1006 semantics (POL-26).
     CloseObserved {
