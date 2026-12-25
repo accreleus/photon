@@ -175,9 +175,10 @@ on Android 15 and then on Android 9.
 
 ### Leaving, coming back and the network
 
-Nothing of it has run on Android; the rules are tested on a host. The steps are in
+The rules are tested on a host. The steps are in
 [`walk-lifecycle.md`](../../shells/photon/android/tests/walk-lifecycle.md), on Android 15, and the first
-three sections on Android 9 too.
+three sections on Android 9 too. Its first table says which have run on the Android 15 emulator, and how
+they went; none has on Android 9.
 
 | Step | Expect |
 |---|---|

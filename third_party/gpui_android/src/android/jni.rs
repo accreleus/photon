@@ -135,7 +135,7 @@ use android_activity::{AndroidApp, MainEvent, PollEvent};
 
 use super::platform::{AndroidPlatform, SharedPlatform};
 use crate::lifecycle::{
-    Activity, ActivityEvent, ActivityQueue, AppChange, SoftwareKeyboard, Startup,
+    Activity, ActivityEvent, ActivityQueue, AppChange, SoftwareKeyboard, Startup, drain,
 };
 use crate::raw_input::KeyRoute;
 use crate::text_input::{Key, Outcome, Query, Request, key_request, typed_character};
@@ -916,13 +916,22 @@ fn event_loop_poll_timeout_thermal(
 ///
 /// Java UI-thread callbacks block on a condvar until the native thread drains
 /// the looper, so each deferred stage re-polls with a zero timeout before
-/// returning. This keeps the condvar wait short and prevents the
-/// InputDispatcher ANR (10 s timeout on MotionEvent delivery).
+/// returning, until nothing is left ([`drain`]; one poll reads one event). This
+/// keeps the condvar wait short and prevents the InputDispatcher ANR (10 s
+/// timeout on MotionEvent delivery).
+///
+/// A wake ends nothing: its tasks have run inside the poll, and a view they
+/// changed has asked its window for a frame.
 fn drain_main_events(app: &AndroidApp) {
-    app.poll_events(Some(Duration::ZERO), |event| {
-        if let PollEvent::Main(main_event) = event {
-            handle_main_event(app, main_event);
-        }
+    drain(|| {
+        // The glue says nothing of what it keeps to itself, as a new input queue.
+        let mut came = true;
+        app.poll_events(Some(Duration::ZERO), |event| match event {
+            PollEvent::Main(main_event) => handle_main_event(app, main_event),
+            PollEvent::Timeout => came = false,
+            _ => {}
+        });
+        came
     });
 }
 

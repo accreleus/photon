@@ -185,7 +185,10 @@ proven on a device yet.
 
 ### Life cycle (A6)
 
-Type-checked, and its rules tested on a host; no Android has run it yet.
+Its rules are tested on a host, and it has run on the Android 15 emulator: leaving and coming back, the
+display off and on, the notification shade, rotation, the keyboard over a return, and the end of the
+process. Which steps, and which have not, is in `shells/photon/android/tests/walk-lifecycle.md`. Nothing has
+run on Android 9.
 
 30. **The activity's events are acted on in their order** (`src/lifecycle.rs`: `ActivityQueue`,
    `Activity`, tested on any host; `src/android/jni.rs`: `apply_activity_event`). Each kind had a flag,
@@ -193,7 +196,8 @@ Type-checked, and its rules tested on a host; no Android has run it yet.
    it. The loop also asked for the next event with flags still set, by the poll of the last frame, and
    could sleep on them. Destroying the activity quit the app from inside the poll, ahead of a stop not
    acted on; it now waits its turn, and what the stop queued on the main thread runs first. The loop ends
-   there, without another turn on the windows that went.
+   there, without another turn on the windows that went. Between its stages the loop reads all the events
+   there are (`lifecycle::drain`, tested on any host), where it read one.
 31. **On screen and active are two things** (`lifecycle::{Activity, AppChange}`, `should_pump_frame`).
    A lost focus or a pause was the background, and no frame was drawn behind a dialog, the notification
    shade or beside another app. Frames now stop with the activity's stop and start with its start. The

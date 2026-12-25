@@ -172,8 +172,8 @@ only with `fake-engine` and debug assertions. The launch extra is `photon.video_
 
 The rules are iOS's, through the same shared entry points (`photon::frames::Scene`,
 `AppModel::{window_key_changed, entered_background, entering_foreground}`), and live in
-`../src/platform/android_lifecycle.rs`. They are tested on a host from Android's own events; no Android has
-run them yet ([`tests/walk-lifecycle.md`](tests/walk-lifecycle.md)).
+`../src/platform/android_lifecycle.rs`. They are tested on a host from Android's own events, and in part on
+the Android 15 emulator ([`tests/walk-lifecycle.md`](tests/walk-lifecycle.md) says which steps).
 
 | What Android does | What the app does |
 |---|---|
@@ -195,6 +195,8 @@ run them yet ([`tests/walk-lifecycle.md`](tests/walk-lifecycle.md)).
   lose the `DELETE` of a launch being ended; the server's own limits end it then. Leaving again while a
   rejoin is still on its way ends the session, on iOS too: the shared model takes it for a launch
   ([#304](https://github.com/accreleus/photon/issues/304)).
+- **Known: a floating keyboard on Android 9 and 10.** Android reports a keyboard there only by the room it
+  takes from the window, and a floating one takes none. Closed by hand, it comes back after a return.
 - **Known: Java is let go before the renderer.** The glue tells Android the surface is free as soon as the
   event loop has read that it goes; the renderer gives it up just after, on GPUI's thread. The renderer
   holds a reference on the window, so its memory stays valid, and no frame is drawn in between. The same
