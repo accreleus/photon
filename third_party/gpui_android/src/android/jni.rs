@@ -84,7 +84,7 @@ static CONFIG_CHANGED_PENDING: AtomicBool = AtomicBool::new(false);
 use android_activity::{AndroidApp, MainEvent, PollEvent};
 
 use super::platform::{AndroidPlatform, SharedPlatform};
-use crate::text_input::{Key, Outcome, Query, Request, key_request};
+use crate::text_input::{Key, Outcome, Query, Request, key_request, typed_character};
 
 use jni::JavaVM;
 use jni::objects::{Global, JIntArray, JObject, JString, JValue};
@@ -378,10 +378,7 @@ pub fn unicode_char_for_key_event(key_code: i32, _action: i32, meta_state: i32) 
             jni::jni_sig!("(II)I"),
             &[JValue::Int(key_code), JValue::Int(meta_state)],
         ) {
-            Ok(v) => {
-                let c = v.i().unwrap_or(0);
-                Ok(if c > 0 { c as u32 } else { 0 })
-            }
+            Ok(v) => Ok(typed_character(v.i().unwrap_or(0))),
             Err(_) => {
                 env.exception_clear();
                 Ok(0)
@@ -2105,8 +2102,7 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeSendKey(
         down: down != 0,
         repeat: repeat != 0,
         meta,
-        // Negative: a dead key's accent.
-        unicode: unicode.max(0).unsigned_abs(),
+        unicode: typed_character(unicode),
     };
     match key_request(key) {
         Some(request) => request_text(connection, request),
