@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 //! Android display handling.
 //!
 //! Android does not expose a rich multi-monitor API through the NDK at the C

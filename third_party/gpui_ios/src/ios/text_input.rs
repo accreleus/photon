@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 //! iOS text input handling — key code mapping for external keyboards.
 
 use gpui::{KeyDownEvent, Keystroke, Modifiers, PlatformInput};

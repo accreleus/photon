@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 #[derive(Debug, Clone)]
 pub(super) struct StringIndexConverter<'a> {
     pub(super) text: &'a str,

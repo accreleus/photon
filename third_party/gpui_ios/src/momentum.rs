@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 //! Momentum scrolling (inertia / fling) for touch-based platforms.
 
 use smallvec::SmallVec;

@@ -98,11 +98,12 @@ The MIT crates' notices are the MIT text above with each crate's copyright line.
 - **Source:** `pierreaubert/gpui-toolkit` at `eb292cf5b114b190cd0bd053203d8fa9b44e75c6`
   (`crates/gpui-ios`).
 - **Inside it:** files derived from gpui-mobile (https://github.com/itsbalamurali/gpui-mobile), by
-  Balamurali Pandranki, used under Apache-2.0, and modified. Full licence text beside each crate. Best match
-  `f75068f0e036c82fb10436549537d8daea83ef06`. Part of that code derives from Zed's `crates/gpui`
+  Balamurali Pandranki, used under Apache-2.0, and modified. The licence text is
+  beside each crate. The commit that matches best is `f75068f0e036c82fb10436549537d8daea83ef06`. Part
+  of that code, and `src/ios/keychain.rs`, derive from Zed's `crates/gpui`
   (`2a988a97e5e911fe6cf11e68dd6ff6c0c8f5fc3c`). `PHOTON.md` names the files.
 - **Licence:** ISC, Copyright 2025-2025 Pierre F. Aubert (`LICENSE`); the files from gpui-mobile
-  under Apache-2.0 (`LICENSE-APACHE`, the full text from apache.org, and gpui-mobile's own file,
+  under Apache-2.0 (`LICENSE-APACHE`, from apache.org, and gpui-mobile's own
   `LICENSE-APACHE-gpui-mobile`); the Zed code under Apache-2.0, Copyright 2022 - 2025 Zed
   Industries, Inc. (`LICENSE-APACHE-zed`).
 
@@ -113,10 +114,11 @@ The MIT crates' notices are the MIT text above with each crate's copyright line.
 - **Source:** `pierreaubert/gpui-toolkit` at `eb292cf5b114b190cd0bd053203d8fa9b44e75c6`
   (`crates/gpui-android`).
 - **Inside it:** files derived from gpui-mobile (https://github.com/itsbalamurali/gpui-mobile), by
-  Balamurali Pandranki, used under Apache-2.0, and modified. Full licence text beside each crate. Best match
-  `1d3ec2a1d14a63b74d1f4269340441d4eeada27a`. `PHOTON.md` names the files.
+  Balamurali Pandranki, used under Apache-2.0, and modified. The licence text is
+  beside each crate. The commit that matches best is `1d3ec2a1d14a63b74d1f4269340441d4eeada27a`.
+  `PHOTON.md` names the files.
 - **Licence:** ISC, Copyright 2025-2025 Pierre F. Aubert (`LICENSE`); the files from gpui-mobile
-  under Apache-2.0 (`LICENSE-APACHE`, the full text from apache.org, and gpui-mobile's own file,
+  under Apache-2.0 (`LICENSE-APACHE`, from apache.org, and gpui-mobile's own
   `LICENSE-APACHE-gpui-mobile`).
 
 The same holds for one file that every platform compiles,

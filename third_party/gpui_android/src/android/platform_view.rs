@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 //! Android platform view implementation.
 //!
 //! Embeds native Android `View` instances in the GPUI render tree using

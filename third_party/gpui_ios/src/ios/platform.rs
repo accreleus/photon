@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 //! iOS Platform implementation — implements the GPUI Platform trait.
 
 use super::{IosDispatcher, IosDisplay, IosWindow};

@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 //! Android platform implementation for GPUI.
 //!
 //! This module wires together all Android-specific sub-modules and exposes the

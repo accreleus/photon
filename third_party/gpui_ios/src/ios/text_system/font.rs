@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 use font_kit::properties::{Style as FontkitStyle, Weight as FontkitWeight};
 use gpui::{FontStyle, FontWeight};
 

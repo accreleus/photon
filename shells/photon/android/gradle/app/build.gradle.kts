@@ -68,3 +68,15 @@ android {
 androidComponents {
     beforeVariants(selector().withBuildType("release")) { it.enable = false }
 }
+
+// No APK without the licence texts (`assets` above), also when Gradle is run by hand.
+tasks.configureEach {
+    if (name == "preBuild") {
+        val licences = project.file("build/licences/MOBILE-BACKEND-LICENCES.txt")
+        doFirst {
+            if (!licences.isFile) {
+                throw GradleException("$licences is missing: build with scripts/build/photon-build.sh android")
+            }
+        }
+    }
+}

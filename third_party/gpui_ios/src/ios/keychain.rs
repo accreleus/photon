@@ -1,3 +1,5 @@
+// Derived from Zed's gpui, Apache-2.0; modified, see PHOTON.md.
+
 use anyhow::{Context as _, Result};
 use core_foundation::{
     base::{CFType, CFTypeRef, OSStatus, TCFType},

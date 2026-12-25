@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 //! iOS display handling using UIScreen.
 
 use core_graphics::geometry::CGRect;

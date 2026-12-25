@@ -1,3 +1,5 @@
+// Derived from gpui-mobile, Apache-2.0; modified, see PHOTON.md.
+
 //! iOS / tvOS platform implementation for GPUI.
 //!
 //! Both iOS and tvOS use UIKit + Metal, so this module serves both platforms.
