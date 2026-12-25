@@ -81,23 +81,28 @@ pub enum Turn {
 }
 
 /// Take the lock, or give the request to the process that has it. `hand_over` is asked with that
-/// process's id once it is ready: whether it took the request, `None` when it is not there (the id
-/// is a holder's that has gone, and another has just taken the lock). `pause` waits
-/// a moment before the next look, or returns `false` once that has gone on for long enough. Should
-/// the other process end meanwhile, its lock comes free and this one starts.
+/// process's id once it is ready: whether it took the request, `None` when it is not there. The id
+/// must read the same at two looks: whoever has just taken the lock clears the last holder's
+/// between them. `pause` waits a moment before the next look, or returns `false` once that has gone
+/// on for long enough. Should the other process end meanwhile, its lock comes free and this one
+/// starts.
 pub fn take_turn(
     directory: &Path,
     mut hand_over: impl FnMut(u32) -> Option<bool>,
     mut pause: impl FnMut() -> bool,
 ) -> Turn {
+    let mut last = None;
     loop {
         match take(directory) {
             Ok(Held::Here(lock)) => return Turn::Start(Some(lock)),
-            Ok(Held::There(pid)) => match pid.and_then(&mut hand_over) {
-                Some(true) => return Turn::HandedOver,
-                Some(false) => return Turn::Failed,
-                None => {}
-            },
+            Ok(Held::There(pid)) => {
+                match pid.filter(|_| pid == last).and_then(&mut hand_over) {
+                    Some(true) => return Turn::HandedOver,
+                    Some(false) => return Turn::Failed,
+                    None => {}
+                }
+                last = pid;
+            }
             Err(error) => {
                 crate::log_line!("photon: no start-up lock: {error}");
                 return Turn::Start(None);
@@ -222,9 +227,13 @@ mod tests {
         };
         let nobody = |_| panic!("not ready");
         assert!(matches!(take_turn(&dir.0, nobody, three), Turn::Failed));
+        let mut looks = 0;
         let gets_ready = || {
-            first.ready();
-            true
+            looks += 1;
+            if looks == 1 {
+                first.ready();
+            }
+            looks < 5
         };
         assert!(matches!(
             take_turn(&dir.0, |_| Some(true), gets_ready),
@@ -247,6 +256,36 @@ mod tests {
             take_turn(&dir.0, nobody, it_ends),
             Turn::Start(Some(_))
         ));
+    }
+
+    /// The file still names the last holder, which ended without clearing it, when the next one has
+    /// just taken the lock: the request goes to the next one, once that has named itself.
+    #[test]
+    fn a_request_goes_to_the_holder_and_not_to_the_last_one() {
+        let dir = Scratch::new();
+        fs::create_private_dir(&dir.0).unwrap();
+        let path = dir.0.join(FILE);
+        std::fs::write(&path, "4242").unwrap();
+        let file = fs::open_lock(&path).unwrap();
+        file.try_lock().unwrap();
+        let holder = StartLock(file);
+        let mut looks = 0;
+        let next = || {
+            looks += 1;
+            match looks {
+                1 => holder.closing(), // the rest of its `take`
+                2 => holder.ready(),
+                _ => {}
+            }
+            looks < 5
+        };
+        let mut asked = Vec::new();
+        let give = |pid| {
+            asked.push(pid);
+            Some(true)
+        };
+        assert!(matches!(take_turn(&dir.0, give, next), Turn::HandedOver));
+        assert_eq!(asked, [std::process::id()]);
     }
 
     /// A lock that cannot be used never keeps Photon from starting.
