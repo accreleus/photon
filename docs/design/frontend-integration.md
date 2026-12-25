@@ -69,15 +69,30 @@ without opening a window; the message never repeats an argument.
 
 ## Photon already running
 
-There is no single-instance lock today: running the binary inside `Photon.app` twice gives two
-Photons. macOS itself delivers a *link* to the running app. So with `--launch` or `--launch-file`,
-Photon first looks for another running process with its bundle id. If there is one, it passes the
-link to that app with `/usr/bin/open` and exits; if that fails it says so and exits with code 1.
-Otherwise it starts normally and holds the request. Limits:
+Photon is not a single-instance app: running the binary inside `Photon.app` twice without a request
+gives two Photons. macOS itself delivers a *link* to the running app. A process started with
+`--launch` or `--launch-file` starts only if no other Photon can take the request:
 
-- Starting Photon twice without a launch request still opens two, as before.
-- Two launch commands run at the same instant with no Photon open can both start one.
-- An unbundled build (`cargo run`) has no bundle id, so it never hands over.
+1. It takes the start-up lock (`shells/photon/src/platform/start_lock.rs`): `flock` on `start.lock`
+   in Photon's own directory (`~/Library/Application Support/…`, 0700). Every Photon takes it if it
+   is free and keeps it until it exits; the system frees it however the process ends.
+2. If another process has it, that Photon is running or starting. This one waits (at most 15
+   seconds) until the holder has its window and has written its process id in the file, passes the
+   link to it with `/usr/bin/open`, and exits. If the holder goes first, the lock is free and this
+   one starts. If the link cannot be passed it says so and exits with code 1.
+3. With the lock, it still looks for a running Photon with its bundle id (one that runs without the
+   lock because two were opened), and passes the link to that one.
+
+So of two launch commands run at the same instant one starts Photon and the other's request goes to
+it, where the rules above refuse it while the first launch is held or out. Limits:
+
+- Starting Photon twice without a launch request still opens two, as before. That includes a
+  Photon that macOS starts for a link at the same moment as a launch command.
+- An unbundled build (`cargo run`) has no bundle id, so it neither locks nor hands over.
+- If the lock cannot be used (no home directory, a file system without locks), start-up is as it
+  was without one.
+- Linux and the stub take no launch from outside, so nothing locks there. The lock itself is
+  portable.
 
 ## Registration
 
