@@ -1,6 +1,16 @@
 # Any exception must also be documented in docs/security/dependency-advisory-policy.md.
 [advisories]
-ignore = []
+# One list for every lockfile CI scans; keep osv-scanner.toml in step with it.
+# 2026-12-25: all six are "unmaintained" notices with no reported vulnerability and no fixed version.
+# Each goes when #220 replaces or drops its crate.
+ignore = [
+    "RUSTSEC-2026-0543", # chrono: core's generated API models, shells/photon and gpui-toolkit use it
+    "RUSTSEC-2026-0192", # ttf-parser: gpui-toolkit, directly and through fontdue
+    "RUSTSEC-2024-0436", # paste: a build-time proc macro of metal 0.33 (macOS)
+    "RUSTSEC-2026-0370", # zvariant: zbus 5 (Linux); merged into zbus 6
+    "RUSTSEC-2026-0371", # zbus_names: zbus 5 (Linux); merged into zbus 6
+    "RUSTSEC-2026-0372", # zvariant_derive: zbus 5 (Linux); merged into zbus 6
+]
 informational_warnings = ["unmaintained", "unsound", "notice"]
 severity_threshold = "low"
 
