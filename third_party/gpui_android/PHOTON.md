@@ -183,6 +183,28 @@ proven on a device yet.
    goes. The layer keeps the view's transparent-region request from the window, which would otherwise be
    left out, GPUI's UI with it, over the whole video.
 
+### Life cycle (A6)
+
+Type-checked, and its rules tested on a host; no Android has run it yet.
+
+30. **The activity's events are acted on in their order** (`src/lifecycle.rs`: `ActivityQueue`,
+   `Activity`, tested on any host; `src/android/jni.rs`: `apply_activity_event`). Each kind had a flag,
+   and the event loop looked at the flags in a fixed order, so a resume undid a pause that came after
+   it. The loop also asked for the next event with flags still set, by the poll of the last frame, and
+   could sleep on them. Destroying the activity quit the app from inside the poll, ahead of a stop not
+   acted on; it now waits its turn, and what the stop queued on the main thread runs first.
+31. **On screen and active are two things** (`lifecycle::{Activity, AppChange}`, `should_pump_frame`).
+   A lost focus or a pause was the background, and no frame was drawn behind a dialog, the notification
+   shade or beside another app. Frames now stop with the activity's stop and start with its start. The
+   window is active while the activity is resumed and has the focus. `AndroidWindow::{init_window,
+   term_window}` used to change that too, without the callback, so that GPUI was not told the next
+   change; the surface no longer has a say in it. (A foreign-parent host always had
+   `android_foreign_set_active` for it.)
+32. **A host is told** (`jni::observe_app`): shown, activated, deactivated, hidden, low memory, each
+   once and in that nesting.
+33. **A scroll ends with the focus** (`AndroidWindow::discard_scroll`). A fling's time went on in the
+   background, and the first frame after a return jumped by it.
+
 Not changed, and known: a captured touchpad moves the pointer with one finger and does nothing with
 two; a mouse's click is always a single click to GPUI; the safe area comes from the activity's content rectangle, which needs
 Android 15's edge-to-edge opt-out; Android 15 ships its system font as one variable file, of
@@ -194,10 +216,10 @@ own layout, so a German one types as an American one does (A2).
 ## Checking it
 
 It is compiled by `scripts/build/photon-build.sh android`. `src/event_stages.rs`,
-`src/raw_input.rs` and `src/text_input.rs` stand alone and their tests run anywhere:
+`src/lifecycle.rs`, `src/raw_input.rs` and `src/text_input.rs` stand alone and their tests run anywhere:
 
 ```sh
-for f in event_stages raw_input text_input; do
+for f in event_stages lifecycle raw_input text_input; do
     rustc --edition 2024 --test third_party/gpui_android/src/$f.rs -o /tmp/t && /tmp/t
 done
 ```
@@ -207,7 +229,7 @@ on an emulator, ten of them ignored (item 13).
 
 ## Upstream
 
-Items 2 to 29 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
+Items 2 to 33 are meant for `pierreaubert/gpui-toolkit`, through the owner; nothing has been filed or
 pushed there. The patch is the diff of this directory against `crates/gpui-android` at eb292cf,
 minus the manifest (item 1).
 
