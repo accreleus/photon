@@ -191,14 +191,14 @@ or matches twice, on a live state with no bounded exit, and on a cycle edge that
 |---|---|---|---|---|
 | X1 | `Stale` | every live state | same | ignore; log the epoch |
 | X2 | `Minor` | every live state | same | none. Audio never gates a launch (Q8) |
-| X3 | `UpdateRequired` | live except K | E gave up | update required; no release (the same gate would refuse it). A session the launch has is kept as unknown and followed (G6); a Press still unconfirmed in P2 is kept to reconcile (G2) |
-| X4 | `Unauthorized` | live except K | E gave up | sign in; no release. A session the launch has is kept as unknown and followed, so the Play after the sign-in rejoins it (G6); a Press still unconfirmed in P2 is kept to reconcile (G2) |
+| X3 | `UpdateRequired` | live except K | E gave up | update required; no release (the same gate would refuse it). A session the launch has is kept as unknown and followed (G6); a Press whose `POST` went unanswered is kept to reconcile (G2) |
+| X4 | `Unauthorized` | live except K | E gave up | sign in; no release. A session the launch has is kept as unknown and followed, so the Play after the sign-in rejoins it (G6); a Press whose `POST` went unanswered is kept to reconcile (G2) |
 | X5 | `RecordEnded` | H, M, R, W, A, C | E server end | the server's `end_reason`, `failure_code`, message |
 | X6 | `Gone` | H, M, R, W, A, C | E server end | "no longer exists on the server" |
 | X7 | `TakenOver` | H, M, R, W, A, C | E taken over | no reconnect, no release (as today) |
 | X8 | `PollForbidden` | H, M, R, W, A, C | E gave up | access refused, final for this account, no Rejoin (CN-7) |
 | X9 | `Stateless` | H, M, R, W, A | same | contact; kept as the last answer; `Retry-After` defers the next poll, 60 s at most |
-| X10 | `Cancel` | every live state | K or E | P0, P2: K. P1: E, nothing to release. K: none. With an id: origin `Launch` gets one release; origin `Rejoin` or `Adopted` detaches with no release (G4) |
+| X10 | `Cancel` | every live state | K or E | P0, P2: K. P1: E, nothing to release; after an unanswered `POST`, K, reconciling, since its session may be running. K: none. With an id: origin `Launch` gets one release; origin `Rejoin` or `Adopted` detaches with no release (G4) |
 | X11 | `End` | every live state | K or E | as X10, but with an id it always releases: End session is explicit |
 | X12 | `Resumed` | every live state | same; R to H | clear the silence run. Every armed deadline is at least 5 s away, and a deadline is pushed back by wakes 30 s in total at most (Q2). H needs a fresh record before any attach. R goes to H and keeps its peers. M mints now, unless a mint is in flight |
 | X13 | `MintNotReconnectable` | H, R, W, A, C | C or same | a signaling-token `409` means the session has ended, whichever mint it answers, a late answer of a mint the launch has left included. H, R, W, A: C, as M.4. C: the reason becomes this one. From the transport-token route: ignored. (M has M.4 for the mint it waits on) |

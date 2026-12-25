@@ -61,12 +61,16 @@ pub(super) struct Run {
     pub actions: Vec<Action>,
     /// Every step of every run is checked against the invariants.
     watch: walks::Watch,
+    /// The `transport` the session's records carry: what the answer that named it said. A
+    /// session's transport does not change from read to read unless a test says so.
+    served: Served,
 }
 
 impl Run {
     fn started((launch, actions): (Launch, Vec<Action>), clock: Clock) -> Run {
         Run {
             watch: walks::Watch::new(&launch),
+            served: Served::WebRtc,
             launch,
             clock,
             trace: Vec::new(),
@@ -116,6 +120,9 @@ impl Run {
     }
 
     pub fn ev(&mut self, event: Event) -> Actions {
+        if let Event::LaunchCreated { record, .. } | Event::Found { record, .. } = &event {
+            self.served = record.transport;
+        }
         let before = self.launch.clone();
         let actions = step(&mut self.launch, event.clone(), self.clock);
         walks::seen(|corpus| {
@@ -214,15 +221,23 @@ impl Run {
         })
     }
 
+    /// A read of this session in a state, on the transport it was made with.
+    pub fn read(&self, state: RecordState) -> Record {
+        Record {
+            transport: self.served,
+            ..record(state)
+        }
+    }
+
     pub fn waiting(&mut self, state: RecordState) -> Actions {
         self.ev(Event::RecordWaiting {
-            record: record(state),
+            record: self.read(state),
         })
     }
 
     pub fn running(&mut self) -> Actions {
         self.ev(Event::RecordRunning {
-            record: record(RecordState::Running),
+            record: self.read(RecordState::Running),
         })
     }
 
@@ -234,13 +249,24 @@ impl Run {
         })
     }
 
+    /// A session read that got no status line.
     pub fn unanswered(&mut self, cause: SilenceCause, sent_ago: Ms) -> Actions {
+        self.silent(Asked::Read, cause, sent_ago)
+    }
+
+    /// A mint that got no status line.
+    pub fn mint_unanswered(&mut self, cause: SilenceCause, sent_ago: Ms) -> Actions {
+        self.silent(Asked::Mint, cause, sent_ago)
+    }
+
+    fn silent(&mut self, of: Asked, cause: SilenceCause, sent_ago: Ms) -> Actions {
         let silence = Silence {
             sent_awake_ms: self.clock.awake_ms - sent_ago,
             cause,
         };
         self.ev(Event::Unanswered {
             id: ID.to_owned(),
+            of,
             silence,
         })
     }
@@ -405,10 +431,10 @@ impl Run {
                 versions: Versions::default(),
             },
             K::RecordWaiting => Event::RecordWaiting {
-                record: record(RecordState::Starting),
+                record: self.read(RecordState::Starting),
             },
             K::RecordRunning => Event::RecordRunning {
-                record: record(RecordState::Running),
+                record: self.read(RecordState::Running),
             },
             K::RecordEnded => Event::RecordEnded {
                 record: record(RecordState::Stopped),
@@ -422,6 +448,7 @@ impl Run {
             },
             K::Unanswered => Event::Unanswered {
                 id: ID.to_owned(),
+                of: Asked::Read,
                 silence,
             },
             K::MintToken => Event::MintToken {

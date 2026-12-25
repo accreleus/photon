@@ -41,6 +41,8 @@
 //! - A `401` that the client's own credential refresh cures is not an event: the layer that
 //!   sends the request repeats it, and the machine never hears of it. Only a `401` that stands
 //!   is `Unauthorized`.
+//! - `Unanswered` says which request got no status line, the session read or a mint: only a
+//!   mint's silence lets `M` ask for the next mint.
 //! - It maps a mint answer as C3 says. The machine then decides what is retried (`M.2`): a
 //!   mint is retried on a `5xx`, a `429`, an answer it could not read and no answer at all.
 //!   Any other `4xx` ends that mint at once: the launch, for the signaling token; WebTransport,
@@ -618,6 +620,15 @@ pub enum SilenceCause {
     Timeout,
 }
 
+/// Which request a silence answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    /// `GET /v1/sessions/{id}`.
+    Read,
+    /// A token route.
+    Mint,
+}
+
 /// A request with no status line: when it was sent, in awake time, and why it failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Silence {
@@ -712,8 +723,9 @@ pub struct Press {
     /// characters in the draft contract); the machine only carries it. With it a discovery match
     /// is exact.
     pub key: Option<String>,
-    /// The server is known to honour the key. That is known before the launch, from what the
-    /// server says it supports, not from the `POST`'s own answer: the answer is what gets lost.
+    /// The server is known to honour the key: `GET /v1/me` advertised `launch_idempotency_v1`
+    /// (amendment 120). False until that has been read. It is known before the launch, not
+    /// from the `POST`'s own answer: the answer is what gets lost.
     /// Only then can this Press's session be found by its key alone, and only then is a second
     /// `POST` with the same key safe (G2). While it is false the launch sends one more `POST`
     /// at most ([`REPOSTS`]).
@@ -778,6 +790,9 @@ pub enum Event {
     /// No status line, from a session read or from a mint.
     Unanswered {
         id: String,
+        /// Which of the two it was. A read's silence is not a mint's: only the mint's lets M
+        /// ask for the next one.
+        of: Asked,
         silence: Silence,
     },
     // the two token routes
@@ -1592,6 +1607,9 @@ pub struct Launch {
     post_unanswered: bool,
     /// How often P2.2 has sent the `POST` again ([`REPOSTS`]).
     reposts: u32,
+    /// The one repeat of a launch whose answer was lost was refused, and the server does not
+    /// honour the key: a refused repeat buys no other, so P1.1 ends the launch unconfirmed.
+    repeat_refused: bool,
     /// Armed by the first `running` record; never re-armed. A video hold pauses it.
     media_deadline: Option<Deadline>,
     /// Pending, assigned, starting, unknown: when each was first read.
@@ -1791,6 +1809,7 @@ impl Launch {
             post_retries: 0,
             post_unanswered: false,
             reposts: 0,
+            repeat_refused: false,
             media_deadline: None,
             seen: [None; 4],
             assign_bound: AssignBound::Unserved,
@@ -2024,6 +2043,46 @@ impl Launch {
 
     // ---- shared pieces ----
 
+    /// This Press sends a key and the server is known to honour it (amendment 120): the `POST`
+    /// may be repeated, and only a match by that key is this Press's session.
+    fn key_is_honoured(&self) -> bool {
+        self.press
+            .as_ref()
+            .is_some_and(|press| press.key.is_some() && press.key_honoured)
+    }
+
+    /// There is something to find an unanswered `POST`'s session by: a good list the Press saw,
+    /// or a key the server honours (G2).
+    fn comparable(&self) -> bool {
+        self.key_is_honoured()
+            || self
+                .press
+                .as_ref()
+                .is_some_and(|press| press.list.is_some())
+    }
+
+    /// K.5, and K.2 to K.4 after an unanswered `POST`: the `POST` in flight is resolved, and K
+    /// looks for the session one of this launch's `POST`s may have made.
+    fn reconcile_closing(&mut self, now: Ms, out: &mut Vec<Action>) {
+        if !matches!(
+            self.state,
+            State::K {
+                post_in_flight: true,
+                ..
+            }
+        ) {
+            return;
+        }
+        self.state = State::K {
+            post_in_flight: false,
+            since: now,
+            cap: Deadline::at(now + CLOSING_RECONCILE_CAP_MS),
+            lists: 0,
+            next_list_at: now + LIST_EVERY_MS,
+        };
+        out.push(Action::Discover);
+    }
+
     /// Whether the session's one release has been asked for from the card of this ended launch.
     /// The launch keeps that, so no later end offers Rejoin or End session for it again.
     fn release_is_out(&mut self) -> bool {
@@ -2140,7 +2199,9 @@ impl Launch {
             Event::Gone { .. } | Event::PollForbidden { .. } | Event::Stateless { .. } => {
                 self.poll_after = now
             }
-            Event::Unanswered { .. } => self.poll_after = now,
+            Event::Unanswered {
+                of: Asked::Read, ..
+            } => self.poll_after = now,
             _ => {}
         }
     }
@@ -2281,6 +2342,8 @@ impl Launch {
     /// A launch token that is still usable is used (R); else the mint becomes a signaling mint.
     fn leave_webtransport_minting(&mut self, clock: Clock) {
         self.want = Transport::WebRtc;
+        // A WebTransport connection the launch kept through a lost socket is left with it.
+        self.peers = Peers::Dead;
         let not_before = self.not_before;
         if self.usable(TokenKind::Signaling, clock.wall_ms) {
             self.state = State::R {
@@ -2362,11 +2425,10 @@ impl Launch {
             }
             _ => None,
         };
-        // A `POST` went unanswered and no session was found: the Press is kept (G2).
-        let kept = matches!(ending.outcome, Outcome::GaveUp | Outcome::Rejected);
-        let unconfirmed = (self.post_unanswered && kept)
-            .then(|| self.press.clone())
-            .flatten();
+        // A `POST` went unanswered and no session has been found since: every end keeps the
+        // Press, the player's own included (G2). Where a session is found the flag is cleared,
+        // so a launch never leaves both a Press to reconcile and a session to follow.
+        let unconfirmed = self.post_unanswered.then(|| self.press.clone()).flatten();
         self.state = State::E(Box::new(Ended {
             outcome: ending.outcome,
             cause: ending.cause,
@@ -2457,7 +2519,7 @@ impl Launch {
         self.ready_or_mint(clock);
     }
 
-    /// X10 and X11. P0, P2: K. P1: E, nothing to release. K: none. With an id: `End` always
+    /// X10 and X11. P0, P2: K. P1: E, nothing to release, or K after an unanswered `POST`. K: none. With an id: `End` always
     /// releases; `Cancel` releases a session this Press created and detaches from any other (G4).
     fn leave(&mut self, rule: Rule, explicit_end: bool, now: Ms, out: &mut Vec<Action>) {
         match &self.state {
@@ -2478,6 +2540,18 @@ impl Launch {
                     lists: 0,
                     next_list_at: *next_list_at,
                 }
+            }
+            // An earlier `POST` of this launch went unanswered: its session may be running, so
+            // the player's leaving looks for it, as from P2.
+            State::P1 { .. } if self.post_unanswered => {
+                self.state = State::K {
+                    post_in_flight: false,
+                    since: now,
+                    cap: Deadline::at(now + CLOSING_RECONCILE_CAP_MS),
+                    lists: 0,
+                    next_list_at: now + LIST_EVERY_MS,
+                };
+                out.push(Action::Discover);
             }
             State::P1 { .. } => {
                 let ending = Ending::new(Outcome::UserCancel, Cause::UserCancel);
@@ -2669,6 +2743,9 @@ impl Launch {
                     // Kept for the launch: a `POST` that then cannot be sent does not lose it.
                     self.last_refusal = Some(refusal);
                     retry_after_ms = hint;
+                    // The `POST` in flight was the one repeat of a launch whose answer was
+                    // lost. Refused, it buys no other, unless the server honours the key.
+                    self.repeat_refused = self.post_unanswered && !self.key_is_honoured();
                 }
                 self.post_retries += 1;
                 let wait = match retry_after_ms {
@@ -2701,10 +2778,8 @@ impl Launch {
             // unconfirmed. A key the server may not honour is nothing: discovery could not find
             // the session by it, and P2.2 would then send a second `POST`.
             Rule::P0_4 => {
-                let press = self.press.as_ref();
-                let keyed = press.is_some_and(|press| press.key.is_some() && press.key_honoured);
-                let comparable = keyed || press.is_some_and(|press| press.list.is_some());
-                if comparable {
+                let keyed = self.key_is_honoured();
+                if self.comparable() {
                     self.post_unanswered = true;
                     self.state = State::P2 {
                         since: now,
@@ -2723,7 +2798,8 @@ impl Launch {
             // P0.6: none. The `POST` is one request and the driver limits it to 30 s.
             Rule::P0_6 => {}
 
-            // P1.1, in order: trust, silence guard, admission deadline, wait over. No session
+            // P1.1, in order: a refused repeat, trust, silence guard, admission deadline, wait
+            // over. No session
             // was made by the `POST`s P1 waits between, so its ends claim none: "not sent", or
             // the last refusal at the admission deadline. Unless an earlier `POST` of this
             // launch went unanswered: then the end is unconfirmed and keeps the Press (G2).
@@ -2733,7 +2809,11 @@ impl Launch {
                 };
                 let (due, last_refusal) = (*due, self.last_refusal.clone());
                 let guarded = self.guard(now).is_some();
-                if guarded || self.admission.is_some_and(|d| d.passed(now)) {
+                if self.repeat_refused {
+                    // One repeat of a launch whose answer was lost, and it was refused: no
+                    // other goes out. The first `POST` may have made a session.
+                    self.finish(rule, Ending::gave_up(Cause::Unconfirmed), out);
+                } else if guarded || self.admission.is_some_and(|d| d.passed(now)) {
                     let ending = match last_refusal {
                         _ if self.post_unanswered => Ending::gave_up(Cause::Unconfirmed),
                         Some(refusal) if !guarded => {
@@ -2886,11 +2966,18 @@ impl Launch {
             // transport mint leaves WebTransport for WebRTC, as M.5 does. An answer from the
             // route M is not minting on belongs to a mint the launch has left: ignored, as M.4
             // ignores it.
-            // M.3: no answer at all: retried as M.2, and the silence run.
+            // M.3: a mint with no answer at all: retried as M.2, and the silence run. A read's
+            // silence is the silence run only: the mint is still out.
             Rule::M2 | Rule::M3 => {
                 let State::M { kind, .. } = self.state else {
                     return;
                 };
+                if let Event::Unanswered {
+                    of: Asked::Read, ..
+                } = event
+                {
+                    return;
+                }
                 let mut hint = None;
                 if let Event::MintRetry {
                     error,
@@ -3404,7 +3491,8 @@ impl Launch {
                 }
             }
 
-            // K.1: one release: the `POST`'s own answer names the session.
+            // K.1: one release: the `POST`'s own answer names the session. None for a session
+            // the answer says has ended (the `200` to a repeat can name a failed one).
             Rule::K1 => {
                 let mut ending = Ending::new(Outcome::UserCancel, Cause::UserCancel);
                 if let Event::LaunchCreated { record, .. } = event {
@@ -3413,36 +3501,32 @@ impl Launch {
                 }
                 self.finish(rule, ending, out);
             }
-            // K.2, K.3, K.4: no session, no release.
+            // K.2, K.3, K.4: no session, no release. Unless an earlier `POST` of this launch
+            // went unanswered: its session may be running, so K looks for it, as after K.5.
             Rule::K2 | Rule::K3 | Rule::K4 => {
-                let ending = Ending::new(Outcome::UserCancel, Cause::UserCancel);
-                self.finish(rule, ending, out);
+                if self.post_unanswered {
+                    self.reconcile_closing(now, out);
+                } else {
+                    let ending = Ending::new(Outcome::UserCancel, Cause::UserCancel);
+                    self.finish(rule, ending, out);
+                }
             }
             // K.5: start reconciling: discover. Once: a second unknown answer re-arms nothing.
+            // With something to find the session by, the Press is kept from here (G2).
             Rule::K5 => {
-                if !matches!(
-                    self.state,
-                    State::K {
-                        post_in_flight: true,
-                        ..
-                    }
-                ) {
-                    return;
+                if self.comparable() {
+                    self.post_unanswered = true;
                 }
-                self.state = State::K {
-                    post_in_flight: false,
-                    since: now,
-                    cap: Deadline::at(now + CLOSING_RECONCILE_CAP_MS),
-                    lists: 0,
-                    next_list_at: now + LIST_EVERY_MS,
-                };
-                out.push(Action::Discover);
+                self.reconcile_closing(now, out);
             }
             // K.6: exact match by key: one release. Match by app and time: no release; E,
             // unconfirmed, and the card offers End session for that id (G2).
             Rule::K6 => {
                 if let Event::Found { record, exact } = event {
                     let keyed = self.press.as_ref().is_some_and(|p| p.key.is_some());
+                    // A session is in hand, the launch's own or a guess: it is what is followed
+                    // or released, and the Press is not kept beside it.
+                    self.post_unanswered = false;
                     let mut ending = if exact && keyed {
                         let mut ending = Ending::new(Outcome::UserCancel, Cause::UserCancel);
                         ending.release = true;

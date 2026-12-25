@@ -259,6 +259,15 @@ impl Watch {
                 );
             }
         }
+        // Amendment 120: the wanted transport may follow the record until the first attach,
+        // never for a rejoin; after that it only ever leaves WebTransport.
+        if after.want() != before.want() && from != StateKind::P0 && from != StateKind::P2 {
+            let left = before.want() == Transport::WebTransport;
+            check!(
+                left || (before.attaches() == 0 && before.origin() != Origin::Rejoin),
+                "WebTransport came back"
+            );
+        }
         // The first offer is remembered from W.1 until the launch ends, and by nothing else.
         check!(
             after.offer_seen() == (before.offer_seen() || done.rule == Rule::W1),
@@ -503,6 +512,12 @@ impl Watch {
                 ended.abandoned.is_none() || (ended.outcome == Outcome::GaveUp && !ended.released),
                 "only a give-up leaves a session behind"
             );
+            // G2, G6: a Press to reconcile, or a session to follow, never both; and no Press
+            // is kept beside a session the launch knows.
+            check!(
+                ended.unconfirmed.is_none() || (ended.abandoned.is_none() && after.id().is_none()),
+                "a kept Press beside a known session"
+            );
             corpus.ends.insert(EndSeen {
                 rule: done.rule,
                 outcome: ended.outcome,
@@ -639,6 +654,7 @@ fn make(rng: &mut Rng, run: &Run, kind: EventKind) -> Event {
         },
         K::Unanswered => Event::Unanswered {
             id: ID.to_owned(),
+            of: pick(rng, &[Asked::Read, Asked::Mint]),
             silence,
         },
         K::MintToken => Event::MintToken {
