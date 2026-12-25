@@ -15,7 +15,7 @@ on:
         type: boolean
         default: false
       protocol_base:
-        description: Branch or commit this work merges into (required by the protocol pin job)
+        description: Base override for the protocol pin job (empty = nearest of develop, main, integration/*)
         type: string
         default: ''
       protocol_pin_move:
@@ -127,8 +127,8 @@ jobs:
         run: scripts/check/check-protocol-contracts.sh
       - name: protocol pin history check self-test
         run: python3 -B scripts/check/test_check_protocol_pin_history.py
-      # #291. Rules and the pin move marker: the script's docstring. A dispatched run must name
-      # `protocol_base`, and fails without it. The title is untrusted: env only, never `run:`.
+      # #291. Rules, the pin move marker and how a dispatched run without `protocol_base` picks
+      # its base: the script's docstring. The title is untrusted: env only, never `run:`.
       - name: protocol pin moves are coherent, forward and marked
         env:
           PROTOCOL_BASE: ${{ github.event.pull_request.base.sha || inputs.protocol_base }}

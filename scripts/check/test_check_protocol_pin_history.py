@@ -2,6 +2,7 @@
 """Unit tests for scripts/check/check-protocol-pin-history.py."""
 from __future__ import annotations
 
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -9,17 +10,25 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 CHECK_DIR = Path(__file__).resolve().parent
 SCRIPT_PATH = CHECK_DIR / "check-protocol-pin-history.py"
 HEAD_CHECK_PATH = CHECK_DIR / "check-protocol-contracts.sh"
 MARKED = "chore(protocol): pin protocol"
 
+# Loaded as a module too, for the tests that replace KNOWN_INCOHERENT.
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("check_protocol_pin_history", SCRIPT_PATH)
+assert spec is not None and spec.loader is not None
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
 # The caller's CI values and git redirections must not reach the throwaway repositories.
 ENV = {
     key: value
     for key, value in os.environ.items()
-    if not key.startswith(("GIT_", "PROTOCOL_")) and key != "PR_TITLE"
+    if not key.startswith(("GIT_", "GITHUB_", "PROTOCOL_")) and key != "PR_TITLE"
 }
 ENV.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
 
@@ -72,6 +81,15 @@ class Fixture:
             )
             _git(self.repo, "add", "protocol.pin", "core/src/lib.rs")
         _git(self.repo, "commit", "-q", "--allow-empty", "-m", message)
+
+    def head(self) -> str:
+        return _git(self.repo, "rev-parse", "HEAD")
+
+    def checkout(self, *args: str) -> None:
+        _git(self.repo, "checkout", "-q", *args)
+
+    def remote_branch(self, name: str, rev: str) -> None:
+        _git(self.repo, "update-ref", f"refs/remotes/origin/{name}", rev)
 
     def check(self, *args: str, repo: Path | None = None, env: dict[str, str] | None = None) -> tuple[int, str]:
         res = subprocess.run(
@@ -147,15 +165,112 @@ class CheckProtocolPinHistoryTest(unittest.TestCase):
         _git(self.fx.repo, "update-ref", "refs/remotes/origin/release", "develop")
         self.assert_exit(0, "--base", "release")
 
-    def test_no_base_or_unknown_base_fails_closed(self) -> None:
-        self.assert_exit(2, contains="no base to compare with")
+    def test_unknown_base_fails_closed(self) -> None:
         self.assert_exit(2, "--base", "nowhere", contains="is not in this clone")
+
+    def test_bad_commit_on_a_merged_side_branch_fails(self) -> None:
+        self.fx.checkout("-b", "side")
+        self.fx.commit("feat: stale checkout", gitlink=self.fx.old)
+        self.fx.commit("fix: restore it", gitlink=self.fx.current)
+        self.fx.checkout("feat/work")
+        self.fx.commit("feat: something else")
+        _git(self.fx.repo, "merge", "-q", "--no-ff", "--no-edit", "side")
+        self.assert_exit(1, "--base", "develop", contains="feat: stale checkout")
+
+    def test_criss_cross_does_not_report_a_move_the_base_already_has(self) -> None:
+        self.fx.commit("feat: something else")
+        ours = self.fx.head()
+        self.fx.checkout("develop")
+        self.fx.commit("chore(protocol): bump", gitlink=self.fx.new, pin=self.fx.new)
+        bump = self.fx.head()
+        _git(self.fx.repo, "merge", "-q", "--no-ff", "--no-edit", ours)
+        self.fx.checkout("feat/work")
+        _git(self.fx.repo, "merge", "-q", "--no-ff", "--no-edit", bump)
+        bases = _git(self.fx.repo, "merge-base", "--all", "develop", "HEAD").split()
+        self.assertEqual(sorted(bases), sorted([ours, bump]))
+        self.assert_exit(0, "--base", "develop")
+
+    def test_non_utf8_pin_fails_with_a_message(self) -> None:
+        (self.fx.repo / "protocol.pin").write_bytes(b"git-\xff " + self.fx.current.encode() + b"\n")
+        _git(self.fx.repo, "add", "protocol.pin")
+        self.fx.commit("chore: broken pin")
+        output = self.assert_exit(1, "--base", "develop", contains="protocol.pin is not UTF-8")
+        self.assertNotIn("Traceback", output)
+
+    def test_without_a_base_the_nearest_branch_wins(self) -> None:
+        self.fx.remote_branch("develop", "develop")
+        self.fx.commit("feat: both moved", gitlink=self.fx.old, pin=self.fx.old)
+        self.fx.remote_branch("integration/1", "HEAD")
+        self.fx.commit("feat: something else")
+        output = self.assert_exit(0, contains="merge base with origin/integration/1,")
+        self.assertIn("::notice", output)
+        self.assertIn("1 commit(s), base", output)
+
+    def test_without_a_base_the_head_is_itself_a_candidate(self) -> None:
+        self.fx.remote_branch("develop", "develop")
+        self.fx.commit("feat: something else")
+        self.fx.remote_branch("main", "HEAD")
+        self.assert_exit(0, contains="merge base with origin/main, the nearest of 2")
+
+    def test_without_a_base_equal_distances_go_by_ref_name(self) -> None:
+        for name in ("main", "integration/2", "integration/1"):
+            self.fx.remote_branch(name, "develop")
+        self.fx.commit("feat: something else")
+        self.assert_exit(0, contains="merge base with origin/integration/1,")
+        self.fx.remote_branch("develop", "develop")
+        self.assert_exit(0, contains="merge base with origin/develop,")
+
+    def test_without_a_base_the_merge_base_is_compared(self) -> None:
+        self.fx.commit("feat: something else")
+        self.fx.checkout("develop")
+        self.fx.commit("chore(protocol): bump", gitlink=self.fx.new, pin=self.fx.new)
+        self.fx.remote_branch("develop", "HEAD")
+        self.fx.checkout("feat/work")
+        self.assert_exit(0, contains="merge base with origin/develop,")
+
+    def test_without_a_base_or_a_candidate_fails_closed(self) -> None:
+        self.assert_exit(2, contains="no base given")
+        unrelated = _git(self.fx.repo, "commit-tree", "-m", "unrelated", "HEAD^{tree}")
+        self.fx.remote_branch("main", unrelated)
+        self.assert_exit(2, contains="no base given")
+
+    def test_explicit_base_beats_the_guess(self) -> None:
+        self.fx.commit("feat: both moved", gitlink=self.fx.old, pin=self.fx.old)
+        self.fx.remote_branch("main", "HEAD")
+        self.assert_exit(0)
+        output = self.assert_exit(1, "--base", "develop", contains="or a descendant")
+        self.assertNotIn("::notice", output)
+
+    def test_pull_request_base_is_never_guessed(self) -> None:
+        self.fx.remote_branch("main", "HEAD")
+        self.assert_exit(2, env={"GITHUB_EVENT_NAME": "pull_request"}, contains="not guessed")
+
+    def test_the_only_known_exception_is_the_recorded_commit(self) -> None:
+        self.assertEqual(mod.KNOWN_INCOHERENT, {"c20f6458a1c052d782e9ceb2b8a8cc3ec1096e4e"})
+
+    def test_known_exception_passes_alone_and_hides_no_other_commit(self) -> None:
+        self.fx.commit("docs: known accident", gitlink=self.fx.old)
+        known = self.fx.head()
+        self.fx.commit("fix: restore it", gitlink=self.fx.current)
+        with mock.patch.dict(os.environ, ENV, clear=True), mock.patch.object(mod, "KNOWN_INCOHERENT", {known}):
+            errors, notes, _ = mod.run_check(self.fx.repo, "develop", "HEAD", False)
+            self.assertEqual(errors, [])
+            self.assertEqual(len(notes), 1, notes)
+            self.assertIn("docs: known accident", notes[0])
+
+            self.fx.commit("feat: another accident", gitlink=self.fx.new)
+            self.fx.commit("fix: restore that", gitlink=self.fx.current)
+            errors, notes, _ = mod.run_check(self.fx.repo, "develop", "HEAD", False)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("feat: another accident", errors[0])
+            self.assertEqual(len(notes), 1, notes)
 
     def test_shallow_clone_fails_closed(self) -> None:
         self.fx.commit("feat: something else")
         shallow = self.fx.root / "shallow"
         _git(self.fx.root, "clone", "-q", "--depth", "1", self.fx.repo.as_uri(), str(shallow))
         self.assert_exit(2, "--base", "HEAD", repo=shallow, contains="shallow")
+        self.assert_exit(2, repo=shallow, contains="shallow")
 
     def test_missing_protocol_history_fails_closed(self) -> None:
         self.fx.commit("feat: bump", gitlink=self.fx.new, pin=self.fx.new)
