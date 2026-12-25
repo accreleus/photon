@@ -14,6 +14,7 @@ GStreamer: those notices are still owed before a mobile build is given to anyone
 """
 from __future__ import annotations
 
+import hashlib
 import sys
 import zipfile
 from pathlib import Path
@@ -51,6 +52,15 @@ KIT_TEXTS = [
 APPLE_TEXTS = [f"third_party/gpui_ios/{name}" for name in (ISC, APACHE, GPUI_MOBILE, "LICENSE-APACHE-zed")]
 ANDROID_TEXTS = [f"third_party/gpui_android/{name}" for name in (ISC, APACHE, GPUI_MOBILE)]
 
+# SHA-256 of each text, by file name; the Apache ones are also in each PHOTON.md with their sources.
+SHA256 = {
+    ISC: "acacb8c452576ce69f408c9c00785b90133acb3b9859db7e605d89fb066bb2d9",
+    APACHE: "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    GPUI_MOBILE: "ab07d6742de2a566c3d54ab9a2944161ab2c1cbe7f3f8b684cb7e8b0302e2b2d",
+    "LICENSE-APACHE-zed": "752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a",
+    "src/thinking_orb/LICENSE": "915a283980628a0ca9e7b423ebafc6f3a0fa1e630ff17d34e59034808d92011c",
+}
+
 # The backend's paragraph, and where the file is in the built app.
 PLATFORMS = {
     "ios": (APPLE, APPLE_TEXTS, NAME),
@@ -60,7 +70,7 @@ PLATFORMS = {
 
 
 class Missing(Exception):
-    """A licence text is not where it has to be."""
+    """A licence text is not where it has to be, or not the recorded one."""
 
 
 def document(platform: str, root: Path = REPO_ROOT) -> bytes:
@@ -72,6 +82,8 @@ def document(platform: str, root: Path = REPO_ROOT) -> bytes:
         text = file.read_text(encoding="utf-8").strip("\n") if file.is_file() else ""
         if not text.strip():
             raise Missing(f"no licence text at {path}")
+        if hashlib.sha256(file.read_bytes()).hexdigest() != SHA256[path.split("/", 2)[2]]:
+            raise Missing(f"{path} is not the recorded text (SHA256 in {Path(__file__).name})")
         paths_by_text.setdefault(text, []).append(path)
     parts = [f"Licence texts of Photon's vendored UI crates\n\n{backend}\n{KIT}"]
     parts += [f"{RULE}\n" + "\n".join(paths) + f"\n\n{text}\n" for text, paths in paths_by_text.items()]
