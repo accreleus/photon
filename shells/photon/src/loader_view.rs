@@ -544,6 +544,24 @@ fn announce(cx: &mut gpui::App, id: &'static str, label: String, polite: bool) {
     });
 }
 
+/// The layer of a card that floats over the frame: a press on it is the card's, not the tile's, or
+/// its Play's, behind it. Blocking the mouse also hides the press from the frame's root, so what
+/// the root does with every press is done here: the software keyboard goes, and the ring.
+fn card_layer(ui: &Ui) -> gpui::Div {
+    let pointer_used = Rc::clone(&ui.actions.pointer_used);
+    div()
+        .absolute()
+        .w(len(TOAST_W))
+        .max_w_full()
+        .block_mouse_except_scroll()
+        .when(ui.chrome.tap_blurs, |card| {
+            card.capture_any_mouse_down(|_, window, cx| window.blur(cx))
+        })
+        .when(ui.ring.visible, |card| {
+            card.capture_any_mouse_down(move |_, window, cx| pointer_used(window, cx))
+        })
+}
+
 /// A refused launch's toast, bottom right over the frame (§3.2 Toast): level 2, at most 420 pt
 /// wide, its icon, its sentence (the title, and the web client's line under it), at most one
 /// action, a Details disclosure where the server said more (its code in mono, never body text),
@@ -682,12 +700,9 @@ pub(super) fn toast(panel: &ToastPanel, ui: &Ui, cx: &mut gpui::App) -> AnyEleme
     );
     // `s6` in from the corner, or on a TV the overscan margins.
     let (right, bottom) = super::edge_room(ui, tokens::S6);
-    div()
-        .absolute()
+    card_layer(ui)
         .right(right)
         .bottom(bottom)
-        .w(len(TOAST_W))
-        .max_w_full()
         .child(
             theme::glass(
                 theme::GlassLevel::Surface,
@@ -745,12 +760,9 @@ pub(super) fn summary(
     );
     // `s6` in from the corner, or on a TV the overscan margins.
     let (right, bottom) = super::edge_room(ui, tokens::S6);
-    div()
-        .absolute()
+    card_layer(ui)
         .right(right)
         .bottom(bottom)
-        .w(len(TOAST_W))
-        .max_w_full()
         .child(
             theme::glass(
                 theme::GlassLevel::Surface,
