@@ -40,11 +40,10 @@ on the same device could send the extra to such a build.
 | End session | the title's page, with the session summary | seen |
 | Play, launched any other way | no Play button, "Streams cannot be played here yet" | seen |
 | Artwork cache | files under the app's `cache/` directory | seen |
-| Password field input type and accessibility | those of the platform's password field, with Gboard | seen |
-| Search, typing with Gboard: letters, delete, glide, and a suggestion picked for the word being typed | each edit lands once, and the pick replaces the word | seen |
-| The same with a keyboard that composes (Gboard commits each letter here) | as above | not run; the rule has host tests |
+| Password field input type and accessibility | those of the platform's password field, with Gboard | seen before the rewrite; owed (below) |
+| Search, typing with Gboard: letters, delete, glide, and a suggestion picked for the word being typed | each edit lands once, and the pick replaces the word | seen before the rewrite; owed (below) |
 | Stop the app and start it again | sign-in for the last server; signing in is refused (below) | seen |
-| The toolkit's unit tests (below) | 131 pass, 10 ignored | seen |
+| The toolkit's unit tests (below) | all pass, 10 ignored | 131 passed before the rewrite; owed (below) |
 | Tablet, rotation, a catalogue of thousands, slow or failing artwork | as on iOS | not run |
 | Failure scenarios (`POST /__fake/scenario`) | as in the macOS `failures-offline` plan | not run |
 
@@ -58,6 +57,28 @@ the vault, which is memory only until the Keystore slice (A3). A server with a s
 certificate is therefore still listed but refused, before anything is sent to it: "no certificate is
 pinned for this server". To go on: Change server, Remove, and add it again. A server with a public
 certificate only asks for the password.
+
+## Owed on the emulator
+
+The text input bridge was rewritten after the runs above. It has host tests and its Rust is
+type-checked for Android; the app has not been built or run with it. To do, with Gboard, first after
+`photon-build.sh android --fake-quasar`:
+
+1. Build the APK: this is the first compile of `GpuiActivity.java` since the change. Run the
+   toolkit's unit tests (below).
+2. The whole flow of the table, from Add a server to End session, typing with the on-screen keyboard.
+3. Library search: type `night`, pick another suggestion, delete with the key held down, glide a
+   word, tap in the middle and type, slide on the space bar to move the cursor, select a word and
+   type over it. Each edit lands once and where the cursor is drawn.
+4. Sign-in: type in Email, tap Password at once and go on typing; then back. Every letter is in the
+   field it was typed in. On the Account page, move between the two new password fields, which are
+   of one kind, and use Tab from a hardware keyboard.
+5. Leave with Home while a word is being composed, come back, and type without tapping first. Do the
+   same with the notification shade and with the screen turned off and on.
+6. Dismiss the keyboard with Back, tap the field again, and type.
+7. The accessibility tree of the sign-in form and of the library (`agent-device snapshot`): every
+   control is there after repeated reads. Turn TalkBack on and move through both.
+8. Repeat step 3 with a keyboard that composes, for example one for Japanese or Chinese.
 
 ## The vendored toolkit's unit tests
 
