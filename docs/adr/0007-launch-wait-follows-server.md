@@ -397,10 +397,9 @@ field). The release is remembered by the launch as well as by the card: `keep_wa
 `check_again` return nothing once it is out, so a stalled card cannot End session and then go
 on to attach, and a Check again after End-and-play cannot bring Rejoin and a second End
 session back. An end never leaves both this session and a Press to reconcile (G2): a session
-in hand, a guess included, is what the next Play meets. A
-coming amendment (decided, not merged) adds a field that says whether a device is attached and
-whether it is this one. When a record carries it, the prompt names the other device. The prompt
-is shown either way.
+in hand, a guess included, is what the next Play meets. Amendment 121 adds a field that says
+whether a device is attached and whether it is this one. When a record carries it, the prompt
+names the other device. The prompt is shown either way.
 
 ### 4. What a control answer means
 
@@ -559,7 +558,8 @@ case have evidence. The rest are design values, and L1 to L19 are where they get
 
 Tests: `mx` the generated matrix test and `lw` the tests in `core/src/launch_wait/tests/`, `pp`
 `player_policy.rs`, `fq` a fake-quasar scenario with its offline test, `tx` a transcript in
-`fixtures/transcripts/`, `http` the transport tests, `web` `shells/photon-web/web/*.test.mjs`.
+`fixtures/transcripts/`, `http` the transport tests, `ca` `core/src/control_answer/tests.rs`, `lg`
+`core/tests/launch_gate.rs`, `web` `shells/photon-web/web/*.test.mjs`.
 
 | Finding | Closed by | Test |
 |---|---|---|
@@ -587,7 +587,7 @@ Tests: `mx` the generated matrix test and `lw` the tests in `core/src/launch_wai
 | R4 WebTransport fallback attaches before `running` | A.15, D1 | pp `a_fallback_goes_through_policy`; web |
 | R4 macOS `Instant` excludes sleep | Q1, Q2 | lw `a_20_s_and_a_10_min_sleep_in_each_state_on_both_clocks` |
 | R4 lingering WebTransport session cannot be resumed | D7 | pp `a_webtransport_session_is_rejoined_over_webrtc` |
-| R4 truncated `200` after first play leaves a non-retryable problem | C5 | pp `a_lost_body_while_playing_is_not_a_dead_end` |
+| R4 truncated `200` after first play leaves a non-retryable problem | C5 | lg `a_lost_body_while_playing_is_not_a_dead_end` |
 | R4 server-`stopping` fixture does not assert zero DELETEs | X5 | fq `StoppingWhileStarting` asserts none |
 | #113 comment: 85 s `assigned` then 45 s `starting` | D4 | lw `each_waiting_state_has_its_own_ceiling_and_an_unknown_state_gets_assigneds`; fq `SlowAssignedThenStarting` |
 | #126 item 1: an event queued in budget is discarded | Q3, Q4 | pp `a_first_frame_queued_in_budget_wins`, `a_frame_found_by_the_fence_drain_wins` |
@@ -837,8 +837,8 @@ Amendment 117 also states what this ADR already leaned on: tokens live 60 s and 
 `running`, and the idle clock of a never-attached session is the same 120 s as the one from a
 failed transport (CN-3).
 
-Decided as additive amendments and not merged: CN-9, and a host signal that video is being
-produced, which no rule here reads. The defaults below hold
+Decided as an additive amendment and not merged: a host signal that video is being produced,
+which no rule here reads. The defaults below hold
 until a server sends the field, and the served field replaces them when present.
 
 - **CN-8. Idempotency key on `POST /v1/sessions`** (amendment 120, merged at `48045201`, not
@@ -851,12 +851,23 @@ until a server sends the field, and the served field replaces them when present.
   answered `201` and the other `200`. A keyed launch finishes on the server even if the client
   disconnects after the insert. The key is echoed as `idempotency_key` on session bodies and
   lives as long as the session record. An older control plane ignores the header and
-  advertises nothing. The machine's part is built (G2): free repeats and no adopted guess
+  advertises nothing. Slice 2 reads the capability and the echoed key. The machine's part is
+  built (G2): free repeats and no adopted guess
   where the key is honoured, one repeat where it is not, the burned key, the wanted transport
   read from the record. The driver's part is slice 2 (the capability) and slice 7 (the key,
   the stored body, `exact`).
-- **CN-9. An "attached" and "this device" field on the record.** With it, the End-and-replace
-  prompt names the other device. Without it, the prompt asks all the same.
+- **CN-9. An "attached" and "this device" field on the record** (amendment 121, signed after
+  this section was written, not yet pinned). Every session read may carry
+  `attachment: { attached, this_device }`, each a boolean or null; null or absent is unknown. It
+  is for display only and never a reason to stop or reap a session. With it, the
+  End-and-replace prompt names the other device. Without it, the prompt asks all the same.
+
+Two more amendments were signed after this section and are not yet pinned. Neither changes a
+rule of the machine. Amendment 123: where the host and the control plane both have
+`idle_reap_stopping_v1`, the session of CN-12 reads `stopping` with `idle_timeout` during its
+teardown and `failed` with the code after it, so CN-12's known edge is closed there; and a
+`409 home_in_use` whose holder is `stopping` carries `Retry-After`. Amendment 125:
+`426 media_engine_too_old` refuses one launch and is not `client_too_old`.
 
 ### 11. Lab checklist
 
