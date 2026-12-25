@@ -35,6 +35,7 @@ pub mod hud;
 pub mod keyboard;
 mod keyboard_ui;
 pub mod launch_options;
+mod launcher_export;
 pub mod library;
 pub mod lifecycle;
 /// The launch loader's rules live in core's session presentation model (ADR-0006).
@@ -456,6 +457,12 @@ enum Event {
         epoch: u64,
         answer: account_ui::AccountAnswer,
     },
+    /// The launcher files were written (`model::launcher_export`): the account epoch they were
+    /// asked in, and what came of it.
+    LaunchersExported {
+        ask: u64,
+        outcome: Result<crate::launcher_files::Report, String>,
+    },
     /// The output devices, read off the UI thread (`model::audio_ui`).
     AudioDevices(Vec<audio::OutputDevice>),
     /// macOS answered the microphone prompt.
@@ -645,6 +652,8 @@ pub struct AppModel {
     /// When input was last captured (model clock), and whether the release hint's time is up (it
     /// shows for `session_hud::RELEASE_HINT_MS` from then).
     capture_since: Option<(u64, bool)>,
+    /// The view must ask for the launcher files' folder: the account epoch it was asked in.
+    export_ask: Option<u64>,
     /// Text for the view to put on the clipboard (Copy details).
     clipboard: Option<String>,
     /// The in-stream HUD (`model::session_hud`).
@@ -1062,6 +1071,7 @@ impl AppModel {
             rejoined_at_press: None,
             saved_window: None,
             capture_since: None,
+            export_ask: None,
             clipboard: None,
             hud: session_hud::HudState::default(),
             life: lifecycle::Life::default(),
@@ -1716,6 +1726,7 @@ impl AppModel {
             }
             Event::HudDisplayAnswered { seq, ok } => self.hud_display_answered(seq, ok),
             Event::Account { epoch, answer } => self.account_answered(epoch, answer),
+            Event::LaunchersExported { ask, outcome } => self.launchers_exported(ask, outcome),
             Event::AudioDevices(devices) => return self.audio_devices_read(devices),
             Event::MicAnswered(granted) => return self.mic_answered(granted),
             Event::HudSwapAnswered {

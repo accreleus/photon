@@ -156,7 +156,7 @@ mod tests {
             assert_eq!(id.spec().id(), id);
             assert!(!id.spec().label().is_empty(), "{id} has words");
         }
-        assert_eq!(ActionId::ALL.len(), 11);
+        assert_eq!(ActionId::ALL.len(), 12);
         assert_eq!(ActionId::DeviceRevoke.spec().target(), TargetKind::Device);
         assert_eq!(ActionId::ServerRemove.spec().target(), TargetKind::Server);
     }

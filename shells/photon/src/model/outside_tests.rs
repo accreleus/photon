@@ -731,3 +731,111 @@ fn a_request_leaves_a_certificate_review_alone() {
     ));
     assert_eq!(rig.runtime_count(), 0);
 }
+
+// --- Export launcher files (`model::launcher_export`) ----------------------------------------------
+
+use crate::model::account::{LauncherExport, Section, STORAGE_EXPORT};
+
+struct TempFolder(std::path::PathBuf);
+
+impl TempFolder {
+    fn new() -> Self {
+        let folder = std::env::temp_dir().join(format!("photon-export-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&folder).unwrap();
+        TempFolder(folder)
+    }
+}
+
+impl Drop for TempFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn on_storage(rig: &mut Rig) {
+    assert!(rig.model.navigate(Route::Account));
+    rig.model.activate(&Section::Storage.id()).unwrap();
+}
+
+/// Press, choose, written off the UI thread, said on the page; and a file written launches its
+/// game when it is handed back.
+#[test]
+fn the_exported_files_launch_their_games() {
+    let store = Store::new();
+    let a = store.save(A, pinned(1));
+    let (mut rig, runtime) = ready(&store);
+    on_storage(&mut rig);
+    rig.model.activate(STORAGE_EXPORT).unwrap();
+    assert!(rig.model.activate(STORAGE_EXPORT).is_err(), "one at a time");
+    let ask = rig.model.take_export_ask().expect("the view is asked");
+    assert_eq!(rig.model.take_export_ask(), None, "once");
+
+    let folder = TempFolder::new();
+    rig.model
+        .export_folder_chosen(ask, Ok(Some(folder.0.clone())));
+    assert_eq!(rig.model.account.launcher_export, LauncherExport::Busy);
+    assert_eq!(std::fs::read_dir(&folder.0).unwrap().count(), 0);
+    rig.background();
+    assert_eq!(
+        rig.model.account.launcher_export,
+        LauncherExport::Done("3 launcher files are in the folder.".into())
+    );
+    let request =
+        crate::launch_link::read_launcher_file(&folder.0.join("Rally Forever.photon")).unwrap();
+    assert_eq!(request.server, Some(a));
+    rig.model.request_launch(request);
+    assert_eq!(launches(&runtime).len(), 1);
+}
+
+#[test]
+fn a_closed_picker_and_a_late_answer_write_nothing() {
+    let store = Store::new();
+    store.save(A, pinned(1));
+    let (mut rig, _runtime) = ready(&store);
+    on_storage(&mut rig);
+    rig.model.activate(STORAGE_EXPORT).unwrap();
+    let ask = rig.model.take_export_ask().unwrap();
+    rig.model.export_folder_chosen(ask, Ok(None));
+    assert_eq!(rig.model.account.launcher_export, LauncherExport::Idle);
+
+    // The folder is chosen after the person left the server.
+    rig.model.activate(STORAGE_EXPORT).unwrap();
+    let ask = rig.model.take_export_ask().unwrap();
+    rig.model.change_server();
+    let folder = TempFolder::new();
+    rig.model
+        .export_folder_chosen(ask, Ok(Some(folder.0.clone())));
+    rig.background();
+    assert_eq!(std::fs::read_dir(&folder.0).unwrap().count(), 0);
+}
+
+#[test]
+fn a_folder_that_cannot_be_written_is_said() {
+    let store = Store::new();
+    store.save(A, pinned(1));
+    let (mut rig, _runtime) = ready(&store);
+    on_storage(&mut rig);
+    rig.model.activate(STORAGE_EXPORT).unwrap();
+    let ask = rig.model.take_export_ask().unwrap();
+    let folder = TempFolder::new();
+    rig.model
+        .export_folder_chosen(ask, Ok(Some(folder.0.join("gone"))));
+    rig.background();
+    assert!(matches!(
+        rig.model.account.launcher_export,
+        LauncherExport::Failed(_)
+    ));
+}
+
+/// Only a Mac reads the files so far, so only a Mac offers them.
+#[test]
+fn only_a_mac_offers_the_export() {
+    for (form, offered) in [(Form::Mac, true), (Form::Desktop, false), (Form::Tv, false)] {
+        let (mut rig, _runtime) = library_rig_on(&Store::new(), &NAMES, form);
+        on_storage(&mut rig);
+        let listed = crate::elements::elements(&rig.screen())
+            .iter()
+            .any(|element| element.id == STORAGE_EXPORT);
+        assert_eq!(listed, offered, "{form:?}");
+    }
+}

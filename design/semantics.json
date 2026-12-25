@@ -106,6 +106,15 @@
       "confirm": false,
       "labels": { "default": "Cancel", "stalled": "Cancel and go back" },
       "note": "The loader's and the stall's exit: stops the session, not red (decision 5, pending owner confirmation)."
+    },
+    {
+      "id": "library.export_launchers",
+      "role": "neutral",
+      "tone": "secondary",
+      "target": "none",
+      "confirm": false,
+      "labels": { "default": "Export launcher files", "pending": "Exporting…" },
+      "note": "Account > Storage: one file per game, for a frontend to list. Deletes nothing."
     }
   ]
 }

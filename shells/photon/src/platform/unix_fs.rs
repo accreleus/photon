@@ -277,4 +277,33 @@ mod tests {
         }
         fs::remove_dir_all(&root).unwrap();
     }
+
+    /// `launcher_files::export`: a symlink where a file would go is not followed, even to a
+    /// launcher file of ours.
+    #[test]
+    fn an_export_follows_no_symlink_in_the_folder() {
+        use crate::launch_link::LaunchRequest;
+        use uuid::Uuid;
+
+        let root = scratch();
+        let folder = root.join("games");
+        fs::create_dir(&folder).unwrap();
+        let outside = root.join("outside");
+        let link = LaunchRequest {
+            app_id: Uuid::from_u128(9),
+            server: None,
+        }
+        .link();
+        fs::write(&outside, &link).unwrap();
+        std::os::unix::fs::symlink(&outside, folder.join("Doom.photon")).unwrap();
+        std::os::unix::fs::symlink("nowhere", folder.join("Myst.photon")).unwrap();
+        let apps = [
+            (Uuid::from_u128(1), "Doom".to_owned()),
+            (Uuid::from_u128(2), "Myst".to_owned()),
+        ];
+        let report = crate::launcher_files::export(&folder, Uuid::nil(), &apps).unwrap();
+        assert_eq!((report.written, report.skipped), (0, 2));
+        assert_eq!(fs::read_to_string(&outside).unwrap(), link);
+        fs::remove_dir_all(&root).unwrap();
+    }
 }

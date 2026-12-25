@@ -142,6 +142,9 @@ pub use crate::design::ThemeChoice;
 /// The text size (Account > Appearance), kept on this Mac beside the theme.
 pub use crate::design::TextSize;
 
+/// Storage's "Export launcher files".
+pub const STORAGE_EXPORT: &str = "account.storage.export";
+
 /// Appearance's text size choice, `account.appearance.text.<name>`.
 pub const APPEARANCE_TEXT: &str = "account.appearance.text.";
 
@@ -1018,9 +1021,24 @@ pub struct TextDraft {
     pub error: Option<String>,
 }
 
+/// Where "Export launcher files" is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum LauncherExport {
+    #[default]
+    Idle,
+    /// The folder is being chosen, or the files written.
+    Busy,
+    /// Every file is there.
+    Done(String),
+    /// Something was not written, and what.
+    Failed(String),
+}
+
 /// The Account page's state on the model.
 #[derive(Debug, Default)]
 pub struct AccountUi {
+    /// "Export launcher files" (`model::launcher_export`).
+    pub launcher_export: LauncherExport,
     pub section: Section,
     /// On a compact width, the selected section's card is open over the list
     /// (`AccountLayout::Card`); the list again when false.
@@ -1568,7 +1586,11 @@ pub fn account_page(input: &AccountInput) -> Account {
         Section::Appearance => appearance(input),
         Section::Devices => devices(input),
         Section::Password => password(input),
-        Section::Storage => storage(input),
+        Section::Storage => {
+            let mut blocks = storage(input);
+            blocks.extend(launcher_files(input));
+            blocks
+        }
         Section::Sessions => sessions(input),
     };
     Account {
@@ -2578,6 +2600,47 @@ fn storage(input: &AccountInput) -> Vec<Block> {
             })
             .collect(),
     });
+    blocks
+}
+
+/// The launcher files' group, whatever the storage list above it says. Only on a Mac: nowhere
+/// else does Photon read what the files hold yet.
+fn launcher_files(input: &AccountInput) -> Vec<Block> {
+    if input.form != Form::Mac {
+        return Vec::new();
+    }
+    let export = &input.ui.launcher_export;
+    let busy = *export == LauncherExport::Busy;
+    let loaded = matches!(input.library, LibraryState::Ready { items, .. } if !items.is_empty());
+    let words = if busy {
+        LabelContext::Pending
+    } else {
+        LabelContext::Default
+    };
+    let mut blocks = vec![
+        Block::Kicker {
+            text: "Other launchers".into(),
+        },
+        note(
+            "Writes one small file per game to a folder you choose, so ES-DE, Pegasus and other \
+             launchers can list them and start them in Photon.",
+            Tone::Muted,
+        ),
+        Block::Buttons {
+            buttons: vec![Btn::action(
+                STORAGE_EXPORT,
+                ActionId::LibraryExportLaunchers,
+                words,
+                input.form,
+            )
+            .enabled(loaded && !busy)],
+        },
+    ];
+    match export {
+        LauncherExport::Idle | LauncherExport::Busy => {}
+        LauncherExport::Done(text) => blocks.push(status_line(text.clone(), Tone::Ok)),
+        LauncherExport::Failed(text) => blocks.push(status_line(text.clone(), Tone::Warn)),
+    }
     blocks
 }
 
