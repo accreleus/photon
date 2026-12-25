@@ -99,6 +99,14 @@ pub fn recovery_backoff(attempts: u32) -> Duration {
     Duration::from_millis(50u64 << attempts.clamp(1, 7)).min(Duration::from_secs(5))
 }
 
+/// Whether a frame's scene is left undrawn. An opaque window skips an empty one,
+/// which would only flash. In a transparent window an empty scene is a picture of
+/// its own, the surface behind and no UI over it (a video with its controls
+/// hidden), and skipping it would leave the last UI on top for good.
+pub fn skips_scene(empty: bool, transparent: bool) -> bool {
+    empty && !transparent
+}
+
 /// `url` as a log may show it: its scheme and host. A deep link's path and
 /// query name what the person opens, and may carry a token.
 pub fn url_for_log(url: &str) -> String {
@@ -329,6 +337,14 @@ mod tests {
     fn a_failed_recovery_is_retried_ever_more_rarely() {
         let waits: Vec<u128> = (1..=9).map(|n| recovery_backoff(n).as_millis()).collect();
         assert_eq!(waits, [100, 200, 400, 800, 1600, 3200, 5000, 5000, 5000]);
+    }
+
+    #[test]
+    fn only_an_opaque_window_skips_an_empty_scene() {
+        assert!(skips_scene(true, false));
+        assert!(!skips_scene(true, true), "the last UI stays on the video");
+        assert!(!skips_scene(false, false));
+        assert!(!skips_scene(false, true));
     }
 
     #[test]
