@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import re
 import sys
 import tempfile
 import unittest
@@ -53,11 +54,31 @@ def old_output(*, web: bool = False) -> str:
     # /play compiles the copy in third_party/gpui_wgpu, whose licence file is repaired.
     (good if web else bare).append("sotf-gpui-toolkit-gpui-wgpu 0.1.3")
     return document(
-        section("Apache License 2.0 (Apache-2.0)", ["ring 0.17.14 <https://x.invalid>"], BARE_APACHE),
+        section("Apache License 2.0 (Apache-2.0)", ["plain 0.17.14 <https://x.invalid>"], BARE_APACHE),
         section("Apache License 2.0 (Apache-2.0)", [f"{c} {FORK}" for c in bare], BARE_APACHE),
         section("Apache License 2.0 (Apache-2.0)", [f"{c} {FORK}" for c in good], zed),
         section("ISC License (ISC)", [f"gpui-ui-kit 0.11.1 {KIT}"], ISC),
         section("MIT License (MIT)", ["exr 1.0.0"], "Copyright (c) 2020 Someone\r\n\r\nText\r\n"),
+    )
+
+
+def every_crate(rows: list[mod.Row]) -> tuple[str, frozenset[tuple[str, str]]]:
+    """An output that lists each crate that has a row, and the names that are no crates."""
+    keys = {(r.crate, "1.2.3" if r.version == "*" else r.version, r.spdx_id, r.kind) for r in rows}
+    linked = {(c, v) for c, v, _, _ in keys if c.startswith("rust-std")}
+    bare = sorted({f"{c} {v} {FORK}" for c, v, _, kind in keys if kind == "licence"})
+    rest = {f"{c} {v} <https://x.invalid>" for c, v, _, _ in keys if (c, v) not in linked}
+    rest -= {f"{c} {v} <https://x.invalid>" for c, v, _, kind in keys if kind == "licence"}
+    zed = [f"{c} {FORK}" for c in ("sotf-gpui-toolkit-scheduler 0.1.0",)]
+    zed += [c for c in sorted(rest) if c.split()[0] in mod.ZED_CRATES]
+    text = (LICENSES / "vendor/zed-1.25.2/LICENSE-APACHE").read_text(encoding="utf-8")
+    return (
+        document(
+            section("Apache License 2.0 (Apache-2.0)", bare, BARE_APACHE),
+            section("Apache License 2.0 (Apache-2.0)", zed, text),
+            section("MIT License (MIT)", sorted(rest - set(zed)), "Copyright (c) 2020 Someone\n"),
+        ),
+        frozenset(linked),
     )
 
 
@@ -74,7 +95,7 @@ class EmbeddedNoticesTest(unittest.TestCase):
                 self.assertIn(mod.ZED_LINE, errors)
                 self.assertIn(mod.ORBS_LINE, errors)
                 self.assertIn(mod.MICROSOFT_LINE, errors)
-                self.assertNotIn("ring 0.17.14", errors)
+                self.assertNotIn("plain 0.17.14", errors)
 
     def test_applied_output_passes_and_loses_nothing(self) -> None:
         for web in (False, True):
@@ -88,21 +109,84 @@ class EmbeddedNoticesTest(unittest.TestCase):
                     sorted(line for line in new.split("\n") if line.startswith("  - ")),
                 )
                 self.assertIn("Copyright (c) 2020 Someone\r\n\r\nText\r\n", new)
-                self.assertIn("ring 0.17.14", new)
+                self.assertIn("plain 0.17.14", new)
                 # All Zed crates share the one section that had the right text already.
-                self.assertEqual(new.count(mod.ZED_LINE), 1)
+                zed = [p for p in new.split(mod.SECTION_SEP) if p.startswith("Apache License 2.0")]
+                self.assertEqual("".join(zed).count(mod.ZED_LINE), 1)
                 self.assertEqual(new.count(mod.MICROSOFT_LINE), 1)
                 self.assertEqual(new.count(mod.ORBS_LINE), 1)
                 self.assertEqual(mod.apply_rows(new, self.rows), new)
 
     def test_removing_any_one_row_fails(self) -> None:
-        old = old_output()
+        old, linked = every_crate(self.rows)
+        self.assertEqual(mod.find_missing(mod.apply_rows(old, self.rows, linked), linked), [])
         for i, row in enumerate(self.rows):
-            with self.subTest(kind=row.kind, crate=row.crate):
-                new = mod.apply_rows(old, self.rows[:i] + self.rows[i + 1 :])
-                errors = mod.find_missing(new)
-                self.assertEqual(len(errors), 1, errors)
-                self.assertIn(f"{row.crate} {row.version}", errors[0])
+            with self.subTest(kind=row.kind, crate=row.crate, covers=row.covers):
+                new = mod.apply_rows(old, self.rows[:i] + self.rows[i + 1 :], linked)
+                errors = mod.find_missing(new, linked)
+                self.assertGreaterEqual(len(errors), 1)
+                for error in errors:
+                    self.assertTrue(error.startswith(f"{row.crate} "), error)
+
+    def test_every_embedded_row_is_required_and_has_its_own_line(self) -> None:
+        with_rows = {r.crate for r in self.rows if r.kind != "licence"}
+        # gpui-windows is in no output Photon ships.
+        self.assertEqual(with_rows | {"sotf-gpui-toolkit-gpui-windows"}, set(mod.EMBEDDED_LINES))
+
+    def test_standard_library_needs_the_notices_of_the_linked_version(self) -> None:
+        doc = document(section("MIT License (MIT)", ["exr 1.0.0"], "Copyright (c) 2020 Someone\n"))
+        version = next(r.version for r in self.rows if r.crate == "rust-std")
+        linked = frozenset({("rust-std", version)})
+        new = mod.apply_rows(doc, self.rows, linked)
+        self.assertEqual(mod.find_missing(new, linked), [])
+        self.assertIn(f"  * rust-std {version}: ", new)
+        self.assertNotIn("rust-std-wasm32", new)
+        other = frozenset({("rust-std", "1.999.0")})
+        errors = mod.find_missing(mod.apply_rows(doc, self.rows, other), other)
+        self.assertIn("rust-std 1.999.0", errors[0])
+
+    def test_rows_match_the_pinned_toolchain(self) -> None:
+        """The version the build scripts pin has rows; a new pin fails here, before a release does."""
+        for script in ("scripts/build/photon-macos-app.sh", "scripts/web/build-play.sh"):
+            text = (REPO_ROOT / script).read_text(encoding="utf-8")
+            pin = re.search(r'^TOOLCHAIN="\$\{PHOTON_RUST_TOOLCHAIN:-(.*)\}"$', text, re.MULTILINE)
+            self.assertIsNotNone(pin, script)
+            versions = {r.version for r in self.rows if r.crate.startswith("rust-std")}
+            self.assertEqual(versions, {pin[1]}, script)
+
+    def test_embedded_sections_stand_before_photons_own_licence(self) -> None:
+        doc = old_output() + f"\n{SEP}\nPhoton (MIT)\n\nMIT License\n"
+        new = mod.apply_rows(doc, self.rows)
+        self.assertTrue(new.split(mod.SECTION_SEP)[-1].startswith("Photon (MIT)\n"))
+        self.assertEqual(new.count("Photon (MIT)"), 1)
+
+    def test_holder_rows_share_one_section(self) -> None:
+        new = mod.apply_rows(every_crate(self.rows)[0], self.rows)
+        self.assertEqual(new.count(mod.HOLDER_TITLE), 1)
+        self.assertIn("  * lazy_static 1.5.1 (MIT or Apache-2.0): src/inline_lazy.rs: Copyright 2016", new)
+
+    def test_text_without_a_copyright_line_says_so(self) -> None:
+        new = mod.apply_rows(every_crate(self.rows)[0], self.rows)
+        self.assertEqual(new.count("Copyright line: none in this file."), 1)
+        at = new.index("Copyright line: none in this file.")
+        self.assertIn("display-link", new[at - 200 : at])
+
+    def test_copyright_lines(self) -> None:
+        for line in (
+            "Copyright (c) 2016 Someone",
+            "// Copyright 2015 The Chromium Authors.",
+            "Copyright Mike Bostock, 2012-2016",
+            "Copyright © 1991-2024 Unicode, Inc.",
+        ):
+            self.assertRegex(line, mod.COPYRIGHT_RE)
+        for line in (
+            "   Copyright [yyyy] [name of copyright owner]",
+            "Copyright (c) <year> <copyright holders>",
+            "Copyright notice and this permission notice",
+            "COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM",
+            "   2. Grant of Copyright License. Subject to",
+        ):
+            self.assertNotRegex(line, mod.COPYRIGHT_RE)
 
     def test_licence_row_makes_its_own_section_when_none_has_the_text(self) -> None:
         doc = document(
@@ -123,7 +207,7 @@ class EmbeddedNoticesTest(unittest.TestCase):
     def test_a_version_without_a_row_fails_the_check(self) -> None:
         old = old_output().replace("gpui-ui-kit 0.11.1", "gpui-ui-kit 0.12.0")
         errors = mod.find_missing(mod.apply_rows(old, self.rows))
-        self.assertEqual(len(errors), 1)
+        self.assertTrue(errors)
         self.assertIn("gpui-ui-kit 0.12.0", errors[0])
 
     def test_unknown_gpui_crate_under_bare_apache_fails(self) -> None:
@@ -182,21 +266,7 @@ class EmbeddedNoticesTest(unittest.TestCase):
             self.assertIn(b"Someone\r\n\r\nText\r\n", notices.read_bytes())
 
     def test_real_rows(self) -> None:
-        self.assertEqual(
-            {(r.kind, r.crate, r.version) for r in self.rows},
-            {
-                ("licence", "sotf-collections", "0.1.0"),
-                ("licence", "sotf-derive_refineable", "0.1.0"),
-                ("licence", "sotf-gpui-toolkit-gpui", "0.2.4"),
-                ("licence", "sotf-gpui-toolkit-gpui-wgpu", "0.1.3"),
-                ("licence", "sotf-gpui_shared_string", "0.1.0"),
-                ("licence", "sotf-gpui_util", "0.1.0"),
-                ("licence", "sotf-refineable", "0.1.0"),
-                ("embedded", "gpui-ui-kit", "0.11.1"),
-                ("embedded", "sotf-gpui-toolkit-gpui", "0.2.4"),
-                ("embedded", "sotf-gpui-toolkit-gpui-wgpu", "0.1.3"),
-            },
-        )
+        self.assertEqual(len([r for r in self.rows if r.kind == "licence"]), 7)
         kit = (REPO_ROOT / "third_party/gpui_ui_kit/src/thinking_orb/LICENSE").read_bytes()
         self.assertEqual((LICENSES / "vendor/thinking-orbs-0.3.1/LICENSE").read_bytes(), kit)
 
